@@ -800,7 +800,7 @@ fn try_shape(asked: &Value) -> std::io::Result<()> {
 /// less-privileged one, `confine::WORKER_LPAC` when not said), runs
 /// `try-confined-worker` with the same input (with this process's id added
 /// to `"open_process"` when that is asked) and its answer is printed, with
-/// how it ended and what cleaning up left.
+/// how it ended, what cleaning up left and the SID its ACEs named (`"sid"`).
 /// `"af_unix_listen"`: a socket this side listens on, which the worker is
 /// given (as pill-vm-net's) and connects to.
 ///
@@ -846,6 +846,7 @@ fn try_confined() -> ! {
         let _ = from.read_to_string(&mut out);
     }
     let code = worker.wait();
+    let sid = worker.ace_sid();
     let cleanup = worker.end();
     if let Some(socket) = listening {
         windows::af_unix_close(socket);
@@ -857,6 +858,7 @@ fn try_confined() -> ! {
     said["exit"] = json!(code);
     said["mode"] = json!(mode.name());
     said["lpac"] = json!(lpac);
+    said["sid"] = json!(sid);
     said["cleanup"] = json!(cleanup);
     answer(said, 0)
 }

@@ -10,10 +10,22 @@ the share.
   with any extension); at most 255 UTF-16 units, NTFS's own limit, and no
   UNICODE_STRING length is cut to 16 bits. check_symlink_target holds every
   component to it.
+- A lookup of a refused name is ENOENT, as Linux says of a name nothing has,
+  only where git may mean a revision by it (refused_lookup): one with a `:`
+  (`HEAD:f`), or wrong only in its trailing dots (`main...`) that the folder
+  holds no entry by. git asks whether such an argument is a file, and gives
+  up on any error but ENOENT. Every other refused name (`aux.c`, `what?.md`)
+  stays EINVAL, held or not: a commit may track it, no guest can check it
+  out, and told it is missing, `git commit -a` in the guest would commit its
+  deletion. That is still so of a tracked name with a `:` or a trailing dot,
+  and of one that is another entry's short name: they cannot be told from a
+  revision. Making, renaming, linking or removing under any of them is
+  EINVAL as before. The guest keeps no ENOENT: Linux asks again for each use.
 - 8.3 short names: a name shaped like a generated short name (has a `~`)
   that opens an entry whose own long name is another is refused (EINVAL),
   in child_path (lookup, create, mkdir, mknod, symlink, rename, link) and
-  open_relative (mkdir, mknod, unlink, rmdir). Literal `~` names are kept.
+  open_relative (mkdir, mknod, unlink, rmdir), and ENOENT to a lookup.
+  Literal `~` names are kept.
 - Reparse points (any name-surrogate tag): one whose followed final NT path
   is not under the share root (exact compare), or that Windows will not
   follow (untrusted mount point), is refused (EACCES) at lookup, so no
@@ -79,7 +91,8 @@ the share.
   its 128-bit ID (FileIdInfo), since 64 bits name no one file there, and is
   opened by all 16 bytes of it; a lookup there opens the entry to read it.
   NTFS keeps its 64-bit index, the whole ID, and the lookup by name.
-- Tests: names, short names (live NTFS 8.3 alias), junctions in and out,
+- Tests: names, a refused name looked up (held by the host or not), short
+  names (live NTFS 8.3 alias), junctions in and out,
   create/O_TRUNC through outward and dangling links, mkdir at a dangling
   junction, moving or linking a relative symlink up, moving or swapping a
   folder holding one, depth after the host moved a folder, a symlink made
@@ -100,7 +113,7 @@ the share.
   (NTFS symlinks without the privilege).
 
 diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
-index 4649d8c..d8cbdca 100644
+index 4649d8c..3bcfc92 100644
 --- a/src/devices/src/virtio/fs/windows/passthrough.rs
 +++ b/src/devices/src/virtio/fs/windows/passthrough.rs
 @@ -1,11 +1,11 @@
@@ -217,7 +230,7 @@ index 4649d8c..d8cbdca 100644
          }
      }
  }
-@@ -384,27 +378,546 @@ fn cstr_to_path(name: &CStr) -> PathBuf {
+@@ -384,27 +378,550 @@ fn cstr_to_path(name: &CStr) -> PathBuf {
      PathBuf::from(String::from_utf8_lossy(name.to_bytes()).as_ref())
  }
  
@@ -381,14 +394,18 @@ index 4649d8c..d8cbdca 100644
 +/// literal name with a `~` (`foo~1.txt`) is its own long name and is kept. Fails closed: an
 +/// entry whose long name cannot be read is refused.
 +fn check_long_name(handle: HANDLE, name: &str) -> io::Result<()> {
-+    let path = final_path(handle, VOLUME_NAME_NONE).map_err(|_| einval())?;
++    match goes_by(handle, name) {
++        Ok(true) => Ok(()),
++        _ => Err(einval()),
++    }
++}
++
++/// Whether `name` is the long name of the entry open as `handle`, not a short one it has too.
++fn goes_by(handle: HANDLE, name: &str) -> io::Result<bool> {
++    let path = final_path(handle, VOLUME_NAME_NONE)?;
 +    let leaf = path.rsplit(|c| *c == b'\\' as u16).next().unwrap_or(&path);
 +    let wanted: Vec<u16> = name.encode_utf16().collect();
-+    if same_ignoring_case(leaf, &wanted) {
-+        Ok(())
-+    } else {
-+        Err(einval())
-+    }
++    Ok(same_ignoring_case(leaf, &wanted))
 +}
 +
 +/// Whether `path` (an NT path, long names throughout) is `root` or below it.
@@ -779,7 +796,7 @@ index 4649d8c..d8cbdca 100644
  }
  
  /// Refuse a symlink target that resolves outside the shared directory from a link made `depth`
-@@ -412,18 +925,19 @@ fn child_path(parent: &Path, name: &CStr) -> io::Result<PathBuf> {
+@@ -412,18 +929,19 @@ fn child_path(parent: &Path, name: &CStr) -> io::Result<PathBuf> {
  ///
  /// A host program that opens the link follows it, reading the target as a Windows path: `\` is
  /// a separator, `:` names a drive or a stream, a target starting with `/` starts at the root of
@@ -807,7 +824,7 @@ index 4649d8c..d8cbdca 100644
              _ => depth += 1,
          }
      }
-@@ -505,22 +1019,24 @@ fn get_file_info_by_handle(handle: HANDLE) -> io::Result<FileInfo> {
+@@ -505,22 +1023,24 @@ fn get_file_info_by_handle(handle: HANDLE) -> io::Result<FileInfo> {
      }
  }
  
@@ -843,7 +860,7 @@ index 4649d8c..d8cbdca 100644
          Ok(lx) => lx,
          // A missing name is the common failure and the plain query would only repeat it;
          // any other may be the file system refusing just this information class.
-@@ -543,7 +1059,7 @@ fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, Option<OverrideSta
+@@ -543,7 +1063,7 @@ fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, Option<OverrideSta
          };
          return Ok(Some((info, lx_metadata(&lx))));
      }
@@ -852,7 +869,7 @@ index 4649d8c..d8cbdca 100644
  }
  
  fn is_missing(e: &io::Error) -> bool {
-@@ -552,17 +1068,13 @@ fn is_missing(e: &io::Error) -> bool {
+@@ -552,17 +1072,13 @@ fn is_missing(e: &io::Error) -> bool {
  }
  
  /// `T` must be the plain-data structure `class` fills.
@@ -875,7 +892,7 @@ index 4649d8c..d8cbdca 100644
          ObjectName: &mut us,
          Attributes: 0,
          SecurityDescriptor: ptr::null(),
-@@ -673,6 +1185,7 @@ pub fn is_handle_read_only(handle: u64) -> bool {
+@@ -673,6 +1189,7 @@ pub fn is_handle_read_only(handle: u64) -> bool {
  fn build_stat64(
      ctx: &Context,
      semantics: PermissionSemantics,
@@ -883,7 +900,7 @@ index 4649d8c..d8cbdca 100644
      info: &FileInfo,
      ino: u64,
      handle: Option<HANDLE>,
-@@ -749,10 +1262,15 @@ fn build_stat64(
+@@ -749,10 +1266,15 @@ fn build_stat64(
      };
  
      match semantics {
@@ -900,7 +917,7 @@ index 4649d8c..d8cbdca 100644
          PermissionSemantics::LinuxComplete => {
              if let Some((uid, gid, mode)) = override_stat {
                  if let Some(uid) = uid {
-@@ -829,14 +1347,19 @@ fn lx_metadata(lx: &FILE_STAT_LX_INFORMATION) -> Option<OverrideStat> {
+@@ -829,14 +1351,19 @@ fn lx_metadata(lx: &FILE_STAT_LX_INFORMATION) -> Option<OverrideStat> {
      })
  }
  
@@ -928,7 +945,7 @@ index 4649d8c..d8cbdca 100644
  }
  
  /// The extended attributes holding the parts of `stat` that are set.
-@@ -1046,29 +1569,6 @@ fn parse_ea_entries(eas: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+@@ -1046,29 +1573,6 @@ fn parse_ea_entries(eas: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
      entries
  }
  
@@ -958,7 +975,7 @@ index 4649d8c..d8cbdca 100644
  
  /// The xattrs packed in a `$KRUNXATTR` value, in the order they were written.
  fn parse_xattrs(blob: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-@@ -1127,11 +1627,10 @@ fn check_secctx(secctx: Option<&SecContext>) -> io::Result<()> {
+@@ -1127,11 +1631,10 @@ fn check_secctx(secctx: Option<&SecContext>) -> io::Result<()> {
      Ok(())
  }
  
@@ -972,7 +989,7 @@ index 4649d8c..d8cbdca 100644
      stat: OverrideStat,
      secctx: Option<&SecContext>,
  ) -> io::Result<()> {
-@@ -1142,13 +1641,13 @@ fn write_new_metadata(
+@@ -1142,13 +1645,13 @@ fn write_new_metadata(
          values.push((KRUN_XATTR_EA, pack_xattrs(&xattrs)));
      }
      let eas = ea_pairs(&values);
@@ -993,7 +1010,7 @@ index 4649d8c..d8cbdca 100644
      };
      match result {
          // A volume without extended attributes stores nothing, and the create still
-@@ -1256,14 +1755,18 @@ fn open_handle(path: &Path, flags: &OpenFlags) -> io::Result<HANDLE> {
+@@ -1256,14 +1759,18 @@ fn open_handle(path: &Path, flags: &OpenFlags) -> io::Result<HANDLE> {
  
  /// Like `open_handle`, also telling whether the call created the file.
  fn open_handle_reporting_creation(path: &Path, flags: &OpenFlags) -> io::Result<(HANDLE, bool)> {
@@ -1019,7 +1036,7 @@ index 4649d8c..d8cbdca 100644
  
      let oa = OBJECT_ATTRIBUTES {
          Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-@@ -1293,20 +1796,31 @@ fn open_handle_reporting_creation(path: &Path, flags: &OpenFlags) -> io::Result<
+@@ -1293,20 +1800,31 @@ fn open_handle_reporting_creation(path: &Path, flags: &OpenFlags) -> io::Result<
          )
      };
  
@@ -1060,7 +1077,7 @@ index 4649d8c..d8cbdca 100644
          Buffer: id_bytes.as_ptr() as *mut u16,
      };
  
-@@ -1347,6 +1861,15 @@ fn open_by_id(root_handle: HANDLE, file_index: u64, flags: &OpenFlags) -> io::Re
+@@ -1347,6 +1865,15 @@ fn open_by_id(root_handle: HANDLE, file_index: u64, flags: &OpenFlags) -> io::Re
  
  /// Open a child entry relative to a parent handle by name.
  fn open_relative(parent_handle: HANDLE, name: &CStr, flags: &OpenFlags) -> io::Result<HANDLE> {
@@ -1076,7 +1093,7 @@ index 4649d8c..d8cbdca 100644
      // The callers pass this function's errors through win_err_to_linux, so a refused name is
      // reported as the Windows code that it maps to EINVAL.
      if check_name(name).is_err() {
-@@ -1355,13 +1878,7 @@ fn open_relative(parent_handle: HANDLE, name: &CStr, flags: &OpenFlags) -> io::R
+@@ -1355,13 +1882,7 @@ fn open_relative(parent_handle: HANDLE, name: &CStr, flags: &OpenFlags) -> io::R
      let name_path = cstr_to_path(name);
      let mut wide: Vec<u16> = name_path.as_os_str().encode_wide().collect();
      wide.push(0);
@@ -1091,7 +1108,7 @@ index 4649d8c..d8cbdca 100644
  
      let oa = OBJECT_ATTRIBUTES {
          Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-@@ -1391,18 +1908,258 @@ fn open_relative(parent_handle: HANDLE, name: &CStr, flags: &OpenFlags) -> io::R
+@@ -1391,18 +1912,296 @@ fn open_relative(parent_handle: HANDLE, name: &CStr, flags: &OpenFlags) -> io::R
          )
      };
  
@@ -1140,6 +1157,44 @@ index 4649d8c..d8cbdca 100644
 +        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_NAME as i32) => Err(einval()),
 +        // Nothing there (or nothing this open may read): the operation itself decides.
 +        Err(_) => Ok(()),
++    }
++}
++
++/// What a lookup of `name` in the directory open as `dir` answers when `check_child_name` refused
++/// it with `refused`. ENOENT, as Linux says of a name nothing has, only for what may be a revision:
++/// git asks whether `HEAD:f`, `main...` or `main~1` is a file before it reads it as one, and gives
++/// up on any other error.
++///
++/// `refused` for every other name. A commit may track it (`aux.c`, `what?.md`), no guest can check
++/// it out, and told that it is missing, git would put its deletion in the next commit. So too for
++/// one with a trailing dot that the directory does hold, or may (a host program makes `b.` through
++/// a `\\?\` path, and WSL through any).
++fn refused_lookup(dir: HANDLE, name: &CStr, refused: io::Error) -> io::Error {
++    let Ok(text) = name.to_str() else { return refused };
++    // Never asked of Windows, which reads it as a stream: no entry has one in its name.
++    if text.contains(':') {
++        return linux(libc::ENOENT);
++    }
++    // Wrong in more than its trailing dots (or nothing but dots, or too long).
++    if !windows_name_ok(text.trim_end_matches('.')) {
++        return refused;
++    }
++    let wide: Vec<u16> = text.encode_utf16().collect();
++    let entry = match open_listed(dir, &wide, 0) {
++        Ok(entry) => entry,
++        Err(e) => {
++            return match e.raw_os_error().map(|code| code as u32) {
++                Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME) => {
++                    linux(libc::ENOENT)
++                }
++                _ => refused,
++            };
++        }
++    };
++    match goes_by(entry.as_raw(), text) {
++        // A short name (8.3) of an entry that goes by another.
++        Ok(false) => linux(libc::ENOENT),
++        Ok(true) | Err(_) => refused,
 +    }
 +}
 +
@@ -1359,7 +1414,7 @@ index 4649d8c..d8cbdca 100644
  
      let res = unsafe {
          windows_sys::Win32::Foundation::DuplicateHandle(
-@@ -1572,8 +2329,12 @@ pub struct PassthroughFs {
+@@ -1572,8 +2371,12 @@ pub struct PassthroughFs {
  
      /// Handle to the root directory, kept open for FILE_OPEN_BY_FILE_ID.
      root_handle: RwLock<HANDLE>,
@@ -1372,7 +1427,7 @@ index 4649d8c..d8cbdca 100644
  
      writeback: AtomicBool,
      announce_submounts: AtomicBool,
-@@ -1581,6 +2342,9 @@ pub struct PassthroughFs {
+@@ -1581,6 +2384,9 @@ pub struct PassthroughFs {
  
      /// Guest file handles currently open, per inode.
      open_files: Mutex<BTreeMap<Inode, Vec<Handle>>>,
@@ -1382,7 +1437,7 @@ index 4649d8c..d8cbdca 100644
  }
  
  // Windows HANDLEs (*mut c_void) are thread-safe to move and share across OS threads.
-@@ -1604,11 +2368,14 @@ impl PassthroughFs {
+@@ -1604,11 +2410,14 @@ impl PassthroughFs {
              next_handle: AtomicU64::new(1),
              dir_caches: RwLock::new(BTreeMap::new()),
              root_handle: RwLock::new(root_handle),
@@ -1397,7 +1452,7 @@ index 4649d8c..d8cbdca 100644
          })
      }
  
-@@ -1621,20 +2388,415 @@ impl PassthroughFs {
+@@ -1621,20 +2430,415 @@ impl PassthroughFs {
              .ok_or_else(ebadf)
      }
  
@@ -1583,8 +1638,7 @@ index 4649d8c..d8cbdca 100644
 +        let info = get_file_info_by_handle(entry).map_err(win_err_to_linux)?;
 +        let tag = if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 +            info.ReparseTag
-         } else {
--            open_handle(&data.get_path(), flags)
++        } else {
 +            0
 +        };
 +        if is_symlink_tag(tag) {
@@ -1594,7 +1648,8 @@ index 4649d8c..d8cbdca 100644
 +            && to < from
 +        {
 +            check_symlinks_below(entry, to + 1)
-+        } else {
+         } else {
+-            open_handle(&data.get_path(), flags)
 +            Ok(())
 +        }
 +    }
@@ -1820,7 +1875,7 @@ index 4649d8c..d8cbdca 100644
      }
  
      /// Point the cached paths a rename moved from `old` to `new` at their new
-@@ -1671,12 +2833,13 @@ impl PassthroughFs {
+@@ -1671,12 +2875,13 @@ impl PassthroughFs {
          let override_stat = Some(match stored {
              Stored::Known(stat) => stat,
              Stored::Unknown => {
@@ -1835,7 +1890,7 @@ index 4649d8c..d8cbdca 100644
              info,
              data.inode,
              handle,
-@@ -1693,17 +2856,19 @@ impl PassthroughFs {
+@@ -1693,17 +2898,19 @@ impl PassthroughFs {
              return;
          }
  
@@ -1862,7 +1917,7 @@ index 4649d8c..d8cbdca 100644
              && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
          {
              error!("drop privileges for inode {}: {e}", data.inode);
-@@ -1738,23 +2903,45 @@ impl PassthroughFs {
+@@ -1738,23 +2945,46 @@ impl PassthroughFs {
              });
          }
          let parent_data = self.inode_data(parent)?;
@@ -1870,7 +1925,9 @@ index 4649d8c..d8cbdca 100644
 +        let dir = self.open_dir(&parent_data)?;
 +        self.lookup_in(ctx, parent, &parent_data, &dir, name)
 +    }
-+
+ 
+-        // A child of a mount point needs a handle to learn its volume, and a symlink one to
+-        // read its target.
 +    /// `do_lookup` of `name`, neither `.` nor `..`, in the directory `parent`, open as `dir`.
 +    fn lookup_in(
 +        &self,
@@ -1882,11 +1939,10 @@ index 4649d8c..d8cbdca 100644
 +    ) -> io::Result<Entry> {
 +        // Looked up relative to the parent by handle (`open_dir`, checked): no cached path a
 +        // rename may have pointed elsewhere is followed. `child_path` is only the cache key.
++        check_child_name(dir.as_raw(), name)
++            .map_err(|refused| refused_lookup(dir.as_raw(), name, refused))?;
 +        let child_path = joined_path(parent_data.get_path().as_path(), name)?;
-+        check_child_name(dir.as_raw(), name)?;
- 
--        // A child of a mount point needs a handle to learn its volume, and a symlink one to
--        // read its target.
++
 +        // A child of a mount point needs a handle to learn its volume, one of a volume with
 +        // 128-bit IDs to learn its ID, and a symlink one to read its target.
          if !parent_data.is_mount_point
@@ -1914,7 +1970,7 @@ index 4649d8c..d8cbdca 100644
              );
          }
  
-@@ -1763,20 +2950,23 @@ impl PassthroughFs {
+@@ -1763,20 +2993,23 @@ impl PassthroughFs {
              create_disposition: FILE_OPEN,
              create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
          };
@@ -1941,7 +1997,7 @@ index 4649d8c..d8cbdca 100644
      fn entry_from_handle(
          &self,
          ctx: &Context,
-@@ -1785,6 +2975,7 @@ impl PassthroughFs {
+@@ -1785,6 +3018,7 @@ impl PassthroughFs {
          child_path: &Path,
          handle: HANDLE,
          known_override: Option<OverrideStat>,
@@ -1949,7 +2005,7 @@ index 4649d8c..d8cbdca 100644
      ) -> io::Result<Entry> {
          let file_info = get_file_info_by_handle(handle).map_err(win_err_to_linux)?;
          let volume_serial = if parent_data.is_mount_point {
-@@ -1794,15 +2985,22 @@ impl PassthroughFs {
+@@ -1794,15 +3028,22 @@ impl PassthroughFs {
          } else {
              parent_data.volume_serial
          };
@@ -1973,7 +2029,7 @@ index 4649d8c..d8cbdca 100644
          )
      }
  
-@@ -1815,14 +3013,20 @@ impl PassthroughFs {
+@@ -1815,14 +3056,20 @@ impl PassthroughFs {
          parent_data: &InodeData,
          child_path: &Path,
          file_info: &FileInfo,
@@ -1998,7 +2054,7 @@ index 4649d8c..d8cbdca 100644
  
          let data = {
              let handle_existing = |existing: &Arc<InodeData>| {
-@@ -1849,7 +3053,7 @@ impl PassthroughFs {
+@@ -1849,7 +3096,7 @@ impl PassthroughFs {
                      let data = Arc::new(InodeData {
                          inode,
                          parent_inode: parent,
@@ -2007,7 +2063,7 @@ index 4649d8c..d8cbdca 100644
                          volume_serial,
                          is_mount_point: file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
                              != 0
-@@ -1909,7 +3113,6 @@ impl PassthroughFs {
+@@ -1909,7 +3156,6 @@ impl PassthroughFs {
          handle: Option<Handle>,
      ) -> io::Result<(stat64, Duration)> {
          let data = self.inode_data(inode)?;
@@ -2015,7 +2071,7 @@ index 4649d8c..d8cbdca 100644
  
          let (raw_h, _guard) = match handle.and_then(as_file_handle) {
              Some(h) => (h as HANDLE, None),
-@@ -1917,25 +3120,19 @@ impl PassthroughFs {
+@@ -1917,25 +3163,19 @@ impl PassthroughFs {
                  (guard.as_raw(), Some(guard))
              }
              _ => {
@@ -2054,7 +2110,7 @@ index 4649d8c..d8cbdca 100644
              }
          };
  
-@@ -2117,71 +3314,22 @@ impl PassthroughFs {
+@@ -2117,80 +3357,31 @@ impl PassthroughFs {
              type_: DT_DIR,
          });
  
@@ -2085,7 +2141,16 @@ index 4649d8c..d8cbdca 100644
 +                DT_REG
              };
 -            first = false;
--
++            entries.push(CachedDirEntry {
++                ino: entry.file_id,
++                name: OsString::from_wide(&entry.name)
++                    .to_string_lossy()
++                    .into_owned()
++                    .into_bytes(),
++                type_,
++            });
++        }
+ 
 -            if status == STATUS_NO_MORE_FILES {
 -                break;
 -            }
@@ -2130,18 +2195,26 @@ index 4649d8c..d8cbdca 100644
 -                }
 -                offset += entry.NextEntryOffset as usize;
 -            }
-+            entries.push(CachedDirEntry {
-+                ino: entry.file_id,
-+                name: OsString::from_wide(&entry.name)
-+                    .to_string_lossy()
-+                    .into_owned()
-+                    .into_bytes(),
-+                type_,
-+            });
-         }
+-        }
+-
+-        self.dir_caches
+-            .write()
+-            .unwrap()
+-            .insert(handle, Mutex::new(entries));
+-        Ok(())
+-    }
+-}
++        self.dir_caches
++            .write()
++            .unwrap()
++            .insert(handle, Mutex::new(entries));
++        Ok(())
++    }
++}
  
-         self.dir_caches
-@@ -2198,17 +3346,19 @@ impl FileSystem for PassthroughFs {
+ impl FileSystem for PassthroughFs {
+     type Inode = Inode;
+@@ -2198,17 +3389,19 @@ impl FileSystem for PassthroughFs {
  
      fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
          let root_path = verbatim(&self.cfg.root_dir);
@@ -2164,7 +2237,7 @@ index 4649d8c..d8cbdca 100644
              volume_serial: self.root_volume_serial,
          };
  
-@@ -2219,7 +3369,7 @@ impl FileSystem for PassthroughFs {
+@@ -2219,7 +3412,7 @@ impl FileSystem for PassthroughFs {
              Arc::new(InodeData {
                  inode: fuse::ROOT_ID,
                  parent_inode: fuse::ROOT_ID,
@@ -2173,7 +2246,7 @@ index 4649d8c..d8cbdca 100644
                  volume_serial: self.root_volume_serial,
                  // openat() refuses a reparse point as the shared root.
                  is_mount_point: false,
-@@ -2362,40 +3512,35 @@ impl FileSystem for PassthroughFs {
+@@ -2362,40 +3555,35 @@ impl FileSystem for PassthroughFs {
          }
  
          let parent_data = self.inode_data(parent)?;
@@ -2239,7 +2312,7 @@ index 4649d8c..d8cbdca 100644
                      (
                          Some(ctx.uid),
                          Some(ctx.gid),
-@@ -2405,9 +3550,7 @@ impl FileSystem for PassthroughFs {
+@@ -2405,9 +3593,7 @@ impl FileSystem for PassthroughFs {
                  )?;
              }
              _ => {
@@ -2250,7 +2323,7 @@ index 4649d8c..d8cbdca 100644
                      (None, None, Some(libc::S_IFDIR as u32 | dir_mode)),
                      None,
                  ) {
-@@ -2421,10 +3564,11 @@ impl FileSystem for PassthroughFs {
+@@ -2421,10 +3607,11 @@ impl FileSystem for PassthroughFs {
              parent,
              &parent_data,
              &child_path,
@@ -2264,7 +2337,7 @@ index 4649d8c..d8cbdca 100644
          Ok(entry)
      }
  
-@@ -2520,12 +3664,20 @@ impl FileSystem for PassthroughFs {
+@@ -2520,12 +3707,20 @@ impl FileSystem for PassthroughFs {
          let entries = caches.get(&handle).ok_or_else(ebadf)?;
          let entries = entries.lock().unwrap();
  
@@ -2286,7 +2359,7 @@ index 4649d8c..d8cbdca 100644
                  Ok(e) => e,
                  Err(_) => continue,
              };
-@@ -2564,7 +3716,9 @@ impl FileSystem for PassthroughFs {
+@@ -2564,7 +3759,9 @@ impl FileSystem for PassthroughFs {
          valid: SetattrValid,
      ) -> io::Result<(stat64, Duration)> {
          let data = self.inode_data(inode)?;
@@ -2297,7 +2370,7 @@ index 4649d8c..d8cbdca 100644
  
          let mut mode_writable: Option<bool> = None;
          let mut known_override: Option<OverrideStat> = None;
-@@ -2578,9 +3732,11 @@ impl FileSystem for PassthroughFs {
+@@ -2578,9 +3775,11 @@ impl FileSystem for PassthroughFs {
                  if valid.contains(SetattrValid::MODE) {
                      mode_writable = Some((attr.st_mode & 0o200) != 0);
                      let mode = attr.st_mode & !0o7000;
@@ -2311,7 +2384,7 @@ index 4649d8c..d8cbdca 100644
                      }
                  }
              }
-@@ -2596,8 +3752,10 @@ impl FileSystem for PassthroughFs {
+@@ -2596,8 +3795,10 @@ impl FileSystem for PassthroughFs {
                  if valid.intersects(SetattrValid::MODE | SetattrValid::UID | SetattrValid::GID)
                      || needs_suid_clear
                  {
@@ -2323,7 +2396,7 @@ index 4649d8c..d8cbdca 100644
  
                      let mut override_changed = false;
  
-@@ -2635,10 +3793,10 @@ impl FileSystem for PassthroughFs {
+@@ -2635,10 +3836,10 @@ impl FileSystem for PassthroughFs {
                          if needs_suid_clear {
                              values.push((KRUN_CAP_EA, Vec::new()));
                          }
@@ -2336,7 +2409,7 @@ index 4649d8c..d8cbdca 100644
                          && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
                      {
                          return Err(win_err_to_linux(e));
-@@ -2727,7 +3885,9 @@ impl FileSystem for PassthroughFs {
+@@ -2727,7 +3928,9 @@ impl FileSystem for PassthroughFs {
                      if owned_handle.is_none()
                          && e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) =>
                  {
@@ -2347,7 +2420,7 @@ index 4649d8c..d8cbdca 100644
                      set_file_basic_info(guard.as_raw(), new_attrs, atime, mtime)
                  }
                  res => res,
-@@ -2760,46 +3920,24 @@ impl FileSystem for PassthroughFs {
+@@ -2760,46 +3963,24 @@ impl FileSystem for PassthroughFs {
      }
  
      fn readlink(&self, _ctx: Context, inode: Inode) -> io::Result<Vec<u8>> {
@@ -2408,7 +2481,7 @@ index 4649d8c..d8cbdca 100644
      }
  
      /*
-@@ -2827,33 +3965,68 @@ impl FileSystem for PassthroughFs {
+@@ -2827,33 +4008,68 @@ impl FileSystem for PassthroughFs {
              check_secctx(extensions.secctx.as_ref())?;
          }
  
@@ -2496,7 +2569,7 @@ index 4649d8c..d8cbdca 100644
          Ok(entry)
      }
  
-@@ -2872,54 +4045,45 @@ impl FileSystem for PassthroughFs {
+@@ -2872,54 +4088,45 @@ impl FileSystem for PassthroughFs {
          }
  
          let parent_data = self.inode_data(parent)?;
@@ -2577,7 +2650,7 @@ index 4649d8c..d8cbdca 100644
                      (None, None, Some(node_mode & 0o777)),
                      None,
                  ) {
-@@ -2933,10 +4097,11 @@ impl FileSystem for PassthroughFs {
+@@ -2933,10 +4140,11 @@ impl FileSystem for PassthroughFs {
              parent,
              &parent_data,
              &child_path,
@@ -2591,7 +2664,7 @@ index 4649d8c..d8cbdca 100644
          Ok(entry)
      }
  
-@@ -2963,15 +4128,22 @@ impl FileSystem for PassthroughFs {
+@@ -2963,15 +4171,22 @@ impl FileSystem for PassthroughFs {
                  parent_g.as_raw(),
                  name,
                  &OpenFlags {
@@ -2618,7 +2691,7 @@ index 4649d8c..d8cbdca 100644
  
          set_delete_disposition(child_g.as_raw()).map_err(win_err_to_linux)
      }
-@@ -2985,41 +4157,69 @@ impl FileSystem for PassthroughFs {
+@@ -2985,41 +4200,69 @@ impl FileSystem for PassthroughFs {
          newname: &CStr,
          flags: u32,
      ) -> io::Result<()> {
@@ -2714,7 +2787,7 @@ index 4649d8c..d8cbdca 100644
          self.update_paths_after_rename(&[(&old_path, &new_path)]);
          Ok(())
      }
-@@ -3031,14 +4231,37 @@ impl FileSystem for PassthroughFs {
+@@ -3031,14 +4274,37 @@ impl FileSystem for PassthroughFs {
          newparent: Inode,
          newname: &CStr,
      ) -> io::Result<Entry> {
@@ -2760,7 +2833,7 @@ index 4649d8c..d8cbdca 100644
          self.do_lookup(&ctx, newparent, newname)
      }
  
-@@ -3082,11 +4305,19 @@ impl FileSystem for PassthroughFs {
+@@ -3082,11 +4348,19 @@ impl FileSystem for PassthroughFs {
          }
  
          let parent_data = self.inode_data(parent)?;
@@ -2782,7 +2855,7 @@ index 4649d8c..d8cbdca 100644
          // The entry of a created file is built from this handle's metadata, and the
          // metadata of a new one is written through it.
          oflags.desired_access |= FILE_READ_ATTRIBUTES;
-@@ -3097,7 +4328,16 @@ impl FileSystem for PassthroughFs {
+@@ -3097,7 +4371,16 @@ impl FileSystem for PassthroughFs {
          // the metadata: a writable open keeps FILE_WRITE_EA through GENERIC_WRITE, and one
          // with O_EXCL can only create the file, whose metadata it could then not store.
          let may_retry = (flags as i32 & 0b11) == 0 && (flags as i32 & LINUX_O_EXCL) == 0;
@@ -2800,7 +2873,7 @@ index 4649d8c..d8cbdca 100644
              Ok(opened) => opened,
              // The host may let the guest only read an existing entry, in which case it
              // cannot carry the metadata this handle was opened to write.
-@@ -3107,44 +4347,55 @@ impl FileSystem for PassthroughFs {
+@@ -3107,44 +4390,55 @@ impl FileSystem for PassthroughFs {
                      && oflags.desired_access & FILE_WRITE_EA != 0 =>
              {
                  oflags.desired_access &= !FILE_WRITE_EA;
@@ -2872,7 +2945,7 @@ index 4649d8c..d8cbdca 100644
          } else {
              // An existing name may be a symlink, in which case `h` refers to
              // its target while the entry must describe the link itself.
-@@ -3157,8 +4408,7 @@ impl FileSystem for PassthroughFs {
+@@ -3157,8 +4451,7 @@ impl FileSystem for PassthroughFs {
              }
              entry
          };
@@ -2882,7 +2955,7 @@ index 4649d8c..d8cbdca 100644
  
          let mut opts = OpenOptions::empty();
          match self.cfg.cache_policy {
-@@ -3352,7 +4602,7 @@ impl FileSystem for PassthroughFs {
+@@ -3352,7 +4645,7 @@ impl FileSystem for PassthroughFs {
          value: &[u8],
          flags: u32,
      ) -> io::Result<()> {
@@ -2891,7 +2964,7 @@ index 4649d8c..d8cbdca 100644
              return Err(enosys());
          }
  
-@@ -3369,9 +4619,8 @@ impl FileSystem for PassthroughFs {
+@@ -3369,9 +4662,8 @@ impl FileSystem for PassthroughFs {
          }
  
          let data = self.inode_data(inode)?;
@@ -2902,7 +2975,7 @@ index 4649d8c..d8cbdca 100644
          let mut xattrs =
              parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
  
-@@ -3402,15 +4651,14 @@ impl FileSystem for PassthroughFs {
+@@ -3402,15 +4694,14 @@ impl FileSystem for PassthroughFs {
          name: &CStr,
          size: u32,
      ) -> io::Result<GetxattrReply> {
@@ -2920,7 +2993,7 @@ index 4649d8c..d8cbdca 100644
  
          let value = if is_reserved_xattr(name) {
              let cap = query_ea(h.as_raw(), KRUN_CAP_EA).map_err(win_err_to_linux)?;
-@@ -3437,13 +4685,12 @@ impl FileSystem for PassthroughFs {
+@@ -3437,13 +4728,12 @@ impl FileSystem for PassthroughFs {
      }
  
      fn listxattr(&self, _ctx: Context, inode: Inode, size: u32) -> io::Result<ListxattrReply> {
@@ -2936,7 +3009,7 @@ index 4649d8c..d8cbdca 100644
          let eas = query_eas(h.as_raw(), &[KRUN_XATTR_EA, KRUN_CAP_EA]).map_err(win_err_to_linux)?;
          let find = |name: &[u8]| {
              eas.iter()
-@@ -3473,7 +4720,7 @@ impl FileSystem for PassthroughFs {
+@@ -3473,7 +4763,7 @@ impl FileSystem for PassthroughFs {
      }
  
      fn removexattr(&self, _ctx: Context, inode: Inode, name: &CStr) -> io::Result<()> {
@@ -2945,7 +3018,7 @@ index 4649d8c..d8cbdca 100644
              return Err(enosys());
          }
  
-@@ -3484,9 +4731,8 @@ impl FileSystem for PassthroughFs {
+@@ -3484,9 +4774,8 @@ impl FileSystem for PassthroughFs {
          }
  
          let data = self.inode_data(inode)?;
@@ -2956,7 +3029,7 @@ index 4649d8c..d8cbdca 100644
          let mut xattrs =
              parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
          let before = xattrs.len();
-@@ -3681,11 +4927,12 @@ mod tests {
+@@ -3681,11 +4970,12 @@ mod tests {
      use std::env;
      use std::ffi::CString;
      use std::io::{Read, Write};
@@ -2971,7 +3044,7 @@ index 4649d8c..d8cbdca 100644
  
      use super::*;
  
-@@ -3695,6 +4942,39 @@ mod tests {
+@@ -3695,6 +4985,39 @@ mod tests {
          pid: 0,
      };
  
@@ -3011,7 +3084,7 @@ index 4649d8c..d8cbdca 100644
      /// A shared directory holding one entry, with a file beside the share that no name
      /// of an entry can reach. Taken down with everything under it when a test ends.
      struct Share {
-@@ -3733,6 +5013,19 @@ mod tests {
+@@ -3733,6 +5056,19 @@ mod tests {
              fs.init(FsOptions::empty()).unwrap();
              fs
          }
@@ -3031,7 +3104,7 @@ index 4649d8c..d8cbdca 100644
      }
  
      impl Drop for Share {
-@@ -3821,8 +5114,12 @@ mod tests {
+@@ -3821,8 +5157,12 @@ mod tests {
              .unwrap();
      }
  
@@ -3045,14 +3118,25 @@ index 4649d8c..d8cbdca 100644
      }
  
      fn refused(result: io::Result<impl Sized>, expected: io::Error, what: &str) {
-@@ -3847,6 +5144,269 @@ mod tests {
+@@ -3847,85 +5187,420 @@ mod tests {
          assert!(check_name(c"a").is_ok());
      }
  
 +    /// A name longer than NTFS's 255 UTF-16 units is refused, and no text's length wraps
 +    /// around in a UNICODE_STRING to name something shorter: `CON` and 32,768 more units are
 +    /// 65,542 bytes, 6 in 16 bits.
-+    #[test]
+     #[test]
+-    fn a_symlink_target_outside_the_share_is_refused() {
+-        for (target, depth) in [
+-            (c"/etc/passwd", 2),
+-            (c"..", 0),
+-            (c"../x", 0),
+-            (c"a/../../x", 0),
+-            (c"../../x", 1),
+-            (c"a\\b", 0),
+-            (c"C:x", 0),
+-            (c".../../x", 1),
+-            (c"a/.. /x", 1),
 +    fn a_name_too_long_for_ntfs_is_refused_never_cut() {
 +        let name = |text: String| CString::new(text).unwrap();
 +        assert!(check_name(&name("a".repeat(255))).is_ok());
@@ -3070,7 +3154,7 @@ index 4649d8c..d8cbdca 100644
 +        assert_eq!((us.Length, us.MaximumLength), (65_532, 65_534));
 +        let share = Share::new("long-name");
 +        let fs = share.served();
-+        assert!(fs.lookup(CTX, fuse::ROOT_ID, &wraps).is_err());
++        refused(fs.lookup(CTX, fuse::ROOT_ID, &wraps), einval(), "a name cut short");
 +        assert!(query_by_name(ptr::null_mut(), &wraps).is_err());
 +    }
 +
@@ -3115,10 +3199,20 @@ index 4649d8c..d8cbdca 100644
 +            "a\u{1}",
 +            "a\tb",
 +            "a\u{1f}",
-+        ] {
+         ] {
+-            assert!(
+-                check_symlink_target(target, depth).is_err(),
+-                "{target:?} at depth {depth}"
+-            );
 +            let c = CString::new(name).unwrap();
 +            assert!(check_name(&c).is_err(), "{name:?}");
-+        }
+         }
+-        for (target, depth) in [
+-            (c"x", 0),
+-            (c"./a//b/", 0),
+-            (c"a/../x", 0),
+-            (c"..", 1),
+-            (c"../../x", 2),
 +        for name in [
 +            "a",
 +            ".bashrc",
@@ -3134,7 +3228,11 @@ index 4649d8c..d8cbdca 100644
 +            "\u{fc}n\u{ef}c\u{f8}d\u{e9}",
 +            "\u{65e5}\u{672c}",
 +            "x\u{1f600}",
-+        ] {
+         ] {
+-            assert!(
+-                check_symlink_target(target, depth).is_ok(),
+-                "{target:?} at depth {depth}"
+-            );
 +            let c = CString::new(name).unwrap();
 +            assert!(check_name(&c).is_ok(), "{name:?}");
 +        }
@@ -3142,10 +3240,23 @@ index 4649d8c..d8cbdca 100644
 +        for bytes in [&b"a\xff\0"[..], b"\xc3\0", b"\xed\xa0\x80\0"] {
 +            let c = CStr::from_bytes_with_nul(bytes).unwrap();
 +            assert!(check_name(c).is_err(), "{bytes:?}");
-+        }
-+    }
-+
-+    #[test]
+         }
+     }
+ 
+     #[test]
+-    fn a_lookup_stays_within_the_shared_directory() {
+-        let share = Share::new("lookup");
+-        let fs = share.served();
+-
+-        refused(
+-            fs.lookup(CTX, fuse::ROOT_ID, c"sub\\inside.txt"),
+-            einval(),
+-            "a separator in a name reached an entry of another directory",
+-        );
+-        refused(
+-            fs.lookup(CTX, fuse::ROOT_ID, &name_of(&share.outside)),
+-            einval(),
+-            "a name spelling a host path reached a file outside the share",
 +    fn short_name_shapes_are_told_apart() {
 +        for name in [
 +            "LONGLO~1.TXT",
@@ -3169,9 +3280,23 @@ index 4649d8c..d8cbdca 100644
 +        assert!(
 +            may_be_short_name("~"),
 +            "a bare ~ is checked too (it costs one open)"
-+        );
-+    }
-+
+         );
+     }
+ 
+-    #[test]
+-    fn an_unlink_stays_within_the_directory_it_names() {
+-        let share = Share::new("unlink");
+-        let fs = share.served();
+-
+-        refused(
+-            fs.unlink(CTX, fuse::ROOT_ID, c"sub\\inside.txt"),
+-            einval(),
+-            "a separator in a name removed an entry of another directory",
+-        );
+-        assert_eq!(
+-            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
+-            b"shared"
+-        );
 +    /// The short name of `path` NTFS made, if it made one (8.3 names are off on some volumes).
 +    fn short_name_of(path: &Path) -> Option<String> {
 +        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
@@ -3186,11 +3311,13 @@ index 4649d8c..d8cbdca 100644
 +        let leaf = short.rsplit('\\').next()?.to_owned();
 +        let long = path.file_name()?.to_str()?;
 +        (!leaf.eq_ignore_ascii_case(long)).then_some(leaf)
-+    }
-+
+     }
+ 
 +    /// An entry is never reached by the short name NTFS made for it: not looked up, unlinked,
 +    /// renamed, replaced, linked over or made again. A literal name with a `~` still works.
-+    #[test]
+     #[test]
+-    fn a_create_stays_within_the_shared_directory() {
+-        let share = Share::new("create");
 +    fn a_short_name_never_reaches_the_long_named_entry() {
 +        let share = Share::new("short-name");
 +        let long = share.root.join("longlongname.txt");
@@ -3198,8 +3325,17 @@ index 4649d8c..d8cbdca 100644
 +        fs::create_dir(share.root.join("longlongdirectory")).unwrap();
 +        fs::write(share.root.join("foo~1.txt"), b"literal").unwrap();
 +        fs::write(share.root.join("other"), b"other").unwrap();
-+        let fs = share.served();
-+
+         let fs = share.served();
+-        let made = share.base.join("made.txt");
+ 
+-        refused(
+-            fs.create(
+-                CTX,
+-                fuse::ROOT_ID,
+-                &name_of(&made),
+-                0o644,
+-                false,
+-                LINUX_O_CREAT as u32,
 +        let literal = fs
 +            .lookup(CTX, fuse::ROOT_ID, c"foo~1.txt")
 +            .expect("a literal ~ name");
@@ -3220,7 +3356,7 @@ index 4649d8c..d8cbdca 100644
 +        for name in [&short_c, &short_lower] {
 +            refused(
 +                fs.lookup(CTX, fuse::ROOT_ID, name),
-+                einval(),
++                linux(libc::ENOENT),
 +                "a lookup by short name",
 +            );
 +            refused(
@@ -3262,6 +3398,70 @@ index 4649d8c..d8cbdca 100644
 +        // The long names still work.
 +        fs.lookup(CTX, fuse::ROOT_ID, c"longlongname.txt")
 +            .expect("the long name");
++    }
++
++    /// What git may ask about as a revision is ENOENT to a lookup, as any name nothing has: it gives
++    /// up on any other error. Every other name Windows cannot hold is EINVAL: a commit may track
++    /// it, and git would put the deletion of a missing one in the next. Nothing is made, moved or
++    /// linked there under either.
++    #[test]
++    fn a_name_windows_cannot_hold_is_missing_only_where_git_may_mean_a_revision() {
++        let share = Share::new("no-such-name");
++        fs::write(share.root.join("f"), b"f").unwrap();
++        let before = host_names(&share.root);
++        let revisions = [
++            c"HEAD:f", c":f", c"HEAD:aux.c", c"HEAD:what?.md", c"f:", c"f:stream", c"f::$DATA", c"C:",
++            c"f.", c"main...", c"main~1...",
++        ];
++        let tracked = [
++            c"\\", c"sub\\inside.txt", c"a*", c"what?.md", c"<a>", c"a|b", c"a\"b", c"a\x01b", c"f ",
++            c"f .", c"a?...", c"...", c"CON", c"aux", c"aux.c", c"aux...", c"COM1.txt", c"f\xff",
++        ];
++        let long = CString::new("n".repeat(NAME_MOST + 1)).unwrap();
++        let tracked = tracked.into_iter().chain([long.as_c_str()]);
++        for fs in [share.served(), share.served_wide()] {
++            let f = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            let missing = revisions.iter().map(|name| (*name, linux(libc::ENOENT)));
++            for (name, answer) in missing.chain(tracked.clone().map(|name| (name, einval()))) {
++                let root = fuse::ROOT_ID;
++                let ext = Extensions::default;
++                refused(fs.lookup(CTX, root, name), answer, &format!("{name:?}"));
++                let made = fs.create(CTX, root, name, 0o644, false, LINUX_O_CREAT as u32, 0, ext());
++                refused(made, einval(), &format!("create {name:?}"));
++                refused(fs.mkdir(CTX, root, name, 0o755, 0, ext()), einval(), &format!("mkdir {name:?}"));
++                refused(fs.symlink(CTX, c"f", root, name, ext()), einval(), &format!("symlink {name:?}"));
++                refused(fs.link(CTX, f, root, name), einval(), &format!("link {name:?}"));
++                refused(fs.rename(CTX, root, c"f", root, name, 0), einval(), &format!("rename {name:?}"));
++            }
++        }
++        assert_eq!(host_names(&share.root), before);
++        assert_eq!(fs::read(share.root.join("f")).unwrap(), b"f");
++    }
++
++    /// An entry the host holds under a name the guest may not use (`b.`, as WSL or a `\\?\` path
++    /// makes one) is refused, never said to be missing. Gone from the host, one with a trailing
++    /// dot is ENOENT, and `aux.c` refused all the same.
++    #[test]
++    fn an_entry_the_host_holds_under_a_refused_name_is_not_said_to_be_missing() {
++        let share = Share::new("refused-held");
++        let held = ["aux.c", "b.", "c ", "nul"];
++        for name in &held[..3] {
++            fs::write(verbatim(&share.root.join(name)), b"host").unwrap();
++        }
++        fs::create_dir(verbatim(&share.root.join("nul"))).unwrap();
++        for fs in [share.served(), share.served_wide()] {
++            for name in held.into_iter().chain(["AUX.C", "B."]) {
++                let c = CString::new(name).unwrap();
++                refused(fs.lookup(CTX, fuse::ROOT_ID, &c), einval(), name);
++                refused(fs.unlink(CTX, fuse::ROOT_ID, &c), einval(), name);
++            }
++        }
++        for (name, answer) in [("aux.c", einval()), ("b.", linux(libc::ENOENT))] {
++            fs::remove_file(verbatim(&share.root.join(name))).unwrap();
++            let c = CString::new(name).unwrap();
++            refused(share.served().lookup(CTX, fuse::ROOT_ID, &c), answer, "gone");
++        }
++        assert_eq!(host_names(&share.root), ["c ", "nul", "sub"]);
 +    }
 +
 +    fn junction(link: &Path, target: &Path) {
@@ -3312,32 +3512,97 @@ index 4649d8c..d8cbdca 100644
 +        assert_eq!(fs::read(away.join("secret.txt")).unwrap(), b"host secret");
 +    }
 +
-     #[test]
-     fn a_symlink_target_outside_the_share_is_refused() {
-         for (target, depth) in [
-@@ -3859,6 +5419,12 @@ mod tests {
-             (c"C:x", 0),
-             (c".../../x", 1),
-             (c"a/.. /x", 1),
++    #[test]
++    fn a_symlink_target_outside_the_share_is_refused() {
++        for (target, depth) in [
++            (c"/etc/passwd", 2),
++            (c"..", 0),
++            (c"../x", 0),
++            (c"a/../../x", 0),
++            (c"../../x", 1),
++            (c"a\\b", 0),
++            (c"C:x", 0),
++            (c".../../x", 1),
++            (c"a/.. /x", 1),
 +            (c"CON", 0),
 +            (c"a/nul.txt", 0),
 +            (c"a/b./c", 0),
 +            (c"a/b /c", 0),
 +            (c"a*b", 0),
 +            (c"a\x01", 0),
-         ] {
-             assert!(
-                 check_symlink_target(target, depth).is_err(),
-@@ -3877,6 +5443,8 @@ mod tests {
-                 "{target:?} at depth {depth}"
-             );
-         }
++        ] {
++            assert!(
++                check_symlink_target(target, depth).is_err(),
++                "{target:?} at depth {depth}"
++            );
++        }
++        for (target, depth) in [
++            (c"x", 0),
++            (c"./a//b/", 0),
++            (c"a/../x", 0),
++            (c"..", 1),
++            (c"../../x", 2),
++        ] {
++            assert!(
++                check_symlink_target(target, depth).is_ok(),
++                "{target:?} at depth {depth}"
++            );
++        }
 +        let not_utf8 = CStr::from_bytes_with_nul(b"a/\xff\0").unwrap();
 +        assert!(check_symlink_target(not_utf8, 0).is_err());
-     }
- 
-     #[test]
-@@ -3968,6 +5536,16 @@ mod tests {
++    }
++
++    #[test]
++    fn a_lookup_stays_within_the_shared_directory() {
++        let share = Share::new("lookup");
++        let fs = share.served();
++
++        refused(
++            fs.lookup(CTX, fuse::ROOT_ID, c"sub\\inside.txt"),
++            einval(),
++            "a separator in a name reached an entry of another directory",
++        );
++        refused(
++            fs.lookup(CTX, fuse::ROOT_ID, &name_of(&share.outside)),
++            linux(libc::ENOENT),
++            "a name spelling a host path reached a file outside the share",
++        );
++    }
++
++    #[test]
++    fn an_unlink_stays_within_the_directory_it_names() {
++        let share = Share::new("unlink");
++        let fs = share.served();
++
++        refused(
++            fs.unlink(CTX, fuse::ROOT_ID, c"sub\\inside.txt"),
++            einval(),
++            "a separator in a name removed an entry of another directory",
++        );
++        assert_eq!(
++            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
++            b"shared"
++        );
++    }
++
++    #[test]
++    fn a_create_stays_within_the_shared_directory() {
++        let share = Share::new("create");
++        let fs = share.served();
++        let made = share.base.join("made.txt");
++
++        refused(
++            fs.create(
++                CTX,
++                fuse::ROOT_ID,
++                &name_of(&made),
++                0o644,
++                false,
++                LINUX_O_CREAT as u32,
+                 0,
+                 Extensions::default(),
+             ),
+@@ -3968,6 +5643,16 @@ mod tests {
          let fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
          fs.init(FsOptions::empty()).unwrap();
          let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
@@ -3354,7 +3619,7 @@ index 4649d8c..d8cbdca 100644
  
          fs.symlink(CTX, c"../top", sub, c"up", Extensions::default())
              .unwrap();
-@@ -4147,160 +5725,1285 @@ mod tests {
+@@ -4147,87 +5832,59 @@ mod tests {
          names
      }
  
@@ -3368,16 +3633,78 @@ index 4649d8c..d8cbdca 100644
 +        let share = Share::new("trailing-dot");
          fs::write(share.root.join("a"), b"from a").unwrap();
          fs::write(share.root.join("b"), b"from b").unwrap();
-+        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
+-        let fs = share.served();
+-
+-        fs.rename(CTX, fuse::ROOT_ID, c"a", fuse::ROOT_ID, c"b.", 0)
+-            .unwrap();
+-
+-        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+-        assert_eq!(
+-            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+-            b"from a"
+-        );
+-        assert!(!host_names(&share.root).contains(&"a".to_string()));
+-    }
+-
+-    #[test]
+-    fn a_rename_from_a_trailing_dot_name_moves_the_literal_entry() {
+-        let share = Share::new("rename-from-dot");
+-        fs::write(share.root.join("b"), b"from b").unwrap();
+         fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
          let fs = share.served();
 +        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
  
--        fs.rename(CTX, fuse::ROOT_ID, c"a", fuse::ROOT_ID, c"b.", 0)
+-        fs.rename(CTX, fuse::ROOT_ID, c"b.", fuse::ROOT_ID, c"c", 0)
 -            .unwrap();
+-
+-        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+-        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
+-        assert!(!host_names(&share.root).contains(&"b.".to_string()));
+-    }
+-
+-    #[test]
+-    fn a_noreplace_rename_through_a_trailing_dot_keeps_the_sibling() {
+-        let share = Share::new("noreplace-dot");
+-        fs::write(share.root.join("a"), b"from a").unwrap();
+-        fs::write(share.root.join("b"), b"from b").unwrap();
+-        let fs = share.served();
+-
+-        fs.rename(
+-            CTX,
+-            fuse::ROOT_ID,
+-            c"a",
+-            fuse::ROOT_ID,
+-            c"b.",
 +        for flags in [
 +            0,
-+            LINUX_RENAME_NOREPLACE as u32,
-+            LINUX_RENAME_EXCHANGE as u32,
+             LINUX_RENAME_NOREPLACE as u32,
+-        )
+-        .unwrap();
+-
+-        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+-        assert_eq!(
+-            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+-            b"from a"
+-        );
+-    }
+-
+-    #[test]
+-    fn an_exchange_through_a_trailing_dot_swaps_the_literal_entries() {
+-        let share = Share::new("exchange-dot");
+-        fs::write(share.root.join("b"), b"victim b").unwrap();
+-        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
+-        fs::write(share.root.join("c"), b"from c").unwrap();
+-        let fs = share.served();
+-
+-        fs.rename(
+-            CTX,
+-            fuse::ROOT_ID,
+-            c"b.",
+-            fuse::ROOT_ID,
+-            c"c",
+             LINUX_RENAME_EXCHANGE as u32,
+-        )
+-        .unwrap();
 +        ] {
 +            for name in [c"b.", c"b ", c"b. "] {
 +                refused(
@@ -3400,100 +3727,31 @@ index 4649d8c..d8cbdca 100644
 +        refused(
 +            fs.lookup(CTX, fuse::ROOT_ID, c"b."),
 +            einval(),
-+            "a lookup of a trailing dot",
++            "a lookup of the literal trailing dot the host made",
++        );
++        refused(
++            fs.lookup(CTX, fuse::ROOT_ID, c"a."),
++            linux(libc::ENOENT),
++            "a lookup of a trailing dot nothing has",
 +        );
  
+-        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"victim b");
 +        assert_eq!(fs::read(share.root.join("a")).unwrap(), b"from a");
-         assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
++        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
          assert_eq!(
              fs::read(verbatim(&share.root.join("b."))).unwrap(),
--            b"from a"
+-            b"from c"
 +            b"from b dot"
          );
--        assert!(!host_names(&share.root).contains(&"a".to_string()));
+-        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
 +        assert!(!host_names(&share.root).contains(&"c".to_string()));
      }
  
      #[test]
--    fn a_rename_from_a_trailing_dot_name_moves_the_literal_entry() {
--        let share = Share::new("rename-from-dot");
--        fs::write(share.root.join("b"), b"from b").unwrap();
--        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
-+    fn a_rename_moves_the_cached_paths_of_the_entry_and_its_children() {
-+        let share = Share::new("rename-cached-path");
-         let fs = share.served();
-+        let file = inside(&fs);
-+        fs.setxattr(CTX, file, c"user.keep", b"kept", 0).unwrap();
- 
--        fs.rename(CTX, fuse::ROOT_ID, c"b.", fuse::ROOT_ID, c"c", 0)
-+        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0)
-             .unwrap();
- 
--        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
--        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
--        assert!(!host_names(&share.root).contains(&"b.".to_string()));
--    }
--
-+        assert_eq!(
-+            xattr(&fs, file, c"user.keep").as_deref(),
-+            Some(b"kept".as_slice())
-+        );
-+
-+        let mut attr: stat64 = unsafe { mem::zeroed() };
-+        attr.st_mode = S_IFREG as u32 | 0o600;
-+        fs.setattr(CTX, file, attr, None, SetattrValid::MODE)
-+            .unwrap();
-+        assert_eq!(
-+            fs.getattr(CTX, file, None).unwrap().0.st_mode & 0o777,
-+            0o600
-+        );
-+    }
-+
-     #[test]
--    fn a_noreplace_rename_through_a_trailing_dot_keeps_the_sibling() {
--        let share = Share::new("noreplace-dot");
-+    fn an_exchange_moves_both_cached_paths() {
-+        let share = Share::new("exchange-cached-path");
-         fs::write(share.root.join("a"), b"from a").unwrap();
-         fs::write(share.root.join("b"), b"from b").unwrap();
-         let fs = share.served();
-+        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
-+        let b = fs.lookup(CTX, fuse::ROOT_ID, c"b").unwrap().inode;
-+        fs.setxattr(CTX, a, c"user.which", b"a", 0).unwrap();
-+        fs.setxattr(CTX, b, c"user.which", b"b", 0).unwrap();
- 
-         fs.rename(
-             CTX,
-             fuse::ROOT_ID,
-             c"a",
-             fuse::ROOT_ID,
--            c"b.",
--            LINUX_RENAME_NOREPLACE as u32,
-+            c"b",
-+            LINUX_RENAME_EXCHANGE as u32,
-         )
-         .unwrap();
- 
--        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
-         assert_eq!(
--            fs::read(verbatim(&share.root.join("b."))).unwrap(),
--            b"from a"
-+            xattr(&fs, a, c"user.which").as_deref(),
-+            Some(b"a".as_slice())
-+        );
-+        assert_eq!(
-+            xattr(&fs, b, c"user.which").as_deref(),
-+            Some(b"b".as_slice())
+@@ -4286,23 +5943,1181 @@ mod tests {
          );
      }
  
--    #[test]
--    fn an_exchange_through_a_trailing_dot_swaps_the_literal_entries() {
--        let share = Share::new("exchange-dot");
--        fs::write(share.root.join("b"), b"victim b").unwrap();
--        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
--        fs::write(share.root.join("c"), b"from c").unwrap();
--        let fs = share.served();
 +    /// A host file symlink in the share, or None when this user may not make one.
 +    fn host_symlink(target: &Path, link: &Path) -> Option<()> {
 +        match symlink_file(target, link) {
@@ -3505,35 +3763,35 @@ index 4649d8c..d8cbdca 100644
 +            Err(e) => panic!("symlink_file: {e}"),
 +        }
 +    }
- 
--        fs.rename(
++
 +    fn create_named(fs: &PassthroughFs, name: &CStr, flags: i32) -> io::Result<Entry> {
 +        fs.create(
-             CTX,
-             fuse::ROOT_ID,
--            c"b.",
--            fuse::ROOT_ID,
--            c"c",
--            LINUX_RENAME_EXCHANGE as u32,
++            CTX,
++            fuse::ROOT_ID,
 +            name,
 +            0o644,
 +            false,
 +            flags as u32,
 +            0o022,
 +            Extensions::default(),
-         )
++        )
 +        .map(|(entry, _, _)| entry)
 +    }
 +
 +    /// A create through a host link to a file outside the share neither opens, truncates
 +    /// nor hands over that file, with O_TRUNC or without.
-+    #[test]
+     #[test]
+-    fn a_link_through_a_trailing_dot_name_keeps_the_sibling() {
+-        let share = Share::new("link-dot");
+-        fs::write(share.root.join("a"), b"from a").unwrap();
+-        fs::write(share.root.join("b"), b"from b").unwrap();
 +    fn a_create_through_a_link_out_of_the_share_leaves_the_host_file_alone() {
 +        let share = Share::new("create-out");
 +        if host_symlink(&share.outside, &share.root.join("cfg")).is_none() {
 +            return;
 +        }
-+        let fs = share.served();
+         let fs = share.served();
+-        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
 +        for flags in [
 +            LINUX_O_CREAT | libc::O_WRONLY,
 +            LINUX_O_CREAT | libc::O_WRONLY | LINUX_O_TRUNC,
@@ -3556,7 +3814,8 @@ index 4649d8c..d8cbdca 100644
 +            "the host's link stays"
 +        );
 +    }
-+
+ 
+-        fs.link(CTX, a, fuse::ROOT_ID, c"b.").unwrap();
 +    /// A create through a host link whose target does not exist makes nothing outside the
 +    /// share (FILE_OPEN_IF would make the target).
 +    #[test]
@@ -3578,7 +3837,11 @@ index 4649d8c..d8cbdca 100644
 +            "the host's link stays"
 +        );
 +    }
-+
+ 
+-        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+-        assert_eq!(
+-            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+-            b"from a"
 +    /// A mkdir through a host junction whose target does not exist makes no folder outside
 +    /// the share.
 +    #[test]
@@ -3605,9 +3868,9 @@ index 4649d8c..d8cbdca 100644
 +        assert!(
 +            fs::symlink_metadata(share.root.join("j")).is_ok(),
 +            "the host's junction stays"
-+        );
-+    }
-+
+         );
+     }
+ 
 +    /// A relative symlink made deep in the share may not be moved up to where its target
 +    /// would lead above the share root; moved where it still stays inside, it is moved.
 +    #[test]
@@ -3779,15 +4042,14 @@ index 4649d8c..d8cbdca 100644
 +            listed.push(String::from_utf8_lossy(dir.name).into_owned());
 +            Ok(1)
 +        })
-         .unwrap();
++        .unwrap();
 +        assert!(listed.iter().any(|name| name == "l"), "{listed:?}");
 +        fs.releasedir(CTX, sub, 0, handle).unwrap();
 +        fs.unlink(CTX, sub, c"l").expect("an unlink of the link");
 +        assert!(fs::symlink_metadata(share.root.join("sub").join("l")).is_err());
 +        assert!(share.root.join("later").is_dir(), "the folder stays");
 +    }
- 
--        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"victim b");
++
 +    /// A symlink to a folder that is there is a directory to NTFS; unlink takes away the link
 +    /// and not the folder. A real folder is not unlink's to take.
 +    #[test]
@@ -3812,39 +4074,30 @@ index 4649d8c..d8cbdca 100644
 +        );
 +        fs.unlink(CTX, fuse::ROOT_ID, c"l").expect("an unlink of the link");
 +        assert!(fs::symlink_metadata(share.root.join("l")).is_err());
-         assert_eq!(
--            fs::read(verbatim(&share.root.join("b."))).unwrap(),
--            b"from c"
++        assert_eq!(
 +            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
 +            b"shared"
-         );
--        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
-     }
- 
++        );
++    }
++
 +    /// An entry whose extended attributes the host keeps from this process still has its
 +    /// attributes read.
-     #[test]
--    fn a_rename_moves_the_cached_paths_of_the_entry_and_its_children() {
--        let share = Share::new("rename-cached-path");
++    #[test]
 +    fn an_entry_whose_extended_attributes_are_denied_is_still_statted() {
 +        let share = Share::new("no-read-ea");
 +        let path = share.root.join("sub").join("inside.txt");
-         let fs = share.served();
--        let file = inside(&fs);
--        fs.setxattr(CTX, file, c"user.keep", b"kept", 0).unwrap();
--
--        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0)
++        let fs = share.served();
 +        let inode = inside(&fs);
 +        let out = process::Command::new("icacls")
 +            .arg(&path)
 +            .args(["/deny", "*S-1-1-0:(REA)"])
 +            .output()
-             .unwrap();
++            .unwrap();
 +        assert!(out.status.success(), "icacls /deny: {out:?}");
 +        assert!(open_for_ea(&path, FILE_READ_EA).is_err(), "the denial holds");
 +        assert_eq!(fs.getattr(CTX, inode, None).unwrap().0.st_size, 6);
 +    }
- 
++
 +    /// A host's absolute symlink reads as the Windows path it names, with `/`.
 +    #[test]
 +    fn an_absolute_symlink_reads_as_its_windows_path() {
@@ -3855,19 +4108,14 @@ index 4649d8c..d8cbdca 100644
 +        }
 +        let fs = share.served();
 +        let link = fs.lookup(CTX, fuse::ROOT_ID, c"abs").unwrap().inode;
-         assert_eq!(
--            xattr(&fs, file, c"user.keep").as_deref(),
--            Some(b"kept".as_slice())
++        assert_eq!(
 +            String::from_utf8(fs.readlink(CTX, link).unwrap()).unwrap(),
 +            target.to_str().unwrap().replace('\\', "/")
-         );
++        );
 +        // Not a link: EINVAL, as readlink(2) says.
 +        refused(fs.readlink(CTX, inside(&fs)), einval(), "a readlink of a file");
 +    }
- 
--        let mut attr: stat64 = unsafe { mem::zeroed() };
--        attr.st_mode = S_IFREG as u32 | 0o600;
--        fs.setattr(CTX, file, attr, None, SetattrValid::MODE)
++
 +    /// R2-a: a file of the share with another hard link outside it (as pnpm's store makes)
 +    /// opens, and so does a create of its name: NTFS may name an entry opened by its ID by
 +    /// either link, which leads nowhere the guest was not given.
@@ -3959,7 +4207,7 @@ index 4649d8c..d8cbdca 100644
 +        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
 +        let b = fs.lookup(CTX, a, c"b").unwrap().inode;
 +        fs.symlink(CTX, c"../../t", b, c"d", Extensions::default())
-             .unwrap();
++            .unwrap();
 +        let d = fs.lookup(CTX, b, c"d").unwrap().inode;
 +        fs::rename(share.root.join("a").join("b"), share.root.join("b")).unwrap();
 +        // The paths cached as a guest's own rename would leave them.
@@ -3987,23 +4235,17 @@ index 4649d8c..d8cbdca 100644
 +                "a create into d (flags {flags:#x})"
 +            );
 +        }
-         assert_eq!(
--            fs.getattr(CTX, file, None).unwrap().0.st_mode & 0o777,
--            0o600
++        assert_eq!(
 +            fs::read_dir(&outside).unwrap().count(),
 +            0,
 +            "nothing was made outside the share"
-         );
++        );
 +        assert_eq!(fs::read(share.root.join("f")).unwrap(), b"guest");
-     }
- 
++    }
++
 +    /// M5: a relative symlink hard-linked into another directory is held to where it then
 +    /// leads, as a rename is.
-     #[test]
--    fn an_exchange_moves_both_cached_paths() {
--        let share = Share::new("exchange-cached-path");
--        fs::write(share.root.join("a"), b"from a").unwrap();
--        fs::write(share.root.join("b"), b"from b").unwrap();
++    #[test]
 +    fn a_relative_symlink_is_not_linked_to_where_it_leads_out() {
 +        let share = Share::new("link-symlink");
 +        fs::create_dir_all(share.root.join("a")).unwrap();
@@ -4011,11 +4253,8 @@ index 4649d8c..d8cbdca 100644
 +        if host_symlink(&share.root.join("top"), &share.base.join("probe")).is_none() {
 +            return;
 +        }
-         let fs = share.served();
-         let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
--        let b = fs.lookup(CTX, fuse::ROOT_ID, c"b").unwrap().inode;
--        fs.setxattr(CTX, a, c"user.which", b"a", 0).unwrap();
--        fs.setxattr(CTX, b, c"user.which", b"b", 0).unwrap();
++        let fs = share.served();
++        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
 +        fs.symlink(CTX, c"../top", a, c"l", Extensions::default())
 +            .unwrap();
 +        let l = fs.lookup(CTX, a, c"l").unwrap().inode;
@@ -4034,14 +4273,7 @@ index 4649d8c..d8cbdca 100644
 +            "the link itself is linked, not what it names"
 +        );
 +    }
- 
--        fs.rename(
--            CTX,
--            fuse::ROOT_ID,
--            c"a",
--            fuse::ROOT_ID,
--            c"b",
--            LINUX_RENAME_EXCHANGE as u32,
++
 +    /// M3: a create through a guest's dangling relative symlink whose target stays in the
 +    /// share makes that target.
 +    #[test]
@@ -4178,8 +4410,8 @@ index 4649d8c..d8cbdca 100644
 +                create_disposition: FILE_CREATE,
 +                create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
 +            },
-         )
-         .unwrap();
++        )
++        .unwrap();
 +        let probe_h = HandleGuard(h);
 +        let too_big = write_new_metadata(probe_h.as_raw(), (Some(0), Some(0), Some(0o755)), Some(&full))
 +            .expect_err("metadata past the extended attributes' room")
@@ -4255,7 +4487,7 @@ index 4649d8c..d8cbdca 100644
 +            assert!(staged_in(dir).is_empty(), "{:?}", staged_in(dir));
 +        }
 +    }
- 
++
 +    /// An exchange that fails at any of its steps leaves both files under the names they had, and
 +    /// says why; and one that cannot be undone still tries every step back.
 +    #[test]
@@ -4302,12 +4534,10 @@ index 4649d8c..d8cbdca 100644
 +            }
 +        });
 +        assert!(said.is_err());
-         assert_eq!(
--            xattr(&fs, a, c"user.which").as_deref(),
--            Some(b"a".as_slice())
++        assert_eq!(
 +            tried[3..],
 +            [(Swapped::One, Spot::Old), (Swapped::Other, Spot::New)]
-         );
++        );
 +    }
 +
 +    /// Only a name this server gives a link it is making is one it may take away, and only once
@@ -4355,25 +4585,19 @@ index 4649d8c..d8cbdca 100644
 +                .unwrap()
 +        };
 +        link(c"one");
-         assert_eq!(
--            xattr(&fs, b, c"user.which").as_deref(),
--            Some(b"b".as_slice())
++        assert_eq!(
 +            staged_in(&share.root),
 +            [".libkrun-staged-1-1-1", ".libkrun-staged-1-2-1"]
-         );
++        );
 +        assert!(share.root.join("sub").join("inside.txt").is_file(), "not what the link named");
 +        // Looked for once in a folder, however many links it is given.
 +        assert!(nt_symlink("sub", &old(4)));
 +        link(c"two");
 +        assert!(fs::symlink_metadata(old(4)).is_ok());
-     }
- 
++    }
++
 +    /// A listing is read only as far as the file system says it wrote, whatever it holds.
-     #[test]
--    fn a_link_through_a_trailing_dot_name_keeps_the_sibling() {
--        let share = Share::new("link-dot");
--        fs::write(share.root.join("a"), b"from a").unwrap();
--        fs::write(share.root.join("b"), b"from b").unwrap();
++    #[test]
 +    fn a_listing_that_reaches_past_its_end_is_refused() {
 +        const NAME_AT: usize = mem::offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
 +        let entry = |next: u32, name: &str, claimed: u32| {
@@ -4576,8 +4800,7 @@ index 4649d8c..d8cbdca 100644
 +        fs::create_dir_all(share.root.join("empty")).unwrap();
 +        fs::create_dir_all(share.root.join("other")).unwrap();
 +        fs::write(share.root.join("file"), b"file").unwrap();
-         let fs = share.served();
--        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
++        let fs = share.served();
 +        let rename =
 +            |from: &CStr, to: &CStr| fs.rename(CTX, fuse::ROOT_ID, from, fuse::ROOT_ID, to, 0);
 +        refused(rename(c"file", c"empty"), errno(libc::EISDIR), "a file over a folder");
@@ -4597,8 +4820,7 @@ index 4649d8c..d8cbdca 100644
 +        assert!(!share.root.join("other").exists());
 +        assert!(staged_in(&share.root).is_empty());
 +    }
- 
--        fs.link(CTX, a, fuse::ROOT_ID, c"b.").unwrap();
++
 +    /// Two names of one file are both left by a rename of one to the other, as rename(2) leaves
 +    /// them; a name's other letter case is no second name.
 +    #[test]
@@ -4619,11 +4841,7 @@ index 4649d8c..d8cbdca 100644
 +        let names = host_names(&share.root);
 +        assert!(names.contains(&"Y".to_owned()) && !names.contains(&"y".to_owned()), "{names:?}");
 +    }
- 
--        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
--        assert_eq!(
--            fs::read(verbatim(&share.root.join("b."))).unwrap(),
--            b"from a"
++
 +    /// A folder's links are looked for by the names the host gave its entries, one a guest may
 +    /// not spell too.
 +    #[test]
@@ -4642,7 +4860,7 @@ index 4649d8c..d8cbdca 100644
 +            fs.rename(CTX, a, c"c", fuse::ROOT_ID, c"c", 0),
 +            errno(libc::EPERM),
 +            "a folder moved up with a link below an odd name",
-         );
++        );
 +        // Not by its own handle on the tree: no name of it is held after.
 +        fs::remove_dir_all(verbatim(&share.root).join("a")).unwrap();
 +    }
@@ -4717,10 +4935,12 @@ index 4649d8c..d8cbdca 100644
 +        let mine = fs.file_id(x.as_raw(), serial, &info).unwrap();
 +        assert!(fs.is_entry(x.as_raw(), serial, mine));
 +        assert!(!fs.is_entry(x.as_raw(), serial, mine | 1 << 100));
-     }
- 
++    }
++
      /// Set the owner, the times and an xattr of the symlink `link`, then check each landed on
-@@ -4639,7 +7342,10 @@ mod tests {
+     /// the link and left `target`, the entry the link names, as it was.
+     fn a_change_lands_on_the_link(fs: &PassthroughFs, link: Inode, target: &Path) {
+@@ -4639,7 +7454,10 @@ mod tests {
      };
  
      fn stored_lx(path: &Path) -> Option<OverrideStat> {

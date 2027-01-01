@@ -14,14 +14,23 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+
+/// What no other test, in this process or another, names a file with (two
+/// tests side by side can read the same time).
+fn tag() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 fn scratch() -> PathBuf {
     // (A user's own on macOS is too long a path for a socket in it to be named.)
     let temporary = if cfg!(target_os = "macos") { PathBuf::from("/tmp") } else { std::env::temp_dir() };
-    let dir = temporary.join(format!("pill-confine-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temporary.join(format!("pill-confine-{}", tag()));
+    std::fs::create_dir(&dir).unwrap();
     // As pill-node names a folder it shares: resolved, and plainly.
     let real = std::fs::canonicalize(&dir).unwrap();
     real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map_or(real.clone(), PathBuf::from)
@@ -290,10 +299,11 @@ fn whp_here() -> bool {
 
 /// The per-VM SIDs an ACE on `path` names: AppContainers' (S-1-15-2-...,
 /// but the two "all application packages" groups) and restricted runs'
-/// (S-1-9-1551-...). None once the VM is gone.
+/// (S-1-9-1551-...).
 #[cfg(windows)]
 fn container_aces(path: &Path) -> Vec<String> {
     let out = Command::new("icacls").arg(path).output().expect("icacls runs");
+    assert!(out.status.success(), "icacls {}: {out:?}", path.display());
     let text = String::from_utf8_lossy(&out.stdout);
     text.split(|c: char| c.is_whitespace() || c == ':' || c == '*' || c == '(' || c == ')')
         .filter(|w| (w.starts_with("S-1-15-2-") && *w != "S-1-15-2-1" && *w != "S-1-15-2-2") || w.starts_with("S-1-9-1551-"))
@@ -364,9 +374,21 @@ fn run_matrix(whp: bool) -> Matrix {
     assert_eq!(std::fs::read_to_string(outside.join("secret")).unwrap(), "HOSTSECRET");
     assert!(!outside.join("new").exists());
     // Every grant is gone again: no per-VM SID's ACE on any path it had.
-    for path in [image.join("vmlinux"), image.join("rootfs.img"), instance.clone(), instance.join("overlay.img"), instance.join("console.log"), rw.clone(), rw.join("file"), ro.clone(), ro.join("file"), binary()] {
+    for path in [image.join("vmlinux"), image.join("rootfs.img"), instance.clone(), instance.join("overlay.img"), instance.join("console.log"), rw.clone(), rw.join("file"), ro.clone(), ro.join("file")] {
         assert_eq!(container_aces(&path), Vec::<String>::new(), "an ACE left on {}", path.display());
     }
+    // The helper and its DLLs are every VM's: the tests beside this one, and any
+    // VM that runs here, have theirs on them. None of them is this worker's.
+    let own = said["sid"].as_str().expect("the SID the worker's ACEs named").to_owned();
+    for path in [binary(), binary().with_file_name("krun.dll"), binary().with_file_name("libkrunfw.dll")].iter().filter(|path| path.is_file()) {
+        assert!(!container_aces(path).contains(&own), "the worker's ACE left on {}", path.display());
+    }
+    // One that was left would be seen: `container_aces` reads that SID as it is said.
+    let marked = outside.join("marked");
+    write(&marked, "");
+    let granted = Command::new("icacls").arg(&marked).args(["/grant", &format!("*{own}:(R)")]).output().expect("icacls runs");
+    assert!(granted.status.success(), "{granted:?}");
+    assert_eq!(container_aces(&marked), [own], "an ACE of the worker's, put there by the test");
     Matrix { said, _litter: litter }
 }
 
@@ -418,7 +440,7 @@ fn a_hypervisor_confined_vmm_reaches_no_network_profile_or_program() {
     let mut litter = Litter { root: scratch(), files: Vec::new() };
     let (image, instance, rw, ro, _) = folders(&litter.root);
     let profile = PathBuf::from(std::env::var_os("USERPROFILE").expect("a profile"));
-    let tag = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let tag = tag();
     let canary = profile.join(format!("pill-confine-canary-{tag}.txt"));
     let written = profile.join(format!("pill-confine-write-{tag}.txt"));
     litter.files = vec![canary.clone(), written.clone()];
@@ -667,7 +689,7 @@ fn the_vmm_worker_token_holds_against_the_3a_bypass_vectors() {
     let mut litter = Litter { root: scratch(), files: Vec::new() };
     let (image, instance, rw, ro, _) = folders(&litter.root);
     let var = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name}")));
-    let tag = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let tag = tag();
     let in_profile = |what: &str| ["USERPROFILE", "APPDATA", "LOCALAPPDATA"].map(|v| var(v).join(format!("pill-confine-{what}-{tag}.txt")));
     let (canaries, written) = (in_profile("canary"), in_profile("write"));
     litter.files = canaries.iter().chain(&written).cloned().collect();
