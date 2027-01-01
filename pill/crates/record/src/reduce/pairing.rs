@@ -701,7 +701,8 @@ fn on_anothers_word(ctx: &Ctx) -> R<bool> {
 /// one paired since, or on another's word, the notice stays, saying so: else
 /// a program that got in could pair a device, act from it and sign it out
 /// again, and the member would never have been told. So does it on a yes given
-/// in an ask, which keeps no word of the device it was given from.
+/// in an ask, whichever device it was given from: another wrote that change,
+/// and a yes finished as the hub starts again no longer says which.
 pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     let member = ctx.member("device.revoke")?;
     let mut row: Device = ctx.need(a.device.as_str())?;

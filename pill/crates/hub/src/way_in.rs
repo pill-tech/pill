@@ -40,7 +40,7 @@ use pill_gateway::hub::Secret;
 use pill_gateway::trial::{Trial, Trier};
 use pill_proto::ask::ASSISTANT_THROUGH;
 use pill_proto::command::AccountAdd;
-use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, Shown, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, DeviceId, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, Shown, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -395,8 +395,18 @@ impl Told {
 }
 
 /// The command's id, its sender and the command as the record took it, with
-/// the record's answer: what `apply_now` hands on to `after_taken`.
-type Taken = (String, Actor, Command, Result<Applied, Rejected>);
+/// the record's answer and the device it came from ([`device_of`]): what
+/// `apply_now` hands on to `after_taken`.
+type Taken = (String, Actor, Command, Result<Applied, Rejected>, Option<DeviceId>);
+
+/// The member's paired device a command came from, by the token it showed;
+/// none for the hub's local key, and for what came from no device.
+fn device_of(shown: &Shown) -> Option<DeviceId> {
+    match shown {
+        Shown::Device(device) => Some(device.clone()),
+        _ => None,
+    }
+}
 
 /// What `finish_held` does once the setting it applies again as the member
 /// answered: kept by `before_finishing` for `after_finishing`.
@@ -3799,11 +3809,11 @@ impl WayIn {
     /// What `apply_now` does once the record answered: what follows from a
     /// command taken, a yes of an ask finished. Call only through
     /// `after_taken`.
-    async fn after_taken_unboxed(&self, (id, actor, command, applied): Taken) -> Result<Applied, Rejected> {
+    async fn after_taken_unboxed(&self, (id, actor, command, applied, device): Taken) -> Result<Applied, Rejected> {
         match applied {
             // The record has no such command yet.
             Err(Rejected::NotYet { .. }) => built_on_heap(|| self.stand_in(id, actor, command)).await,
-            Ok(applied) if !applied.replayed => self.beside(&id, &actor, command, applied).await,
+            Ok(applied) if !applied.replayed => self.beside(&id, &actor, device.as_ref(), command, applied).await,
             // A send told again is answered by what became of it.
             // `assistant.a2a.reply` stays here for an escalation decided
             // before it stopped sending (its output then a `ChannelSent`):
@@ -3813,10 +3823,10 @@ impl WayIn {
             // Pairing asks the plugin each time: a link shown again is a
             // fresh one, a finish told again waits again, and a cancel told
             // again cancels again.
-            Ok(applied) if matches!(command, Command::ChannelPairStart(_) | Command::ChannelPairFinish(_) | Command::ChannelPairCancel(_)) => self.beside(&id, &actor, command, applied).await,
+            Ok(applied) if matches!(command, Command::ChannelPairStart(_) | Command::ChannelPairFinish(_) | Command::ChannelPairCancel(_)) => self.beside(&id, &actor, device.as_ref(), command, applied).await,
             // An answer told again: a yes the hub has not finished yet is
             // finished now.
-            Ok(applied) if answered_asks(&command).is_some() => self.finish_approved(&actor, &command, applied).await,
+            Ok(applied) if answered_asks(&command).is_some() => self.finish_approved(&actor, device.as_ref(), &command, applied).await,
             other => other,
         }
     }
@@ -4457,6 +4467,7 @@ impl WayIn {
         // the record's too would be held for good (`future_sizes`).
         let holding = built_on_heap(|| hold_named(&envelope.command)).await;
         let (id, actor, mut command) = (envelope.id.to_string(), envelope.actor.clone(), envelope.command.clone());
+        let device = device_of(&envelope.shown);
         let again = told_again_as.map(|told| Envelope { command: told, ..envelope.clone() });
         // A View's icon read from a file: kept now, so whoever hears of it
         // finds it, and let go of below if the record refuses it.
@@ -4749,7 +4760,7 @@ impl WayIn {
                 built_on_heap(|| self.store_changed(&actor, set, &done.output, at)).await;
             }
         }
-        Ok((id, actor, command, applied))
+        Ok((id, actor, command, applied, device))
     }
 
     /// The secrets a command the record just took left with no row naming
@@ -7020,13 +7031,14 @@ impl WayIn {
     /// record, and what a revoked one held stops working at once.
     ///
     /// On the heap, as `apply_now` is: `apply_now` awaits it, and so it is
-    /// on the stack each time a yes is finished.
-    fn beside<'a>(&'a self, id: &'a str, actor: &'a Actor, command: Command, applied: Applied) -> OnHeap<'a, Result<Applied, Rejected>> {
-        Box::pin(self.beside_unboxed(id, actor, command, applied))
+    /// on the stack each time a yes is finished. `device`: the one the
+    /// command came from ([`device_of`]).
+    fn beside<'a>(&'a self, id: &'a str, actor: &'a Actor, device: Option<&'a DeviceId>, command: Command, applied: Applied) -> OnHeap<'a, Result<Applied, Rejected>> {
+        Box::pin(self.beside_unboxed(id, actor, device, command, applied))
     }
 
     /// Call only through `beside`, which keeps this future on the heap.
-    async fn beside_unboxed(&self, id: &str, actor: &Actor, command: Command, applied: Applied) -> Result<Applied, Rejected> {
+    async fn beside_unboxed(&self, id: &str, actor: &Actor, device: Option<&DeviceId>, command: Command, applied: Applied) -> Result<Applied, Rejected> {
         // An ask the command did not name, withdrawn as a side effect (a
         // project archived, an item dropped, a yes that ends the others):
         // what was staged for it is let go off the command's lane, only
@@ -7044,7 +7056,7 @@ impl WayIn {
             return Ok(applied);
         }
         if answered_asks(&command).is_some() {
-            return self.finish_approved(actor, &command, applied).await;
+            return self.finish_approved(actor, device, &command, applied).await;
         }
         // An ask withdrawn or taken back: a profile's secret staged for it is
         // dropped. An ask withdrawn, an answer taken back or an ask
@@ -7601,8 +7613,8 @@ impl WayIn {
         }
     }
 
-    fn finish_approved<'a>(&'a self, actor: &'a Actor, command: &'a Command, applied: Applied) -> OnHeap<'a, Result<Applied, Rejected>> {
-        Box::pin(self.finish_approved_unboxed(actor, command, applied))
+    fn finish_approved<'a>(&'a self, actor: &'a Actor, device: Option<&'a DeviceId>, command: &'a Command, applied: Applied) -> OnHeap<'a, Result<Applied, Rejected>> {
+        Box::pin(self.finish_approved_unboxed(actor, device, command, applied))
     }
 
     /// Sweeps what is kept staged (a profile's secrets, provider keys) off
@@ -7663,7 +7675,7 @@ impl WayIn {
     }
 
     /// Call only through `finish_approved`, which keeps this future on the heap.
-    async fn finish_approved_unboxed(&self, actor: &Actor, command: &Command, mut applied: Applied) -> Result<Applied, Rejected> {
+    async fn finish_approved_unboxed(&self, actor: &Actor, device: Option<&DeviceId>, command: &Command, mut applied: Applied) -> Result<Applied, Rejected> {
         let approver = match actor {
             Actor::Member { member } => Approver::Member(member.clone()),
             Actor::Thread { thread } => Approver::Hive(thread.clone()),
@@ -7699,7 +7711,7 @@ impl WayIn {
                 // Each finished on the heap: a setting's command and its rows
                 // stay out of this future (`future_sizes`).
                 let finished = match &approver {
-                    Approver::Member(member) => Box::pin(self.finish_one(member, &ask.id, &part, true)).await,
+                    Approver::Member(member) => Box::pin(self.finish_one(member, device, &ask.id, &part, true)).await,
                     Approver::Hive(hive) if hive_approved_job(ask, &part) => Box::pin(self.finish_hive_one(hive, &ask.id, &part, true)).await,
                     // The owner's assistant's answer, finished as the member
                     // its yes names (`assistant_finishes_as`). Why an
@@ -7714,7 +7726,7 @@ impl WayIn {
                     // trying it again from Settings.
                     Approver::Hive(_) if assistant => {
                         let Some(by) = assistant_finishes_as(ask, &part) else { continue };
-                        match Box::pin(self.finish_one(&by, &ask.id, &part, true)).await {
+                        match Box::pin(self.finish_one(&by, None, &ask.id, &part, true)).await {
                             Err(why) if setting_of(ask, &part).is_some_and(|inner| refusal_told_member_alone(&inner)) => {
                                 let setting = setting_of(ask, &part).map(|inner| inner.name()).unwrap_or("a setting");
                                 Box::pin(self.tell(&ask.id, &part, &refused_notice(true, setting, false, why))).await;
@@ -7768,11 +7780,17 @@ impl WayIn {
     /// finishing a yes it was stopped in the middle of): what is minted
     /// once is then not minted, and the member is told. What it gives him,
     /// when anything; why not, when it was refused.
-    async fn finish_one(&self, member: &pill_proto::MemberId, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
+    ///
+    /// `device`: the one he answered from, where his own answer is finished
+    /// as it is told. His setting is then applied as sent from it, so a
+    /// device let in by it, or by a link it made, says so
+    /// (`Device::paired_by`). None for the local key's answer, his
+    /// assistant's, and one finished as the hub starts.
+    async fn finish_one(&self, member: &pill_proto::MemberId, device: Option<&DeviceId>, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
         let key = format!("{ask}:{part}");
         let one = self.lock(&self.finishing).entry(key.clone()).or_default().clone();
         let held = one.lock().await;
-        let finished = self.finish_held(member, ask, part, deliver).await;
+        let finished = self.finish_held(member, device, ask, part, deliver).await;
         drop(held);
         let mut finishing = self.lock(&self.finishing);
         if finishing.get(&key).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
@@ -7791,10 +7809,10 @@ impl WayIn {
     /// were weighed on (`before_finishing_unboxed`): moved on meanwhile, the
     /// record changes nothing and the yes is weighed again, so an unrelated
     /// change only delays it and one of the ceilings stops it.
-    async fn finish_held(&self, member: &pill_proto::MemberId, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
+    async fn finish_held(&self, member: &pill_proto::MemberId, device: Option<&DeviceId>, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
         let mut tries = 1;
         loop {
-            let Some((envelope, after)) = self.before_finishing(member, ask, part, deliver).await? else { return Ok(None) };
+            let Some((envelope, after)) = self.before_finishing(member, device, ask, part, deliver).await? else { return Ok(None) };
             let weighed_on = !envelope.expect.is_empty();
             let applied = self.apply_on_heap(envelope).await;
             if weighed_on && tries < SIZING_TRIES && matches!(applied, Err(Rejected::Expect { .. })) {
@@ -7806,15 +7824,15 @@ impl WayIn {
     }
 
     /// `before_finishing_unboxed`, on the heap.
-    fn before_finishing<'a>(&'a self, member: &'a pill_proto::MemberId, ask: &'a pill_proto::AskId, part: &'a str, deliver: bool) -> OnHeap<'a, Result<ToFinish, String>> {
-        Box::pin(self.before_finishing_unboxed(member, ask, part, deliver))
+    fn before_finishing<'a>(&'a self, member: &'a pill_proto::MemberId, device: Option<&'a DeviceId>, ask: &'a pill_proto::AskId, part: &'a str, deliver: bool) -> OnHeap<'a, Result<ToFinish, String>> {
+        Box::pin(self.before_finishing_unboxed(member, device, ask, part, deliver))
     }
 
     /// What `finish_held` checks and does before the setting is applied
     /// again as the member: the envelope to apply and what to do with its
     /// answer, or none where the yes was finished here (`Ok(None)`, or why
     /// not). Call only through `before_finishing`.
-    async fn before_finishing_unboxed(&self, member: &pill_proto::MemberId, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<ToFinish, String> {
+    async fn before_finishing_unboxed(&self, member: &pill_proto::MemberId, device: Option<&DeviceId>, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<ToFinish, String> {
         let id = format!("setting-approved:{ask}:{part}");
         let (of, look) = (ask.clone(), id.clone());
         // Each by its key alone, on the point look-ups' readers.
@@ -8037,6 +8055,10 @@ impl WayIn {
         // the owner's own writes carry none.
         crate::retention::hold_for_approval(self, &id, row.thread.as_ref(), &inner);
         let mut envelope = Envelope::new(id.clone(), Actor::Member { member: member.clone() }, inner);
+        // As sent from the device he answered from (`finish_one`).
+        if let Some(device) = device {
+            envelope.shown = Shown::Device(device.clone());
+        }
         // Set only on the workspace the ceilings were read on (`finish_held`).
         if let Some((_, rev)) = sizing {
             envelope = envelope.expecting(RowRef::new(RowKind::Workspace, WORKSPACE_KEY), rev);
@@ -8330,7 +8352,7 @@ impl WayIn {
     pub async fn finish_left(&self, left: Vec<(pill_proto::AskId, String, Approver)>) {
         for (ask, part, approver) in left {
             let finished = match &approver {
-                Approver::Member(member) => self.finish_one(member, &ask, &part, false).await,
+                Approver::Member(member) => self.finish_one(member, None, &ask, &part, false).await,
                 Approver::Hive(hive) => self.finish_hive_one(hive, &ask, &part, false).await,
             };
             match finished {
@@ -15462,14 +15484,14 @@ mod future_sizes {
 
     fn of_beside<'a, F, Fut>(_: F) -> usize
     where
-        F: FnOnce(&'a WayIn, &'a str, &'a Actor, Command, Applied) -> Fut,
+        F: FnOnce(&'a WayIn, &'a str, &'a Actor, Option<&'a DeviceId>, Command, Applied) -> Fut,
     {
         std::mem::size_of::<Fut>()
     }
 
     fn of_finish<'a, F, Fut>(_: F) -> usize
     where
-        F: FnOnce(&'a WayIn, &'a Actor, &'a Command, Applied) -> Fut,
+        F: FnOnce(&'a WayIn, &'a Actor, Option<&'a DeviceId>, &'a Command, Applied) -> Fut,
     {
         std::mem::size_of::<Fut>()
     }
@@ -16782,5 +16804,216 @@ mod thread_pair_polls {
         assert!(thread_pair_poll_allowed(&other), "another thread's polls were counted against it");
         // A check is counted apart from a poll.
         assert!(thread_check_allowed(&one));
+    }
+}
+
+#[cfg(test)]
+mod answered_from_a_device {
+    //! A yes the member gives from a paired device, to a setting a thread
+    //! asked for: it is applied as sent from that device (`finish_one`), so a
+    //! device let in by it says so (`Device::paired_by`) and the notice of
+    //! that device's key replaced stays out of its reach.
+    use pill_proto::{Ask, Device, Enrollment, Notice, NoticeId, Output, DEVICE_KEY_NOTICE, NEW_DEVICE_NOTICE};
+
+    use super::*;
+
+    struct Paired {
+        hub: crate::Hub,
+        owner: pill_proto::MemberId,
+        assistant: ThreadId,
+        thread: ThreadId,
+        /// Paired first, and by no device.
+        desk: DeviceId,
+        /// The one the yeses are given from.
+        phone: DeviceId,
+        sent: std::sync::atomic::AtomicUsize,
+        dir: PathBuf,
+    }
+
+    fn command(name: &str, args: Value) -> Command {
+        serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
+    }
+
+    fn created(applied: &Applied) -> String {
+        let Output::Created { row } = &applied.output else { panic!("nothing created: {:?}", applied.output) };
+        row.id.clone()
+    }
+
+    impl Paired {
+        async fn new(name: &str) -> Paired {
+            let dir = std::env::temp_dir().join(format!("pill-hub-answered-from-{name}-{}-{}", std::process::id(), crate::now_ms()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            // A hub screens reach: a pairing link names its address.
+            let config = crate::Config { clients: Some("127.0.0.1:0".into()), ..crate::Config::at(&dir) };
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let found = pill_proto::command::ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() };
+            hub.record.hub("found", Command::HubConnectionFound(found)).await.unwrap();
+            let none = || ThreadId::parse("thr_01J0000000000000000000000A").unwrap();
+            let nobody = || DeviceId::parse("dev_01J0000000000000000000000A").unwrap();
+            let mut p = Paired { hub, owner, assistant: none(), thread: none(), desk: nobody(), phone: nobody(), sent: Default::default(), dir };
+            p.his(Shown::Unsaid, "harness.add", json!({ "name": "a-harness", "version": "1" })).await.unwrap();
+            p.his(Shown::Unsaid, "channel.add", json!({ "name": "Line", "kind": "example", "assistant": true })).await.unwrap();
+            p.assistant = p.workspace().await.assistant_thread.expect("the assistant's thread");
+            p.thread = ThreadId::parse(&created(&p.his(Shown::Unsaid, "thread.create", json!({ "title": "Set up the tablet", "harness": "a-harness" })).await.unwrap())).unwrap();
+            p.desk = p.pair("The desk").await;
+            p.phone = p.pair("The phone").await;
+            p
+        }
+
+        async fn send(&self, actor: Actor, shown: Shown, command: Command) -> Result<Applied, Rejected> {
+            let n = self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut envelope = Envelope::new(format!("sent-{n}"), actor, command);
+            envelope.shown = shown;
+            self.hub.way.apply(envelope).await
+        }
+
+        async fn his(&self, shown: Shown, name: &str, args: Value) -> Result<Applied, Rejected> {
+            self.send(Actor::Member { member: self.owner.clone() }, shown, command(name, args)).await
+        }
+
+        async fn pair(&self, name: &str) -> DeviceId {
+            DeviceId::parse(&created(&self.his(Shown::Unsaid, "device.pair", json!({ "name": name, "public_key": crate::keys::digest(name) })).await.unwrap())).unwrap()
+        }
+
+        async fn workspace(&self) -> Workspace {
+            self.hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().expect("the workspace")
+        }
+
+        /// The thread asks for `name`: its ask, and the part to say yes to.
+        async fn asked(&self, name: &str, args: Value) -> (String, String) {
+            let asked = self.send(Actor::Thread { thread: self.thread.clone() }, Shown::Unsaid, command(name, args)).await.unwrap();
+            let said = serde_json::to_value(&asked.output).unwrap();
+            let ask = said["ask"]["id"].as_str().unwrap_or_else(|| panic!("`{name}` raised no ask: {said}"));
+            (ask.to_owned(), said["ask"]["parts"][0]["id"].as_str().unwrap().to_owned())
+        }
+
+        /// The thread's ask for a pairing link, said yes to by `way`, one that
+        /// answers asks, as `shown`: the link it made.
+        async fn link(&self, shown: Shown, way: &str) -> Enrollment {
+            let before = self.workspace().await.enrollments.len();
+            let (ask, part) = self.asked("device.pair_link", json!({ "via": "local" })).await;
+            let yes = json!({ "kind": "yes" });
+            let args = match way {
+                "ask.answer" => json!({ "ask": ask, "part": part, "value": yes }),
+                "ask.answer_many" => json!({ "answers": [{ "ask": ask, "part": part, "value": yes }] }),
+                _ => json!({ "thread": self.thread, "request": ask, "response": yes }),
+            };
+            self.his(shown, way, args).await.unwrap_or_else(|why| panic!("{way}: {why:?}"));
+            let made = self.workspace().await.enrollments;
+            assert_eq!(made.len(), before + 1, "{way}: one link made: {:?}", self.row::<Ask>(&ask).await);
+            made.into_iter().next_back().unwrap()
+        }
+
+        async fn row<T: pill_record::Stored + Send + 'static>(&self, id: &str) -> T {
+            let id = id.to_owned();
+            self.hub.record.read(move |store| store.find::<T>(&id)).await.unwrap().expect("the row")
+        }
+
+        /// A screen that showed `link` and waits: its request.
+        async fn waits(&self, link: &Enrollment, name: &str) -> pill_proto::PairingId {
+            let request: pill_proto::PairingId = self.hub.way.fresh_id();
+            let waiting = pill_proto::command::PairingRequested { request: request.clone(), digest: link.digest.clone(), name: name.into(), os: String::new(), client: String::new(), public_key: crate::keys::digest(name), review: false };
+            self.hub.record.hub(format!("waits-{name}"), Command::HubPairingRequested(waiting)).await.unwrap();
+            request
+        }
+
+        /// The device called `name`, let in.
+        async fn let_in(&self, name: &str) -> Device {
+            let devices = self.hub.record.read(|store| store.all::<Device>()).await.unwrap();
+            devices.into_iter().find(|device| device.name == name).unwrap_or_else(|| panic!("{name} was not let in"))
+        }
+
+        /// The hub's notice that the phone's key was replaced.
+        async fn told(&self) -> NoticeId {
+            let n = self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let post = command("notice.post", json!({ "text": "A device's sign-in key was replaced", "key": format!("{DEVICE_KEY_NOTICE}{}:k1:1900000000000:{n:04x}", self.phone) }));
+            NoticeId::parse(&created(&self.hub.record.hub(format!("told-{n}"), post).await.unwrap())).unwrap()
+        }
+
+        /// `by`, let in by the phone, never puts its notice away: the desk does.
+        async fn held_from(&self, by: &DeviceId) {
+            let notice = self.told().await;
+            let refused = self.his(Shown::Device(by.clone()), "notice.dismiss", json!({ "notice": notice })).await.unwrap_err();
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("let in by the one this notice is about")), "{refused:?}");
+            assert!(!self.row::<Notice>(notice.as_str()).await.past);
+            self.his(Shown::Device(self.desk.clone()), "notice.dismiss", json!({ "notice": notice })).await.unwrap();
+            assert!(self.row::<Notice>(notice.as_str()).await.past);
+        }
+
+        async fn over(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn only_a_paired_device_is_the_one_a_command_came_from() {
+        let device = DeviceId::parse("dev_01J0000000000000000000000A").unwrap();
+        assert_eq!(device_of(&Shown::Device(device.clone())), Some(device));
+        for shown in [Shown::LocalKey, Shown::Unsaid] {
+            assert_eq!(device_of(&shown), None, "{shown:?}");
+        }
+    }
+
+    /// By each way of answering it, the link is the phone's, and so is the
+    /// device that joins by it at once; one the assistant lets in by it too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pairing_link_made_by_a_yes_is_the_answering_devices() {
+        let p = Paired::new("link").await;
+        for way in ["ask.answer", "ask.answer_many", "thread.respond"] {
+            let link = p.link(Shown::Device(p.phone.clone()), way).await;
+            assert_eq!(link.by_device.as_ref(), Some(&p.phone), "{way}");
+            let name = format!("Joined by {way}");
+            let joined = pill_proto::command::DeviceJoined { digest: link.digest.clone(), id: None, name: name.clone(), public_key: crate::keys::digest(&name), os: String::new(), client: String::new() };
+            p.hub.record.hub(format!("joined-{way}"), Command::HubDeviceJoined(joined)).await.unwrap();
+            let joined = p.let_in(&name).await;
+            assert_eq!(joined.paired_by.as_ref(), Some(&p.phone), "{way}");
+            p.held_from(&joined.id).await;
+        }
+
+        let link = p.link(Shown::Device(p.phone.clone()), "ask.answer").await;
+        let request = p.waits(&link, "Let in by the assistant").await;
+        p.send(Actor::Thread { thread: p.assistant.clone() }, Shown::Unsaid, command("device.approve_pairing", json!({ "request": request }))).await.unwrap();
+        let approved = p.let_in("Let in by the assistant").await;
+        assert_eq!(approved.paired_by.as_ref(), Some(&p.phone), "the assistant's yes comes from no device: the link's maker");
+        p.held_from(&approved.id).await;
+
+        // A yes that came from no device credits none.
+        assert_eq!(p.link(Shown::Unsaid, "ask.answer").await.by_device, None);
+        p.over().await;
+    }
+
+    /// A waiting screen let in by a yes to a thread's ask is the answering
+    /// device's, whichever made the link.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_screen_let_in_by_a_yes_is_the_answering_devices() {
+        let p = Paired::new("approve").await;
+        let link = p.link(Shown::Device(p.desk.clone()), "ask.answer").await;
+        assert_eq!(link.by_device.as_ref(), Some(&p.desk));
+        let request = p.waits(&link, "The tablet").await;
+        let (ask, part) = p.asked("device.approve_pairing", json!({ "request": request })).await;
+        p.his(Shown::Device(p.phone.clone()), "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })).await.unwrap();
+        let tablet = p.let_in("The tablet").await;
+        assert_eq!(tablet.paired_by.as_ref(), Some(&p.phone));
+        p.held_from(&tablet.id).await;
+        p.over().await;
+    }
+
+    /// A device signed out by a yes to a thread's ask keeps its notice in the
+    /// Inbox, though the yes came from one that could have put it away: a
+    /// thread wrote that change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_signed_out_by_a_yes_keeps_its_notice() {
+        let p = Paired::new("revoke").await;
+        let (ask, part) = p.asked("device.revoke", json!({ "device": p.phone })).await;
+        p.his(Shown::Device(p.desk.clone()), "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })).await.unwrap();
+        assert!(p.row::<Device>(p.phone.as_str()).await.revoked);
+        let key = format!("{}{}", NEW_DEVICE_NOTICE, p.phone);
+        let notices = p.hub.record.read(|store| store.all::<Notice>()).await.unwrap();
+        let kept = notices.iter().find(|notice| notice.key.as_deref() == Some(&key)).expect("its notice");
+        assert!(!kept.past && kept.text.contains("has since been signed out"), "{kept:?}");
+        p.over().await;
     }
 }
