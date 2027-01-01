@@ -222,10 +222,12 @@ Its queries were checked against the rule and still pass: account names (`expens
 `XDG_CONFIG_HOME`.
 
 Since 2027-01-01 a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone
-with the run. On Linux the default journal (`home/.hledger.journal`) and `hledger.conf` are in the profile, and a
-journal may name a command (`source |cmd` in the rules it includes): one such a call left ran at the next run on the
-machine itself, at Read-only too, where nothing confines it (checked with the pinned version). So a call from elsewhere
+with the run. `hledger.conf` is in the profile on every system, and on Linux the default journal is too
+(`home/.hledger.journal`; on macOS and Windows that is the member's own, see "Files it reads"). A journal may name a
+command (`source |cmd` in the rules it includes): one such a call left ran at the next run on the machine itself, at
+Read-only too, where nothing confines it (checked with the pinned version on Linux). So a call from elsewhere
 passes its journal as an input file with `-f`, and finds none the profile keeps; what `add` or `import` writes to the
-default journal from elsewhere is lost with the call. The node's first start that does this moves the profiles' folder to
-`integrations/set-aside/hledger-<id>` in its data, never deleting it, since a journal may be there: look through it, and
-put it back in the profile's `home` only if you know its every line. Removing the profile deletes its part of it too.
+default journal from elsewhere is lost with the call. The node's first start that does this moves the profiles' folder,
+where any file is in it, to `integrations/set-aside/hledger-<id>` in its data, and never deletes that, since a journal
+may be there; one with nothing in it but empty folders is deleted. Look through it, and put a journal back in the
+profile's `home` only if you know its every line. Removing the profile deletes its part of it too.

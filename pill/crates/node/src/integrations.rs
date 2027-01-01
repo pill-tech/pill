@@ -113,6 +113,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use pill_platform::sealed_root::at::Dir as HeldDir;
 use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
@@ -3700,7 +3701,7 @@ impl Runner {
         let base_text = base.to_str().ok_or("the run's folder is not UTF-8")?.to_owned();
         let prefix = if kept_apart { prefix_in(&base_text) } else { prefix };
         if kept_apart {
-            bring_in(&run.integration_id, &dir, &base)?;
+            bring_in(&run.integration_id, &root, &dir, &base)?;
         }
 
         let mut env = passthrough_env(&self.path_for(run), |name| std::env::var(name).ok());
@@ -9448,88 +9449,228 @@ fn is_kept_apart(id: &str) -> bool {
     KEPT_APART.iter().any(|(tool, _)| *tool == id.trim())
 }
 
-/// What of its profile's folder a call kept from that ([`KEPT_APART`]) is given
-/// a copy of ([`bring_in`]), by tool: what the person set up there and its calls
-/// need. Files, or folders whole, never a program or anything a tool runs: what
-/// this machine's own runs made, as no call from elsewhere writes there.
-const BROUGHT_IN: &[(&str, &[&str])] = &[
-    // The registries it is signed in to (`cosign login`).
-    ("cosign", &["config/docker/config.json"]),
-    // Its settings, and the fonts and certificates installed for it.
-    ("pdfcpu", &["pdfcpu/config.yml", "pdfcpu/fonts", "pdfcpu/certs"]),
-];
-
-/// The most of [`BROUGHT_IN`] one call is given: bytes, then files and folders.
-const BROUGHT_IN_MOST: (u64, usize) = (64 * 1024 * 1024, 4096);
-
-/// Copies what [`BROUGHT_IN`] names for the tool `id` from its profile's folder
-/// `dir` into `base`, the run's own, at the same places. What is not there is
-/// left out. Plain files alone, each `0600`: a link on the way or in its place,
-/// a hard link or anything else refuses the call, as more than
-/// [`BROUGHT_IN_MOST`] does. Nothing is ever copied back.
-fn bring_in(id: &str, dir: &Path, base: &Path) -> Result<(), String> {
-    bring_in_most(id, dir, base, BROUGHT_IN_MOST)
+/// One of [`BROUGHT_IN`]: where it is in the profile's folder, and what alone it
+/// may be there. Anything else in its place refuses the call, never copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bring {
+    File(&'static str),
+    /// Whole, with all in it.
+    Dir(&'static str),
 }
 
-fn bring_in_most(id: &str, dir: &Path, base: &Path, (mut bytes, mut entries): (u64, usize)) -> Result<(), String> {
-    use std::io::Read;
+impl Bring {
+    fn rel(self) -> &'static str {
+        match self {
+            Bring::File(rel) | Bring::Dir(rel) => rel,
+        }
+    }
+}
+
+/// What of its profile's folder a call kept from that ([`KEPT_APART`]) is given
+/// a copy of ([`bring_in`]), by tool: what the person set up there and its calls
+/// need. Never a program or anything a tool runs: what this machine's own runs
+/// made, as no call from elsewhere writes there.
+const BROUGHT_IN: &[(&str, &[Bring])] = &[
+    // The registries it is signed in to (`cosign login`).
+    ("cosign", &[Bring::File("config/docker/config.json")]),
+    // Its settings, and the fonts and certificates installed for it.
+    ("pdfcpu", &[Bring::File("pdfcpu/config.yml"), Bring::Dir("pdfcpu/fonts"), Bring::Dir("pdfcpu/certs")]),
+];
+
+/// The most of [`BROUGHT_IN`] one call is given: bytes, then files and folders,
+/// those looked at and left out (`.DS_Store`) among them.
+const BROUGHT_IN_MOST: (u64, usize) = (64 * 1024 * 1024, 4096);
+/// The most parts a path of [`BROUGHT_IN`]'s may have: each folder on the way to
+/// what is copied is held open.
+const BROUGHT_IN_DEEPEST: usize = 16;
+
+/// Copies what [`BROUGHT_IN`] names for the tool `id` from its profile's folder
+/// `dir` into `base`, the run's own, at the same places. Both are in `root`, the
+/// node's folder of integrations. What is not there is left out. Plain files
+/// alone, each `0600`: a link on the way or in its place, a hard link or anything
+/// else refuses the call, as more than [`BROUGHT_IN_MOST`] does. Nothing is ever
+/// copied back, and no path of this machine's is in what the caller is told.
+fn bring_in(id: &str, root: &Path, dir: &Path, base: &Path) -> Result<(), String> {
+    bring_in_most(id, root, dir, base, BROUGHT_IN_MOST)
+}
+
+/// [`bring_in`], at most `most` of it. Nothing is looked at by its path: each
+/// folder, from `root` down, is opened in the one before it, held open and never
+/// through a link ([`pill_platform::sealed_root::at`]), so one swapped for a link
+/// meanwhile leads nowhere. What is copied is held to what was opened.
+fn bring_in_most(id: &str, root: &Path, dir: &Path, base: &Path, most: (u64, usize)) -> Result<(), String> {
+    use pill_platform::sealed_root::at::{self, Kind};
     let id = id.trim();
     let Some((_, brought)) = BROUGHT_IN.iter().find(|(tool, _)| *tool == id) else {
         return Ok(());
     };
-    let too_much = || format!("{id} cannot be called from another machine or a sandbox: its profile holds too much to give the call a copy of");
-    // Never a path of this machine's in what the caller is told.
-    let refused = |rel: &str, why: &str| format!("{id} cannot be called from another machine or a sandbox: {rel} in its profile {why}");
-    let mut left: Vec<String> = brought.iter().map(|rel| (*rel).to_owned()).collect();
-    while let Some(rel) = left.pop() {
-        // Each folder on the way looked at, the profile's own first.
-        let mut at = dir.to_path_buf();
-        let parts: Vec<&str> = rel.split('/').collect();
-        let (leaf, folders) = parts.split_last().ok_or("no path to bring in")?;
-        let mut there = private_dir_there(&at).map_err(|_| refused(&rel, "is not in a folder of its own"))?;
-        for folder in folders {
-            at.push(folder);
-            there = there && private_dir_there(&at).map_err(|_| refused(&rel, "is not in a folder of its own"))?;
-        }
-        at.push(leaf);
-        if !there {
-            continue;
-        }
-        let meta = match std::fs::symlink_metadata(&at) {
-            Ok(meta) => meta,
+    let mut bringing = Bringing { id, brought, most, bytes: most.0, entries: most.1 };
+    let place = |path: &Path| path.strip_prefix(root).map(Path::to_path_buf).map_err(|_| bringing.cannot("its folders are not where they belong"));
+    let (profile, run) = (place(dir)?, place(base)?);
+    let (data, name) = root.parent().zip(root.file_name()).ok_or_else(|| bringing.cannot("its folders are not where they belong"))?;
+    let root = at::open_path(data).and_then(|data| at::open_dir(&data, name)).map_err(|err| bringing.cannot(&format!("the folder of integrations {}", why_not_opened(&err))))?;
+    let profile = match at::open_under(&root, &profile, false) {
+        Ok(profile) => profile,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(bringing.cannot(&format!("its profile's folder {}", why_not_opened(&err)))),
+    };
+    let run = at::open_under(&root, &run, false).map_err(|err| bringing.cannot(&format!("the run's own folder {}", why_not_opened(&err))))?;
+    for bring in *brought {
+        let rel = bring.rel();
+        let (folders, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let from = match at::open_under(&profile, Path::new(folders), false) {
+            Ok(from) => from,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(refused(&rel, &format!("could not be looked at: {err}"))),
+            Err(err) => return Err(bringing.refused(rel, &format!("is in a folder that {}", why_not_opened(&err)))),
         };
-        entries = entries.checked_sub(1).ok_or_else(too_much)?;
-        if meta.is_dir() {
-            private_dirs_under(base, &rel)?;
-            for entry in std::fs::read_dir(&at).map_err(|err| refused(&rel, &format!("could not be read: {err}")))? {
-                let name = entry.map_err(|err| refused(&rel, &format!("could not be read: {err}")))?.file_name();
-                let name = name.to_str().ok_or_else(|| refused(&rel, "holds a name that is not UTF-8"))?;
-                // Files the system or an editor leaves (`.DS_Store`) are not its own.
-                if !name.starts_with('.') {
-                    left.push(format!("{rel}/{name}"));
-                }
-                // Each is counted as it is looked at, and what is listed above
-                // may not be there: this only keeps the list itself short.
-                if left.len() > entries + brought.len() {
-                    return Err(too_much());
-                }
-            }
-            continue;
+        let kind = match at::stat(&from, name.as_ref()) {
+            Ok(now) => now.kind,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(bringing.refused(rel, &format!("could not be looked at: {err}"))),
+        };
+        match (bring, kind) {
+            (Bring::File(_), Kind::Dir) => return Err(bringing.refused(rel, "is a folder, where only a file is given to the call")),
+            (Bring::Dir(_), Kind::File) => return Err(bringing.refused(rel, "is a file, where only a folder is given to the call")),
+            _ => {}
         }
-        // Held to what was opened, whatever is at its name by then.
-        check_profile_leaf_file(&at, "it").map_err(|_| refused(&rel, "is not a plain file of its own"))?;
-        let file = open_plugin_file(&at).map_err(|err| refused(&rel, &format!("could not be read: {err}")))?;
-        if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-            return Err(refused(&rel, "is not a plain file of its own"));
+        bringing.count(1)?;
+        let mut into = run.try_clone().map_err(|err| bringing.refused(rel, &format!("could not be given to the call: {err}")))?;
+        for folder in folders.split('/').filter(|folder| !folder.is_empty()) {
+            into = private_dir_in(&into, folder.as_ref()).map_err(|err| bringing.refused(rel, &format!("could not be given to the call: {err}")))?;
         }
-        let mut content = Vec::new();
-        file.take(bytes.saturating_add(1)).read_to_end(&mut content).map_err(|err| refused(&rel, &format!("could not be read: {err}")))?;
-        bytes = bytes.checked_sub(content.len() as u64).ok_or_else(too_much)?;
-        seed_one(base, &rel, &content, true).map_err(|why| format!("{rel} could not be given to the call: {why}"))?;
+        bringing.copy(&from, &into, name, rel, kind)?;
     }
     Ok(())
+}
+
+/// Why a folder of [`bring_in`]'s was not opened.
+fn why_not_opened(err: &std::io::Error) -> String {
+    if pill_platform::sealed_root::is_link_or_not_dir(err) {
+        return "is a link or no folder: a profile's folders are never links".into();
+    }
+    format!("could not be opened: {err}")
+}
+
+/// The folder `name` in `dir`, held open, made where it is not there: `0700`,
+/// and never through a link.
+fn private_dir_in(dir: &HeldDir, name: &std::ffi::OsStr) -> std::io::Result<HeldDir> {
+    use pill_platform::sealed_root::at;
+    match at::make_dir(dir, name, 0o700) {
+        Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    let made = at::open_dir(dir, name)?;
+    at::chmod(&made, 0o700)?;
+    Ok(made)
+}
+
+/// A [`bring_in_most`] under way.
+struct Bringing<'a> {
+    id: &'a str,
+    brought: &'a [Bring],
+    most: (u64, usize),
+    /// What is left of `most`.
+    bytes: u64,
+    entries: usize,
+}
+
+impl Bringing<'_> {
+    fn cannot(&self, why: &str) -> String {
+        format!("{} cannot be called from another machine or a sandbox: {why}", self.id)
+    }
+
+    /// `rel` is where it is in the profile: never a path of this machine's.
+    fn refused(&self, rel: &str, why: &str) -> String {
+        self.cannot(&format!("{rel} in its profile {why}"))
+    }
+
+    fn too_much(&self, than: &str) -> String {
+        let folders: Vec<&str> = self.brought.iter().filter(|bring| matches!(bring, Bring::Dir(_))).map(|bring| bring.rel()).collect();
+        let (verb, from) = if folders.is_empty() {
+            ("make smaller", self.brought.iter().map(|bring| bring.rel()).collect::<Vec<_>>())
+        } else {
+            ("remove what you installed and no longer need from", folders)
+        };
+        self.cannot(&format!("its profile holds too much to give the call a copy of, more than {than}: on the machine itself, {verb} {} in the profile", from.join(" and ")))
+    }
+
+    /// Counts `more` files and folders.
+    fn count(&mut self, more: usize) -> Result<(), String> {
+        self.entries = self.entries.checked_sub(more).ok_or_else(|| self.too_much(&format!("{} files and folders", self.most.1)))?;
+        Ok(())
+    }
+
+    /// Copies `name`, a `kind` counted already, from the folder `from` into `into`.
+    fn copy(&mut self, from: &HeldDir, into: &HeldDir, name: &str, rel: &str, kind: pill_platform::sealed_root::at::Kind) -> Result<(), String> {
+        use pill_platform::sealed_root::at::Kind;
+        match kind {
+            Kind::Dir => self.copy_folder(from, into, name, rel),
+            Kind::File => self.copy_file(from, into, name, rel),
+            Kind::Link => Err(self.refused(rel, "is a link: a profile's files are never links")),
+            Kind::Other => Err(self.refused(rel, "is not a plain file: a profile's files are plain files")),
+        }
+    }
+
+    fn copy_folder(&mut self, from: &HeldDir, into: &HeldDir, name: &str, rel: &str) -> Result<(), String> {
+        use pill_platform::sealed_root::at;
+        if rel.split('/').count() >= BROUGHT_IN_DEEPEST {
+            return Err(self.refused(rel, &format!("is a folder too deep: a path there has at most {BROUGHT_IN_DEEPEST} parts")));
+        }
+        let from = match at::open_dir(from, name.as_ref()) {
+            Ok(from) => from,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(self.refused(rel, &why_not_opened(&err))),
+        };
+        let names = at::names(&from).map_err(|err| self.refused(rel, &format!("could not be read: {err}")))?;
+        // Those left out below too: each was looked at.
+        self.count(names.len())?;
+        let into = private_dir_in(into, name.as_ref()).map_err(|err| self.refused(rel, &format!("could not be given to the call: {err}")))?;
+        for name in names {
+            // Files the system or an editor leaves (`.DS_Store`) are not its own.
+            if name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            // Spaces and any letters are an ordinary name's.
+            let name = name.to_str().filter(|name| !name.is_empty() && !name.contains(|c: char| matches!(c, '/' | '\\') || c.is_control()));
+            let name = name.ok_or_else(|| self.refused(rel, "holds a file or folder whose name is not plain text, or has a `\\` or a control character in it: rename it"))?;
+            let rel = format!("{rel}/{name}");
+            match at::stat(&from, name.as_ref()) {
+                Ok(now) => self.copy(&from, &into, name, &rel, now.kind)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(self.refused(&rel, &format!("could not be looked at: {err}"))),
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_file(&mut self, from: &HeldDir, into: &HeldDir, name: &str, rel: &str) -> Result<(), String> {
+        use pill_platform::sealed_root::at::{self, Kind, OpenFile};
+        use std::io::Read;
+        // Never waiting: a pipe put in its place opens at once, to be refused.
+        let file = match at::open_file(from, name.as_ref(), OpenFile::read().nonblocking()) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(self.refused(rel, &format!("could not be read: {err}"))),
+        };
+        // Held to what was opened, whatever is at its name by now.
+        let held = at::fstat(&file).map_err(|err| self.refused(rel, &format!("could not be looked at: {err}")))?;
+        if held.kind != Kind::File {
+            return Err(self.refused(rel, "is not a plain file: a profile's files are plain files"));
+        }
+        if held.links > 1 {
+            return Err(self.refused(rel, "has more than one hard link: a profile's files are its own"));
+        }
+        let too_much = |this: &Self| this.too_much(&format!("{} MiB", this.most.0 / (1024 * 1024)));
+        if held.len > self.bytes {
+            return Err(too_much(self));
+        }
+        // Made new under its own name, in a folder no one else has yet: where it
+        // fails the run is refused, and its folder goes with it.
+        let copied = at::open_file(into, name.as_ref(), OpenFile::create_new(0o600)).and_then(|mut out| std::io::copy(&mut file.take(self.bytes.saturating_add(1)), &mut out));
+        let copied = copied.map_err(|err| self.refused(rel, &format!("could not be given to the call: {err}")))?;
+        self.bytes = self.bytes.checked_sub(copied).ok_or_else(|| too_much(self))?;
+        Ok(())
+    }
 }
 
 /// Refuses a call from elsewhere of a tool in [`KEPT_APART`] whose manifest
@@ -16978,12 +17119,63 @@ done
                 std::fs::create_dir_all(profile.join(rel).parent().unwrap()).unwrap();
                 std::fs::create_dir_all(&base).unwrap();
                 plant(&profile.join(rel), &secret);
-                let why = bring_in(tool, &profile, &base).unwrap_err();
+                let why = bring_in(tool, &dir, &profile, &base).unwrap_err();
                 assert!(why.contains(tool) && !why.contains(dir.to_str().unwrap()), "{tool}, {what}: no path in what the caller is told: {why}");
                 assert!(!base.join(rel).exists() && !base.join("pdfcpu/fonts/x.gob").exists(), "{tool}, {what}");
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
+    }
+
+    /// A link in place of any folder on the way to what is brought refuses the
+    /// call, those above the profile's own too: what it leads to, laid out the
+    /// same, is never read.
+    #[test]
+    fn nothing_is_brought_to_a_call_kept_apart_through_a_link_above_its_profile() {
+        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml"), ("pdfcpu", "pdfcpu/fonts/x.gob")] {
+            let way = [DIR, PROFILES, tool, "work"];
+            for depth in 1..=way.len() {
+                let data = scratch("kept-apart-linked-above");
+                let root = data.join(DIR);
+                let profile = root.join(PROFILES).join(tool).join("work");
+                let base = root.join(RUNS).join("own");
+                put(&profile, &rel.split('/').collect::<Vec<_>>(), b"secret");
+                std::fs::create_dir_all(&base).unwrap();
+                assert_eq!(bring_in(tool, &root, &profile, &base), Ok(()), "{tool}: no link yet");
+                std::fs::remove_dir_all(&base).unwrap();
+                std::fs::create_dir_all(&base).unwrap();
+                let linked = way[..depth].iter().fold(data.clone(), |at, part| at.join(part));
+                let outside = data.join("outside");
+                std::fs::rename(&linked, &outside).unwrap();
+                std::os::unix::fs::symlink(&outside, &linked).unwrap();
+                assert!(profile.join(rel).exists(), "{tool}: there, through the link");
+                let why = bring_in(tool, &root, &profile, &base).unwrap_err();
+                assert!(why.starts_with(tool) && why.contains("is a link") && !why.contains(data.to_str().unwrap()), "{tool}, {depth}: {why}");
+                assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0, "{tool}, {depth}");
+                let _ = std::fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    /// A file with a second name, however deep in a folder brought whole, refuses
+    /// the call; so does a name with a `\` in it.
+    #[test]
+    fn nothing_odd_in_a_folder_is_brought_to_a_call_kept_apart() {
+        let dir = scratch("kept-apart-odd");
+        let (profile, base) = (dir.join("profile"), dir.join("own"));
+        let secret = put(&dir, &["outside", "secret"], b"secret");
+        let deep = profile.join("pdfcpu/certs/own/deeper");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::hard_link(&secret, deep.join("ca.pem")).unwrap();
+        let why = bring_in("pdfcpu", &dir, &profile, &base).unwrap_err();
+        assert!(why.contains("pdfcpu/certs/own/deeper/ca.pem in its profile has more than one hard link") && !why.contains(dir.to_str().unwrap()), "{why}");
+        assert!(!base.join("pdfcpu/certs/own/deeper/ca.pem").exists());
+        std::fs::remove_file(deep.join("ca.pem")).unwrap();
+        std::fs::write(deep.join("a\\b.pem"), b"x").unwrap();
+        let why = bring_in("pdfcpu", &dir, &profile, &base).unwrap_err();
+        assert!(why.contains("pdfcpu/certs/own/deeper in its profile holds") && !why.contains(dir.to_str().unwrap()), "{why}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// What one call is given a copy of is bounded, in bytes and in files, and a
@@ -16993,18 +17185,20 @@ done
         let dir = scratch("kept-apart-bounded");
         let (profile, base) = (dir.join("profile"), dir.join("own"));
         std::fs::create_dir_all(&base).unwrap();
-        assert_eq!(bring_in("pdfcpu", &profile, &base), Ok(()), "no profile yet");
+        assert_eq!(bring_in("pdfcpu", &dir, &profile, &base), Ok(()), "no profile yet");
         std::fs::create_dir_all(&profile).unwrap();
-        assert_eq!(bring_in("pdfcpu", &profile, &base), Ok(()), "nothing in it yet");
+        assert_eq!(bring_in("pdfcpu", &dir, &profile, &base), Ok(()), "nothing in it yet");
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
         for name in ["a.gob", "b.gob"] {
             put(&profile, &["pdfcpu", "fonts", name], b"12345");
         }
         // The folder and its two files.
-        assert_eq!(bring_in_most("pdfcpu", &profile, &base, (10, 3)), Ok(()));
+        assert_eq!(bring_in_most("pdfcpu", &dir, &profile, &base, (10, 3)), Ok(()));
         assert_eq!(std::fs::read(base.join("pdfcpu/fonts/b.gob")).unwrap(), b"12345");
-        for most in [(9, 3), (10, 2), (0, 3), (10, 0)] {
-            assert!(bring_in_most("pdfcpu", &profile, &base, most).unwrap_err().contains("too much"), "{most:?}");
+        for (at, most) in [(9, 3), (10, 2), (0, 3), (10, 0)].into_iter().enumerate() {
+            let base = dir.join(format!("own-{at}"));
+            std::fs::create_dir_all(&base).unwrap();
+            assert!(bring_in_most("pdfcpu", &dir, &profile, &base, most).unwrap_err().contains("too much"), "{most:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -23233,11 +23427,102 @@ mod every_system_tests {
     fn what_is_brought_to_a_call_is_a_kept_apart_tools() {
         for (tool, brought) in BROUGHT_IN {
             assert!(is_kept_apart(tool) && !brought.is_empty(), "{tool}");
-            for rel in *brought {
+            for rel in brought.iter().map(|bring| bring.rel()) {
                 assert_eq!(pill_proto::integrations_exec::profile_subdir_check(rel), Ok(()), "{tool}: {rel}");
                 assert!(rel.contains('/') && !rel.contains("plugin") && !rel.ends_with(SECRETS_FILE), "{tool}: {rel}");
             }
         }
+    }
+
+    /// Folders and files named as people name them (spaces, any letters, as long
+    /// as a system takes) are brought as they are.
+    #[test]
+    fn what_is_brought_to_a_call_may_have_any_ordinary_name() {
+        let root = scratch("brought-names");
+        let (profile, base) = (root.join("profile"), root.join("own"));
+        std::fs::create_dir_all(&base).unwrap();
+        let long = format!("{}.pem", "a".repeat(251));
+        let files = [
+            vec!["pdfcpu", "certs", "My CAs", "root ca (2).pem"],
+            vec!["pdfcpu", "certs", "soci\u{e9}t\u{e9}", "\u{8a3c}\u{660e}\u{66f8}.p7c"],
+            vec!["pdfcpu", "certs", long.as_str()],
+            vec!["pdfcpu", "fonts", "Own Font", "Own-Regular.gob"],
+        ];
+        for file in &files {
+            put(&profile, file, file.concat().as_bytes());
+        }
+        assert_eq!(bring_in("pdfcpu", &root, &profile, &base), Ok(()));
+        for file in &files {
+            let at = file.iter().fold(base.clone(), |at, part| at.join(part));
+            assert_eq!(std::fs::read(&at).unwrap(), file.concat().as_bytes(), "{file:?}");
+            let beside = std::fs::read_dir(at.parent().unwrap()).unwrap().count();
+            assert_eq!(beside, std::fs::read_dir(file[..file.len() - 1].iter().fold(profile.clone(), |at, part| at.join(part))).unwrap().count(), "{file:?}: nothing else");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A folder where a file is brought, or a file where a folder is, refuses the
+    /// call, and nothing of it is copied.
+    #[test]
+    fn what_is_brought_to_a_call_is_only_what_belongs_there() {
+        for (tool, at, says) in [
+            ("cosign", vec!["config", "docker", "config.json", "inner.json"], "config/docker/config.json in its profile is a folder"),
+            ("pdfcpu", vec!["pdfcpu", "config.yml", "inner.yml"], "pdfcpu/config.yml in its profile is a folder"),
+            ("pdfcpu", vec!["pdfcpu", "fonts"], "pdfcpu/fonts in its profile is a file"),
+            ("pdfcpu", vec!["pdfcpu", "certs"], "pdfcpu/certs in its profile is a file"),
+            ("pdfcpu", vec!["pdfcpu"], "pdfcpu/config.yml in its profile is in a folder that is a link or no folder"),
+        ] {
+            let root = scratch("brought-types");
+            let (profile, base) = (root.join("profile"), root.join("own"));
+            std::fs::create_dir_all(&base).unwrap();
+            put(&profile, &at, b"x");
+            let why = bring_in(tool, &root, &profile, &base).unwrap_err();
+            assert!(why.contains(says) && !why.contains(root.to_str().unwrap()), "{at:?}: {why}");
+            assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0, "{at:?}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Too much refuses the call with the limit and what to do: in bytes, in
+    /// files, those left out (`.DS_Store`) counted too, and in depth.
+    #[test]
+    fn what_is_brought_to_a_call_past_its_limits_says_what_to_remove() {
+        let root = scratch("brought-most");
+        let (profile, base) = (root.join("profile"), root.join("own"));
+        std::fs::create_dir_all(&base).unwrap();
+        let remedy = "remove what you installed and no longer need from pdfcpu/fonts and pdfcpu/certs in the profile";
+        let big = put(&profile, &["pdfcpu", "fonts", "big.gob"], b"");
+        std::fs::File::options().write(true).open(&big).unwrap().set_len(BROUGHT_IN_MOST.0 + 1).unwrap();
+        let why = bring_in("pdfcpu", &root, &profile, &base).unwrap_err();
+        assert!(why.contains("more than 64 MiB") && why.contains(remedy) && !why.contains(root.to_str().unwrap()), "{why}");
+        assert!(!base.join("pdfcpu").join("fonts").join("big.gob").exists());
+        std::fs::remove_dir_all(&profile).unwrap();
+
+        for name in [".DS_Store", ".a", "b.gob"] {
+            put(&profile, &["pdfcpu", "fonts", name], b"x");
+        }
+        let most = |entries| {
+            let base = root.join(format!("own-{entries}"));
+            std::fs::create_dir_all(&base).unwrap();
+            bring_in_most("pdfcpu", &root, &profile, &base, (10, entries)).map(|()| std::fs::read_dir(base.join("pdfcpu").join("fonts")).unwrap().count())
+        };
+        assert_eq!(most(4), Ok(1), "the folder and the three in it, one of them brought");
+        let why = most(3).unwrap_err();
+        assert!(why.contains("more than 3 files and folders") && why.contains(remedy), "{why}");
+        std::fs::remove_dir_all(&profile).unwrap();
+
+        let mut deep = vec!["pdfcpu", "certs"];
+        deep.resize(BROUGHT_IN_DEEPEST - 1, "d");
+        deep.push("ca.pem");
+        put(&profile, &deep, b"x");
+        let at = root.join("own-deep");
+        std::fs::create_dir_all(&at).unwrap();
+        assert_eq!(bring_in("pdfcpu", &root, &profile, &at), Ok(()));
+        deep.insert(2, "d");
+        put(&profile, &deep, b"x");
+        let why = bring_in("pdfcpu", &root, &profile, &base).unwrap_err();
+        assert!(why.contains("too deep") && !why.contains(root.to_str().unwrap()), "{why}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// While an update is on trial they are cleared and not marked so: a binary

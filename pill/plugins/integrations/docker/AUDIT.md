@@ -113,9 +113,10 @@ Since 2027-01-01 a call from another machine or a sandbox gets empty folders of 
 with the run, `DOCKER_CONFIG` among them: a program left in `cli-plugins`, a `credHelpers` entry or a context such a call
 changed would be used by the next run on the machine itself, where nothing confines it (a plugin put there ran at the next
 `docker` call; checked with the pinned version). It opens no unix socket, so it reached no daemon through a context kept
-there before either. The node's first start that does this moves the profiles' folder to
-`integrations/set-aside/docker-<id>` in its data, never deleting it: make again the contexts you need (`docker context
-create`), on the machine itself. Removing the profile deletes its part of it too.
+there before either. The node's first start that does this moves the profiles' folder, where any file is in it, to
+`integrations/set-aside/docker-<id>` in its data, and never deletes that; one with nothing in it but empty folders is
+deleted. Make again the contexts you need (`docker context create`), on the machine itself. Removing the profile deletes
+its part of it too.
 
 Runtime: `execution_locality: local_host_only`, `requires_socket_gate: true`,
 `os_support: ["macos", "linux", "windows"]`. Like every connected integration it is

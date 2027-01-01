@@ -1126,7 +1126,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   SeqKit, Squawk, Tailscale, Tesseract, VHS, whisper.cpp, WordPress, YARA-X and zizmor. Two are given
   a copy of what you set up in the profile, never a program and never copied back: Cosign its registry
   sign-ins (`config.json`), and pdfcpu its settings, fonts and certificates (up to 64 MiB). Each is a
-  plain file of the profile's own: a link there refuses the call. What earlier calls could have left
+  plain file of the profile's own: a link on the way or in its place, a hard link, or a folder where a
+  file belongs refuses the call. What earlier calls could have left
   in such a folder is moved out of every run's way once, as the node first starts with the tool on
   this list (and again once an update that did it is past its trial): whole, to
   `integrations/set-aside/<tool>-<id>` in the node's data, where no run looks. So this machine's own
