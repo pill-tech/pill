@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { TRACKPAD_FLAGS } from "./message-actions-geometry.mjs";
 import { CLEAN, HOLD, LINES, LIST_STILL, RECORD, RGB, TWO_LINES, inked } from "./n9d-motion-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -336,12 +337,12 @@ test("a thread's row pressed under the mouse: it stays lit until the mark is ove
   await clean(app);
 });
 
-test("a thread's name on two lines, pressed under the mouse: its second line stays whole all the way and its words in colour, its first is cut only where the actions stand, and they stand within its round end", { skip }, async (t) => {
-  const { cmd } = await import("./deliverables-seed.mjs");
-  const { demoAtRest } = await import("./browser.mjs");
-  const { TRACKPAD_FLAGS } = await import("./message-actions-geometry.mjs");
-  // (Both of an iPad's pointers are said as Chrome starts: neither touch emulation nor emulated media can say them.)
-  for (const [device, size, foot] of [["a desktop", {}, 32], ["a desktop, a pixel to a pixel", { scale: 1 }, 32], ["a desktop, a pixel and a quarter to a pixel", { scale: 1.25 }, 32], ["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44]]) {
+// A test each, here and below: every screen is a demo and a Chrome of its own (its scale and pointers are said as Chrome
+// starts: neither touch emulation nor emulated media can say an iPad's two), and together they outlast one test's time.
+for (const [device, size, foot] of [["a desktop", {}, 32], ["a desktop, a pixel to a pixel", { scale: 1 }, 32], ["a desktop, a pixel and a quarter to a pixel", { scale: 1.25 }, 32], ["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44]])
+  test(`a thread's name on two lines, pressed under the mouse (${device}): its second line stays whole all the way and its words in colour, its first is cut only where the actions stand, and they stand within its round end`, { skip }, async (t) => {
+    const { cmd } = await import("./deliverables-seed.mjs");
+    const { demoAtRest } = await import("./browser.mjs");
     // A demo that comes to rest, and two threads of the test's own that never take a turn: no row moves under the mouse.
     const app = await moving({ ...size, quiet: true, signal: t.signal });
     try {
@@ -487,14 +488,12 @@ test("a thread's name on two lines, pressed under the mouse: its second line sta
     } finally {
       await app.close();
     }
-  }
-});
+  });
 
-test("a row's actions, where they show: 28px faces on its first line, pressed over a finger's whole 44, their ground within its round end and off its second line", { skip }, async (t) => {
-  const { cmd } = await import("./deliverables-seed.mjs");
-  const { demoAtRest } = await import("./browser.mjs");
-  const { TRACKPAD_FLAGS } = await import("./message-actions-geometry.mjs");
-  for (const [device, size, tall] of [["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44], ["a phone-wide window under a mouse", { width: 390, height: 844 }, 44], ["a desktop", {}, 32]]) {
+for (const [device, size, tall] of [["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44], ["a phone-wide window under a mouse", { width: 390, height: 844 }, 44], ["a desktop", {}, 32]])
+  test(`a row's actions, where they show (${device}): 28px faces on its first line, pressed over a finger's whole 44, their ground within its round end and off its second line`, { skip }, async (t) => {
+    const { cmd } = await import("./deliverables-seed.mjs");
+    const { demoAtRest } = await import("./browser.mjs");
     const app = await moving({ ...size, quiet: true, signal: t.signal });
     try {
       await demoAtRest(app);
@@ -534,8 +533,7 @@ test("a row's actions, where they show: 28px faces on its first line, pressed ov
     } finally {
       await app.close();
     }
-  }
-});
+  });
 
 /** From now on: whether a motion of N9e's (an ask handed on, a file carried) was under way on any frame. */
 const OTHER = `(() => { window.__other = 0; const look = () => { if (document.documentElement.hasAttribute('data-morph') || document.querySelector('[data-pull]') || document.getAnimations().some((a) => a.id === 'n9e' && a.playState === 'running')) window.__other++; requestAnimationFrame(look); }; look(); return true; })()`;
