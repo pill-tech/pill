@@ -125,15 +125,42 @@ pub fn approved(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> bo
 
 /// "`agent` wants to run `command`. Allow it?"
 pub fn command(agent: &str, command: &str) -> UserInputQuestion {
+    command_in(agent, command, None)
+}
+
+/// "`agent` wants to run `command` in `dir`. Allow it?", `dir` being where
+/// it runs when that is not the run's own directory.
+pub fn command_in(agent: &str, command: &str, dir: Option<&str>) -> UserInputQuestion {
     let command = command.trim();
+    let what = if command.is_empty() {
+        "a command".to_owned()
+    } else {
+        format!("`{command}`")
+    };
+    let place = dir.map(|dir| format!(" in `{dir}`")).unwrap_or_default();
     question(
         "Approve command",
-        if command.is_empty() {
-            format!("{agent} wants to run a command. Allow it?")
-        } else {
-            format!("{agent} wants to run `{command}`. Allow it?")
-        },
+        format!("{agent} wants to run {what}{place}. Allow it?"),
     )
+}
+
+/// Commands known only one by one, not how the agent combines them: "`agent`
+/// wants to run several commands: `a`, `b`. Allow it?"
+pub fn commands(agent: &str, commands: &[&str]) -> UserInputQuestion {
+    match commands {
+        [] => command(agent, ""),
+        [one] => command(agent, one),
+        several => {
+            let list: Vec<String> = several.iter().map(|one| format!("`{one}`")).collect();
+            question(
+                "Approve command",
+                format!(
+                    "{agent} wants to run several commands: {}. Allow it?",
+                    list.join(", ")
+                ),
+            )
+        }
+    }
 }
 
 /// "`agent` wants to modify a, b. Allow it?"

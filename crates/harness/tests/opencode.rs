@@ -1027,6 +1027,92 @@ async fn supervised_plan_run_names_the_plan_agent_and_asks_before_commands() {
     drain_to_done(&mut stream).await;
 }
 
+/// A command is asked about as the `shell` call wrote it, not as the parts
+/// opencode parsed out of it; one run from Code Mode names the `execute` call
+/// around it, so its parts are listed.
+#[tokio::test]
+async fn shell_permission_asks_show_the_calls_own_input() {
+    let fake = FakeOpencode::start().await;
+    let (mut controls, _steer, _token) = controls();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    controls.request_input = Box::new(move |questions| {
+        let (tx, rx) = oneshot::channel();
+        let answers = questions
+            .iter()
+            .map(|q| UserInputAnswer {
+                question_id: q.id.clone(),
+                labels: vec!["No".into()],
+            })
+            .collect();
+        seen.lock()
+            .unwrap()
+            .extend(questions.into_iter().map(|q| q.question));
+        let _ = tx.send(answers);
+        rx
+    });
+    let mut opening = request("clean up");
+    opening.auto_approve = false;
+    opening.access = AccessMode::Supervised;
+    let mut stream = harness(&fake)
+        .run(opening, controls)
+        .await
+        .expect("run starts");
+    wait_posts(&fake, "/api/session/ses_test/prompt", 1).await;
+    assistant_message(&fake, "ses_test", "msg_1");
+    tool_running(
+        &fake,
+        "msg_1",
+        "call_1",
+        "shell",
+        json!({ "command": "false || rm -rf *", "cwd": "sub" }),
+    );
+    // Code Mode's script has a `command` of its own; it is not a shell line.
+    tool_running(
+        &fake,
+        "msg_1",
+        "call_2",
+        "execute",
+        json!({ "code": "await tools.shell(...)", "command": "not this" }),
+    );
+    for (ask, source) in [
+        (
+            "per_1",
+            json!({ "type": "tool", "messageID": "msg_1", "id": "call_1" }),
+        ),
+        (
+            "per_2",
+            json!({ "type": "tool", "messageID": "msg_1", "id": "call_2" }),
+        ),
+        // A call of another message, whatever its id says.
+        (
+            "per_3",
+            json!({ "type": "tool", "messageID": "msg_0", "id": "call_1" }),
+        ),
+    ] {
+        fake.emit(
+            "permission.asked",
+            json!({
+                "id": ask, "sessionID": "ses_test", "action": "shell",
+                "resources": ["false", "rm -rf *"], "source": source,
+            }),
+        );
+        let reply = format!("/api/session/ses_test/permission/{ask}/reply");
+        wait_posts(&fake, &reply, 1).await;
+    }
+    let listed = "OpenCode wants to run several commands: `false`, `rm -rf *`. Allow it?";
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "OpenCode wants to run `false || rm -rf *` in `sub`. Allow it?",
+            listed,
+            listed,
+        ]
+    );
+    idle(&fake, "ses_test");
+    drain_to_done(&mut stream).await;
+}
+
 #[tokio::test]
 async fn provider_retries_surface_and_cap_out() {
     let fake = FakeOpencode::start().await;

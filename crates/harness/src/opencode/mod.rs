@@ -1433,7 +1433,8 @@ impl Server {
                 .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
             inline = mcp_configs(inline, mcp, extra_mcp).map_err(fatal)?;
             if restricted {
-                inline = Some(access_config(inline.as_deref(), access).map_err(fatal)?);
+                let policies = version.is_some_and(|version| *version >= ASK_POLICY_VERSION);
+                inline = Some(access_config(inline.as_deref(), access, policies).map_err(fatal)?);
             }
             if let Some(inline) = inline {
                 cmd.env("OPENCODE_CONFIG_CONTENT", inline);
@@ -2404,6 +2405,38 @@ struct PartState {
     /// its `toolCalls`: (call said, result said). Snapshots resend the whole
     /// list, so each step is said once ([`execute_steps`]).
     steps: Vec<(bool, bool)>,
+    /// What an open `shell` call was given, for the approval it may raise
+    /// ([`permission_question`]).
+    shell: Option<ShellInput>,
+}
+
+/// A `shell` call's own input: the command as written, and the directory it
+/// asked to run in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShellInput {
+    command: String,
+    workdir: Option<String>,
+}
+
+impl ShellInput {
+    /// `None` unless `input` says its command as text. The directory is
+    /// `workdir`; opencode takes a model's `cwd` for it when there is none.
+    fn parse(input: &Value) -> Option<Self> {
+        let command = input
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|command| !command.trim().is_empty())?;
+        let workdir = match input.get("workdir").or_else(|| input.get("cwd")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(dir)) => Some(dir.clone()),
+            // Not a path as sent: shown as it came, never left out.
+            Some(other) => Some(other.to_string()),
+        };
+        Some(Self {
+            command: command.to_owned(),
+            workdir: workdir.filter(|dir| !dir.trim().is_empty()),
+        })
+    }
 }
 
 /// Streaming state for one opencode session's feed (ours or a child's).
@@ -2414,6 +2447,22 @@ struct SessionFeed {
     /// Parts whose message ROLE isn't known yet, replayed when it lands.
     pending_parts: Vec<Value>,
     parts: HashMap<String, PartState>,
+}
+
+impl SessionFeed {
+    /// The input of the `shell` call a permission request came from, by its
+    /// `source` (`{messageID, id}`). `None` when the call is not known or is
+    /// not `shell` itself: a command run from Code Mode names the `execute`
+    /// call around it.
+    fn shell_input(&self, session: &str, request: &Value) -> Option<&ShellInput> {
+        let source = request.get("source")?;
+        let message = source.get("messageID").and_then(Value::as_str)?;
+        let call = source.get("id").and_then(Value::as_str)?;
+        self.parts
+            .get(&v2_tool_part_id(session, message, call))?
+            .shell
+            .as_ref()
+    }
 }
 
 /// A spawned subagent (a `task` tool call on OUR session).
@@ -4650,12 +4699,19 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 crate::approval::Action::Other
             };
             // `Some(None)`: refused unasked, as everything is in a bare run.
-            let ask = (bare || !crate::approval::allowed_without_asking(access, action)).then(|| {
-                (!bare).then(|| {
-                    let question = permission_question(props, dir);
-                    (question.clone(), (request_input)(vec![question]))
-                })
-            });
+            let ask =
+                (bare || !crate::approval::allowed_without_asking(access, action)).then(|| {
+                    (!bare).then(|| {
+                        let feed = if session == session_id {
+                            Some(&*main_feed)
+                        } else {
+                            children.get(session).map(|child| &child.feed)
+                        };
+                        let shell = feed.and_then(|feed| feed.shell_input(session, props));
+                        let question = permission_question(props, dir, shell);
+                        (question.clone(), (request_input)(vec![question]))
+                    })
+                });
             tokio::spawn(async move {
                 let reply = match ask {
                     None => "once",
@@ -4991,6 +5047,11 @@ fn part_snapshot_events(
                 });
             let mut events = Vec::new();
             let has_input = input.as_object().is_some_and(|o| !o.is_empty());
+            if matches!(status, "completed" | "error") {
+                entry.shell = None;
+            } else if has_input && matches!(tool, "shell" | "bash") {
+                entry.shell = ShellInput::parse(&input);
+            }
             // `running` means the input is final — including a tool that takes
             // no arguments, which must count as open so a steer never aborts
             // it (preemption waits for open tools).
@@ -5232,10 +5293,19 @@ fn part_delta_events(
 }
 
 /// The approval question for a `permission.asked` request: the command for
-/// `shell` (its parsed commands are the resources) or `bash`
-/// (`metadata.command`), the file for an edit (`metadata.filepath`, shown
-/// relative to the run's directory), else the action and its resources.
-fn permission_question(props: &Value, dir: Option<&str>) -> UserInputQuestion {
+/// `shell`, the file for an edit (`metadata.filepath`, shown relative to the
+/// run's directory), else the action and its resources.
+///
+/// A `shell` request itself carries only the commands opencode parsed out of
+/// the line, without the operators between them, a `cd` inside the project or
+/// the directory asked for. So the command comes from the call's own input
+/// (`shell`), else `metadata.command` (the older `bash`); without either the
+/// parsed commands are listed, never joined into a line nobody wrote.
+fn permission_question(
+    props: &Value,
+    dir: Option<&str>,
+    shell: Option<&ShellInput>,
+) -> UserInputQuestion {
     const AGENT: &str = "OpenCode";
     let permission = props
         .get("action")
@@ -5253,18 +5323,29 @@ fn permission_question(props: &Value, dir: Option<&str>) -> UserInputQuestion {
             .pointer(&format!("/metadata/{key}"))
             .and_then(Value::as_str)
     };
+    // `path` inside the run's directory, relative to it ("" for itself).
+    let relative = |path: &str| {
+        dir.and_then(|dir| std::path::Path::new(path).strip_prefix(dir).ok())
+            .and_then(|relative| relative.to_str())
+            .map(str::to_owned)
+    };
     match permission {
-        "shell" | "bash" => crate::approval::command(
-            AGENT,
-            &metadata("command").map_or_else(|| patterns.join(" && "), str::to_owned),
-        ),
+        "shell" | "bash" => match (shell, metadata("command")) {
+            (Some(shell), _) => {
+                let workdir = shell
+                    .workdir
+                    .as_deref()
+                    .map(|path| relative(path).unwrap_or_else(|| path.to_owned()))
+                    .filter(|path| !path.is_empty());
+                crate::approval::command_in(AGENT, &shell.command, workdir.as_deref())
+            }
+            (None, Some(command)) => crate::approval::command(AGENT, command),
+            (None, None) => crate::approval::commands(AGENT, &patterns),
+        },
         edit if is_edit_permission(edit) => match metadata("filepath") {
             Some(path) => {
-                let relative = dir
-                    .and_then(|dir| std::path::Path::new(path).strip_prefix(dir).ok())
-                    .and_then(|relative| relative.to_str())
-                    .filter(|relative| !relative.is_empty());
-                crate::approval::edit(AGENT, &[relative.unwrap_or(path)])
+                let relative = relative(path).filter(|relative| !relative.is_empty());
+                crate::approval::edit(AGENT, &[relative.as_deref().unwrap_or(path)])
             }
             None => crate::approval::edit(AGENT, &patterns),
         },
@@ -5923,18 +6004,23 @@ fn v2_stream_part(data: &Value, part_type: &str, text: Value) -> Value {
     })
 }
 
+/// A tool call's part id. Provider call ids can repeat across assistant
+/// messages. Both the feed's state key and the emitted chip id must keep
+/// those calls distinct.
+fn v2_tool_part_id(session: &str, message: &str, call: &str) -> String {
+    format!("{session}:{message}:{call}")
+}
+
 /// A tool frame in the internal tool-part shape (`callID` keys the chip).
 fn v2_tool_part(data: &Value, id: &str, name: &str, state: &Value) -> Value {
-    // Provider call ids can repeat across assistant messages. Both the feed's
-    // state key and the emitted chip id must keep those calls distinct.
-    let id = format!(
-        "{}:{}:{id}",
+    let id = v2_tool_part_id(
         data.get("sessionID")
             .and_then(Value::as_str)
             .unwrap_or_default(),
         data.get("assistantMessageID")
             .and_then(Value::as_str)
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        id,
     );
     json!({
         "type": "message.part.updated",
@@ -6527,12 +6613,8 @@ fn bare_config(
 ) -> Result<String, HarnessError> {
     let mut config = inline_config(inherited)?;
     let object = config.as_object_mut().expect("inline config is an object");
-    permission_list(object, "OPENCODE_CONFIG_CONTENT")?.extend(
-        deny_all()
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
-    );
+    rule_list(object, "OPENCODE_CONFIG_CONTENT", "permissions")?
+        .extend(deny_all().as_array().cloned().unwrap_or_default());
     object.insert("instructions".into(), json!([]));
     object.insert("skills".into(), json!([]));
     // No Code Mode either, whatever the shared `opencode.json` says (on by
@@ -6760,20 +6842,43 @@ fn is_edit_permission(permission: &str) -> bool {
 /// opencode's own asks already.
 const ASKED_PERMISSIONS: [&str; 5] = ["shell", "bash", "webfetch", "websearch", "opencode_api"];
 
-/// Where the `plan` agent writes its plan: `.opencode/plans/` in a
-/// repository, opencode's data directory otherwise (a path relative to the
-/// worktree); `*` spans directories.
-const PLAN_FILES: &str = "*opencode/plans/*.md";
+/// Where the `plan` agent writes its plan: `~/.opencode/plan/` from 2.7.0;
+/// before, `.opencode/plans/` in a repository and opencode's data directory
+/// otherwise (a path relative to the worktree). `*` spans directories.
+const PLAN_FILES: [&str; 2] = ["*opencode/plans/*.md", "*opencode/plan/*"];
+
+/// opencode's hidden agents that write text and use no tool.
+const TOOLLESS_AGENTS: [&str; 2] = ["title", "summary"];
+
+/// The first version whose `experimental.tool.auto` policy is known to work
+/// as [`access_config`] needs. Not sent to an older or unknown one: a config
+/// it refused would lose the `ask` rules with it.
+const ASK_POLICY_VERSION: semver::Version = semver::Version::new(2, 7, 0);
 
 /// The `ask` rules a restricted `access` mode adds to the inline config.
 /// opencode allows every tool by default and raises a request only for an
-/// `ask` rule. Rules are ordered `{action, resource, effect}` entries, every
-/// config layer's appended in turn, then each agent's own. A general `ask`
-/// also relaxes what the read-only `plan` and `explore` agents deny
-/// themselves, so both get their denials back: `opencode_api` (2.7.0), and in
-/// supervised `edit`, where plan asks before its plan file instead of
-/// allowing it.
-fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, HarnessError> {
+/// `ask` rule. Rules are ordered `{action, resource, effect}` entries, the
+/// last match wins: every config layer's own first, then every layer's
+/// `agents.<id>` ones. So a project's `agents.build` rules would undo ours if
+/// they were said only at the top: the agents that act get them again here,
+/// in the last layer.
+///
+/// A general `ask` also relaxes what the other built-in agents deny
+/// themselves, so they get their denials back after it: `opencode_api`
+/// (2.7.0) for the read-only `plan` and `explore`, and in supervised `edit`,
+/// where plan asks before its plan file instead of allowing it; everything
+/// for [`TOOLLESS_AGENTS`].
+///
+/// An agent the project defines itself is not known here. `policies` has
+/// opencode ask for it too: `experimental.tool.auto: deny` turns any agent's
+/// `allow` into an ask and leaves a `deny` alone. A project's own `policies`
+/// come before ours and can still lift it.
+fn access_config(
+    inherited: Option<&str>,
+    access: AccessMode,
+    policies: bool,
+) -> Result<String, HarnessError> {
+    const ROOT: &str = "OPENCODE_CONFIG_CONTENT";
     let mut config = inline_config(inherited)?;
     let supervised = access == AccessMode::Supervised;
     let mut asked: Vec<&str> = ASKED_PERMISSIONS.to_vec();
@@ -6784,17 +6889,34 @@ fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, 
     let rule = |action: &str, resource: &str, effect: &str| -> Value {
         json!({"action": action, "resource": resource, "effect": effect})
     };
-    permission_list(object, "OPENCODE_CONFIG_CONTENT")?
-        .extend(asked.into_iter().map(|action| rule(action, "*", "ask")));
-    for agent in ["plan", "explore"] {
+    let asks: Vec<Value> = asked
+        .iter()
+        .map(|action| rule(action, "*", "ask"))
+        .collect();
+    rule_list(object, ROOT, "permissions")?.extend(asks.iter().cloned());
+    for agent in ["build", "general", "plan", "explore"] {
         let rules = agent_permissions(object, agent)?;
+        rules.extend(asks.iter().cloned());
+        if matches!(agent, "build" | "general") {
+            continue;
+        }
         rules.push(rule("opencode_api", "*", "deny"));
         if supervised {
             rules.push(rule("edit", "*", "deny"));
             if agent == "plan" {
-                rules.push(rule("edit", PLAN_FILES, "ask"));
+                rules.extend(PLAN_FILES.iter().map(|files| rule("edit", files, "ask")));
             }
         }
+    }
+    for agent in TOOLLESS_AGENTS {
+        agent_permissions(object, agent)?.push(rule("*", "*", "deny"));
+    }
+    if policies {
+        rule_list(object, ROOT, "policies")?.extend(
+            asked
+                .iter()
+                .map(|action| rule("experimental.tool.auto", &format!("{action}:*"), "deny")),
+        );
     }
     Ok(config.to_string())
 }
@@ -6804,31 +6926,32 @@ fn agent_permissions<'a>(
     config: &'a mut serde_json::Map<String, Value>,
     agent: &str,
 ) -> Result<&'a mut Vec<Value>, HarnessError> {
-    let path = format!("OPENCODE_CONFIG_CONTENT.agents.{agent}");
+    const AGENTS: &str = "OPENCODE_CONFIG_CONTENT.agents";
+    let path = format!("{AGENTS}.{agent}");
+    let object = |path: &str| HarnessError::Protocol(format!("{path} must be an object"));
     let owner = config
         .entry("agents")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .and_then(|agents| {
-            agents
-                .entry(agent)
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-        })
-        .ok_or_else(|| HarnessError::Protocol(format!("{path} must be an object")))?;
-    permission_list(owner, &path)
+        .ok_or_else(|| object(AGENTS))?
+        .entry(agent)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| object(&path))?;
+    rule_list(owner, &path, "permissions")
 }
 
-/// `owner.permissions` as a rule list.
-fn permission_list<'a>(
+/// `owner.<key>` as a rule list; `path` names `owner`.
+fn rule_list<'a>(
     owner: &'a mut serde_json::Map<String, Value>,
     path: &str,
+    key: &str,
 ) -> Result<&'a mut Vec<Value>, HarnessError> {
     owner
-        .entry("permissions")
+        .entry(key)
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or_else(|| HarnessError::Protocol(format!("{path}.permissions must be a list")))
+        .ok_or_else(|| HarnessError::Protocol(format!("{path}.{key} must be a list")))
 }
 
 #[cfg(test)]
@@ -7400,19 +7523,29 @@ http.createServer((req, res) => {
     #[cfg(unix)]
     #[tokio::test]
     async fn restricted_access_injects_permission_rules() {
+        // Only 2.7.0 and later get the policies that bind other agents too.
+        for (version, policies) in [("2.1.2", false), ("2.7.0", true)] {
+            restricted_access_injects(version, policies).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn restricted_access_injects(version: &str, policies: bool) {
         let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("version"), version).unwrap();
         let exe = script(
             fixture.path(),
             "opencode",
             r#"#!/usr/bin/env node
 const http = require('node:http');
-if (process.argv.includes('--version')) { console.log('2.1.2'); process.exit(0); }
+const version = require('node:fs').readFileSync(`${__dirname}/version`, 'utf8');
+if (process.argv.includes('--version')) { console.log(version); process.exit(0); }
 const config = process.env.OPENCODE_CONFIG_CONTENT ?? null;
 const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/config-probe') { res.end(JSON.stringify({config})); return; }
-  if (req.url === '/api/info') { res.end(JSON.stringify({version: '2.1.2'})); return; }
+  if (req.url === '/api/info') { res.end(JSON.stringify({version})); return; }
   res.statusCode = 404; res.end('{}');
 }).listen(port, '127.0.0.1', function () { console.log(`server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
@@ -7437,6 +7570,8 @@ http.createServer((req, res) => {
             server.shutdown(Duration::from_millis(100)).await;
             let config: Value = serde_json::from_str(probe["config"].as_str().unwrap()).unwrap();
             assert_eq!(config["model"], "keep");
+            let restricted = access != AccessMode::FullAccess;
+            assert_eq!(config.get("policies").is_some(), policies && restricted);
             let asked = |action: &str| {
                 config["permissions"].as_array().is_some_and(|rules| {
                     rules.contains(&json!({"action": action, "resource": "*", "effect": "ask"}))
