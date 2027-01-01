@@ -131,7 +131,7 @@ import {
 } from "./pending";
 import { giveBack, givenBack, pickOf, tookBack } from "./takeBack";
 import { noteSendError, sendErrorFor, tookSendError } from "./sendError";
-import { plainOf } from "../attach/userText";
+import { plainOf, unsaidRefs } from "../attach/userText";
 import { canRetarget, steerOf } from "./queuedSteer";
 import { queuePlan, runOnPick, sameTarget, sendRuns, sourceWaits, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
 import type { ExecutionTarget, QueueStep, SendHow, Target } from "./handoffHints";
@@ -226,14 +226,16 @@ function unsigned(text: string): string {
  * carry one (`mayCarryBrief`): one a channel brought in, or another sender's, is said whole, its every word in the row.
  * `allowAttached`: whether it may carry a `pill-attached` block (`mayCarryAttached`): one that may not is drawn with
  * any such block as its words. `allowInline` (`mayCarryInline`): one that may not keeps every token, link and id as
- * written, never said as a name. `allowDictated` (`mayCarryDictated`): one that may not keeps its signature as words.
+ * written, never said as a name. A reference listed after the words is said only when they do not name it in place
+ * (`unsaidRefs`), so one cited inline is said once. `allowDictated` (`mayCarryDictated`): one that may not keeps its
+ * signature as words.
  */
 function plain(full: string, allowBrief = true, allowAttached = true, allowInline = true, allowDictated = true): string {
   const text = allowBrief ? stripBriefContext(full).shown : full;
   const a = allowAttached ? readAttached(text) : null;
   const words = (s: string) => (allowInline ? chipWords(s) : s.replace(/\s+/g, " "));
   const own = (s: string) => (allowDictated ? unsigned(s) : s);
-  if (a) return [words(own(a.words)).trim(), ...a.notes.map((n) => placeShown(n.anchor)), ...a.refs.map((r) => r.title), ...(a.events.length ? [choicesOf(a.events.length)] : [])].filter(Boolean).reduce((x, b) => (x ? t("composer.box.and", { a: x, b }) : b), "");
+  if (a) return [words(own(a.words)).trim(), ...a.notes.map((n) => placeShown(n.anchor)), ...(allowInline ? unsaidRefs(own(a.words), a.refs) : a.refs).map((r) => r.title), ...(a.events.length ? [choicesOf(a.events.length)] : [])].filter(Boolean).reduce((x, b) => (x ? t("composer.box.and", { a: x, b }) : b), "");
   return readInterleavedCitations(own(text))
     .map((p) => (p.kind === "cite" ? `${t("composer.box.quoted", { q: p.excerpt })}${p.comment ? ` ${p.comment}` : ""}` : words(p.text).trim()))
     .filter(Boolean)

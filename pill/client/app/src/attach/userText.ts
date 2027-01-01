@@ -211,11 +211,17 @@ export function idsToResolve(text: string): string[] {
  * A message's blocks as plain words read them, in their order: each chip, token or link by its title or its name, a file
  * carried by its name too; never a token, nor an id it did not write bare. The composer's tokens are read first
  * (`markTokens`), so one in code or with a backtick in its name reads as anywhere else. A long paste by its name too
- * (`Log, 84 lines`), never its words. `code`: a fenced block's, without its fences.
+ * (`Log, 84 lines`), never its words. `code`: a fenced block's, without its fences. `said`: given each entity read by
+ * its own name (never one only its kind's word or its bare id stands for).
  */
-function plainBlocks(full: string, title: (id: string) => string): { code: boolean; s: string }[] {
+function plainBlocks(full: string, title: (id: string) => string, said?: (id: string) => void): { code: boolean; s: string }[] {
   const text = pastesAsLabels(full);
-  const named = (kind: string, id: string) => title(id) || kindWord(kind) || t("threadBoot.entity.reference");
+  const called = (id: string) => {
+    const name = title(id);
+    if (name) said?.(id);
+    return name;
+  };
+  const named = (kind: string, id: string) => called(id) || kindWord(kind) || t("threadBoot.entity.reference");
   // What a chip is called is one line, whatever its name holds: the lines are the message's own.
   const line = (s: string) => s.replace(/\s+/g, " ");
   const { marked, restore } = markTokens(text, (tok) =>
@@ -228,8 +234,11 @@ function plainBlocks(full: string, title: (id: string) => string): { code: boole
     let out = "";
     for (const p of piecesOf(b.s)) {
       if (p.t === "text" || p.t === "code") out += restore(p.s);
-      else if (p.t === "ref") out += line((p.label ? restore(p.label) : "") || named(p.kind, p.id));
-      else if (p.t === "id") out += line(title(p.id) || p.id);
+      else if (p.t === "ref") {
+        const label = p.label ? restore(p.label) : "";
+        if (label) said?.(p.id);
+        out += line(label || named(p.kind, p.id));
+      } else if (p.t === "id") out += line(called(p.id) || p.id);
       else if (p.t === "file") out += line((p.name ? restore(p.name) : "") || baseName(p.path));
       else if (p.t === "vault") out += line(restore(p.label));
       else if (p.t === "paste") continue;
@@ -247,6 +256,17 @@ export function plainOf(full: string): string {
   // A mark read nowhere (a fence's first line, a link's address) never reaches these words; one that came back inside
   // a title, a name or a path (a token's own words) is dropped, so it never reads as a token.
   return out.replace(MARKS, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Of the references listed after a message, those its words (`plainOf`) do not already say by name. The hub lists one
+ * cited inline too, so a line that says the words and then the list would say its name twice.
+ */
+export function unsaidRefs<R extends { id: string }>(words: string, refs: readonly R[]): R[] {
+  if (!refs.length) return [];
+  const said = new Set<string>();
+  plainBlocks(words, titleOf, (id) => said.add(id));
+  return refs.filter((r) => !said.has(r.id));
 }
 
 /**
