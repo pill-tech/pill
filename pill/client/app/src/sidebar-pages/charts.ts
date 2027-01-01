@@ -28,6 +28,10 @@ export interface ChartSpec {
   /** Said after each value in the readout (`ms`, `%`, ` USD`). */
   unit?: string;
   decimals?: number;
+  /** A number the value axis always reaches, such as 0: a line of 5, 6, 7 then stands on zero. */
+  from?: number | null;
+  /** The index of the first period still in progress (today): drawn dashed from the point before it on, bars hollow. */
+  partialFrom?: number | null;
   /** The chart's accessible name. */
   label?: string;
 }
@@ -49,6 +53,8 @@ export interface Normal {
   height: number;
   unit: string;
   decimals: number | null;
+  from: number | null;
+  partialFrom: number | null;
   label: string;
 }
 
@@ -116,6 +122,9 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
   const ROUND = /^(pie|donut|doughnut|gauge|area|radar|polar|radial|ring|funnel|treemap|sunburst)/i;
   const COLOUR_KEYS = ["color", "colors", "colour", "colours", "fill", "fills", "stroke", "strokes", "palette", "theme", "background", "backgroundColor", "borderColor", "style", "gradient"];
   const DASHES = ["", "6 4", "2 3"];
+  // The same three where the period is still in progress: each its own line with the gaps opened up, so it reads as
+  // unfinished beside its own finished stretch and is still told from the other two (round ends add 2 to a dash).
+  const PARTIAL = ["3 5", "6 8", "0.1 5"];
   const MINUS = "−";
   const LABEL_FONT = '500 11px "Instrument Sans"';
   const fail = (why: string): never => {
@@ -165,6 +174,10 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     if (r !== "svg" && r !== "canvas") fail("`renderer` is 'svg' or 'canvas'");
     const h = spec.height ?? (type === "sparkline" ? 32 : 200);
     if (typeof h !== "number" || !Number.isFinite(h) || h < 16 || h > 1200) fail("`height` is a number of px from 16 to 1200");
+    const base = spec.from ?? null;
+    if (base !== null && (typeof base !== "number" || !Number.isFinite(base))) fail("`from` is a number the value axis always reaches (like 0)");
+    const partial = spec.partialFrom ?? null;
+    if (partial !== null && (typeof partial !== "number" || !Number.isInteger(partial) || partial < 0 || partial >= labels.length)) fail(`\`partialFrom\` is the index of the first period still in progress, counted from 0 (this chart has ${labels.length} labels)`);
     return {
       type: type as ChartType,
       labels: labels.map((l) => String(l).slice(0, 60)),
@@ -173,6 +186,8 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
       height: Math.round(h),
       unit: typeof spec.unit === "string" ? spec.unit.slice(0, 12) : "",
       decimals: typeof spec.decimals === "number" && spec.decimals >= 0 && spec.decimals <= 6 ? Math.floor(spec.decimals) : null,
+      from: base,
+      partialFrom: partial,
       label: typeof spec.label === "string" ? spec.label.slice(0, 120) : "",
     };
   };
@@ -205,8 +220,10 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     const span = hi0 - lo0;
     // Numbers too far apart (or too odd) for a round step: the two ends, as they are.
     const plain = () => {
-      const a = Number.isFinite(lo0) ? lo0 : -Number.MAX_VALUE;
-      const b = Number.isFinite(hi0) && hi0 > a ? hi0 : a + Math.max(1, Math.abs(a) * 1e-12);
+      const low = Number.isFinite(lo0) ? lo0 : -Number.MAX_VALUE;
+      const a = whole ? Math.floor(low) : low;
+      const end = Number.isFinite(hi0) && hi0 > a ? hi0 : a + Math.max(1, Math.abs(a) * 1e-12);
+      const b = whole ? Math.ceil(end) : end;
       return { lo: a, hi: b, ticks: Number.isFinite(b - a) && b > a ? [a, b] : [a], decimals: 0 };
     };
     if (!Number.isFinite(lo0) || !Number.isFinite(hi0) || !Number.isFinite(span) || !(span > 0)) return plain();
@@ -233,9 +250,10 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
 
   /**
    * Whether the axis counts in whole numbers: asked for with `decimals: 0`, or, where the Page says no decimals, when
-   * every value is whole. There is no 16.25 of a download.
+   * every value, and the `from` it gives, is whole. There is no 16.25 of a download.
    */
-  const wholeAxis = (n: Normal): boolean => (n.decimals === null ? n.series.every((s) => s.values.every((v) => v === null || Number.isInteger(v))) : n.decimals === 0);
+  const wholeAxis = (n: Normal): boolean =>
+    n.decimals === null ? (n.from === null || Number.isInteger(n.from)) && n.series.every((s) => s.values.every((v) => v === null || Number.isInteger(v))) : n.decimals === 0;
 
   const extent = (n: Normal): [number, number] => {
     let lo = Infinity;
@@ -255,8 +273,13 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     } else {
       for (const s of n.series) for (const v of s.values) if (v !== null) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
     }
-    if (lo === Infinity) return [0, 1];
+    if (lo === Infinity) return n.from === null ? [0, 1] : [n.from, n.from + 1];
     if (n.type === "bar" || n.type === "stacked-bar") (lo = Math.min(lo, 0)), (hi = Math.max(hi, 0));
+    if (n.from !== null) {
+      lo = Math.min(lo, n.from);
+      hi = Math.max(hi, n.from);
+      if (lo === hi) return [lo, lo + 1];
+    }
     if (lo === hi) return lo === 0 ? [0, 1] : [Math.min(0, lo), Math.max(0, hi)];
     return [lo, hi];
   };
@@ -352,6 +375,9 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     }
 
     const ends: { y: number; text: string }[] = [];
+    const going = (i: number) => n.partialFrom !== null && i >= n.partialFrom;
+    // Where a series with no last value is named: at zero, or the end of the axis nearest it.
+    const rest = y(Math.max(lo, Math.min(hi, 0)));
     if (n.type === "bar") {
       const S = n.series.length;
       const inner = band * 0.72;
@@ -362,10 +388,10 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
           const x = xs[i]! - inner / 2 + si * (inner / S);
           const y0 = y(Math.max(0, v));
           const y1 = y(Math.min(0, v));
-          prims.push({ k: "rect", x, y: y0, w: bw, h: Math.max(1, y1 - y0), tone: s.tone, hollow: s.hollow });
+          prims.push({ k: "rect", x, y: y0, w: bw, h: Math.max(1, y1 - y0), tone: s.tone, hollow: s.hollow || going(i) });
         });
         const last = s.values[L - 1];
-        if (named) ends.push({ y: y(last ?? 0) + 4, text: s.name });
+        if (named) ends.push({ y: (last === null || last === undefined ? rest : y(last)) + 4, text: s.name });
       });
     } else if (n.type === "stacked-bar") {
       const bw = Math.max(1, band * 0.6);
@@ -384,20 +410,33 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
           const y1 = y(Math.min(from, to));
           const hh = y1 - y0;
           // A hairline of ground between segments, so tones never run together.
-          prims.push({ k: "rect", x: xs[i]! - bw / 2, y: y0, w: bw, h: Math.max(1, hh > 3 ? hh - 1 : hh), tone: s.tone, hollow: s.hollow });
+          prims.push({ k: "rect", x: xs[i]! - bw / 2, y: y0, w: bw, h: Math.max(1, hh > 3 ? hh - 1 : hh), tone: s.tone, hollow: s.hollow || going(i) });
           if (i === L - 1) tops[si] = (y0 + y1) / 2;
         });
       }
-      if (named) n.series.forEach((s, si) => ends.push({ y: (tops[si] ?? y(0)) + 4, text: s.name }));
+      if (named) n.series.forEach((s, si) => ends.push({ y: (tops[si] ?? rest) + 4, text: s.name }));
     } else {
-      n.series.forEach((s) => {
+      n.series.forEach((s, si) => {
+        // One stretch of the line with no gap in it, finished or still in progress.
         let run: [number, number][] = [];
+        let partial = false;
         const flush = () => {
           if (run.length === 1) prims.push({ k: "dot", x: run[0]![0], y: run[0]![1], r: 2, tone: s.tone });
-          else if (run.length > 1) prims.push({ k: "path", pts: run, tone: s.tone, dash: spark ? "" : s.dash, width: spark ? 1.5 : 2 });
+          else if (run.length > 1) prims.push({ k: "path", pts: run, tone: s.tone, dash: partial ? (spark ? "2 4" : PARTIAL[si] ?? "") : spark ? "" : s.dash, width: spark ? 1.5 : 2 });
           run = [];
         };
-        s.values.forEach((v, i) => (v === null ? flush() : run.push([xs[i]!, y(v)])));
+        s.values.forEach((v, i) => {
+          if (v === null) return flush();
+          if (going(i) && !partial) {
+            // The stretch in progress starts at the last finished point, where there is one: that point is the join, no
+            // dot of its own.
+            const join = run[run.length - 1];
+            if (run.length > 1) flush();
+            run = join ? [join] : [];
+          }
+          partial = going(i);
+          run.push([xs[i]!, y(v)]);
+        });
         flush();
         let li = L - 1;
         while (li >= 0 && s.values[li] === null) li--;

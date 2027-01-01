@@ -364,6 +364,196 @@ test("whole ticks, at any size: whole, ascending, around the values, at most 32"
   }
 });
 
+/** What a canvas is asked to draw: each path, box and dot, with the dash it is drawn in. */
+function canvasOf(spec, w = 640, h = 200) {
+  const out = { paths: [], hollow: [], filled: [], dots: [] };
+  let pts = [];
+  let dash = "";
+  const ctx = new Proxy(
+    {
+      setLineDash: (d) => (dash = d.join(" ")),
+      beginPath: () => (pts = []),
+      moveTo: (x, y) => pts.push([x, y]),
+      lineTo: (x, y) => pts.push([x, y]),
+      stroke: () => pts.length && out.paths.push({ pts, dash, width: ctx.lineWidth }),
+      strokeRect: (...b) => out.hollow.push(b),
+      fillRect: (...b) => out.filled.push(b),
+      arc: (x, y) => out.dots.push([x, y]),
+    },
+    { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => ((t[k] = v), true) },
+  );
+  I.drawCanvas(ctx, I.check({ ...spec, renderer: "canvas" }), w, h, { text: "a", "text-2": "b", rule: "c", ground: "d" });
+  // Lines 1px wide are the axis and the readout's guide.
+  return { ...out, paths: out.paths.filter((p) => p.width > 1) };
+}
+const near = (a, b, say) => assert.ok(Math.abs(a - b) < 0.06, `${say}: ${a} and ${b}`);
+/** The data marks as laid out, held to be the same in the SVG and on the canvas. */
+function marks(spec, w = 640, h = 200) {
+  const n = I.check(spec);
+  const { prims, xs, plot } = I.layout(n, w, h);
+  const paths = prims.filter((p) => p.k === "path");
+  const rects = prims.filter((p) => p.k === "rect");
+  const dots = prims.filter((p) => p.k === "dot");
+  const svg = I.svg(n, w, h);
+  const canvas = canvasOf(spec, w, h);
+  const inSvg = [...svg.matchAll(/<path d="M([^"]*)"[^>]*?(?: stroke-dasharray="([^"]*)")?\/>/g)].map((m) => ({ pts: m[1].split("L").map((p) => p.split(" ").map(Number)), dash: m[2] ?? "" }));
+  for (const drawn of [inSvg, canvas.paths]) {
+    assert.deepEqual(drawn.map((p) => p.dash), paths.map((p) => p.dash), "the same dashes");
+    drawn.forEach((p, i) => {
+      assert.equal(p.pts.length, paths[i].pts.length);
+      p.pts.forEach(([x, y], j) => (near(x, paths[i].pts[j][0], "x"), near(y, paths[i].pts[j][1], "y")));
+    });
+  }
+  const hollow = rects.filter((r) => r.hollow).length;
+  assert.equal((svg.match(/<rect [^>]*fill="none"/g) ?? []).length, hollow);
+  assert.equal(canvas.hollow.length, hollow);
+  assert.equal(canvas.filled.length, rects.length - hollow);
+  assert.equal((svg.match(/<circle /g) ?? []).length, dots.length);
+  assert.equal(canvas.dots.length, dots.length);
+  const at = (p) => p.pts.map(([x]) => xs.indexOf(x));
+  return { paths: paths.map((p) => ({ at: at(p), dash: p.dash, tone: p.tone })), rects, dots: dots.map((d) => xs.indexOf(d.x)), plot, xs, all: paths };
+}
+const one = (type, values, more = {}) => ({ type, labels: values.map((_, i) => `d${i}`), series: [{ name: "n", values }], ...more });
+
+test("`from` and `partialFrom`: a number, and the index of a label; left out, a chart is as it was", () => {
+  const spec = one("line", [5, 6, 7]);
+  for (const from of ["0", NaN, Infinity, -Infinity, true, [0], {}]) assert.throws(() => I.check({ ...spec, from }), /^Error: pill\.charts: `from` is a number/, String(from));
+  for (const partialFrom of ["2", NaN, Infinity, -1, 1.5, 3, 99, true, [2]]) assert.throws(() => I.check({ ...spec, partialFrom }), /^Error: pill\.charts: `partialFrom` is the index.*3 labels/, String(partialFrom));
+  for (const partialFrom of [0, 1]) assert.throws(() => I.check({ type: "line", labels: [], series: [{ name: "n", values: [] }], partialFrom }), /0 labels/);
+  for (const from of [0, -3, 4.5, null, undefined]) assert.equal(I.check({ ...spec, from }).from, from ?? null);
+  for (const partialFrom of [0, 2, null, undefined]) assert.equal(I.check({ ...spec, partialFrom }).partialFrom, partialFrom ?? null);
+  // Every call of the Page's checks them too, an update among them.
+  assert.throws(() => charts.readout({ ...spec, from: "0" }), /`from`/);
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const h = charts.line(doc.createElement("div"), { ...spec, from: 0, partialFrom: 2 });
+  assert.throws(() => h.update({ ...spec, labels: ["a"], series: [{ name: "n", values: [1] }], partialFrom: 2 }), /`partialFrom`/);
+  for (const type of ["line", "bar", "stacked-bar", "sparkline"]) assert.equal(I.svg(I.check({ ...spec, type, from: null, partialFrom: null })), I.svg(I.check({ ...spec, type })), type);
+});
+
+test("`from`: the axis reaches it, on every kind of chart", () => {
+  for (const [type, values, from, want] of [
+    ["line", [5, 6, 7], 0, ["0", "2", "4", "6", "8"]],
+    ["line", [-3, -2], 0, ["−3", "−2", "−1", "0"]],
+    ["line", [5, 6, 7], 6, ["5", "6", "7"]],
+    ["line", [5, 6, 7], 10, ["4", "6", "8", "10"]],
+    ["line", [0, 0, 0], 0, ["0", "1"]],
+    ["line", [4, 4], 4, ["4", "5"]],
+    ["line", [4, 4], 0, ["0", "1", "2", "3", "4"]],
+    ["line", [null, null], 0, ["0", "1"]],
+    ["line", [null, null], 7, ["7", "8"]],
+    ["bar", [5, 6], 0, ["0", "2", "4", "6"]],
+    ["bar", [1, 2], -2, ["−2", "−1", "0", "1", "2"]],
+    ["bar", [0, 0], 0, ["0", "1"]],
+    ["stacked-bar", [[1, 2], [1, 0]], 4, ["0", "1", "2", "3", "4"]],
+  ])
+    for (const decimals of [undefined, 0]) assert.deepEqual(axis(type, values, { from, decimals }), want, `${type} ${JSON.stringify(values)} from ${from}, decimals ${decimals}`);
+  // A `from` that is not whole lets the gridlines be, unless whole ones are asked for.
+  assert.deepEqual(axis("line", [1, 2], { from: 0.5 }), ["0.5", "1.0", "1.5", "2.0"]);
+  assert.deepEqual(axis("line", [1, 2], { from: 0.5, decimals: 0 }), ["0", "1", "2"]);
+
+  // A sparkline of 5, 6, 7: from its floor to its top without `from`; on zero, near the top, with it.
+  const ys = (more) => {
+    const { all, plot } = marks(one("sparkline", [5, 6, 7], more), 120, 32);
+    return all[0].pts.map(([, y]) => (plot.y + plot.h - y) / plot.h);
+  };
+  const close = (got, want) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 1e-9, `${got} is not ${want}`));
+  close(ys({}), [0, 0.5, 1]);
+  close(ys({ from: 0 }), [5 / 7, 6 / 7, 1]);
+  const { all, plot } = marks(one("sparkline", [0, 0, 0], { from: 0 }), 120, 32);
+  assert.ok(all[0].pts.every(([, y]) => y === plot.y + plot.h), "nothing yet lies on the floor");
+  // A series with no last value is still named inside the plot.
+  for (const type of ["bar", "stacked-bar"])
+    for (const from of [-5, 5]) {
+      const n = I.check({ type, labels: ["a"], series: [{ name: "A", values: [null] }, { name: "B", values: [null] }], from });
+      const l = I.layout(n, 640, 200);
+      for (const p of l.prims.filter((p) => p.label)) assert.ok(p.y >= l.plot.y && p.y <= l.plot.y + l.plot.h + 12, `${type} from ${from}: ${p.y}`);
+    }
+});
+
+test("`decimals: 0`: whole gridlines at every small range", () => {
+  const ten = ["0", "5", "10"];
+  for (const [values, want] of [
+    [[0, 0, 0], ["0", "1"]],
+    [[0, 1], ["0", "1"]],
+    [[0, 2], ["0", "1", "2"]],
+    [[0, 3], ["0", "1", "2", "3"]],
+    [[0, 5], ["0", "2", "4", "6"]],
+    [[0, 9], ten],
+    [[0, 10], ten],
+    [[0, 25], ["0", "10", "20", "30"]],
+    [[0, 100], ["0", "25", "50", "75", "100"]],
+    [[-3, 0], ["−3", "−2", "−1", "0"]],
+  ])
+    for (const more of [{}, { from: 0 }]) assert.deepEqual(axis("line", values, { decimals: 0, ...more }), want, JSON.stringify(values));
+  // Where no round step fits, the two ends are whole too.
+  for (const [lo, hi, a, b] of [[16.5, 16.5, 16, 17], [3, 3, 3, 4], [-4, -4, -4, -3]]) {
+    const t = I.ticks(lo, hi, true);
+    assert.deepEqual([t.lo, t.hi, t.ticks, t.decimals], [a, b, [a, b], 0]);
+  }
+  assert.deepEqual(I.ticks(16.5, 16.5).ticks, [16.5, 17.5], "not asked for: as it was");
+});
+
+test("`partialFrom`, a line: dashed from the last finished point on, never over a gap, in the SVG and on the canvas", () => {
+  const lines = (values, partialFrom, type = "line") => {
+    const m = marks(one(type, values, { partialFrom }));
+    return [...m.paths.map((p) => `${p.dash ? "dashed" : "solid"} ${p.at.join("-")}`), ...m.dots.map((i) => `dot ${i}`)];
+  };
+  for (const type of ["line", "sparkline"]) {
+    assert.deepEqual(lines([1, 2, 3, 4], 3, type), ["solid 0-1-2", "dashed 2-3"]);
+    assert.deepEqual(lines([1, 2, 3, 4], 2, type), ["solid 0-1", "dashed 1-2-3"]);
+    assert.deepEqual(lines([1, 2, 3, 4], 1, type), ["dashed 0-1-2-3"], "one finished point: where the dashes start");
+    assert.deepEqual(lines([1, 2, 3, 4], 0, type), ["dashed 0-1-2-3"]);
+    assert.deepEqual(lines([1, 2, null, 4], 3, type), ["solid 0-1", "dot 3"], "a gap before it is not bridged");
+    assert.deepEqual(lines([1, 2, 3, null], 3, type), ["solid 0-1-2"], "nothing yet today");
+    assert.deepEqual(lines([1, 2, 3, null, 5, 6], 2, type), ["solid 0-1", "dashed 1-2", "dashed 4-5"]);
+    assert.deepEqual(lines([1, null, 3, 4], 3, type), ["dashed 2-3", "dot 0"]);
+    assert.deepEqual(lines([7], 0, type), ["dot 0"]);
+    assert.deepEqual(lines([null, null], 1, type), []);
+  }
+  // Three series: each in its own tone, its stretch in progress in a dash no other stretch on the chart has.
+  const spec = { type: "line", labels, series: ["A", "B", "C"].map((name, i) => ({ name, values: [1 + i, 2 + i, 3 + i, 4 + i] })), partialFrom: 3 };
+  const { paths } = marks(spec);
+  assert.deepEqual(paths.map((p) => p.at.join("-")), ["0-1-2", "2-3", "0-1-2", "2-3", "0-1-2", "2-3"]);
+  assert.deepEqual(paths.filter((_, i) => i % 2 === 0).map((p) => p.dash), ["", "6 4", "2 3"], "finished: as ever");
+  assert.equal(new Set(paths.map((p) => p.dash)).size, 6);
+  for (let i = 0; i < 6; i += 2) assert.equal(paths[i].tone, paths[i + 1].tone);
+  assert.ok(!/#[0-9a-f]{3,8}\b|opacity/i.test(I.svg(I.check(spec))), "no colour, no fading");
+});
+
+test("`partialFrom`, bars: an outline from it on, in the SVG and on the canvas", () => {
+  const two = [{ name: "A", values: [1, 2, 3, 4] }, { name: "B", values: [2, 1, 2, 1] }];
+  for (const type of ["bar", "stacked-bar"]) {
+    const { rects, xs } = marks({ type, labels, series: two, partialFrom: 2 });
+    assert.equal(rects.length, 8);
+    for (const r of rects) {
+      const i = xs.reduce((b, x, j) => (Math.abs(x - r.x - r.w / 2) < Math.abs(xs[b] - r.x - r.w / 2) ? j : b), 0);
+      assert.equal(!!r.hollow, i >= 2, `${type} ${i}`);
+    }
+    assert.equal(marks({ type, labels, series: two }).rects.filter((r) => r.hollow).length, 0);
+  }
+  // The third series is an outline all along.
+  assert.equal(marks({ type: "bar", labels, series: [...two, { name: "C", values: [1, 1, 1, 1] }], partialFrom: 3 }).rects.filter((r) => r.hollow).length, 4 + 2);
+});
+
+test("`partialFrom`: each series is said once at every point, the join and today among them", () => {
+  const spec = { labels, series: [{ name: "Downloads", values: [5, 6, 7, 3] }, { name: "Visits", values: [9, 8, 9, 4] }], from: 0, decimals: 0, partialFrom: 3 };
+  for (const type of ["line", "bar", "stacked-bar"])
+    for (let i = 0; i < 4; i++) {
+      const r = charts.readout({ ...spec, type }, i);
+      assert.deepEqual(r, { label: labels[i], items: spec.series.map((s) => ({ name: s.name, value: String(s.values[i]) })) });
+      assert.deepEqual(r, charts.readout({ ...spec, type, partialFrom: undefined }, i));
+    }
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const el = doc.createElement("div");
+  const h = charts.line(el, spec);
+  assert.equal(el.children[0].textContent, "ThuDownloads 3Visits 4");
+  h.select(2);
+  assert.equal(el.children[0].textContent, "WedDownloads 7Visits 9");
+  assert.match(el.children[1].getAttribute("aria-label"), /^Line chart\. Thu: Downloads 3, Visits 4$/);
+});
+
 test("a label at either end of the axis is whole: it moves in from the picture's edge, and a neighbour it meets stands aside", () => {
   const wide = (p) => p.text.length * 6.6;
   const cats = (spec, w) => {

@@ -504,6 +504,49 @@ async fn webrtc_sends_nothing_over_udp() {
     }
 }
 
+/// `from`, `partialFrom` and `decimals: 0` are taken on every kind of chart,
+/// and a bad `from` or `partialFrom` is refused in the app's own words
+/// (`charts.ts`): thrown where it is drawn, updated or read out, and naming
+/// itself when a page lets it go uncaught.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_charts_baseline_and_partial_period_are_checked_as_the_app_checks_them() {
+    let _one = one_at_a_time().await;
+    let page = r#"<!doctype html><html><head></head><body><main class="u-page"><div id="c"></div></main>
+<script>
+  const el = document.getElementById("c");
+  const day = (more) => ({ labels: ["Mon", "Tue", "Wed"], series: [{ name: "Downloads", values: [5, 6, 2] }], ...more });
+  for (const kind of ["line", "bar", "stackedBar", "sparkline"])
+    for (const more of [{ from: 0 }, { from: -2.5 }, { from: null, partialFrom: null }, { partialFrom: 0 }, { from: 0, decimals: 0, partialFrom: 2 }]) pill.charts[kind](el, day(more)).update(day(more));
+  const r = pill.charts.readout(day({ from: 0, decimals: 0, partialFrom: 2 }), 1);
+  if (r.label !== "Tue" || r.items.length !== 1 || r.items[0].value !== "6") throw new Error("readout " + JSON.stringify(r));
+  const baseline = /^pill\.charts: `from` is a number the value axis always reaches/;
+  const period = /^pill\.charts: `partialFrom` is the index of the first period still in progress, counted from 0 \(this chart has \d labels\)$/;
+  const refused = (why, what, f) => { let said = null; try { f(); } catch (e) { said = e.message; } if (said === null || !why.test(said)) throw new Error("not refused: " + what + ": " + said); };
+  const line = pill.charts.line(el, day());
+  for (const [why, more] of [[baseline, { from: "0" }], [baseline, { from: NaN }], [baseline, { from: Infinity }], [period, { partialFrom: -1 }], [period, { partialFrom: 1.5 }], [period, { partialFrom: 3 }], [period, { partialFrom: "2" }], [period, { labels: [], series: [{ name: "Downloads", values: [] }], partialFrom: 0 }]]) {
+    const what = Object.keys(more).pop() + " " + String(Object.values(more).pop());
+    refused(why, what, () => pill.charts.render(el, day(more)));
+    refused(why, what, () => line.update(day(more)));
+    refused(why, what, () => pill.charts.readout(day(more)));
+  }
+  pill.ready();
+</script></body></html>"#;
+    let Some((views, _)) = run(page).await else { return };
+    for width in SMOKE_WIDTHS {
+        let view = at(&views, width);
+        assert!(view.ready && view.errors.is_empty(), "{views:?}");
+    }
+    let bad = r#"<!doctype html><html><head></head><body><div id="c"></div><script>
+  pill.charts.line(document.getElementById("c"), { series: [{ name: "Downloads", values: [5, 6, 2] }], partialFrom: 3 });
+  pill.ready();
+</script></body></html>"#;
+    let Some((views, _)) = run(bad).await else { return };
+    for width in SMOKE_WIDTHS {
+        let view = at(&views, width);
+        assert!(view.errors.iter().any(|e| e.contains("`partialFrom` is the index")), "{views:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_built_on_the_kit_passes_at_both_widths() {
     let _one = one_at_a_time().await;

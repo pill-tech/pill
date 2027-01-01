@@ -1745,6 +1745,9 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 
 ## pill.charts (colorless)
 `pill.charts.bar(el, spec)` (or `.stackedBar`, `.line`, `.sparkline`, `.render(el, spec)`; `ChartSpec` below). There is no color: at most 3 series (`pill.charts.MAX_SERIES`), told apart by tone and dash, labelled directly (no legend). A fixed readout line shows the value under the pointer. No pie, donut, gauge or filled area.
+- `from`: a number the value axis always reaches. `from: 0` stands a `line` or `sparkline` of 5, 6, 7 on zero instead of filling the height with the change; bars reach zero anyway.
+- `partialFrom`: the index, from 0, of the first period still in progress (`labels.length - 1` for today). A line is dashed into it and on, its bars are hollow; still one series, so the readout says each value once.
+- Gridlines are whole numbers with `decimals: 0`, and with no `decimals` where every value (and `from`) is whole. Give `decimals: 1` or more for fractional ones.
 
 ## window.pill
 {{pill.call}}
@@ -1789,7 +1792,7 @@ interface WorkGroup { id: string; label: string; count?: number | false; open?: 
 interface Check { name: string; state: "failed" | "running" | "queued" | "passed" | "cancelled" | "skipped"; ms?: number; url?: string }
 interface PatchFile { path: string; status?: "added" | "removed" | "modified" | "renamed"; from?: string; additions: number; deletions: number; patch?: string; open?: boolean } // patch: its hunks
 {{/3}}interface Badge { count?: number; tone?: "attention" | "neutral"; icon?: string; label?: string } // count 0 to 999999; label 1 to 80 characters
-interface ChartSpec { type?: "bar" | "stacked-bar" | "line" | "sparkline"; labels?: string[]; series: { name: string; values: (number | null)[]; emphasis?: "primary" | "muted" }[]; renderer?: "svg" | "canvas"; height?: number; unit?: string; decimals?: number; label?: string }
+interface ChartSpec { type?: "bar" | "stacked-bar" | "line" | "sparkline"; labels?: string[]; series: { name: string; values: (number | null)[]; emphasis?: "primary" | "muted" }[]; renderer?: "svg" | "canvas"; height?: number; unit?: string; decimals?: number; from?: number; partialFrom?: number; label?: string }
 interface ChartHandle { update(spec: ChartSpec): void; select(index: number | null): void; destroy(): void }
 interface Column { key: string; label: string; prio?: 1 | 2 | 3; num?: boolean; width?: string; decimals?: number }
 declare const pill: {
@@ -2030,7 +2033,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:c0d39e35ae2fee76e40f598fd8b121343560513efdf5f7755c2b752f6b0f4a3b");
+        assert_eq!(Pages::blob_of(&two), "sha256:af98a08abdec23ee076d31380e159e9511ef4b33e31014af62e9def4be299462");
         assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
@@ -2902,7 +2905,7 @@ mod tests {
             assert!(text.contains(rule["rule"].as_str().unwrap()), "{rule}");
         }
         for word in [
-            "pill.call", "pill.data", "pill.store.set(key, value, { expectedRev? })", "pill.actions.cached", "pill.actions.run", "pill.actions.subscribe", "pill.export.csv({ filename, rows })", "pill.dirty", "pill.saved", "pill.ui.virtualTable", "pill.ui.num", "pill.ui.kanban", "pill.charts.bar(el, spec)", ".render(el, spec)", "--u-panel", "--u-text-2", "--u-r-pill", "--u-fs-input", ".pri", "pill.ready", "pill-kit.css", "status: \"draft\"", "durable",
+            "pill.call", "pill.data", "pill.store.set(key, value, { expectedRev? })", "pill.actions.cached", "pill.actions.run", "pill.actions.subscribe", "pill.export.csv({ filename, rows })", "pill.dirty", "pill.saved", "pill.ui.virtualTable", "pill.ui.num", "pill.ui.kanban", "pill.charts.bar(el, spec)", ".render(el, spec)", "`from: 0` stands", "- `partialFrom`:", "from?: number; partialFrom?: number;", "whole numbers with `decimals: 0`", "--u-panel", "--u-text-2", "--u-r-pill", "--u-fs-input", ".pri", "pill.ready", "pill-kit.css", "status: \"draft\"", "durable",
             "{ scope: \"member\" }", "window.localStorage", "window.sessionStorage", "256 KiB", "non-secret", "1 to 120 characters", "64 KiB", "QuotaExceededError", "500 keys",
             "`<form>`", "e.preventDefault()",
         ] {

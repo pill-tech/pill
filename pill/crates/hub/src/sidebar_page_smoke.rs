@@ -492,6 +492,9 @@ var r=none(spec.renderer)?"svg":spec.renderer;
 if(r!=="svg"&&r!=="canvas")cFail("`renderer` is 'svg' or 'canvas'");
 var h=none(spec.height)?(type==="sparkline"?32:200):spec.height;
 if(typeof h!=="number"||!fin(h)||h<16||h>1200)cFail("`height` is a number of px from 16 to 1200");
+var base=spec.from,part=spec.partialFrom;
+if(!none(base)&&(typeof base!=="number"||!fin(base)))cFail("`from` is a number the value axis always reaches (like 0)");
+if(!none(part)&&(typeof part!=="number"||!Num.isInteger(part)||part<0||part>=labels.length))cFail("`partialFrom` is the index of the first period still in progress, counted from 0 (this chart has "+labels.length+" labels)");
 return {type:type,labels:labels.map(function(l){return Str(l).slice(0,60);}),series:out,unit:typeof spec.unit==="string"?spec.unit.slice(0,12):"",decimals:typeof spec.decimals==="number"&&spec.decimals>=0&&spec.decimals<=6?M.floor(spec.decimals):null};};
 var readout=function(n,at){var L=n.labels.length;var i=at===null||at<0||at>=L?L-1:at;return {label:none(n.labels[i])?"":n.labels[i],items:n.series.map(function(s){var v=s.values[i];return {name:s.name,value:format(v,n.decimals)+(none(v)?"":n.unit)};})};};
 var mount=function(el,spec,force){
