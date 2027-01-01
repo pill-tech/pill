@@ -353,7 +353,7 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                 KeptCaller::Nobody => false,
             };
             if destroyed {
-                return conflict(format!("the sandbox `{id}` was already destroyed: run the job in a new sandbox"));
+                return conflict(destroyed_refusal(id));
             }
         }
         // The job's thread, as a provider's reach weighs it (as the hub
@@ -383,7 +383,10 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             }
             KeptProvider::None => {
                 if let Err(why) = pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(&reaching)) {
-                    return conflict(why);
+                    // Told to name the provider of a sandbox that is gone,
+                    // its owner would ask the member for a dead one: what
+                    // the caller may know of it is said instead.
+                    return conflict(kept_gone(ctx, &providers, sandbox, approved)?.unwrap_or(why));
                 }
             }
         }
@@ -672,6 +675,31 @@ fn kept_destroyed(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thre
 /// ([`JobSandbox::kept_reuse_refusal`]).
 fn outlives_kept(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thread>, on: Option<&SandboxProviderId>, sandbox: &JobSandbox, id: &str) -> R<Option<String>> {
     Ok(kept_time_left(ctx, providers, caller, on, id)?.and_then(|left| sandbox.kept_reuse_refusal(id, left)))
+}
+
+/// Why a job in the sandbox it names is refused once that one is destroyed.
+fn destroyed_refusal(id: &str) -> String {
+    format!("the sandbox `{id}` was already destroyed: run the job in a new sandbox")
+}
+
+/// Why the sandbox a job names with no provider is there no more, as whoever
+/// it is weighed as knows it ([`kept_caller`]: who asked, on the member's
+/// yes): destroyed ([`kept_destroyed`]), or its time to live ran out
+/// ([`outlives_kept`]). None where the job names a provider, or no keeper
+/// that caller may see says so: nothing of another's sandbox is told.
+fn kept_gone(ctx: &Ctx, providers: &[SandboxProvider], sandbox: &JobSandbox, approved: Option<&AskId>) -> R<Option<String>> {
+    let (Some(id), None) = (&sandbox.sandbox, &sandbox.provider) else {
+        return Ok(None);
+    };
+    let caller = match kept_caller(ctx, approved)? {
+        KeptCaller::Any => None,
+        KeptCaller::Thread(me) => Some(me),
+        KeptCaller::Nobody => return Ok(None),
+    };
+    if kept_destroyed(ctx, providers, caller.as_deref(), None, id)? {
+        return Ok(Some(destroyed_refusal(id)));
+    }
+    outlives_kept(ctx, providers, caller.as_deref(), None, sandbox, id)
 }
 
 /// Whether the hub is destroying the sandbox `id` on `on` (any provider of

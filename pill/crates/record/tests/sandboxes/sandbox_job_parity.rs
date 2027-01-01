@@ -1212,13 +1212,49 @@ fn a_running_sandbox_nobody_kept_names_its_provider_where_several_take_heavy_job
     let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, JobSandbox { provider: Some(boat_id.clone()), ..running("bx-unkept") })));
     assert!(asked_words(&ask).contains("Runs in the boat.dev sandbox bx-unkept, already running"), "{}", asked_words(&ask));
     assert_eq!(member_approves(&mut w, &ask).sandbox.and_then(|s| s.provider), Some(boat_id));
-    // Asked while it was kept, destroyed before the yes: which provider is
-    // no longer known, so the yes starts nothing.
+    // Asked while it was kept, destroyed before the yes: the yes starts
+    // nothing, and says it is gone, not to name its provider.
     let pulled = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running("sb-overflow") };
     let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, pulled)));
     w.hub(said(&kept, JobState::Done, None, None, true)).unwrap();
     match member_says_yes(&mut w, &ask) {
-        Err(Rejected::Conflict { reason }) => assert_eq!(format!("refused: {reason}"), which),
+        Err(Rejected::Conflict { reason }) => assert_eq!(reason, "the sandbox `sb-overflow` was already destroyed: run the job in a new sandbox"),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// With several providers taking heavy jobs, a kept sandbox past its time to
+/// live, named with no provider, is refused its owner for that time, never
+/// told to name the provider of a sandbox that is gone; so is the member's
+/// yes to a job asked while it was there. Another project's thread gets the
+/// very words of an id nobody kept.
+#[test]
+fn a_kept_sandbox_past_its_time_to_live_is_refused_for_it_where_several_take_heavy_jobs() {
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (_, stranger_hive, stranger) = project(&mut w, "Ops");
+    let keeper = kept_on(&mut w, &worker, &boat_id, "sb-ttl", JobState::Done);
+    let lapsed = "the sandbox `sb-ttl` reached the time to live its job kept it for, and its provider ended it: run the job in a new sandbox";
+    let which = format!("several heavy-job sandbox providers have Linux sandboxes: name the sandbox's `provider` (boat.dev (`{boat_id}`), Lab (`{lab}`))");
+    // Asked while it is there, answered once it is not.
+    let out = Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) });
+    let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, JobSandbox { pull: out, ..running("sb-ttl") })));
+    w.now = job(&w, &keeper).sandbox_expires_at().expect("kept for a bounded time");
+    let asks = w.store.all::<Ask>().unwrap().len();
+    for by in [&worker, &hive] {
+        assert_eq!(tried_why(&mut w, by, running("sb-ttl")), format!("refused: {lapsed}"), "{by}");
+    }
+    let named = JobSandbox { provider: Some(boat_id.clone()), ..running("sb-ttl") };
+    assert_eq!(tried_why(&mut w, &worker, named), format!("refused: {lapsed}"), "its provider named: the same");
+    for by in [&stranger, &stranger_hive] {
+        assert_eq!(tried_why(&mut w, by, running("sb-ttl")), format!("refused: {which}"), "{by}: as one nobody kept");
+        assert_eq!(tried_why(&mut w, by, running("sb-nobody")), format!("refused: {which}"), "{by}");
+    }
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "nothing is asked of the member");
+    match member_says_yes(&mut w, &ask) {
+        Err(Rejected::Conflict { reason }) => assert_eq!(reason, lapsed),
         other => panic!("not refused: {other:?}"),
     }
 }

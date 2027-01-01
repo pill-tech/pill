@@ -2181,8 +2181,9 @@ pub fn sandbox_id_ok(id: &str) -> Result<&str, String> {
     Ok(id)
 }
 
-/// The provider a sandbox job runs on: the one it names, else the first
-/// the workspace sends heavy jobs to.
+/// The provider a sandbox job runs on: the first of [`job_providers`]. For
+/// one in a running sandbox that names none, the only one that could hold
+/// it, and an error where several could.
 pub fn job_provider<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) -> Result<&'a SandboxProvider, String> {
     job_providers(providers, asked).map(|mut v| v.remove(0))
 }

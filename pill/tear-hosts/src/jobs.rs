@@ -177,9 +177,9 @@ pub struct JobReply {
     pub candidates: Vec<String>,
     /// For checking them: the providers that take heavy jobs, reach its
     /// thread's work and can take this one, in the workspace's order, and
-    /// the first that takes heavy jobs and reaches it at all.
+    /// every one that takes heavy jobs and reaches it at all.
     pub eligible: Vec<String>,
-    pub first_heavy: Option<String>,
+    pub heavy: Vec<String>,
     /// The providers that reach its thread's work, heavy jobs or not.
     pub in_reach: Vec<String>,
     /// The ones that take heavy jobs, whose reach leaves its work out.
@@ -314,12 +314,12 @@ impl JobApp {
 
     /// What the placement should give, for the test to hold it to: the
     /// providers that take heavy jobs, reach the work and can take this one,
-    /// in order; the first that takes heavy jobs and reaches it; every one
+    /// in order; every one that takes heavy jobs and reaches it; every one
     /// that reaches it; and the ones for heavy jobs that do not.
     fn expect(&self, reply: &mut JobReply, of: &ThreadId, asked: &JobSandbox) {
         let (reach, not): (Vec<SandboxProvider>, Vec<SandboxProvider>) = self.rec.providers().into_iter().partition(|p| self.reaches(p, of));
         reply.eligible = reach.iter().filter(|p| p.use_for_heavy_jobs && p.check_job_request(asked).is_ok()).map(|p| self.p(&p.id)).collect();
-        reply.first_heavy = reach.iter().find(|p| p.use_for_heavy_jobs).map(|p| self.p(&p.id));
+        reply.heavy = reach.iter().filter(|p| p.use_for_heavy_jobs).map(|p| self.p(&p.id)).collect();
         reply.in_reach = reach.iter().map(|p| self.p(&p.id)).collect();
         reply.out_of_reach = not.iter().filter(|p| p.use_for_heavy_jobs).map(|p| self.p(&p.id)).collect();
     }
@@ -601,9 +601,9 @@ fn reach_respected(r: &JobReply) -> Result<(), Failure> {
 }
 
 /// Holds the placement to what the record and the workspace say: a pinned
-/// job only on its provider, one naming a sandbox only on the first
-/// provider for heavy jobs in reach, any other only on the eligible ones in
-/// order.
+/// job only on its provider, one naming a sandbox only on the one provider
+/// for heavy jobs in reach (with several, on none: which is never guessed),
+/// any other only on the eligible ones in order.
 fn pin_respected(r: &JobReply, view: &JobView) -> Result<(), Failure> {
     if r.candidates.is_empty() {
         return Ok(());
@@ -613,8 +613,8 @@ fn pin_respected(r: &JobReply, view: &JobView) -> Result<(), Failure> {
             return fail("job-provider-pin-respected", format!("a job pinned to {pin} was given {:?} to run on", r.candidates));
         }
     } else if view.sandbox_named.is_some() {
-        if r.candidates.len() != 1 || Some(&r.candidates[0]) != r.first_heavy.as_ref() {
-            return fail("job-provider-pin-respected", format!("a job in a running sandbox was given {:?}, not the first heavy-job provider {:?}", r.candidates, r.first_heavy));
+        if r.candidates.len() != 1 || r.candidates != r.heavy {
+            return fail("job-provider-pin-respected", format!("a job in a running sandbox was given {:?}, not the one heavy-job provider of {:?}", r.candidates, r.heavy));
         }
     } else if r.candidates != r.eligible {
         return fail("job-provider-pin-respected", format!("an unpinned job was given {:?}, not the providers that take heavy jobs and can take it, in order: {:?}", r.candidates, r.eligible));
@@ -797,7 +797,7 @@ impl Test for JobTest {
                         return fail("job-provider-reach-respected", format!("{name}, which no provider reaches, is {} once placed", after.state));
                     }
                     if r.ok && after.pinned.is_none() && !r.out_of_reach.is_empty() {
-                        match (after.state.as_str(), &r.first_heavy) {
+                        match (after.state.as_str(), r.heavy.first()) {
                             ("failed", None) => w.state.reached.push((w.step, "none-in-reach-fails")),
                             ("running", Some(_)) => w.state.reached.push((w.step, "passed-over-out-of-reach")),
                             _ => {}
