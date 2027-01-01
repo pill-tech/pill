@@ -4919,11 +4919,21 @@ fn calls_closed_late(closes: &str) -> &'static str {
     if closes == "none" { "" } else { UNREPORTED }
 }
 
-/// Each call closed late ([`calls_closed_late`]) is failed once, said ahead
-/// of it, and none of them confirms the steer: its boundary comes after them
-/// all. Closed `reshaped` or as a `spawn`, the call comes again with its
-/// result: the shape the watch must tell from a call of the prompt's own.
-fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, label: &str) {
+/// Where a call closed late ([`calls_closed_late`]) shows its failure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closed {
+    /// As the agent reports it, ahead of the steer's boundary.
+    AheadOfTheSteer,
+    /// After it, as the run ends: a spawn the cancel let go is kept unsaid till
+    /// then (`AntigravityTracker::on_session_cancel`).
+    AfterTheSteer,
+}
+
+/// Each call closed late ([`calls_closed_late`]) is failed once, where
+/// `closed` says, and none of them confirms the steer. Closed `reshaped` or
+/// as a `spawn`, the call comes again with its result: the shape the watch
+/// must tell from a call of the prompt's own.
+fn earlier_calls_closed_once(events: &[AgentEvent], closes: &str, closed: Closed, label: &str) {
     let steered = events
         .iter()
         .position(|e| matches!(e, AgentEvent::Steered { .. }))
@@ -4939,7 +4949,12 @@ fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, 
             .map(|(at, _)| at)
             .collect();
         assert_eq!(failed.len(), 1, "{label}: {call}: {events:?}");
-        assert!(failed[0] < steered, "{label}: {call}: {events:?}");
+        let shown = if failed[0] < steered {
+            Closed::AheadOfTheSteer
+        } else {
+            Closed::AfterTheSteer
+        };
+        assert_eq!(shown, closed, "{label}: {call}: {events:?}");
         let said_with_it =
             matches!(&events[failed[0] - 1], AgentEvent::ToolCall { id, .. } if id == call);
         assert_eq!(said_with_it, closes != "bare", "{label}: {call}: {events:?}");
@@ -5009,7 +5024,7 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
             assert_eq!(shown, 1, "{case}: {:?}", run.events);
             assert_eq!(run.steered(), 1, "{case}: {:?}", run.events);
         }
-        earlier_calls_closed_ahead_of_the_steer(&run.events, closes, &case);
+        earlier_calls_closed_once(&run.events, closes, Closed::AheadOfTheSteer, &case);
         assert_eq!(pids(&run).len(), 1, "{case}: never retired: {:?}", run.log);
     }
 }
@@ -7095,7 +7110,14 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
             !transcript_text(&events).contains(CANCEL_ECHO),
             "{case}: {events:?}"
         );
-        earlier_calls_closed_ahead_of_the_steer(&events, closes, &case);
+        // That cancel has no prompt to settle, so its flush lets a held spawn
+        // go: the agent's late failure of it says nothing until teardown.
+        let closed = if closes == "spawn" {
+            Closed::AfterTheSteer
+        } else {
+            Closed::AheadOfTheSteer
+        };
+        earlier_calls_closed_once(&events, closes, closed, &case);
         steer_answered_once(&events, "steer-one", &case);
     }
 }
