@@ -3136,14 +3136,16 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in; 31A took `item_stuck` and `outcome_propose` out);
     // `HIVE_FULL` is the full surface's. Edited only on purpose.
-    // Headroom (`LAZY-TRACE`, 2027-01-01): tiered, 17 tools in 14,276 B
-    // (2,108 B left), `job_start` (slim, 1,589 B) the last taken, so growth
-    // past 2,108 B evicts `job_start` and fails here at once; full, 21 in
-    // 16,361 B (23 B left), every one of `HIVE_FULL` among them, but the five
-    // after `wiki_index` are outside it, so growth past 23 B evicts
-    // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
-    // 1,119 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
-    // never bump a constant to pass.
+    // Headroom (`LAZY-TRACE`, 2027-01-01): tiered, 17 tools in 14,315 B
+    // (2,069 B left), `job_start` (slim, 1,589 B) the last taken, so growth
+    // past 2,069 B evicts `job_start` and fails here at once; full, 22 in
+    // 16,044 B (340 B left), every one of `HIVE_FULL` among them, but the six
+    // after `wiki_index` are outside it, so growth past 340 B evicts
+    // one of them unseen (as `recall_ask`, 871 B, was by `thread_create`'s
+    // `worktree`: 855 B were left where it is tried), and
+    // `HIVE_PREFIX_SPARE` is the first to fail (past 1,080 B). Either way
+    // re-weigh `HIVE_FIRST_REACHED` or trim on purpose, never bump a
+    // constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
         "thread_answer_peer", "item_hold",
@@ -3212,14 +3214,14 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// What room is left (1,275 B after 15,109 B, 2027-01-01) goes to its
+/// What room is left (1,236 B after 15,148 B, 2027-01-01) goes to its
 /// unranked tools (`node::lazy_tools::note_rank`): with a command-line
 /// integration, `integration_exec` first (799 B as a check-in is served it,
 /// without `CHECK_IN_CLI_OMITTED`), whole, then `integration_catalog` (88 B)
-/// and `hold_release` (118 B), which leaves 270 B: `outcome_hand_over`
-/// (268 B) fits by 2 B, so whether it is said after them is left open; with
-/// none, the smallest of its own. Growth past those 270 B drops
-/// `hold_release`, past 476 B `integration_exec`, and fails here: trim on
+/// and `hold_release` (118 B), which leaves 231 B, 37 B too few for
+/// `outcome_hand_over`, and too few for a cloud sandbox's preview and file
+/// tools; with none, the smallest of its own. Growth past those 231 B drops
+/// `hold_release`, past 437 B `integration_exec`, and fails here: trim on
 /// purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole() {
