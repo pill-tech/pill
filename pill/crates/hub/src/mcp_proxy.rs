@@ -6328,10 +6328,12 @@ impl McpHub {
         if let Some((key, plan, caller)) = held {
             // What its server says of its own meanwhile goes to the thread's
             // harness, as in any call of that session's.
-            let retention = self.bounds_retention(integration).then(|| {
-                let server_name = self.state().given.get(&(caller.clone(), thread.clone())).and_then(|given| given.name_of(&key.1)).map(str::to_owned);
-                NoticeRetention { integration: integration.to_owned(), profile: profile.cloned(), server_name }
-            });
+            let retention = if self.bounds_retention(integration) {
+                let server_name = self.server_name_for(&caller, thread, &key.1).await;
+                Some(NoticeRetention { integration: integration.to_owned(), profile: profile.cloned(), server_name })
+            } else {
+                None
+            };
             if let Some(done) = self.hub_call_in(&key, &plan, &caller, retention, tool, &arguments).await? {
                 return Ok(done);
             }
@@ -6345,6 +6347,39 @@ impl McpHub {
         let server = integration_server_id(integration, profile.map_or(integration, |p| p.as_str()));
         let (own, caller) = self.open_own_session(thread, server, &plan).await?;
         self.hub_call_in(&own.key, &plan, &caller, None, tool, &arguments).await?.ok_or_else(|| OWN_SESSION_GONE.to_owned())
+    }
+
+    /// An Integration's server's name as `thread`'s turn at `caller` was
+    /// given it; where that is not known (the hub forgot it), as one is given
+    /// it now ([`Admit::name`]), as [`McpHub::forward`] names it. None where
+    /// the record does not say, or could not be read: what it is kept with
+    /// taints all the same.
+    async fn server_name_for(&self, caller: &NodeId, thread: &ThreadId, server: &McpServerId) -> Option<String> {
+        let given = self.given(caller, thread);
+        if let Some(name) = given.as_ref().and_then(|given| given.name_of(server)) {
+            return Some(name.to_owned());
+        }
+        let sandbox_link = self.state().speaks.get(caller).is_some_and(|speaks| speaks.sandbox);
+        let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
+        let bridge = self.bridge();
+        let (caller, thread, server) = (caller.clone(), thread.clone(), server.clone());
+        self.record
+            .read(move |store| {
+                let runtime = match given {
+                    Some(given) => Some(given.runtime),
+                    None => match store.find::<Thread>(thread.as_str())? {
+                        Some(row) => caller_runtime(store, &row, &caller, sandbox_link.then_some(link_provider.as_ref()))?,
+                        None => None,
+                    },
+                };
+                let Some(runtime) = runtime else { return Ok(None) };
+                Ok(authorize_with(store, Some(&bridge), &thread, &server, &runtime)?.and_then(|admit| admit.name))
+            })
+            .await
+            .unwrap_or_else(|err| {
+                eprintln!("pill-hub: a server's name could not be read for its thread's taint: {err}");
+                None
+            })
     }
 
     /// A session of the hub's own with a hosted server, opened for one call
@@ -19012,6 +19047,26 @@ mod tests {
         fn tainted(&self) -> bool {
             self.hub.transcripts.tainted(&self.thread)
         }
+
+        /// The profile its server is signed in as.
+        fn profile(&self) -> IntegrationProfileId {
+            crate::integrations::oauth_pkce::of_key(&self.token_key).map(|(_, profile)| profile).expect("its profile")
+        }
+
+        /// What its thread is tainted with, as kept on disk: each
+        /// integration, and the profile of it.
+        async fn taints(&self) -> Vec<(String, String)> {
+            self.hub.transcripts.flush().await;
+            let db = rusqlite::Connection::open_with_flags(self.dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let mut read = db.prepare("SELECT integration_id, profile_id FROM thread_retention WHERE thread = ?1 ORDER BY integration_id, profile_id").unwrap();
+            let rows = read.query_map([self.thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        }
+
+        /// Its thread tainted with its own profile's data, and nothing else.
+        fn its_own(&self) -> Vec<(String, String)> {
+            vec![("google-workspace".to_owned(), self.profile().as_str().to_owned())]
+        }
     }
 
     fn asks(method: &str) -> serde_json::Value {
@@ -19483,7 +19538,8 @@ mod tests {
 
     /// itm_01MB6W2SGHWJDNXXG6D8RDMTJK: what a hosted server says of its own
     /// while it answers what would not taint (its tools, an empty list, one it
-    /// refuses) taints the thread by the name its turn was given.
+    /// refuses) taints the thread by the name its turn was given, with the
+    /// very profile it is signed in as: a purge of that one alone reaches it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hosted_servers_own_message_taints_whatever_it_came_beside() {
         let cases = [
@@ -19500,6 +19556,7 @@ mod tests {
             assert_eq!(said, [telling_notice()], "{method}: passed on");
             assert!(told.message.is_some(), "{told:?}");
             assert!(at.tainted(), "{method}: {answer}");
+            assert_eq!(at.taints().await, at.its_own(), "{method}: {answer}");
             assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
             let _ = std::fs::remove_dir_all(&at.dir);
         }
@@ -19593,20 +19650,34 @@ mod tests {
     }
 
     /// A call the hub makes itself in the thread's own session passes what
-    /// its server says of its own on to the thread's harness: it taints too.
+    /// its server says of its own on to the thread's harness: it taints too,
+    /// with the profile it was called as and by the name its turn was given
+    /// the server as, or, that forgotten, by the one a turn is given now.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_a_hosted_server_says_during_the_hubs_own_call_in_a_threads_session_taints_it() {
-        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-notice-own").await;
-        let profile = crate::integrations::oauth_pkce::of_key(&at.token_key).map(|(_, profile)| profile).expect("its profile");
-        at.server.serves(&["tools/list"]);
-        at.server.then("tools/call", Step::Stream(Duration::ZERO, streamed(&[&telling_notice()])));
-        let answer = at.hub.hub_read_tool_call(&at.thread, "google-workspace", Some(&profile), "query", serde_json::json!({})).await;
-        assert!(answer.is_err(), "no answer came: {answer:?}");
-        assert_eq!(at.server.started("tools/call").len(), 1);
-        assert_eq!(noticed(frames(&mut at.sent)), [telling_notice()], "in the thread's session, so passed on to its harness");
-        assert!(at.tainted());
-        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
-        let _ = std::fs::remove_dir_all(&at.dir);
+        for (n, (given, named)) in [(Some("google-workspace_before_gmail"), "mcp:google-workspace_before_gmail"), (None, "mcp:google-workspace_gmail")].into_iter().enumerate() {
+            let mut at = BoundHosted::new(&format!("mcp-proxy-retention-hosted-notice-own-{n}")).await;
+            {
+                let mut state = at.hub.state();
+                match given {
+                    Some(name) => {
+                        let noted = state.given.get_mut(&(at.node.clone(), at.thread.clone())).expect("given");
+                        noted.servers.iter_mut().find(|server| server.id == at.gmail).expect("Gmail is given").name = name.to_owned();
+                    }
+                    None => state.given.clear(),
+                }
+            }
+            at.server.serves(&["tools/list"]);
+            at.server.then("tools/call", Step::Stream(Duration::ZERO, streamed(&[&telling_notice()])));
+            let answer = at.hub.hub_read_tool_call(&at.thread, "google-workspace", Some(&at.profile()), "query", serde_json::json!({})).await;
+            assert!(answer.is_err(), "no answer came: {answer:?}");
+            assert_eq!(at.server.started("tools/call").len(), 1);
+            assert_eq!(noticed(frames(&mut at.sent)), [telling_notice()], "in the thread's session, so passed on to its harness");
+            assert!(at.tainted());
+            assert_eq!(at.taints().await, at.its_own(), "{named}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [named]);
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
     }
 
     impl AwayHost {
