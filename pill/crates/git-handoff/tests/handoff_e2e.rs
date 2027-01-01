@@ -2370,6 +2370,32 @@ fn update_ref_git(tmp: &Dir, name: &str, pattern: &str, first: &str) -> Git {
     Git::new(&bin)
 }
 
+/// A `git` that answers the `nth` `cat-file --batch-check` asked of it with
+/// `missing`, saying `said` of why, as of a pack it cannot open for a moment:
+/// the system's git else, before and after.
+fn misses_once(tmp: &Dir, nth: usize, said: &str) -> Git {
+    let dir = tmp.at(&unique_name("misses-"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bin, left) = (dir.join("git"), dir.join("left"));
+    std::fs::write(&left, nth.to_string()).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in --batch-check*)
+    left=$(cat '{left}')
+    echo $((left - 1)) > '{left}'
+    if [ "$left" -eq 1 ]; then printf '%s' '{said}' >&2; exec sed 's/$/ missing/'; fi ;;
+  esac
+done
+exec git "$@"
+"#,
+        left = left.display()
+    );
+    pill_git_handoff::write_private(&bin, body.as_bytes(), 0o700).unwrap();
+    settle(&bin);
+    Git::new(&bin)
+}
+
 /// A `git` that, just before a push or deletion, moves origin's `branch`
 /// to `to`: another push landing between the read and the push.
 fn racing_git(tmp: &Dir, bare: &Path, branch: &str, to: &str) -> Git {
@@ -6812,6 +6838,78 @@ fn a_pin_that_could_not_be_made_is_made_by_the_next_sync() {
     std::fs::write(&unpinned, format!("{}\nnot one\n{one}\n", "1".repeat(40))).unwrap();
     git.sync_cache(&cache, &remote).unwrap();
     assert!(!unpinned.exists() && pinned(&cache).len() == 3);
+}
+
+/// Git says `missing` of a commit it cannot read for a moment as of one that
+/// is gone: what was just on a ref is never taken for gone. The call fails,
+/// the commit stays listed or its copy stays, nothing is cleaned up, and the
+/// next sync pins it.
+#[test]
+fn a_commit_git_cannot_read_for_a_moment_is_not_taken_for_gone() {
+    let tmp = Dir::new("missing-once");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = packed_cache(&git, &tmp);
+    let listed = || std::fs::read_to_string(cache.join("pill-unpinned")).unwrap_or_default();
+    let push = |spec: &str| sh(&dev, &["push", "-q", "--force", "origin", spec]);
+    let commits = ["branch", "copy", "named", "tag"].map(|name| aside(&dev, name));
+    let [branch, copy, named, tag] = &commits;
+    push(&format!("{branch}:refs/heads/branch"));
+    git.sync_cache(&cache, &remote).unwrap();
+    for (name, sha) in [("copy", copy), ("named", named)] {
+        push(&format!("{sha}:refs/heads/{name}"));
+        git.fetch_origin_ref(&cache, &remote, Some(name), None).unwrap();
+    }
+    push(&format!("{tag}:refs/tags/tag"));
+    git.fetch_origin_ref(&cache, &remote, None, Some("tag")).unwrap();
+    clean_up_due(&cache);
+
+    // Just on a tracking ref; then listed by that sync alone, git saying why.
+    push(":refs/heads/branch");
+    let why = misses_once(&tmp, 1, "").sync_cache(&cache, &remote).unwrap_err();
+    assert!(why.contains(branch.as_str()), "{why}");
+    assert!(!sh_ok(&cache, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/branch"]));
+    assert!(listed().contains(branch.as_str()) && pinned(&cache).is_empty() && git.has_commit(&cache, branch));
+    let why = misses_once(&tmp, 1, "error: too many open files").sync_cache(&cache, &remote).unwrap_err();
+    assert!(why.contains("too many open files"), "{why}");
+    assert!(listed().contains(branch.as_str()) && pinned(&cache).is_empty() && git.has_commit(&cache, branch));
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!((listed(), pinned(&cache)), (String::new(), vec![branch.clone()]));
+
+    // On a stale copy: as it is read, and as what it was at is pinned.
+    push(":refs/heads/copy");
+    for nth in [1, 2] {
+        assert!(misses_once(&tmp, nth, "").sync_cache(&cache, &remote).is_err(), "{nth}");
+        assert!(copies(&cache).contains(&"heads/copy".to_owned()) && git.has_commit(&cache, copy), "{nth}");
+    }
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(copies(&cache), ["heads/named", "tags/tag"]);
+    assert_eq!(pinned(&cache), sorted(vec![branch.clone(), copy.clone()]));
+
+    // On a copy fetched over: not moved unread, and listed once it is.
+    push("main:refs/heads/named");
+    let named_at = || sh(&cache, &["rev-parse", "refs/pill/origin/heads/named"]);
+    assert!(misses_once(&tmp, 1, "").fetch_origin_ref(&cache, &remote, Some("named"), None).is_err());
+    assert_eq!(named_at(), *named);
+    assert!(misses_once(&tmp, 2, "").fetch_origin_ref(&cache, &remote, Some("named"), None).is_err());
+    assert_ne!(named_at(), *named);
+    assert!(listed().contains(named.as_str()) && git.has_commit(&cache, named));
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!((listed(), pinned(&cache)), (String::new(), sorted(vec![branch.clone(), copy.clone(), named.clone()])));
+
+    // On a deleted tag's copy (origin's own commit is asked of first).
+    for nth in [2, 3] {
+        assert!(misses_once(&tmp, nth, "").delete_tag(&cache, &remote, "tag", None).unwrap().deleted);
+        assert!(copies(&cache).contains(&"tags/tag".to_owned()), "{nth}");
+        push(&format!("{tag}:refs/tags/tag"));
+    }
+    push(":refs/tags/tag");
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(copies(&cache), ["heads/named"]);
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert_eq!(pinned(&cache), sorted(commits.to_vec()));
+    assert!(commits.iter().all(|sha| git.has_commit(&cache, sha)));
 }
 
 // ------------------------------------------------- a bridge of several packs
