@@ -146,6 +146,16 @@ fn state() -> &'static Mutex<State> {
 /// Whether the watchdog that started this hub takes a warm snapshot, as
 /// its `PILL_WATCHDOG_FEATURES` said at the start ([`init_from_env`]).
 static WATCHDOG_WARM_SNAPSHOT: OnceLock<bool> = OnceLock::new();
+/// The same, of the node's app.
+static WATCHDOG_NODE_APP: OnceLock<bool> = OnceLock::new();
+
+/// Whether the watchdog that runs this hub swaps the node's app
+/// (`PillNode.app`, [`pill_watchdog::FEATURE_NODE_APP`]), as it said at the
+/// start: one from before it did runs on, its own program swapped, until its
+/// service is started again.
+pub fn watchdog_swaps_node_app() -> bool {
+    WATCHDOG_NODE_APP.get().copied().unwrap_or(false)
+}
 
 /// Whether the watchdog that runs this hub takes a warm snapshot: as it
 /// said at the start, the variable gone since; read from the environment
@@ -154,21 +164,21 @@ pub fn watchdog_supports_warm_snapshot() -> bool {
     WATCHDOG_WARM_SNAPSHOT.get().copied().unwrap_or_else(pill_watchdog::watchdog_supports_warm_snapshot)
 }
 
-/// Whether the features the variable `name` lists name the warm snapshot;
-/// the variable leaves the environment, so nothing the hub starts (its
+/// Whether the features the variable `name` lists name the warm snapshot,
+/// and the node's app; the variable leaves the environment, so nothing the hub starts (its
 /// node, a harness's shell, an older `pill-watchdog` run from one) is told
 /// what only this hub's own watchdog does.
-fn take_warm_snapshot_feature(name: &str) -> bool {
-    let warm = pill_watchdog::features_include_warm_snapshot(std::env::var(name).ok().as_deref());
+fn take_watchdog_features(name: &str) -> (bool, bool) {
+    let said = std::env::var(name).ok();
     std::env::remove_var(name);
-    warm
+    (pill_watchdog::features_include_warm_snapshot(said.as_deref()), pill_watchdog::features_include(said.as_deref(), pill_watchdog::FEATURE_NODE_APP))
 }
 
 /// Takes the status pipe the watchdog gave (`PILL_HUB_STATUS_FD`), and has
 /// migrations report into it; keeps the clients' socket it handed down
 /// (`PILL_HUB_CLIENTS_FD`) for [`take_clients_fd`]; and what the watchdog
 /// takes (`PILL_WATCHDOG_FEATURES`), for
-/// [`watchdog_supports_warm_snapshot`]. Once, at the start of
+/// [`watchdog_supports_warm_snapshot`] and [`watchdog_swaps_node_app`]. Once, at the start of
 /// `pill-hub run`, while the process still has one thread: both leave the
 /// environment here, and both are closed on exec at once, so nothing the
 /// hub starts (its node, its gateway, a shim) holds the pipe or the
@@ -202,7 +212,9 @@ pub fn init_from_env() {
     if let Some(file) = take_status_handle(STATUS_HANDLE_ENV) {
         held().pipe = Some(file);
     }
-    let _ = WATCHDOG_WARM_SNAPSHOT.set(take_warm_snapshot_feature(pill_watchdog::WATCHDOG_FEATURES_ENV));
+    let (warm, node_app) = take_watchdog_features(pill_watchdog::WATCHDOG_FEATURES_ENV);
+    let _ = WATCHDOG_WARM_SNAPSHOT.set(warm);
+    let _ = WATCHDOG_NODE_APP.set(node_app);
     pill_record::report_progress(|progress| match progress {
         pill_record::Progress::Step { step, total, .. } => say(Phase::MigratingSchema { step, total }),
         pill_record::Progress::Tick { step, total } => tick(step, total),
@@ -367,11 +379,13 @@ mod tests {
     fn the_watchdogs_features_are_taken_once_and_leave_the_environment() {
         let name = format!("PILL_WATCHDOG_FEATURES_PHASE_TEST_{}", std::process::id());
         std::env::set_var(&name, "other, warm_snapshot");
-        assert!(take_warm_snapshot_feature(&name));
+        assert_eq!(take_watchdog_features(&name), (true, false), "a watchdog from before it swapped the node's app");
         assert!(std::env::var_os(&name).is_none(), "gone, so nothing the hub starts inherits it");
-        assert!(!take_warm_snapshot_feature(&name), "taken once: gone after");
+        assert_eq!(take_watchdog_features(&name), (false, false), "taken once: gone after");
+        std::env::set_var(&name, "warm_snapshot,node_app");
+        assert_eq!(take_watchdog_features(&name), (true, true));
         std::env::set_var(&name, "other");
-        assert!(!take_warm_snapshot_feature(&name));
+        assert_eq!(take_watchdog_features(&name), (false, false));
         assert!(std::env::var_os(&name).is_none());
     }
 

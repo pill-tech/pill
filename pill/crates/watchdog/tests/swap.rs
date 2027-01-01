@@ -71,6 +71,8 @@ while True:
         request = {"version": os.environ["TO"], "from": VERSION, "staged": staged}
         if os.environ.get("WARM_SNAPSHOT"):
             request["warm_snapshot"] = os.environ["WARM_SNAPSHOT"]
+        if os.environ.get("NODE_APP"):
+            request["node_app"] = os.environ["NODE_APP"]
         json.dump(request, open(os.path.join(data, "upgrade", "request.json"), "w"))
         say(phase="updating", to=os.environ["TO"])
         time.sleep(0.2)
@@ -348,9 +350,9 @@ fn a_warm_snapshot_the_hub_made_is_used_and_the_swap_says_how_long_each_phase_to
     lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
     // The watchdog says it takes a warm snapshot: to the hub it runs, and
     // in `watchdog.json`.
-    assert_eq!(std::fs::read_to_string(lane.data.join("hub.features")).unwrap(), "warm_snapshot");
+    assert_eq!(std::fs::read_to_string(lane.data.join("hub.features")).unwrap(), "warm_snapshot,node_app");
     let info = lane.file("watchdog.json");
-    assert!(info["features"].as_array().is_some_and(|f| f.iter().any(|f| f == "warm_snapshot")), "{info}");
+    assert!(info["features"].as_array().is_some_and(|f| ["warm_snapshot", "node_app"].iter().all(|does| f.iter().any(|f| f == does))), "{info}");
     lane.ask_swap();
     lane.wait_for("the new hub", Duration::from_secs(20), |body| body == "hub 0.2.0");
     let last = lane.last();
@@ -650,6 +652,87 @@ fn the_app_goes_to_the_folder_pill_hub_app_names_and_comes_back_from_it() {
     assert!(!lane.dir.join("web/app.prev").exists());
     assert_eq!(std::fs::read_to_string(lane.install.join("pill-node")).unwrap(), "old node");
     assert!(!lane.dir.join("share/pill/app").exists());
+}
+
+/// The node's app at `dir`, its node saying `says`; the node's text there.
+fn node_app(dir: &Path, says: &str) -> PathBuf {
+    let app = dir.join("PillNode.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::write(app.join("Contents/MacOS/pill-node"), says).unwrap();
+    app
+}
+
+fn node_of(app: &Path) -> Option<String> {
+    std::fs::read_to_string(app.join("Contents/MacOS/pill-node")).ok()
+}
+
+#[test]
+fn the_nodes_app_goes_with_the_hub_that_names_it_and_comes_back_with_it() {
+    // (the new hub's mode, whether the hub names the app, what is then in
+    // place, and beside it as `.prev` and `.failed`)
+    for (name, mode, named, here, prev, failed) in [
+        ("done", "good", true, "new", Some("old"), None),
+        ("rollback", "crash", true, "old", None, Some("new")),
+        // A release that leaves the node running: its app is not touched.
+        ("kept", "good", false, "old", None, None),
+    ] {
+        let mut lane = Lane::new(&format!("node-app-{name}"), "good", mode, 0.0);
+        let share = lane.dir.join("share/pill");
+        let app = node_app(&share, "old");
+        node_app(&lane.install.join(".staging-0.2.0"), "new");
+        if named {
+            lane.env.push(("NODE_APP".into(), app.display().to_string()));
+        }
+        lane.spawn(5_000, &[]);
+        lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
+        lane.ask_swap();
+        let last = lane.last();
+        assert_eq!(last["result"], if mode == "good" { "done" } else { "rolled_back" }, "{name}: {last}\n{}", lane.log());
+        if mode != "good" {
+            assert_eq!(last["problems"], serde_json::json!([]), "{name}: {last}");
+            lane.wait_for("the old hub again", Duration::from_secs(20), |body| body == "hub 0.1.0");
+        }
+        let beside = |what: &str| node_of(&share.join(format!("PillNode.app.{what}")));
+        assert_eq!((node_of(&app).as_deref(), beside("prev").as_deref(), beside("failed").as_deref()), (Some(here), prev, failed), "{name}");
+        assert!(!lane.install.join(".staging-0.2.0").exists() || mode != "good", "{name}: nothing staged is left");
+    }
+}
+
+#[test]
+fn a_nodes_app_swapped_as_the_watchdog_stopped_is_put_back_on_the_next_start() {
+    let mut lane = Lane::new("node-app-halfway", "good", "good", 0.0);
+    let share = lane.dir.join("share/pill");
+    // As a power cut leaves it: the old app aside, the new one in place.
+    let app = node_app(&share, "old");
+    std::fs::rename(&app, share.join("PillNode.app.prev")).unwrap();
+    node_app(&share, "new");
+    std::fs::create_dir_all(lane.data.join("upgrade")).unwrap();
+    let intent = serde_json::json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [app], "added": [] });
+    std::fs::write(lane.data.join("upgrade/swap.json"), intent.to_string()).unwrap();
+    lane.spawn(5_000, &[]);
+    lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
+    let last = lane.last();
+    assert_eq!((&last["result"], &last["problems"]), (&serde_json::json!("rolled_back"), &serde_json::json!([])), "{last}");
+    assert_eq!(node_of(&app).as_deref(), Some("old"));
+    assert!(!share.join("PillNode.app.prev").exists());
+}
+
+#[test]
+fn a_nodes_app_that_is_a_link_is_refused_before_the_snapshot() {
+    let mut lane = Lane::new("node-app-refused", "good", "good", 0.0);
+    let real = node_app(&lane.dir.join("real"), "old");
+    node_app(&lane.install.join(".staging-0.2.0"), "new");
+    let link = lane.dir.join("PillNode.app");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    lane.env.push(("NODE_APP".into(), link.display().to_string()));
+    lane.spawn(5_000, &[]);
+    lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
+    lane.ask_swap();
+    let last = lane.last();
+    assert!(last["result"] == "refused" && last["reason"].as_str().unwrap().contains("the node's app"), "{last}");
+    assert_eq!(std::fs::read_to_string(lane.install.join("pill-node")).unwrap(), "old node", "nothing moved");
+    assert_eq!(node_of(&real).as_deref(), Some("old"));
+    assert!(!lane.data.join("backups").exists());
 }
 
 #[test]

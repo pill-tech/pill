@@ -56,7 +56,8 @@
 //!    counts go to the record as for any rollout, so nothing stays
 //!    `updating` on a cancelled one.
 //! 6. After the last wave, the hub (with the node on its machine) updates
-//!    itself under `pill-watchdog`, as one unit. A hub the desktop app runs
+//!    itself under `pill-watchdog`, as one unit: on macOS the app that node
+//!    runs from too ([`crate::node_app`]). A hub the desktop app runs
 //!    (`PILL_HUB_DESKTOP_MANAGED=1`) is the app's to update: skipped.
 //! 7. A release that is the hub's alone (its manifest says it does not
 //!    interrupt threads, the hub already runs its `node_version`, and a
@@ -1805,6 +1806,9 @@ pub struct Fleet {
     timeouts: Timeouts,
     /// The desktop app runs this hub and updates it (`PILL_HUB_DESKTOP_MANAGED=1`).
     desktop_managed: bool,
+    /// The program this hub runs its machine's node as, once it does
+    /// ([`Fleet::runs_node`]).
+    local_program: OnceLock<PathBuf>,
     /// What that app says of its own update, and how it is restarted into one.
     pub desktop: Arc<crate::desktop_control::DesktopControl>,
     /// Set when the hub's own turn came and it was staged: the version,
@@ -1919,6 +1923,7 @@ impl Fleet {
             book: Mutex::new(book),
             timeouts,
             desktop_managed,
+            local_program: OnceLock::new(),
             desktop: Arc::default(),
             swap: tokio::sync::watch::channel(None).0,
             last_progress: Mutex::default(),
@@ -1948,6 +1953,31 @@ impl Fleet {
     pub fn with_redpill(self: Arc<Self>, enabled: bool) -> Arc<Self> {
         self.redpill_enabled.store(enabled, Ordering::Relaxed);
         self
+    }
+
+    /// Told that this hub runs its machine's node, as `program`: where that is
+    /// in `PillNode.app`, the hub's own update updates the app too
+    /// ([`crate::node_app`]). Never told where that node runs on its own
+    /// (it updates its app itself).
+    pub fn runs_node(&self, program: &Path) {
+        let _ = self.local_program.set(program.to_path_buf());
+    }
+
+    /// The installed `PillNode.app` the hub's own update is to update, if it
+    /// runs its node from one; why one is left as it is goes to the log.
+    fn node_app(&self) -> Option<PathBuf> {
+        let app = match crate::node_app::installed(self.local_program.get()?) {
+            Ok(app) => app?,
+            Err(why) => {
+                eprintln!("pill-hub: the node's app is not updated with the hub: {why}");
+                return None;
+            }
+        };
+        if !crate::phase::watchdog_swaps_node_app() {
+            eprintln!("pill-hub: {} is not updated with the hub: the pill-watchdog running is from before it could be; start the hub's service again, and the next update takes it", app.display());
+            return None;
+        }
+        Some(app)
     }
 
     /// The same fleet, looking for a release as `ms` says (`Some(0)` never,
@@ -2790,9 +2820,14 @@ impl Fleet {
             return Err((FailureCode::DesktopManaged, "this hub runs inside the desktop app, which updates itself".into()));
         }
         self.hub_progress(rollout, UpdateProgress::at(UpdateStage::Unpacking));
-        let staged = stage(&file, &install, &release.manifest.version).await.map_err(|err| (FailureCode::SwapFailed, err))?;
+        let node_app = self.node_app();
+        let staged = stage(&file, &install, &release.manifest.version, node_app.is_some()).await.map_err(|err| (FailureCode::SwapFailed, err))?;
         self.hub_progress(rollout, UpdateProgress::at(UpdateStage::Verifying));
         self_check(&staged, &release.manifest.version, &self.data).await?;
+        let node_app = match node_app {
+            Some(app) => node_app_fits(&staged, app).await?,
+            None => None,
+        };
         // Called off, or replaced by another start, while it staged:
         // nothing is asked of the watchdog. The look and `swapping` are one
         // hold of the book, so a tick replanning it between the two never
@@ -2801,6 +2836,15 @@ impl Fleet {
         // with no copy-on-write clones, so the watchdog's snapshot while
         // no hub runs is a moment's work.
         let warm = self.warm_snapshot(rollout, &release.manifest.version).await;
+        // This machine's node is left running only for a release that is
+        // the hub's alone and asks nothing of it; with no word of the
+        // machines, it is stopped as before. Settled before the swap is
+        // asked: what is asked hangs on it ([`swap_request`]).
+        let local = self.workspace().await.and_then(|ws| ws.local_node).map(|n| n.to_string());
+        let hub_only = match self.views().await {
+            Some(views) => swap_keeps_local_node(&release.manifest, &self.releases.running, &views, local.as_deref()),
+            None => false,
+        };
         let now_rollout = self.workspace().await.and_then(|ws| ws.fleet);
         let stopped = {
             let mut book = self.lock();
@@ -2820,13 +2864,7 @@ impl Fleet {
             eprintln!("pill-hub: the hub's own update to {target} stopped before its swap: {}", why.reason());
             return Ok(());
         }
-        let mut request = json!({
-            "version": release.manifest.version,
-            "from": self.releases.running,
-            "staged": staged,
-            "install": install,
-            "at": crate::now_ms(),
-        });
+        let mut request = swap_request(&release.manifest.version, &self.releases.running, &staged, &install, node_app.as_deref().filter(|_| !hub_only));
         if let Some(warm) = &warm {
             request["warm_snapshot"] = json!(warm.dir());
         }
@@ -2835,14 +2873,6 @@ impl Fleet {
         pill_release::trust::write_atomic(&dir.join("request.json"), request.to_string().as_bytes()).map_err(|e| (FailureCode::SwapFailed, e.to_string()))?;
         // Held until the hub exits for the swap ([`Fleet::take_warm_pins`]).
         *self.warm_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = warm;
-        // This machine's node is left running only for a release that is
-        // the hub's alone and asks nothing of it; with no word of the
-        // machines, it is stopped as before.
-        let local = self.workspace().await.and_then(|ws| ws.local_node).map(|n| n.to_string());
-        let hub_only = match self.views().await {
-            Some(views) => swap_keeps_local_node(&release.manifest, &self.releases.running, &views, local.as_deref()),
-            None => false,
-        };
         self.swap.send_replace(Some(SwapTarget { version: release.manifest.version.clone(), hub_only }));
         Ok(())
     }
@@ -3695,10 +3725,43 @@ pub fn os_family(os: &str) -> &'static str {
 
 /// Unpacks a release file beside the running binaries, into a folder of
 /// its own on the same disk, so the watchdog's swap is one rename each
-/// ([`crate::release_unpack`]). Answers the folder holding the new binaries.
-pub async fn stage(tarball: &Path, install: &Path, version: &str) -> Result<PathBuf, String> {
+/// ([`crate::release_unpack`]), the node's app among them where `node_app`.
+/// Answers the folder holding the new binaries.
+pub async fn stage(tarball: &Path, install: &Path, version: &str, node_app: bool) -> Result<PathBuf, String> {
     let (tarball, staging) = (tarball.to_path_buf(), install.join(format!(".staging-{version}")));
-    tokio::task::spawn_blocking(move || crate::release_unpack::unpack(&tarball, &staging)).await.map_err(|err| format!("the release file did not unpack: {err}"))?
+    tokio::task::spawn_blocking(move || crate::release_unpack::unpack(&tarball, &staging, node_app)).await.map_err(|err| format!("the release file did not unpack: {err}"))?
+}
+
+/// `app`, the installed `PillNode.app`, where the one staged may take its
+/// place ([`crate::node_app::check`]). One whose signature does not hold
+/// fails the update, with nothing asked of the watchdog. One that would cost
+/// the node what macOS granted it is left out, and the rest goes on without
+/// it: said in the log, as is a release that holds none.
+async fn node_app_fits(staged: &Path, app: PathBuf) -> Result<Option<PathBuf>, HubFailure> {
+    let new = staged.join(pill_watchdog::NODE_APP);
+    let why = if !new.is_dir() {
+        "the release holds none".to_owned()
+    } else {
+        let Some(codesign) = crate::node_app::codesign() else { return Ok(Some(app)) };
+        match crate::node_app::check(codesign, &new, &app).await.map_err(|why| (FailureCode::SwapFailed, why))? {
+            crate::node_app::Fit::Takes => return Ok(Some(app)),
+            crate::node_app::Fit::Leaves(why) => why,
+        }
+    };
+    eprintln!("pill-hub: {} is not updated with the hub: {why}", app.display());
+    Ok(None)
+}
+
+/// What the hub asks of `pill-watchdog` (`upgrade/request.json`): the swap to
+/// `version`, unpacked at `staged`, over what is in `install`. `node_app`
+/// names the installed `PillNode.app` the staged one goes over, and only for a
+/// swap the hub stops its node for: one left running runs from that app.
+fn swap_request(version: &str, from: &str, staged: &Path, install: &Path, node_app: Option<&Path>) -> Value {
+    let mut request = json!({ "version": version, "from": from, "staged": staged, "install": install, "at": crate::now_ms() });
+    if let Some(app) = node_app {
+        request["node_app"] = json!(app);
+    }
+    request
 }
 
 /// The smallest database the hub copies ahead of a swap, in bytes

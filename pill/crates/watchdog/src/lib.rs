@@ -45,8 +45,9 @@
 //!   to move (`<data>/upgrade/swap.json`, so a stop half way is undone on
 //!   the next start), puts each new binary in place keeping the old one as
 //!   `<bin>.prev` (and the release's `app/`, `harnesses/`, `plugins/` where
-//!   the hub reads them), and starts the new hub on probation. If it does
-//!   not come up, the old binaries and the copied databases are put back
+//!   the hub reads them, and on macOS the node's `PillNode.app` where the
+//!   request names it: [`NODE_APP`]), and starts the new hub on probation.
+//!   If it does not come up, the old binaries and the copied databases are put back
 //!   (the failed run's databases kept in `<data>/backups/failed-…`) and the
 //!   old hub started again; a stop half way through that is rolled back
 //!   again at the next start (`pending.json` says `rolling_back` before
@@ -495,6 +496,20 @@ pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway",
 /// and rolled back whole with the rest, never a program on `PATH` beside a
 /// person's own `cua-driver`.
 pub const SHARED: &[&str] = &["app", "harnesses", "plugins", "cua"];
+/// The node's app (macOS): what the hub runs its machine's node from, where
+/// `install.sh` put one (`../share/pill/PillNode.app`). Never swapped
+/// because a release holds it, only where the request names the one
+/// installed (`node_app`): the hub checked its signature, and stopped the
+/// node that ran from it. A swap that leaves that node running names none.
+///
+/// It is moved whole, one rename, and never deleted from under a node that
+/// may still run in it: macOS looks up what a process may do by the app on
+/// disk it runs from, and a process whose app is gone is granted nothing.
+/// So the old one stays at `<app>.prev`, and a rollback moves the failed one
+/// to `<app>.failed`, each until the next swap of it ([`set_aside`]).
+pub const NODE_APP: &str = "PillNode.app";
+/// The node's program in [`NODE_APP`].
+const NODE_APP_PROGRAM: &str = "Contents/MacOS/pill-node";
 
 /// A holding page: its title, what it says under it, and whether it is the
 /// one for phase `rolled_back`. It reloads itself once the hub is back, or
@@ -2525,6 +2540,14 @@ pub const WATCHDOG_FEATURES_ENV: &str = "PILL_WATCHDOG_FEATURES";
 /// `request.json`).
 pub const FEATURE_WARM_SNAPSHOT: &str = "warm_snapshot";
 
+/// The watchdog swaps the node's app (`node_app` in `request.json`,
+/// [`NODE_APP`]). One too old to say so would pass the name over, and delete
+/// the new app with the staging folder.
+pub const FEATURE_NODE_APP: &str = "node_app";
+
+/// All this watchdog does of them.
+const FEATURES: &[&str] = &[FEATURE_WARM_SNAPSHOT, FEATURE_NODE_APP];
+
 /// Whether the watchdog that runs this process takes a warm snapshot
 /// ([`WATCHDOG_FEATURES_ENV`]), as the environment says it now.
 ///
@@ -2540,7 +2563,12 @@ pub fn watchdog_supports_warm_snapshot() -> bool {
 
 /// Whether a [`WATCHDOG_FEATURES_ENV`] value names [`FEATURE_WARM_SNAPSHOT`].
 pub fn features_include_warm_snapshot(raw: Option<&str>) -> bool {
-    raw.is_some_and(|raw| raw.split(',').any(|feature| feature.trim() == FEATURE_WARM_SNAPSHOT))
+    features_include(raw, FEATURE_WARM_SNAPSHOT)
+}
+
+/// Whether a [`WATCHDOG_FEATURES_ENV`] value names `feature`.
+pub fn features_include(raw: Option<&str>, feature: &str) -> bool {
+    raw.is_some_and(|raw| raw.split(',').any(|named| named.trim() == feature))
 }
 
 /// Whether copy-on-write clones may be tried ([`NO_REFLINK_ENV`]).
@@ -3185,6 +3213,45 @@ pub fn plan_with_overrides(install: &Path, staged: &Path, data: Option<&Path>, a
     Ok(out)
 }
 
+/// Where the staged [`NODE_APP`] goes, as [`plan`] says the rest: over `app`,
+/// the installed one the request names. Refused (`InvalidInput`) before
+/// anything moves: one that is not the whole path of a real folder of that
+/// name (a link would be renamed, and the app it names left as it is); holds
+/// the install, the staging or the data folder; is in, or holds, what
+/// `planned` moves; is a mount point, or sits in a folder this process may
+/// not write; or a staged one that is no app with the node's program.
+fn plan_node_app(install: &Path, staged: &Path, data: &Path, app: &str, planned: &[(String, String)]) -> std::io::Result<(String, String)> {
+    use std::path::Component;
+    let at = Path::new(app);
+    let refused = |why: &str| Err(invalid(format!("the node's app ({app}) {why}")));
+    if !at.is_absolute() || at.components().any(|c| c == Component::ParentDir) || at.file_name().is_none_or(|name| name != NODE_APP) {
+        return refused(&format!("is not the whole path of a {NODE_APP}"));
+    }
+    if !fs::symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
+        return refused("is not a folder of its own");
+    }
+    let new = staged.join(NODE_APP);
+    if !fs::symlink_metadata(&new).is_ok_and(|meta| meta.is_dir()) || !fs::symlink_metadata(new.join(NODE_APP_PROGRAM)).is_ok_and(|meta| meta.is_file()) {
+        return refused(&format!("has no new one: the release's {NODE_APP} holds no {NODE_APP_PROGRAM}"));
+    }
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let here = real(at);
+    for (what, inside) in [("the install folder", install), ("the staging folder", staged), ("the hub's data folder", data)] {
+        if real(inside).starts_with(&here) {
+            return refused(&format!("is or holds {what} ({})", inside.display()));
+        }
+    }
+    for (name, to) in planned {
+        let other = real(&install.join(to));
+        if here.starts_with(&other) || other.starts_with(&here) {
+            return refused(&format!("and where the release's {name} goes ({}) are the same folder or one holds the other", other.display()));
+        }
+    }
+    let Some(parent) = at.parent() else { return refused("has no folder") };
+    may_swap_at("the node's app", at, parent, "mount its volume a folder above")?;
+    Ok((NODE_APP.to_owned(), app.to_owned()))
+}
+
 /// What to do when release folder `name`'s default place is a mount
 /// point: name another folder with its variable ([`OVERRIDES`]), or, for
 /// one no variable moves, mount above it.
@@ -3313,6 +3380,42 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether `name`, as [`plan_node_app`] gives one, is the node's app.
+fn is_node_app(name: &str) -> bool {
+    Path::new(name).file_name().is_some_and(|name| name == NODE_APP)
+}
+
+/// Takes what a swap put at `at` out of the way of the old one coming back:
+/// removed, but for the node's app, which a node the failed hub let go of
+/// may still run in ([`NODE_APP`]). That is renamed to `<app>.failed`.
+fn set_aside(name: &str, at: &Path) -> std::io::Result<()> {
+    if !is_node_app(name) || fs::symlink_metadata(at).is_err() {
+        return remove_any(at).map_err(|e| while_doing(e, format_args!("removing {}", at.display())));
+    }
+    let failed = at.with_file_name(format!("{NODE_APP}.failed"));
+    remove_any(&failed).map_err(|e| while_doing(e, format_args!("removing {}", failed.display())))?;
+    fs::rename(at, &failed).map_err(|e| while_doing(e, format_args!("moving {} aside to {}", at.display(), failed.display())))
+}
+
+/// Tells LaunchServices of the app now at each of `names` that is the
+/// node's, so macOS ties `dev.pill.node` and what it was granted to that one
+/// (as `pill-node` does after its own swap). Not waited for, and nothing
+/// hangs on it: macOS finds the app by itself, later.
+fn refresh_launch_services(names: &[String]) {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    for app in names.iter().filter(|name| is_node_app(name)) {
+        match Command::new(LSREGISTER).arg("-f").arg(app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(err) => eprintln!("pill-watchdog: LaunchServices was not told of {app}: {err}"),
+        }
+    }
+}
+
 /// Removes the name `path`: a file, or a link (never what it names). On
 /// Windows a folder's link (a directory symbolic link, a junction) is
 /// removed as the folder entry it is.
@@ -3418,9 +3521,11 @@ fn swap_planned_with(
 ) -> Result<(Vec<String>, Vec<String>), SwapError> {
     // Old `.prev` from the swap before go first, so after a stop any
     // `.prev` there is one this swap made.
-    // So is a `.incoming` a copy across disks left when it was stopped.
+    // So is a `.incoming` a copy across disks left when it was stopped, and
+    // the node's app a rollback set aside.
     for (_, to) in &planned {
-        for left in [format!("{to}.prev"), format!("{to}.incoming")] {
+        let failed = is_node_app(to).then(|| format!("{to}.failed"));
+        for left in [format!("{to}.prev"), format!("{to}.incoming")].into_iter().chain(failed) {
             let left = install.join(left);
             remove_any(&left).map_err(|e| while_doing(e, format_args!("removing {}", left.display())))?;
         }
@@ -3456,12 +3561,12 @@ fn swap_planned_with(
     Ok((swapped, added))
 }
 
-/// Puts the `.prev` files back. One that fails does not stop the rest: all
+/// Puts the `.prev` files back; the node's app they take the place of is
+/// kept aside ([`set_aside`]), the rest is removed. One that fails does not stop the rest: all
 /// that can go back does (the old hub, whatever became of the app), and the
 /// error names each file or folder that did not.
 pub fn unswap(install: &Path, swapped: &[String], added: &[String]) -> std::io::Result<()> {
-    let remove = |at: &Path| remove_any(at).map_err(|e| while_doing(e, format_args!("removing {}", at.display())));
-    let mut failed: Vec<std::io::Error> = added.iter().filter_map(|name| remove(&install.join(name)).err()).collect();
+    let mut failed: Vec<std::io::Error> = added.iter().filter_map(|name| set_aside(name, &install.join(name)).err()).collect();
     for name in swapped {
         let prev = install.join(format!("{name}.prev"));
         // A link kept aside counts, whether or not what it names is there.
@@ -3469,7 +3574,7 @@ pub fn unswap(install: &Path, swapped: &[String], added: &[String]) -> std::io::
             continue;
         }
         let now = install.join(name);
-        let back = remove(&now).and_then(|()| fs::rename(&prev, &now).map_err(|e| while_doing(e, format_args!("moving {} back to {}", prev.display(), now.display()))));
+        let back = set_aside(name, &now).and_then(|()| fs::rename(&prev, &now).map_err(|e| while_doing(e, format_args!("moving {} back to {}", prev.display(), now.display()))));
         failed.extend(back.err());
     }
     // One error that says them all, of the first one's kind.
@@ -3815,7 +3920,7 @@ impl Watchdog {
             #[cfg(unix)]
             stdio: Mutex::new(pill_stdio_log::Watch::new("pill-watchdog", &[libc::STDOUT_FILENO, libc::STDERR_FILENO])),
         };
-        let info = json!({ "pid": std::process::id(), "clients": watchdog.address(), "parent": watchdog.options.parent, "features": [FEATURE_WARM_SNAPSHOT], "at": now_ms() });
+        let info = json!({ "pid": std::process::id(), "clients": watchdog.address(), "parent": watchdog.options.parent, "features": FEATURES, "at": now_ms() });
         if let Err(err) = write_json(&watchdog.options.data.join("watchdog.json"), &info) {
             eprintln!("pill-watchdog: watchdog.json: {err}");
         }
@@ -3867,7 +3972,7 @@ impl Watchdog {
             .env("PILL_HUB_CLIENTS", self.address())
             .env("PILL_HUB_INSTALL_DIR", &self.options.install)
             .env("PILL_HUB_STATUS_HANDLE", windows::handle_value(&write).to_string())
-            .env(WATCHDOG_FEATURES_ENV, FEATURE_WARM_SNAPSHOT)
+            .env(WATCHDOG_FEATURES_ENV, FEATURES.join(","))
             .stdin(Stdio::null())
             .creation_flags(windows::CREATE_NEW_PROCESS_GROUP);
         drop(self.listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
@@ -3938,7 +4043,7 @@ impl Watchdog {
             .env("PILL_HUB_INSTALL_DIR", &self.options.install)
             .env("PILL_HUB_CLIENTS_FD", listen.to_string())
             .env("PILL_HUB_STATUS_FD", write.to_string())
-            .env(WATCHDOG_FEATURES_ENV, FEATURE_WARM_SNAPSHOT)
+            .env(WATCHDOG_FEATURES_ENV, FEATURES.join(","))
             .stdin(Stdio::null());
         // SAFETY: between fork and exec only fcntl, which is async-signal-safe.
         unsafe {
@@ -4449,6 +4554,7 @@ impl Watchdog {
         if let Err(err) = unswap(&self.options.install, &names("swapped"), &names("added")) {
             problems.push(binaries_problem(&err));
         }
+        refresh_launch_services(&names("swapped"));
         let _ = fs::remove_file(self.intent_path());
         eprintln!("pill-watchdog: {}", swap_cut_short(&to, &problems));
         self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": SWAP_INTERRUPTED, "problems": problems, "at": now_ms() }), None);
@@ -4532,7 +4638,12 @@ impl Watchdog {
         }
         // Where each folder goes is checked before the snapshot: a
         // `PILL_HUB_APP` that cannot be swapped refuses, with nothing moved.
-        let planned = plan(&install, &real, Some(&self.options.data)).map_err(|e| refused(format!("where the release goes: {e}")))?;
+        let mut planned = plan(&install, &real, Some(&self.options.data)).map_err(|e| refused(format!("where the release goes: {e}")))?;
+        // The node's app, where the hub stopped the node that ran from it.
+        if let Some(app) = request["node_app"].as_str().filter(|app| !app.is_empty()) {
+            let app = plan_node_app(&install, &real, &self.options.data, app, &planned).map_err(|e| refused(format!("where the release goes: {e}")))?;
+            planned.push(app);
+        }
         let (exited, updating) = self.last_exit.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or((Instant::now(), None));
         let warm = request["warm_snapshot"].as_str().filter(|w| !w.is_empty()).map(PathBuf::from);
         let began = Instant::now();
@@ -4552,6 +4663,7 @@ impl Watchdog {
             return Err(NotMade::undone(format!("pending.json: {err}"), not_back.as_ref()));
         }
         let _ = fs::remove_file(&intent);
+        refresh_launch_services(&pending.swapped);
         // `pending.json` protects the new snapshot: the old ones go while
         // the new hub starts.
         prune_in_background(&self.options.data, &pending.snapshot);
@@ -4665,6 +4777,7 @@ impl Watchdog {
         if let Err(err) = unswap(&self.options.install, &pending.swapped, &pending.added) {
             problems.push(binaries_problem(&err));
         }
+        refresh_launch_services(&pending.swapped);
         match restore_with(&self.options.data, &pending.snapshot, &folder, allow_reflink) {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
@@ -5323,6 +5436,111 @@ mod tests {
         unswap(&dir, &swapped, &added).unwrap();
         assert_eq!(fs::read_to_string(dir.join("pill-hub")).unwrap(), "old hub");
         assert!(!dir.join("pill-shim").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The node's app at `<dir>/<name>`, of `version`, a link in it.
+    #[cfg(unix)]
+    fn node_app(dir: &Path, version: &str) -> PathBuf {
+        let app = dir.join(NODE_APP);
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join(NODE_APP_PROGRAM), format!("node {version}")).unwrap();
+        std::os::unix::fs::symlink("MacOS/pill-node", app.join("Contents/node")).unwrap();
+        app
+    }
+
+    /// What the app at `app` is, read through its link; none where it is not.
+    #[cfg(unix)]
+    fn node_in(app: &Path) -> Option<String> {
+        fs::read_to_string(app.join("Contents/node")).ok()
+    }
+
+    /// The node's app is swapped whole beside the programs, only where it is
+    /// asked for, and a rollback puts the old one back: no app is deleted
+    /// that a node may still run in, until the next swap of it.
+    #[cfg(unix)]
+    #[test]
+    fn the_nodes_app_is_swapped_when_it_is_named_and_put_back() {
+        let dir = scratch("node-app").canonicalize().unwrap();
+        let (install, staged) = staged_release(&dir);
+        let (share, data) = (dir.join("share/pill"), dir.join("data"));
+        fs::create_dir_all(&data).unwrap();
+        let app = node_app(&share, "1");
+        node_app(&staged, "2");
+        let beside = |what: &str| share.join(format!("{NODE_APP}.{what}"));
+        let named = app.to_str().unwrap();
+
+        // A release holds one; it goes nowhere by that alone.
+        let planned = plan_with_overrides(&install, &staged, None, None, None).unwrap();
+        assert!(!planned.iter().any(|(from, _)| from == NODE_APP), "{planned:?}");
+
+        let swap = |staged: &Path| {
+            let planned = vec![plan_node_app(&install, staged, &data, named, &[]).unwrap()];
+            swap_planned(&install, staged, planned, |_, _| Ok(())).unwrap()
+        };
+        // A node that runs in the app, by a file of it held open.
+        let running = fs::File::open(app.join(NODE_APP_PROGRAM)).unwrap();
+        let (swapped, added) = swap(&staged);
+        assert_eq!((swapped.clone(), added.clone()), (vec![named.to_owned()], vec![]));
+        assert_eq!((node_in(&app).as_deref(), node_in(&beside("prev")).as_deref()), (Some("node 2"), Some("node 1")));
+        let same = |file: &fs::File, at: &Path| same_file(&info_of_file(file).unwrap(), &info_of_path(at, false).unwrap());
+        assert!(same(&running, &beside("prev").join(NODE_APP_PROGRAM)), "moved, never copied or deleted");
+
+        // Put back: the failed one is aside, whole, for a node still in it.
+        let failed = fs::File::open(app.join(NODE_APP_PROGRAM)).unwrap();
+        unswap(&install, &swapped, &added).unwrap();
+        assert_eq!((node_in(&app).as_deref(), node_in(&beside("failed")).as_deref()), (Some("node 1"), Some("node 2")));
+        assert!(same(&running, &app.join(NODE_APP_PROGRAM)) && same(&failed, &beside("failed").join(NODE_APP_PROGRAM)) && !beside("prev").exists());
+        // Done twice, as a rollback resumed does: nothing more moves.
+        unswap(&install, &swapped, &added).unwrap();
+        assert_eq!((node_in(&app).as_deref(), node_in(&beside("failed")).as_deref()), (Some("node 1"), Some("node 2")));
+        // Cut short between its two moves: the old one still comes back.
+        fs::rename(&app, beside("prev")).unwrap();
+        unswap(&install, &swapped, &added).unwrap();
+        assert_eq!((node_in(&app).as_deref(), node_in(&beside("failed")).as_deref()), (Some("node 1"), Some("node 2")));
+
+        // The next swap of it clears both away.
+        node_app(&staged, "3");
+        swap(&staged);
+        assert_eq!((node_in(&app).as_deref(), node_in(&beside("prev")).as_deref()), (Some("node 3"), Some("node 1")));
+        assert!(!beside("failed").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nodes_app_that_cannot_be_swapped_is_refused_before_anything_moves() {
+        let dir = scratch("node-app-refused").canonicalize().unwrap();
+        let (install, staged) = staged_release(&dir);
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let app = node_app(&dir.join("share/pill"), "1");
+        let refuses = |data: &Path, app: &Path, planned: &[(String, String)], why: &str| {
+            let err = plan_node_app(&install, &staged, data, app.to_str().unwrap(), planned).unwrap_err();
+            assert!(err.kind() == std::io::ErrorKind::InvalidInput && err.to_string().contains(why), "{why}: {err}");
+        };
+        refuses(&data, &app, &[], "has no new one");
+        fs::create_dir(staged.join(NODE_APP)).unwrap();
+        refuses(&data, &app, &[], "has no new one");
+        node_app(&staged, "2");
+        plan_node_app(&install, &staged, &data, app.to_str().unwrap(), &[]).unwrap();
+        // By its name alone, by another's, or a way round to it.
+        refuses(&data, Path::new(NODE_APP), &[], "whole path");
+        refuses(&data, &dir.join("share/pill"), &[], "whole path");
+        refuses(&data, &install.join("../share/pill").join(NODE_APP), &[], "whole path");
+        // None there, a file, or a link to one.
+        fs::create_dir_all(dir.join("other")).unwrap();
+        let other = dir.join("other").join(NODE_APP);
+        refuses(&data, &other, &[], "a folder of its own");
+        fs::write(&other, "a file").unwrap();
+        refuses(&data, &other, &[], "a folder of its own");
+        fs::remove_file(&other).unwrap();
+        std::os::unix::fs::symlink(&app, &other).unwrap();
+        refuses(&data, &other, &[], "a folder of its own");
+        // The data in it, or a folder of the release's that holds it.
+        refuses(&app.join("Contents"), &app, &[], "the hub's data folder");
+        refuses(&data, &app, &[("app".to_owned(), "../share/pill".to_owned())], "one holds the other");
+        assert_eq!(node_in(&app).as_deref(), Some("node 1"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -8616,6 +8834,9 @@ mod tests {
         assert!(!features_include_warm_snapshot(Some("other")));
         assert!(features_include_warm_snapshot(Some("warm_snapshot")));
         assert!(features_include_warm_snapshot(Some("other, warm_snapshot,more")));
+        let said = FEATURES.join(",");
+        assert!(features_include_warm_snapshot(Some(&said)) && features_include(Some(&said), FEATURE_NODE_APP), "what it says of itself: {said}");
+        assert!(!features_include(Some("warm_snapshot"), FEATURE_NODE_APP));
     }
 
     #[cfg(unix)]

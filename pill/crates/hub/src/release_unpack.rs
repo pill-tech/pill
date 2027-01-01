@@ -1,6 +1,7 @@
 //! A release file unpacked for the hub's own update, in this process: never
 //! by whichever `tar` is first on `PATH`, and nothing taken from the archive
-//! but plain files and folders under its own.
+//! but plain files and folders under its own, and the links inside the
+//! node's app that stay inside it.
 //!
 //! It is checked against the signed manifest before it gets here
 //! (`pill_release::verify_file`); this is what holds if that ever does not.
@@ -11,30 +12,34 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use pill_watchdog::NODE_APP;
+
 /// The most a release unpacks to.
 const UNPACKED_MOST: u64 = 4 << 30;
 /// The most files and folders it holds.
 const ENTRIES_MOST: usize = 100_000;
-/// The node's app (macOS): the node takes it from the release itself, its
-/// links and its signature checked. The hub never puts it in place, so it is
-/// left in the archive.
-const NODE_APP: &str = "PillNode.app";
 
 /// Unpacks `tarball` into `staging`, made here and its owner's alone, and
 /// answers the folder holding `pill-hub`: the one folder in it
 /// (`pill-v<version>-<os>-<arch>/`), or `staging`. What an unpack cut short
 /// left goes with the next one of that version.
 ///
-/// Refused: a link of either kind, a device or a pipe, a path that is
+/// The node's app ([`NODE_APP`], macOS) is unpacked with the rest only for a
+/// hub whose update puts it in place (`node_app`), else left in the archive:
+/// whole, its links as they are, since its signature seals them too. Each is
+/// relative and leads to something inside the app, by its words and once all
+/// is unpacked; nothing is written through one.
+///
+/// Refused: any other link of either kind, a device or a pipe, a path that is
 /// absolute or has `..` in it, the same file twice, and more than
 /// [`UNPACKED_MOST`] bytes or [`ENTRIES_MOST`] entries in all. A file is
 /// `0755` where the archive says it is a program and `0644` otherwise,
 /// whatever else its mode says.
-pub fn unpack(tarball: &Path, staging: &Path) -> Result<PathBuf, String> {
-    unpack_within(tarball, staging, UNPACKED_MOST, ENTRIES_MOST)
+pub fn unpack(tarball: &Path, staging: &Path, node_app: bool) -> Result<PathBuf, String> {
+    unpack_within(tarball, staging, node_app, UNPACKED_MOST, ENTRIES_MOST)
 }
 
-fn unpack_within(tarball: &Path, staging: &Path, bytes_most: u64, entries_most: usize) -> Result<PathBuf, String> {
+fn unpack_within(tarball: &Path, staging: &Path, node_app: bool, bytes_most: u64, entries_most: usize) -> Result<PathBuf, String> {
     let failed = |err: io::Error| format!("the release file did not unpack: {err}");
     clear(staging).map_err(|err| format!("{}: {err}", staging.display()))?;
     pill_watchdog::make_private_dir(staging).map_err(|err| format!("{}: {err}", staging.display()))?;
@@ -42,6 +47,8 @@ fn unpack_within(tarball: &Path, staging: &Path, bytes_most: u64, entries_most: 
     let mut made: HashSet<PathBuf> = HashSet::new();
     let mut total = 0u64;
     let mut entries = 0usize;
+    // The app's links: the app each is in, and where it is.
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in archive.entries().map_err(failed)? {
         let mut entry = entry.map_err(failed)?;
         entries += 1;
@@ -58,7 +65,10 @@ fn unpack_within(tarball: &Path, staging: &Path, bytes_most: u64, entries_most: 
                 _ => return Err(refused("a path outside its own folder")),
             }
         }
-        if inside.components().take(2).any(|part| part.as_os_str() == NODE_APP) {
+        // How deep the node's app is, for what is in it: at the top, or in
+        // the release's one folder.
+        let app = inside.components().take(2).position(|part| part.as_os_str() == NODE_APP).map(|above| above + 1);
+        if app.is_some() && !node_app {
             continue;
         }
         let kind = entry.header().entry_type();
@@ -78,10 +88,27 @@ fn unpack_within(tarball: &Path, staging: &Path, bytes_most: u64, entries_most: 
             let mut file = new_file(&at, mode).map_err(|err| if err.kind() == io::ErrorKind::AlreadyExists { refused("it is there already") } else { failed(err) })?;
             io::copy(&mut entry, &mut file).map_err(failed)?;
             file.sync_all().map_err(failed)?;
+        } else if let (true, Some(app)) = (kind.is_symlink(), app) {
+            let target = entry.link_name().map_err(failed)?.ok_or_else(|| refused("a link to nothing"))?.into_owned();
+            let depth = inside.components().count() - app;
+            if depth == 0 || !stays_inside(depth - 1, &target) {
+                return Err(refused("a link out of the app"));
+            }
+            make_folders(staging, inside.parent().unwrap_or(Path::new("")), &mut made).map_err(failed)?;
+            link(&target, &at).map_err(|err| if err.kind() == io::ErrorKind::AlreadyExists { refused("it is there already") } else { failed(err) })?;
+            links.push((staging.join(inside.components().take(app).collect::<PathBuf>()), at));
         } else if kind.is_symlink() || kind.is_hard_link() {
             return Err(refused("a link"));
         } else if !kind.is_pax_global_extensions() {
             return Err(refused("neither a file nor a folder"));
+        }
+    }
+    // Each link followed to its end, through others too: one that leads
+    // nowhere may lead out of the app once it is put in place.
+    for (app, at) in &links {
+        let inside = app.canonicalize().and_then(|app| Ok(at.canonicalize()?.starts_with(app)));
+        if !inside.as_ref().is_ok_and(|inside| *inside) {
+            return Err(format!("the release file holds {}: a link that leads to nothing in the app", at.strip_prefix(staging).unwrap_or(at).display()));
         }
     }
     let hub = pill_watchdog::hub_file_name();
@@ -93,6 +120,39 @@ fn unpack_within(tarball: &Path, staging: &Path, bytes_most: u64, entries_most: 
     match folders.as_slice() {
         [only] if is_file(only.join(&hub)) => Ok(only.clone()),
         _ => Err("the release file holds no pill-hub".into()),
+    }
+}
+
+/// Whether a link to `target`, in a folder `depth` deep in the app, stays in
+/// the app by its words: relative, and never above the app on the way.
+fn stays_inside(depth: usize, target: &Path) -> bool {
+    let mut depth = depth;
+    !target.as_os_str().is_empty()
+        && target.components().all(|part| match part {
+            Component::Normal(_) => {
+                depth += 1;
+                true
+            }
+            Component::CurDir => true,
+            Component::ParentDir => {
+                let up = depth.checked_sub(1);
+                depth = up.unwrap_or(0);
+                up.is_some()
+            }
+            Component::RootDir | Component::Prefix(_) => false,
+        })
+}
+
+/// A link at `at` to `target`, where an app's links are made.
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, at)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, at);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no app is unpacked here"))
     }
 }
 
@@ -213,7 +273,7 @@ mod tests {
             (&format!("{TOP}/app/assets/a.js"), Regular, 0o644, "js"),
             (&format!("{TOP}/PillNode.app/Contents/link"), Symlink, 0o777, "../../../../etc"),
         ]);
-        let inner = unpack(&tarball, &dir.staging()).unwrap();
+        let inner = unpack(&tarball, &dir.staging(), false).unwrap();
         assert_eq!(inner, dir.staging().join(TOP));
         assert_eq!(fs::read_to_string(inner.join("app/assets/a.js")).unwrap(), "js");
         assert!(!dir.staging().join("left").exists() && !inner.join("PillNode.app").exists());
@@ -226,12 +286,12 @@ mod tests {
             fs::create_dir(dir.0.join("elsewhere")).unwrap();
             fs::write(dir.0.join("elsewhere/kept"), "kept").unwrap();
             std::os::unix::fs::symlink(dir.0.join("elsewhere"), dir.staging()).unwrap();
-            unpack(&tarball, &dir.staging()).unwrap();
+            unpack(&tarball, &dir.staging(), false).unwrap();
             assert_eq!(fs::read_dir(dir.0.join("elsewhere")).unwrap().count(), 1, "the link went, not what it names");
         }
         // The programs at the top.
         let flat = dir.tarball(&[(&pill_watchdog::hub_file_name(), Regular, 0o755, "hub"), ("./app/x", Regular, 0o644, "x")]);
-        assert_eq!(unpack(&flat, &dir.staging()).unwrap(), dir.staging());
+        assert_eq!(unpack(&flat, &dir.staging(), false).unwrap(), dir.staging());
     }
 
     #[test]
@@ -254,15 +314,75 @@ mod tests {
         ] {
             let mut all = vec![(hub.as_str(), Regular, 0o755, "hub")];
             all.extend(entries);
-            let said = unpack(&dir.tarball(&all), &dir.staging()).unwrap_err();
-            assert!(said.contains(why), "{why}: {said}");
+            // Nor where the node's app is taken: a link is let be in it alone.
+            for node_app in [false, true] {
+                let said = unpack(&dir.tarball(&all), &dir.staging(), node_app).unwrap_err();
+                assert!(said.contains(why), "{why}: {said}");
+            }
         }
         assert!(!dir.0.join("escaped").exists() && !Path::new("/tmp/pill-escaped").exists());
         for none in [vec![(app.as_str(), Regular, 0o644, "x")], vec![(hub.as_str(), Directory, 0o755, "")]] {
-            assert!(unpack(&dir.tarball(&none), &dir.staging()).unwrap_err().contains("no pill-hub"));
+            assert!(unpack(&dir.tarball(&none), &dir.staging(), false).unwrap_err().contains("no pill-hub"));
         }
         fs::write(dir.0.join("release.tar.gz"), "not an archive").unwrap();
-        assert!(unpack(&dir.0.join("release.tar.gz"), &dir.staging()).is_err());
+        assert!(unpack(&dir.0.join("release.tar.gz"), &dir.staging(), false).is_err());
+    }
+
+    /// The node's app, where the hub puts it in place: whole, each link as
+    /// it is in the archive, whether what it names comes before or after it.
+    #[cfg(unix)]
+    #[test]
+    fn the_nodes_app_is_unpacked_whole_with_its_links_when_it_is_asked_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("app");
+        for top in [format!("{TOP}/"), String::new()] {
+            let at = |name: &str| format!("{top}{name}");
+            let tarball = dir.tarball(&[
+                (&at(&pill_watchdog::hub_file_name()), Regular, 0o755, "hub"),
+                (&at("PillNode.app/Contents/Frameworks/libkrun.dylib"), Symlink, 0o777, "libkrun.1.dylib"),
+                (&at("PillNode.app/Contents/Frameworks/libkrun.1.dylib"), Regular, 0o644, "krun"),
+                (&at("PillNode.app/Contents/MacOS/pill-node"), Regular, 0o755, "node"),
+                (&at("PillNode.app/Contents/Resources/Current"), Symlink, 0o777, "../Frameworks"),
+                (&at("PillNode.app/Contents/Resources/lib"), Symlink, 0o777, "Current/libkrun.dylib"),
+            ]);
+            let inner = unpack(&tarball, &dir.staging(), true).unwrap();
+            let app = inner.join("PillNode.app/Contents");
+            assert_eq!(fs::read_link(app.join("Frameworks/libkrun.dylib")).unwrap(), Path::new("libkrun.1.dylib"));
+            assert_eq!(fs::read_link(app.join("Resources/Current")).unwrap(), Path::new("../Frameworks"));
+            assert_eq!(fs::read_to_string(app.join("Resources/lib")).unwrap(), "krun", "through both");
+            assert_eq!(fs::metadata(app.join("MacOS/pill-node")).unwrap().permissions().mode() & 0o7777, 0o755);
+            let inner = unpack(&tarball, &dir.staging(), false).unwrap();
+            assert!(!inner.join("PillNode.app").exists(), "left in the archive");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_nodes_app_never_leads_or_lets_a_file_out_of_it() {
+        let dir = Scratch::new("app-refused");
+        let hub = hub();
+        let of = |name: &str| format!("{TOP}/PillNode.app{name}");
+        let (app, link, through, real, again) = (of(""), of("/Contents/a"), of("/Contents/a/x"), of("/Contents/real/x"), of("/Contents/b"));
+        for (why, entries) in [
+            ("a link out of the app", vec![(link.as_str(), Symlink, "/etc/passwd")]),
+            ("a link out of the app", vec![(link.as_str(), Symlink, "../../pill-hub")]),
+            ("a link out of the app", vec![(link.as_str(), Symlink, "../../PillNode.app/Contents/real/x"), (real.as_str(), Regular, "x")]),
+            ("a link out of the app", vec![(app.as_str(), Symlink, "app")]),
+            // Inside by its words, out through another link, or nowhere.
+            ("leads to nothing in the app", vec![(real.as_str(), Regular, "x"), (link.as_str(), Symlink, "real"), (again.as_str(), Symlink, "a/../../../pill-hub")]),
+            ("leads to nothing in the app", vec![(link.as_str(), Symlink, "gone")]),
+            ("leads to nothing in the app", vec![(link.as_str(), Symlink, "a")]),
+            ("a link", vec![(link.as_str(), Link, "pill-hub")]),
+            ("neither a file nor a folder", vec![(link.as_str(), Fifo, "")]),
+            ("there already", vec![(link.as_str(), Regular, "x"), (link.as_str(), Symlink, "x")]),
+            ("there already", vec![(real.as_str(), Regular, "x"), (link.as_str(), Symlink, "real"), (link.as_str(), Regular, "x")]),
+            ("did not unpack", vec![(real.as_str(), Regular, "x"), (link.as_str(), Symlink, "real"), (through.as_str(), Regular, "x")]),
+        ] {
+            let mut all = vec![(hub.as_str(), Regular, 0o755, "hub")];
+            all.extend(entries.iter().map(|(name, kind, body)| (*name, *kind, 0o644, *body)));
+            let said = unpack(&dir.tarball(&all), &dir.staging(), true).unwrap_err();
+            assert!(said.contains(why), "{entries:?}: {said}");
+        }
     }
 
     #[test]
@@ -270,9 +390,9 @@ mod tests {
         let dir = Scratch::new("bounded");
         let (hub, other) = (hub(), format!("{TOP}/other"));
         let tarball = dir.tarball(&[(&hub, Regular, 0o755, "12345"), (&other, Regular, 0o644, "67890")]);
-        assert!(unpack_within(&tarball, &dir.staging(), 10, 2).is_ok());
-        assert!(unpack_within(&tarball, &dir.staging(), 9, 2).unwrap_err().contains("more than 9 bytes"));
+        assert!(unpack_within(&tarball, &dir.staging(), false, 10, 2).is_ok());
+        assert!(unpack_within(&tarball, &dir.staging(), false, 9, 2).unwrap_err().contains("more than 9 bytes"));
         assert!(!dir.staging().join(&other).exists(), "refused before it is written");
-        assert!(unpack_within(&tarball, &dir.staging(), 10, 1).unwrap_err().contains("more than 1 files"));
+        assert!(unpack_within(&tarball, &dir.staging(), false, 10, 1).unwrap_err().contains("more than 1 files"));
     }
 }

@@ -197,6 +197,7 @@ pub mod retention;
 pub mod tiers;
 pub mod thread_search;
 pub mod release;
+mod node_app;
 mod release_unpack;
 pub mod routines;
 pub mod runner;
@@ -2517,6 +2518,10 @@ impl Hub {
         };
         if let Some(local) = &local {
             local_link.follow(outbox.clone(), local.id.clone());
+            // Its program goes with the hub's own update, from here on.
+            if let Some(program) = &config.local_node {
+                fleet.runs_node(program);
+            }
         }
         // After what it follows is set: who reads `true` finds it.
         local_node_on.store(local.is_some(), std::sync::atomic::Ordering::Release);
