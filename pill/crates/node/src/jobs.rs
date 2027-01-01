@@ -1417,14 +1417,15 @@ const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITC
 /// Set as a variable (`${function:...}`), as Constrained Language Mode
 /// refuses `[ScriptBlock]::Create`; it refuses `[Console]` too, and there a
 /// `throw` says why a command does not parse (a `Write-Error` outside the
-/// function would quote the whole script). Each quote in the command is
-/// written twice, and so counts twice towards the command line's length.
+/// function would quote the whole script).
 ///
 /// Not for PowerShell 7, whose `Write-Error` quotes nothing, and which shows
 /// the line an error is on only for a script's own, not a function's made so.
 /// Nor for a command that may leave `pill-job` past the epilogue
 /// ([`may_leave_its_function`]): `$?` would be lost, and a program that
-/// failed right before would end the job with 0.
+/// failed right before would end the job with 0. Nor for one this makes too
+/// long for a command line ([`fits_a_command_line`]), its quotes written
+/// twice and more of the node's lines around it: it may fit as it was.
 #[cfg(any(windows, test))]
 fn windows_powershell_script(command: &str) -> String {
     if may_leave_its_function(command) {
@@ -1439,12 +1440,22 @@ fn windows_powershell_script(command: &str) -> String {
         }
         quoted.push(c);
     }
-    format!(
+    let script = format!(
         "{PRELUDE}try {{ ${{function:pill-job}} = '{quoted}' }} catch {{ \
          $e = $_.Exception; while ($e.InnerException) {{ $e = $e.InnerException }}; \
          try {{ [Console]::Error.WriteLine($e.Message) }} catch {{ throw $e.Message }}; exit 1 }}\n\
          . pill-job\nexit 0\n"
-    )
+    );
+    if fits_a_command_line(&script) { script } else { powershell_script(command) }
+}
+
+/// Whether a PowerShell script surely fits Windows' 32,767-character command
+/// line, the shell's path and its other arguments before it: at most 32,000
+/// UTF-16 units, each `"` and `\` counted twice, as an argument's quoting may
+/// write them.
+#[cfg(any(windows, test))]
+fn fits_a_command_line(script: &str) -> bool {
+    script.chars().map(|c| if matches!(c, '"' | '\\') { 2 } else { c.len_utf16() }).sum::<usize>() <= 32_000
 }
 
 /// Whether a PowerShell command has a `return`, `break` or `continue` in it,
@@ -4065,6 +4076,42 @@ mod tests {
         }
         for command in ["Get-Item x -ErrorAction SilentlyContinue", "$returned = 1", "Write-Output line_break", "breaks"] {
             assert_ne!(windows_powershell_script(command), powershell_script(command), "{command:?}");
+        }
+    }
+
+    /// A command that fits Windows' command line between the prelude and the
+    /// epilogue still does on Windows PowerShell 5.1, however many of its
+    /// characters are written twice: one the function would make too long is
+    /// given without it.
+    #[test]
+    fn a_windows_powershell_job_is_never_made_too_long_for_a_command_line() {
+        // As the standard library writes the arguments: a `"` and the
+        // backslashes right before it (or the end) are escaped.
+        fn line(script: &str) -> usize {
+            let (mut units, mut backslashes) = (0, 0);
+            for c in script.chars() {
+                units += c.len_utf16() + if c == '"' { backslashes + 1 } else { 0 };
+                backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            }
+            // The quotes around it, the null, the shell and its arguments.
+            units + backslashes + 3 + r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "#.len()
+        }
+        for unit in ["a", "'", "''b", "\u{2019}", "\"", "\\", "\\\"", "\u{4e2d}", "\u{1f600}", "'\"\\"] {
+            let (mut as_function, mut as_it_was, mut longest) = (false, false, 0);
+            for times in 0.. {
+                let command = format!("Write-Output {}", unit.repeat(times * 197));
+                let (was, is) = (powershell_script(&command), windows_powershell_script(&command));
+                if line(&was) > 32_767 {
+                    break;
+                }
+                longest = longest.max(line(&is));
+                as_function |= is != was;
+                as_it_was |= is == was;
+                // Once too long for the function, never in it again.
+                assert!(is == was || !as_it_was, "{unit:?} {times}");
+            }
+            assert!(longest <= 32_767, "{unit:?}: {longest}");
+            assert!(as_function && as_it_was, "{unit:?}: both are met");
         }
     }
 
