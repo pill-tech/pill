@@ -20,7 +20,8 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-desktop-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
-trap 'rm -rf "$tmp"' EXIT
+roaming="" local_="" # an app's data, once hooks_tests has made some
+trap 'rm -rf "$tmp" ${roaming:+"$roaming"} ${local_:+"$local_"}' EXIT
 failed=0 passed=0
 ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
@@ -33,7 +34,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id roaming local_ kept
+  local hooks n old links f id kept
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
@@ -180,8 +181,7 @@ NSI
       uninstall_it() { (cd "$n" && run ./Pill/uninstall.exe /S "$@" "_?=$(win "$n/Pill")"); }
       holds "an app is installed" install_it
       roaming="$(unix "$(sed -n 1p "$n/places.txt" | tr -d '\r')")/$id" local_="$(unix "$(sed -n 2p "$n/places.txt" | tr -d '\r')")/$id"
-      case "$roaming$local_" in /*"/$id"/*"/$id") ;; *) bad "where the app's data goes: '$roaming' and '$local_'"; return ;; esac
-      trap 'rm -rf "$tmp" "$roaming" "$local_"' EXIT
+      case "$roaming$local_" in /*"/$id"/*"/$id") ;; *) bad "where the app's data goes: '$roaming' and '$local_'"; roaming="" local_=""; return ;; esac
       kept="$n/kept/deep/file"
       mkdir -p "$roaming/hub/node/homes" "$local_/EBWebView"
       echo x | tee "$roaming/hub/record" "$roaming/hub/node/homes/a" "$local_/EBWebView/b" >/dev/null
