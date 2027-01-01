@@ -1436,3 +1436,48 @@ html[data-u-tm-pane] .u-toast-stack {
 .u-menu .tm-new .u-ic {
   pointer-events: none;
 }
+
+/* Windows' High Contrast: its buttons are every screen's (forms.css). A track of keys has one edge round it, where it is
+   painted; the size's clear border is room, never a line. */
+@media (forced-colors: active) {
+  .tm-key-g,
+  .tm-keys .tm-key-g::before,
+  .tm-seg,
+  .tm-size > .tm-seg {
+    forced-color-adjust: none;
+    background-color: ButtonFace;
+    box-shadow: inset 0 0 0 1px var(--_tl, ButtonBorder);
+  }
+  .tm-keys .tm-key-g {
+    background: none;
+    box-shadow: none;
+  }
+  /* A track with every key of it off: its grey says so, round it too. */
+  .tm-key-g[data-dim] {
+    --_tl: GrayText;
+    opacity: 1;
+  }
+  .tm-seg-b {
+    --_ink: ButtonText;
+    --u-control: ButtonFace;
+    --u-text: var(--_ink);
+    --u-text-2: var(--_ink);
+    color: var(--_ink) !important;
+  }
+  .tm-seg-b:active {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  @media (any-hover: hover) {
+    .tm-seg-b:hover {
+      box-shadow: inset 0 0 0 1px ButtonBorder;
+    }
+  }
+  .tm-seg-b:is(:disabled, [aria-disabled="true"]) {
+    --_ink: GrayText;
+    box-shadow: none;
+    opacity: 1;
+  }
+  .tm-size {
+    border-color: Canvas;
+  }
+}

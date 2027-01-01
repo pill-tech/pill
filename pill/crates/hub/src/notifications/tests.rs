@@ -1505,7 +1505,7 @@ async fn a_notice_is_sealed_if_any_project_it_comes_from_is() {
 }
 
 /// One naming no project goes as its poster's, then as that of the thread
-/// it is about, as the Inbox files it (the app's `noticeProject.ts`); a
+/// it is about (`notice_projects` says where the Inbox parts from this); a
 /// sealed one among them still comes first.
 #[tokio::test]
 async fn a_notice_goes_as_its_posters_project_before_the_one_it_is_about() {
@@ -1530,10 +1530,14 @@ async fn a_notice_goes_as_its_posters_project_before_the_one_it_is_about() {
     let posts = w.posts(2).await;
     let shown = opened(&posts[1].1, &w.hub_id());
     assert_eq!(shown.project_id.as_ref().map(ProjectId::as_str), Some(other), "{shown:?}");
+    // `notice.post` names the poster's project on one that names none, so
+    // the order is asked of the row without it.
+    let mut notice = w.record.read(|s| s.all::<Notice>()).await.unwrap().into_iter().find(|n| n.from.thread() == Some(&poster)).unwrap();
+    notice.project = None;
+    assert_eq!(w.notifications.notice_projects(&notice).await.iter().map(ProjectId::as_str).collect::<Vec<_>>(), [posting, other]);
     // The one it is about sealed: it goes as that one, its words kept.
     w.member("compartment.create", json!({ "id": compartment, "name": "Client", "sealed": true })).await;
     w.member("project.set_compartment", json!({ "project": other, "compartment": compartment })).await;
-    let mut notice = w.record.read(|s| s.all::<Notice>()).await.unwrap().into_iter().find(|n| n.from.thread() == Some(&poster)).unwrap();
     assert_eq!(w.notifications.notice_projects(&notice).await.iter().map(ProjectId::as_str).collect::<Vec<_>>(), [other, posting]);
     notice.thread = None;
     assert_eq!(w.notifications.notice_projects(&notice).await.iter().map(ProjectId::as_str).collect::<Vec<_>>(), [posting]);

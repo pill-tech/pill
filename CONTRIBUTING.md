@@ -40,11 +40,15 @@ Cargo runs for pill.dev's crates go from `pill/` (or below it, for the node), as
 `--manifest-path` from the repository root, cargo never reads that file.
 
 ```bash
-# Hub, record, gateway, sync, plugins (build the node and gateway first: the hub tests start them)
-(cd pill/crates/node && cargo build --locked)
-(cd pill && cargo build --locked -p pill-gateway)
-(cd pill && PILL_NODE_BIN="$PWD/crates/node/target/debug/pill-node" \
-  cargo test --locked --workspace -- --include-ignored)
+# Hub, record, gateway, sync, plugins
+(cd pill && cargo test --locked --workspace)
+
+# The hub's tests that need the real gateway
+(cd pill && cargo build --locked -p pill-gateway && \
+  cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1)
+
+# The hub's tests that need a real node (needs cargo-nextest; builds the node itself)
+bash pill/scripts/ci/real-node-tests.sh
 
 # The node
 (cd pill/crates/node && cargo test --locked)
@@ -63,10 +67,12 @@ CHROME=/path/to/chrome node pill/client/app/test/layout-lint.mjs --build
 (cd pill/e2e && npm test)
 ```
 
-The hub tests that need a node are skipped when `PILL_NODE_BIN` is unset, so a run without it can
-pass while it checks less. Set it. CI runs them with `pill/scripts/ci/real-node-tests.sh`, which
-builds the node itself; mark a new one `#[ignore = "needs the node's program: set PILL_NODE_BIN"]` and
-that script finds it.
+`cargo test` leaves out the hub tests that need a real node, whatever `PILL_NODE_BIN` says: they are
+`#[ignore]`d. Run `pill/scripts/ci/real-node-tests.sh`, as CI does. It builds the node and runs those
+tests alone; `--list` names them. All of them pass on Linux only. Mark a new one
+`#[ignore = "needs the node's program: set PILL_NODE_BIN"]` and the script finds it. Do not pass
+`--include-ignored` to the whole workspace: other ignored tests make model requests, download
+gigabytes or need root.
 
 ## Your branch
 

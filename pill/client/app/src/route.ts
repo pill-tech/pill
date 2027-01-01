@@ -1444,10 +1444,16 @@ interface Return {
   heard?: boolean;
   /** The moves asked meanwhile, run in order once home. */
   then: Array<() => void>;
-  /** The address the moves in `then` were asked over: a `replacePlace` among them is dropped once a `go` left it. */
-  over?: string;
-  /** Whether `replacePlace` gave the screen another address once given up: written over `home` when the browser is there. */
-  readdressed?: boolean;
+  /**
+   * The address the latest `replacePlace` in `then` was asked over, and those before it on the same screen: each is
+   * dropped once a `go` left it, and all of them once the address shown was picked again (null).
+   */
+  over?: { at: string | null };
+  /**
+   * Set once `replacePlace` gave the screen another address after the way back was given up, to be written over `home` when
+   * the browser is there: the address the browser's own entry still holds.
+   */
+  readdressed?: string;
 }
 let restoring: Return | null = null;
 /** How long a step back is given to land before it is taken again, twice as long each time, and the longest given. */
@@ -1487,10 +1493,16 @@ function overdue(): void {
   // one the guards let through (`guarded`), so a no still knows the entry to come back to.
   if (!asking) for (const move of r.then.splice(0)) move();
 }
+/** The shown screen's entry let go before the browser was on it again: `entries` says the address the browser holds there. */
+function unreaddressed(r: Return): void {
+  if (r.readdressed !== undefined && r.home >= base && r.home < base + entries.length) entries[r.home - base] = r.readdressed;
+  r.readdressed = undefined;
+}
 /** The way back is over: the moves asked meanwhile, in order. */
 function cameBack(): void {
   const r = restoring;
   if (!r) return;
+  unreaddressed(r);
   clearTimeout(r.timer);
   restoring = null;
   for (const move of r.then) move();
@@ -1562,9 +1574,9 @@ function applyLocation(pop: boolean, e?: Event): void {
     clearTimeout(appStepTimer);
   }
   // On the shown screen's entry again, its address changed meanwhile (`replacePlace`): written over it now, before it is read.
-  if (restoring?.readdressed && ours()?.pillIdx === restoring.home) {
+  if (restoring?.readdressed !== undefined && ours()?.pillIdx === restoring.home) {
     cursor = restoring.home;
-    restoring.readdressed = false;
+    restoring.readdressed = undefined;
     history.replaceState(stamp(shown), "", shown);
   }
   const next = parse(location.hash);
@@ -1626,9 +1638,10 @@ function applyLocation(pop: boolean, e?: Event): void {
       // A traversal meanwhile: `held` steps back to `was` from wherever it stands; a yes arrives where it went, with
       // the drawn mark of the latest.
       const lastDrawn = strayDrawn;
+      const pick = takePicked();
       strayFrom = null;
       strayDrawn = false;
-      if (!yes) return held(was);
+      if (!yes) return held(was, pick);
       uaTransition = lastDrawn;
       accepted(was);
     };
@@ -1640,6 +1653,7 @@ function applyLocation(pop: boolean, e?: Event): void {
     if (typeof ok !== "boolean") return void ok.then(answered, () => answered(false));
     if (!ok || strayFrom !== null) return answered(ok);
     asking = false;
+    picked = null;
     uaTransition = drawn;
   }
   if (restoring) accepted(was);
@@ -1652,11 +1666,17 @@ window.addEventListener("hashchange", () => applyLocation(false));
  * A leave guard said no to the browser's own traversal, which left the entry `was`: the history steps back to it. Every
  * no comes here, at once or later: one said between the traversal's popstate and its hashchange (a check that fails at
  * once answers in a microtask, before that later task) is on its way back by then (`restoring`), so that hashchange asks
- * nothing again.
+ * nothing again. `pick`: what `replacePlace` kept meanwhile (`picked`), made on the screen that stays. The moves that
+ * waited before it may run at once (the browser already home) and leave that screen: it waits behind them.
  */
-function held(was: number): void {
+function held(was: number, pick: Place | null): void {
   clearSwipeBackCommit();
+  if (pick && restoring) {
+    replaceAfter(restoring, pick);
+    pick = null;
+  }
   revertTo(was);
+  if (pick) replacePlace(pick);
 }
 
 /**
@@ -1687,10 +1707,10 @@ function revertTo(was: number): void {
 function accepted(was: number): void {
   const r = restoring;
   if (!r) return arrive(parse(location.hash), steppedFrom(was), was);
+  unreaddressed(r);
   r.home = r.went;
   r.wait = RETURN_MS;
   r.then = [];
-  r.readdressed = false;
   arrive(parse(entryAt(r.home)!), r.home - was, was);
   if (restoring !== r) return;
   if (cursor !== r.home) comeBack();
@@ -1865,6 +1885,18 @@ function takeStray(): { from: number; drawn: boolean } | null {
   return from !== null && norm(location.hash) !== shown ? { from, drawn } : null;
 }
 
+/**
+ * The latest `replacePlace` asked while a leave check was on its way and the browser stood on another entry: made once
+ * the check is answered no, dropped on a yes (the screen it was for is left).
+ */
+let picked: Place | null = null;
+/** `picked`, taken as the check is answered. */
+function takePicked(): Place | null {
+  const pick = picked;
+  picked = null;
+  return pick;
+}
+
 /** Whether a leave check is on its way (`beforeLeave`): a move asked now is dropped, never asked a second time. */
 export function leaveCheckInFlight(): boolean {
   return asking;
@@ -1924,8 +1956,9 @@ function guarded(next: Place, from: Place, move: () => void): void {
   const answered = (yes: boolean): void => {
     asking = false;
     const stray = takeStray();
+    const pick = takePicked();
     if (!stray) {
-      if (!yes) return;
+      if (!yes) return pick ? replacePlace(pick) : undefined;
       // The move is made from where the browser stands, and leaves the screen shown on its own entry all the same.
       if (restoring && cursor !== restoring.home) lapsedOn = restoring.home;
       cameBack();
@@ -1934,7 +1967,7 @@ function guarded(next: Place, from: Place, move: () => void): void {
     // The browser stepped through its history while the guard was asked (its Back during the close steps of the app's
     // own Back): `move` was asked from the entry it left. A no steps the history back to the screen shown; a yes puts up
     // the screen the browser went to, as its own Back would, and drops `move` (the latest action wins).
-    if (!yes) return held(stray.from);
+    if (!yes) return held(stray.from, pick);
     uaTransition = stray.drawn;
     accepted(stray.from);
   };
@@ -2099,34 +2132,44 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   told();
 }
 
+/** A `replacePlace` made once the moves waiting on the way back have run, unless one of them left the screen shown now. */
+function replaceAfter(r: Return, to: Place): void {
+  if (r.over?.at !== shown) r.over = { at: shown };
+  const over = r.over;
+  r.then.push(() => {
+    if (shown !== over.at) return;
+    replacePlace(to);
+    over.at = shown;
+  });
+}
+
 /**
  * The address and the place made to say where the screen already is (Files' home resolved to its folder, a node that is
  * gone swapped for the one shown), and nothing else: no drawer closed.
- * Dropped while a leave check is on its way and the browser already stands on another entry (its Back, not yet
- * answered): that entry is not the shown screen's to write over, and a yes would then step from it once more. Once
- * answered no, it waits for the browser to be back on the shown screen's entry (`restoring`), and is dropped if a move
- * that waited before it left that screen. The way back given up, the address is written once the browser is there.
+ * Kept (`picked`, the latest alone) while a leave check is on its way and the browser already stands on another entry
+ * (its Back, not yet answered): that entry is not the shown screen's to write over, and a yes, which drops it, would then
+ * step from it once more. Once answered no, it waits for the browser to be back on the shown screen's entry
+ * (`restoring`), and is dropped if a move that waited before it left that screen. The way back given up, the address is
+ * written once the browser is there.
  * A screen a step has put up says so before the step lands (`stepBy`), with the browser still on the entry it left: the
  * place is changed now, and the address written over the step's own entry as it lands, never over the one left.
  */
 export function replacePlace(to: Place): void {
   const next = moved(to);
-  if (write(next) === shown) return;
-  if (asking && norm(location.hash) !== shown) return;
-  if (returning()) {
-    const r = restoring!;
-    r.over = shown;
-    return void r.then.push(() => {
-      if (shown !== r.over) return;
-      replacePlace(to);
-      r.over = shown;
-    });
+  // The latest wins, one that says the address shown again included.
+  picked = null;
+  // The address shown again changes nothing but the earlier ones still waiting on the way back: none of them is made.
+  if (write(next) === shown) {
+    if (restoring?.over) restoring.over.at = null;
+    return;
   }
+  if (asking && norm(location.hash) !== shown) return void (picked = to);
+  if (returning()) return replaceAfter(restoring!, to);
   show(next);
   const at = write(next);
   if (restoring && cursor !== restoring.home) {
+    restoring.readdressed ??= entryAt(restoring.home);
     entries[restoring.home - base] = at;
-    restoring.readdressed = true;
     return void told();
   }
   if (stepping?.left) {

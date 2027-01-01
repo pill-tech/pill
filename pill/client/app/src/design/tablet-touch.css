@@ -28,7 +28,7 @@
   /* Close task on the Mores' line under it: its × 6px past the bar's end, its hover and press a 32 circle flush with it
      (a clear 6px edge), as theirs are. */
   .bd .app.r27:not(.phn) .s10e .tkbar{margin-inline-end:-6px}
-  .bd .app.r27:not(.phn) .s10e .tkbar>.xb{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10e .tkbar>.xb{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   /* The sessions' pill in an outcome's head the same: its press 44 tall, its drawn capsule on the 32px line. */
   .bd .app.r27:not(.phn) .s10e .mh.omh>.scp-at>.scp[data-at="head"]{position:relative;z-index:1;margin-block:-6px}
   /* Find in an outcome's head the same, on the first row: a 44 press, its pill drawn 32 tall on the row's 32px line
@@ -55,7 +55,7 @@
   /* Copy ID's hover and press drawn as More's: a 32 circle round the icon, the 44 press left whole (a 6px
      clear edge inside it; `.s10e .ib` already rounds it). */
   .bd .app.r27:not(.phn) .s10e .mh.omh>.omc,
-  .bd .app.r27:not(.phn) .s10e .tkd>.ih>:is(.cpi,.tf-open){box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10e .tkd>.ih>:is(.cpi,.tf-open){--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   /* An open task's own head the same: its More holds its dots at its end as the outcome's over it does, so the two stand
      on one line down the pane, and its Copy ID meets it edge to edge (the head's 4px gap taken back). */
   .bd .app.r27:not(.phn) .s10e .tkd>.ih>.mw{margin-inline-start:-4px}
@@ -79,7 +79,7 @@
   .bd .app.r27:not(.phn) .asx .amh{row-gap:0}
   .bd .app.r27:not(.phn) .asx .amh :is(.atabs [data-slot=tabs-tab],.amm .u-mp-chip),
   .bd .app.r27:not(.phn) .asx .amh>.btn.apreb{box-sizing:border-box;height:44px;border-block:6px solid transparent;border-inline:0;border-radius:16px/22px;background-clip:padding-box}
-  .bd .app.r27:not(.phn) .asx .amh>.ib{box-sizing:border-box;width:44px;height:44px;border:6px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .asx .amh>.ib{--u-clear:6px;box-sizing:border-box;width:44px;height:44px;border:6px solid transparent;background-clip:padding-box}
   /* The plus's face ends on the bar's end, as the pill's over it does: its square's clear 6px edge reaches past. It
      stands 8px after the model face to face, that edge most of the gap (assistant.css). */
   .bd .app.r27:not(.phn) .asx .amh>.ib.apreb{margin-inline-end:-6px}

@@ -1549,8 +1549,8 @@ these from a caller that shows the local key alone, and takes them only from a s
   - connecting one, changing it or a profile of it, and choosing who gets it (`integration.connect`,
     `integration.update`, `integration.profile_add`, `integration.profile_update`, `integration.set_access`).
     A profile's fields say where its server is, so a sign-in kept for it could be sent elsewhere, and so could
-    what you type to unlock one (OpenBao's token, Bitwarden's master password). That holds for every integration,
-    not only a forge;
+    what you type to unlock one: OpenBao's token goes to that server, and Bitwarden's master password to its own
+    program, `bw`, on that machine, set to use that server. That holds for every integration, not only a forge;
   - the same by way of a Git account, which is its forge's integration by another name: adding or changing one
     (`git_account.add`, `git_account.update`), choosing who uses one (`reach.set` on a Git account), and binding a
     project's repository to one it did not have (`project.set_repos`). Unbinding a repository is not held;
@@ -1659,7 +1659,14 @@ these from a caller that shows the local key alone, and takes them only from a s
     profile's token under the profile's slug, so whatever frees the slug is held as well: removing the profile
     (`integration.profile_remove`), disconnecting its forge (`integration.disconnect`), and removing the Git
     account a profile came from (`git_account.remove`). Removing or disconnecting an integration that is no forge
-    is not: the local key can end one, but adding another in its place, under the same slug or any, is held;
+    is not: the local key can end one, but adding another in its place, under the same slug or any, is held.
+    Whoever makes the change, what the profile kept is wiped off its machine once it is removed, or a forge's
+    moved to another (itself, or with its connection or its Git account); a machine that is away is asked again
+    before a profile of that slug is next used there. And a machine gives a token it keeps for GitHub, GitLab or
+    Forgejo only for the server it was saved for: not for another profile's server, nor for this one's once that
+    is changed, until you sign in again. One saved before Pill noted that is given only where the profile's last
+    check passed with it, at that server, and is that server's from then on. Both need Pill updated on that
+    machine and on the hub's;
   - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
   - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
     `connection.update`), on the hub's own machine too;

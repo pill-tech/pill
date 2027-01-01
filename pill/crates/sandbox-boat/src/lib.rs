@@ -1438,15 +1438,17 @@ fn resolve_from(api: &Api, from: FromRef) -> Result<String, Fail> {
 /// boat.dev never lists ([`UNLISTED_PORTS`]), with no look at all and a
 /// hint to use another port; on a look that fails, or answers no `ports`
 /// list; and once the call's time is spent, before the look or before the
-/// second ask. Any other refusal
-/// is given back as it is.
+/// second ask.
+///
+/// A route boat.dev holds stale for the port (`500 host_failed`, `Route
+/// registration error: 409`) refuses every ask until it is taken down: it
+/// is, once a call, and the port asked again ([`host_port`]). Any other
+/// refusal is given back as it is.
 pub fn endpoint(api: &Api, deadline: &Deadline, id: &str, port: u16, public: bool) -> Result<Value, Fail> {
-    let path = format!("/sandboxes/{}/host", segment(id));
-    let body = json!({ "port": port, "localhost": true, "public": public });
-    let got = match api.call(Method::POST, &path, Some(&body), &[], deadline.request()?) {
+    let mut repaired = false;
+    let got = match host_port(api, deadline, deadline.request()?, id, port, true, public, &mut repaired) {
         Ok(got) => got,
-        Err(err) if relay_in_use(&err) => {
-            let first = scrub(err.into());
+        Err(HostRefused { fail: first, relay_in_use: true, .. }) => {
             if UNLISTED_PORTS.contains(&port) {
                 // Never listed, so a relay there cannot be ruled out.
                 return Err(Fail { message: format!("{}{UNLISTED_HINT}", first.message), ..first });
@@ -1458,14 +1460,53 @@ pub fn endpoint(api: &Api, deadline: &Deadline, id: &str, port: u16, public: boo
                 Some(entry) => return endpoint_answer(&entry, id, port, public, Some(first)),
                 None => {
                     let within = deadline.request().map_err(|_| first)?;
-                    let body = json!({ "port": port, "localhost": false, "public": public });
-                    api.call(Method::POST, &path, Some(&body), &[], within).map_err(|err| scrub(err.into()))?
+                    host_port(api, deadline, within, id, port, false, public, &mut repaired).map_err(|refused| refused.fail)?
                 }
             }
         }
-        Err(err) => return Err(scrub(err.into())),
+        Err(refused) => return Err(refused.fail),
     };
     endpoint_answer(&got, id, port, public, None)
+}
+
+/// A refused `POST /sandboxes/{id}/host`: scrubbed, and what it says.
+struct HostRefused {
+    fail: Fail,
+    relay_in_use: bool,
+    route_conflict: bool,
+}
+
+impl From<ApiError> for HostRefused {
+    fn from(err: ApiError) -> HostRefused {
+        HostRefused { relay_in_use: relay_in_use(&err), route_conflict: route_conflict(&err), fail: scrub(err.into()) }
+    }
+}
+
+/// `POST /sandboxes/{id}/host`, its first ask within `within`. Refused for
+/// a stale route ([`route_conflict`]), the port is unhosted (`DELETE
+/// /sandboxes/{id}/ports/{port}`; `404`, not hosted, is as good) and asked
+/// once more, only if nothing was `repaired` in this call yet. The refusal
+/// stands when the unhost fails, when the call's time is spent before the
+/// unhost or the second ask, and on a port boat.dev keeps for itself
+/// ([`UNLISTED_PORTS`]), never unhosted.
+#[allow(clippy::too_many_arguments)]
+fn host_port(api: &Api, deadline: &Deadline, within: Duration, id: &str, port: u16, localhost: bool, public: bool, repaired: &mut bool) -> Result<Value, HostRefused> {
+    let path = format!("/sandboxes/{}/host", segment(id));
+    let body = json!({ "port": port, "localhost": localhost, "public": public });
+    let ask = |within: Duration| api.call(Method::POST, &path, Some(&body), &[], within).map_err(HostRefused::from);
+    let first = match ask(within) {
+        Err(refused) if refused.route_conflict && !*repaired && !UNLISTED_PORTS.contains(&port) => refused,
+        other => return other,
+    };
+    *repaired = true;
+    let Ok(within) = deadline.request() else { return Err(first) };
+    match api.call(Method::DELETE, &format!("/sandboxes/{}/ports/{port}", segment(id)), None, &[], within) {
+        Ok(_) => {}
+        Err(err) if err.status() == Some(404) => {}
+        Err(_) => return Err(first),
+    }
+    let Ok(within) = deadline.request() else { return Err(first) };
+    ask(within)
 }
 
 /// A message scrubbed of the URL keys it may hold.
@@ -1480,6 +1521,16 @@ fn relay_in_use(err: &ApiError) -> bool {
     let ApiError::Status { status: 409, code, message, .. } = err else { return false };
     let message = message.to_ascii_lowercase();
     code == "localhost_relay_failed" && (message.contains("eaddrinuse") || message.contains("address already in use"))
+}
+
+/// boat.dev's proxy holds a route for the port already, one it does not
+/// answer on (`500 host_failed`, `Route registration error: 409`): left by
+/// asks that raced, say. Asking again never clears it. Another failure of
+/// its host (an expired certificate) is not one.
+fn route_conflict(err: &ApiError) -> bool {
+    let ApiError::Status { status: 500, code, message, .. } = err else { return false };
+    let message = message.to_ascii_lowercase();
+    code == "host_failed" && message.contains("route registration") && message.contains("409")
 }
 
 /// The port's entry in `GET /sandboxes/{id}/ports` when it is hosted with
@@ -2484,6 +2535,17 @@ mod tests {
         assert!(!relay_in_use(&refusal(400, "localhost_relay_failed", "EADDRINUSE")));
         assert!(!relay_in_use(&refusal(409, "port_conflict", "EADDRINUSE")));
         assert!(!relay_in_use(&ApiError::Network { provider: &api::BOAT, why: "EADDRINUSE".into() }));
+    }
+
+    #[test]
+    fn only_a_refused_route_registration_is_a_route_conflict() {
+        assert!(route_conflict(&refusal(500, "host_failed", "Route registration error: 409")));
+        assert!(route_conflict(&refusal(500, "host_failed", "ROUTE REGISTRATION ERROR: 409 Conflict")));
+        assert!(!route_conflict(&refusal(500, "host_failed", "certificate has expired")));
+        assert!(!route_conflict(&refusal(500, "host_failed", "Route registration error: 500")));
+        assert!(!route_conflict(&refusal(409, "host_failed", "Route registration error: 409")));
+        assert!(!route_conflict(&refusal(500, "internal", "Route registration error: 409")));
+        assert!(!route_conflict(&ApiError::Network { provider: &api::BOAT, why: "Route registration error: 409".into() }));
     }
 
     #[test]

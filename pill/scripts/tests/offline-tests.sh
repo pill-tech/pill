@@ -5,7 +5,9 @@
 # it; numbers that name no shard are refused, never taken for an empty one.
 # And ci.yml's jobs around it: the shards' numbers are the matrix's own, and
 # scripts-and-lint, the check a ruleset requires by its name, passes only when
-# every job it needs did (its script is run here with each way one can end).
+# every job it needs did (its script is run here with each way one can end);
+# and so for rust-workspace-gate, which needs other jobs of a fork's or a
+# bot's pull request than of any other run.
 #
 #   bash pill/scripts/tests/offline-tests.sh
 set -uo pipefail
@@ -91,6 +93,41 @@ for how in failure cancelled skipped ""; do
   exits "  ... not when the first ended '$how'" 1 ends "$how" success success
   exits "  ... nor the second" 1 ends success "$how" success
   exits "  ... nor the third" 1 ends success success "$how"
+done
+
+gate="$(job rust-workspace-gate)"
+line "the Rust gate has the name the ruleset requires" "$gate" '    name: Rust workspace'
+same "  ... which no other job has" 1 "$(grep -cxF '    name: Rust workspace' "$ci")"
+line "  ... runs however the others end" "$gate" '    if: always()'
+line "  ... needs all four" "$gate" '    needs: [rust-workspace, rust-hub-unit, rust-hub-integration, rust-workspace-basic]'
+for pair in FULL_RESULT:rust-workspace HUB_UNIT_RESULT:rust-hub-unit HUB_INTEGRATION_RESULT:rust-hub-integration BASIC_RESULT:rust-workspace-basic; do
+  line "  ... is told how ${pair#*:} ended" "$gate" "      ${pair%%:*}: \${{ needs.${pair#*:}.result }}"
+done
+cond() { grep -m1 '^    if: ' <<<"$(job "$1")"; }
+[ -n "$(cond rust-workspace)" ] && ok "rust-workspace runs on a condition" || bad "rust-workspace has no if:"
+same "  ... pill-hub's unit tests on the same" "$(cond rust-workspace)" "$(cond rust-hub-unit)"
+same "  ... and its integration tests" "$(cond rust-workspace)" "$(cond rust-hub-integration)"
+# What rust-workspace leaves out, the other two run, each within its memory.
+line "rust-workspace leaves pill-hub out of the one build" "$(job rust-workspace)" '        run: cargo nextest run --locked --profile boat --workspace --exclude pill-hub'
+line "  ... rust-hub-integration runs its integration tests" "$(job rust-hub-integration)" '          sh scripts/boat-hub-tests.sh --tests'
+line "  ... rust-hub-unit its unit tests" "$(job rust-hub-unit)" '        run: sh scripts/boat-hub-tests.sh --lib'
+line "  ... on the one size that compiles them" "$(job rust-hub-unit)" '    runs-on: boat-xlarge'
+for name in rust-workspace rust-hub-integration; do
+  line "$name is held to the cargo jobs 16 GB takes" "$(job "$name")" '      CARGO_BUILD_JOBS: "3"'
+done
+awk 'on && /^          / { print substr($0, 11); next } { on = 0 } /^        run: \|$/ { on = 1 }' <<<"$gate" >"$tmp/rust-gate.sh"
+rust_ends() { env USE_BASIC_CHECK="$1" FULL_RESULT="$2" HUB_UNIT_RESULT="$3" HUB_INTEGRATION_RESULT="$4" BASIC_RESULT="$5" bash "$tmp/rust-gate.sh"; }
+exits "the Rust gate passes when the three Boat jobs did" 0 rust_ends false success success success skipped
+exits "  ... and for a fork when the basic one did" 0 rust_ends true skipped skipped skipped success
+for how in failure cancelled skipped ""; do
+  exits "  ... not when rust-workspace ended '$how'" 1 rust_ends false "$how" success success skipped
+  exits "  ... nor rust-hub-unit" 1 rust_ends false success "$how" success skipped
+  exits "  ... nor rust-hub-integration" 1 rust_ends false success success "$how" skipped
+  exits "  ... nor a fork's basic one" 1 rust_ends true skipped skipped skipped "$how"
+done
+for how in failure cancelled; do
+  exits "  ... nor when one it did not need ended '$how'" 1 rust_ends false success success success "$how"
+  exits "  ... a fork's too" 1 rust_ends true skipped skipped "$how" success
 done
 
 echo "$passed passed, $failed failed"

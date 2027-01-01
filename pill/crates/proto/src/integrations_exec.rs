@@ -545,6 +545,24 @@ impl VaultKind {
 /// from, in order.
 pub const GIT_TOKEN_SECRETS: [(&str, &[&str]); 3] = [("github", &["GH_TOKEN", "GITHUB_TOKEN"]), ("gitlab", &["GITLAB_TOKEN"]), ("forgejo", &["GITEA_TOKEN"])];
 
+/// The kept secrets of `integration` that are a forge's Git token
+/// ([`GIT_TOKEN_SECRETS`]): none for one that is no such forge.
+pub fn git_token_secrets(integration: &str) -> &'static [&'static str] {
+    GIT_TOKEN_SECRETS.iter().find(|(id, _)| *id == integration).map_or(&[], |(_, names)| names)
+}
+
+/// Where a run's program sends its profile's kept Git token
+/// ([`GIT_TOKEN_SECRETS`]): its machine gives it only one kept for there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeTokenUse {
+    /// The profile's server, as [`crate::integrations::forge_host_of`] says it.
+    pub host: String,
+    /// Of a token kept before machines noted what server each is for: whether
+    /// the profile's last check there passed with it. None: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+}
+
 /// A secret on its way back to the hub: never printed (`Debug` says
 /// `[redacted]`), never logged, used where it is asked for and dropped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1643,6 +1661,10 @@ pub struct IntegrationRunSpec {
     /// what it keeps for this profile; their values never travel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_envs: Vec<String>,
+    /// Where the program sends a forge's Git token among them. None for any
+    /// other integration, and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_token: Option<ForgeTokenUse>,
     /// Argument prefixes never run, checked again on the node on the exact
     /// vector it is about to run ([`blocked_prefix`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3238,7 +3260,16 @@ pub enum IntegrationOp {
     /// (Wave B): answered [`IntegrationResult::SecretsSaved`]. The values
     /// travel once, over the node's own line, and never print themselves
     /// ([`SecretMap`]).
-    ProfileSecretSet { integration_id: String, profile: String, secrets: SecretMap },
+    ProfileSecretSet {
+        integration_id: String,
+        profile: String,
+        secrets: SecretMap,
+        /// The servers a forge's Git token among them is for
+        /// ([`GIT_TOKEN_SECRETS`]): its machine gives it for no other. None
+        /// for any other secret, and from an older hub.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        forge_hosts: Vec<String>,
+    },
     /// Forget these of a profile's kept secrets, by variable, or every one
     /// (none named): answered [`IntegrationResult::SecretsCleared`].
     ProfileSecretClear {
@@ -3383,11 +3414,16 @@ pub enum IntegrationOp {
     /// (`gh auth token`, `glab config get token`) for `host`. The hub's
     /// alone: never an agent's call or a client's read. Only to a node with
     /// [`INTEGRATION_GIT_TOKEN_FEATURE`].
+    ///
+    /// A kept one is given only for a server it was kept for. `checked`, of one
+    /// from before machines noted that, is as [`ForgeTokenUse::checked`] says.
     ProfileGitToken {
         integration_id: String,
         profile: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked: Option<bool>,
     },
     /// A vault opened for one approved secret lease (NI-W4): `credential`
     /// (Bitwarden's master password, an OpenBao token) given to its program
@@ -17608,7 +17644,7 @@ mod tests {
         for op in [
             IntegrationOp::Install { install: InstallOrder::default() },
             IntegrationOp::ProfileSecretsStatus { integration_id: "github".into(), profile: "work".into() },
-            IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: "work".into(), secrets: SecretMap::default() },
+            IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: "work".into(), secrets: SecretMap::default(), forge_hosts: Vec::new() },
             IntegrationOp::ProfileSecretClear { integration_id: "github".into(), profile: "work".into(), keys: Vec::new() },
             IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() },
         ] {
@@ -20530,7 +20566,7 @@ mod tests {
     fn a_profiles_git_token_is_asked_only_of_a_node_that_says_so_and_never_printed() {
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_GIT_TOKEN_FEATURE), "every node that hands one says so");
         assert!(crate::wire::known_features().contains(&INTEGRATION_GIT_TOKEN_FEATURE));
-        let op = IntegrationOp::ProfileGitToken { integration_id: "forgejo".into(), profile: "work".into(), host: Some("codeberg.org".into()) };
+        let op = IntegrationOp::ProfileGitToken { integration_id: "forgejo".into(), profile: "work".into(), host: Some("codeberg.org".into()), checked: None };
         assert!(op.needs_git_token_feature());
         assert!(!IntegrationOp::PluginCheck { file: "x".into() }.needs_git_token_feature());
         let wire = serde_json::to_value(&op).unwrap();
@@ -20670,7 +20706,7 @@ mod tests {
         assert!(op.needs_local_secret_import_feature() && op.needs_profiles_v2_feature() && !op.needs_sandbox_feature());
         let bare = IntegrationOp::ProfileSecretImport { integration_id: "dev.pill.flighty".into(), profile: "work".into(), source: LocalSecretSource::FlightyMacosApp, env: "FLIGHTY_TOKEN".into(), pattern: None };
         assert!(serde_json::to_value(&bare).unwrap().get("pattern").is_none(), "no pattern: left out");
-        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
+        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default(), forge_hosts: Vec::new() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
             assert!(!other.needs_local_secret_import_feature(), "{other:?}");
         }
         let newer: IntegrationOp = serde_json::from_value(json!({ "op": "profile_secret_import", "integration_id": "x", "profile": "y", "source": "some_other_app", "env": "X" })).unwrap();
@@ -20915,7 +20951,7 @@ mod tests {
         assert_eq!(said, json!({ "op": "profile_secret_copy", "from_integration": "emails", "from_profile": "work", "to_integration": "vdirsyncer", "to_profile": "icloud", "map": { "VDIRSYNCER_PASSWORD": "HIMALAYA_PASSWORD" } }));
         assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), op);
         assert!(op.needs_profile_secret_copy_feature() && op.needs_profiles_v2_feature() && !op.needs_sandbox_feature() && !op.needs_local_secret_import_feature());
-        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
+        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default(), forge_hosts: Vec::new() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
             assert!(!other.needs_profile_secret_copy_feature(), "{other:?}");
         }
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE));
@@ -20933,7 +20969,7 @@ mod tests {
         assert_eq!((copy.copies_from(), copy.profile_scope()), (Some(("emails", "a")), Some(("vdirsyncer", "b"))));
         let run = IntegrationRunSpec { integration_id: "emails".into(), profile: "work".into(), ..IntegrationRunSpec::default() };
         for (op, own) in [
-            (IntegrationOp::ProfileSecretSet { integration_id: "emails".into(), profile: "work".into(), secrets: SecretMap::default() }, Some(("emails", "work"))),
+            (IntegrationOp::ProfileSecretSet { integration_id: "emails".into(), profile: "work".into(), secrets: SecretMap::default(), forge_hosts: Vec::new() }, Some(("emails", "work"))),
             (IntegrationOp::OwnerStep { run, step: OwnerStep::Login, timeout_ms: 1, code: None }, Some(("emails", "work"))),
             (IntegrationOp::ProfileWipe { integration_id: "emails".into(), profile: "work".into() }, None),
         ] {

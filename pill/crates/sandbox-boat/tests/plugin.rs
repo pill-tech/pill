@@ -62,6 +62,15 @@ struct State {
     /// `host` with `localhost: true` is refused `409 localhost_relay_failed`
     /// with this message (`listen EADDRINUSE ...`, or an old agent's).
     relay_refusal: Option<String>,
+    /// The next `host`s refused `500 host_failed`, one each: the
+    /// `localhost` it is asked with, and the message.
+    route_refusals: Vec<(bool, String)>,
+    /// How long such a refusal takes to answer.
+    route_delay: Duration,
+    /// What `DELETE /sandboxes/{id}/ports/{port}` is refused with instead.
+    unhost_refusal: Option<u16>,
+    /// How long `DELETE /sandboxes/{id}/ports/{port}` takes to answer.
+    unhost_delay: Duration,
     /// What `GET /sandboxes/{id}/ports` lists.
     hosted: Vec<Value>,
     /// What `GET /sandboxes/{id}/ports` is refused with instead.
@@ -494,6 +503,22 @@ fn serve(mut conn: TcpStream, shared: &Mutex<State>) {
             drop(s);
             std::thread::sleep(delay);
             reply(&mut conn, 200, &answer)
+        }
+        ("DELETE", ["sandboxes", _, "ports", port]) => {
+            let (status, delay) = (s.unhost_refusal, s.unhost_delay);
+            drop(s);
+            std::thread::sleep(delay);
+            match status {
+                Some(status) => reply(&mut conn, status, &json!({ "ok": false, "code": "oops", "message": format!("not unhosted: https://x.on.boat.dev?_token={URL_TOKEN}"), "error": { "code": "oops", "message": "no", "status": status } })),
+                None => reply(&mut conn, 200, &json!({ "ok": true, "type": "port.unhosted", "success": true, "port": port.parse::<u16>().unwrap() })),
+            }
+        }
+        ("POST", ["sandboxes", _, "host"]) if s.route_refusals.first().is_some_and(|(localhost, _)| body["localhost"] == *localhost) => {
+            let (_, message) = s.route_refusals.remove(0);
+            let delay = s.route_delay;
+            drop(s);
+            std::thread::sleep(delay);
+            reply(&mut conn, 500, &json!({ "ok": false, "code": "host_failed", "message": message, "error": { "code": "host_failed", "message": message, "status": 500 } }))
         }
         ("POST", ["sandboxes", _, "host"]) if body["localhost"] == true && s.relay_refusal.is_some() => {
             let message = s.relay_refusal.clone().unwrap();
@@ -1712,6 +1737,165 @@ fn endpoint_gives_the_first_refusal_back_once_its_time_is_spent() {
     }
     let out = mock.run_with(&["endpoint", "--", "sbx_e", "--port", "8088"], None, &[("PILL_SANDBOX_BOAT_DEADLINE_MS", "2000")]);
     check(&mock, &out, 1);
+}
+
+/// boat.dev's refusal of a port whose route its proxy holds already.
+fn route_taken(localhost: bool) -> (bool, String) {
+    (localhost, format!("Route registration error: 409 for https://sbx_e-8897.on.boat.dev?_token={URL_TOKEN}"))
+}
+
+/// What was asked of a sandbox's ports, in order: `host true` and `host
+/// false` (its `localhost`), `ports`, `unhost 8897`.
+fn port_asks(mock: &Mock) -> Vec<String> {
+    let s = mock.state.lock().unwrap();
+    s.seen
+        .iter()
+        .filter_map(|(method, path, body, _)| {
+            let at = path.split_once("/sandboxes/sbx_e/")?.1;
+            match (method.as_str(), at) {
+                ("POST", "host") => Some(format!("host {}", body["localhost"])),
+                ("GET", "ports") => Some("ports".to_owned()),
+                ("DELETE", _) => Some(format!("unhost {}", at.strip_prefix("ports/")?)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn endpoint_unhosts_a_port_whose_route_is_stale_and_asks_once_more() {
+    let url = format!("https://sbx_e-8897.on.boat.dev?_token={URL_TOKEN}");
+    // Unhosted, or not hosted at all (`404`): asked again, as it was.
+    for unhost in [None, Some(404)] {
+        let mock = relay_mock();
+        {
+            let mut s = mock.state.lock().unwrap();
+            s.route_refusals = vec![route_taken(true)];
+            s.unhost_refusal = unhost;
+        }
+        let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+        assert_eq!(out.code, 0, "{unhost:?}: {}", out.stdout);
+        assert_eq!(out.json, json!({ "url": url, "port": 8897, "public": false }));
+        assert!(out.stderr.is_empty());
+        assert_eq!(port_asks(&mock), ["host true", "unhost 8897", "host true"]);
+        assert_eq!(bodies(&mock, "POST", "/host"), vec![json!({ "port": 8897, "localhost": true, "public": false }); 2]);
+    }
+
+    // `--public` is kept in the second ask.
+    let mock = relay_mock();
+    mock.state.lock().unwrap().route_refusals = vec![route_taken(true)];
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897", "--public"]);
+    assert_eq!(out.json, json!({ "url": "https://sbx_e-8897.on.boat.dev", "port": 8897, "public": true }), "{}", out.stdout);
+    assert_eq!(bodies(&mock, "POST", "/host"), vec![json!({ "port": 8897, "localhost": true, "public": true }); 2]);
+
+    // The second ask answered public for a port asked private: refused.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.route_refusals = vec![route_taken(true)];
+        s.host_forced_public = true;
+    }
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("not_private")), "{}", out.stdout);
+}
+
+#[test]
+fn endpoint_repairs_a_stale_route_on_either_side_of_the_localhost_fallback() {
+    // The service is on `0.0.0.0`: the ask after the unhost finds its
+    // address taken, and goes on as ever.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.route_refusals = vec![route_taken(true)];
+        s.relay_refusal = in_use(8897);
+    }
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+    assert_eq!((out.code, out.json["public"].as_bool()), (0, Some(false)), "{}", out.stdout);
+    assert_eq!(port_asks(&mock), ["host true", "unhost 8897", "host true", "ports", "host false"]);
+
+    // The stale route refuses the `localhost: false` ask instead.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.relay_refusal = in_use(8897);
+        s.route_refusals = vec![route_taken(false)];
+    }
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+    assert_eq!((out.code, out.json["public"].as_bool()), (0, Some(false)), "{}", out.stdout);
+    assert_eq!(port_asks(&mock), ["host true", "ports", "host false", "unhost 8897", "host false"]);
+
+    // Refused on both: one repair a call, never two.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.relay_refusal = in_use(8897);
+        s.route_refusals = vec![route_taken(true), route_taken(false)];
+    }
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("host_failed")), "{}", out.stdout);
+    assert!(!out.stdout.contains(URL_TOKEN) && !out.stderr.contains(URL_TOKEN), "{}", out.stdout);
+    assert_eq!(port_asks(&mock), ["host true", "unhost 8897", "host true", "ports", "host false"]);
+}
+
+#[test]
+fn endpoint_gives_a_stale_route_s_refusal_back_when_it_cannot_repair_it() {
+    let check = |mock: &Mock, out: &Out, asks: &[&str]| {
+        assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("host_failed")), "{}", out.stdout);
+        let message = out.json["error"]["message"].as_str().unwrap();
+        assert!(message.contains("Route registration error: 409") && message.contains("_token=[redacted]"), "{}", out.stdout);
+        assert!(!out.stdout.contains(URL_TOKEN) && !out.stderr.contains(URL_TOKEN), "{}", out.stdout);
+        assert_eq!(port_asks(mock), asks);
+    };
+    let ask = |mock: &Mock, port: &str, deadline_ms: Option<&str>| {
+        let env: Vec<(&str, &str)> = deadline_ms.map(|ms| ("PILL_SANDBOX_BOAT_DEADLINE_MS", ms)).into_iter().collect();
+        mock.run_with(&["endpoint", "--", "sbx_e", "--port", port], None, &env)
+    };
+
+    // Refused again after the unhost: no second one.
+    let mock = relay_mock();
+    mock.state.lock().unwrap().route_refusals = vec![route_taken(true); 3];
+    check(&mock, &ask(&mock, "8897", None), &["host true", "unhost 8897", "host true"]);
+
+    // The unhost fails.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.route_refusals = vec![route_taken(true)];
+        s.unhost_refusal = Some(500);
+    }
+    check(&mock, &ask(&mock, "8897", None), &["host true", "unhost 8897"]);
+
+    // A port boat.dev keeps for itself is never unhosted.
+    for port in ["6080", "8190"] {
+        let mock = relay_mock();
+        mock.state.lock().unwrap().route_refusals = vec![route_taken(true)];
+        check(&mock, &ask(&mock, port, None), &["host true"]);
+    }
+
+    // The call's time is spent before the unhost, or before the ask after it.
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.route_refusals = vec![route_taken(true)];
+        s.route_delay = Duration::from_millis(610);
+    }
+    check(&mock, &ask(&mock, "8897", Some("800")), &["host true"]);
+    let mock = relay_mock();
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.route_refusals = vec![route_taken(true)];
+        s.unhost_delay = Duration::from_millis(1850);
+    }
+    check(&mock, &ask(&mock, "8897", Some("2000")), &["host true", "unhost 8897"]);
+}
+
+#[test]
+fn endpoint_never_unhosts_for_another_failure_of_boat_dev_s_host() {
+    let mock = relay_mock();
+    mock.state.lock().unwrap().route_refusals = vec![(true, "certificate has expired".into())];
+    let out = mock.run(&["endpoint", "--", "sbx_e", "--port", "8897"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("host_failed")), "{}", out.stdout);
+    assert_eq!(port_asks(&mock), ["host true"]);
 }
 
 #[test]

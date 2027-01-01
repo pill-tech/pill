@@ -8294,18 +8294,24 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
 ];
 
 /// What a Hive's check-in reaches for first beyond [`HIVE_FIRST_REACHED`]:
-/// the ledger it writes, the state it reads and an outcome it hands over.
-/// A tiered lazy opening (`node::lazy_tools::note`) says them in this order
-/// just before [`HIVE_CHECK_IN_BEFORE`], whole, in the room `job.start` is
-/// given in any other Hive's. Only a check-in is listed them there
+/// the ledger it writes and the state it reads. A tiered lazy opening
+/// (`node::lazy_tools::note`) says them in this order, ranked just before
+/// [`HIVE_CHECK_IN_BEFORE`], whole, in the room `job.start` is given in any
+/// other Hive's. Only a check-in is listed them there
 /// (`hub::tools::CHECK_IN_LISTED`), so no other thread's opening changes.
+///
+/// `outcome.hand_over` is listed to a check-in too and is not one of them: no
+/// check-in called it in two measured runs (266 sessions), and its room goes
+/// to `integration.exec`, which check-ins call. Ranked nowhere, it is said
+/// only in room nothing else takes.
 ///
 /// A list of its own, and never part of [`HIVE_FIRST_REACHED`]: that one
 /// ranks the full surface's opening too, where every Hive is listed these.
-pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state", "outcome.hand_over"];
+pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state"];
 
 /// The tool of [`HIVE_FIRST_REACHED`] that [`HIVE_CHECK_IN_FIRST_REACHED`]
-/// is said just before.
+/// is ranked just before: a place in that order, whether or not an opening
+/// says the tool itself (it is in [`HIVE_NOTE_LAZY`]).
 pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 
 /// What a Hive's lazy opening (`node::lazy_tools::note`) never says, however
@@ -8318,8 +8324,13 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 /// - `ask.raise`, whose slim schema (2.7 KB) would take the room
 ///   `job.start` is given, and which a Hive reads whole before it asks;
 /// - `board.task_create` and `channel.send`, so the room left stays spare
-///   for the schemas said to grow in.
-pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send"];
+///   for the schemas said to grow in;
+/// - `item.stuck` and `outcome.propose`, which no Hive called in two measured
+///   runs (333 sessions): with them left out, a check-in's opening has room
+///   for `integration.exec` whole. `outcome.propose` still marks a Hive
+///   ([`HIVE_TIER_MARKER`]), which is read from the thread's list, never
+///   from its opening.
+pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send", "item.stuck", "outcome.propose"];
 
 /// What a lazy opening of a thread of this tier never says
 /// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.

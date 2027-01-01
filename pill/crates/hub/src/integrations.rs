@@ -117,14 +117,16 @@ pub use planning::{
     plan_profile_with_provider, plan_run, plan_run_for_tier, plan_setup, probe, proxy_granted, site_probe,
 };
 pub(crate) use planning::{
-    bound_args, github_git_blocked_stderr, proxied_github_git_check, proxied_path_check,
-    proxied_path_check_for_os, runs_offline, site_bills_2xx, GITHUB_GIT_BLOCKED_HINT,
+    bound_args, git_token_checked_at, github_git_blocked_stderr, proxied_github_git_check,
+    proxied_path_check, proxied_path_check_for_os, runs_offline, site_bills_2xx, GITHUB_GIT_BLOCKED_HINT,
 };
 use planning::{
-    flags_pass_at, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
+    flags_pass_at, forge_token_hosts, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
     profiles_add_no_host, proto_tier, proxy_clamp_said, signing_way, PASTED_CODE_IS_THE_OWNERS,
     PASTED_CODE_NEEDS_A_NEWER_SCREEN,
 };
+#[cfg(test)]
+use planning::git_token_checked;
 pub use suggest::{
     agent_managed_node, agent_managed_node_marker, catalog_note, fit, fit_words, guidance, matches_query,
     rank, rank_offered, raw_words, stem, task_words, Asked, CATEGORY_WEIGHT, FIT_LEAST, Fit, IDENTITY_BOOST,
@@ -178,7 +180,7 @@ pub(crate) use custom_plugins::{
 pub(crate) use custom_plugins::RenamedWipes;
 use custom_plugins::{
     checked, checked_as, checked_ok, chosen_way, connection_for, node_id_or_node, not_added_yet,
-    open_privacy_pane, orphaned, plugin_checked, plugin_command, plugin_named, plugin_pin, plugin_read,
+    on_git_account, open_privacy_pane, orphaned, plugin_checked, plugin_command, plugin_named, plugin_pin, plugin_read,
     plugin_said, profile_signed_in_again, setup_command, signed_in_again, PLUGIN_FROM_MOST,
 };
 #[cfg(test)]

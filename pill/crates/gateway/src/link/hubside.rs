@@ -38,6 +38,7 @@ use super::{
     kind_of, line_of, now, read_lines, write_line, BoundListeners, Hidden, Note, ToGateway, ToHub,
     Told, Who, WireCredential, WireError, CLOSED, DRAIN, FEATURES, LISTENING, MIN_VERSION, SIDE_GRACE, VERSION,
 };
+use crate::credentials::Whose as Holder;
 use crate::hub::{Arriving, Binding, Credential, CredentialError, Hub, Whose, Why};
 
 /// How many frames may wait to be written to the gateway. A gateway that
@@ -127,6 +128,13 @@ struct Conn {
     listening: bool,
 }
 
+/// The account a gateway asked about is gone, or is reached at another
+/// address than the one it means to send to.
+struct Moved;
+
+/// What a gateway is told then. It names no address.
+const MOVED: &str = "the account has just changed at the hub; try again";
+
 struct Served {
     hub: Hub,
     conn: Mutex<Option<Conn>>,
@@ -144,8 +152,9 @@ struct Served {
     queued: Mutex<(String, u64)>,
     /// The gateway whose notes were last applied, and the number of the last.
     applied: Mutex<(String, u64)>,
-    /// The credential last handed out for each account.
-    handed: Mutex<HashMap<String, Credential>>,
+    /// The credential last handed out for each account, and which account
+    /// that was: one that has moved or been made anew since is another.
+    handed: Mutex<HashMap<String, (Holder, Credential)>>,
     stop: AtomicBool,
     stopped: Notify,
     connections: AtomicU64,
@@ -272,13 +281,16 @@ impl HubLink {
     /// The hub's accounts changed: the gateway is sent them as they are.
     pub fn accounts_changed(&self) {
         let _order = lock(&self.served.pushing);
+        let accounts = now(self.served.hub.accounts.copy());
+        // What was handed out for an account that is gone, or has moved,
+        // is kept no longer than the account.
+        lock(&self.served.handed).retain(|name, (holder, _)| holder.is_in(name, &accounts));
         // With no gateway there is nobody to tell: the next one is told
         // everything when it says hello.
         if lock(&self.served.conn).is_none() {
             return;
         }
-        let accounts = now(self.served.hub.accounts.copy()).to_vec();
-        self.served.push(ToGateway::Accounts { accounts });
+        self.served.push(ToGateway::Accounts { accounts: accounts.to_vec() });
     }
 
     pub fn view(&self) -> HubLinkView {
@@ -959,12 +971,31 @@ impl One {
                 });
                 None
             }
-            ToHub::Credential { id, account, stale } => {
+            ToHub::Credential { id, account, stale, address } => {
                 served.asked.fetch_add(1, Ordering::Relaxed);
                 let (served, out) = (served.clone(), self.out.clone());
                 tokio::spawn(async move {
-                    let reply = served.credential(id, &account, stale).await;
-                    let _ = out.send(reply).await;
+                    let got = match served.credential(&account, stale, address.as_deref()).await {
+                        Ok(got) => got,
+                        Err(Moved) => {
+                            // The gateway asks by an older copy of the
+                            // accounts. It is sent them as they are before
+                            // it is refused, so what it does next, it does
+                            // by these.
+                            let Ok(room) = out.reserve().await else {
+                                return;
+                            };
+                            let _order = lock(&served.pushing);
+                            let accounts = now(served.hub.accounts.copy()).to_vec();
+                            room.send(ToGateway::Accounts { accounts });
+                            Err(CredentialError::Later(MOVED.into()))
+                        }
+                    };
+                    let (credential, error) = match &got {
+                        Ok(credential) => (Some(WireCredential::of(credential)), None),
+                        Err(error) => (None, Some(WireError::of(error))),
+                    };
+                    let _ = out.send(ToGateway::Credential { id, credential, error }).await;
                 });
                 None
             }
@@ -1075,27 +1106,34 @@ impl Served {
         }
     }
 
-    /// An account's credential. With `stale`, one newer than that version.
-    async fn credential(&self, id: u64, name: &str, stale: Option<u64>) -> ToGateway {
-        let failed = |error: CredentialError| ToGateway::Credential {
-            id,
-            credential: None,
-            error: Some(WireError::of(&error)),
-        };
+    /// An account's credential, to be sent to `address` (a gateway from
+    /// before it was said leaves it out). With `stale`, one newer than that
+    /// version. [`Moved`]: the account is not, or no longer, the one asked
+    /// about, and no credential is given for it.
+    async fn credential(
+        &self,
+        name: &str,
+        stale: Option<u64>,
+        address: Option<&str>,
+    ) -> Result<Result<Credential, CredentialError>, Moved> {
         let accounts = self.hub.accounts.copy().await;
-        let Some(account) = accounts.iter().find(|account| account.name == name) else {
-            return failed(CredentialError::Later(
-                "the hub has no account of that name".into(),
-            ));
-        };
+        let account = accounts.iter().find(|account| account.name == name).ok_or(Moved)?;
+        if address.is_some_and(|address| address.trim() != account.address.trim()) {
+            return Err(Moved);
+        }
+        let holder = Holder::of(account);
         let credentials = &self.hub.credentials;
-        let held = lock(&self.handed).get(name).cloned();
+        let held = lock(&self.handed)
+            .get(name)
+            .filter(|(whose, _)| *whose == holder)
+            .map(|(_, credential)| credential.clone());
         // The gateway says which version was refused, and never sends the
         // credential back. The one to renew is the one handed out here; or,
-        // where this end has since started again, the one the hub has now.
+        // where that is another version (or this end has since started
+        // again), the one the hub has now. What was handed out is never the
+        // answer by itself: the hub may have let go of it since.
         let got = match (stale, held) {
             (None, _) => credentials.current(account).await,
-            (Some(stale), Some(held)) if held.version > stale => Ok(held),
             (Some(stale), Some(held)) if held.version == stale => {
                 credentials.refresh(account, &held).await
             }
@@ -1105,18 +1143,18 @@ impl Served {
                 Err(error) => Err(error),
             },
         };
-        match got {
-            Ok(credential) => {
-                let wire = WireCredential::of(&credential);
-                lock(&self.handed).insert(name.to_owned(), credential);
-                ToGateway::Credential {
-                    id,
-                    credential: Some(wire),
-                    error: None,
-                }
-            }
-            Err(error) => failed(error),
+        // The account may have moved while its credential was had: this one
+        // may then be for either address, and is given for neither. Looked
+        // at with what is handed out locked, so that it is not noted for an
+        // account just let go of ([`HubLink::accounts_changed`]).
+        let mut handed = lock(&self.handed);
+        if !holder.is_in(name, &now(self.hub.accounts.copy())) {
+            return Err(Moved);
         }
+        if let Ok(credential) = &got {
+            handed.insert(name.to_owned(), (holder, credential.clone()));
+        }
+        Ok(got)
     }
 
     /// Tells the gateway of a change to whose a token is or where its

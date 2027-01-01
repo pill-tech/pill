@@ -1013,6 +1013,27 @@ pub fn bound_entry(way: &WayIn, integration_id: &str) -> Option<Entry> {
     catalog.get(integration_id).filter(|entry| entry.manifest.retention.is_some()).cloned()
 }
 
+/// The matchers of the retention-bound integrations `ids` (those a fork's
+/// source called, or was cleared of), as the owner's catalog has them now,
+/// each for the whole integration: what finds the calls its copy holds
+/// unredacted ([`crate::transcripts::ForkMatchers`]). One the catalog no
+/// longer bounds has none, nor one whose own rows do not read: its taint is
+/// carried without one, never matched as if it held nothing.
+pub async fn fork_matchers(way: &WayIn, ids: &[String]) -> crate::transcripts::ForkMatchers {
+    let mut matchers = HashMap::new();
+    if ids.is_empty() {
+        return crate::transcripts::ForkMatchers(matchers);
+    }
+    let catalog = way.custom_plugins.for_owner();
+    for id in ids {
+        let Some(entry) = catalog.get(id).filter(|entry| entry.manifest.retention.is_some()).cloned() else { continue };
+        let owned = id.clone();
+        let Ok(scope) = way.record.read(move |store| Scope::whole_in(store, owned)).await else { continue };
+        matchers.insert(id.clone(), Matcher::for_scope(&entry, &scope, &catalog).into_match());
+    }
+    crate::transcripts::ForkMatchers(matchers)
+}
+
 /// What a disconnect-like `command` lets go of, read before it is applied,
 /// with its integration's entry where that bounds what Pill keeps: boxed,
 /// so the way in holds a pointer across the command's await. A profile's

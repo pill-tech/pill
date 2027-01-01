@@ -85,88 +85,6 @@
   }
 }
 
-/* The shared Select (Select.tsx), as a field is there. Opted out, its clear 4px border under a finger stays clear (it was
-   drawn as two thick arcs), and so do its own 16px words, which `.sel-v` says over it at 13 (both were drawn). An option
-   inherits the opting out, so it takes the field's colours too. `!important`: a page's own select (Roles, Go to) says its
-   shadow at more weight, and its fill in a token of its own. Inbox history's filters and a phone's whole-row choice are
-   words on the page: no line and no fill at rest. */
-@media (forced-colors: active) {
-  .sel.pd-sel > :is(select, .sel-v, .ic) {
-    --step: Field;
-    --ctl: Field;
-    --control: Field;
-    --control-g: Field;
-    --panel: Field;
-    --surf: Field;
-    --ground: Field;
-    --ab-surface: Field;
-    --ab-raised: Field;
-    --rl-tint: Field;
-    --rl-tint-2: Field;
-    --rl-tint-3: Field;
-    --u-step: Field;
-    --u-control: Field;
-    --u-hover: Field;
-    --text: FieldText;
-    --text-2: FieldText;
-    --u-text: FieldText;
-    --u-text-2: FieldText;
-    --fault: FieldText;
-    --u-fault: FieldText;
-    forced-color-adjust: none;
-  }
-  .sel.pd-sel > select {
-    --_edge: ButtonBorder;
-    background-color: Field !important;
-    box-shadow: inset 0 0 0 1px var(--_edge) !important;
-  }
-  .sel.pd-sel.ih-sel > select,
-  html[data-u-at="phone"] .plc2 .pdef .pdefs .sel > select {
-    --_edge: transparent;
-    background-color: transparent !important;
-  }
-  .sel.pd-sel > select:disabled,
-  .sel.pd-sel > select:disabled ~ :is(.sel-v, .ic) {
-    --_edge: GrayText;
-    --text: GrayText;
-    --text-2: GrayText;
-    --u-text: GrayText;
-    --u-text-2: GrayText;
-    --fault: GrayText;
-    --u-fault: GrayText;
-    opacity: 1 !important;
-  }
-  .sel.pd-sel :is(option, optgroup) {
-    -webkit-text-fill-color: FieldText;
-  }
-  .sel.pd-sel option:disabled {
-    -webkit-text-fill-color: GrayText;
-  }
-}
-
-/* A card's limit (Vault, a project's Cards): one pill holds its name, its amount and its currency, so the edge a field has
-   there is the pill's, once, and neither part has its own. */
-@media (forced-colors: active) {
-  .vt-cap-in {
-    --u-step: Field;
-    --u-text: FieldText;
-    --u-text-2: FieldText;
-    --u-fault: FieldText;
-    forced-color-adjust: none;
-    box-shadow: inset 0 0 0 1px ButtonBorder;
-  }
-  .vt-cap-in > .vt-amt::placeholder {
-    color: GrayText;
-  }
-  .vt-cap-in > .vt-cur.sel.pd-sel > select {
-    --_edge: transparent;
-    background-color: transparent !important;
-  }
-  .vt-cap-in > .vt-cur.sel.pd-sel::before {
-    display: none;
-  }
-}
-
 /* The older buttons as the kit's are there (`.u-btn`, unified.css): the system's colours by the tokens each screen's fill
    reads, an inset hairline, and a finger's clear border left clear. The ones with no fill (`.ghost`, `.bad`, a role's
    Edit, a pull request card's Open, a send's Retry, Up next's) have a line only under a mouse; one pressed in is the system's selection. The fill and
@@ -213,6 +131,7 @@
     --ground: HighlightText;
   }
   .btn:is(.ghost, .bad, .rl-edit, .slw-nx),
+  .slb .btn,
   .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]),
   .me-up-act .btn {
     --_edge: transparent;
@@ -220,6 +139,7 @@
   }
   @media (hover: hover) {
     .btn:is(.ghost, .bad, .rl-edit, .slw-nx):hover:not(:disabled, [aria-disabled="true"]),
+    .slb .btn:hover:not(:disabled),
     .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]):hover,
     .me-up-act .btn:hover:not(:disabled) {
       --_edge: ButtonBorder;
@@ -256,21 +176,6 @@
   .me-up-act .btn.btn:disabled {
     --_edge: transparent;
     background-color: transparent !important;
-  }
-}
-
-/* A pull request's button fills while its file is open beside. Under a finger the fill is the desk's 32px circle, round
-   the icon where it stands at the 44px target's end, by a clear border: the icon never moves. */
-@media (forced-colors: active) and (pointer: coarse) {
-  .dlc[data-pr="true"] > .dlc-head > .dlc-act.dlc-act.dlc-act {
-    border: solid transparent;
-    border-block-width: 6px;
-    border-inline-width: 12px 0;
-    border-start-start-radius: 28px 22px;
-    border-end-start-radius: 28px 22px;
-    border-start-end-radius: 16px 22px;
-    border-end-end-radius: 16px 22px;
-    background-clip: padding-box !important;
   }
 }
 
@@ -369,5 +274,136 @@
     width: 44px;
     height: 44px;
     transform: translate(-50%, -50%);
+  }
+}
+
+/* And what else is pressed there: the older icon button and chip, whose own rules are the boards' (board9a, board9c, ask,
+   screens: pulled, never edited), the kit's icon button, and each button a screen draws for itself. As the file viewer's are
+   (deliverables.css): opted out once, where a clear border a finger's 44 has stays clear, and its states said by `--_face`,
+   `--_ink` and `--_line` alone. One with a fill has an edge inside it; a quiet one while pointed at, pressed or open; what is
+   on is the system's selection. Not here, by the very names they are opted out by: what has rules of its own, and what stands
+   on a row filled with the selection, whose ink it takes. A row that is only the current one is no such row.
+   Here, what the first screen draws; the same for what only a later one has is in high-contrast-later.css. `@scope` says so
+   long a selector once: nested, the build writes it out again for every state. */
+@media (forced-colors: active) {
+  @scope (:is(.ib, .u-ib):not(:where(.vcb > .ib.tn.vcb-done, .desk-band > .desk-dn, .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy), .cbhd :is(button.u-wrap, button.u-copy), .bd form.comp > .comp-bar > .sendc > .ib.tn, .us-step > *, .vhv .vta :is(.ib, .lk), li[data-sw] > :is(.ra, .sw-lead) .ib.ib, .fx-g-hit[aria-selected="true"] *, .u-row:is([aria-current="page"], [aria-current="true"]) *, .bd .app.r27 .col .row[aria-current] *, .bd .app.r27 .col li.trw:not([data-sw]) > .row[aria-current] ~ .ra *, .bd .app.r27 .col li.cpw > .row[aria-current] ~ .cpr)), :is(.chip, .u-stream-b, .limg-err-b, .u-mp-view, .u-toast-a)) {
+    :scope {
+      --_bare: ButtonFace;
+      --_face: var(--_bare);
+      --_ink: ButtonText;
+      --_off: GrayText;
+      --_line: ButtonBorder;
+      --step: ButtonFace;
+      --control: ButtonFace;
+      --control-g: ButtonFace;
+      --u-step: ButtonFace;
+      --u-control: ButtonFace;
+      --u-control-g: ButtonFace;
+      --panel: ButtonFace;
+      --u-panel: ButtonFace;
+      --surf: ButtonFace;
+      --u-surf: ButtonFace;
+      --ctl: ButtonFace;
+      --u-hover: ButtonFace;
+      --rl-tint: ButtonFace;
+      --button: Highlight;
+      --u-button: Highlight;
+      --on-button: HighlightText;
+      --text: var(--_ink);
+      --text-2: var(--_ink);
+      --u-text: var(--_ink);
+      --u-text-2: var(--_ink);
+      --fault: var(--_ink);
+      --u-fault: var(--_ink);
+      --u-on-button: HighlightText;
+      forced-color-adjust: none;
+      background-color: var(--_face) !important;
+      color: var(--_ink) !important;
+      box-shadow: inset 0 0 0 var(--_lw, 1px) var(--_line) !important;
+    }
+    :scope:where(.ib:not(.tn, .fil), .u-ib, .u-mp-view, .u-toast-a[data-quiet]) {
+      --_bare: transparent;
+      --_off: transparent;
+      --_line: transparent;
+    }
+    :scope:where(:active, [aria-expanded="true"], [data-state="open"], [data-down]) {
+      --_line: ButtonBorder;
+    }
+    /* A pointer that hovers beside a finger too: a tablet with a trackpad. */
+    @media (any-hover: hover) {
+      :scope:where(:hover) {
+        --_line: ButtonBorder;
+      }
+    }
+    :scope:where([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], .on, .vt-on, .vb.on > :last-of-type, .swept > .apr, .u-toast-a[data-primary], .fil, .nc-go, .tm-strip > *) {
+      --_face: Highlight;
+      --_ink: HighlightText;
+      --_line: transparent;
+    }
+    :scope:where(:disabled, [aria-disabled]:not([aria-disabled="false"])) {
+      --_face: var(--_bare);
+      --_ink: GrayText;
+      --_line: var(--_off);
+      opacity: 1 !important;
+    }
+  }
+  /* A face on a layer of its own, less than its button's box: the edge is that layer's, and only where it is drawn. A
+     message's and a reply's are for a finger and in a phone's layout (message-actions.css), but where a pointer hovers the
+     rows of the turns before the last have none; an outcome's and a task's More has its for a finger on a tablet
+     (tablet-touch.css). Everywhere else the button's own edge says it is pointed at, pressed or open. */
+  :is(.phn, .phw) .pri-i.pri-i {
+    --_line: transparent;
+  }
+  @media (pointer: coarse) {
+    .bd .app.r27:not(.phn) .s10e :is(.mh.omh > .ib.omb, .mh.omh > .mw.omb > .ib, .tkd > .ih > .mw > .ib) {
+      --_line: transparent;
+    }
+  }
+  :is(.mh.omh > .ib.omb, :is(.mh.omh > .mw.omb, .tkd > .ih > .mw) > .ib)::after {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* A row's own Copy lies over its last words: never bare. */
+  .cpw > .cpr {
+    --_bare: ButtonFace;
+  }
+  /* A view's button in the model picker while a search is on: none is chosen. */
+  .u-mp-aside .u-mp-view.u-mp-view {
+    --_face: transparent;
+    --_ink: ButtonText;
+  }
+  /* How hard a model thinks: its track, and where on it. */
+  .u-mp-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+  .u-mp-fill {
+    background: none;
+  }
+  .u-mp-dot {
+    background: CanvasText;
+  }
+  /* The system's selection may be see-through: over a stop of the track it has the page's own ground under it. */
+  .u-mp-thumb {
+    forced-color-adjust: none;
+    background: linear-gradient(Highlight, Highlight) Canvas !important;
+  }
+  /* A swiped row's tray: its pills the system's buttons, and the one that is its main action the selection. */
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib {
+    --_ink: ButtonText;
+    --control: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    color: var(--_ink) !important;
+  }
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib::before {
+    box-shadow: inset 0 0 0 1px var(--_line, ButtonBorder);
+  }
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib:is(.stl, .rst, .apr, .swl-pin) {
+    --_ink: HighlightText;
+    --_line: transparent;
+    --text: Highlight;
+    --text-2: HighlightText;
   }
 }

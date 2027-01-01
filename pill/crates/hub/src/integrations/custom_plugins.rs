@@ -746,7 +746,7 @@ async fn secret_set_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files
     chosen_way(&target.entry, provider)?;
     let named = named_secrets(&target.entry, provider, values.keys().cloned())?;
     let secrets = SecretMap(named.iter().map(|(key, env)| (env.clone(), values.get(key).cloned().unwrap_or_default())).collect());
-    let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets };
+    let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets, forge_hosts: forge_token_hosts(&target.entry, target.row.as_ref()) };
     Ok(match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
         IntegrationResult::SecretsSaved { saved } => {
             signed_in_again(way, &target.entry, target.row.as_ref());
@@ -1171,16 +1171,53 @@ pub struct WipeTarget {
 /// On every machine still paired that each was `used` on, moved since or not
 /// ([`used_places`]), and the one it is on now.
 ///
+/// A forge's profile moved to another machine, by itself, as its connection is
+/// or as the Git account it is on is (`git_account.update`), leaves all but
+/// that one: the Git token it kept goes with it nowhere, and is not left for
+/// whatever has that slug there next. Any other integration's is there still,
+/// for it to be moved back to.
+///
 /// Another integration's profile or connection that does not read is no error
 /// here: neither leaves anything by it. One of its own is, never nothing left.
 /// But for a Git account's, whose profiles are looked for in every
 /// integration's: any that does not read may be one.
 pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_places::Used]) -> Result<Vec<WipeTarget>, pill_record::StoreError> {
+    // The machine a profile that is only moved goes to.
+    let mut stays_on = None;
     let (connection, profiles): (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>) = match command {
         Command::IntegrationProfileRemove(remove) => (None, store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect()),
         Command::IntegrationProfileUpdate(update) => {
-            let Some(slug) = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok()) else { return Ok(Vec::new()) };
-            (None, store.find::<IntegrationProfileRow>(update.profile.as_str())?.into_iter().filter(|row| row.slug != slug).collect())
+            let Some(row) = store.find::<IntegrationProfileRow>(update.profile.as_str())? else { return Ok(Vec::new()) };
+            let slug = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok());
+            if slug.is_none_or(|slug| slug == row.slug) {
+                if !git_token_kept(&row.integration_id) {
+                    return Ok(Vec::new());
+                }
+                let connection = store.integration_connection_of(&row.integration_id)?;
+                let own = if update.clear.contains(&pill_proto::IntegrationProfileField::Node) { None } else { update.node.clone().or_else(|| row.node_id.clone()) };
+                stays_on = moves_to(connection.as_ref(), &row, own);
+                if stays_on.is_none() {
+                    return Ok(Vec::new());
+                }
+            }
+            (None, vec![row])
+        }
+        Command::GitAccountUpdate(update) => {
+            let Some(sign_in) = &update.sign_in else { return Ok(Vec::new()) };
+            let Some((row, connection)) = on_git_account(store, &update.git_account)?.filter(|(row, _)| git_token_kept(&row.integration_id)) else { return Ok(Vec::new()) };
+            let own = pill_record::git_account_node(&row, &update.git_account, sign_in, connection.as_ref());
+            stays_on = moves_to(connection.as_ref(), &row, own);
+            if stays_on.is_none() {
+                return Ok(Vec::new());
+            }
+            (None, vec![row])
+        }
+        Command::IntegrationUpdate(update) => {
+            let Some(connection) = store.find::<IntegrationConnectionRow>(update.connection.as_str())?.filter(|c| git_token_kept(&c.integration_id)) else { return Ok(Vec::new()) };
+            // With no machine named, its profiles are used on any.
+            let Some(to) = update.default_node.clone().filter(|to| connection.default_node_id.as_ref() != Some(to)) else { return Ok(Vec::new()) };
+            stays_on = Some(to);
+            (None, store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|row| row.node_id.is_none()).collect())
         }
         Command::GitAccountRemove(remove) => (None, store.all::<IntegrationProfileRow>()?.into_iter().filter(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&remove.git_account)).collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
@@ -1218,8 +1255,30 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
     // Each place once, as the first of them says it: a profile's own before
     // its connection's, and where it is now before where it was.
     let mut seen = std::collections::HashSet::new();
-    targets.retain(|target| seen.insert(target.key()));
+    targets.retain(|target| stays_on.as_ref() != Some(&target.node) && seen.insert(target.key()));
     Ok(targets)
+}
+
+/// The machine `row` is on once its own is `own`, where that is another than it
+/// is on now. With none named, it is used on any, and leaves none.
+fn moves_to(connection: Option<&IntegrationConnectionRow>, row: &IntegrationProfileRow, own: Option<NodeId>) -> Option<NodeId> {
+    own.or_else(|| connection.and_then(|c| c.default_node_id.clone())).filter(|to| pair_node(connection, Some(row)).as_ref() != Some(to))
+}
+
+/// The profile a Git account is on, and its integration's connection: none
+/// where there is no such account, or it is on none.
+pub(crate) fn on_git_account(store: &SqliteStore, account: &pill_proto::GitAccountId) -> Result<Option<(IntegrationProfileRow, Option<IntegrationConnectionRow>)>, pill_record::StoreError> {
+    let Some(account) = store.find::<pill_proto::GitAccount>(account.as_str())? else { return Ok(None) };
+    let integration = pill_proto::integrations::git_integration_id(account.forge);
+    let on = |row: &IntegrationProfileRow| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&account.id);
+    let Some(row) = store.integration_profiles_of(integration)?.into_iter().find(on) else { return Ok(None) };
+    Ok(Some((row, store.integration_connection_of(integration)?)))
+}
+
+/// Whether a machine may keep a forge's Git token for that integration's
+/// profiles ([`pill_proto::integrations_exec::GIT_TOKEN_SECRETS`]).
+fn git_token_kept(integration: &str) -> bool {
+    !pill_proto::integrations_exec::git_token_secrets(integration).is_empty()
 }
 
 /// What `connection` may have left on its machine under [`DEFAULT_PROFILE`]:
@@ -1523,26 +1582,24 @@ fn removal_wipe(way: &WayIn, files: &crate::files::Files, target: WipeTarget, tu
     (wipe, Some(Removal { turn, number }))
 }
 
-/// What a profile's new slug leaves under its old one ([`wipe_targets`]), read
-/// before the record is told of it, and noted as used there. An order of
+/// What a profile's new slug leaves under its old one, or a forge's profile on
+/// the machine it is moved off ([`wipe_targets`]), read before the record is
+/// told of it, and noted as used there. An order of
 /// another's under that slug has it wiped first by itself, from the moment the
 /// record says so ([`crate::files::Files::may_go`]). An error where the record
 /// does not read: never nothing left, which would rename it with what it leaves
 /// known to nobody. Another integration's profile or connection that does not is
 /// no error here, as neither is renamed.
 pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Result<Renaming, Rejected> {
-    let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Ok(Renaming::default()) };
-    if update.slug.is_none() {
-        return Ok(Renaming::default());
-    }
+    let Some(files) = way.files().filter(|_| oauth_pkce::moving(command).is_some()) else { return Ok(Renaming::default()) };
     let (command, used) = (command.clone(), files.used_places());
     let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
     Ok(Renaming { targets, noted })
 }
 
-/// What a profile given another slug leaves under its old one ([`renaming`]),
-/// or one that goes with its Git account ([`leaving_with_git_account`]).
+/// What a profile given another slug leaves under its old one, or a forge's on
+/// the machine it left ([`renaming`]), or one that goes with its Git account ([`leaving_with_git_account`]).
 #[derive(Default)]
 pub(crate) struct Renaming {
     pub(super) targets: Vec<WipeTarget>,
@@ -1557,11 +1614,11 @@ impl Renaming {
     }
 }
 
-/// What a new slug or a Git account gone leaves, known not to be wiped yet
+/// What a new slug, a move or a Git account gone leaves, known not to be wiped yet
 /// ([`left_wipes`]).
 pub(crate) struct RenamedWipes(Wipes);
 
-/// The profile was given its new slug: what it left under the old one is known
+/// The profile was given its new slug, or moved: what it left behind is known
 /// not to be wiped yet, as a removed one's is, before anything else is asked of
 /// a machine under it. No turn is held on to: a sign-in being handed over under
 /// the old slug would wait for it, with the lock of that sign-in, which settling

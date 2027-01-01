@@ -757,19 +757,36 @@ async fn a_sweep_takes_what_is_past_its_days_and_keeps_its_watermark() {
 
 /// `thread`'s conversation as a node wrote it, at `at`: a call of
 /// Google Workspace's tool by the bare name a harness gives it, what it
-/// found, and what the thread said of it.
-async fn read_the_drive(hub: &pill_hub::Hub, thread: &ThreadId, at: i64) {
-    read_by(hub, thread, at, "drive_search").await;
+/// found, and what the thread said of it. The node it wrote from, to write
+/// more of it ([`drive_call`]).
+async fn read_the_drive(hub: &pill_hub::Hub, thread: &ThreadId, at: i64) -> pill_proto::NodeId {
+    read_by(hub, thread, at, "drive_search").await
 }
 
 /// [`read_the_drive`], the call named `tool`.
-async fn read_by(hub: &pill_hub::Hub, thread: &ThreadId, at: i64, tool: &str) {
+async fn read_by(hub: &pill_hub::Hub, thread: &ThreadId, at: i64, tool: &str) -> pill_proto::NodeId {
     let node: pill_proto::NodeId = pill_proto::IdGen::new().id(at);
+    call_by(hub, &node, thread, 1, at, tool).await;
+    let said = EntryFrame { thread: thread.clone(), seq: 2, at, block: 2, open: false, entry: Some(EntryBody::Text { text: "Plover is the codename.".into() }), detail: None, turn: None, ask: None, retract: false };
+    assert_eq!(hub.transcripts.take(&node, &said), pill_hub::transcripts::Taken::Next);
+    hub.transcripts.write(&node, said).await;
+    hub.transcripts.flush().await;
+    node
+}
+
+/// A call of Google Workspace's tool by its bare name, as `node` wrote it
+/// for `thread`: piece (and block) `seq`, at `at`.
+async fn drive_call(hub: &pill_hub::Hub, node: &pill_proto::NodeId, thread: &ThreadId, seq: u64, at: i64) {
+    call_by(hub, node, thread, seq, at, "drive_search").await;
+}
+
+/// [`drive_call`], the call named `tool`.
+async fn call_by(hub: &pill_hub::Hub, node: &pill_proto::NodeId, thread: &ThreadId, seq: u64, at: i64, tool: &str) {
     let action = EntryFrame {
         thread: thread.clone(),
-        seq: 1,
+        seq,
         at,
-        block: 1,
+        block: seq,
         open: false,
         entry: Some(EntryBody::Action { label: "Searched the drive for zephyrine".into(), state: ActionState::Done, output: Some("zephyrine revenue sheet".into()), job: None, subagent: None, category: None, tool_id: Some(tool.into()), visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         detail: Some(ActionDetail { tool: tool.into(), input: Some(json!({ "q": "zephyrine" })), output: Some("zephyrine revenue sheet".into()), ..ActionDetail::default() }),
@@ -777,11 +794,8 @@ async fn read_by(hub: &pill_hub::Hub, thread: &ThreadId, at: i64, tool: &str) {
         ask: None,
         retract: false,
     };
-    let said = EntryFrame { seq: 2, block: 2, entry: Some(EntryBody::Text { text: "Plover is the codename.".into() }), detail: None, ..action.clone() };
-    for piece in [action, said] {
-        assert_eq!(hub.transcripts.take(&node, &piece), pill_hub::transcripts::Taken::Next);
-        hub.transcripts.write(&node, piece).await;
-    }
+    assert_eq!(hub.transcripts.take(node, &action), pill_hub::transcripts::Taken::Next);
+    hub.transcripts.write(node, action).await;
     hub.transcripts.flush().await;
 }
 
@@ -1018,10 +1032,11 @@ async fn a_fork_of_a_swept_thread_yet_to_be_purged_keeps_what_it_writes_through_
 }
 
 /// A fork of a thread a sweep took whose session is yet to be purged, and
-/// that called the integration again after the sweep's mark, holds its
-/// taint whole from the source's first call (fail-closed): what the fork
-/// writes is stamped from then, so the next sweep takes it and owes the
-/// fork's session a purge, as it does its source's.
+/// that called the integration again after the sweep's mark in no piece its
+/// copy holds (none to time it by), holds its taint whole from the source's
+/// first call (fail-closed): what the fork writes is stamped from then, so
+/// the next sweep takes it and owes the fork's session a purge, as it does
+/// its source's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fork_of_a_thread_whose_calls_straddle_the_sweep_holds_it_whole_from_the_first() {
     let mut w = world("retention-e2e-fork-swept-straddle").await;
@@ -1042,6 +1057,7 @@ async fn a_fork_of_a_thread_whose_calls_straddle_the_sweep_holds_it_whole_from_t
     let now = T0 + 31 * 86_400_000;
     w.clock.set(now);
     Sweep::default().run(&w.hub.way).await;
+    assert_eq!(w.hub.transcripts.swept_to(GWS), Some(T0 + 86_400_000), "the mark falls between the calls");
     assert!(w.hub.transcripts.tainted(&old) && w.hub.transcripts.session_purge_owed(&old), "held, its purge owed");
 
     let fork = ThreadId::parse(&w.member.created("thread.fork", json!({ "thread": old }))).unwrap();
@@ -1270,6 +1286,92 @@ async fn a_setup_step_on_the_members_direct_word_purges_as_his_own_does() {
     assert!(w.hub.way.custom_plugins().get(&id).is_none(), "the plugin is gone");
     until_redacted(&w.hub, &home_thread, "the removed plugin's call").await;
     until_posts(&w.hub, "what was written after it goes", |posts| !live(posts, "Plover home sessions.")).await;
+}
+
+/// A fork of a thread a sweep took whose session is yet to be purged, and
+/// whose copy holds a call made after the sweep's mark unredacted, keeps
+/// the swept prefix as history and holds the taint from that call: what the
+/// fork writes is stamped from it, the next sweep leaves it (owing the
+/// fork's session nothing), and the sweep past that call's days takes it
+/// and owes the fork's session a purge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fork_whose_copy_holds_a_call_past_the_sweep_is_held_from_that_call() {
+    let mut w = world("retention-e2e-fork-post-mark").await;
+    first_sweep_done(&w.hub).await;
+    let old = w.thread("Old reads");
+    w.hub.transcripts.taint(&old, GWS, None, Some("drive_search"), T0);
+    let node = read_the_drive(&w.hub, &old, T0).await;
+    let again = T0 + 20 * 86_400_000;
+    w.hub.transcripts.taint(&old, GWS, None, Some("drive_search"), again);
+    drive_call(&w.hub, &node, &old, 3, again).await;
+
+    let now = T0 + 31 * 86_400_000;
+    w.clock.set(now);
+    Sweep::default().run(&w.hub.way).await;
+    assert_eq!(w.hub.transcripts.swept_to(GWS), Some(T0 + 86_400_000), "the mark falls between the calls");
+    assert_eq!(label_of(&w.hub, &old, 1).as_deref(), Some(REDACTED_ACTION_LABEL));
+    assert_eq!(label_of(&w.hub, &old, 3).as_deref(), Some("Searched the drive for zephyrine"), "the later call is younger than its days");
+    assert!(w.hub.transcripts.tainted(&old) && w.hub.transcripts.session_purge_owed(&old), "held, its purge owed");
+
+    let fork = ThreadId::parse(&w.member.created("thread.fork", json!({ "thread": old }))).unwrap();
+    let held = vec![RetentionSource { integration_id: GWS.into(), profile_id: None, at: again }];
+    assert_eq!(w.hub.transcripts.retention_sources(&fork), held, "held from the copy's call past the mark");
+    assert!(!w.hub.transcripts.session_purge_owed(&fork), "the source's purge is never the fork's");
+    call(&w.hub, &fork, 1, "board_post", json!({ "channel": "mail", "body": "Plover plan, after a post-mark fork." })).await.unwrap();
+    assert!(posts(&w.hub).await.iter().any(|p| p.body == "Plover plan, after a post-mark fork." && p.retention_sources == held), "stamped from that call");
+
+    w.clock.set(now + 3_600_000);
+    Sweep::default().run(&w.hub.way).await;
+    assert!(live(&posts(&w.hub).await, "Plover plan, after a post-mark fork."), "the next sweep leaves it");
+    assert!(!w.hub.transcripts.session_purge_owed(&fork), "and owes the fork's session nothing");
+
+    w.clock.set(again + 30 * 86_400_000 + 3_600_000);
+    Sweep::default().run(&w.hub.way).await;
+    assert_eq!(label_of(&w.hub, &fork, 3).as_deref(), Some(REDACTED_ACTION_LABEL), "past that call's days: the copy's call goes");
+    assert!(!live(&posts(&w.hub).await, "Plover plan, after a post-mark fork."), "and what the fork wrote from it");
+    assert!(w.hub.transcripts.session_purge_owed(&fork), "and the fork's session owes a purge");
+}
+
+/// A fork of a thread whose session was purged after a sweep took its first
+/// call (history alone), but whose copy still holds a call made after the
+/// sweep's mark unredacted, holds the taint from that call: the fork's first
+/// turn is given it, so what the fork writes is stamped and a disconnect
+/// takes it, owing the fork's session a purge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fork_of_a_cleared_thread_whose_copy_holds_a_call_past_the_sweep_is_held_from_that_call() {
+    let mut w = world("retention-e2e-fork-paid-post-mark").await;
+    first_sweep_done(&w.hub).await;
+    let old = w.thread("Old reads");
+    w.hub.transcripts.taint(&old, GWS, None, Some("drive_search"), T0);
+    let node = read_the_drive(&w.hub, &old, T0).await;
+    let again = T0 + 20 * 86_400_000;
+    w.hub.transcripts.taint(&old, GWS, None, Some("drive_search"), again);
+    drive_call(&w.hub, &node, &old, 3, again).await;
+
+    let now = T0 + 31 * 86_400_000;
+    w.clock.set(now);
+    Sweep::default().run(&w.hub.way).await;
+    w.hub.transcripts.session_cleared(&old, now, false);
+    assert!(!w.hub.transcripts.tainted(&old) && !w.hub.transcripts.session_purge_owed(&old), "history alone");
+    assert_eq!(label_of(&w.hub, &old, 3).as_deref(), Some("Searched the drive for zephyrine"), "the later call is still whole");
+
+    let fork = ThreadId::parse(&w.member.created("thread.fork", json!({ "thread": old }))).unwrap();
+    let held = vec![RetentionSource { integration_id: GWS.into(), profile_id: None, at: again }];
+    assert_eq!(w.hub.transcripts.retention_sources(&fork), held, "held from the copy's call past the mark");
+    call(&w.hub, &fork, 1, "board_post", json!({ "channel": "mail", "body": "Plover plan, from a cleared fork." })).await.unwrap();
+    assert!(posts(&w.hub).await.iter().any(|p| p.body == "Plover plan, from a cleared fork." && p.retention_sources == held), "stamped from that call");
+
+    w.clock.set(now + 3_600_000);
+    Sweep::default().run(&w.hub.way).await;
+    assert!(live(&posts(&w.hub).await, "Plover plan, from a cleared fork."), "the next sweep leaves it");
+    assert!(!w.hub.transcripts.session_purge_owed(&fork));
+
+    let catalog = pill_hub::integrations::Catalog::of([workspace_entry()]);
+    let scope = Scope::whole(GWS);
+    purge(&w.hub.way, &scope, Matcher::for_scope(&workspace_entry(), &scope, &catalog), RetentionSpan::default(), true).await.unwrap();
+    assert!(!live(&posts(&w.hub).await, "Plover plan, from a cleared fork."), "the disconnect takes what the fork wrote");
+    assert_eq!(label_of(&w.hub, &fork, 3).as_deref(), Some(REDACTED_ACTION_LABEL));
+    assert!(w.hub.transcripts.session_purge_owed(&fork), "and owes the fork's session a purge");
 }
 
 fn read(client: &mut Client, name: &str, args: Value) -> Value {

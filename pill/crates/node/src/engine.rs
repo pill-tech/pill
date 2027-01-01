@@ -583,6 +583,12 @@ impl Engine {
         self.runtime.core().workspace.chat(chat).unwrap()
     }
 
+    /// Runs `harness` for its id from here on.
+    #[cfg(test)]
+    pub(crate) fn register_harness(&self, harness: Arc<dyn zeron_harness::Harness>) {
+        self.runtime.core().registry.register(harness);
+    }
+
     /// Puts `command` in `chat`'s list as the engine left it: `status`.
     #[cfg(test)]
     pub(crate) fn leave_command(&self, chat: &str, command: &str, status: zeron_doc::SessionCommandStatus) {

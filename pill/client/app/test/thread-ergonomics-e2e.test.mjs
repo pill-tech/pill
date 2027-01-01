@@ -1828,7 +1828,8 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
         const CLOSE = `${OL} .te-x`;
         await app.run(`(document.activeElement?.blur?.(), true)`);
         await sleep(300);
-        assert.equal((await paint(CLOSE)).shadow, "none", "no ring on Close but the focus's");
+        // A clear line is no ring: the shared rule keeps one there for the states that colour it.
+        assert.ok(["none", ring([CLEAR, 1])].includes((await paint(CLOSE)).shadow), `no ring on Close but the focus's: ${J(await paint(CLOSE))}`);
         await keyFocus(app, CLOSE);
         assert.deepEqual(await paint(CLOSE), { bg: sys.Canvas, ink: sys.ButtonText, shadow: ring([sys.CanvasText, 2]), outline: "none", opacity: "1" }, "Close, focused");
         const x = await ringOf(app, CLOSE, sys.CanvasText, sys.Canvas, { pseudo: null, words: `${CLOSE} > *` });

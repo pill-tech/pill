@@ -723,6 +723,60 @@ fn profile_hosts(manifest: &IntegrationManifest, provider: Option<&str>, fields:
     way.fields.iter().filter(|field| names_a_host(field)).filter_map(|field| values.get(&field.name)).filter_map(|value| field_host(value)).collect()
 }
 
+/// Where a forge profile's program sends its kept Git token
+/// ([`pill_proto::integrations_exec::GIT_TOKEN_SECRETS`]): the server its way
+/// in's own field names. None where its way in keeps no such token.
+fn forge_token_use(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: Option<&str>) -> Option<pill_proto::integrations_exec::ForgeTokenUse> {
+    let way = entry.manifest.way(provider).ok().filter(|_| keeps_git_token(entry, provider))?;
+    let empty = BTreeMap::new();
+    let values = entry.manifest.profile_values(provider, row.map_or(&empty, |row| &row.fields)).ok()?;
+    let host = way.fields.iter().filter(|field| names_a_host(field)).find_map(|field| values.get(&field.name)).map(|value| pill_proto::integrations::forge_host_of(value))?;
+    Some(pill_proto::integrations_exec::ForgeTokenUse { host, checked: row.map(|row| git_token_checked(entry, row)) })
+}
+
+/// What a run that carries a forge's Git token is held to where nothing says
+/// which server it asks (its profile chose no way in): to none, so its machine
+/// gives it no token kept there. None for a run that carries no such token.
+fn forge_token_unnamed(entry: &Entry, run: &IntegrationRunSpec) -> Option<pill_proto::integrations_exec::ForgeTokenUse> {
+    let names = pill_proto::integrations_exec::git_token_secrets(&entry.id);
+    run.secret_envs.iter().any(|var| names.contains(&var.as_str())).then(|| pill_proto::integrations_exec::ForgeTokenUse { host: String::new(), checked: Some(false) })
+}
+
+/// Whether that way in keeps a forge's Git token on its machine.
+fn keeps_git_token(entry: &Entry, provider: Option<&str>) -> bool {
+    let names = pill_proto::integrations_exec::git_token_secrets(&entry.id);
+    !names.is_empty() && entry.manifest.way(provider).is_ok_and(|way| way.secrets.iter().any(|secret| names.contains(&secret.env.as_str())))
+}
+
+/// Whether a forge profile's last check passed, with the Git token its machine
+/// keeps: one kept from before machines noted what server each is for is this
+/// profile's own then, and no other's left under its slug. A profile only just
+/// moved is not checked yet, and one signed in by its CLI proves nothing of it.
+/// Nor does a pass its last test did not make: the Git screen's check of the
+/// account says it is good (`health_last_ok_at`) and tests no kept token.
+pub(super) fn git_token_checked(entry: &Entry, row: &IntegrationProfileRow) -> bool {
+    let passed = row.last_tested_at.is_some() && row.last_tested_at == row.health_last_ok_at;
+    row.auth_state == pill_proto::ProfileAuthState::Ok && passed && keeps_git_token(entry, entry.provider_of(Some(row)))
+}
+
+/// [`git_token_checked`], for a clone or a push at `host`: only where that is
+/// the server the check asked. Its repositories may be on another
+/// ([`IntegrationProfileRow::forge_site`]), which no check reached.
+pub(crate) fn git_token_checked_at(entry: &Entry, row: &IntegrationProfileRow, host: &str) -> bool {
+    let host = pill_proto::integrations::forge_host_of(host);
+    !host.is_empty() && forge_token_use(entry, Some(row), entry.provider_of(Some(row))).is_some_and(|used| used.checked == Some(true) && used.host == host)
+}
+
+/// The servers a forge profile's Git token is saved for: where its
+/// repositories are ([`IntegrationProfileRow::forge_site`]), and where its
+/// program asks. None for any other integration's.
+pub(super) fn forge_token_hosts(entry: &Entry, row: Option<&IntegrationProfileRow>) -> Vec<String> {
+    let Some(row) = row.filter(|_| !pill_proto::integrations_exec::git_token_secrets(&entry.id).is_empty()) else { return Vec::new() };
+    let mut hosts: Vec<String> = row.forge_site().map(|site| site.host).into_iter().chain(forge_token_use(entry, Some(row), entry.provider_of(Some(row))).map(|used| used.host)).collect();
+    hosts.dedup();
+    hosts
+}
+
 /// `run` with what its profile adds, from the manifest and the profile's
 /// own non-secret values (`provider`, `fields`; none for a profile kept
 /// from before them): each field's variable (`auth.fields[].env`, checked
@@ -776,9 +830,17 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
             }
         }
         run.egress_ports = manifest.egress_ports(provider, fields);
+        // A forge's Git token another way in kept (GitLab's, now signed in by
+        // the browser) is not this one's: never given to its program, which
+        // would send it to this one's server ahead of its own sign-in.
+        if !keeps_git_token(entry, provider) {
+            let names = pill_proto::integrations_exec::git_token_secrets(&entry.id);
+            run.secret_envs.retain(|var| !names.contains(&var.as_str()));
+        }
         plan_aws_sso(entry, provider, fields, &mut run)?;
         local_signin::plan_sealed_fields(entry, provider, &mut run);
     }
+    run.forge_token = forge_token_use(entry, row, provider).or_else(|| forge_token_unnamed(entry, &run));
     let spec = manifest.profile_spec();
     // `HOME` of the profile's own on macOS too (`profiles.isolate_home`).
     run.isolate_home = spec.isolate_home;

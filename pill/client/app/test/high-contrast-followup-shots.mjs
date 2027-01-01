@@ -415,16 +415,21 @@ export async function accent(app, value) {
   await app.until(`document.documentElement.hasAttribute('data-u-accent') === ${!!value}`, 10_000);
 }
 
-/** The app's own build beside an older one's stylesheets: one folder to serve, and which sheet stands for which. */
+/** The app's own build beside an older one's stylesheets: one folder to serve, and which sheet stands for which. A run's is known by its name, whatever its place (`s21-contrast`, chunks.ts); for one the older build has not, an empty sheet. */
 export function beside(older) {
   const dist = join(mkdtempSync(join(tmpdir(), "pill-hc-")), "dist");
   cpSync(resolve(dirname(fileURLToPath(import.meta.url)), "../dist"), dist, { recursive: true });
   const css = (d) => readdirSync(join(d, "assets")).filter((n) => n.endsWith(".css"));
-  const stem = (n) => n.replace(/-[\w-]{8}\.css$/, "");
+  const stem = (n) => n.replace(/-[\w-]{8}\.css$/, "").replace(/^s\d\d-/, "");
   const [now, was] = [css(dist), css(older)];
   const swap = {};
   for (const n of now.filter((x) => !was.includes(x))) {
     const from = was.filter((x) => !now.includes(x) && stem(x) === stem(n));
+    if (!was.some((x) => stem(x) === stem(n))) {
+      swap[n] = `none-${n}`;
+      writeFileSync(join(dist, "assets", swap[n]), "");
+      continue;
+    }
     if (from.length !== 1) throw new Error(`${n}: ${from.length} older sheets of its name`);
     cpSync(join(older, "assets", from[0]), join(dist, "assets", from[0]));
     swap[n] = from[0];

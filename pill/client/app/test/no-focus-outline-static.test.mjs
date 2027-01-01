@@ -22,6 +22,8 @@ const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
 const files = (dir, ext) => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p, ext) : p.endsWith(ext) ? [p] : []; });
 const noComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 const OFF = "design/no-focus-outline.css";
+/** More of its High Contrast rings, on what no first screen draws: right after it (chunks.ts), and held to all it is. */
+const MORE = "design/high-contrast-rings-later.css";
 
 /** A selector list split at its top-level commas. */
 function splitTop(list) {
@@ -112,6 +114,7 @@ const inHC = (d) => d.ats.some((a) => /^@media \(forced-colors: active\)/.test(a
 const BOX = Array(3).fill(":is(.comp,.iac-field)").join("");
 
 const SHEETS = files(SRC, ".css").map((f) => [relative(SRC, f), readFileSync(f, "utf8")]);
+const TSX = files(SRC, ".tsx").map((f) => readFileSync(f, "utf8"));
 
 test("no-focus-outline.css loads last and takes the focused element's ring off, with `!important`, and the tap flash", () => {
   const main = source("main.tsx");
@@ -135,7 +138,7 @@ test("every ring a sheet draws off the focused element is named in no-focus-outl
   const missing = [];
   let found = 0;
   for (const [sheet, css] of SHEETS) {
-    if (sheet === OFF || sheet === "sidebar-pages/kit.css") continue;
+    if (sheet === OFF || sheet === MORE || sheet === "sidebar-pages/kit.css") continue;
     for (const r of outlines(css)) {
       for (const sel of r.sels) {
         if (!FOCUS.test(sel) || onFocused(sel)) continue;
@@ -198,13 +201,23 @@ test("the High Contrast focus rings allowed are the Turn Scrubber's and the Deli
   for (const v of ["0 0 0 2px Highlight", "inset 0 0 0 2px #fff", "inset 0 0 0 2px var(--u-text)", "inset 0 0 0 2px rgb(0 0 0)", "inset 0 0 4px 2px Highlight", "inset 0 0 0 2px Canvas,0 0 0 3px Canvas", "inset 0 0 0 2px Highlight !important"]) assert.ok(!ok(hc(v)), v);
 });
 
+test("High Contrast: an icon button's own focus ring is its shared line's, which hides any other shadow on it", () => {
+  // forms.css draws that line `!important`, clear at rest: a ring said as a box-shadow on the same button is never seen.
+  const named = new Set(TSX.flatMap((src) => [...src.matchAll(/\bclass="(?:u-)?ib ([^"]+)"/g)].flatMap((m) => m[1].split(" "))));
+  assert.ok(named.has("te-x") && named.size > 20, `the icon buttons' own classes are read: ${named.size}`);
+  const hidden = (sheet, css) => declarations(css).filter((d) => d.prop === "box-shadow" && !zero(d.value) && d.ats.some((a) => /^@media \(forced-colors: ?active\)/.test(a)))
+    .flatMap((d) => d.sels.filter((s) => FOCUS.test(s) && !/::/.test(s) && [...s.split(/[\s>+~]+/).at(-1).matchAll(/\.([\w-]+)/g)].some(([, c]) => named.has(c))).map((s) => `${sheet}: ${s}`));
+  assert.deepEqual(hidden("x", "@media (forced-colors: active){.a .te-x:focus-visible{box-shadow:inset 0 0 0 2px CanvasText}.a .te-x:focus-visible::before,.te-x .b:focus-visible{box-shadow:inset 0 0 0 2px CanvasText}}"), ["x: .a .te-x:focus-visible"]);
+  assert.deepEqual(SHEETS.flatMap(([sheet, css]) => hidden(sheet, css)), []);
+});
+
 test("guards the override relies on: no other `!important` focus ring, no @layer, no box-shadow focus ring", () => {
   const important = [], layers = [], shadows = [];
   for (const [sheet, css] of SHEETS) {
     // The card kit's sheet is on no page of the app's: it is built into the hub, for a mini-app's own page in its frame
     // (tools/gen-card-kit.mjs), whose sheet is to win over it. Its rings are card-kit.test.mjs's.
     if (/@layer\b/.test(noComments(css)) && sheet !== "cards2/kit/kit.css") layers.push(sheet);
-    if (sheet === OFF) continue;
+    if (sheet === OFF || sheet === MORE) continue;
     for (const d of declarations(css)) {
       const focused = d.sels.filter((s) => FOCUS.test(s));
       if (!focused.length) continue;
@@ -251,14 +264,14 @@ test("state outlines stay: none is named in no-focus-outline.css, and the ones o
 test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in the system's colours, never on what only holds the focus", () => {
   // The state outlines put back while focused, High Contrast or not: a state's, not the keyboard's.
   const STATE = /^\.(dlv-grid|dlv-marker|dlv-od-edit|dla-md-body|pgr-vs)\b/;
-  for (const sheet of [OFF, "sidebar-pages/kit.css"]) {
+  for (const sheet of [OFF, MORE, "sidebar-pages/kit.css"]) {
     const all = declarations(source(sheet)).filter((d) => /^outline/.test(d.prop) && d.sels.some((s) => FOCUS.test(s) && !STATE.test(s)));
     const drawn = all.filter((d) => d.prop !== "outline-offset" && !zero(d.value));
     assert.deepEqual(drawn.filter((d) => !inHC(d)).map((d) => `${d.sels[0]} { ${d.prop}: ${d.value} }`), [], `${sheet}: no ring outside High Contrast`);
     // A View's field has no ring: its border and this line inside it are its 2px of the selection's colour (the kit draws no shadow).
-    // So have a message box and the Vault password's field, whose line drawn as a shadow would opt all in it out of the forced colours.
+    // So have a message box, the Vault password's field and the note an ask is dismissed with, whose line drawn as a shadow would opt all in it out of the forced colours.
     const line = drawn.filter((d) => inHC(d) && /^[12]px solid Highlight !important$/.test(d.value));
-    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`, ".vpf-box:has(>.vpf-in:focus-visible)"] : [":is(.u-input, .u-select):focus-visible"], sheet);
+    assert.deepEqual(line.flatMap((d) => d.sels), { [OFF]: [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`, ".vpf-box:has(>.vpf-in:focus-visible)"], [MORE]: [".akd-r:not([data-drag]):has(.akd-n:focus-visible)"] }[sheet] ?? [":is(.u-input, .u-select):focus-visible"], sheet);
     const rings = drawn.filter((d) => inHC(d) && !line.includes(d));
     assert.ok(rings.length >= 2, `${sheet}: its rings are read (${rings.length})`);
     for (const d of rings) {
@@ -272,13 +285,15 @@ test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in 
       }
     }
     // Every declaration there is a keyboard's: a focus that shows, or the item a list's keyboard is on.
-    for (const d of declarations(source(sheet)).filter((x) => inHC(x) && x.sels.some((s) => FOCUS.test(s) && !STATE.test(s)))) for (const s of d.sels) assert.match(s, /:focus-visible|data-kbd|data-modality="keyboard"|\.u-mp-kb|^\.ainp\.atime:focus-within$|^(?:\.ntp-o\.on|\.sp-opt\[aria-selected="true"\]|\.fx-g-hit\[aria-selected="true"\]|\.mnp \.mni\[data-highlighted\])$/, `${sheet}: ${s}`);
+    for (const d of declarations(source(sheet)).filter((x) => inHC(x) && x.sels.some((s) => FOCUS.test(s) && !STATE.test(s)))) for (const s of d.sels) assert.match(s, /:focus-visible|data-kbd|data-modality="keyboard"|\.u-mp-kb|^\.ainp\.atime:focus-within$|^(?:\.ntp-o\.on|\.sp-opt\[aria-selected="true"\]|\.fx-g-hit\[aria-selected="true"\]|\.srw \.rr\[aria-selected="true"\]|\.mnp \.mni\[data-highlighted\])$/, `${sheet}: ${s}`);
   }
   // A message box has a field's edge at rest too, heavier than each rule that takes a composer's ring off.
   const box = declarations(source(OFF)).filter((d) => inHC(d) && d.sels.join() === BOX);
   assert.deepEqual(box.map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
+  // And the note an ask is dismissed with, but while a file is dragged over it.
+  assert.deepEqual(declarations(source(MORE)).filter((d) => inHC(d) && d.sels.join() === ".akd-r:not([data-drag])").map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
   // A field shows it by its own line, 2px of the selection's colour inside its fill: nothing moves, and no ring.
-  const lines = declarations(source(OFF)).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
+  const lines = [OFF, MORE].flatMap((f) => declarations(source(f))).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
   assert.deepEqual([...new Set(lines.map((d) => d.value))], ["inset 0 0 0 2px Highlight !important"]);
   const has = lines.flatMap((d) => d.sels);
   for (const s of [":is(.aki-in,.ainp,.onb-in):focus-visible", ".sel.pd-sel>select:focus-visible", ".us-step:has(>.us-step-n:focus-visible)", ".lnnum:has(>.u-input:focus-visible)", ".um-secret-box:has(.um-secret-in:focus-visible)", ".nst.nst:has(input:focus-visible)", ".u-search:has(>.u-search-in:focus-visible)"]) assert.ok(has.includes(s), s);

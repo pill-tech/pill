@@ -1743,9 +1743,59 @@ pub(crate) fn notice_project(ctx: &Ctx, project: Option<&ProjectId>, thread: Opt
     })
 }
 
+/// In a `notice.posted` event's detail: the notice's project was not named,
+/// it is the one over its poster, a helper outside projects.
+pub(crate) const PROJECT_FROM_PARENT: &str = "project_from_parent";
+
+/// Whether pinning `files` on `notice` as `actor` takes the notice out of
+/// its project, into none: a helper outside projects pins its own files on
+/// the plain notice it posted, which went to the project over it only for
+/// want of files (`ask::notice_post`). It ends as it would had the notice
+/// brought them: in no project, as they are. Never when the project was
+/// named, when the notice is about a project's thread or one that is gone,
+/// when a file of a project is among them, nor in one step over a pin
+/// already there (the member's, of that project's files): its poster may
+/// still take that off first, as it may any pin on its notice. It widens
+/// nothing the caller sees: `resolve_pins` still holds each file to `who`.
+/// The hub asks the same before it makes a file's first revision
+/// (`initial_revisions_wanted`).
+pub(crate) fn leaves_project(conn: &Connection, actor: &Actor, notice: &Notice, files: &[DeliverableRefBlock]) -> R<bool> {
+    let Actor::Thread { thread: poster } = actor else { return Ok(false) };
+    if files.is_empty() || notice.project.is_none() || &notice.from != actor {
+        return Ok(false);
+    }
+    // One that is gone counts as of a project: a swept check-in was, and a
+    // removed thread's work is no longer known.
+    let of_a_project = |thread: &ThreadId| -> R<bool> { Ok(ctx::get::<Thread>(conn, thread.as_str())?.is_none_or(|t| t.project.is_some())) };
+    if of_a_project(poster)? || notice.thread.as_ref().map(of_a_project).transpose()?.unwrap_or(false) {
+        return Ok(false);
+    }
+    for file in files {
+        if !ctx::get::<Deliverable>(conn, file.deliverable.as_str())?.is_some_and(|d| d.project.is_none()) {
+            return Ok(false);
+        }
+    }
+    let subject = PinSubject::Notice { notice: notice.id.clone() };
+    if ctx::get::<DeliverablePin>(conn, &subject.key())?.is_some_and(|pin| !pin.deliverables.is_empty()) {
+        return Ok(false);
+    }
+    let posted: Option<String> = conn
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind = ?3 ORDER BY seq LIMIT 1")?
+        .query_row(rusqlite::params![RowKind::Notice.as_str(), notice.id.as_str(), EventKind::NoticePosted.as_str()], |row| row.get(0))
+        .optional()?;
+    Ok(posted.and_then(|detail| serde_json::from_str::<Value>(&detail).ok()).is_some_and(|detail| detail[PROJECT_FROM_PARENT] == json!(true)))
+}
+
 pub(crate) fn pin(ctx: &mut Ctx, a: &DeliverablePinRefs) -> R<Output> {
     let who = who(ctx.conn, &ctx.actor)?;
-    let (subject, project, ask) = subject_of(ctx, &who, a.notice.as_ref(), a.ask.as_ref())?;
+    let (subject, mut project, ask) = subject_of(ctx, &who, a.notice.as_ref(), a.ask.as_ref())?;
+    let mut leaves = false;
+    if let PinSubject::Notice { notice } = &subject {
+        leaves = leaves_project(ctx.conn, &ctx.actor, &ctx.need::<Notice>(notice.as_str())?, &a.deliverables)?;
+        if leaves {
+            project = None;
+        }
+    }
     if let Some(ask) = &ask {
         let asker = ask.raised.by == ctx.actor || (ask.thread.is_some() && ask.thread.as_ref() == who.thread());
         if !matches!(who, Who::Member) && !asker {
@@ -1775,6 +1825,9 @@ pub(crate) fn pin(ctx: &mut Ctx, a: &DeliverablePinRefs) -> R<Output> {
         }
         PinSubject::Notice { notice } => {
             if let Some(mut notice) = ctx.get::<Notice>(notice.as_str())? {
+                if leaves {
+                    notice.project = None;
+                }
                 notice.pinned_deliverables_count = pinned_count;
                 notice.pins_rev = ctx.rev;
                 ctx.put(&mut notice)?;

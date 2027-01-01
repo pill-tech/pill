@@ -193,6 +193,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   // Settings' snooze times and the Assistant's own screens.
   { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },
   { name: "core", sheets: { from: ["design/r5a-core.css", "design/slot-wait.css"] } },
+  // High Contrast's, for what only a later screen draws: where forms.css has the app's own.
+  { name: "contrast", sheets: ["design/high-contrast-later.css"] },
   { name: "questions", sheets: ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"] },
   { name: "waits", sheets: { from: ["design/slot-wait.css", "design/copy-id.css"] } },
   { name: "roles", sheets: ["design/roles.css", "design/roles-ux.css", "design/stepper.css"] },
@@ -209,6 +211,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "chats", sheets: { from: ["design/in-app.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css", "design/cards2.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },
+  // The keyboard's rings on what only a later screen draws: right after no-focus-outline.css, the last of main.tsx's.
+  { name: "rings", sheets: ["design/high-contrast-rings-later.css"] },
   { name: "appimage", sheets: ["design/appimage.css"] },
   { name: "runs", sheets: ["runs/runs2.css", "deliverables/DeliverableOverlay.css"] },
   { name: "home", sheets: ["design/composer-superpowers.css", "design/composer-model.css", "design/inline-composer.css", "glance/glance.css"] },

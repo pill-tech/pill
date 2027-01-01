@@ -70,7 +70,7 @@
      window's top edge. A clear 4px border keeps the fill off it (4.5px clear above and below in the 45px bar) and the
      press keeps all 44. The two boxes meet edge to edge, so their circles stand 8px apart. */
   .bd .app.r27:not(.phn)>.sh{gap:0}
-  .bd .app.r27:not(.phn)>.sh .ib{box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn)>.sh .ib{--u-clear:4px;box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box}
   .bd .app.r27:not(.phn)>.sft .wsb{height:44px}
   .bd .app.r27:not(.phn)>.sft .hm{min-width:44px;height:44px}
   .bd .app.r27:not(.phn)>.sft .hm:not(:has(.fw2)){width:44px}

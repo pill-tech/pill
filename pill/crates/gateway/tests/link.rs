@@ -1904,6 +1904,201 @@ fn a_credential_is_renewed_over_the_link_by_its_version_and_never_sent_back() {
     assert!(world.hub.accounts.learnings().is_empty());
 }
 
+// ------------------------------------------- an account moved, and its key
+
+const MOVED_KEY: &str = "the-key-of-the-new-address";
+
+/// A provider that answers whatever key it is sent.
+fn answers() -> Standin {
+    Standin::start(|_, _| messages_stream())
+}
+
+/// The keys a provider was sent, in order.
+fn keys_at(standin: &Standin) -> Vec<String> {
+    let seen = standin.seen();
+    seen.iter().map(|seen| seen.header("x-api-key").unwrap_or("none").to_owned()).collect()
+}
+
+/// Account `a` is at another address from now on, with a key of its own.
+/// The gateway is not told.
+fn move_a(hub: &MemoryHub, to: SocketAddr) {
+    hub.secrets.put("credential-of-a", MOVED_KEY);
+    hub.accounts.change("a", |row| row.address = account("a", "messages", to).address);
+}
+
+/// The gateway held the old address's key. Told of the move, it asks for
+/// the new one's before anything is sent there.
+#[test]
+fn a_key_held_for_an_address_is_not_sent_to_the_one_its_account_moved_to() {
+    let (old, new) = (answers(), answers());
+    let world = Linked::start("moved", vec![account("a", "messages", old.addr)], |_, _| {});
+    let one = world.thread(1);
+    run(async {
+        assert_eq!(ask_messages(world.addr, &one, true).await.status, 200);
+        move_a(&world.hub, new.addr);
+        world.served().accounts_changed();
+        let until = Instant::now() + Duration::from_secs(3);
+        while new.seen().is_empty() && Instant::now() < until {
+            assert_eq!(ask_messages(world.addr, &one, true).await.status, 200);
+        }
+        assert_eq!(ask_messages(world.addr, &one, true).await.status, 200);
+    });
+    assert_eq!(keys_at(&new), [MOVED_KEY, MOVED_KEY]);
+    assert!(keys_at(&old).iter().all(|key| *key == key_of("a")), "{:?}", keys_at(&old));
+}
+
+/// A request is on its way by the accounts as they were: it asks for the
+/// key after the move, and before the gateway has heard of it. The new key
+/// is not sent to the old address, and the request is served at the new.
+#[test]
+fn a_request_under_way_as_its_account_moves_never_takes_the_new_key_to_the_old_address() {
+    let (old, new) = (answers(), answers());
+    let world = Linked::start("movedasking", vec![account("a", "messages", old.addr)], |_, _| {});
+    let one = world.thread(1);
+    move_a(&world.hub, new.addr);
+    run(async {
+        let reply = ask_messages(world.addr, &one, true).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    });
+    assert_eq!(keys_at(&old), [""; 0]);
+    assert_eq!(keys_at(&new), [MOVED_KEY]);
+    assert!(world.hub.accounts.learnings().is_empty());
+}
+
+/// The old address refuses the old key as the account moves. Nothing is
+/// held against the account where it is now, and the request goes there
+/// with the key of that address.
+#[test]
+fn a_refusal_from_the_address_an_account_left_is_not_held_against_it() {
+    let hub: Arc<Mutex<Option<MemoryHub>>> = Arc::default();
+    let new = answers();
+    let (at_old, to) = (hub.clone(), new.addr);
+    let old = Standin::start(move |_, _| {
+        if let Some(hub) = at_old.lock().unwrap().as_ref() {
+            move_a(hub, to);
+        }
+        vec![Step::Whole(401, json(), br#"{"error":"no longer"}"#.to_vec())]
+    });
+    let world = Linked::start("movedrefused", vec![account("a", "messages", old.addr)], |_, _| {});
+    *hub.lock().unwrap() = Some(world.hub.clone());
+    let one = world.thread(1);
+    run(async {
+        let reply = ask_messages(world.addr, &one, true).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    });
+    assert_eq!(keys_at(&old), [key_of("a")]);
+    assert_eq!(keys_at(&new), [MOVED_KEY]);
+    world.gateway.flush();
+    assert!(world.hub.accounts.learnings().is_empty(), "{:?}", world.hub.accounts.learnings());
+}
+
+/// An account that went and came back at the same address, looking just as
+/// it did, with a key kept anew: no request was made while it was gone, and
+/// the key held from before goes all the same.
+#[test]
+fn what_is_held_for_an_account_that_went_goes_with_no_request_to_see_it_gone() {
+    let a = answers();
+    let world = Linked::start("wentandback", vec![account("a", "messages", a.addr)], |_, _| {});
+    let (one, two) = (world.thread(1), world.thread(2));
+    let models = |token: &str| {
+        let bearer = format!("Bearer {token}");
+        let addr = world.addr;
+        async move { ask(addr, "GET", "/v1/models", &[("authorization", bearer.as_str())], b"").await.status }
+    };
+    run(async {
+        assert_eq!(ask_messages(world.addr, &one, true).await.status, 200);
+        assert_eq!(models(&two).await, 200);
+        let row = world.hub.accounts.get("a").unwrap();
+        world.hub.accounts.remove("a");
+        world.served().accounts_changed();
+        world.hub.secrets.put("credential-of-a", MOVED_KEY);
+        world.hub.accounts.put(row);
+        world.served().accounts_changed();
+        // Told of after both: once this token is refused, both were taken.
+        // It asks for the list of models, which looks at no account's key.
+        world.hub.threads.end(&thread_id(2));
+        world.served().thread_ended(&thread_id(2));
+        let until = Instant::now() + Duration::from_secs(3);
+        while models(&two).await != 401 && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(ask_messages(world.addr, &one, true).await.status, 200);
+    });
+    assert_eq!(keys_at(&a), [key_of("a").as_str(), MOVED_KEY]);
+}
+
+/// A hub's store whose one key is at whatever version it is set to.
+struct Versioned(Mutex<u64>);
+
+impl Versioned {
+    fn now(&self) -> Result<Credential, CredentialError> {
+        let version = *self.0.lock().unwrap();
+        Ok(Credential {
+            secret: Secret::new(format!("key-{version}")),
+            version,
+            expires_at: None,
+            account_id: None,
+            project: None,
+        })
+    }
+}
+
+impl Credentials for Versioned {
+    fn current<'a>(&'a self, _: &'a AccountView) -> Fut<'a, Result<Credential, CredentialError>> {
+        Box::pin(async { self.now() })
+    }
+
+    fn refresh<'a>(&'a self, _: &'a AccountView, _: &'a Credential) -> Fut<'a, Result<Credential, CredentialError>> {
+        Box::pin(async { self.now() })
+    }
+}
+
+/// The hub's end, asked by hand: what it handed out before is not given
+/// again without asking what is kept now, and a question that names an
+/// address the account is not at is refused, after the accounts as they are.
+#[test]
+fn the_hub_gives_a_credential_as_it_is_now_and_for_the_address_asked_about_alone() {
+    let dir = room("byaddress");
+    let path = dir.join("hub.sock");
+    let hub = MemoryHub::default();
+    let here = account("a", "messages", "127.0.0.1:1".parse().unwrap());
+    hub.accounts.put(here.clone());
+    let kept = Arc::new(Versioned(Mutex::new(5)));
+    let mut wired = hub.hub();
+    wired.credentials = kept.clone();
+    let _served = HubLink::serve(&path, wired).unwrap();
+    let hello = serde_json::json!({"t": "hello", "v": 1, "instance": "by-hand", "tokens": [], "bindings": []});
+    let (mut lines, mut stream) = gateway_by_hand(&path, hello);
+    let mut ask = |question: serde_json::Value| say(&mut stream, &question.to_string());
+
+    // A gateway from before addresses were said is answered as it was.
+    ask(serde_json::json!({"t": "credential", "id": 1, "account": "a", "stale": null}));
+    let first = next_frame(&mut lines);
+    assert_eq!(first["credential"]["secret"], "key-5", "{first}");
+    // Version 5 was handed out, and 6 is kept since. Asked for one newer
+    // than 3, the hub gives what is kept.
+    *kept.0.lock().unwrap() = 6;
+    ask(serde_json::json!({"t": "credential", "id": 2, "account": "a", "stale": 3, "address": here.address}));
+    let newer = next_frame(&mut lines);
+    assert_eq!(newer["credential"]["secret"], "key-6", "{newer}");
+
+    hub.accounts.change("a", |row| row.address = "http://127.0.0.1:2".into());
+    for (id, stale) in [(3, None), (4, Some(6))] {
+        ask(serde_json::json!({"t": "credential", "id": id, "account": "a", "stale": stale, "address": here.address}));
+        let accounts = next_frame(&mut lines);
+        assert_eq!(accounts["t"], "accounts", "{accounts}");
+        assert_eq!(accounts["accounts"][0]["address"], "http://127.0.0.1:2");
+        let refused = next_frame(&mut lines);
+        assert_eq!((refused["t"].as_str(), refused["id"].as_i64()), (Some("credential"), Some(id)));
+        assert!(refused["credential"].is_null(), "{refused}");
+        assert_eq!(refused["error"]["sign_in"], false);
+        assert!(!refused.to_string().contains("127.0.0.1"), "{refused}");
+    }
+    // At the address it is at, it is given.
+    ask(serde_json::json!({"t": "credential", "id": 5, "account": "a", "stale": null, "address": "http://127.0.0.1:2"}));
+    assert_eq!(next_frame(&mut lines)["credential"]["secret"], "key-6");
+}
+
 // ------------------------------------------------------------------- frames
 
 /// The next frame on a connection played by hand, within two seconds.

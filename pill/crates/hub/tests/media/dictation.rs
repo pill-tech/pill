@@ -3469,7 +3469,7 @@ typedef struct {
   Hr hr; Fst ctc_fst_decoder_config;
 } Config;
 typedef struct { const char *text; float *timestamps; int32_t count; } Result;
-typedef struct { int n, rate; } Stream;
+typedef struct { int n, rate, rewarded; } Stream;
 #if UINTPTR_MAX == 0xffffffffffffffff
 _Static_assert(sizeof(Config) == 624, "c-api.h v2.0.3's SherpaOnnxOfflineRecognizerConfig");
 #endif
@@ -3486,7 +3486,7 @@ const void *SherpaOnnxCreateOfflineRecognizer(const Config *c) {
     && m->transducer.encoder && strstr(m->transducer.encoder, "encoder.int8.onnx")
     && m->transducer.decoder && strstr(m->transducer.decoder, "decoder.int8.onnx")
     && m->transducer.joiner && strstr(m->transducer.joiner, "joiner.int8.onnx")
-    && same(m->provider, "cpu") && same(m->model_type, "nemo_transducer") && same(c->decoding_method, "greedy_search")
+    && same(m->provider, "cpu") && same(m->model_type, "nemo_transducer") && same(c->decoding_method, "modified_beam_search") && c->max_active_paths == 3
     && !m->paraformer.model && !m->whisper.encoder && !m->bpe_vocab && !m->sense_voice.model && !m->canary.encoder
     && !m->funasr_nano.b && !m->qwen3_asr.b && !m->cohere_transcribe.encoder && !c->lm_config.model
     && !c->hotwords_file && !c->rule_fsts && !c->hr.dict_dir && !c->ctc_fst_decoder_config.graph;
@@ -3498,13 +3498,14 @@ const void *SherpaOnnxCreateOfflineRecognizer(const Config *c) {
 void SherpaOnnxDestroyOfflineRecognizer(const void *r) { (void)r; note("destroy"); }
 const void *SherpaOnnxCreateOfflineStream(const void *r) { (void)r; return calloc(1, sizeof(Stream)); }
 void SherpaOnnxDestroyOfflineStream(const void *s) { free((void *)s); }
+void SherpaOnnxOfflineStreamSetOption(const void *s, const char *key, const char *value) { ((Stream *)s)->rewarded = same(key, "length_reward") && same(value, "0.3"); }
 void SherpaOnnxAcceptWaveformOffline(const void *s, int32_t rate, const float *samples, int32_t n) { Stream *st = (Stream *)s; st->n = n; st->rate = rate; (void)samples; }
 void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {
   const Stream *st = s; (void)r;
   printf("more stdout pollution\n"); fflush(stdout);
   if (st->n == 1234) abort();
   if (st->n == 4321) sleep(5);
-  note("decode");
+  note(st->rewarded ? "decode-rewarded" : "decode");
 }
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
   const Stream *st = s;
@@ -3661,7 +3662,7 @@ fn the_worker_takes_only_2_0_3_keeps_one_recognizer_and_ends_with_its_input() {
     let mut input = worker.stdin.take().unwrap();
     let init = json!({ "op": "init", "encoder": path("encoder.int8.onnx"), "decoder": path("decoder.int8.onnx"), "joiner": path("joiner.int8.onnx"), "tokens": path("tokens.txt"), "threads": 2 });
     input.write_all(format!("{init}\n").as_bytes()).unwrap();
-    for (id, rate, n) in [(7u64, 16_000u32, 8_000usize), (8, 16_000, 3)] {
+    for (id, rate, n) in [(7u64, 16_000u32, 8_000usize), (8, 16_000, 480_000), (9, 16_000, 3)] {
         input.write_all(format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{n}}}\n").as_bytes()).unwrap();
         input.write_all(&vec![0u8; n * 4]).unwrap();
     }
@@ -3670,10 +3671,10 @@ fn the_worker_takes_only_2_0_3_keeps_one_recognizer_and_ends_with_its_input() {
     assert!(done.status.success(), "it ends with its input: {:?} {}", done.status, String::from_utf8_lossy(&done.stderr));
     let out = String::from_utf8(done.stdout).unwrap();
     let lines: Vec<Value> = out.lines().map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("not a protocol line: {line:?}"))).collect();
-    assert_eq!(lines, [json!({ "ok": true }), json!({ "ok": true, "id": 7, "text": "heard 8000 samples at 16000" }), json!({ "ok": true, "id": 8, "text": "heard 3 samples at 16000" })]);
+    assert_eq!(lines, [json!({ "ok": true }), json!({ "ok": true, "id": 7, "text": "heard 8000 samples at 16000" }), json!({ "ok": true, "id": 8, "text": "heard 480000 samples at 16000" }), json!({ "ok": true, "id": 9, "text": "heard 3 samples at 16000" })]);
     assert!(String::from_utf8_lossy(&done.stderr).contains("stdout pollution from the library"), "what the library printed went to stderr");
     let calls = std::fs::read_to_string(scratch.dir.join("tokens.txt.calls")).unwrap();
-    assert_eq!(calls.lines().collect::<Vec<_>>(), ["create", "decode", "decode", "destroy"]);
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["create", "decode", "decode-rewarded", "decode", "destroy"], "only one of 30 s or more is given the reward");
 
     // Another version is never called, even to make a recognizer.
     let mut refused = worker_command().args(["dictation-worker", "--lib"]).arg(newer).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();

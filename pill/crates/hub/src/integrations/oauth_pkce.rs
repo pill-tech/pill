@@ -1700,7 +1700,7 @@ pub fn wrong_region(returned: &str, token_url: &str, why: String) -> String {
 /// logged, never in an error. `profile`: the one it is for, by its id.
 async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<String, String>) -> Result<(), String> {
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    let op = IntegrationOp::ProfileSecretSet { integration_id: spot.integration.clone(), profile: spot.slug.clone(), secrets: SecretMap(payload.clone()) };
+    let op = IntegrationOp::ProfileSecretSet { integration_id: spot.integration.clone(), profile: spot.slug.clone(), secrets: SecretMap(payload.clone()), forge_hosts: Vec::new() };
     let profile: IntegrationProfileId = profile.parse().map_err(|_| "the sign-in names no profile")?;
     match files.integration_for_profile(&spot.node, Some(&profile), op, DELIVER_WITHIN).await {
         Ok(IntegrationResult::SecretsSaved { .. }) => Ok(()),
@@ -2492,11 +2492,12 @@ pub(crate) fn let_go_soon(way: &WayIn, key: &str, late: bool) {
 // ------------------------------------------------------------------ moves
 
 /// What an update may move a hub-signed profile's credentials by: a
-/// profile's own machine, slug or way in, or its connection's machine under
-/// the profiles that follow it.
+/// profile's own machine, slug or way in, its connection's machine under
+/// the profiles that follow it, or the machine of the Git account it is on.
 pub(crate) enum Moving {
     Profile(IntegrationProfileId),
     Connection(IntegrationConnectionId),
+    GitAccount(pill_proto::GitAccountId),
 }
 
 /// What `command` may move, if anything.
@@ -2507,8 +2508,21 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
             (update.node.is_some() || update.slug.is_some() || update.provider.is_some() || cleared).then(|| Moving::Profile(update.profile.clone()))
         }
         Command::IntegrationUpdate(update) => (update.default_node.is_some() || update.clear.contains(&IntegrationConnectionField::DefaultNode)).then(|| Moving::Connection(update.connection.clone())),
+        Command::GitAccountUpdate(update) => update.sign_in.is_some().then(|| Moving::GitAccount(update.git_account.clone())),
         _ => None,
     }
+}
+
+/// What `command` leaves once it moves what it may: the hub-signed profiles to
+/// settle ([`may_move`]), and what is to be wiped ([`super::renaming`]).
+pub(crate) type Leaving = (Vec<(IntegrationProfileId, bool)>, super::Renaming);
+
+/// What `command` leaves, read and noted before the record is told of it.
+/// Nothing for one that moves nothing ([`moving`]).
+pub(crate) async fn leaving(way: &WayIn, command: &Command) -> Result<Leaving, Rejected> {
+    let Some(moves) = moving(command) else { return Ok(Leaving::default()) };
+    let renaming = super::renaming(way, command).await?;
+    Ok((may_move(way, moves).await?, renaming))
 }
 
 /// The hub-signed profiles `moving` may move whose machines hold something
@@ -2533,6 +2547,10 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(Integra
                         let following = store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|p| p.node_id.is_none()).collect();
                         (Some(connection), following)
                     }
+                    None => (None, Vec::new()),
+                },
+                Moving::GitAccount(account) => match super::on_git_account(store, account)? {
+                    Some((row, connection)) => (connection, vec![row]),
                     None => (None, Vec::new()),
                 },
             };
@@ -2587,6 +2605,15 @@ pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, fields_moved: Op
         Ok(applied)
     }));
     moved.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
+}
+
+/// A Git account's change with a token pasted in it: kept, applied, and what its
+/// profile left settled ([`WayIn::keep_pasted`]), in a task of its own as
+/// [`apply_move`]'s is.
+pub(crate) async fn keep_and_move(way: &WayIn, envelope: Envelope) -> Result<Applied, Rejected> {
+    let Some(way) = way.me.get().and_then(Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+    let kept = tokio::spawn(crate::reads::built_on_heap(|| async move { way.keep_pasted(envelope).await }));
+    kept.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
 }
 
 /// What an update `applied` left: the profile whose values it changed
@@ -3762,7 +3789,7 @@ pub(crate) mod tests {
             tokio::spawn(async move { hand_over(&way, "remote_mcp:zoho-cliq:new", &to, &payload).await })
         };
         let kept = order(10_000).await.expect("handed over");
-        assert_eq!(kept.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload("at-new")) });
+        assert_eq!(kept.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload("at-new")), forge_hosts: Vec::new() });
         files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: kept.id, result: IntegrationResult::SecretsSaved { saved: v(&[ENV]) } }));
         assert_eq!(handed.await.unwrap(), Ok(()));
         assert_eq!(pay_all(&way, &old.places(), true).await, [(old.spot.clone(), Gave::Back)], "nothing is owed there now");
@@ -4886,7 +4913,7 @@ pub(crate) mod tests {
             }
             if when != "during" {
                 let handed = order(&mut machine, 10_000).await.expect("handed over");
-                assert_eq!(handed.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload) }, "{when}");
+                assert_eq!(handed.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload), forge_hosts: Vec::new() }, "{when}");
                 done(&machine, handed);
             }
             assert_eq!(using.await.unwrap(), Ok(()), "{when}");

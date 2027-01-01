@@ -11,6 +11,7 @@
 //        [--push-mode auto|hub|git]
 //        [--preflight-lookahead N | --no-preflight] [--adopt-leaf-from-c | --no-adopt-leaf-from-c]
 //        [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval 60] [--log-dir DIR] [--json]
+//        [--rotate-over 120000] [--rotate-after-hours 12] [--auto-rotate | --no-auto-rotate]
 //   node pill/scripts/pill-merge-train.mjs --self-test     (runs the offline suite)
 //   node pill/scripts/pill-merge-train.mjs --roster-guard [--base REF] [--tip REF] [--fix] [--json]
 //
@@ -118,6 +119,14 @@
 //   9. Label each merged root `status=merged, main_commit=<its merge commit>`,
 //      reply, close its item, tell the wiki which paths changed, and free the
 //      lane lock with `head=<sha>`.
+//  10. With every lock given back, look at the session of the thread that
+//      runs the train (checkDrainerSession): at --rotate-over tokens of
+//      context (default 120000) or --rotate-after-hours (default 12; 0 turns
+//      either off) its session is rotated in place with `thread.rotate`, so
+//      its next turn starts fresh. Never `thread.send` or `thread.steer`: a
+//      message could cap what the thread may push, a rotation changes nothing
+//      but its session. Best effort, never a batch's failure; a dry run or
+//      --no-auto-rotate only says it is due.
 //
 // Roster guard (--roster-guard; rosterGuard): step 5 alone, for a merge this
 // train did not make. Every lane run regenerates the roster in step 5 and
@@ -184,7 +193,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, hostname, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
@@ -340,6 +349,9 @@ export const LOCKHASH_FILE = ".merge-train-lockhash";
 /** The largest changed-files list passed inline as PILL_MERGE_TRAIN_FILES (always in PILL_MERGE_TRAIN_FILES_FILE). */
 export const INLINE_FILES_MAX = 32 * 1024;
 const LOG_TAIL_LINES = 60;
+/** --rotate-over and --rotate-after-hours: when the session of the thread running the train is due a rotation. */
+export const DEFAULT_ROTATE_OVER = 120_000;
+export const DEFAULT_ROTATE_AFTER_HOURS = 12;
 const USAGE = `usage: node pill/scripts/pill-merge-train.mjs --lane A|B|C|C-leaf [--max-batch N] [--once] [--dry-run]
        [--repo DIR] [--remote origin] [--main main] [--holder ID] [--verify] [--no-verify]
        [--verify-cmd CMD] [--reverify-on-move | --no-reverify-on-move] [--reclaim-own] [--break-stale-lock MIN]
@@ -347,6 +359,7 @@ const USAGE = `usage: node pill/scripts/pill-merge-train.mjs --lane A|B|C|C-leaf
        [--push-mode auto|hub|git]
        [--preflight-lookahead N | --no-preflight] [--adopt-leaf-from-c | --no-adopt-leaf-from-c]
        [--git-timeout SECS] [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval SECS] [--log-dir DIR] [--json]
+       [--rotate-over TOKENS] [--rotate-after-hours HOURS] [--auto-rotate | --no-auto-rotate]
 A live run needs a stable holder: --holder, PILL_MERGE_TRAIN_HOLDER or PILL_THREAD.
        node pill/scripts/pill-merge-train.mjs --roster-guard [--base REF] [--tip REF] [--fix] [--repo DIR] [--json]
 Any merge not made by a lane run (a batch stacked by hand) runs the roster guard before main-push, and the checks it lists.`;
@@ -403,6 +416,9 @@ export function parseArgs(argv) {
     guardBase: null, // null: <remote>/<main>
     guardTip: null, // null: HEAD
     guardFix: false,
+    rotateOver: null, // null: PILL_MERGE_TRAIN_ROTATE_OVER, else DEFAULT_ROTATE_OVER; 0: no token mark
+    rotateAfterHours: null, // null: PILL_MERGE_TRAIN_ROTATE_AFTER_HOURS, else DEFAULT_ROTATE_AFTER_HOURS; 0: no age mark
+    autoRotate: null, // null: on unless PILL_MERGE_TRAIN_AUTO_ROTATE=0; never in a dry run
   };
   const valued = {
     "--lane": (v) => (opts.lane = normalizeLane(v)),
@@ -430,6 +446,8 @@ export function parseArgs(argv) {
     "--lock-retries": (v) => (opts.lockRetries = int(v, "--lock-retries")),
     "--break-stale-lock": (v) => (opts.breakStaleLockMin = int(v, "--break-stale-lock")),
     "--git-timeout": (v) => (opts.gitTimeoutMs = int(v, "--git-timeout") * 1000),
+    "--rotate-over": (v) => (opts.rotateOver = nonNegative(v, "--rotate-over")),
+    "--rotate-after-hours": (v) => (opts.rotateAfterHours = nonNegative(v, "--rotate-after-hours")),
     "--base": (v) => (opts.guardBase = v),
     "--tip": (v) => (opts.guardTip = v),
   };
@@ -444,6 +462,8 @@ export function parseArgs(argv) {
     "--no-preflight": () => (opts.preflightLookahead = 0),
     "--adopt-leaf-from-c": () => (opts.adoptLeafFromC = true),
     "--no-adopt-leaf-from-c": () => (opts.adoptLeafFromC = false),
+    "--auto-rotate": () => (opts.autoRotate = true),
+    "--no-auto-rotate": () => (opts.autoRotate = false),
     "--json": () => (opts.json = true),
     "--no-warm-node-modules": () => (opts.warmNodeModules = false),
     "--self-test": () => (opts.selfTest = true),
@@ -498,6 +518,9 @@ export function parseArgs(argv) {
   if (opts.verify === null) opts.verify = !opts.dryRun;
   if (opts.boardSnapshot && !opts.dryRun) throw new UsageError("--board-snapshot is read-only: use it with --dry-run");
   if (opts.breakStaleLockMin !== null && opts.breakStaleLockMin < 1) throw new UsageError("--break-stale-lock is at least 1 minute");
+  opts.rotateOver ??= envNonNegative("PILL_MERGE_TRAIN_ROTATE_OVER", DEFAULT_ROTATE_OVER);
+  opts.rotateAfterHours ??= envNonNegative("PILL_MERGE_TRAIN_ROTATE_AFTER_HOURS", DEFAULT_ROTATE_AFTER_HOURS);
+  opts.autoRotate = !opts.dryRun && (opts.autoRotate ?? process.env.PILL_MERGE_TRAIN_AUTO_ROTATE !== "0");
   if (!opts.holder) {
     // A live run's claims must be recognisable by its next run (crash recovery), so the holder is never made up.
     if (!opts.dryRun) throw new UsageError("a live run needs a stable holder: --holder, PILL_MERGE_TRAIN_HOLDER or PILL_THREAD");
@@ -529,6 +552,18 @@ function int(value, name) {
   const n = Number.parseInt(value, 10);
   if (!Number.isFinite(n) || String(n) !== String(value).trim()) throw new UsageError(`${name} is a whole number`);
   return n;
+}
+
+function nonNegative(value, name) {
+  const word = String(value).trim();
+  if (!/^\d+(\.\d+)?$/.test(word)) throw new UsageError(`${name} is a number, 0 or more`);
+  return Number(word);
+}
+
+/** A non-negative number from the environment; unset or blank is `fallback`. */
+function envNonNegative(name, fallback) {
+  const value = process.env[name];
+  return value === undefined || value.trim() === "" ? fallback : nonNegative(value, name);
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,10 +1190,27 @@ export function commitTree(git, tree, parents, message) {
   return git(args, { input: message, env: identityEnv(git) }).trim();
 }
 
-/** Fetches `refs/heads/<name>` from the remote into a private ref; the commit, or null when the remote has no such branch. */
+/**
+ * Fetches `refs/heads/<name>` from the remote into a private ref: { sha },
+ * null when the remote has no such branch, or { retry: true, reason } when the
+ * remote never said so. A failed fetch does not: it exits 128 for a branch
+ * that is not there and for a host it cannot reach alike, so `git ls-remote
+ * --exit-code` is asked, which exits 2 for the first alone. Not thrown: a slow
+ * remote is not to stop the whole batch.
+ */
 function fetchBranch(git, remote, name, into, timeoutMs) {
-  const res = git.try(["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`], { timeoutMs });
-  return res.code === 0 ? revParse(git, into) : null;
+  const args = ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`];
+  const unanswered = (reason) => ({ sha: null, retry: true, reason });
+  let res;
+  try {
+    res = askGit(git, args, { timeoutMs });
+  } catch (err) {
+    return unanswered(err.message);
+  }
+  if (res.code === 0) return { sha: revParse(git, into) };
+  const listed = git.try(["ls-remote", "--exit-code", remote, `refs/heads/${name}`], { timeoutMs });
+  if (listed.code === 2) return { sha: null };
+  return unanswered(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
 }
 
 /** Where a root's branch is fetched to: per lane, so lanes running at once never delete each other's refs. */
@@ -1210,14 +1262,16 @@ function fetchHandoff(git, cand, { hub, lane }) {
  * head. A hub-only root (isHubHandoff) comes from `hub` (CliBoard's
  * fetchHandoff) unless its reviewed commit is here already; that commit, when
  * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
- * or { ok: false, reason, retry? }; `retry` says the hub, not the branch, is
- * why, so the root is put back to ready and never ejected.
+ * or { ok: false, reason, retry? }; `retry` says the hub, or a remote that
+ * never answered, is why and not the branch, so the root is put back to ready
+ * and never ejected.
  */
 export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 120_000, lane = null, hub = null }) {
   const labels = cand.labels || {};
   const branch = labels.branch || "";
   const notes = [];
   let unfetched = null;
+  let unanswered = null;
   if (fetch && isHubHandoff(labels)) {
     const here = /^[0-9a-f]{40}$/.test(labels.commit || "") ? revParse(git, labels.commit) : null;
     if (here) return { ok: true, sha: here, from: "commit label", notes };
@@ -1228,7 +1282,10 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     if (!labels.commit) return { ok: false, reason: got.reason, ...(got.retry ? { retry: true } : {}) };
     unfetched = got;
   }
-  const missing = (reason) => (unfetched ? { ok: false, reason: `${reason}; ${unfetched.reason}`, ...(unfetched.retry ? { retry: true } : {}) } : { ok: false, reason });
+  const missing = (reason) => {
+    const why = [unfetched, unanswered].filter(Boolean);
+    return { ok: false, reason: [reason, ...why.map((w) => w.reason)].join("; "), ...(why.some((w) => w.retry) ? { retry: true } : {}) };
+  };
   let head = null;
   let from = null;
   if (branch) {
@@ -1236,12 +1293,16 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     if (!branch.startsWith("wip/")) names.push(`wip/${branch}`);
     if (fetch) {
       for (const name of names) {
-        head = fetchBranch(git, remote, name, candidateRef(lane, cand.seq), timeoutMs);
+        const got = fetchBranch(git, remote, name, candidateRef(lane, cand.seq), timeoutMs);
+        if (got.retry) unanswered = got;
+        head = got.sha;
         if (head) {
           from = `${remote}/${name}`;
           break;
         }
       }
+      // As with a handoff: no reviewed commit to hold another head (an older local one, the other name's) to.
+      if (unanswered && !labels.commit) return { ok: false, retry: true, reason: `branch ${branch} was not fetched: ${unanswered.reason}` };
     }
     if (!head) {
       for (const ref of [`refs/heads/${branch}`, ...names.map((n) => `refs/remotes/${remote}/${n}`)]) {
@@ -1367,9 +1428,31 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   return { tip, merged, ejected, waiting, rosterConflict };
 }
 
-/** Whether `treeish` has `path`. Throws when git never answered (askGit). */
+/**
+ * What `git ls-tree` lists for `path` in `treeish`, as { type, name }: its own
+ * entry, or with a trailing "/" what is in that folder. None when it is not
+ * there. Throws when git fails in any way: ls-tree exits 0 for a path that is
+ * not there, where cat-file exits 128 for that and for a repository it cannot
+ * read alike.
+ */
+function treeEntries(git, treeish, path) {
+  const at = normalize(path);
+  if (isAbsolute(at) || at === ".." || at.startsWith("../")) return []; // in no tree, and ls-tree fails on it
+  const args = ["ls-tree", "-z", "--full-tree", treeish, "--", at];
+  const res = askGit(git, args, { env: { GIT_LITERAL_PATHSPECS: "1" } });
+  if (res.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
+  return res.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      return { type: line.slice(0, tab).split(" ")[1], name: line.slice(tab + 1) };
+    });
+}
+
+/** Whether `treeish` has `path`. Throws when git fails (treeEntries). */
 export function hasPath(git, treeish, path) {
-  return askGit(git, ["cat-file", "-e", `${treeish}:${path}`]).code === 0;
+  return treeEntries(git, treeish, path).length > 0;
 }
 
 /** `tree` with `path` as it is in `from` (or without it when `from` has none), via a private index. */
@@ -3442,14 +3525,25 @@ export function makeVerifier({ git, worktree, opts, log }) {
 
 /**
  * The `fs` planVerification reads, over a commit's tree (no checkout). Each
- * read throws when git never answered (askGit): a file taken for missing drops
- * its check from the plan, and a red branch could merge with it never run.
+ * read throws when git fails (treeEntries): a file taken for missing drops its
+ * check from the plan, and a red branch could merge with it never run.
  */
 export function gitTreeFs(git, rev) {
   const lists = new Map();
-  const blob = (p) => {
-    const res = askGit(git, ["cat-file", "blob", `${rev}:${p}`]);
-    return res.code === 0 ? res.stdout : null;
+  /** What is in folder `dir`: name -> type. */
+  const list = (dir) => {
+    if (!lists.has(dir)) lists.set(dir, new Map(treeEntries(git, rev, dir === "." ? dir : `${dir}/`).map((e) => [basename(e.name), e.type])));
+    return lists.get(dir);
+  };
+  const blob = (path) => {
+    const p = normalize(path);
+    if (p.endsWith("/")) return null; // names a folder, as it does in a checkout, even where a file has that name
+    const args = ["cat-file", "blob", `${rev}:${p}`];
+    const res = askGit(git, args);
+    if (res.code === 0) return res.stdout;
+    // No file there, or a git that failed: its folder says which (most often listed already, or about to be).
+    if (list(dirname(p)).get(basename(p)) === "blob") throw new Error(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
+    return null;
   };
   return {
     exists: (p) => hasPath(git, rev, p),
@@ -3463,14 +3557,7 @@ export function gitTreeFs(git, rev) {
         return null;
       }
     },
-    listDir: (p) => {
-      const dir = !p || p === "." ? "" : p.replace(/\/+$/, "");
-      if (!lists.has(dir)) {
-        const res = askGit(git, ["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
-        lists.set(dir, res.code === 0 ? res.stdout.split("\n").filter(Boolean).sort() : []);
-      }
-      return lists.get(dir).slice();
-    },
+    listDir: (p) => [...list(normalize(p || ".").replace(/(.)\/+$/, "$1")).keys()].sort(),
   };
 }
 
@@ -4448,6 +4535,20 @@ export class CliBoard {
     }
     return errors.length ? { ok: false, released, error: errors.join("; ") } : { ok: true, released };
   }
+  /** A thread's row (`record.rows` collection `threads`), or null. */
+  readThread(threadId) {
+    return this.rows({ collection: "threads", id: threadId, view: "full" }).find((r) => r?.id === threadId) || null;
+  }
+  /**
+   * Asks for a thread's session to be rotated in place (`thread.rotate`): it
+   * keeps its id, and its next turn starts a fresh session told `handoff`
+   * (the hub keeps at most 2000 characters). Nothing running is stopped.
+   * Never `thread.send` or `thread.steer`, which could cap what it may push.
+   */
+  rotateThread(threadId, { includeRecent = true, handoff = null } = {}) {
+    const answer = this.#cmd("thread.rotate", { thread: threadId, include_recent: includeRecent, ...(handoff ? { handoff } : {}) });
+    return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
+  }
   /** Starts a job (`pill-hub cmd job.start`): { ok, job } or { ok: false, error }. */
   startJob({ thread, command, sandbox = null, notifyOnEnd = false }) {
     const args = { thread, command, notify_on_end: notifyOnEnd };
@@ -4760,7 +4861,8 @@ export function runBatch(opts, deps) {
   const back = (cand) => (cand.adopted ? { set: { lane: cand.adoptedFrom || "C" }, unset: ["adopted_from"] } : { set: {}, unset: [] });
 
   // As it is configured, not as `insteadOf` rewrites it (a mirror's path names no repository).
-  const repo = repoOfUrl(git.try(["config", "--get", `remote.${opts.remote}.url`]).stdout);
+  // Thrown when git never answered: taken for a checkout that names none, another repository's root would be ejected.
+  const repo = repoOfUrl(askGit(git, ["config", "--get", `remote.${opts.remote}.url`]).stdout);
   let ready = [];
   let batch = [];
   const select = () => {
@@ -5385,6 +5487,53 @@ function ejectBody(entry, e) {
 }
 
 // ---------------------------------------------------------------------------
+// The drainer's own session
+
+const THREAD_ID = /^thr_[0-9A-HJKMNP-TV-Z]+$/i;
+
+/** The thread whose session runs the train: PILL_THREAD, else the holder when it is a thread's id, else null. */
+export function drainerThread(holder, env = process.env) {
+  return [env.PILL_THREAD, holder].find((id) => THREAD_ID.test(id || "")) || null;
+}
+
+/**
+ * Whether the session of the thread running the train is due a rotation, and
+ * (`autoRotate`, no dry run, none pending) asks for it: `context.used` at
+ * `rotateOver` tokens, or the session `rotateAfterHours` old; 0 turns either
+ * off. Called between batches, with no lock held. Returns what
+ * `summary.session` says, or null when there is nothing to look at (no thread
+ * id, both marks off, a board that reads no threads). Never throws: a hub
+ * that cannot be read or refuses is `error`.
+ */
+export function checkDrainerSession({ board, threadId, lane, head = null, mergedCount = 0, rotateOver = DEFAULT_ROTATE_OVER, rotateAfterHours = DEFAULT_ROTATE_AFTER_HOURS, autoRotate = false, dryRun = false, now = Date.now(), log = () => {} }) {
+  if (!THREAD_ID.test(threadId || "") || !(rotateOver > 0 || rotateAfterHours > 0) || typeof board?.readThread !== "function") return null;
+  const session = { thread: threadId, context_used: null, session_age_hours: null, rotate_recommended: false, already_pending: false, rotated: false, reason: null };
+  try {
+    const row = board.readThread(threadId);
+    // The record flattens a thread's rotation state into its row (proto rows.rs `Thread::rotation`); nested is read too.
+    const startedAt = row?.session_started_at ?? row?.rotation?.session_started_at ?? row?.running_since ?? null;
+    const ageMs = Number.isFinite(startedAt) ? now - startedAt : null;
+    session.context_used = row?.context?.used ?? null;
+    session.session_age_hours = ageMs === null ? null : Math.floor(ageMs / 36_000) / 100;
+    session.already_pending = Boolean(row?.rotation_pending ?? row?.rotation?.rotation_pending);
+    const overTokens = rotateOver > 0 && Number.isFinite(session.context_used) && session.context_used >= rotateOver;
+    const overAge = rotateAfterHours > 0 && ageMs !== null && ageMs >= rotateAfterHours * 3_600_000;
+    session.rotate_recommended = overTokens || overAge;
+    if (!session.rotate_recommended) return session;
+    session.reason = [overTokens && `context_used ${session.context_used} >= ${rotateOver}`, overAge && `session_age_hours ${session.session_age_hours} >= ${rotateAfterHours}`].filter(Boolean).join(", ");
+    if (session.already_pending || !autoRotate || dryRun) return session;
+    const handoff = `pill-merge-train, lane ${lane}: the last batch merged ${mergedCount}; main head ${head || "not read"}. Session rotated between batches (${session.reason}). Next: go on draining lane ${lane} of waves/merges.`;
+    const res = board.rotateThread(threadId, { includeRecent: true, handoff });
+    session.rotated = res?.ok === true;
+    if (!session.rotated) session.error = res?.error || "thread.rotate gave no answer";
+  } catch (err) {
+    session.error = err?.message || String(err);
+  }
+  if (session.error) log(`session of ${threadId}: ${session.error}`);
+  return session;
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 
 function main(argv) {
@@ -5461,6 +5610,20 @@ function main(argv) {
       backoff(`error:${err.message}`);
       continue;
     }
+    // Every lock is given back by now: the thread's own session may be rotated.
+    const session = checkDrainerSession({
+      board,
+      threadId: drainerThread(opts.holder),
+      lane: opts.lane,
+      head: summary.head || summary.base,
+      mergedCount: summary.merged.length,
+      rotateOver: opts.rotateOver,
+      rotateAfterHours: opts.rotateAfterHours,
+      autoRotate: opts.autoRotate,
+      dryRun: opts.dryRun,
+      log,
+    });
+    if (session) summary.session = session;
     process.stdout.write(`${opts.json ? JSON.stringify(summary) : humanSummary(summary)}\n`);
     const stopped = ["base-red", "infra-error", "main-busy", "ai-attribution"].includes(summary.status);
     if (opts.once || opts.dryRun) return stopped ? 1 : summary.status === "lock-busy" ? 3 : 0;
@@ -5517,6 +5680,11 @@ export function humanSummary(s) {
   }
   if (s.plan) lines.push(`  verification plan: ${s.plan.length ? s.plan.join("; ") : "(nothing to check)"}`);
   if (s.lockHolder) lines.push(`  lane lock held by ${s.lockHolder}`);
+  if (s.session?.rotate_recommended || s.session?.rotated) {
+    const { thread, rotated, already_pending: pending, reason, error } = s.session;
+    const said = rotated ? "rotation asked for, its next turn starts fresh" : pending ? "rotation already pending" : "rotation recommended";
+    lines.push(`  session ${thread}: ${said} (${reason})${error ? `; not rotated: ${String(error).replace(/\s+/g, " ")}` : ""}`);
+  }
   return lines.join("\n");
 }
 

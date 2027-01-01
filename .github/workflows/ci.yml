@@ -7,21 +7,27 @@
 # Boat CI (boat-small, boat, boat-large) and spend no Actions minutes; the
 # switch needs no edit when the repository goes public. Boat CI (stock
 # Ubuntu 24.04, billed per second) always runs the full pill/ workspace
-# suite (boat-large: 8 vCPU, 16 GB), which outgrows a hosted runner. Each
+# suite, which outgrows a hosted runner: pill-hub's unit tests on boat-xlarge
+# (16 vCPU, 32 GB), its integration tests and the rest on a boat-large each
+# (8 vCPU, 16 GB), at the 3 cargo jobs that memory holds. Each
 # job installs what its image lacks through pill/scripts/ci/ (and
 # pill/scripts/boat-rust-tools.sh), the same on both.
 #
 # - rust-workspace (Boat): the pill/ workspace's tests under cargo-nextest
-#   (profile `boat`, pill/.config/nextest.toml), then its doc tests, then
-#   pill/tear-hosts (a workspace of its own) type-checked, the hub's gateway
-#   end-to-end tests with the real `pill-gateway`, and the hub's tests with
-#   the real `pill-node` (pill/scripts/ci/real-node-tests.sh). On main, a pull
-#   request from a branch of this repository opened by a person, and by
-#   hand.
+#   (profile `boat`, pill/.config/nextest.toml) but pill-hub's, then its doc
+#   tests, then pill/tear-hosts (a workspace of its own) type-checked, the
+#   hub's gateway end-to-end tests with the real `pill-gateway`, and the
+#   hub's tests with the real `pill-node`
+#   (pill/scripts/ci/real-node-tests.sh). On main, a pull request from a
+#   branch of this repository opened by a person, and by hand.
+# - rust-hub-unit (Boat): pill-hub's unit tests, whenever rust-workspace
+#   runs. The one rustc that compiles them needs more than boat-large has.
+# - rust-hub-integration (Boat): pill-hub's other integration tests, whenever
+#   rust-workspace runs: in one job the two would take some two hours.
 # - rust-workspace-basic (hosted): a fork's or a bot's pull request, in its
 #   place: the whole workspace type-checked (every target), every crate's
 #   library unit tests under nextest, and pill/tear-hosts type-checked.
-# - rust-workspace-gate, "Rust workspace": passes when the one of those two
+# - rust-workspace-gate, "Rust workspace": passes when those of the four
 #   that this run needs passed. The single check a ruleset requires, for
 #   every pull request alike.
 # - rust-node: pill-node's own workspace (pill/crates/node), then its
@@ -54,7 +60,7 @@
 # allowlist (never --anyone), whatever a workflow file says. A fork's pull
 # request runs the fork's own copy of this file, so the `if:` guards here
 # are no security boundary. They exist so an honest fork's or bot's pull
-# request skips the Boat job cleanly (and runs rust-workspace-basic)
+# request skips the Boat jobs cleanly (and runs rust-workspace-basic)
 # instead of waiting a day on a runner Boat will refuse. A pull request is
 # sent to Boat only if its head repository is this one (a deleted fork's is
 # null, so it is not) and its author is not a bot (Dependabot's pull
@@ -127,7 +133,11 @@ jobs:
     # instead: Boat would refuse them (see the header).
     if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
     runs-on: boat-large
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      # pill-hub's library (pill-plugin's tests link it) is one rustc of some
+      # 9 GB: beside more than two others it does not fit in 16.
+      CARGO_BUILD_JOBS: "3"
     defaults:
       run:
         working-directory: pill
@@ -154,13 +164,14 @@ jobs:
           if [ -r "$limit" ] && [ "$(cat "$limit")" = 1 ]; then
             sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - name: Tests
+      # pill-hub's are rust-hub-unit's and rust-hub-integration's.
+      - name: Tests (every crate but pill-hub)
         env:
           # Failed, never passed over, where none can be made.
           PILL_REQUIRE_MOUNT_TESTS: "1"
           # Nor where a browser cannot be held, as in rust-node.
           PILL_REMOTE_BROWSER_REQUIRED: "1"
-        run: cargo nextest run --locked --profile boat
+        run: cargo nextest run --locked --profile boat --workspace --exclude pill-hub
       - name: Doc tests
         run: cargo test --doc --locked
       # What a release builds by itself (-p), checked by itself: a test build
@@ -176,7 +187,7 @@ jobs:
       - name: Tear hosts check (isolated)
         run: cargo check --locked --manifest-path tear-hosts/Cargo.toml
       # The real `pill-gateway`, started by the real hub
-      # (crates/hub/tests/gateway.rs). Ignored in the run above: the test
+      # (crates/hub/tests/gateway.rs). Ignored in rust-hub-integration: the test
       # needs the gateway's program built beside the hub's, which nextest
       # does not build. One at a time, as each starts its own hub and gateway.
       - name: Gateway end-to-end (real pill-gateway)
@@ -185,7 +196,7 @@ jobs:
           cargo build --locked -p pill-gateway
           cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1
       # The real `pill-node`, started by the real hub: the hub's tests ignored
-      # above for want of PILL_NODE_BIN. Run whatever the steps before it
+      # there for want of PILL_NODE_BIN. Run whatever the steps before it
       # said: skipped behind another's red, one gone stale would not be seen.
       - name: Hub with the real pill-node
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
@@ -197,6 +208,82 @@ jobs:
           path: |
             pill/target/nextest/boat/junit.xml
             pill/target/nextest/real-node/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # pill-hub's unit tests (its library's and its program's), on a runner of
+  # their own: the one rustc that compiles the library's was killed out of
+  # memory on boat-large's 16 GB at any CARGO_BUILD_JOBS, and took the whole
+  # of rust-workspace with it. Nothing else here needs the size.
+  rust-hub-unit:
+    name: pill-hub unit tests (nextest)
+    # rust-workspace's own condition.
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: boat-xlarge
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash scripts/ci/setup-rust.sh
+      - name: mold and cargo-nextest
+        run: |
+          set -euo pipefail
+          bash scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: Unit tests
+        run: sh scripts/boat-hub-tests.sh --lib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nextest-junit-hub-unit
+          path: pill/target/nextest/boat/junit*.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # pill-hub's integration tests, built and run a batch at a time as
+  # green-main-watch.mjs does, after the programs they start and the hub's
+  # examples (only compiled).
+  rust-hub-integration:
+    name: pill-hub integration tests (nextest)
+    # rust-workspace's own condition.
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: boat-large
+    # Took 72 minutes on a sandbox of this size.
+    timeout-minutes: 120
+    env:
+      # As in rust-workspace. Kept by the script, and by the second hub that
+      # crates/hub/tests/upgrade.rs builds while other tests run.
+      CARGO_BUILD_JOBS: "3"
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash scripts/ci/setup-rust.sh
+      - name: mold and cargo-nextest
+        run: |
+          set -euo pipefail
+          bash scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: Integration tests
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile test -p pill-gateway -p pill-watchdog
+          cargo build --locked --profile test -p pill-hub --examples
+          sh scripts/boat-hub-tests.sh --tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nextest-junit-hub-integration
+          path: pill/target/nextest/boat/junit*.xml
           if-no-files-found: ignore
           retention-days: 7
 
@@ -250,41 +337,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The one required check for the pill/ workspace: whichever of
-  # rust-workspace (Boat) and rust-workspace-basic (a fork's or a bot's pull
-  # request) this run needs must have passed, and the other must not have
-  # failed. USE_BASIC_CHECK is rust-workspace-basic's own condition. Every
+  # The one required check for the pill/ workspace: whichever this run needs,
+  # rust-workspace, rust-hub-unit and rust-hub-integration (Boat) or
+  # rust-workspace-basic (a fork's or a bot's pull request), must have passed,
+  # and the other side must not have failed. USE_BASIC_CHECK is rust-workspace-basic's own condition. Every
   # value reaches the script through env, never spliced into it. Keep
   # `if: always()`: with `!cancelled()` a cancelled run would skip this job,
   # and a skipped required check counts as passed.
   rust-workspace-gate:
     name: Rust workspace
-    needs: [rust-workspace, rust-workspace-basic]
+    needs: [rust-workspace, rust-hub-unit, rust-hub-integration, rust-workspace-basic]
     if: always()
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       USE_BASIC_CHECK: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.type == 'Bot') }}
       FULL_RESULT: ${{ needs.rust-workspace.result }}
+      HUB_UNIT_RESULT: ${{ needs.rust-hub-unit.result }}
+      HUB_INTEGRATION_RESULT: ${{ needs.rust-hub-integration.result }}
       BASIC_RESULT: ${{ needs.rust-workspace-basic.result }}
     steps:
-      - name: The expected job passed
+      - name: The expected jobs passed
         run: |
           set -euo pipefail
-          echo "fork or bot pull request (basic check): $USE_BASIC_CHECK; rust-workspace: $FULL_RESULT; rust-workspace-basic: $BASIC_RESULT"
-          if [ "$USE_BASIC_CHECK" = true ]; then
-            want=rust-workspace-basic; got="$BASIC_RESULT"; other=rust-workspace; other_got="$FULL_RESULT"
-          else
-            want=rust-workspace; got="$FULL_RESULT"; other=rust-workspace-basic; other_got="$BASIC_RESULT"
-          fi
-          if [ "$got" != success ]; then
-            echo "::error::$want is the check this run needs, and it ended $got"
-            exit 1
-          fi
-          case "$other_got" in
-            failure | cancelled) echo "::error::$other ended $other_got"; exit 1 ;;
-          esac
-          echo "$want passed"
+          echo "fork or bot pull request (basic check): $USE_BASIC_CHECK; rust-workspace: $FULL_RESULT; rust-hub-unit: $HUB_UNIT_RESULT; rust-hub-integration: $HUB_INTEGRATION_RESULT; rust-workspace-basic: $BASIC_RESULT"
+          full="rust-workspace=$FULL_RESULT rust-hub-unit=$HUB_UNIT_RESULT rust-hub-integration=$HUB_INTEGRATION_RESULT"
+          basic="rust-workspace-basic=$BASIC_RESULT"
+          if [ "$USE_BASIC_CHECK" = true ]; then want=$basic other=$full; else want=$full other=$basic; fi
+          red=0
+          for job in $want; do
+            if [ "${job#*=}" != success ]; then
+              echo "::error::${job%%=*} is a check this run needs, and it ended ${job#*=}"
+              red=1
+            fi
+          done
+          for job in $other; do
+            case "${job#*=}" in
+              failure | cancelled) echo "::error::${job%%=*} ended ${job#*=}"; red=1 ;;
+            esac
+          done
+          [ "$red" = 0 ] || exit 1
+          echo "passed: $want"
 
   rust-node:
     name: pill-node workspace

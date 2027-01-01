@@ -2574,6 +2574,19 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     // Its profile is made for it, at an address of one's own.
     let account = client.created("git_account.add", json!({ "forge": "forgejo", "host": "git.example.org", "login": "old", "sign_in": cli }));
     let mine = client.created("git_account.add", json!({ "forge": "github", "login": "mine", "sign_in": cli }));
+    // One joined to a profile its owner had already, and one whose profile is
+    // gone.
+    let own = client.created("integration.profile_add", json!({ "integration_id": "forgejo", "name": "Own", "account_label": "joined", "fields": { "server": "https://forge.example.net" } }));
+    let joined = client.created("git_account.add", json!({ "forge": "forgejo", "host": "forge.example.net", "login": "joined", "sign_in": cli }));
+    let loose = client.created("git_account.add", json!({ "forge": "forgejo", "host": "git.example.net", "login": "loose", "sign_in": cli }));
+    let profile_of = |client: &mut Client, account: &str| {
+        let rows = client.get("rows", json!({ "kind": "integration_profile" }));
+        rows.as_array().unwrap().iter().find(|row| row["row"]["git_config"]["legacy_git_account"] == account).map(|row| row["row"]["id"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(profile_of(&mut client, &joined).as_ref(), Some(&own), "the premise: joined to the owner's own");
+    let made = profile_of(&mut client, &loose).expect("the profile made for it");
+    client.done("integration.profile_remove", json!({ "profile": made }));
+    assert_eq!(profile_of(&mut client, &loose), None, "the premise: with no profile");
     let project = client.created("project.create", json!({ "name": "Film" }));
     let connected = |client: &mut Client, id: &str| {
         let rows = client.get("rows", json!({ "kind": "integration_connection" }));
@@ -2621,6 +2634,9 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
         ("integration.profile_remove", json!({ "profile": lab })),
         ("integration.disconnect", json!({ "connection": labs })),
         ("git_account.remove", json!({ "git_account": account })),
+        // Its owner's own profile stays, and may lose the address the account
+        // gave it.
+        ("git_account.remove", json!({ "git_account": joined })),
     ];
     let given = |client: &mut Client| client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(&project);
     assert!(!given(&mut client), "the premise: the project is given none");
@@ -2636,6 +2652,8 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     client.done("integration.profile_remove", json!({ "profile": other }));
     client.done("integration.disconnect", json!({ "connection": vercel }));
     assert!(connected(&mut client, "vercel").is_none(), "one that is no forge is the local key's to end");
+    client.done("git_account.remove", json!({ "git_account": loose }));
+    assert!(!client.get("rows", json!({ "kind": "git_account" })).to_string().contains(&loose), "nor is an account no profile came from held");
 
     // A paired device is held from none of it.
     for (name, args) in &held {
@@ -2647,6 +2665,6 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     assert_eq!((&row["row"]["slug"], &row["row"]["host"]), (&json!("was-work"), &json!(elsewhere)), "moved from a paired device");
     assert!(connected(&mut client, "gitlab").is_none(), "disconnected from a paired device");
     let accounts = client.get("rows", json!({ "kind": "git_account" }));
-    assert!(!accounts.to_string().contains(&account), "removed from a paired device: {accounts}");
+    assert!(!accounts.to_string().contains(&account) && !accounts.to_string().contains(&joined), "removed from a paired device: {accounts}");
     assert!(given(&mut client), "a Git account given to a project gives it the integration: from a paired device it is");
 }

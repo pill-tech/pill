@@ -4573,7 +4573,7 @@ rl.on("line", (line) => {
         let check = begin();
         renewing().await;
         let began = Instant::now();
-        let kept = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: pill_proto::integrations_exec::SecretMap([("EX_KEY".to_owned(), "synthetic".to_owned())].into()) }).await;
+        let kept = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: pill_proto::integrations_exec::SecretMap([("EX_KEY".to_owned(), "synthetic".to_owned())].into()), forge_hosts: Vec::new() }).await;
         assert!(!matches!(kept, IntegrationResult::Refused { .. }), "{kept:?}");
         quick(began);
         assert_eq!(check.await.unwrap(), IntegrationResult::Probed { found: true, ok: true, reason: None });

@@ -30,8 +30,10 @@ html[data-u-at="phone"] .us-root .us-row-l>.us-side-ic.ic-hm{width:16px;height:1
 :is(.col,.srl) li>.row.nvw>:is(.rc,.np){grid-column:4}
 .row:is(:hover,[aria-current=true])>.nvi{color:var(--text)}
 .cl-h .hf>.nvi{width:16px;height:16px;margin-block:0;margin-inline:1px 2px;color:inherit}
-/* High Contrast: a place's icon in the ink of the words beside it. An `<svg>` with a colour of its own keeps it there. */
-@media (forced-colors:active){.row.nvw>.nvi{color:inherit!important}}
+/* High Contrast: an icon in the ink of the words beside it. An `<svg>` keeps a colour of its own there, the theme's grey, so
+   that grey is its parent's ink: every icon the sprite draws and a harness's mark, whatever its class. One given the system's
+   own colour keeps it, and so does a fault its red: nothing else may say it. */
+@media (forced-colors:active){svg:is(.pg,:has(>use)){--text:currentcolor;--text-2:currentcolor;--u-text:currentcolor;--u-text-2:currentcolor;--u-text-3:currentcolor}}
 /* A touch column beside a page has no room for a section's icon and its whole word: the word stays. */
 @media (pointer:coarse) and (min-width:601px){.cl-h .hf>.nvi{display:none}}
 .u-empty>.u-ic.ic-hm{width:48px;height:48px;margin-inline-start:-6px;color:var(--u-text);--ic-back:.4;--ic-dose:currentColor}

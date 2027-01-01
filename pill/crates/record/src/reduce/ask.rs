@@ -5604,7 +5604,7 @@ pub(crate) fn post_notice(
     // (`rule-use:`, `routine-failing:`) is listed in the Inbox and stays
     // (`Notice::for_member`). Its project and thread keep it within the
     // work it is about.
-    put_notice(ctx, Actor::Hub, id, text, key, project, thread, Vec::new(), 0).map(Some)
+    put_notice(ctx, Actor::Hub, id, text, key, project, thread, Vec::new(), 0, false).map(Some)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5620,6 +5620,10 @@ fn put_notice(
     // How many deliverables it is posted with, which its caller pins in
     // this same step (`deliverable::write_pin`).
     pinned: u32,
+    // Its poster, a helper outside projects, named no project: `project` is
+    // the one over it. Said in the event alone, for a later pin of the
+    // helper's own files (`deliverable::leaves_project`).
+    from_parent: bool,
 ) -> R<Notice> {
     let id = ctx.new_id(RowKind::Notice, &id)?;
     // The hub's own for the member (`rule-use:`, `routine-failing:`,
@@ -5644,11 +5648,11 @@ fn put_notice(
         created_rev: Revision::ZERO,
     };
     ctx.put(&mut notice)?;
-    ctx.emit(
-        EventKind::NoticePosted,
-        ctx::row_ref(&notice),
-        json!({ "key": notice.key }),
-    );
+    let mut detail = json!({ "key": notice.key });
+    if from_parent {
+        detail[deliverable::PROJECT_FROM_PARENT] = json!(true);
+    }
+    ctx.emit(EventKind::NoticePosted, ctx::row_ref(&notice), detail);
     Ok(notice)
 }
 
@@ -5719,7 +5723,7 @@ fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
     // Its page, where the notice can carry it: never a reason to lose the word.
     let page = approval_url.iter().map(|url| ReviewLink { url: url.clone(), title: "Open in Link".to_owned(), note: String::new() }).collect::<Vec<_>>();
     let links = notice_links(&page).unwrap_or_default();
-    put_notice(ctx, Actor::Hub, None, &text, Some(key), ask.project.clone(), ask.thread.clone(), links, 0)?;
+    put_notice(ctx, Actor::Hub, None, &text, Some(key), ask.project.clone(), ask.thread.clone(), links, 0, false)?;
     Ok(())
 }
 
@@ -5873,12 +5877,19 @@ pub(crate) fn notice_post(ctx: &mut Ctx, a: &NoticePost) -> R<Output> {
     // that project's (`deliverable::who`), and its own are of no project,
     // so in it neither could go. The hub reads the same project before it
     // makes a file's first revision (`initial_revisions_wanted`): one
-    // changed without the other pins a file at no revision.
+    // changed without the other pins a file at no revision. That it was the
+    // project over it is kept with the post (`from_parent`): its own files
+    // pinned on it later take it out of that project, as brought with it.
+    let mut from_parent = false;
     let notice_project = match (&a.project, from.thread()) {
         (Some(project), _) => Some(project.clone()),
         (None, Some(thread)) => match ctx.get::<Thread>(thread.as_str())? {
             Some(row) if row.project.is_some() || !a.deliverables.is_empty() => row.project,
-            Some(row) => super::reach::reaching(ctx, &row)?.own.project,
+            Some(row) => {
+                let over = super::reach::reaching(ctx, &row)?.own.project;
+                from_parent = over.is_some();
+                over
+            }
             None => None,
         },
         (None, None) => None,
@@ -5905,6 +5916,7 @@ pub(crate) fn notice_post(ctx: &mut Ctx, a: &NoticePost) -> R<Output> {
         a.thread.clone(),
         links,
         deliverable::pins_count(&pinned),
+        from_parent,
     )?;
     if !pinned.is_empty() {
         deliverable::write_pin(ctx, PinSubject::Notice { notice: notice.id.clone() }, pin_project, pinned)?;

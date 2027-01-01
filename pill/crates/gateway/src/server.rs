@@ -816,7 +816,7 @@ pub(crate) struct Core {
     pub config: Config,
     pub hub: Hub,
     pub formats: Vec<Arc<dyn Format>>,
-    pub keeper: Keeper,
+    pub keeper: Arc<Keeper>,
     pub watch: Arc<Watch>,
     pub ledger: Ledger,
     pub board: Board,
@@ -1013,7 +1013,7 @@ impl Gateway {
         let tls = upstream::tls(&config.trusted_certificates)?;
         let prober = crate::reprobe::client(&tls, config.waits.connect());
         let core = Arc::new(Core {
-            keeper: Keeper::new(hub.credentials.clone()),
+            keeper: Arc::new(Keeper::new(hub.credentials.clone())),
             formats: format::all(),
             watch: watch.clone(),
             ledger,
@@ -1029,6 +1029,14 @@ impl Gateway {
             config,
             hub,
         });
+        // What is held for an account goes as soon as the hub says it is
+        // gone or has moved, with no request needed to see it so.
+        let keeper = Arc::downgrade(&core.keeper);
+        core.hub.accounts.on_copy(Box::new(move |accounts| {
+            if let Some(keeper) = keeper.upgrade() {
+                keeper.keep_only(accounts);
+            }
+        }));
 
         let for_workers = core.clone();
         watch.seat_workers(worker_count, |id| start_worker(for_workers.clone(), id));

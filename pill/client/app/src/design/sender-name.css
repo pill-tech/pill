@@ -95,7 +95,9 @@ html[data-u-at="phone"] .sn-in.sn-in{font:var(--t-name) !important}
 html[data-u-at="phone"] .sn-x.sn-x{width:44px;height:44px}
 html[data-u-at="phone"] :is(.atmh>.sn-e,.s10k .rn>.by.by-sn:has(>.sn-e)){margin-block-end:0}
 
-/* Forced colours draw every ground in one: there the field and its buttons are told by a border, a finger's too. */
+/* Forced colours draw every ground in one: there the field has an edge inside its fill, 2px in the selection's colour while
+   it is typed in, as every field; Save is a button as the others are (forms.css). */
 @media (forced-colors:active){
-  html .sn-in.sn-in.sn-in,html .sn-s.sn-s.sn-s{border:1px solid CanvasText}
+  .sn-in{--text-2:GrayText;--u-text-2:GrayText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
+  .sn-in:focus-visible{--_fw:2px;--_fl:Highlight}
 }

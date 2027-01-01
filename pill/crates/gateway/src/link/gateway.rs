@@ -20,7 +20,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ use super::{
 };
 use crate::hub::{
     AccountView, Accounts, Arriving, Away, Binding, Credential, CredentialError, Credentials, Fut,
-    Hub, Learned, ModelState, Reports, RequestRecord, Seat, Secret, Secrets, Threads, Usage, Whose,
+    Hub, Learned, ModelState, OnCopy, Reports, RequestRecord, Seat, Secret, Secrets, Threads, Usage, Whose,
     WAKE_WAIT,
 };
 
@@ -491,6 +491,9 @@ struct Shared {
     refusal: Mutex<Option<String>>,
     /// Told when the hub's first welcome has come.
     first: (Mutex<bool>, Condvar),
+    /// Told of each copy of the accounts as it is taken
+    /// ([`Accounts::on_copy`]), with the state locked, so in their order.
+    on_copy: OnceLock<OnCopy>,
 }
 
 /// The gateway's end of the link. Dropping it ends the link.
@@ -560,6 +563,7 @@ impl GatewayLink {
             not_known: AtomicU64::new(0),
             refusal: Mutex::new(None),
             first: (Mutex::new(false), Condvar::new()),
+            on_copy: OnceLock::new(),
             settings,
         });
         shared.take_back(left);
@@ -1012,6 +1016,9 @@ impl Shared {
             }
         }
         state.accounts = accounts.into();
+        if let Some(told) = self.on_copy.get() {
+            told(&state.accounts);
+        }
     }
 
     /// Takes the hub's word on one token. Gives what it now is.
@@ -1598,6 +1605,11 @@ impl Accounts for Asked {
         });
         Box::pin(std::future::ready(()))
     }
+
+    fn on_copy(&self, told: OnCopy) {
+        // One gateway to a link, which says so once, as it starts.
+        let _ = self.0.on_copy.set(told);
+    }
 }
 
 const AWAY: &str = "the hub cannot be asked for it now";
@@ -1607,7 +1619,7 @@ impl Credentials for Asked {
         &'a self,
         account: &'a AccountView,
     ) -> Fut<'a, Result<Credential, CredentialError>> {
-        Box::pin(self.credential(&account.name, None))
+        Box::pin(self.credential(account, None))
     }
 
     fn refresh<'a>(
@@ -1615,20 +1627,21 @@ impl Credentials for Asked {
         account: &'a AccountView,
         stale: &'a Credential,
     ) -> Fut<'a, Result<Credential, CredentialError>> {
-        Box::pin(self.credential(&account.name, Some(stale.version)))
+        Box::pin(self.credential(account, Some(stale.version)))
     }
 }
 
 impl Asked {
     async fn credential(
         &self,
-        account: &str,
+        account: &AccountView,
         stale: Option<u64>,
     ) -> Result<Credential, CredentialError> {
         let question = |id| ToHub::Credential {
             id,
-            account: account.to_owned(),
+            account: account.name.clone(),
             stale,
+            address: Some(account.address.clone()),
         };
         match self.0.ask_credential(question).await {
             Some(Answer::Credential(Ok(credential))) => Ok(credential.credential()),

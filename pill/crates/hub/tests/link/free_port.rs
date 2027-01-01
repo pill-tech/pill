@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::ports::{free_in_by, probe, probe_timeout, MANY_PORTS, PROBE_TIMEOUT};
+use common::ports::{claimed, free_in, free_in_by, probe, probe_timeout, MANY_PORTS, PROBE_TIMEOUT};
 use common::{fixed_ports, free_port, ports_below, scratch_root};
 
 /// A port a test gives is never one the system hands to `:0` binds and
@@ -22,6 +22,53 @@ fn a_free_port_is_given_once_and_never_from_the_ephemeral_range() {
     // What the system picks for `:0` lies outside them.
     let picked = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     assert!(!ports.contains(&picked), "the system picked {picked}, inside {ports:?}");
+}
+
+/// A port another test process was given is passed over, though nothing
+/// listens on it: that process has not bound it yet, or has let go of it to
+/// bind it again. The other process is this test run again, holding the port
+/// until its input ends.
+#[test]
+fn a_port_another_test_process_was_given_is_passed_over() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::AtomicU64;
+    const HOLD: &str = "PILL_TEST_HOLD_PORT";
+    if let Ok(port) = std::env::var(HOLD) {
+        println!("claimed={}", claimed(port.parse().unwrap()));
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        return;
+    }
+    // Counted apart from the ports the other tests here are given.
+    let (ports, from) = (fixed_ports(), u64::from(std::process::id()));
+    let looked_from = AtomicU64::new(u64::from(ports.end - ports.start) / 2);
+    let next = || free_in_by(ports.clone(), from, &looked_from, common::ports::has_ipv6_loopback(), probe);
+    let (port, mut other) = (0..MANY_PORTS)
+        .find_map(|_| {
+            let port = next();
+            let mut other = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "free_port::a_port_another_test_process_was_given_is_passed_over", "--nocapture"])
+                .env(HOLD, port.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = BufReader::new(other.stdout.take().unwrap()).lines().map_while(Result::ok).find_map(|line| Some(line.split_once("claimed=")?.1.starts_with("true")));
+            if said.expect("it says whether it has the port") {
+                return Some((port, other));
+            }
+            // A test's beside this one.
+            drop(other.stdin.take());
+            other.wait().unwrap();
+            None
+        })
+        .expect("the other process could claim no port");
+    assert_eq!(probe(([127, 0, 0, 1], port).into()).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused, "the premise: nothing listens there");
+    assert!(!claimed(port), "{port} is the other's");
+    let at_it = AtomicU64::new(looked_from.load(std::sync::atomic::Ordering::Relaxed) - 1);
+    assert_ne!(free_in(ports.clone(), from, &at_it), port, "given though it is another's");
+    drop(other.stdin.take());
+    other.wait().unwrap();
 }
 
 /// A closed loopback port is seen refused, not timed out, on this system:

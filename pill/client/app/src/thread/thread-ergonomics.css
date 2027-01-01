@@ -331,8 +331,8 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
     .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar-track{background:none}
     .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:CanvasText content-box}
   }
-  /* Close, over the pane and on a sheet. */
-  .th>.te-ol .te-x:focus-visible{forced-color-adjust:none;background:Canvas;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText}
+  /* Close, over the pane and on a sheet: by the line every icon button has there (forms.css), which outweighs one of its own. */
+  .th>.te-ol .te-x:focus-visible{--_bare:Canvas;--_line:CanvasText;--_lw:2px}
   /* The list's scroll thumb: a solid bar 2px clear of the frame, where the system's hollow one read as a second line of it. */
   .th>.te-ol .te-ol-list{forced-color-adjust:none}
   .th>.te-ol .te-ol-list>*{forced-color-adjust:auto}

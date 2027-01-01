@@ -140,9 +140,9 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
     (c) => {
       if (!c || landed) return;
       landed = true;
-      // An Inbox that has loaded empty (its notices and their posting threads in) stays on Asks: a notice that comes
-      // later is counted on its tab, never moves the member there. Nothing is kept for the scope, so the next look
-      // lands afresh.
+      // An Inbox that has loaded empty (its notices in, and the threads they are filed by, which may be the ones they
+      // are about) stays on Asks: a notice that comes later is counted on its tab, never moves the member there.
+      // Nothing is kept for the scope, so the next look lands afresh.
       if (c.asks === 0 && c.notices === 0) return;
       const t = landingTab(props.where, c.asks, c.notices);
       if (t === "notices") chooseTab(props.where, t);

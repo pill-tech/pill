@@ -5485,6 +5485,13 @@ impl SqliteStore {
         self.reading_as(actor, |ctx| crate::reduce::deliverable::pins(ctx, args))
     }
 
+    /// Whether pinning `files` on `notice` as `actor` takes the notice out
+    /// of its project, so they are held to none: a helper outside projects
+    /// pinning its own files on its own plain notice.
+    pub fn notice_pin_leaves_project(&self, actor: &Actor, notice: &Notice, files: &[pill_proto::DeliverableRefBlock]) -> Result<bool, StoreError> {
+        refusable(crate::reduce::deliverable::leaves_project(&self.conn, actor, notice, files))
+    }
+
     /// Whether a live deliverable, a revision or an open ask keeps the hub's
     /// file `id`: a deliverable's own kept file (`source`), a revision's
     /// bytes (`content_ref`), or any mention in an ask still waiting (an

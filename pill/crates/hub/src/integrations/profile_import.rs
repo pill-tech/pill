@@ -161,7 +161,7 @@ async fn import(way: &WayIn, args: &Value) -> Result<pill_proto::Output, Rejecte
             let secret = kept.filter(|kept| kept.auth_method.uses_secret() && kept.client_id == client_id).and_then(|kept| kept.client_secret.clone()).filter(|secret| !secret.is_empty());
             let secret = secret.ok_or_else(|| Rejected::invalid(format!("that {} profile is signed out: sign in to it again, or type the client secret", source.name())))?;
             hidden.push(secret.clone());
-            IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: row.slug.clone(), secrets: SecretMap([(env, secret)].into()) }
+            IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: row.slug.clone(), secrets: SecretMap([(env, secret)].into()), forge_hosts: Vec::new() }
         }
     };
     // A copy is of both profiles on that machine; the hub's own secret is the

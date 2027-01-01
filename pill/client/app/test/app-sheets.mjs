@@ -18,14 +18,14 @@ const AHEAD_OF = [
   ["design/r5a-core.css", ["design/outcome-ledger.css", "design/r5a-settings.css", "design/r5a-assistant.css"]],
   ["design/first-over-settings.css", ["design/r5b-ops.css"]],
   ["design/r5c-polish.css", ["design/r5b-accounts-usage.css"]],
-  ["design/slot-wait.css", ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
+  ["design/slot-wait.css", ["design/high-contrast-later.css", "design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
   ["design/copy-id.css", ["design/roles.css", "design/roles-ux.css", "design/stepper.css"]],
   ["design/structured-content.css", ["design/sender-name.css"]],
   ["design/entity-hover.css", ["design/whats-new.css"]],
   ["design/views.css", ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css", "design/vault-list.css", "design/vault-item.css"]],
   ["design/in-app.css", ["design/connections.css"]],
   ["design/context-menu.css", ["design/cards.css", "design/cards2.css"]],
-  [null, ["design/appimage.css"]],
+  [null, ["design/high-contrast-rings-later.css", "design/appimage.css"]],
 ];
 
 /** Each by its path under `src/`. */

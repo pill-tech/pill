@@ -320,7 +320,7 @@ impl World {
     /// The studio keeps the token it is handed: which one.
     async fn keeps(&mut self) -> String {
         let order = self.answers(IntegrationResult::SecretsSaved { saved: vec![ENV.into()] }).await;
-        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = &order.op else { panic!("not a token handed over: {:?}", order.op) };
+        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } = &order.op else { panic!("not a token handed over: {:?}", order.op) };
         assert_eq!((integration_id.as_str(), profile.as_str()), ("zoho-cliq", "work"));
         assert_eq!(secrets.0.keys().collect::<Vec<_>>(), [ENV], "the access token alone, never the client's secret or the refresh token");
         secrets.0[ENV].clone()
@@ -1358,7 +1358,7 @@ async fn whoops_sign_in_is_handed_over_as_the_tokens_file_its_server_reads() {
     let done = later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("https://app.pill.link/oauth/callback?code=whoop-code&state={}", param(&url, "state")) }));
     let file = |n: usize, at: i64| json!({ "access_token": format!("whoop-at-{n}-0123456789"), "refresh_token": "renewed-by-pill", "expires_at": at });
     let hands = |order: IntegrationOrder| {
-        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = order.op else { panic!("a tokens file handed over: {:?}", order.op) };
+        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } = order.op else { panic!("a tokens file handed over: {:?}", order.op) };
         assert_eq!((integration_id.as_str(), profile.as_str(), secrets.0.keys().map(String::as_str).collect::<Vec<_>>()), (WHOOP, "me", vec![WHOOP_ENV]));
         (order.id, serde_json::from_str::<Value>(&secrets.0[WHOOP_ENV]).expect("JSON"))
     };
@@ -1611,7 +1611,7 @@ async fn sent(node: &mut StandIn) -> Sent {
 /// The credentials the studio is handed next, kept: read as JSON.
 async fn handed(node: &mut StandIn) -> Value {
     let Sent::Order(order) = sent(node).await else { panic!("credentials handed over") };
-    let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = &order.op else { panic!("credentials handed over: {:?}", order.op) };
+    let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } = &order.op else { panic!("credentials handed over: {:?}", order.op) };
     assert_eq!((integration_id.as_str(), profile.as_str()), (GA, "work"));
     assert_eq!(secrets.0.keys().collect::<Vec<_>>(), [GA_ENV], "nothing beside them");
     let credentials = serde_json::from_str(&secrets.0[GA_ENV]).expect("JSON");

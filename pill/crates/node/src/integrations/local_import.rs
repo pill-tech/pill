@@ -817,7 +817,7 @@ mod tests {
         assert_eq!(answer, IntegrationResult::Refused { reason: PROMPT_WAIT.into() });
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "answered in its wait, not when macOS let go");
         // The profile's lock was never held by the wait.
-        let save = runner.answer(pill_proto::integrations_exec::IntegrationOp::ProfileSecretSet { integration_id: "flighty".into(), profile: "default".into(), secrets: SecretMap([("OTHER_KEY".to_owned(), "kept-value-123".to_owned())].into()) });
+        let save = runner.answer(pill_proto::integrations_exec::IntegrationOp::ProfileSecretSet { integration_id: "flighty".into(), profile: "default".into(), secrets: SecretMap([("OTHER_KEY".to_owned(), "kept-value-123".to_owned())].into()), forge_hosts: Vec::new() });
         assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(5), save).await, Ok(IntegrationResult::SecretsSaved { .. })));
         // Let go late: what it read is dropped, never kept.
         go.send(()).unwrap();

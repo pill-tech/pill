@@ -5281,8 +5281,11 @@ async fn initial_revisions_wanted_in(record: &Record, actor: &Actor, command: &p
                         if !member && found.from != actor {
                             return Ok(Vec::new());
                         }
-                        match found.project {
-                            Some(project) => Some(project),
+                        match &found.project {
+                            // A helper's own files on its own plain notice
+                            // take it out of the project over it.
+                            Some(_) if store.notice_pin_leaves_project(&actor, &found, &pin.deliverables)? => None,
+                            Some(project) => Some(project.clone()),
                             None => thread_project(found.thread.as_ref())?,
                         }
                     }
@@ -7801,6 +7804,42 @@ mod first_revisions_wanted {
         assert_eq!(initial_revisions_wanted_in(&record, &me, &pin).await, vec![headless_file.clone()]);
         let pin = command("deliverable.pin", json!({ "notice": notice, "deliverables": [{ "deliverable": headed }, { "deliverable": archived }] }));
         assert!(initial_revisions_wanted_in(&record, &me, &pin).await.is_empty());
+
+        // A helper outside projects, its own new file on its own plain
+        // notice (in the project over it): wanted, as the record takes it.
+        // On one whose project it named, which the record refuses: none.
+        let helper = match apply(command("thread.create", json!({ "title": "Check the numbers", "parent": { "thread": thread, "as": "helper" } }))).await.output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let helper: Actor = serde_json::from_value(json!({ "kind": "thread", "thread": helper })).unwrap();
+        let as_helper = |id: &'static str, command: pill_proto::Command| {
+            let (record, helper) = (&record, helper.clone());
+            async move { record.apply(Envelope::new(id, helper, command)).await.unwrap_or_else(|err| panic!("{err}")) }
+        };
+        as_helper("helper-file", command("deliverable.register", json!({ "name": "own.csv", "media_type": "text/csv", "source": { "kind": "artifact", "attachment": "att_01ARZ3NDEKTSV4RRFFQ69G5FA5" } }))).await;
+        let own = record.read(|store| store.all::<Deliverable>()).await.unwrap().into_iter().find(|file| file.name == "own.csv").expect("its file");
+        assert!(own.project.is_none() && own.head_revision.is_none(), "{own:?}");
+        for (id, named, wanted) in [("helper-plain", None, vec![own.id.clone()]), ("helper-named", Some(&project), Vec::new())] {
+            let notice = match as_helper(id, command("notice.post", json!({ "text": "The numbers add up", "project": named }))).await.output {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            };
+            let pin = command("deliverable.pin", json!({ "notice": notice, "deliverables": [{ "deliverable": own.id }] }));
+            assert_eq!(initial_revisions_wanted_in(&record, &helper, &pin).await, wanted, "{id}");
+        }
+        // On one about a thread since removed, which the record refuses: none.
+        let old = match apply(command("thread.create", json!({ "project": project, "title": "Old notes" }))).await.output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let notice = match as_helper("helper-about-gone", command("notice.post", json!({ "text": "The numbers add up", "thread": old }))).await.output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        apply(command("thread.remove", json!({ "thread": old }))).await;
+        let pin = command("deliverable.pin", json!({ "notice": notice, "deliverables": [{ "deliverable": own.id }] }));
+        assert!(initial_revisions_wanted_in(&record, &helper, &pin).await.is_empty());
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
     }

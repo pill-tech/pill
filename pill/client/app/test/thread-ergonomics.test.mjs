@@ -1415,7 +1415,8 @@ describe("the wiring, read from its source", () => {
     assert.equal(of(".th>.te-ol .te-ol-list"), "forced-color-adjust:none");
     assert.equal(of(".th>.te-ol .te-ol-list>*"), "forced-color-adjust:auto");
     assert.equal(of(".th>.te-ol .te-ol-list::-webkit-scrollbar-thumb"), "background-color:CanvasText");
-    assert.equal(of(".th>.te-ol .te-x:focus-visible"), "forced-color-adjust:none;background:Canvas;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText");
+    // Close's by the line every icon button has there, which hides a shadow of its own (no-focus-outline-static.test.mjs).
+    assert.equal(of(".th>.te-ol .te-x:focus-visible"), "--_bare:Canvas;--_line:CanvasText;--_lw:2px");
     // The focus: a ring in the system's text, inside a fill in the fill's own ink; two tones round the capsule's filled mark,
     // which has no room inside.
     const RING = /box-shadow:inset 0 0 0 2px CanvasText$/;

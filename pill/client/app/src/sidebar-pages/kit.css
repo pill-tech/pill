@@ -992,4 +992,11 @@ html[data-frame="phone"] .u-wb .u-acts .u-split-btn > .u-btn:first-child { flex:
   html[data-kit="3"] .u-chip[data-tint], .u-group-t, .u-agent, .u-file { border: 1px solid CanvasText; }
   html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { padding-inline: 2px; border: 1px solid CanvasText; }
   :is(.u-group-h, .u-wrow, .u-lrow, .u-file-h, .u-ib):focus-visible { outline: 2px solid CanvasText !important; outline-offset: -2px !important; }
+  .u-ib { --u-step: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; forced-color-adjust: none; }
+  /* `!important`, or the reset above takes it off once pressed; the keyboard's ring says more and still wins. */
+  .u-ib:where(:is(:hover, :active, [aria-expanded="true"]):not([aria-pressed="true"], :disabled, [aria-disabled="true"])) { outline: 1px solid ButtonBorder !important; outline-offset: -1px !important; }
+  .u-ib[aria-pressed="true"] { --u-step: Highlight; --u-text: HighlightText; }
+  .u-ib[aria-pressed="true"]:focus-visible { outline-color: HighlightText !important; outline-offset: -4px !important; }
+  .u-ib:is(:disabled, [aria-disabled="true"]) { --u-step: transparent; --u-text: GrayText; --u-text-2: GrayText; opacity: 1; }
+  html[data-kit="3"] .u-filterbar-tab:not([aria-selected="true"]) { border-bottom-color: Canvas; } /* a clear line is painted there: every tab looked chosen */
 }

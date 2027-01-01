@@ -1067,9 +1067,10 @@ enum TriggerUse {
 
 /// An integration trigger's fingerprint: the routine's trigger and the run
 /// planned for it (its profile, its arguments, its reset), so an event of
-/// an older one is told apart and a change starts it afresh.
+/// an older one is told apart and a change starts it afresh. Its profile found
+/// good or not at a check is no such change ([`IntegrationTriggerRun::restarts_on`]).
 pub fn trigger_fingerprint(trigger: &pill_proto::IntegrationTriggerWatch, run: &pill_proto::wire::IntegrationTriggerRun) -> String {
-    let text = format!("{}\n{}", serde_json::to_string(trigger).unwrap_or_default(), serde_json::to_string(run).unwrap_or_default());
+    let text = format!("{}\n{}", serde_json::to_string(trigger).unwrap_or_default(), run.restarts_on());
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1097,7 +1098,7 @@ fn shared_spec(group: &[Wanted], seat: &Seat, nonce: u64) -> RoutineWatchSpec {
     RoutineWatchSpec {
         routine: seat.id.clone(),
         script: RoutineWatchSpec::trigger_placeholder(),
-        fingerprint: sha256_hex(&serde_json::to_string(&run).unwrap_or_default()),
+        fingerprint: sha256_hex(&run.restarts_on()),
         content_sha256: None,
         debounce_ms: pill_proto::DEBOUNCE_MIN_MS,
         coalesce: true,
@@ -5127,6 +5128,19 @@ mod tests {
         for differs in [view_watch_id(&other, "github|prf_1", "issues.created"), view_watch_id(&host, "github|prf_2", "issues.created"), view_watch_id(&host, "github|prf_1", "prs.opened")] {
             assert_ne!(id, differs);
         }
+    }
+
+    /// A forge's profile found good or not at its last check is the same
+    /// trigger, one's own or shared; its server changed is another.
+    #[test]
+    fn a_profiles_health_makes_no_other_trigger_of_it() {
+        let trigger: pill_proto::IntegrationTriggerWatch = serde_json::from_value(serde_json::json!({ "integration_id": "forgejo", "profile_id": "work", "trigger_id": "issues.new" })).unwrap();
+        let of = |host: &str, checked: bool| {
+            let run = serde_json::json!({ "run": { "integration_id": "forgejo", "profile": "work", "program": "tea", "forge_token": { "host": host, "checked": checked } }, "integration_id": "forgejo", "profile_id": "work", "trigger_id": "issues.new", "kind": "poll" });
+            trigger_fingerprint(&trigger, &serde_json::from_value(run).unwrap())
+        };
+        assert_eq!(of("codeberg.org", true), of("codeberg.org", false));
+        assert_ne!(of("codeberg.org", true), of("git.example.org", true));
     }
 
     #[test]

@@ -5009,6 +5009,16 @@ impl Files {
         self.signed_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(profile).copied().unwrap_or_default()
     }
 
+    /// Whether a forge profile's last check passed at `host` with the Git token
+    /// its machine keeps ([`crate::integrations::git_token_checked_at`]). Where
+    /// that cannot be read, or this hub is stopping, it has not.
+    pub(crate) async fn git_token_checked(&self, profile: &IntegrationProfileId, host: &str) -> bool {
+        let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return false };
+        let id = profile.clone();
+        let row = way.record.read_fast(move |store| store.find::<pill_proto::IntegrationProfileRow>(id.as_str())).await.ok().flatten();
+        row.is_some_and(|row| way.custom_plugins.for_owner().get(&row.integration_id).is_some_and(|entry| crate::integrations::git_token_checked_at(entry, &row, host)))
+    }
+
     /// Whether a removed profile's sign-in may still be under this slug there.
     pub(crate) fn wipe_pending(&self, key: &ProfileOnNode) -> bool {
         self.wiping().contains_key(key) || self.unwiped().contains_key(key)

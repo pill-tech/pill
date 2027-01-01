@@ -877,8 +877,10 @@ mod tests {
     /// connection of another test's is given it between two uses here. Seen by
     /// connecting, never by binding: a program another test starts at that
     /// moment would hold the listener, still listening, until its `exec`. Each
-    /// is given once, and connections that keep timing out (a firewall
-    /// dropping them) stop the look at once ([`ports::free_in`]).
+    /// is given once and is this test process's until it ends: these tests let
+    /// go of a port and then see that nobody listens there, which another test
+    /// process given it meanwhile would. Connections that keep timing out (a
+    /// firewall dropping them) stop the look at once ([`ports::free_in`]).
     fn free_port() -> u16 {
         static GIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let ports = ports::fixed_ports();

@@ -41,8 +41,11 @@ mod logins;
 /// Version 2: logins as people write them down ([`logins`]).
 /// Version 3: a label closed by nested emphasis, an HTML tag or a bracket
 /// (`**_Password:_** …`, `<b>Password:</b> …`, `[Password]: …`), a password
-/// below its user name with the next label after it, and what version 2 left
-/// after a label it took the closing marks of for its value.
+/// below its user name with the next label after it, what version 2 left
+/// after a label it took the closing marks of for its value, a password that
+/// starts as a placeholder and closes none (`${A:+x7…`, `$(x…`, `<x…`), the
+/// one a placeholder gives where its name is not set (`${NAME:-…}`), and what
+/// follows a value longer than what is looked at of one.
 pub(crate) const RULES_VERSION: u32 = 3;
 
 /// A stable stamp of the words secrets are told by, as the tables of this
@@ -843,7 +846,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "d42e89f5c7687881eb2905b916e54154821c85d3085f9f8be720b12892c0cbd4");
+        const MADE_AT: (u32, &str) = (3, "004b6152f60e031fb7bf1b13ab7ca8d4e98f8a0b1e1f55d360f3119c03d0eaed");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1186,6 +1189,45 @@ mod tests {
             ("(Password):\nKestrel77!", "Kestrel77!"),
             ("(Password): Kestrel77! => works", "Kestrel77!"),
             ("(Password): Kestrel77! {note}", "Kestrel77!"),
+            // Started as a placeholder, and closed as none.
+            ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: ${A:+aA000A0AAA0 - set up a VM", "${A:+aA000A0AAA0"),
+            ("user: root, pass: ${A:-aA000A0AAA0 ok", "${A:-aA000A0AAA0"),
+            ("user: root, pass: ${KESTREL ok", "${KESTREL"),
+            ("password is ${A:+aA000A0AAA0 ok", "${A:+aA000A0AAA0"),
+            ("login: root / ${A:+aA000A0AAA0", "${A:+aA000A0AAA0"),
+            ("curl -u ops:${A:+aA000A0AAA0 https://192.0.2.10/api", "${A:+aA000A0AAA0"),
+            ("| User | Password |\n|---|---|\n| root | ${A:+aA000A0AAA0 |", "${A:+aA000A0AAA0"),
+            ("user: root, pass: $(kestrel ok", "$(kestrel"),
+            ("user: root, pass: $(kestrel - see (notes) ok", "$(kestrel"),
+            ("user: root, pass: $(kestrel\nrack 4)", "$(kestrel"),
+            ("user: root, pass: <kestrel ok", "<kestrel"),
+            // What a placeholder gives where its name is not set.
+            ("user: root, pass: ${DB_PASSWORD:-Kestrel77} ok", "${DB_PASSWORD:-Kestrel77}"),
+            ("user: root, pass: ${DB_PASSWORD:+Kestrel77} ok", "${DB_PASSWORD:+Kestrel77}"),
+            ("user: root, pass: ${A:-${B:-Kestrel77}} ok", "${A:-${B:-Kestrel77}}"),
+            ("user: root, pass: ${A-Kestrel77} ok", "${A-Kestrel77}"),
+            ("export PASS=${PASS:-Kestrel77}", "${PASS:-Kestrel77}"),
+            ("user: root, pass: ${PASS-CorrectHorseBatteryStaple} ok", "${PASS-CorrectHorseBatteryStaple}"),
+            ("user: root, pass: ${PASS-MySecretPass} ok", "${PASS-MySecretPass}"),
+            ("user: root, pass: ${A-2026-secret} ok", "${A-2026-secret}"),
+            ("user: root, pass: ${A-dragonfly} ok", "${A-dragonfly}"),
+            ("user: root, pass: ${DB_PASS-dragonfly} ok", "${DB_PASS-dragonfly}"),
+            ("user: root, pass: ${A:-${B-dragonfly}} ok", "${A:-${B-dragonfly}}"),
+            ("user: root, pass: ${A:-{{} ok", "${A:-{{}"),
+            ("user: root, pass: ${A:+${B:-{{}} ok", "${A:+${B:-{{}}"),
+            // What closes further on the line closes something else.
+            ("user: root, pass: <kestrel -> works", "<kestrel"),
+            ("user: root, pass: <kestrel heron -> works", "<kestrel"),
+            ("user: root, pass: <123456 => staging", "<123456"),
+            ("curl -u ops:<kestrel > /tmp/out", "<kestrel"),
+            ("user: root, pass: \"<kestrel\" -> works", "<kestrel"),
+            ("(user: root, pass: \"$(kestrel\")", "$(kestrel"),
+            ("Proxmox (user: root, pass: $(kestrel - rack 4)", "$(kestrel"),
+            ("Proxmox (user: root, pass: $(kestrel - rack)", "$(kestrel"),
+            ("Proxmox (user: root, pass: $(kestrel on rack)", "$(kestrel"),
+            ("Proxmox (user: root, pass: $(kestrel on rack) (note)", "$(kestrel"),
+            ("pass=$(kestrel&host=192.0.2.1)", "$(kestrel"),
+            ("user: root, pass: $(foo)bar) ok", "$(foo)bar)"),
             // Commands.
             ("Password:\u{a0}kestrel", "\u{a0}kestrel"),
             ("password for a\u{a0}host is Kestrel77", "Kestrel77"),
@@ -1242,6 +1284,20 @@ mod tests {
             "password: ${DB_PASSWORD}",
             "user: root, pass: ${DB_PASSWORD}",
             "user: root, pass: <password>",
+            "user: root, pass: <your password> and more",
+            "user: root, pass: ${db-password}",
+            "user: root, pass: ${DB_PASSWORD:-}",
+            "user: root, pass: ${DB_ROOT:-${ROOT_PASSWORD}}",
+            "user: root, pass: ${DB_ROOT:-$ROOT_PASSWORD}",
+            "user: root, pass: $(cat /run/secrets/db) and more",
+            "curl -u ops:$(cat /run/secrets/db) https://192.0.2.10/api",
+            "curl -u ops:<your password> https://192.0.2.10/api > /tmp/out",
+            "Proxmox (user: root, pass: $(cat /run/secrets/db))",
+            "Proxmox (user: root, pass: $(cat /run/secrets/db)) (note)",
+            "Proxmox (user: root, pass: <your password>)",
+            "user: root, pass: ${DB-PASSWORD}",
+            "user: root, pass: {{ db_password }}",
+            "user: root, pass: <64 hex> and more",
             "bypass: route2x and compass: north2x",
             "| Test | Pass |\n|---|---|\n| login2fa | 12/14 |",
             "| Setting | Password |\n|---|---|\n| needed | required |",
@@ -1436,6 +1492,114 @@ mod tests {
         }
     }
 
+    /// A value longer than what is looked at of one goes whole, wherever in
+    /// it the look ends: on an address's mark, in a label, or before one. So
+    /// does what the label it runs into gives, and what follows a mark left
+    /// there.
+    #[test]
+    fn a_long_value_goes_whole_wherever_the_look_at_it_ends() {
+        let long = "x7".repeat(650);
+        let goes = |text: String, kept: &str| {
+            let out = secrets(&text).into_owned();
+            let at = text.find("x7").unwrap();
+            assert!(out.starts_with(&format!("{}{VALUE}", &text[..at])) && out.ends_with(kept), "{text}: {out}");
+            assert!(!["x7", "Heron", "example", "Path9"].iter().any(|left| out.contains(left)), "{text}: {out}");
+            assert_eq!(secrets(&out), out, "once redacted, left as it is");
+        };
+        for length in 440..=600 {
+            let value = &long[..length];
+            goes(format!("Password: {value},https://user:Heron88x9Zq@example.com/Path9 end"), ": [redacted] end");
+            goes(format!("Password: {value},user:Heron88x9Zq@example.com/Path9 end"), ": [redacted] end");
+            // The label it runs into is read after it, as after any.
+            goes(format!("Password: {value},password: Heron88x9Zq end"), "[redacted] end");
+            goes(format!("Password: {value},Token: Heron88! end"), "[redacted] end");
+            // More right after a mark left there is the value's.
+            for more in [",Heron88x9Zq", "/Heron88x9Zq", ":Heron88x9Zq", "@Heron88x9Zq", "Heron88x9Zq"] {
+                goes(format!("Password: {value},password:[redacted]{more} end"), ": [redacted] end");
+            }
+        }
+        // Tags close the label it runs into.
+        for tag in CLOSING_TAGS.iter().filter(|tag| tag.starts_with("</")) {
+            let open = tag.replace('/', "");
+            for length in 490..=520 {
+                let value = &long[..length];
+                goes(format!("Password: {value},password:{tag} Heron88x9Zq end"), "[redacted] end");
+                goes(format!("Password: {value},{open}password{tag}: Heron88x9Zq end"), "[redacted] end");
+            }
+        }
+        // On the line below its label.
+        for length in 100..=1299 {
+            let value = &long[..length];
+            goes(format!("user: root\npass:\n{value},host:x end"), " end");
+            goes(format!("user: root\npass:\n{value}\nend"), "\n[redacted]\nend");
+        }
+    }
+
+    /// What a value takes with it may be the next label: what that gives goes
+    /// too, after a label's own value and after the password beside a user name,
+    /// at any length.
+    #[test]
+    fn what_a_label_taken_with_a_value_gives_goes_too() {
+        let is = |text: &str, safe: &str| {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        };
+        for (text, safe) in [
+            // The password beside a user name ends in a label.
+            ("User / password: root / <password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / <password is Kestrel77>", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / $(password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / ${password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("Password: root $(password is Kestrel77", "Password: [redacted] [redacted] is [redacted]"),
+            ("user: root, pass: root / ${A:-password is Kestrel77", "user: root, pass: root / [redacted] is [redacted]"),
+            // Three letters, which a value keeps.
+            ("Password: Kestrel77,pat: Heron88! end", "Password: [redacted]: [redacted] end"),
+            ("Password: Kestrel77,jwt: Heron88! end", "Password: [redacted]: [redacted] end"),
+            ("Password: Kestrel77,pat: \"Kestrel\" end", "Password: [redacted]: \"[redacted]\" end"),
+            ("Password: Kestrel77,pat: the budget", "Password: [redacted]: the budget"),
+            ("Password: Kestrel77,pat: root@pam Heron88! end", "Password: [redacted]: [redacted] [redacted] end"),
+            ("Password: Kestrel77,pat: kestrel</b> end", "Password: [redacted]: [redacted]</b> end"),
+            ("Password: Kestrel77,pat: kestrelauth-token: Heron88! end", "Password: [redacted]: [redacted]: [redacted] end"),
+            ("Password: <b><i>password: Kestrel77 end", "Password: [redacted] [redacted] end"),
+            // Brackets before that label's mark: what is in them goes, and
+            // what comes after is no value of it, as with no value before.
+            ("Password: Kestrel77,pat (pass: Heron88!): Kestrel77 end", "Password: [redacted] (pass: [redacted]): Kestrel77 end"),
+            ("192.0.2.10 Password: Kestrel77,pat (root Heron88!): Kestrel77 end", "192.0.2.10 Password: [redacted] (root [redacted]): Kestrel77 end"),
+            ("Password: Kestrel77,pat (user: root / Heron88!): Kestrel77 end", "Password: [redacted] (user: root / [redacted]): Kestrel77 end"),
+            ("Password: Heron77x,pat (pass: Kestrel77): Heron88! end", "Password: [redacted] (pass: [redacted]): Heron88! end"),
+            ("Password: Kestrel77,pat (note): the budget", "Password: [redacted] (note): the budget"),
+            // The first value is a label itself, before a password beside it.
+            ("User / password: password (rack42): Kestrel77 end", "User / password: [redacted] [redacted]: [redacted] end"),
+            ("**Login / password:** token (prod-2026x): Kestrel77! end", "**Login / password:** [redacted] [redacted]: [redacted] end"),
+            ("https://192.0.2.10 User / password: login / Falcon9x,root Kestrel77 end", "https://192.0.2.10 User / password: [redacted] / [redacted] [redacted] end"),
+        ] {
+            is(text, safe);
+        }
+        let long = "x7".repeat(300);
+        for length in 500..=600 {
+            let value = &long[..length];
+            // Cut where the look at it ends, its label stays or goes with it.
+            let gone = |text: String| {
+                let out = secrets(&text).into_owned();
+                assert!(!["x7", "Heron", "Kestrel"].iter().any(|left| out.contains(left)) && out.ends_with(" end"), "{text}: {out}");
+                assert_eq!(secrets(&out), out, "once redacted, left as it is");
+            };
+            for login in ["User / password: root / ", "Password: root@pam "] {
+                for next in ["password: Heron88x9Zq", "Token: Heron88!", "session: Heron88!"] {
+                    gone(format!("{login}{value},{next} end"));
+                }
+            }
+            for next in ["auth-token: Heron88!", "session: Heron88!", "cookie: Heron88!", "pat: Heron88!", "jwt: Heron88!", "api_key: Kestrel", "client_secret: Kestrel", "Token: \"Kestrel\"", "Token= Kestrel", "Token=Kestrel"] {
+                gone(format!("Password: {value},{next} end"));
+            }
+            let out = secrets(&format!("Password: {value},token (pass: Heron88!): Kestrel77 end")).into_owned();
+            assert!(!out.contains("x7") && out.ends_with(" (pass: [redacted]): Kestrel77 end"), "{out}");
+            // Words, as after any such label.
+            let out = secrets(&format!("Password: {value},Token: the budget")).into_owned();
+            assert!(out.ends_with(" the budget"), "{out}");
+        }
+    }
+
     /// Four times the text takes some four times as long, never sixteen.
     #[test]
     fn many_logins_read_the_text_once() {
@@ -1449,7 +1613,7 @@ mod tests {
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
             "root K3a,host:", "root K3a,host: ", "user: a;key=",
             "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
-            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ",
+            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ", "pass: root / <pass ", "pass: root / a,pat: ",
             // With no space, so that each value goes on past what is looked at.
             "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
         ] {
@@ -1844,6 +2008,19 @@ mod tests {
         prop::collection::vec((word, mark), 0..12).prop_map(|pieces| pieces.into_iter().flat_map(|(word, mark)| [word, mark]).collect())
     }
 
+    /// The HTML tags a value ends before.
+    const CLOSING_TAGS: &[&str] = &[
+        "</td>", "</th>", "</tr>", "</li>", "</p>", "</b>", "</i>", "</em>", "</strong>", "</code>", "</pre>", "</span>", "</div>", "</a>", "</u>", "</s>", "</del>", "</mark>", "</label>", "</dt>", "<br>", "<br/>",
+    ];
+
+    /// The password before a closing tag goes, and only the tag stays.
+    #[test]
+    fn a_password_before_a_closing_tag_goes_whole() {
+        for tag in CLOSING_TAGS {
+            assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag} - set up a VM")), format!("user: root@pam - pass: {VALUE}{tag} - set up a VM"));
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
 
@@ -1864,15 +2041,21 @@ mod tests {
         /// Any password of printable ASCII goes whole in the title of a
         /// session opened with a pasted login, and in the ways like it: at
         /// most the marks around it stay. One that starts with a quote and
-        /// holds it again may read as a quoted value, and is left out.
+        /// holds it again may read as a quoted value, and is left out; so is
+        /// one that is a whole placeholder (`${Kestrel77}`, `${db-password}`,
+        /// never `${A-Kestrel77}`). One that only starts as a placeholder is
+        /// no rarer here than one in five.
         #[test]
-        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..22) {
+        fn any_generated_password_goes_whole(password in prop_oneof![4 => "[!-~]{16}", 1 => r"(\$\{|\$\{A:\+|\$\{A:-|\$\{A-|\$\(|\{\{|<)([!-~]{12}|[a-z]{12})"], way in 0usize..22) {
             // With no label it must itself read as one: a letter and a digit,
             // and no mail address, link or label (`pw`).
             let password = if matches!(way, 12 | 13 | 21) { format!("K3{}", password[2..].replace(['@', ':', 'w', 'W'], "x")) } else { password };
             let bare = password.trim_start_matches(['*', '_']);
             let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
-            prop_assume!(!quoted);
+            let whole = |open: &str, close: &str| bare.strip_prefix(open)?.split_once(close).filter(|(_, after)| !after.contains(char::is_alphanumeric)).map(|(name, _)| name);
+            let one_case = |name: &str| !name.contains(|c: char| c.is_ascii_digit()) && (name.to_ascii_lowercase() == name || name.to_ascii_uppercase() == name);
+            let placeholder = whole("${", "}").is_some_and(|name| name.chars().all(name_char) && (!name.contains('-') || one_case(name))) || whole("{{", "}}").is_some_and(|name| name.chars().all(|c| name_char(c) || c == '.'));
+            prop_assume!(!quoted && !placeholder);
             let (before, after) = [
                 ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: ", " - set up a VM"),
                 ("Proxmox https://192.0.2.10:8006 user: root@pam pass: ", " heron rack"),
@@ -1898,8 +2081,12 @@ mod tests {
                 ("192.0.2.10\nroot\n", ",user: ops"),
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
-            let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);
-            prop_assert!(!left.contains(char::is_alphanumeric), "{} -> {}", password, out);
+            let (from, left) = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).and_then(|rest| rest.split_once(VALUE)).unwrap_or(("", &out));
+            // A closing tag after what is redacted, marks alone around it, is
+            // the page's, and stays (`…!</a>`).
+            let marks = |text: &str| !text.contains(char::is_alphanumeric);
+            let tag = CLOSING_TAGS.iter().any(|tag| left.split_once(tag).is_some_and(|(before, after)| marks(before) && marks(after)));
+            prop_assert!(marks(from) && (marks(left) || tag), "{} -> {}", password, out);
         }
 
         /// So is every name told apart as it was.

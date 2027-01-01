@@ -2,8 +2,8 @@
 # Tests of pill/scripts/ci/real-node-tests.sh, offline, cargo stood in for: it
 # finds every hub test ignored for want of the node's program, by the path
 # nextest knows it by; builds the node and hands it to those tests alone; and is
-# red when one it found would not run, or when any fails. And ci.yml runs it
-# whatever the steps before it said.
+# red when one it found would not run, or when any fails. One built on another
+# system alone is left out. And ci.yml runs it whatever the steps before it said.
 #
 #   bash pill/scripts/tests/real-node-tests.sh
 set -uo pipefail
@@ -25,11 +25,20 @@ exits() { # <name> <code> <command...>
 }
 says() { if grep -qF -- "$2" "$tmp/out"; then ok "$1"; else bad "$1: not said: $2 ($(tail -n 5 "$tmp/out"))"; fi; }
 reason='needs the node'"'"'s program: set PILL_NODE_BIN'
+mkdir "$tmp/bin"
+printf '#!/bin/sh\necho "$STAND_IN_OS"\n' >"$tmp/bin/uname"
+chmod +x "$tmp/bin/uname"
+lists() { env PATH="$tmp/bin:$PATH" STAND_IN_OS="$1" bash "$script" --list; }
 
 # -------------------------------------------------------- the real tests
-exits "the real tests are read" 0 bash "$script" --list
+linux_only="sandboxes sandbox_threads::a_real_node_rebuilt_from_nothing_numbers_on_and_carries_the_conversation"
+exits "the real tests are read on a Mac" 0 lists Darwin
+cp "$tmp/out" "$tmp/mac"
+exits "the real tests are read" 0 lists Linux
 same "  ... each one marked" "$(cat "$root"/pill/crates/hub/tests/*.rs "$root"/pill/crates/hub/tests/*/*.rs | grep -cF "#[ignore = \"$reason\"]")" "$(wc -l <"$tmp/out" | tr -d ' ')"
 says "  ... the hub and node's own among them" "nodes hub::a_message_becomes_a_turn_and_every_piece_is_kept_in_order"
+same "  ... on a Mac, all but the one built on Linux alone" "$(grep -vxF "$linux_only" "$tmp/out")" "$(cat "$tmp/mac")"
+says "  ... which Linux runs" "$linux_only"
 silent="$(grep -rlE 'var(_os)?\("PILL_NODE_BIN"\)' "$root/pill/crates/hub/tests" --include='*.rs' | grep -v '/common/mod\.rs$')"
 same "no hub test reads PILL_NODE_BIN by itself, to pass unrun without it" "" "$silent"
 
@@ -44,9 +53,24 @@ same "  ... named as nextest does, no other test" "group in_main
 group part::in_a_module
 single alone" "$(cat "$tmp/out")"
 
+# One built on a single system, whichever side of the mark says so; what is
+# above it, and a cfg inside it, say nothing of the next.
+printf '#[cfg(target_os = "linux")]\nconst ABOVE: u8 = 0;\n\n#[test]\n#[ignore = "%s"]\nfn anywhere() {\n    #[cfg(target_os = "linux")]\n    let _ = 0;\n}\n\n#[cfg(target_os = "linux")]\n// Why.\n#[test]\n#[ignore = "%s"]\nfn on_linux() {}\n\n#[test]\n#[ignore = "%s"]\n#[cfg(target_os = "macos")]\nfn on_a_mac() {}\n\n#[test]\n#[ignore = "%s"]\nfn last() {}\n' "$reason" "$reason" "$reason" "$reason" >"$tmp/tests/systems.rs"
+exits "a folder with tests of one system, on Linux" 0 lists Linux
+same "  ... Linux's own, and no other system's" "systems anywhere
+systems last
+systems on_linux" "$(grep '^systems ' "$tmp/out")"
+exits "  ... on a Mac" 0 lists Darwin
+same "  ... the Mac's own, and no other system's" "systems anywhere
+systems last
+systems on_a_mac" "$(grep '^systems ' "$tmp/out")"
+exits "  ... on neither" 0 lists FreeBSD
+same "  ... those of every system alone" "systems anywhere
+systems last" "$(grep '^systems ' "$tmp/out")"
+rm "$tmp/tests/systems.rs"
+
 # cargo, stood in for: it says what it was asked, and `nextest list` answers
 # with $tmp/known.
-mkdir "$tmp/bin"
 cat >"$tmp/bin/cargo" <<'SH'
 #!/usr/bin/env bash
 echo "PILL_NODE_BIN=${PILL_NODE_BIN:-} $*" >>"$STAND_IN/asked"
@@ -59,10 +83,16 @@ SH
 chmod +x "$tmp/bin/cargo"
 echo 0 >"$tmp/ends"
 printf 'pill-hub::group in_main\npill-hub::group part::in_a_module\npill-hub::single alone\n' >"$tmp/known"
-run() { rm -f "$tmp/asked"; env PATH="$tmp/bin:$PATH" STAND_IN="$tmp" CARGO_TARGET_DIR="$tmp/target" bash "$script" "$@"; }
+run() { rm -f "$tmp/asked"; env PATH="$tmp/bin:$PATH" STAND_IN="$tmp" STAND_IN_OS="${os:-Linux}" CARGO_TARGET_DIR="$tmp/target" bash "$script" "$@"; }
 exits "all of them run" 0 run
 same "  ... the node built first" "PILL_NODE_BIN= build --locked --bin pill-node" "$(head -n 1 "$tmp/asked")"
 same "  ... then those tests alone, with that node" "PILL_NODE_BIN=$tmp/target/debug/pill-node nextest run --profile real-node --locked -p pill-hub --test group --test single --run-ignored only -E (binary(=group) & test(=in_main)) | (binary(=group) & test(=part::in_a_module)) | (binary(=single) & test(=alone))" "$(tail -n 1 "$tmp/asked")"
+printf '#[cfg(target_os = "linux")]\n#[test]\n#[ignore = "%s"]\nfn on_linux() {}\n' "$reason" >"$tmp/tests/systems.rs"
+os=Darwin exits "on a Mac, whose nextest does not know Linux's own, the rest run" 0 run
+says "  ... and are counted without it" "real-node-tests.sh: 3 tests with"
+exits "the same on Linux is red: there it is one nextest should know" 1 run
+says "  ... with how many" "4 tests were read"
+rm "$tmp/tests/systems.rs"
 echo 100 >"$tmp/ends"
 exits "a red test is red" 100 run
 echo 0 >"$tmp/ends"

@@ -1,7 +1,8 @@
 # actionlint (ci.yml's scripts-static-lint job): the Boat CI runner labels
 # (https://docs.boat.dev/ci.md, "Sizes and options") are self-hosted ones.
-# boat-large always runs ci.yml's rust-workspace, upgrade-rollback.yml and
-# vm-test.yml (skipped for a fork's or a bot's pull request). Every other
+# boat-large always runs ci.yml's rust-workspace and rust-hub-integration,
+# upgrade-rollback.yml and vm-test.yml, and boat-xlarge ci.yml's rust-hub-unit
+# (each skipped for a fork's or a bot's pull request). Every other
 # ubuntu-24.04 job picks its runner by the repository's visibility: GitHub's
 # hosted runner once public, boat-small, boat or boat-large while private.
 # All four sizes stay listed so a job may move between them.

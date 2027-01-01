@@ -7,7 +7,8 @@
 //! first order that may leave anything there is sent, and goes only once its
 //! machine says that what it kept is gone. It holds no secret. So:
 //!
-//! - a profile moved to another machine and then removed is wiped off both;
+//! - a profile moved to another machine and then removed is wiped off both (a
+//!   forge's, off the one it left as it moves: [`super::wipe_targets`]);
 //! - what a machine away kept of a removed profile is still known to be there
 //!   after the hub starts again ([`crate::files::Files::settle_used`]).
 //!
@@ -171,7 +172,8 @@ impl UsedPlaces {
 
 /// Whether what `used` left at its place is nobody's any more: its profile is
 /// gone or goes by another slug now, or its connection is gone. One only moved
-/// to another machine is there still, and may yet be moved back.
+/// to another machine is there still, and may yet be moved back: a forge's is
+/// wiped as it moves, and known to be owed that ([`UsedPlaces::owe`]).
 pub(crate) fn owed(store: &SqliteStore, used: &Used) -> Result<bool, StoreError> {
     if let Some(row) = store.find::<IntegrationProfileRow>(&used.by)? {
         return Ok(row.slug != used.slug);

@@ -4581,7 +4581,14 @@ pub(crate) fn friction(f: &Friction<'_>) -> Vec<String> {
     let newest: Vec<&CheckInScorecard> = f.cards.iter().rev().take(FRICTION_CARDS).collect();
     // Idle capacity: the newest check-ins in a row left slots free and
     // placed nothing, while most ready items wait on a conflict or a hold.
-    let idle = newest.iter().take_while(|c| c.free_slots_after >= FRICTION_FREE_SLOTS && c.dispatches == 0).count();
+    // A check-in counts only when it ended with ready items waiting: a
+    // quiet one (nothing waiting) or one scored before that was counted
+    // (`None`) breaks the run, so a backlog that just appeared never reads
+    // as capacity idle for check-ins past.
+    let idle = newest
+        .iter()
+        .take_while(|c| c.free_slots_after >= FRICTION_FREE_SLOTS && c.dispatches == 0 && c.ready_waiting_after.is_some_and(|w| w > 0))
+        .count();
     let mut idle_said = false;
     if idle >= 2 && !f.ready.is_empty() {
         let mut reasons: Vec<(String, usize)> = Vec::new();
@@ -4613,11 +4620,19 @@ pub(crate) fn friction(f: &Friction<'_>) -> Vec<String> {
         }
     }
     // Partial idle capacity: the newest check-ins in a row left many slots
-    // free while placing well under what was placeable.
+    // free while placing well under what was placeable, each ending with
+    // many placeable items still unplaced: a quiet one, one scored before
+    // that was counted (`None`), or one that placed a third or more of
+    // what it left breaks the run.
     if !idle_said && f.ready_actionable_count >= FRICTION_PARTIAL_ACTIONABLE {
         let partial = newest
             .iter()
-            .take_while(|c| c.free_slots_after >= FRICTION_PARTIAL_FREE_SLOTS && (c.dispatches as usize).saturating_mul(3) < f.ready_actionable_count)
+            .take_while(|c| {
+                let placed = (c.dispatches as usize).saturating_mul(3);
+                c.free_slots_after >= FRICTION_PARTIAL_FREE_SLOTS
+                    && c.ready_actionable_after.is_some_and(|a| (a as usize) >= FRICTION_PARTIAL_ACTIONABLE && placed < (a as usize))
+                    && placed < f.ready_actionable_count
+            })
             .count();
         if partial >= 2 {
             let free = newest.first().map_or(f.free_slots, |c| c.free_slots_after);
@@ -6130,9 +6145,40 @@ fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) ->
     Ok(done)
 }
 
+/// The ready unclaimed items a check-in left behind as it ended, as the
+/// digest's [`friction`] reads them: those waiting on a conflict with what
+/// is under way ([`Notes::conflicts`]) or a live ledger hold
+/// (`check_in_ops::hold_lasts`, as [`seen_ledger`] reads it), and those
+/// nothing holds back ([`ReadyItem::actionable`]: no conflict, no live hold,
+/// no undecided overlap with a seen owed item, no note that placed it).
+/// Only items the project's work sees
+/// ([`BehindSight`]) are counted, so nothing behind a sealed compartment's
+/// wall or in an assistant's conversation held from work moves a count.
+fn ready_after(ctx: &Ctx, project: &Project) -> R<(u32, u32)> {
+    let busy = hub::Busy::of(ctx, &project.id)?;
+    let mut behind_seen = BehindSight::new(&project.id, None);
+    let mut notes = Notes::new(project);
+    let (mut waiting, mut actionable) = (0usize, 0usize);
+    for item in hub::ready_now_with_busy(ctx, &project.id, Some(&busy))? {
+        if !behind_seen.sees(ctx, &item)? {
+            continue;
+        }
+        let has_conflict = notes.conflicts(ctx, &busy, &item)?.0.is_some();
+        let has_hold = project.check_in_ledger.holds.iter().any(|hold| hold.item == item.id && crate::check_in_ops::hold_lasts(project, hold, ctx.now));
+        if has_conflict || has_hold {
+            waiting += 1;
+        } else if seen_overlap(ctx, &item, &mut behind_seen)?.is_none() && !notes.noted(ctx, &item)? {
+            actionable += 1;
+        }
+    }
+    Ok((u32::try_from(waiting).unwrap_or(u32::MAX), u32::try_from(actionable).unwrap_or(u32::MAX)))
+}
+
 /// `hub.check_in_scored`: a project's check-in turn ended. What its thread
 /// did after `start_rev` is counted from the record's events ([`done_by`]),
-/// its free slots after are read now, and the scorecard is kept, the last
+/// its free slots after and the ready items it left waiting
+/// (`ready_waiting_after`) and placeable (`ready_actionable_after`:
+/// [`ready_after`]) are read now, and the scorecard is kept, the last
 /// [`CHECK_IN_SCORECARDS_KEPT`].
 pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
     if !["completed", "failed", "interrupted"].contains(&a.outcome.as_str()) {
@@ -6151,6 +6197,7 @@ pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
         return Ok(Output::Skipped { reason: "not the project's check-in".into() });
     }
     let done = done_by(ctx, &project.id, &a.thread, a.start_rev)?;
+    let (ready_waiting_after, ready_actionable_after) = ready_after(ctx, &project)?;
     let card = CheckInScorecard {
         thread: a.thread.clone(),
         at: ctx.now,
@@ -6164,6 +6211,8 @@ pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
         closes: done.closes,
         asks_raised: done.asks_raised,
         outcome: a.outcome.clone(),
+        ready_waiting_after: Some(ready_waiting_after),
+        ready_actionable_after: Some(ready_actionable_after),
     };
     project.check_in_scorecards.push(card.clone());
     let over = project.check_in_scorecards.len().saturating_sub(CHECK_IN_SCORECARDS_KEPT);
@@ -6289,7 +6338,15 @@ mod tests {
             closes: 0,
             asks_raised: 0,
             outcome: outcome.into(),
+            ready_waiting_after: None,
+            ready_actionable_after: None,
         }
+    }
+
+    /// A card that ended with `waiting` ready items held back by a conflict
+    /// or a hold, and `actionable` placeable ones left unplaced.
+    fn left(card: pill_proto::CheckInScorecard, waiting: u32, actionable: u32) -> pill_proto::CheckInScorecard {
+        pill_proto::CheckInScorecard { ready_waiting_after: Some(waiting), ready_actionable_after: Some(actionable), ..card }
     }
 
     fn waiting(n: u64, conflict: Option<&str>, held: Option<&str>) -> super::ReadyItem {
@@ -6338,22 +6395,101 @@ mod tests {
 
         // Ten or more slots free twice running, placing under a third of
         // the placeable ready items.
-        let partial = [card(4, 3, 4, "completed"), card(12, 2, 4, "completed"), card(11, 3, 4, "completed")];
+        let partial = [left(card(4, 3, 4, "completed"), 0, 12), left(card(12, 2, 4, "completed"), 0, 12), left(card(11, 3, 4, "completed"), 0, 12)];
         assert_eq!(of(&partial, 12, 11), ["partial idle capacity 2 check-ins running (11 free, 12 actionable ready)"]);
         // Too few placeable, placing a third or more, few slots free, or once: none.
         assert!(of(&partial, 4, 11).is_empty());
         assert!(of(&partial, 9, 11).is_empty(), "three placed of nine is a third");
-        assert!(of(&[card(9, 1, 4, "completed"), card(9, 1, 4, "completed")], 12, 9).is_empty());
+        assert!(of(&[left(card(9, 1, 4, "completed"), 0, 12), left(card(9, 1, 4, "completed"), 0, 12)], 12, 9).is_empty());
         assert!(of(&partial[1..2], 12, 11).is_empty(), "one is no pattern");
         // Placing nothing beside free slots and placeable items is partial
         // idle capacity too, where the idle rule finds nothing waiting.
-        let idle = [card(10, 0, 4, "completed"), card(10, 0, 4, "completed")];
+        let idle = [left(card(10, 0, 4, "completed"), 3, 6), left(card(10, 0, 4, "completed"), 3, 6)];
         assert_eq!(of(&idle, 6, 10), ["partial idle capacity 2 check-ins running (10 free, 6 actionable ready)"]);
         // When the idle rule speaks, it alone does.
         let waiting = [&waiting(1, Some("lane hub full"), None), &waiting(2, Some("lane hub full"), None), &waiting(3, None, Some("x"))];
         let said = friction(&Friction { cards: &idle, ready: &waiting, broad_touch: &[], ready_actionable_count: 6, free_slots: 10, stalled_governed: 0, stalled_longest: 0, board: &board });
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("idle capacity 2 check-ins running"), "{said:?}");
+    }
+
+    /// Idle and partial idle capacity count only check-ins that ended with
+    /// ready items left behind: quiet ones (nothing waiting, nothing
+    /// placeable left) and cards scored before that was counted (`None`)
+    /// break the run, so a backlog that just appeared never reads as
+    /// capacity idle for check-ins past; one placing a third or more of
+    /// what it left breaks a partial run. Real runs still fire as before.
+    #[test]
+    fn idle_friction_counts_only_check_ins_that_left_ready_items_behind() {
+        use super::{friction, BoardDepth, Friction};
+        let board = BoardDepth::default();
+        let of = |cards: &[pill_proto::CheckInScorecard], ready: &[&super::ReadyItem], actionable: usize, free: u32| {
+            friction(&Friction { cards, ready, broad_touch: &[], ready_actionable_count: actionable, free_slots: free, stalled_governed: 0, stalled_longest: 0, board: &board })
+        };
+        let one = waiting(1, Some("lane hub full"), None);
+        let one_waits = [&one];
+
+        // 1. Quiet check-ins with free slots, then one item waits: silent.
+        let quiet = [left(card(4, 0, 2, "completed"), 0, 0), left(card(4, 0, 2, "completed"), 0, 0), left(card(4, 0, 2, "completed"), 0, 0)];
+        assert!(of(&quiet, &one_waits, 0, 4).is_empty(), "{:?}", of(&quiet, &one_waits, 0, 4));
+        // One quiet check-in newest breaks a run older ones made.
+        let broken = [left(card(4, 0, 2, "completed"), 1, 0), left(card(4, 0, 2, "completed"), 1, 0), left(card(4, 0, 2, "completed"), 0, 0)];
+        assert!(of(&broken, &one_waits, 0, 4).is_empty());
+
+        // 2. Cards from before the counts (`None`): neither rule fires.
+        let legacy = [card(12, 0, 2, "completed"), card(12, 0, 2, "completed"), card(12, 0, 2, "completed")];
+        assert!(of(&legacy, &one_waits, 0, 12).is_empty());
+        assert!(of(&legacy, &[], 12, 12).is_empty());
+
+        // 3. Quiet or few placeable left: no partial idle capacity on a
+        // fresh batch of twelve.
+        for few in [0, 4] {
+            let cards = [left(card(12, 0, 2, "completed"), 0, few), left(card(12, 0, 2, "completed"), 0, few)];
+            assert!(of(&cards, &[], 12, 12).is_empty(), "{few} left");
+        }
+
+        // 4. Placing a third or more of what it left breaks the run, though
+        // under a third of what is placeable now.
+        let placed_a_third = [left(card(12, 2, 2, "completed"), 0, 6), left(card(12, 2, 2, "completed"), 0, 6)];
+        assert!(of(&placed_a_third, &[], 12, 12).is_empty(), "two placed of six is a third");
+        let mixed = [left(card(12, 2, 2, "completed"), 0, 12), left(card(12, 2, 2, "completed"), 0, 6)];
+        assert!(of(&mixed, &[], 12, 12).is_empty(), "the newest broke it");
+
+        // 5. Real runs fire, said as before.
+        let waited = [left(card(4, 0, 2, "completed"), 1, 0), left(card(4, 0, 2, "completed"), 1, 0)];
+        assert_eq!(of(&waited, &one_waits, 0, 4), ["idle capacity 2 check-ins running (4 free, none placed) while 1/1 ready wait"]);
+        let starved = [left(card(12, 2, 2, "completed"), 0, 12), left(card(12, 2, 2, "completed"), 0, 12)];
+        assert_eq!(of(&starved, &[], 12, 12), ["partial idle capacity 2 check-ins running (12 free, 12 actionable ready)"]);
+        // A quiet check-in oldest past a real run of two leaves it two.
+        let after_quiet = [left(card(4, 0, 2, "completed"), 0, 0), left(card(4, 0, 2, "completed"), 1, 0), left(card(4, 0, 2, "completed"), 1, 0)];
+        assert_eq!(of(&after_quiet, &one_waits, 0, 4), ["idle capacity 2 check-ins running (4 free, none placed) while 1/1 ready wait"]);
+    }
+
+    /// A card stored before the counts were kept reads back with none, and
+    /// one with none writes no key for them; one with counts round-trips.
+    #[test]
+    fn a_scorecard_from_before_the_ready_counts_reads_back_without_them() {
+        let legacy = serde_json::json!({
+            "thread": "thr_01JD0000000000000000000001",
+            "at": 5,
+            "duration_ms": 60000,
+            "tool_calls": 3,
+            "read_calls": 1,
+            "free_slots_before": 4,
+            "free_slots_after": 4,
+            "dispatches": 0,
+            "reclaims": 0,
+            "closes": 0,
+            "asks_raised": 0,
+            "outcome": "completed"
+        });
+        let read: pill_proto::CheckInScorecard = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!((read.ready_waiting_after, read.ready_actionable_after), (None, None));
+        assert_eq!(serde_json::to_value(&read).unwrap(), legacy, "no null keys written");
+        let counted = left(read, 0, 7);
+        let wrote = serde_json::to_value(&counted).unwrap();
+        assert_eq!((wrote["ready_waiting_after"].as_u64(), wrote["ready_actionable_after"].as_u64()), (Some(0), Some(7)));
+        assert_eq!(serde_json::from_value::<pill_proto::CheckInScorecard>(wrote).unwrap(), counted);
     }
 
     /// A `touches` conflict the hub judged broad (`Friction::broad_touch`)
@@ -6633,7 +6769,7 @@ mod tests {
 
         // 1. Free capacity idle two check-ins running, most ready items
         // waiting on a conflict or a hold: the most common reason named.
-        let idle = [card(3, 2, 4, "completed"), card(3, 0, 4, "completed"), card(2, 0, 4, "completed")];
+        let idle = [left(card(3, 2, 4, "completed"), 3, 1), left(card(3, 0, 4, "completed"), 3, 1), left(card(2, 0, 4, "completed"), 3, 1)];
         let ready = [&waiting(1, Some("lane hub full"), None), &waiting(2, Some("lane hub full"), None), &waiting(3, None, Some("waits on the owner")), &waiting(4, None, None)];
         let said = friction(&Friction { cards: &idle, ready: &ready, broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &board });
         assert_eq!(said, ["idle capacity 2 check-ins running (2 free, none placed) while 3/4 ready wait, most: lane hub full"]);

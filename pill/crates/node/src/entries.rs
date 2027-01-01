@@ -1565,6 +1565,12 @@ pub trait Senders {
     /// end of its processes, or a stop of the node). Asking it again says no
     /// until the hub asks again.
     fn stop_asked(&self) -> bool;
+    /// The journal's event `seq` says a session started: a stop that was over
+    /// before it is not of the turn it begins, whose end is next. Whether
+    /// there was one: the turn stopped has no end to come.
+    fn session_started(&self, _seq: u64) -> bool {
+        false
+    }
     /// The leased grant the thread's harness process runs on now, as the
     /// node bound it when the process started
     /// ([`crate::grants::active_turn_grant`]): what a turn opening now runs
@@ -2246,6 +2252,12 @@ impl Merge {
         let text_of = |name: &str| event.get(name).and_then(Value::as_str).map(str::to_owned);
         match event.get("type").and_then(Value::as_str).unwrap_or_default() {
             "sessionStarted" => {
+                // A stopped turn that had no end leaves its message waiting,
+                // and this turn takes it up. What started this one is the
+                // message asked for last: if the list does not show it yet, it
+                // is shown in this turn, not kept for the turn after.
+                let unended = who.session_started(seq) && !self.st.turn_open;
+                let has_opener = self.st.yet_to_begin.last().filter(|_| unended).map(|last| self.arrived(last));
                 // What the engine said before the turn's session began (it
                 // starts a new session, the old one being lost or retired)
                 // opens the turn as a note, rather than being cleared with
@@ -2272,6 +2284,9 @@ impl Merge {
                 self.close_text(now);
                 self.attempt_stands();
                 self.open_turn(now, text_of("harness"), text_of("model"));
+                if let Some(has_opener) = has_opener {
+                    self.st.turn_has_opener = has_opener;
+                }
                 if let Some(text) = note {
                     let block = self.new_block();
                     self.push(now, block, false, Some(EntryBody::Note { text, divider: None }), None, None);
@@ -4581,6 +4596,8 @@ mod tests {
         /// The thread the merge is for.
         me: ThreadId,
         stop: std::sync::atomic::AtomicBool,
+        /// A stop was over before the next session to start.
+        stop_over: std::sync::atomic::AtomicBool,
         /// What the thread's process runs on, as the node bound it.
         grant: std::sync::Mutex<Option<pill_proto::wire::TurnGrant>>,
         /// The hub reads a message of the system's as one.
@@ -4649,6 +4666,9 @@ mod tests {
         fn stop_asked(&self) -> bool {
             self.stop.swap(false, std::sync::atomic::Ordering::AcqRel)
         }
+        fn session_started(&self, _seq: u64) -> bool {
+            self.stop_over.swap(false, std::sync::atomic::Ordering::AcqRel)
+        }
         fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
             self.grant.lock().unwrap().clone()
         }
@@ -4664,7 +4684,7 @@ mod tests {
     fn setup() -> (Merge, Who, ThreadId) {
         let mut ids = IdGen::new();
         let thread: ThreadId = ids.id(1);
-        let who = Who { hub: vec![("m1".into(), "hello".into())], other: ids.id(2), me: thread.clone(), stop: false.into(), grant: Default::default(), speaks_system: true.into(), runs_on: Default::default(), turns: Default::default() };
+        let who = Who { hub: vec![("m1".into(), "hello".into())], other: ids.id(2), me: thread.clone(), stop: false.into(), stop_over: false.into(), grant: Default::default(), speaks_system: true.into(), runs_on: Default::default(), turns: Default::default() };
         (Merge::new(thread.clone(), None, MergeState::default(), HashSet::new()), who, thread)
     }
 
@@ -5178,6 +5198,41 @@ mod tests {
             assert_eq!(marks_turn(Some(batch)), [("started", Some(first.clone())), ("ended", Some(second.clone()))], "{shown}");
             assert!(merge.state().waiting.is_empty() && !merge.state().waiting_member, "{shown}");
             wakes_unnamed(&mut merge, &who, shown);
+        }
+    }
+
+    /// A stopped turn that never has an end leaves its message waiting. The
+    /// next message's turn takes it up, and is that next message's all the
+    /// same, whether the list shows it before its session starts or after:
+    /// its end answers it, or asked for again it would never run.
+    #[test]
+    fn a_turn_after_a_stop_with_no_end_answers_the_message_that_started_it() {
+        let [first, second] = record_turns();
+        for shown_first in [true, false] {
+            let what = format!("shown first: {shown_first}");
+            let (mut merge, mut who, _) = setup();
+            who.hub.push(("m2".into(), "next".into()));
+            who.turns.lock().unwrap().extend([("m1".to_owned(), first.clone()), ("m2".to_owned(), second.clone())]);
+            merge.note_waiting_turn("m1", Some(first.clone()), &who);
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            who.stop_over.store(true, std::sync::atomic::Ordering::Release);
+            merge.note_waiting_turn("m2", Some(second.clone()), &who);
+            let show = |merge: &mut Merge| merge.transcript(&user("m2", "next", Some("m1")), 2, &who);
+            if shown_first {
+                show(&mut merge);
+            }
+            merge.journal(1, &json!({ "type": "sessionStarted", "harness": "mock" }), 3, &who);
+            if !shown_first {
+                show(&mut merge);
+            }
+            assert_eq!(merge.state().in_turn, ["m1", "m2"], "{what}");
+            assert!(merge.state().turn_has_opener && merge.state().waiting.is_empty(), "{what}");
+            assert_eq!(names_waiting(&merge), (None, None), "{what}");
+            merge.journal(2, &done(), 4, &who);
+            let batch = merge.take().unwrap();
+            assert_eq!(batch.answered, ["m1", "m2"], "{what}");
+            assert_eq!(marks_turn(Some(batch)), [("started", Some(second.clone())), ("ended", Some(second.clone()))], "{what}");
+            wakes_unnamed(&mut merge, &who, &what);
         }
     }
 

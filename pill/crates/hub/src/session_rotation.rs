@@ -18,8 +18,10 @@
 //!   drains idle.
 //! - **Over its role's mark** (`Role::auto_rotate_over`, off by default): a
 //!   project's thread, no channel's, whose context is at the mark or over is
-//!   marked due once it is idle and quiet, as above ([`over_mark_due`]).
-//!   Never nudged, and never while it works.
+//!   marked due once it is idle and quiet, as above ([`over_mark_due`]). Half
+//!   as much again over it, or [`OVER_MARK_SUSTAINED_AGE_MS`] into its
+//!   session, idle is enough: a coordinator woken every few minutes is never
+//!   quiet. Never nudged, and never while it works.
 //! - **Rotated**: on a node that rotates sessions (`session_rotation`), the
 //!   runner hands its next turn `fresh_session` with a continuity brief
 //!   ([`brief`]) apart from the message's context. Only once the node says
@@ -74,6 +76,9 @@ const PIECES_READ: usize = 400;
 /// due, unless it was nudged already: a live exchange is never cut over to a
 /// cold session in the middle.
 pub const QUIET_BEFORE_DUE_MS: Millis = 5 * 60_000;
+/// How old a session at its role's mark is before it is marked due without
+/// waiting for [`QUIET_BEFORE_DUE_MS`] ([`over_mark_due`]).
+pub const OVER_MARK_SUSTAINED_AGE_MS: Millis = 12 * 60 * 60_000;
 /// What opens every nudge the hub sends: known again, and left out of a
 /// continuity brief.
 pub const NUDGE_MARK: &str = "[pill.dev session rotation]";
@@ -171,18 +176,31 @@ pub fn decide(row: &Thread, policy: EffectiveRotation, busy: Option<&str>, now: 
 
 /// Whether a project's thread is due by its context alone: at `over`
 /// (`Role::auto_rotate_over`) or past it, after a turn that completed, idle
-/// ([`busy_reason`]) and quiet for [`QUIET_BEFORE_DUE_MS`], with no rotation
-/// asked for yet. One that rotates by its channel's policy never is. A busy
-/// one is left alone: it is looked at again, never told to wrap up.
+/// ([`busy_reason`]), with no rotation asked for yet, and any one of:
+///
+/// - quiet for [`QUIET_BEFORE_DUE_MS`];
+/// - at one and a half times `over` or past it;
+/// - its session [`OVER_MARK_SUSTAINED_AGE_MS`] old or older.
+///
+/// The last two are for a thread woken so often that it is never quiet: it
+/// is due between two turns, however short the pause. One that rotates by
+/// its channel's policy never is. A busy one is left alone: it is looked at
+/// again, never told to wrap up.
 pub fn over_mark_due(row: &Thread, workspace: &Workspace, over: u64, now: Millis) -> bool {
     let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Completed) else { return false };
-    row.project.is_some()
+    let idle = row.project.is_some()
         && channel_of(row, workspace).is_none()
         && matches!(row.state, ThreadState::Warm | ThreadState::Asleep)
         && !row.rotation.is_pending()
-        && busy_reason(row).is_none()
-        && row.context.as_ref().is_some_and(|context| context.used >= over)
-        && now.saturating_sub(row.last_at.unwrap_or(last.at).max(last.at)) >= QUIET_BEFORE_DUE_MS
+        && busy_reason(row).is_none();
+    if !idle {
+        return false;
+    }
+    let Some(used) = row.context.as_ref().map(|context| context.used).filter(|used| *used >= over) else { return false };
+    let quiet = now.saturating_sub(row.last_at.unwrap_or(last.at).max(last.at)) >= QUIET_BEFORE_DUE_MS;
+    let severe_bloat = used >= over.saturating_add(over / 2);
+    let aged_session = session_start(row).is_some_and(|started| now.saturating_sub(started) >= OVER_MARK_SUSTAINED_AGE_MS);
+    quiet || severe_bloat || aged_session
 }
 
 /// `ms` as hours and minutes: `4h`, `5h 30m`, `45m`.
@@ -1679,6 +1697,88 @@ mod tests {
         not("outside a project", &|t| t.project = None);
         not("due already", &|t| t.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0)));
         not("a channel's", &|t| t.origin = thread().origin);
+    }
+
+    /// A project's thread idle after a turn that completed at `T0`, in a
+    /// session started at `started`, with `used` tokens of context.
+    fn project_thread(used: u64, started: Millis) -> Thread {
+        serde_json::from_value(serde_json::json!({
+            "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5FA3", "state": "warm",
+            "origin": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FA7" }, "rev": 1, "created_rev": 1,
+            "context": { "used": used, "limit": 1_000_000 },
+            "last_turn": { "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FA2", "how": "completed", "at": T0 },
+            "session_started_at": started,
+        }))
+        .unwrap()
+    }
+
+    /// What keeps a thread from being due by its context, whatever its size
+    /// or its session's age.
+    fn assert_guards_hold(row: &Thread, over: u64, now: Millis) {
+        let ws = workspace();
+        assert!(over_mark_due(row, &ws, over, now), "the premise");
+        let not = |why: &str, change: &dyn Fn(&mut Thread)| {
+            let mut row = row.clone();
+            change(&mut row);
+            assert!(!over_mark_due(&row, &ws, over, now), "{why}");
+        };
+        not("running", &|t| t.state = ThreadState::Running);
+        not("queued", &|t| t.state = ThreadState::Queued);
+        not("a turn given", &|t| t.turn = Some("trn_01ARZ3NDEKTSV4RRFFQ69G5FA6".parse().unwrap()));
+        not("archived", &|t| t.state = ThreadState::Archived);
+        not("holding work", &|t| t.holds_work = true);
+        not("waiting on helpers", &|t| t.waits_on_helpers = vec!["thr_01ARZ3NDEKTSV4RRFFQ69G5FA9".parse().unwrap()]);
+        not("messages wait for it", &|t| t.queued = vec![serde_json::from_value(serde_json::json!({ "id": "m1", "text": "Next", "by": member(), "at": T0 })).unwrap()]);
+        not("its last turn failed", &|t| t.last_turn.as_mut().unwrap().how = HowEnded::Failed);
+        not("never ran", &|t| t.last_turn = None);
+        not("no context known", &|t| t.context = None);
+        not("outside a project", &|t| t.project = None);
+        not("due already", &|t| t.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0)));
+        not("a channel's", &|t| t.origin = thread().origin);
+        let mut ws = workspace();
+        ws.assistant_thread = Some(row.id.clone());
+        assert!(!over_mark_due(row, &ws, over, now), "the member's assistant thread");
+    }
+
+    /// At one and a half times its mark a thread is due as soon as it is
+    /// idle, its turn just over; just under that it waits to be quiet.
+    #[test]
+    fn a_thread_far_over_its_mark_is_due_without_the_quiet_wait() {
+        let ws = workspace();
+        let not_quiet = T0 + QUIET_BEFORE_DUE_MS - 1;
+        let row = project_thread(225_000, T0 - HOUR);
+        assert!(over_mark_due(&row, &ws, 150_000, not_quiet));
+        assert!(over_mark_due(&row, &ws, 150_000, T0), "its turn just over");
+        assert!(!over_mark_due(&project_thread(224_999, T0 - HOUR), &ws, 150_000, not_quiet), "under one and a half times its mark");
+        assert!(!over_mark_due(&project_thread(u64::MAX - 1, T0 - HOUR), &ws, u64::MAX - 1, not_quiet), "one and a half times the largest mark is never wrapped round");
+        assert_guards_hold(&row, 150_000, not_quiet);
+    }
+
+    /// At its mark in a session twelve hours old a thread is due as soon as
+    /// it is idle; under its mark its age says nothing.
+    #[test]
+    fn a_thread_over_its_mark_in_an_old_session_is_due_without_the_quiet_wait() {
+        let ws = workspace();
+        let not_quiet = T0 + QUIET_BEFORE_DUE_MS - 1;
+        let row = project_thread(150_000, not_quiet - OVER_MARK_SUSTAINED_AGE_MS);
+        assert!(over_mark_due(&row, &ws, 150_000, not_quiet));
+        assert!(!over_mark_due(&project_thread(149_999, T0 - 48 * HOUR), &ws, 150_000, not_quiet), "under its mark, however old");
+        assert!(!over_mark_due(&project_thread(149_999, T0 - 48 * HOUR), &ws, 150_000, T0 + HOUR), "under its mark, old and quiet");
+        assert_guards_hold(&row, 150_000, not_quiet);
+    }
+
+    /// At its mark, neither far over it nor in an old session, a thread
+    /// still waits to be quiet.
+    #[test]
+    fn a_thread_just_over_its_mark_in_a_young_session_waits_to_be_quiet() {
+        let ws = workspace();
+        let quiet = T0 + QUIET_BEFORE_DUE_MS;
+        let row = project_thread(150_000, quiet - OVER_MARK_SUSTAINED_AGE_MS + 1);
+        assert!(!over_mark_due(&row, &ws, 150_000, quiet - 1), "not quiet yet");
+        assert!(over_mark_due(&row, &ws, 150_000, quiet));
+        let mut unknown = row.clone();
+        unknown.rotation.session_started_at = None;
+        assert!(!over_mark_due(&unknown, &ws, 150_000, quiet - 1), "no session start known: its age says nothing");
     }
 
     /// Through the sweep: with no mark on its role a project's thread over

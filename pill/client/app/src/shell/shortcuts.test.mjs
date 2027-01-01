@@ -727,6 +727,7 @@ const OFF_HEAD_MATES = {
   "design/thread-unified.css: .th>.desk:not([data-wide])>.desk-band>.desk-dn": "Jump to latest over the thread's foot (thread/Desk.tsx): a plain .ib in the Desk's own band, never under .thh, .mh, .pgh or .sh",
   "design/tablet-touch.css: .bd .app.r27:not(.phn) .asx .amh>.btn.apreb": "the Assistant bar's Pre-approve in words (assistant/Assistant.tsx): a .btn, which takes no shade, in its own header.amh",
   "asks/ask-stage.css: .nc-line .nc-go": "a notice's reply line's Send (asks/NoticeCommentBox.tsx): a plain .ib in the notice's foot, never under .thh, .mh, .pgh or .sh",
+  "design/high-contrast-later.css: .nc-go.nc-go": "the same Send in Windows' High Contrast, pointed at or not",
 };
 
 /** A scan's bare rules less those `off` lists, and the entries of `off` the scan no longer finds. */

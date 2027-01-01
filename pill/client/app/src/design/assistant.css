@@ -582,19 +582,6 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn .lnnum{height:44px}
 .asx .lnnum:has(>.aq) .u-input{margin-inline-end:-36px;padding-inline-end:36px}
 .lnnum>.aq{pointer-events:none}
-/* High Contrast: the edge a field has there (unified.css) is the pill's, never a square round its minutes. */
-@media (forced-colors: active) {
-  .lnnum {
-    --step: Field;
-    --text: FieldText;
-    --text-2: FieldText;
-    forced-color-adjust: none;
-    box-shadow: inset 0 0 0 1px ButtonBorder;
-  }
-  .asx .lnnum .u-input {
-    box-shadow: none;
-  }
-}
 /* Under a finger a pill beside a select is drawn as it is (r5c-polish.css), 36px in a 44px target: a channel's Style
    chips, its Change and Add and Fresh after, a contact's Voice, and every one-line field of a page (quiet hours, a
    pre-approval's Match, a group's name, Add your contact's address), but a name renamed in place, in its title's size, and
@@ -735,26 +722,6 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
     background-color: Highlight !important;
     color: HighlightText !important;
   }
-  .asx .amh > .ib,
-  .rlp .rla > .ib {
-    --step: ButtonFace;
-    --control: ButtonFace;
-    --control-g: ButtonFace;
-    --u-step: ButtonFace;
-    --rl-tint: ButtonFace;
-    --rl-tint-2: ButtonFace;
-    --text: ButtonText;
-    --text-2: ButtonText;
-    --u-text: ButtonText;
-    --u-text-2: ButtonText;
-    forced-color-adjust: none;
-    color: ButtonText !important;
-  }
-  @media (hover: hover) {
-    :is(.asx .amh, .rlp .rla) > .ib:hover {
-      box-shadow: inset 0 0 0 1px ButtonBorder;
-    }
-  }
   /* How it writes: a button that opens a list, drawn as the older buttons are (forms.css). */
   .asx .chip.styc {
     --step: ButtonFace;
@@ -783,26 +750,5 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
   .aseg > :is(button, [data-slot=segmented-control-item]):is([aria-pressed=true], [aria-checked=true]):is(:disabled, [aria-disabled=true], [data-disabled]) {
     background: GrayText !important;
     color: Canvas !important;
-  }
-  .aopt:has(input:checked) {
-    --line: Highlight;
-    --step: Highlight;
-    --text: HighlightText;
-    --text-2: HighlightText;
-    forced-color-adjust: none;
-    border-color: Highlight;
-    color: HighlightText;
-  }
-  .ainp {
-    --step: Field;
-    --panel: Field;
-    --text: FieldText;
-    --text-2: GrayText;
-    forced-color-adjust: none;
-    box-shadow: inset 0 0 0 1px ButtonBorder;
-  }
-  /* A sheet's mixes its ink into its fill under the pointer and the focus: there its line says it. */
-  .apd .ainp.ainp:is(:hover, :focus-visible) {
-    background-color: Field;
   }
 }

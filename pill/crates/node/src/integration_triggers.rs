@@ -1067,7 +1067,7 @@ mod tests {
         let file = runner.bin().join(program);
         crate::test_files::write_executable(&file, script);
         let secrets = SecretMap(BTreeMap::from([("EX_TOKEN".to_owned(), SECRET.to_owned())]));
-        let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets }).await;
+        let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await;
         assert!(matches!(saved, IntegrationResult::SecretsSaved { .. }), "{saved:?}");
         let config = RoutineConfig {
             grace,
@@ -2558,7 +2558,7 @@ done
         s.polled_again().await;
         let runner = Runner { data: s.data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         let secrets = SecretMap(BTreeMap::from([("EX_TOKEN".to_owned(), "tok_live_another_one_987654321".to_owned())]));
-        let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets }).await;
+        let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await;
         assert!(matches!(saved, IntegrationResult::SecretsSaved { .. }), "{saved:?}");
         s.until("another process", |s| s.count("starts") == 2).await;
         s.says(3);

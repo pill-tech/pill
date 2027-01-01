@@ -942,6 +942,21 @@ fn a_harness_calls_the_hubs_tools_through_its_node_and_the_record_holds_what_it_
     let by_thread: Vec<&Value> = events.iter().filter(|event| event["actor"] == json!({ "kind": "thread", "thread": thread })).collect();
     assert!(by_thread.iter().any(|event| event["row"]["kind"] == "notice"), "the history says who did it: {by_thread:?}");
 
+    // The same harness's key for model requests is good now, its turn open,
+    // and still speaks for nobody on the hub's socket: not to act, not to
+    // read. (`a_message_becomes_a_turn_...` asks once the turn is over.)
+    let token = kept_token(&w.node, &thread).expect("the node holds the thread's token");
+    let mut holder = Client::connect(&w.hub.socket(), json!({ "kind": "thread", "token": token }));
+    let acted = holder.cmd("notice.post", json!({ "text": "Said with a model key." })).expect_err("a model key is no caller of the hub's, its turn open or not");
+    let read = holder.ask(json!({ "do": "tools", "thread": thread }));
+    for refused in [&acted, &read] {
+        assert!(refused["ok"] != true && refused["error"].as_str().is_some_and(|why| why.contains("that token is no running thread's")), "{refused}");
+    }
+    let (row, hub) = w.client.thread(&thread);
+    assert_eq!((&row["state"], &hub["turn_open"]), (&json!("running"), &json!(true)), "the premise: its turn is open still");
+    assert_eq!(kept_token(&w.node, &thread), Some(token), "the premise: that is the turn's key still");
+    assert_eq!(notices_from(&mut w.client, &thread).len(), 1, "and nothing was done");
+
     // What the record refuses is the tool's error, with the reason.
     let why = rt.block_on(harness.call("notice_post", json!({ "text": "   " }))).expect_err("an empty notice is refused");
     assert!(why.contains("a notice's text"), "{why}");

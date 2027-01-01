@@ -123,7 +123,7 @@ impl Machine {
     async fn done(&self, op: IntegrationOp) -> IntegrationResult {
         let note = |seen: String| self.seen.lock().unwrap().push(seen);
         match op {
-            IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
+            IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } => {
                 let value = secrets.0.values().next().cloned().unwrap_or_default();
                 note(format!("set {profile}: {value}"));
                 self.keep(&integration_id, &profile, &value);

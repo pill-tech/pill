@@ -618,6 +618,12 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 @media (forced-colors:active){
   .bd .upop,.mnp,.ntp.ntp-pop{border:1px solid CanvasText !important}
   .bd .upop.pksh{border-bottom:0 !important}
+  /* What floats and is no popover of the kind above, by an outline: it moves nothing, and `!important` keeps it on one that
+     takes the focus itself (no-focus-outline.css), as a menu's is. What a
+     later screen alone floats is in high-contrast-later.css. */
+  :is(.map,.swp-pill,.uphc,.akd,.ab-dlg,.srp.rfs,.u-menu.u-menu-sheet,.u-mp.u-mp-sheet,.th>.lnp[data-mode="sheet"]:not(.tf-frame,.te-assets,.ssp)){outline:1px solid CanvasText !important;outline-offset:-1px !important}
+  /* A sheet on the window's own foot needs no line there; its buttons, which stay in sight over it, left that line's two ends. */
+  .akd.akd-ph{clip-path:inset(0 0 1px)}
 }
 /* A group's first row: the rule 4px over its box, so the row keeps its whole 32px and its hover pill clear of the rule. */
 .upop .mi.sep{position:relative;margin-top:7px;padding-top:0}
@@ -1540,14 +1546,9 @@ html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
    (tablet-touch.css). A fill, there the page's own, is told by a hairline inside it (an icon's when it is open, pressed or
    pointed at), and the choice made is the system's selection. */
 @media (forced-colors: active) {
-  @media (pointer:coarse){
-    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,.ab-seg){--ab-surface:ButtonFace;--ab-raised:ButtonFace;--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none;color:ButtonText}
-    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib:is(:active,[aria-expanded=true]),.ab-btn,.ab-seg){box-shadow:inset 0 0 0 1px ButtonBorder}
-    @media (any-hover:hover){
-      .bd .app.r27:not(.phn) .s10m .ab-bar .ab-ib:hover{box-shadow:inset 0 0 0 1px ButtonBorder}
-    }
-    .bd .app.r27:not(.phn) .s10m .ab-bar .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background-color:Highlight;color:HighlightText}
-  }
+  .s10m .ab-seg{forced-color-adjust:none;background-color:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .s10m .ab-seg>[data-slot=segmented-control-item]{background-color:transparent!important;color:ButtonText!important}
+  .s10m .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background-color:Highlight!important;color:HighlightText!important}
 }
 /* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the board zeroes the pane's foot padding
    and scrolls inside itself, so each scroller and its foot hold the indicator's room themselves. The wide frame only:
@@ -1889,7 +1890,7 @@ html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
 .limg-err[data-spared] .limg-err-b.limg-err-b{min-width:72px}
 @media (pointer:coarse){.limg-err[data-spared] .limg-err-b.limg-err-b{min-width:84px}}
 /* High Contrast paints every ground one colour: the tile and its button keep an edge. */
-@media (forced-colors:active){.limg-err,.limg-err-b.limg-err-b{outline:1px solid CanvasText;outline-offset:-1px}}
+@media (forced-colors:active){.limg-err{outline:1px solid CanvasText;outline-offset:-1px}}
 /* Inside a link: only its words, the link's to tap, in the link's own ink and its own underline. An inline-flex box
    takes no underline from its link, so the box takes the link's underline color, thickness and offset down without
    drawing one, and only the name draws it: the status token stays muted and plain. `a .limg-x.limg-xl` (0,2,1) outranks

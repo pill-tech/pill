@@ -44,10 +44,9 @@ const NODE_READY: &str = "hub: connected";
 /// connection (a test's hub dialing out, another test's node), and one taken
 /// before the process binds it ends that process with "Address already in
 /// use". These come from below the system's ephemeral range
-/// ([`fixed_ports`]), each one at most once per test process, from a point
-/// picked from the process id so test processes run side by side rarely
-/// meet. The node's tests give theirs the same way, by the same
-/// [`ports`] helpers.
+/// ([`fixed_ports`]), each one at most once per test process, and never one
+/// another test process was given ([`ports::claimed`]). The node's tests
+/// give theirs the same way, by the same [`ports`] helpers.
 ///
 /// Each is looked at by connecting, on IPv4 and IPv6 loopback
 /// ([`ports::free_in`]), never by binding; loopback connections that keep
@@ -115,7 +114,7 @@ impl HeldPort {
 /// test is given it by [`free_port`] (nor by the node's or the gateway's
 /// tests, which pick from the same [`fixed_ports`]): it lies below those
 /// too. And no other test process gives it to a hub of its own: it is
-/// claimed first ([`claimed`]). A port only seen to be free could be taken
+/// claimed first ([`ports::claimed`]). A port only seen to be free could be taken
 /// by any of them while the hub is stopped, and the hub would exit as it is
 /// started again, with "Address already in use".
 ///
@@ -129,78 +128,7 @@ fn hub_port() -> u16 {
     let fixed = fixed_ports();
     let ports = fixed.start / 2..fixed.start;
     let span = u64::from(ports.end - ports.start);
-    let from = u64::from(std::process::id()).wrapping_mul(2_654_435_761) % span;
-    for _ in 0..span {
-        let port = ports::free_in(ports.clone(), from, &GIVEN);
-        if claimed(port) {
-            return port;
-        }
-    }
-    panic!("every port in {ports:?} is claimed by another test process");
-}
-
-/// Claims `port` for this process among the user's test processes: false
-/// when another has it. The system lets go of it when this process ends,
-/// however it ends; a child never has it.
-///
-/// On Unix, by a lock on the byte at `port` of a file they share, opened
-/// once and never closed: closing any handle on it would let go of every
-/// claim. The lock is the whole process's, so it never keeps two tests of
-/// one process apart: a port this process already holds is claimed again,
-/// and answers true. What keeps them apart is [`hub_port`]'s `GIVEN`, which
-/// gives each port once until its count wraps.
-#[cfg(unix)]
-fn claimed(port: u16) -> bool {
-    use std::os::fd::AsRawFd;
-    static CLAIMS: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-    let claims = CLAIMS.get_or_init(|| {
-        // SAFETY: only reads this process's user id.
-        let user = unsafe { libc::getuid() };
-        let path = std::env::temp_dir().join(format!("pill-hub-test-ports-{user}"));
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap_or_else(|err| panic!("the ports' claims, {}: {err}", path.display()))
-    });
-    // SAFETY: a `flock` is plain numbers, for which zero is a value.
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as _;
-    lock.l_whence = libc::SEEK_SET as _;
-    lock.l_start = libc::off_t::from(port);
-    lock.l_len = 1;
-    // SAFETY: an open file, and a `flock` that outlives the call.
-    if unsafe { libc::fcntl(claims.as_raw_fd(), libc::F_SETLK, &lock) } == 0 {
-        return true;
-    }
-    let err = std::io::Error::last_os_error();
-    assert!(matches!(err.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)), "port {port} could not be claimed: {err}");
-    false
-}
-
-/// The same claim on Windows, by a file of the port's own in the user's
-/// temporary folder, held open with no sharing: another process's open of
-/// it is refused while this one has it. The handle is kept until this
-/// process ends, and is not one a child inherits (no file opened this way
-/// is). The empty file stays behind: only an open handle on it is a claim.
-/// Unlike on Unix, the claim is the handle's, not the process's: a port this
-/// process already holds is refused to it too, and answers false.
-#[cfg(windows)]
-fn claimed(port: u16) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::sync::{Mutex, PoisonError};
-    /// Another handle on the file is open: another claim's, or any other
-    /// program's (a virus scanner's, say), whatever it shares, since this
-    /// open shares nothing. Either way the port is passed over.
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    static CLAIMS: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
-    let path = std::env::temp_dir().join(format!("pill-hub-test-port-{port}"));
-    match std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(&path) {
-        Ok(claim) => {
-            CLAIMS.lock().unwrap_or_else(PoisonError::into_inner).push(claim);
-            true
-        }
-        Err(err) => {
-            assert!(err.raw_os_error() == Some(ERROR_SHARING_VIOLATION), "port {port} could not be claimed, {}: {err}", path.display());
-            false
-        }
-    }
+    ports::free_in(ports, u64::from(std::process::id()).wrapping_mul(2_654_435_761) % span, &GIVEN)
 }
 
 pub fn now_ms() -> i64 {

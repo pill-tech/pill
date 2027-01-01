@@ -4,7 +4,8 @@
 //   - a table drawn with no box (no border, no radius, no fill), its columns of figures set to the end, digit under
 //     digit, heading and all; its first column and a column of words left to the start;
 //   - a long code block cut at its height with "Show all N lines" under it, a 36px (44px to a finger) target; Show all
-//     draws every line with no scroller of its own, Show less cuts it again, and a repaint keeps it open;
+//     draws every line with no scroller of its own, Show less cuts it again, and a repaint keeps it open, its button
+//     never gone from the page meanwhile;
 //   - a block a few lines past its height drawn whole, nothing to press; a short one left be;
 //   - a block wrapped, or its pane narrowed, until it stands past its height: cut in the same way, never a scroller of
 //     its own, and back as it was once unwrapped or widened, the thread's scroll at its end never moved by the reading;
@@ -110,6 +111,25 @@ const BLOCKS = `[...document.querySelectorAll('.tr-host [data-markdown=code-bloc
   };
 })`;
 
+/**
+ * The words mounted told anew as `text`, and each code block as the paint of them left it: read before any frame is drawn
+ * (none is given to the page meanwhile). `said`: what the new words end on.
+ */
+const repaint = (text, said) =>
+  app.run(`(async () => {
+    const raf = window.requestAnimationFrame, held = [];
+    window.requestAnimationFrame = (f) => -held.push(f);
+    try {
+      window.__tr.set({ text: ${J(text)} });
+      for (let i = 0; i < 200 && !${ROOT}.textContent.includes(${J(said)}); i++) await new Promise((r) => setTimeout(r, 5));
+      if (!${ROOT}.textContent.includes(${J(said)})) throw new Error('the words were never drawn again');
+      return ${BLOCKS};
+    } finally {
+      window.requestAnimationFrame = raf;
+      for (const f of held) raf.call(window, f);
+    }
+  })()`);
+
 for (const [mode, width, height] of [
   ["ink", 1440, 900],
   ["paper", 1440, 900],
@@ -162,8 +182,9 @@ for (const [mode, width, height] of [
     assert.equal(long.more.expanded, "true");
     assert.equal(long.count, 1, `${at}: one button`);
 
-    // More words stream in under it: the block is drawn again and stays whole.
-    await app.run(`(window.__tr.set({ text: ${J(`Long:\n\n${fence(160)}\nShort:\n\n${fence(3)}\nAnd one more line of words.`)} }), true)`);
+    // More words stream in under it: the block is drawn again and stays whole, its button with it before any frame.
+    let now = await repaint(`Long:\n\n${fence(160)}\nShort:\n\n${fence(3)}\nAnd one more line of words.`, "one more line of words");
+    assert.deepEqual([now[0].whole, now[0].more?.says, now[0].count, now[1].count], [true, "Show less", 1, 0], `${at}: drawn again, Show less is there before the next frame: ${J(now)}`);
     await app.until(`${ROOT}?.textContent.includes('one more line of words')`, 20_000);
     await laid();
     [long] = await app.run(BLOCKS);
@@ -174,9 +195,19 @@ for (const [mode, width, height] of [
     await laid();
     [long] = await app.run(BLOCKS);
     assert.deepEqual([long.cut, long.whole, long.more?.says], [true, false, "Show all 160 lines"], `${at}: Show less cuts it again: ${J(long)}`);
+    // How many lines a cut block shows, for the block a few lines past it below.
+    const shown = Math.round(long.height / long.line);
+
+    // Drawn again while it is cut, as when the highlighter comes: Show all is there at once, and presses.
+    now = await repaint(`Long:\n\n${fence(160)}\nShort:\n\n${fence(3)}\nAnd a last line of words.`, "a last line of words");
+    assert.deepEqual([now[0].cut, now[0].more?.says, now[0].more?.expanded, now[0].count, now[1].count], [true, "Show all 160 lines", "false", 1, 0], `${at}: drawn again, Show all is there before the next frame: ${J(now)}`);
+    await laid();
+    await app.run(`(document.querySelector('.tr-host .pz-more').click(), true)`);
+    await laid();
+    [long] = await app.run(BLOCKS);
+    assert.deepEqual([long.whole, long.more?.says], [true, "Show less"], `${at}: Show all opens it: ${J(long)}`);
 
     step(`${at}: a block a few lines past its height`);
-    const shown = Math.round(long.height / long.line);
     await mount(`Just over:\n\n${fence(shown + 3)}`);
     await app.until(`document.querySelectorAll('.tr-host [data-markdown=code-block]').length === 1`, 20_000);
     await laid();

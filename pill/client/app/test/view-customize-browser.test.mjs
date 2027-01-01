@@ -571,6 +571,37 @@ describe("a hub that offers it", () => {
     }
   });
 
+  test("in High Contrast no clear border of the panel's is drawn, and a number's step has its edge inside the pill", async () => {
+    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+    try {
+      for (const [w, h, touch] of [[1440, 900, false], [834, 1194, true], [390, 844, true]]) {
+        const where = `${w}x${h}`;
+        await size(w, h, touch);
+        await open("release-tracker", true);
+        await app.until("!!document.querySelector('.vwc-num > .u-ib')", 10_000);
+        assert.equal(await app.run("matchMedia('(forced-colors: active)').matches"), true, where);
+        const rings = await app.run(`[...document.querySelectorAll('.vwc :is(button, input, .vwc-num, .u-seg), .vw-screen .vwc-btn')].filter((e) => e.getClientRects().length).flatMap((e) => { const s = getComputedStyle(e); return ["Top", "Right", "Bottom", "Left"].some((k) => parseFloat(s["border" + k + "Width"]) >= 2 && !/, 0\\)$/.test(s["border" + k + "Color"])) ? [e.className + " " + s.borderColor] : []; })`);
+        assert.deepEqual(rings, [], `${where}: a clear border drawn`);
+        // Held down and let go of elsewhere: nothing is set.
+        await app.run("(document.querySelector('.vwc-num').scrollIntoView({ block: 'center' }), true)");
+        await sleep(200);
+        const b = await box(".vwc-num > .u-ib:last-of-type");
+        const at = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+        await app.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
+        // Its edge comes in over 0.16s (pointer-hover.css): read once it is there.
+        await sleep(400);
+        const held = await app.run(`(() => { const e = document.querySelector(".vwc-num > .u-ib:last-of-type"), n = e.parentElement, s = getComputedStyle(e), t = getComputedStyle(n), a = e.getBoundingClientRect(), b = n.getBoundingClientRect(); return { down: e.matches(":active"), edge: !/^rgba\\(\\d+, \\d+, \\d+, 0\\)/.test(s.boxShadow), past: a.top < b.top + parseFloat(t.borderTopWidth) - 0.5, pill: !/^(none|rgba\\(\\d+, \\d+, \\d+, 0\\))/.test(t.boxShadow) }; })()`);
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2, button: "left", buttons: 1 });
+        await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 2, y: 2, button: "left", buttons: 0, clickCount: 1 });
+        assert.deepEqual(held, { down: true, edge: !touch, past: touch, pill: true }, `${where}: a step held down`);
+      }
+    } finally {
+      await app.send("Emulation.setEmulatedMedia", { features: [] });
+      await size(1440, 900);
+    }
+  });
+
   test("a phone's bar with the line down: the project by its tile beside Customize, and a hidden View's crumbs all named", { timeout: 200_000 }, async () => {
     const { shown, hidden } = await barsReconnecting();
     assert.equal(shown.button, true);

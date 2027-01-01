@@ -231,6 +231,13 @@ function block(lines, shown, pad = 0) {
   b.append(pre);
   return b;
 }
+/** How many times the page is laid out for what `f` reads. */
+const layouts = (f) => {
+  page.stale = true;
+  page.layouts = 0;
+  f();
+  return page.layouts;
+};
 const more = (b) => b.children.find((c) => c.className === "pz-more") ?? null;
 const state = (b) => ({ cut: b.hasAttribute("data-cut"), whole: b.hasAttribute("data-whole"), says: more(b)?.textContent ?? null, expanded: more(b)?.getAttribute("aria-expanded") ?? null });
 
@@ -344,12 +351,6 @@ test("a whole block is held as tall as it is while it is read, and let go of aft
 });
 
 test("however many blocks, the page is laid out once to measure them, once more where some were folded before", () => {
-  const layouts = (f) => {
-    page.stale = true;
-    page.layouts = 0;
-    f();
-    return page.layouts;
-  };
   for (const many of [1, 5, 40]) {
     const root = new El("div");
     // Long, a few lines over, and short, in turn.
@@ -497,17 +498,54 @@ test("a block the renderer drew again is drawn as it was until it is measured; o
     const has = new Set(on);
     return { has, hasAttribute: (n) => has.has(n), setAttribute: (n) => has.add(n) };
   };
-  const blocks = [block("data-whole"), block("data-cut"), block(), block("data-cut")];
+  const blocks = [block("data-whole"), block(), block(), block("data-cut")];
   const root = { querySelectorAll: () => blocks };
   const was = words.foldsOf(root);
-  assert.deepEqual(was, ["data-whole", "data-cut", undefined, "data-cut"]);
+  assert.deepEqual(was, ["data-whole", undefined, undefined, "data-cut"]);
   blocks[0].has.clear();
-  blocks[1].has.clear();
   blocks[3].has.clear();
   blocks[3].has.add("data-whole");
   blocks.push(block());
-  words.putFolds(root, was);
-  assert.deepEqual(blocks.map((b) => [...b.has]), [["data-whole"], ["data-cut"], [], ["data-whole"], []]);
+  words.putFolds(root, was, new Set());
+  assert.deepEqual(blocks.map((b) => [...b.has]), [["data-whole"], [], [], ["data-whole"], []]);
+});
+
+test("a block the renderer drew again has its button back in the same paint, with no layout read", () => {
+  const root = new El("div");
+  const cut = block(120, 24), open = block(60, 24), over = block(30, 24), fits = block(6, 24);
+  root.append(cut, open, over, fits);
+  const whole = new Set([1]);
+  words.foldCode(root, whole);
+  const was = words.foldsOf(root), drawn = [cut, open, over, fits].map(state);
+  // The renderer takes off what it did not write: the marks and the button.
+  const again = () => {
+    for (const b of [cut, open, over, fits]) {
+      b.removeAttribute("data-cut");
+      b.removeAttribute("data-whole");
+      more(b)?.remove();
+    }
+  };
+  again();
+  assert.equal(layouts(() => words.putFolds(root, was, whole)), 0, "no layout is read in a paint");
+  assert.deepEqual([cut, open, over, fits].map(state), drawn, "as they were, before any frame");
+  assert.deepEqual(drawn.map((d) => d.says), ["Show all 120 lines", "Show less", null, null]);
+
+  // Measured in the next frame: the same button, never a second.
+  const put = more(cut);
+  words.foldCode(root, whole);
+  assert.equal(more(cut), put);
+  assert.equal(cut.children.filter((c) => c.className === "pz-more").length, 1);
+
+  // And it is a button that works: Show all, then (drawn again) Show less.
+  again();
+  words.putFolds(root, was, whole);
+  more(cut).click();
+  assert.deepEqual([state(cut).whole, state(cut).says, whole.has(0)], [true, "Show less", true]);
+  const opened = words.foldsOf(root);
+  again();
+  words.putFolds(root, opened, whole);
+  more(cut).click();
+  assert.deepEqual([state(cut).cut, state(cut).says, whole.has(0)], [true, "Show all 120 lines", false]);
 });
 
 test("a reply in a thread's turns reads flat and whole; words anywhere else (the wiki, a notice, a page beside) do not", () => {

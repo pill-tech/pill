@@ -519,6 +519,69 @@ impl Acp {
     }
 }
 
+/// Session modes an agent offers on some hosts and not on others, so neither
+/// having nor lacking one is drift. antigravity-cli offers `auto` only where
+/// its terminal sandbox can run (unprivileged user namespaces on); Pill never
+/// selects it.
+fn optional_modes(label: &str) -> &'static [&'static str] {
+    match label {
+        "antigravity-cli" => &["auto"],
+        _ => &[],
+    }
+}
+
+/// [`shape::diff`] of two session shapes, leaving `label`'s
+/// [`optional_modes`] out of both sides' mode select. All else is exact.
+fn session_drift(label: &str, want: &Value, got: &Value) -> Vec<String> {
+    let required = |session: &Value| {
+        let mut session = session.clone();
+        let options = session.get_mut("configOptions").and_then(Value::as_array_mut);
+        for option in options.into_iter().flatten().filter(|o| o["category"] == "mode") {
+            if let Some(values) = option.get_mut("values").and_then(Value::as_array_mut) {
+                values.retain(|v| !v.as_str().is_some_and(|v| optional_modes(label).contains(&v)));
+            }
+        }
+        session
+    };
+    shape::diff(&required(want), &required(got))
+}
+
+#[test]
+fn only_antigravity_clis_auto_mode_is_optional() {
+    let path = repo_root().join("crates/harness/tests/fixtures/contracts/antigravity.json");
+    let fixture = shape::Fixture::load(&path).unwrap().raw;
+    let with = |session: &Value, category: &str, value: &str| {
+        let mut session = session.clone();
+        let option = session["configOptions"].as_array_mut().unwrap().iter_mut().find(|o| o["category"] == category).unwrap();
+        option["values"].as_array_mut().unwrap().insert(1, json!(value));
+        session
+    };
+    let cli = &fixture["companions"]["antigravity-cli"]["session_new"];
+    let cli_auto = with(cli, "mode", "auto");
+
+    // Offered or not, whichever of the two the fixture records.
+    for (want, got) in [(cli, cli), (cli, &cli_auto), (&cli_auto, cli), (&cli_auto, &cli_auto)] {
+        assert_eq!(session_drift("antigravity-cli", want, got), Vec::<String>::new());
+    }
+
+    // Any other mode added, gone or moved is still drift, `auto` there or not.
+    for base in [cli, &cli_auto] {
+        assert_eq!(session_drift("antigravity-cli", cli, &with(base, "mode", "yolo")).len(), 1);
+        for change in [|v: &mut Vec<Value>| v.retain(|v| v != "plan"), |v: &mut Vec<Value>| v.reverse()] {
+            let mut got = base.clone();
+            let mode = got["configOptions"].as_array_mut().unwrap().iter_mut().find(|o| o["category"] == "mode").unwrap();
+            change(mode["values"].as_array_mut().unwrap());
+            assert_eq!(session_drift("antigravity-cli", cli, &got).len(), 1);
+        }
+    }
+
+    // `auto` is optional as that agent's mode alone: not as its model, and
+    // not for another agent.
+    assert_eq!(session_drift("antigravity-cli", cli, &with(cli, "model", "auto")).len(), 1);
+    let server = &fixture["session_new"];
+    assert_eq!(session_drift("agy_acp_server", server, &with(server, "mode", "auto")).len(), 1);
+}
+
 /// `initialize` and `session/new` on a raw client, each compared with the
 /// fixture's (or its companion's) recorded shape. Returns the client and
 /// the session response (`None` where the fixture records an error).
@@ -557,7 +620,7 @@ async fn acp_contract(
             let got = shape::session_shape(&result);
             s.capture(label, "session_new", &got);
             s.capture(label, "session_new_raw", &result);
-            drift.extend(shape::diff(&fixture["session_new"], &got).into_iter().map(|d| format!("session/new{d}")));
+            drift.extend(session_drift(label, &fixture["session_new"], &got).into_iter().map(|d| format!("session/new{d}")));
             Some(result)
         }
         (Err(error), Some(code)) => {

@@ -1188,6 +1188,29 @@ fn r09_an_account_removed_and_added_again_never_keeps_the_old_credential() {
     });
 }
 
+#[test]
+fn r09_a_credential_held_for_one_address_is_not_given_for_another() {
+    let source = Arc::new(Counted::default());
+    let keeper = Keeper::new(source.clone());
+    let before = account("a", "messages", "127.0.0.1:1".parse().unwrap());
+    let mut moved = before.clone();
+    moved.address = "http://127.0.0.1:2".into();
+    run(async {
+        source.version.store(9, Ordering::SeqCst);
+        assert_eq!(keeper.get(&before, 0).await.unwrap().version, 9);
+        // The same account at another address: asked for anew, and its
+        // version is not weighed against the one held for the other.
+        source.version.store(4, Ordering::SeqCst);
+        assert_eq!(keeper.get(&moved, 0).await.unwrap().version, 4);
+        assert_eq!(source.currents.load(Ordering::SeqCst), 2);
+        // What is held for an address goes as its account leaves it.
+        keeper.keep_only(std::slice::from_ref(&moved));
+        assert_eq!(keeper.holding(), 1);
+        keeper.keep_only(std::slice::from_ref(&before));
+        assert_eq!(keeper.holding(), 0);
+    });
+}
+
 // 10. The gateway is its own process or loop, apart from everything else
 //     the hub does, and can be restarted without a thread losing its
 //     account. (The same across two runs of the program itself is in

@@ -1942,17 +1942,16 @@ impl WayIn {
         }
         // A profile given another slug: what it leaves on its machines under
         // the old one is noted, and wiped once it is renamed, as a removed
-        // one's is. Refused where that does not read, as is the move below.
-        let renaming = match &envelope.command {
-            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await?,
-            _ => crate::integrations::Renaming::default(),
-        };
-        // A profile whose sign-in the hub hands its machine, moved to
-        // another one, renamed or given another way in: where it is signed
-        // in is noted before it moves.
-        let moving = match crate::integrations::oauth_pkce::moving(&envelope.command) {
-            Some(moving) => built_on_heap(|| crate::integrations::oauth_pkce::may_move(self, moving)).await?,
-            None => Vec::new(),
+        // one's is. So is what a forge's leaves on the machine it is moved
+        // off. Refused where that does not read. So is where a profile is
+        // signed in whose sign-in the hub hands its machine, moved to another
+        // one, renamed or given another way in. A Git account given a pasted
+        // token is not read here: its token is kept first, below, which says
+        // how it signs in from then on (`keep_pasted`).
+        let (moving, renaming) = if crate::integrations::oauth_pkce::moving(&envelope.command).is_some() && !carries_pasted(&envelope.command) {
+            built_on_heap(|| crate::integrations::oauth_pkce::leaving(self, &envelope.command)).await?
+        } else {
+            Default::default()
         };
         // A profile's values changed: where they name another hosted server
         // than the one it is signed in at, it is said to be signed out as
@@ -2088,6 +2087,10 @@ impl WayIn {
         if carries_pasted(&envelope.command) {
             if !matches!(envelope.actor, Actor::Member { .. }) {
                 return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() });
+            }
+            // A Git account's may move its profile off a machine.
+            if matches!(envelope.command, Command::GitAccountUpdate(_)) {
+                return built_on_heap(|| crate::integrations::oauth_pkce::keep_and_move(self, envelope)).await.map(|done| Applying::Answered(Box::new(done)));
             }
             return built_on_heap(|| self.keep_pasted(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
@@ -2265,7 +2268,9 @@ impl WayIn {
     /// wiped, unless the hub keeps that sign-in and hands it over again
     /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
-    /// follows it (no machine of its own) and signs in there. The record
+    /// follows it (no machine of its own) and signs in there. And a forge's
+    /// profile whose server may change (its `host`, values or Git settings):
+    /// what its last check passed at is not where its token would go. The record
     /// holds it to what moved: a field given as it was moves nothing. Refused
     /// where one of those rows does not read, never for another integration's.
     async fn mark_moves_unchecked(&self, command: &mut Command) -> Result<(), Rejected> {
@@ -2278,7 +2283,9 @@ impl WayIn {
                 let to_connections = update.clear.contains(&IntegrationProfileField::Node);
                 let slug = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok());
                 let moves = update.node.is_some() || to_connections || update.provider.is_some() || cleared;
-                if !moves && slug.is_none() {
+                let names_server = |field: &IntegrationProfileField| matches!(field, IntegrationProfileField::Host | IntegrationProfileField::Fields | IntegrationProfileField::Git);
+                let serves = update.host.is_some() || update.fields.is_some() || update.git.is_some() || update.clear.iter().any(names_server);
+                if !moves && !serves && slug.is_none() {
                     return Ok(());
                 }
                 let id = update.profile.clone();
@@ -2286,6 +2293,7 @@ impl WayIn {
                     // No such profile: the record says so.
                     return Ok(());
                 };
+                let served = serves && !row.forge_servers().is_empty();
                 let renamed = slug.is_some_and(|slug| slug != row.slug);
                 let same_machine = !to_connections && update.node.as_ref().is_none_or(|node| row.node_id.as_ref() == Some(node));
                 let trimmed = |p: Option<String>| p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
@@ -2296,7 +2304,7 @@ impl WayIn {
                 // Renamed alone, whatever else is given as it was, one the hub
                 // hands its sign-in stays signed in.
                 let stays = renamed && handed && same_machine && provider == was;
-                update.reset_unchecked = (moves || renamed) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
+                update.reset_unchecked = (moves || renamed || served) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
             }
             Command::IntegrationUpdate(update) => {
                 update.reset_unchecked = Vec::new();
@@ -2330,8 +2338,11 @@ impl WayIn {
     /// A command with secrets pasted in it: each is kept in the key store
     /// under a name the hub picks, which the command then names in its
     /// place. Refused, every secret kept for it is let go again, and one it
-    /// was put over is kept as it was.
-    async fn keep_pasted(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+    /// was put over is kept as it was. What a Git account's profile leaves on
+    /// the machine it moves off is read once its token names its new sign-in,
+    /// and settled once that is made (`follow_and_settle`): call it for one
+    /// only through [`crate::integrations::oauth_pkce::keep_and_move`].
+    pub(crate) async fn keep_pasted(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
         // A key tried or kept: the hub's own doing, begun first
         // ([`crate::record::begin_call`]).
         crate::record::begin_call().await;
@@ -2361,9 +2372,16 @@ impl WayIn {
         };
         let mut writing = None;
         let taken = built_on_heap(|| self.take_pasted(again, &mut envelope.command, &mut kept, &mut writing)).await;
-        let (told, writing) = match taken {
-            Ok(()) => self.tell_record(envelope, writing).await,
-            Err(refused) => (Err(refused), writing),
+        let left = match taken {
+            Ok(()) => built_on_heap(|| crate::integrations::oauth_pkce::leaving(self, &envelope.command)).await,
+            Err(refused) => Err(refused),
+        };
+        let (told, writing, left) = match left {
+            Ok(left) => {
+                let (told, writing) = self.tell_record(envelope, writing).await;
+                (told, writing, left)
+            }
+            Err(refused) => (Err(refused), writing, Default::default()),
         };
         // Put back before anything follows, or let go of: the secrets are the
         // record's by then, whatever comes of that.
@@ -2372,13 +2390,24 @@ impl WayIn {
         } else {
             drop(writing);
         }
-        let applied = self.follow(told).await;
+        let applied = built_on_heap(|| self.follow_and_settle(told, left)).await;
         if applied.is_err() {
             if let Some(provider) = provider {
                 self.lock(&self.verified).remove(&provider);
             }
         }
         applied
+    }
+
+    /// [`WayIn::follow`], then what the command left on the machines its
+    /// profiles moved off settled and wiped, as a move of their own is
+    /// ([`crate::integrations::oauth_pkce::apply_move`]).
+    async fn follow_and_settle(&self, told: Result<Told, Rejected>, (moving, renaming): crate::integrations::oauth_pkce::Leaving) -> Result<Applied, Rejected> {
+        let applied = self.follow(told).await?;
+        if !moving.is_empty() || !renaming.is_empty() {
+            crate::integrations::oauth_pkce::settle_changed(self, &applied, None, moving, renaming).await;
+        }
+        Ok(applied)
     }
 
     /// The command a member's yes to a thread's key setup sends again
@@ -3302,7 +3331,10 @@ impl WayIn {
         let dest: ThreadId = self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(self.clock.now());
         // Copied once the call is begun ([`crate::record::begin_call`]).
         crate::record::begin_call().await;
-        let copied = self.transcripts.fork_copy(&source.id, &dest, &source.versions, version, fork.upto).await.map_err(Rejected::invalid)?;
+        // The matchers of what the source called, so the fork holds its
+        // taint from the earliest call its copy keeps unredacted.
+        let matchers = crate::retention::fork_matchers(self, &self.transcripts.retention_integrations(&source.id)).await;
+        let copied = self.transcripts.fork_copy_matching(&source.id, &dest, &source.versions, version, fork.upto, matchers).await.map_err(Rejected::invalid)?;
         fork.id = Some(dest.clone());
         // The version copied goes with it (hub-filled, so a fork told again
         // as its caller sent it is the same command): one made newer on the
@@ -11144,6 +11176,10 @@ fn spent_when_refused(command: &Command) -> bool {
             // spent. Done again at a later start it would connect one he
             // has since cleared the way for, unasked.
             | Command::IntegrationConnect(_)
+            // A Git account's sign-in or login changed: done again at a later
+            // start, it would move its profile, and wipe the machine that
+            // leaves, over whatever was changed since.
+            | Command::GitAccountUpdate(_)
     ) || pill_proto::hub_runs_integration_setup(command)
 }
 

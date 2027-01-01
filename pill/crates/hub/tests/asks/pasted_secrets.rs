@@ -199,6 +199,15 @@ async fn a_pasted_git_token_is_kept_under_a_git_name_for_its_account_alone() {
     assert!(matches!(&rows[0].sign_in, pill_proto::GitSignIn::App { secret_ref, .. } if secret_ref == "git:github.com:ana"), "{rows:?}");
     assert!(!h.record_text().await.contains("ghp_rotated"));
 
+    // A thread never sends one, however the change says it signs in.
+    let names = h.names();
+    for args in [json!({ "git_account": id, "token": "ghp_threads" }), json!({ "git_account": id, "sign_in": { "kind": "app", "how": "token" }, "token": "ghp_threads" })] {
+        let thread = Actor::Thread { thread: ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap() };
+        let refused = h.hub.way.send(thread, None, "git_account.update", args, vec![]).await;
+        assert!(matches!(refused, Err(Rejected::MembersOnly { .. })), "{refused:?}");
+    }
+    assert_eq!(h.names(), names);
+
     // A token is for a sign-in through pill.dev, never a CLI's.
     let refused = h.feed("cmd-git-4", "git_account.add", json!({ "forge": "gitlab", "login": "bo", "sign_in": { "kind": "cli", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "token": "glpat-x" })).await;
     assert!(refused.is_err());

@@ -3606,8 +3606,9 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     fn again_with_mounts(name: &str, how: &str, mounts: &[(PathBuf, PathBuf)], envs: &[(&str, &Path)]) {
         const BIND: &str = "while [ \"$1\" != -- ]; do mount \"$BIND\" \"$1\" \"$2\"; shift 2; done; shift; exec \"$@\"";
-        // (Of its own: many tests may try at once.)
-        let probe = scratch(&format!("mount-probe-{}", name.rsplit("::").next().unwrap_or(name)));
+        // (Of its own: many tests may try at once, and one test twice.)
+        static PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let probe = scratch(&format!("mount-probe-{}-{}", name.rsplit("::").next().unwrap_or(name), PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let args: Vec<&Path> = mounts.iter().flat_map(|(from, to)| [from.as_path(), to.as_path()]).chain([Path::new("--")]).collect();
         again_in_namespace(name, BIND, &[("BIND", Path::new(how))], &[&probe, &probe, Path::new("--")], &args, envs);
         let _ = std::fs::remove_dir_all(&probe);
@@ -3877,14 +3878,21 @@ pub(crate) mod tests {
         }
 
         /// Each way it may lie, made, `mounts` of it bound, and `name` run
-        /// again there.
-        fn each(name: &str, called: &str, mounts: impl Fn(&Path, &Laid) -> Vec<(PathBuf, PathBuf)>) {
-            for data in ["homes/ana/.pill/node", "disk/pill/node"] {
-                let dir = scratch(called);
-                let laid = Laid::at(&dir, &dir.join(data));
-                laid.run(name, &dir, &mounts(&dir, &laid));
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+        /// again there: both at once, each in folders and a namespace of its
+        /// own. Where the whole machine is mounted a few times over, one alone
+        /// takes minutes on a busy one.
+        fn each(name: &str, called: &str, mounts: impl Fn(&Path, &Laid) -> Vec<(PathBuf, PathBuf)> + Sync) {
+            std::thread::scope(|both| {
+                for (way, data) in [("home", "homes/ana/.pill/node"), ("disk", "disk/pill/node")] {
+                    let mounts = &mounts;
+                    both.spawn(move || {
+                        let dir = scratch(&format!("{called}-{way}"));
+                        let laid = Laid::at(&dir, &dir.join(data));
+                        laid.run(name, &dir, &mounts(&dir, &laid));
+                        let _ = std::fs::remove_dir_all(&dir);
+                    });
+                }
+            });
         }
 
         /// Its folders, made.

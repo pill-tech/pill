@@ -4864,7 +4864,7 @@ pub(crate) mod tests {
             match sent.try_recv() {
                 Ok(crate::outbox::Out::Frame(text)) => {
                     if let Ok(HubFrame::Integration(order)) = serde_json::from_str::<HubFrame>(&text) {
-                        assert_eq!(order.op, IntegrationOp::ProfileGitToken { integration_id: "github".into(), profile: "personal".into(), host: Some("github.com".into()) });
+                        assert_eq!(order.op, IntegrationOp::ProfileGitToken { integration_id: "github".into(), profile: "personal".into(), host: Some("github.com".into()), checked: Some(false) });
                         files.answered(node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result }));
                         return 1;
                     }

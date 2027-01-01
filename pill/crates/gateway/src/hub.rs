@@ -237,7 +237,16 @@ pub trait Accounts: Send + Sync + 'static {
     fn bind<'a>(&'a self, binding: Binding) -> Fut<'a, Result<(), Away>>;
     /// Take in what an answer showed about an account.
     fn learned<'a>(&'a self, account: &'a str, what: Learned, at: Millis) -> Fut<'a, ()>;
+    /// Has `told` called with each new copy of the accounts as it is taken,
+    /// one that is replaced before any request looks included: what is held
+    /// for an account that went and came back in between goes with it.
+    /// `told` must not wait, nor call back here. Where copies are not taken
+    /// but looked at, as by default, nothing is told.
+    fn on_copy(&self, _told: OnCopy) {}
 }
+
+/// See [`Accounts::on_copy`].
+pub type OnCopy = Box<dyn Fn(&[AccountView]) + Send + Sync>;
 
 // -------------------------------------------------------------- credentials
 
@@ -281,7 +290,9 @@ impl fmt::Display for CredentialError {
 /// the plugin knows how to renew a sign-in, the gateway knows only that one
 /// renewal runs at a time (see [`crate::credentials::Keeper`]).
 pub trait Credentials: Send + Sync + 'static {
-    /// The credential the account has now.
+    /// The credential the account has now, to be sent to the address
+    /// `account` names and to no other: where the account is reached at
+    /// another by now, there is none to be had for this one.
     fn current<'a>(
         &'a self,
         account: &'a AccountView,

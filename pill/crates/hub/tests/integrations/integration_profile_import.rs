@@ -184,7 +184,7 @@ async fn an_oauth_client_the_hub_keeps_is_handed_to_any_machine_and_never_said()
         w.signed_in(integration, source, CLIENT);
         let asked = w.ask("integration.profile_import", args(source));
         let set = order(&mut on_laptop, "the secret").await;
-        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = &set.op else { panic!("{:?}", set.op) };
+        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } = &set.op else { panic!("{:?}", set.op) };
         assert_eq!((integration_id.as_str(), profile.as_str()), ("vdirsyncer", "google"));
         assert_eq!(secrets.0, [("VDIRSYNCER_GOOGLE_CLIENT_SECRET".to_owned(), SECRET.to_owned())].into(), "the client's secret alone, never a token");
         assert!(!format!("{:?}", set.op).contains(SECRET));

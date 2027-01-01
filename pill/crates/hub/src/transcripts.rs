@@ -56,22 +56,26 @@ use crate::runner::Msg;
 /// The longest last line kept for a thread, in characters.
 const LINE: usize = 200;
 
+/// A row of `thread_retention` or `thread_retention_history`: its thread,
+/// and the taint it keeps.
+fn read_taint(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Taint)> {
+    Ok((row.get(0)?, Taint { integration: row.get(1)?, profile: row.get(2)?, first_at: row.get(3)?, last_at: row.get(4)?, called_at: row.get(5)? }))
+}
+
 /// What the store keeps of retention ([`RETENTION_SCHEMA`]), as it opens.
 fn load_retention(conn: &Connection) -> rusqlite::Result<RetentionState> {
     let mut state = RetentionState::default();
-    let mut stmt = conn.prepare("SELECT thread, integration_id, profile_id, first_at, last_at FROM thread_retention")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?)))?;
-    for row in rows {
-        let (thread, integration, profile, first_at, last_at) = row?;
+    let mut stmt = conn.prepare("SELECT thread, integration_id, profile_id, first_at, last_at, called_at FROM thread_retention")?;
+    for row in stmt.query_map([], read_taint)? {
+        let (thread, taint) = row?;
         let Ok(thread) = ThreadId::parse(&thread) else { continue };
-        state.taints.entry(thread).or_default().push(Taint { integration, profile, first_at, last_at });
+        state.taints.entry(thread).or_default().push(taint);
     }
-    let mut stmt = conn.prepare("SELECT thread, integration_id, profile_id, first_at, cleared_at FROM thread_retention_history")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?)))?;
-    for row in rows {
-        let (thread, integration, profile, first_at, cleared_at) = row?;
+    let mut stmt = conn.prepare("SELECT thread, integration_id, profile_id, first_at, cleared_at, called_at FROM thread_retention_history")?;
+    for row in stmt.query_map([], read_taint)? {
+        let (thread, taint) = row?;
         let Ok(thread) = ThreadId::parse(&thread) else { continue };
-        state.history.entry(thread).or_default().push(Taint { integration, profile, first_at, last_at: cleared_at });
+        state.history.entry(thread).or_default().push(taint);
     }
     let mut stmt = conn.prepare("SELECT thread, since FROM thread_session_purge")?;
     for row in stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))? {
@@ -1113,7 +1117,11 @@ enum Write {
     /// A part of a fork's copy, written as its own write so the copy of a
     /// long thread never holds the writer up for long
     /// ([`Transcripts::fork_copy`]). The last part says how the copy ends.
-    ForkChunk { dest: ThreadId, rows: Vec<ForkRow>, finish: Option<Box<ForkFinish>>, upto: u64, done: Option<oneshot::Sender<Result<ForkCopyStats, String>>> },
+    /// A part of a fork's copy. The last carries the copy's count among
+    /// those being made (`forking`), let go only once it is written: a
+    /// caller that stops waiting never lets go of the redactions it is to
+    /// be redacted by before the writer does.
+    ForkChunk { dest: ThreadId, rows: Vec<ForkRow>, finish: Option<Box<ForkFinish>>, forking: Option<Forking>, upto: u64, done: Option<oneshot::Sender<Result<ForkCopyStats, String>>> },
     /// Answered once everything handed in before it is written and Memory's
     /// index has caught up with every piece on disk
     /// ([`Transcripts::index_settled`]).
@@ -1243,6 +1251,20 @@ pub struct RetentionOrder {
     /// When it was ordered: the time the purges it owes are owed from.
     pub at: Millis,
     pub job: Option<RetentionJob>,
+}
+
+impl RetentionOrder {
+    fn matching(&self) -> Matching<'_> {
+        Matching { matcher: &self.matcher, scope: &self.scope }
+    }
+}
+
+/// What a redaction's calls are told by ([`Writer::retention_hit`]): an
+/// order's own, or those a fork's copy is read by again.
+#[derive(Clone, Copy)]
+struct Matching<'a> {
+    matcher: &'a RetentionMatch,
+    scope: &'a RetentionScope,
 }
 
 /// Which stages of a purge are done ([`RetentionJob`]).
@@ -1420,6 +1442,17 @@ struct Taint {
     profile: String,
     first_at: Millis,
     last_at: Millis,
+    /// When it last called it, where a fork's split set the window's end to
+    /// another time ([`split_at`]). None: at its end (`last_at`).
+    called_at: Option<Millis>,
+}
+
+impl Taint {
+    /// When the thread last called it, or no earlier than that (when a
+    /// session that did was cleared): never a time a split made.
+    fn called(&self) -> Millis {
+        self.called_at.unwrap_or(self.last_at)
+    }
 }
 
 /// What the store keeps of retention, in memory as on disk.
@@ -1438,6 +1471,68 @@ struct RetentionState {
     /// the integration (the Assistant's memory of it), though its session
     /// holds none of it now. Let go once a purge took that window.
     history: HashMap<ThreadId, Vec<Taint>>,
+    /// Redactions written ([`Writer::write_redaction`]), counted: a fork's
+    /// copy reads its source after the count it took ([`Forking`]), and is
+    /// redacted again at its end by each written since (`logged`).
+    redactions: u64,
+    /// Fork copies being made, by the count of redactions each took before
+    /// it read its source, and how many took it: while any is, each
+    /// redaction written is kept (`logged`).
+    forking: BTreeMap<u64, usize>,
+    /// Each redaction written since the earliest of `forking` took its
+    /// count: what a copy read before it may still hold.
+    logged: Vec<LoggedRedaction>,
+}
+
+/// A redaction written while a fork's copy was being made
+/// ([`RetentionState::logged`]): what its copy is redacted by again at its
+/// end ([`Writer::fork_redact`]), as the source was when it was written.
+#[derive(Clone)]
+struct LoggedRedaction {
+    /// Its count ([`RetentionState::redactions`]).
+    n: u64,
+    matcher: RetentionMatch,
+    scope: RetentionScope,
+    span: RetentionSpan,
+    /// The threads it reached, each in the window it did.
+    reached: Vec<RetentionThread>,
+    /// The names it took each thread's calls by (by its `thread.id`), as
+    /// they were told then ([`Writer::seen_by`]): a session cleared since
+    /// moves on when a sibling last called, and would leave some untold.
+    seen: Arc<HashMap<i64, Seen>>,
+}
+
+/// A fork's copy being made ([`RetentionState::forking`]), from the count
+/// of redactions it took before it read its source (`since`): let go when
+/// dropped, and with it what was kept for it alone of `logged`.
+struct Forking {
+    shared: Arc<Shared>,
+    since: u64,
+}
+
+impl Forking {
+    fn new(shared: &Arc<Shared>) -> Forking {
+        let mut retention = shared.retention();
+        let since = retention.redactions;
+        *retention.forking.entry(since).or_default() += 1;
+        Forking { shared: shared.clone(), since }
+    }
+}
+
+impl Drop for Forking {
+    fn drop(&mut self) {
+        let mut retention = self.shared.retention();
+        if let Some(n) = retention.forking.get_mut(&self.since) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                retention.forking.remove(&self.since);
+            }
+        }
+        match retention.forking.keys().next().copied() {
+            Some(earliest) => retention.logged.retain(|logged| logged.n > earliest),
+            None => retention.logged.clear(),
+        }
+    }
 }
 
 /// The threads that called `scope`'s integration in their sessions, as
@@ -1476,6 +1571,7 @@ fn merge_held(taints: &mut Vec<Taint>, t: Taint) {
     match taints.iter_mut().find(|kept| kept.integration == t.integration && kept.profile == t.profile) {
         Some(kept) => {
             kept.first_at = kept.first_at.min(t.first_at);
+            kept.called_at = Some(kept.called().max(t.called()));
             kept.last_at = kept.last_at.max(t.last_at);
         }
         None => taints.push(t),
@@ -1487,8 +1583,45 @@ fn merge_held(taints: &mut Vec<Taint>, t: Taint) {
 /// `thread_retention_history` keeps them).
 fn merge_cleared(history: &mut Vec<Taint>, t: Taint) {
     match history.iter_mut().find(|kept| kept.integration == t.integration && kept.profile == t.profile && kept.last_at == t.last_at) {
-        Some(kept) => kept.first_at = kept.first_at.min(t.first_at),
+        Some(kept) => {
+            kept.first_at = kept.first_at.min(t.first_at);
+            kept.called_at = Some(kept.called().max(t.called()));
+        }
         None => history.push(t),
+    }
+}
+
+/// The earlier of two times, either of which may be none.
+fn earliest_of(a: Option<Millis>, b: Option<Millis>) -> Option<Millis> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A fork's taint split at `at`, the earliest the copy holds unredacted
+/// ([`Writer::fork_retention`]): what came before it as history (none when
+/// it is at or before the taint began), held from it on. `at` may be another
+/// profile's call: both keep when this one last called ([`Taint::called`]),
+/// which tells whose a name they share is ([`Writer::seen_by`]).
+fn split_at(held: &mut Vec<Taint>, cleared: &mut Vec<Taint>, kept: Taint, at: Millis) {
+    let kept = Taint { called_at: Some(kept.called()), ..kept };
+    if at > kept.first_at {
+        merge_cleared(cleared, Taint { last_at: at - 1, ..kept.clone() });
+    }
+    merge_held(held, Taint { first_at: at, last_at: kept.last_at.max(at), ..kept });
+}
+
+/// Whether an entry still says words of the agent's own a purge would
+/// scrub ([`Writer::redact_words`]): neither empty nor
+/// [`REDACTED_RECORD_TEXT`].
+fn live_words(entry: &EntryBody) -> bool {
+    let live = |text: &str| !text.is_empty() && text != REDACTED_RECORD_TEXT;
+    match entry {
+        EntryBody::Text { text } | EntryBody::Thinking { text } => live(text),
+        EntryBody::Compaction { summary, .. } => live(summary),
+        EntryBody::Handoff { carried, left_out, .. } => carried.iter().chain(left_out).any(|line| live(line)),
+        _ => false,
     }
 }
 
@@ -1504,6 +1637,7 @@ fn widen(kept: &mut RetentionThread, more: &RetentionThread) {
 
 /// The names a thread was seen calling an integration by: its tools', and
 /// its servers' ([`SEEN_SERVER`]).
+#[derive(Clone)]
 struct Seen {
     /// Since when it called any.
     since: Millis,
@@ -1514,6 +1648,7 @@ struct Seen {
 /// When a thread's calls by a name it was seen calling an integration by
 /// ([`Seen`]) are the integration's (for one profile's purge, that
 /// profile's).
+#[derive(Clone)]
 struct SeenName {
     /// When it was first seen.
     first: Millis,
@@ -1612,9 +1747,10 @@ impl SaidAction<'_> {
     }
 }
 
-/// What one redaction did, what it did to Memory's due long entries, and
-/// the threads whose last line it changed ([`Writer::redact_retention`]).
-type Redacted = (RetentionRedacted, said::Flushed, Vec<(ThreadId, SaidLine)>);
+/// What one redaction did, what it did to Memory's due long entries, the
+/// threads whose last line it changed, and the names it took each thread's
+/// calls by ([`Writer::redact_retention`]).
+type Redacted = (RetentionRedacted, said::Flushed, Vec<(ThreadId, SaidLine)>, HashMap<i64, Seen>);
 
 enum RetentionWrite {
     /// `names`: those it was called by, its tool's and its server's
@@ -1706,14 +1842,34 @@ struct ForkFinish {
 
 /// What a fork's copy carries of its source's retention taint
 /// ([`Writer::fork_retention`]): the source, the time of the last of its
-/// pieces the copy reached (none: the copy is of all of it), and how far
-/// each integration's `derived_max_days` sweep was done before the copy
-/// read them (a sweep done after it is never counted).
+/// pieces the copy reached (none: the copy is of all of it), the count of
+/// redactions taken before the copy read them ([`Forking`]: each written
+/// since redacts the copy again at its end), and the matchers of the
+/// integrations its source called ([`ForkMatchers`]).
 #[derive(Clone, Debug)]
 struct ForkTaint {
     source: ThreadId,
+    /// The source's `thread.id`; none when nothing is kept of it.
+    source_t: Option<i64>,
     upto: Option<Millis>,
-    swept: HashMap<String, Millis>,
+    since: u64,
+    matchers: ForkMatchers,
+}
+
+/// The matchers of the retention-bound integrations a fork's source called
+/// (or was cleared of), by integration id, as the hub's catalog has them
+/// when it forks ([`Transcripts::fork_copy_matching`]): what finds, at the
+/// fork's end, the earliest call of each its copy holds unredacted. One
+/// with none for an integration carries that taint as it always did.
+#[derive(Clone, Default)]
+pub struct ForkMatchers(pub HashMap<String, RetentionMatch>);
+
+impl std::fmt::Debug for ForkMatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut ids: Vec<&String> = self.0.keys().collect();
+        ids.sort();
+        f.debug_tuple("ForkMatchers").field(&ids).finish()
+    }
 }
 
 /// What a fork carries of its source's retention taint, as it is written
@@ -1735,6 +1891,33 @@ struct ForkPrepared {
     upto: u64,
     rows: Vec<ForkRow>,
     finish: ForkFinish,
+}
+
+/// A fork's copy read ([`Transcripts::fork_read`]), still counted among
+/// those being made ([`Forking`]) until it is written.
+struct ForkRead {
+    prepared: ForkPrepared,
+    forking: Forking,
+}
+
+/// A fork's copy as it is written, a part at a time
+/// ([`Transcripts::fork_write_part`]): its count among those being made
+/// goes with its last part.
+struct ForkWriting {
+    rows: std::vec::IntoIter<ForkRow>,
+    finish: Option<Box<ForkFinish>>,
+    forking: Option<Forking>,
+    upto: u64,
+    total: usize,
+    sent: usize,
+}
+
+/// What a fork's copy comes to before any of it is written
+/// ([`Transcripts::fork_writing`]).
+enum ForkStart {
+    /// Nothing to write: a fork told again, or of nothing.
+    Done(ForkCopyStats),
+    Write(ForkWriting),
 }
 
 struct Inner {
@@ -1867,7 +2050,7 @@ CREATE TABLE IF NOT EXISTS handoff_left_slots (\
 const RETENTION_SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS thread_retention (\
     thread TEXT NOT NULL, integration_id TEXT NOT NULL, profile_id TEXT NOT NULL DEFAULT '',\
-    first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,\
+    first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, called_at INTEGER,\
     PRIMARY KEY (thread, integration_id, profile_id)) WITHOUT ROWID;\
 CREATE TABLE IF NOT EXISTS thread_session_purge (thread TEXT PRIMARY KEY, since INTEGER NOT NULL) WITHOUT ROWID;\
 CREATE TABLE IF NOT EXISTS thread_retention_tool (\
@@ -1876,7 +2059,7 @@ CREATE TABLE IF NOT EXISTS thread_retention_tool (\
     PRIMARY KEY (thread, integration_id, profile_id, tool_name)) WITHOUT ROWID;\
 CREATE TABLE IF NOT EXISTS thread_retention_history (\
     thread TEXT NOT NULL, integration_id TEXT NOT NULL, profile_id TEXT NOT NULL DEFAULT '',\
-    first_at INTEGER NOT NULL, cleared_at INTEGER NOT NULL,\
+    first_at INTEGER NOT NULL, cleared_at INTEGER NOT NULL, called_at INTEGER,\
     PRIMARY KEY (thread, integration_id, profile_id, cleared_at)) WITHOUT ROWID;\
 CREATE TABLE IF NOT EXISTS retention_job (id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;\
 CREATE TABLE IF NOT EXISTS retention_swept (integration_id TEXT PRIMARY KEY, swept_to INTEGER NOT NULL) WITHOUT ROWID;";
@@ -2116,6 +2299,55 @@ fn scrubbed_label(subagent: bool, category: Option<ActionCategory>, tool: &str) 
         Some(ActionCategory::Other) | None => return identifier_tool(tool).filter(|id| *id != UNKNOWN_TOOL).unwrap_or("Action").to_owned(),
     };
     said.to_owned()
+}
+
+/// What scrubbing an action's entry changed ([`scrub_entry`]).
+struct ScrubbedEntry {
+    /// The tool it was called by, as it was: what it was given is read by it.
+    called: String,
+    /// Its label or its tool's id, which Memory's entry of it says.
+    label_changed: bool,
+    /// Any of it.
+    piece_changed: bool,
+}
+
+/// An action's entry without its words ([`Writer::scrub_actions`]), in
+/// place. None for one redacted whole already, left as it is (its detail is
+/// gone), and for any other entry.
+fn scrub_entry(entry: &mut EntryBody) -> Option<ScrubbedEntry> {
+    let EntryBody::Action { label, output, subagent, tool_id, category, row_hint, inner_tools, inner_calls, images, .. } = entry else { return None };
+    let called = tool_id.clone().unwrap_or_default();
+    // A tool's id that is a title's words says `unknown`: first, as the
+    // label is said from it.
+    let retitled = tool_id.iter_mut().chain(inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
+    // One redacted before its steps were still has them: they are scrubbed,
+    // and it still says it was redacted.
+    let whole = label.as_str() == REDACTED_ACTION_LABEL && output.is_none();
+    if whole && row_hint.is_none() && inner_calls.is_empty() && images.is_empty() && !retitled {
+        return None;
+    }
+    let tool = tool_id.clone().unwrap_or_default();
+    let now = if whole { label.clone() } else { scrubbed_label(subagent.is_some(), *category, &tool) };
+    let label_changed = now != *label || retitled;
+    let mut piece_changed = label_changed;
+    if label_changed {
+        *label = now;
+    }
+    if output.take().is_some() {
+        piece_changed = true;
+    }
+    if let Some(run) = subagent.as_mut() {
+        piece_changed |= scrub_run(run);
+    }
+    for step in inner_calls.iter_mut() {
+        piece_changed |= scrub_tool_id(&mut step.tool_id);
+        piece_changed |= scrub_step(&mut step.label, &mut step.path, step.category, &step.tool_id);
+        piece_changed |= !std::mem::take(&mut step.images).is_empty();
+        piece_changed |= step.row_hint.take().is_some();
+    }
+    piece_changed |= row_hint.take().is_some();
+    piece_changed |= !std::mem::take(images).is_empty();
+    Some(ScrubbedEntry { called, label_changed, piece_changed })
 }
 
 /// A tool's id where it is one ([`pill_proto::transcript::is_tool_id`]:
@@ -2787,6 +3019,7 @@ fn make_schema(conn: &Connection) -> Result<(), String> {
         eprintln!("pill-hub: the index of members' messages could not be made, so the composer's history reads only what the app holds: {err}");
     }
     conn.execute_batch(RETENTION_SCHEMA).map_err(|err| err.to_string())?;
+    add_called_at(conn).map_err(|err| err.to_string())?;
     conn.execute_batch(KEPT_IMAGE_SCHEMA).map_err(|err| err.to_string())?;
     // An index of actions made before it was guarded by `json_valid` is
     // made again.
@@ -2875,6 +3108,20 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     conn.execute_batch("ALTER TABLE handoff_left_slots ADD COLUMN session_generation INTEGER")
+}
+
+/// A store made before a taint kept when it was last called apart from its
+/// window ([`Taint::called_at`]) gains it, unsaid for every row it holds:
+/// each ends when it was. Nullable, so an older hub, which does not say it,
+/// still writes its own.
+fn add_called_at(conn: &Connection) -> rusqlite::Result<()> {
+    for table in ["thread_retention", "thread_retention_history"] {
+        let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = 'called_at'", [table], |row| row.get::<_, i64>(0))? > 0;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN called_at INTEGER"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The columns of `thread` added after it was first made, as a store made
@@ -4105,6 +4352,37 @@ impl Transcripts {
 
     /// [`Transcripts::fork_copy`], within `limits`.
     pub async fn fork_copy_within(&self, source: &ThreadId, dest: &ThreadId, versions: &[pill_proto::ThreadVersion], version: u32, upto: Option<u64>, limits: ForkLimits) -> Result<ForkCopyStats, String> {
+        let read = self.fork_read(source, dest, versions, version, upto, &limits, ForkMatchers::default()).await?;
+        self.fork_write(dest, read, &limits).await
+    }
+
+    /// [`Transcripts::fork_copy`], with the matchers of the retention-bound
+    /// integrations its source called ([`ForkMatchers`]): a taint its
+    /// source holds (or was cleared of) whose calls after the integration's
+    /// sweep the copy holds unredacted is held by the fork from the earliest
+    /// of them ([`Writer::fork_retention`]).
+    pub async fn fork_copy_matching(&self, source: &ThreadId, dest: &ThreadId, versions: &[pill_proto::ThreadVersion], version: u32, upto: Option<u64>, matchers: ForkMatchers) -> Result<ForkCopyStats, String> {
+        let limits = ForkLimits::default();
+        let read = self.fork_read(source, dest, versions, version, upto, &limits, matchers).await?;
+        self.fork_write(dest, read, &limits).await
+    }
+
+    /// The integrations whose retention `thread` holds or was cleared of
+    /// with its session: those whose matchers a fork of it is given
+    /// ([`Transcripts::fork_copy_matching`]).
+    pub fn retention_integrations(&self, thread: &ThreadId) -> Vec<String> {
+        let retention = self.inner.shared.retention();
+        let mut ids: Vec<String> = retention.taints.get(thread).into_iter().chain(retention.history.get(thread)).flatten().map(|t| t.integration.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// A fork's copy read off the writer ([`Transcripts::fork_copy`]),
+    /// counted among those being made from before it reads ([`Forking`]):
+    /// every redaction written from then on redacts it again at its end.
+    #[allow(clippy::too_many_arguments)]
+    async fn fork_read(&self, source: &ThreadId, dest: &ThreadId, versions: &[pill_proto::ThreadVersion], version: u32, upto: Option<u64>, limits: &ForkLimits, matchers: ForkMatchers) -> Result<ForkRead, String> {
         if source == dest {
             return Err("a thread is never forked into itself".to_owned());
         }
@@ -4112,43 +4390,76 @@ impl Transcripts {
             return Err("the thread is gone".to_owned());
         }
         let order = ForkOrder { source: source.clone(), dest: dest.clone(), versions: versions.to_vec(), version, upto };
-        // How far each sweep was done before the copy reads the source's
-        // pieces: one done after it may not have taken what the copy holds.
-        let swept = self.inner.shared.retention().swept.clone();
+        // Counted before the copy reads the source's pieces: a redaction
+        // written after it may not be in what the copy holds.
+        let forking = Forking::new(&self.inner.shared);
         let this = self.clone();
+        let limits = *limits;
         let mut prepared = tokio::task::spawn_blocking(move || this.with_reader(|conn| fork_prepare(conn, &order, &limits))).await.map_err(|err| err.to_string())??;
         if let Some(taint) = prepared.finish.taint.as_mut() {
-            taint.swept = swept;
+            taint.since = forking.since;
+            taint.matchers = matchers;
         }
+        Ok(ForkRead { prepared, forking })
+    }
+
+    /// Writes a copy [`Transcripts::fork_read`] read into `dest`, a part at
+    /// a time; counted among those being made until its last part is
+    /// written.
+    async fn fork_write(&self, dest: &ThreadId, read: ForkRead, limits: &ForkLimits) -> Result<ForkCopyStats, String> {
+        let mut writing = match self.fork_writing(dest, read) {
+            ForkStart::Done(stats) => return Ok(stats),
+            ForkStart::Write(writing) => writing,
+        };
+        loop {
+            if let Some(stats) = self.fork_write_part(dest, &mut writing, limits).await? {
+                return Ok(stats);
+            }
+        }
+    }
+
+    /// A copy [`Transcripts::fork_read`] read, laid out to write into
+    /// `dest`; or what it comes to at once, with nothing to write.
+    fn fork_writing(&self, dest: &ThreadId, read: ForkRead) -> ForkStart {
+        let ForkRead { prepared, forking } = read;
         if prepared.held > 0 {
             let view = self.view(dest).unwrap_or_default();
-            return Ok(ForkCopyStats { pieces: prepared.held, upto: prepared.upto, last_line: view.last_line, last_at: view.last_at });
+            return ForkStart::Done(ForkCopyStats { pieces: prepared.held, upto: prepared.upto, last_line: view.last_line, last_at: view.last_at });
         }
         if prepared.rows.is_empty() {
-            return Ok(ForkCopyStats { pieces: 0, upto: prepared.upto, ..ForkCopyStats::default() });
+            return ForkStart::Done(ForkCopyStats { pieces: 0, upto: prepared.upto, ..ForkCopyStats::default() });
         }
         let total = prepared.rows.len();
-        let mut rows = prepared.rows.into_iter();
-        let mut finish = Some(Box::new(prepared.finish));
-        let mut sent = 0;
-        loop {
-            let chunk: Vec<ForkRow> = rows.by_ref().take(limits.chunk.max(1)).collect();
-            sent += chunk.len();
-            let last = sent >= total;
-            let (done, wait) = oneshot::channel();
-            let write = Write::ForkChunk { dest: dest.clone(), rows: chunk, finish: if last { finish.take() } else { None }, upto: prepared.upto, done: Some(done) };
-            let written = match self.inner.tx.send(write) {
-                Ok(()) => wait.await.unwrap_or_else(|_| Err("the transcript store is closed".to_owned())),
-                Err(_) => Err("the transcript store is closed".to_owned()),
-            };
-            match written {
-                Ok(stats) if last => return Ok(stats),
-                Ok(_) => {}
-                Err(why) => {
-                    // What was written of it goes: nothing names it yet.
-                    self.forget(dest);
-                    return Err(why);
-                }
+        ForkStart::Write(ForkWriting { rows: prepared.rows.into_iter(), finish: Some(Box::new(prepared.finish)), forking: Some(forking), upto: prepared.upto, total, sent: 0 })
+    }
+
+    /// Writes the next part of a copy into `dest`: what it came to once its
+    /// last is written, none before. The last part takes the copy's count
+    /// among those being made to the writer, let go once it is written. A
+    /// part that fails drops what was written of it (nothing names it yet).
+    async fn fork_write_part(&self, dest: &ThreadId, writing: &mut ForkWriting, limits: &ForkLimits) -> Result<Option<ForkCopyStats>, String> {
+        let chunk: Vec<ForkRow> = writing.rows.by_ref().take(limits.chunk.max(1)).collect();
+        writing.sent += chunk.len();
+        let last = writing.sent >= writing.total;
+        let (done, wait) = oneshot::channel();
+        let write = Write::ForkChunk {
+            dest: dest.clone(),
+            rows: chunk,
+            finish: if last { writing.finish.take() } else { None },
+            forking: if last { writing.forking.take() } else { None },
+            upto: writing.upto,
+            done: Some(done),
+        };
+        let written = match self.inner.tx.send(write) {
+            Ok(()) => wait.await.unwrap_or_else(|_| Err("the transcript store is closed".to_owned())),
+            Err(_) => Err("the transcript store is closed".to_owned()),
+        };
+        match written {
+            Ok(stats) if last => Ok(Some(stats)),
+            Ok(_) => Ok(None),
+            Err(why) => {
+                self.forget(dest);
+                Err(why)
             }
         }
     }
@@ -4240,8 +4551,9 @@ impl Transcripts {
                 Some(kept) => {
                     kept.first_at = kept.first_at.min(from);
                     kept.last_at = kept.last_at.max(to);
+                    kept.called_at = kept.called_at.map(|called| called.max(to));
                 }
-                None => taints.push(Taint { integration: integration.to_owned(), profile: profile.clone(), first_at: from, last_at: to }),
+                None => taints.push(Taint { integration: integration.to_owned(), profile: profile.clone(), first_at: from, last_at: to, called_at: None }),
             }
         }
         // A tool named as a server is kept would stand for that server.
@@ -5451,6 +5763,16 @@ impl ForkIdle {
     }
 }
 
+/// Indexes a piece of a fork's copy for Memory ([`Writer::fork_chunk`]):
+/// what a harness asked is kept beside its piece, and indexed with it.
+fn index_fork_row(index: &mut said::Indexer, t: i64, seq: u64, at: Millis, block: u64, entry: Option<&EntryBody>, beside: Option<&str>) {
+    let ask = match entry {
+        Some(EntryBody::Ask { .. }) => beside.and_then(|beside| serde_json::from_str::<Beside>(beside).ok()).and_then(|beside| beside.ask),
+        _ => None,
+    };
+    index.add(t, seq, at, block, entry, ask.as_ref());
+}
+
 /// Reads and lays out a fork's copy, on a reader, so the writer only ever
 /// writes it ([`Transcripts::fork_copy`]): the pieces `order.source` shows
 /// in `order.version` up to `order.upto` (or its last), less words taken
@@ -5596,7 +5918,7 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
     // A copy of the whole source carries all of its taint (one stamped a
     // little after its last piece among it); one cut short, what the
     // source called by the last piece it reaches.
-    let taint = ForkTaint { source: order.source.clone(), upto: if upto < last { Some(reached_at.unwrap_or(0)) } else { None }, swept: HashMap::new() };
+    let taint = ForkTaint { source: order.source.clone(), source_t: source, upto: if upto < last { Some(reached_at.unwrap_or(0)) } else { None }, since: 0, matchers: ForkMatchers::default() };
     let mut finish = ForkFinish { pieces: kept.len() as u64, taint: Some(taint), ..ForkFinish::default() };
     let mut rows = Vec::with_capacity(kept.len());
     let mut idle = ForkIdle::default();
@@ -6151,6 +6473,9 @@ struct Wrote {
     /// What it did to Memory's long entries due, and the threads it dropped
     /// (by their numbers): taken in once it is on disk.
     said: said::Flushed,
+    /// What a fork's copy redacted again at its end did to them
+    /// ([`Writer::fork_redact`]): taken in with `said`.
+    fork_said: said::Flushed,
     forgot_t: Vec<i64>,
     /// The kept reply pictures of the threads it dropped.
     forgot_atts: Vec<String>,
@@ -6413,24 +6738,41 @@ impl Writer {
             if let Some(beside) = &row.beside {
                 self.conn.prepare_cached("INSERT OR REPLACE INTO detail (t, seq, body) VALUES (?, ?, ?)")?.execute(params![t, row.seq as i64, beside])?;
             }
-            // What a harness asked is kept beside its piece, and indexed with it.
-            let ask = match &row.entry {
-                Some(EntryBody::Ask { .. }) => row.beside.as_deref().and_then(|beside| serde_json::from_str::<Beside>(beside).ok()).and_then(|beside| beside.ask),
-                _ => None,
-            };
-            index.add(t, row.seq, row.at, row.block, row.entry.as_ref(), ask.as_ref());
+            // The last part is indexed once its retention is settled below.
+            if finish.is_none() {
+                index_fork_row(index, t, row.seq, row.at, row.block, row.entry.as_ref(), row.beside.as_deref());
+            }
         }
         wrote.pieces += rows.len() as u64;
         let written = rows.last().map(|row| row.seq).unwrap_or(0);
         let Some(finish) = finish else {
             return Ok(Ok(ForkCopyStats { pieces: written, upto, ..ForkCopyStats::default() }));
         };
+        // Its source's taint carried, and the copy redacted again by what
+        // was redacted after it read it, before anything reads the copy.
+        let redone = match &finish.taint {
+            Some(taint) => self.fork_retention(dest, t, taint, wrote)?,
+            None => false,
+        };
+        // What the last part says in Memory, as it is left: what was just
+        // redacted again is read back.
+        for row in rows {
+            if !redone {
+                index_fork_row(index, t, row.seq, row.at, row.block, row.entry.as_ref(), row.beside.as_deref());
+                continue;
+            }
+            let kept: Option<(String, Option<String>)> = self
+                .conn
+                .prepare_cached("SELECT p.body, d.body FROM piece p LEFT JOIN detail d ON d.t = p.t AND d.seq = p.seq WHERE p.t = ?1 AND p.seq = ?2")?
+                .query_row(params![t, row.seq as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some((body, beside)) = kept else { continue };
+            let entry = serde_json::from_str::<Body>(&body).ok().and_then(|body| body.entry);
+            index_fork_row(index, t, row.seq, row.at, row.block, entry.as_ref(), beside.as_deref());
+        }
         let said = last_line_before(&self.conn, t, finish.pieces + 1)?;
         self.tails.remove(dest);
         self.conn.prepare_cached("UPDATE thread SET fork_carry = 1 WHERE id = ?1")?.execute([t])?;
-        if let Some(taint) = &finish.taint {
-            self.fork_retention(dest, taint, wrote)?;
-        }
         wrote.derived.insert(
             dest.clone(),
             Derived {
@@ -6471,68 +6813,49 @@ impl Writer {
         Ok(Ok(ForkCopyStats { pieces: finish.pieces, upto, last_line: said.line, last_at: finish.last_at }))
     }
 
-    /// A fork's copy carries its source's retention taint into `dest`, in
-    /// the same write as its last part ([`Transcripts::fork_copy`]): what
-    /// the source called by the last piece the copy reaches (within the
-    /// skew of a node's clock), each from when it first did to no later
-    /// than that piece. A taint the source still holds is held by the fork
-    /// (its writes are stamped with it, and a purge owes its session one);
-    /// one the source's session was cleared of is kept as the fork's
-    /// history (a purge reaches it for the Assistant's memory of that
-    /// window alone), never as held. So is one the source still holds whose
-    /// window (to the copy's end) the integration's sweep had taken before
-    /// the copy was read: the source's session alone still owes that purge,
-    /// and the copy holds nothing of it unredacted. One that reaches past
-    /// the sweep (from at or before its mark to after it) stays held whole,
-    /// from the source's `first_at`: never moved on to its `last_at`, which
-    /// would keep what the fork writes past the days of an earlier call
-    /// after the mark the copy still holds unredacted. So the next sweep
-    /// reaches the fork as it does its unpaid source (its writes go, and
-    /// its session is owed a purge) until the copy's earliest unredacted
-    /// call can be found at the fork. The names the source was seen calling
-    /// it by go with it, so a purge redacts the copy's bare-named calls and
-    /// `codemode` runs as it does the source's, and owes the fork's session
-    /// a purge for any it finds: those names, not a history window, are
-    /// what reach such calls in a fork that holds history alone. A session
-    /// purge the source owes is never the fork's: its first turn starts a
-    /// session of its own, given the copy as it is then. On disk here; in
-    /// memory once it is ([`Wrote::fork_taints`]).
-    fn fork_retention(&mut self, dest: &ThreadId, taint: &ForkTaint, wrote: &mut Wrote) -> rusqlite::Result<()> {
-        let within = |at: Millis| taint.upto.is_none_or(|upto| at <= upto.saturating_add(SEEN_SKEW_MS));
-        // To no later than the copy's end, never before it began.
-        let bounded = |t: &Taint| Taint { last_at: taint.upto.map_or(t.last_at, |upto| t.last_at.min(upto).max(t.first_at)), ..t.clone() };
-        let (held, cleared) = {
-            let retention = self.shared.retention();
-            let mut held: Vec<Taint> = Vec::new();
-            let mut cleared: Vec<Taint> = Vec::new();
-            for t in retention.taints.get(&taint.source).into_iter().flatten().filter(|t| within(t.first_at)).map(bounded) {
-                if taint.swept.get(&t.integration).is_some_and(|swept| t.last_at <= *swept) {
-                    merge_cleared(&mut cleared, t);
-                } else {
-                    merge_held(&mut held, t);
-                }
-            }
-            for t in retention.history.get(&taint.source).into_iter().flatten().filter(|t| within(t.first_at)).map(bounded) {
-                merge_cleared(&mut cleared, t);
-            }
-            (held, cleared)
-        };
-        for t in &held {
-            self.conn
-                .prepare_cached(
-                    "INSERT INTO thread_retention (thread, integration_id, profile_id, first_at, last_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                     ON CONFLICT (thread, integration_id, profile_id) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at)",
-                )?
-                .execute(params![dest.as_str(), t.integration, t.profile, t.first_at, t.last_at])?;
-        }
-        for t in &cleared {
-            self.conn
-                .prepare_cached(
-                    "INSERT INTO thread_retention_history (thread, integration_id, profile_id, first_at, cleared_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                     ON CONFLICT (thread, integration_id, profile_id, cleared_at) DO UPDATE SET first_at = MIN(first_at, excluded.first_at)",
-                )?
-                .execute(params![dest.as_str(), t.integration, t.profile, t.first_at, t.last_at])?;
-        }
+    /// A fork's copy carries its source's retention taint into `dest`
+    /// (thread `t`), in the same write as its last part
+    /// ([`Transcripts::fork_copy`]): what the source called by the last
+    /// piece the copy reaches (within the skew of a node's clock), each from
+    /// when it first did to no later than that piece.
+    ///
+    /// First the names the source was seen calling it by go with it, so a
+    /// purge redacts the copy's bare-named calls and `codemode` runs as it
+    /// does the source's, and owes the fork's session a purge for any it
+    /// finds. Then the copy is redacted again by every redaction written
+    /// after it read its source ([`Self::fork_redact`]): a sweep that took
+    /// the source's calls meanwhile and moved its mark on never reads them
+    /// again, and would leave the copy's whole for good.
+    ///
+    /// The fork's first turn is given the copy: whatever of the source's
+    /// window the copy still holds unredacted (a call, or since it began the
+    /// agent's words and what it gave its other tools,
+    /// [`Self::fork_unredacted_call`] and [`Self::fork_unredacted_said`],
+    /// all "words" below) the fork holds from, so its writes
+    /// are stamped from then and a purge reaching then owes its session
+    /// one; what came before as history (a purge reaches it for the
+    /// Assistant's memory of that window alone). Never held from later than
+    /// the earliest of them, so nothing it writes is kept past their days.
+    /// - A taint the source still holds, never swept (or begun after its
+    ///   sweep's mark): held whole.
+    /// - One whose window (to the copy's end) its sweep has taken by now:
+    ///   split at the earliest call or words the copy holds unredacted since
+    ///   it began; history alone with none (the source's session alone owes
+    ///   that purge).
+    /// - One reaching past the mark (from at or before it to after it):
+    ///   split at the earliest unredacted call, or words before it; with no
+    ///   matcher for it or no such call, held whole from the source's
+    ///   `first_at` (never moved on, which could keep what the fork writes
+    ///   past the days of a call after the mark the copy holds).
+    /// - One the source's session was cleared of: history, and held beside
+    ///   it from the earliest call or words within its window (never words
+    ///   of a fresh session after it was cleared) the copy holds unredacted.
+    ///
+    /// A session purge the source owes is never the fork's: its first turn
+    /// starts a session of its own, given the copy as it is left here. On
+    /// disk here; in memory once it is ([`Wrote::fork_taints`]). Whether the
+    /// copy was redacted again.
+    fn fork_retention(&mut self, dest: &ThreadId, t: i64, taint: &ForkTaint, wrote: &mut Wrote) -> rusqlite::Result<bool> {
         let bound = taint.upto.map(|upto| upto.saturating_add(SEEN_SKEW_MS));
         self.conn
             .prepare_cached(
@@ -6541,10 +6864,244 @@ impl Writer {
                  ON CONFLICT (thread, integration_id, profile_id, tool_name) DO UPDATE SET at = MIN(at, excluded.at)",
             )?
             .execute(params![dest.as_str(), taint.source.as_str(), bound])?;
+        let logged: Vec<LoggedRedaction> = self.shared.retention().logged.iter().filter(|logged| logged.n > taint.since).cloned().collect();
+        let mut redone = false;
+        for logged in &logged {
+            redone |= self.fork_redact(t, dest, taint, logged, &mut wrote.fork_said)?;
+        }
+        redone |= self.fork_redact_ended(t, &mut wrote.fork_said)?;
+        let within = |at: Millis| taint.upto.is_none_or(|upto| at <= upto.saturating_add(SEEN_SKEW_MS));
+        // To no later than the copy's end, never before it began.
+        let bounded = |t: &Taint| {
+            let bound = |at: Millis| taint.upto.map_or(at, |upto| at.min(upto.max(t.first_at)));
+            Taint { last_at: bound(t.last_at), called_at: t.called_at.map(bound), ..t.clone() }
+        };
+        // Each sweep's mark as it is now: the copy was redacted again by
+        // each whose redaction was written after it read its source.
+        let (source_held, source_cleared, swept) = {
+            let retention = self.shared.retention();
+            let held: Vec<Taint> = retention.taints.get(&taint.source).into_iter().flatten().filter(|t| within(t.first_at)).map(bounded).collect();
+            let cleared: Vec<Taint> = retention.history.get(&taint.source).into_iter().flatten().filter(|t| within(t.first_at)).map(bounded).collect();
+            (held, cleared, retention.swept.clone())
+        };
+        // Each integration's earliest call the copy holds unredacted, found
+        // once.
+        let mut calls: HashMap<String, Option<Millis>> = HashMap::new();
+        let mut held: Vec<Taint> = Vec::new();
+        let mut cleared: Vec<Taint> = Vec::new();
+        for kept in source_held {
+            match swept.get(&kept.integration).copied() {
+                // Its whole window swept: history, unless the copy still
+                // holds a call or words since it began unredacted.
+                Some(mark) if kept.last_at <= mark => {
+                    let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)?;
+                    let words = self.fork_unredacted_said(t, kept.first_at, None)?;
+                    match earliest_of(call, words) {
+                        Some(at) => split_at(&mut held, &mut cleared, kept, at),
+                        None => merge_cleared(&mut cleared, kept),
+                    }
+                }
+                // Reaching past the mark: split only at a call the copy
+                // holds unredacted (or words before it), else held whole.
+                Some(mark) if kept.first_at <= mark => match self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)? {
+                    Some(call) => {
+                        let words = self.fork_unredacted_said(t, kept.first_at, None)?;
+                        split_at(&mut held, &mut cleared, kept, earliest_of(Some(call), words).unwrap_or(call));
+                    }
+                    None => merge_held(&mut held, kept),
+                },
+                // Never swept, or begun after its mark: held whole.
+                _ => merge_held(&mut held, kept),
+            }
+        }
+        for kept in source_cleared {
+            // A call or words within its window: never one of a session
+            // after it was cleared.
+            let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)?.filter(|at| *at <= kept.last_at.saturating_add(SEEN_SKEW_MS));
+            let words = self.fork_unredacted_said(t, kept.first_at, Some(kept.last_at))?;
+            if let Some(at) = earliest_of(call, words) {
+                let from = at.max(kept.first_at);
+                merge_held(&mut held, Taint { first_at: from, last_at: kept.last_at.max(from), called_at: Some(kept.called()), ..kept.clone() });
+            }
+            merge_cleared(&mut cleared, kept);
+        }
+        for kept in &held {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO thread_retention (thread, integration_id, profile_id, first_at, last_at, called_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT (thread, integration_id, profile_id) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at), \
+                     called_at = MAX(COALESCE(called_at, last_at), COALESCE(excluded.called_at, excluded.last_at))",
+                )?
+                .execute(params![dest.as_str(), kept.integration, kept.profile, kept.first_at, kept.last_at, kept.called_at])?;
+        }
+        for kept in &cleared {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO thread_retention_history (thread, integration_id, profile_id, first_at, cleared_at, called_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT (thread, integration_id, profile_id, cleared_at) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), \
+                     called_at = MAX(COALESCE(called_at, cleared_at), COALESCE(excluded.called_at, excluded.cleared_at))",
+                )?
+                .execute(params![dest.as_str(), kept.integration, kept.profile, kept.first_at, kept.last_at, kept.called_at])?;
+        }
         if !held.is_empty() || !cleared.is_empty() {
             wrote.fork_taints.push(ForkCarried { thread: dest.clone(), held, cleared });
         }
-        Ok(())
+        Ok(redone)
+    }
+
+    /// [`Self::fork_unredacted_call`], found once per integration (`found`).
+    fn fork_unredacted_call_cached(&self, t: i64, integration: &str, matchers: &ForkMatchers, found: &mut HashMap<String, Option<Millis>>) -> rusqlite::Result<Option<Millis>> {
+        if let Some(at) = found.get(integration) {
+            return Ok(*at);
+        }
+        let at = self.fork_unredacted_call(t, integration, matchers)?;
+        found.insert(integration.to_owned(), at);
+        Ok(at)
+    }
+
+    /// The earliest call of `integration` a fork's copy (thread `t`) holds
+    /// unredacted, as its redaction would match it
+    /// ([`Self::retention_matched`]): by its matcher in `matchers`, and by
+    /// the names the copy carries from its source. Any time: one a sweep
+    /// missed (a node that sent past its margin) counts as one past its
+    /// mark does. None with no matcher for it, or no such call. The time is
+    /// its piece's, as a sweep reads it: what is written from it goes when
+    /// it does.
+    fn fork_unredacted_call(&self, t: i64, integration: &str, matchers: &ForkMatchers) -> rusqlite::Result<Option<Millis>> {
+        let Some(matcher) = matchers.0.get(integration) else { return Ok(None) };
+        let scope = RetentionScope { integration_id: integration.to_owned(), profile_id: None, include_bare: true };
+        let observed = self.seen_by(&scope, Some(t))?;
+        let candidates: Vec<(i64, i64, i64, i64, String)> = {
+            let mut stmt = self.conn.prepare_cached(&format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE}"))?;
+            let rows = stmt.query_map([t], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let (_, since) = self.retention_matched(Matching { matcher, scope: &scope }, candidates, &observed)?;
+        Ok(since.get(&t).copied())
+    }
+
+    /// The earliest of the agent's words (a reply, its thinking, a
+    /// compaction's summary, what a handoff carried or left out) a fork's
+    /// copy (thread `t`) holds unredacted from `from` (to `to`, when set),
+    /// through `piece_words_at`: what may quote what an integration gave,
+    /// as [`Self::redact_words`] takes it. A piece a purge scrubbed (or left
+    /// empty) is none.
+    fn fork_unredacted_words(&self, t: i64, from: Millis, to: Option<Millis>) -> rusqlite::Result<Option<Millis>> {
+        let rows: Vec<(Millis, String)> = match to {
+            Some(to) => {
+                let mut stmt = self.conn.prepare_cached(&format!("SELECT at, body FROM piece WHERE t = ?1 AND at >= ?2 AND at <= ?3 AND {WORDS_WHERE} ORDER BY at, seq"))?;
+                let rows = stmt.query_map(params![t, from, to], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare_cached(&format!("SELECT at, body FROM piece WHERE t = ?1 AND at >= ?2 AND {WORDS_WHERE} ORDER BY at, seq"))?;
+                let rows = stmt.query_map(params![t, from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            }
+        };
+        Ok(rows.into_iter().find(|(_, body)| serde_json::from_str::<Body>(body).ok().and_then(|body| body.entry).is_some_and(|entry| live_words(&entry))).map(|(at, _)| at))
+    }
+
+    /// The earliest of what else a fork's copy (thread `t`) holds unredacted
+    /// from `from` (to `to`, when set) that may quote what an integration
+    /// gave: the agent's words ([`Self::fork_unredacted_words`]), or what it
+    /// gave another tool ([`Self::fork_unredacted_action`]).
+    fn fork_unredacted_said(&self, t: i64, from: Millis, to: Option<Millis>) -> rusqlite::Result<Option<Millis>> {
+        Ok(earliest_of(self.fork_unredacted_words(t, from, to)?, self.fork_unredacted_action(t, from, to)?))
+    }
+
+    /// The earliest action a fork's copy (thread `t`) holds from `from` (to
+    /// `to`, when set) that a purge would still scrub
+    /// ([`Self::scrub_actions`]), in its entry or in what is kept beside it.
+    fn fork_unredacted_action(&self, t: i64, from: Millis, to: Option<Millis>) -> rusqlite::Result<Option<Millis>> {
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT at, seq, body FROM piece WHERE t = ?1 AND at >= ?2 AND (?3 IS NULL OR at <= ?3) AND {ACTION_WHERE} ORDER BY at, seq"))?;
+        let mut rows = stmt.query(params![t, from, to])?;
+        while let Some(row) = rows.next()? {
+            let (at, seq, body): (Millis, i64, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let Some(scrubbed) = serde_json::from_str::<Body>(&body).ok().and_then(|body| body.entry).as_mut().and_then(scrub_entry) else { continue };
+            if scrubbed.piece_changed {
+                return Ok(Some(at));
+            }
+            let beside: Option<String> = self.conn.prepare_cached("SELECT body FROM detail WHERE t = ?1 AND seq = ?2")?.query_row(params![t, seq], |row| row.get(0)).optional()?;
+            let detail = beside.and_then(|beside| serde_json::from_str::<Beside>(&beside).ok()).and_then(|beside| beside.detail);
+            if detail.is_some_and(|mut detail| scrub_action(&mut detail, &scrubbed.called)) {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Redacts whole each action a fork's copy (thread `t`) holds redacted in
+    /// part: its source's was redacted while it was under way, and the copy
+    /// read what its closing piece said before the purge came back for it
+    /// ([`RetentionJob::in_flight`], which names the source's block, never
+    /// the copy's). Whether anything changed.
+    fn fork_redact_ended(&mut self, t: i64, flushed: &mut said::Flushed) -> rusqlite::Result<bool> {
+        // Each block's pieces: any redacted, any not.
+        let mut blocks: BTreeMap<i64, (bool, bool)> = BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare_cached(&format!("SELECT block, body FROM piece WHERE t = ?1 AND block != 0 AND {ACTION_WHERE}"))?;
+            let mut rows = stmt.query([t])?;
+            while let Some(row) = rows.next()? {
+                let (block, body): (i64, String) = (row.get(0)?, row.get(1)?);
+                let Ok(Body { entry: Some(EntryBody::Action { label, output, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
+                let told = blocks.entry(block).or_default();
+                if label == REDACTED_ACTION_LABEL && output.is_none() { told.0 = true } else { told.1 = true }
+            }
+        }
+        let mut done = RetentionRedacted::default();
+        let mut changed = false;
+        for (block, _) in blocks.into_iter().filter(|(_, told)| *told == (true, true)) {
+            changed |= self.redact_action(t, block, 0, &mut done, flushed)?.0;
+        }
+        Ok(changed)
+    }
+
+    /// Redacts a fork's copy (thread `t`, `dest`) by a redaction written
+    /// after it read its source (`logged`, [`RetentionState::logged`]), as
+    /// [`Self::redact_retention`] would have had the copy been there: its
+    /// integration's calls within its span (by the names it took the
+    /// source's by then too, [`LoggedRedaction::seen`]), and the agent's
+    /// words and what it gave its other tools within the window it reached
+    /// the source in, or since the copy's earliest call it took.
+    /// The fork's session is owed nothing: it has none yet, and its first
+    /// is given the copy as it is left. Whether anything changed.
+    fn fork_redact(&mut self, t: i64, dest: &ThreadId, taint: &ForkTaint, logged: &LoggedRedaction, flushed: &mut said::Flushed) -> rusqlite::Result<bool> {
+        let span = logged.span;
+        let observed: HashMap<i64, Seen> = taint.source_t.and_then(|source| logged.seen.get(&source)).map(|seen| (t, seen.clone())).into_iter().collect();
+        let sql = match (span.before, span.after) {
+            (None, None) => format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE}"),
+            (Some(_), None) => format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE} AND at <= ?2"),
+            (None, Some(_)) => format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE} AND at > ?2"),
+            (Some(_), Some(_)) => format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE} AND at <= ?2 AND at > ?3"),
+        };
+        let binds: Vec<i64> = std::iter::once(t).chain([span.before, span.after].into_iter().flatten()).collect();
+        let candidates: Vec<(i64, i64, i64, i64, String)> = {
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let (matched, since) = self.retention_matched(Matching { matcher: &logged.matcher, scope: &logged.scope }, candidates, &observed)?;
+        let mut done = RetentionRedacted::default();
+        let mut changed = false;
+        for (mt, block, seq) in matched {
+            changed |= self.redact_action(mt, block, seq, &mut done, flushed)?.0;
+        }
+        let mut reached: Option<RetentionThread> = logged.reached.iter().find(|r| r.thread == taint.source).map(|r| RetentionThread { thread: dest.clone(), ..r.clone() });
+        if let Some(&at) = since.get(&t) {
+            let found = RetentionThread { thread: dest.clone(), first_at: at, last_at: None };
+            match reached.as_mut() {
+                Some(kept) => widen(kept, &found),
+                None => reached = Some(found),
+            }
+        }
+        if let Some(reached) = reached {
+            let windows: HashMap<i64, (Millis, Option<Millis>)> = words_window(&reached, span).map(|window| (t, window)).into_iter().collect();
+            let (scrubbed, _) = self.scrub_actions(&windows, flushed)?;
+            let (texts, _, _) = self.redact_words(t, &reached, span, flushed)?;
+            changed |= texts > 0 || !scrubbed.is_empty();
+        }
+        Ok(changed)
     }
 
     /// Whether a block already holds a compaction done before `seq`: a
@@ -6573,6 +7130,7 @@ impl Writer {
             forgot_atts: Vec::new(),
             pieces: 0,
             said: said::Flushed::default(),
+            fork_said: said::Flushed::default(),
             forgot_t: Vec::new(),
             forks: HashMap::new(),
             forked: Vec::new(),
@@ -7029,6 +7587,11 @@ impl Writer {
             }
         }
         wrote.said = index.flush(&self.conn, &self.behind.due)?;
+        let fork_said = std::mem::take(&mut wrote.fork_said);
+        for (t, n) in fork_said.due {
+            *wrote.said.due.entry(t).or_default() += n;
+        }
+        wrote.said.later.extend(fork_said.later);
         Ok(wrote)
     }
 
@@ -7038,7 +7601,8 @@ impl Writer {
                 self.conn
                     .prepare_cached(
                         "INSERT INTO thread_retention (thread, integration_id, profile_id, first_at, last_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                         ON CONFLICT (thread, integration_id, profile_id) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at)",
+                         ON CONFLICT (thread, integration_id, profile_id) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at), \
+                         called_at = MAX(called_at, excluded.last_at)",
                     )?
                     .execute(params![thread.as_str(), integration, profile, from, to])?;
                 for name in names {
@@ -7053,8 +7617,8 @@ impl Writer {
             RetentionWrite::Clear { thread, as_of, reset_opening } => {
                 self.conn
                     .prepare_cached(
-                        "INSERT OR IGNORE INTO thread_retention_history (thread, integration_id, profile_id, first_at, cleared_at) \
-                         SELECT thread, integration_id, profile_id, first_at, ?2 FROM thread_retention WHERE thread = ?1 AND last_at <= ?2",
+                        "INSERT OR IGNORE INTO thread_retention_history (thread, integration_id, profile_id, first_at, cleared_at, called_at) \
+                         SELECT thread, integration_id, profile_id, first_at, ?2, called_at FROM thread_retention WHERE thread = ?1 AND last_at <= ?2",
                     )?
                     .execute(params![thread.as_str(), as_of])?;
                 self.conn.prepare_cached("DELETE FROM thread_retention WHERE thread = ?1 AND last_at <= ?2")?.execute(params![thread.as_str(), as_of])?;
@@ -7282,7 +7846,7 @@ impl Writer {
                 }
             }
         })();
-        let (done, flushed, relined) = result.map_err(|err| {
+        let (done, flushed, relined, seen) = result.map_err(|err| {
             self.shared.counts.failed_writes.fetch_add(1, Ordering::Relaxed);
             format!("the transcript store could not write: {err}")
         })?;
@@ -7306,6 +7870,13 @@ impl Writer {
             }
             if let Some(job) = &done.job {
                 retention.jobs.insert(job.id.clone(), job.clone());
+            }
+            // Counted, and kept while a fork's copy is being made: one read
+            // before it was written is redacted by it again at its end.
+            retention.redactions += 1;
+            if !retention.forking.is_empty() {
+                let n = retention.redactions;
+                retention.logged.push(LoggedRedaction { n, matcher: order.matcher.clone(), scope: order.scope.clone(), span: order.span, reached: done.purge.clone(), seen: Arc::new(seen) });
             }
         }
         Ok(done)
@@ -7333,52 +7904,7 @@ impl Writer {
         let mut relined: Vec<(ThreadId, SaidLine)> = Vec::new();
         let (scope, span) = (&order.scope, order.span);
         // The names each thread called it by, and since when.
-        let mut observed: HashMap<i64, Seen> = HashMap::new();
-        // For one profile's purge: the names (servers' and bare tools') its
-        // siblings were seen called by in the same thread, which sibling,
-        // since when.
-        let mut siblings: Vec<(i64, String, String, String, Millis)> = Vec::new();
-        {
-            let mut stmt = self.conn.prepare_cached("SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1")?;
-            let rows = stmt.query_map([scope.integration_id.as_str()], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)))?;
-            for row in rows {
-                let (t, thread, profile, tool, at) = row?;
-                let tool = seen_name(tool);
-                if !scope.takes_profile(&profile) {
-                    siblings.push((t, thread, profile, tool, at));
-                    continue;
-                }
-                let seen = observed.entry(t).or_insert_with(|| Seen { since: at, names: HashMap::new() });
-                seen.since = seen.since.min(at);
-                let name = seen.names.entry(tool).or_insert(SeenName { first: at, after: None, until: None });
-                name.first = name.first.min(at);
-            }
-        }
-        // A name a sibling was called by too (a server's bare name, of a
-        // profile alone where the thread is, each in its turn; or the same
-        // tool of both, by a harness that names it bare). Seen of the
-        // sibling later: the sibling's from then on. Seen of it before: this
-        // profile's only once the sibling was done with it, by its last call
-        // there. When each name was first seen is all that is kept of it, so
-        // where the sibling called again since (or when it last did is no
-        // longer kept) whose a call by that name is cannot be told: none is
-        // taken by it. What is redacted never comes back, so a doubt is the
-        // sibling's, the skew too.
-        for (t, thread, profile, name, at) in siblings {
-            let Some(names) = observed.get_mut(&t).map(|seen| &mut seen.names) else { continue };
-            let Some(own) = names.get_mut(&name) else { continue };
-            if at > own.first {
-                let until = at.saturating_sub(SEEN_SKEW_MS);
-                own.until = Some(own.until.map_or(until, |kept| kept.min(until)));
-                continue;
-            }
-            match self.last_called(&thread, &scope.integration_id, &profile)?.map(|last| last.saturating_add(SEEN_SKEW_MS)) {
-                Some(done) if done < own.first => own.after = Some(own.after.map_or(done, |kept| kept.max(done))),
-                _ => {
-                    names.remove(&name);
-                }
-            }
-        }
+        let observed = self.seen_by(scope, None)?;
         // The actions that could be one, through `piece_action_at`: a
         // statement for each shape of span, so the index is always taken.
         let sql = match (span.before, span.after) {
@@ -7393,34 +7919,7 @@ impl Writer {
             let rows = stmt.query_map(rusqlite::params_from_iter(bounds.iter()), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        // (t, block, seq): a block of 0 is its piece alone.
-        let mut matched: Vec<(i64, i64, i64)> = Vec::new();
-        // Each thread's earliest matched action.
-        let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
-        // The `exec` blocks told a shell command or not so far: each of a
-        // block's pieces is a candidate, and nothing is written until all
-        // are told.
-        let mut shells: HashMap<(i64, i64), bool> = HashMap::new();
-        for (t, seq, block, at, body) in candidates {
-            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
-            if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
-                continue;
-            }
-            let tool_id = tool_id.unwrap_or_default();
-            let said = SaidAction { tool_id: &tool_id, integration: integration.as_deref(), subagent: subagent.is_some(), inner_tools: &inner_tools, inner_calls: &inner_calls, inner_past };
-            // Done before: taken again only for what it left (a detail
-            // written after it).
-            let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
-            } else {
-                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
-            };
-            if hit {
-                matched.push((t, block, seq));
-                let first = since.entry(t).or_insert(at);
-                *first = (*first).min(at);
-            }
-        }
+        let (mut matched, since) = self.retention_matched(order.matching(), candidates, &observed)?;
         // What this very purge redacted while it was under way, whole: its
         // first pass found it, and owed its thread's session a purge, then.
         for left in order.job.iter().flat_map(|job| &job.in_flight) {
@@ -7434,54 +7933,12 @@ impl Writer {
         // Those of them still under way.
         let mut in_flight: Vec<(i64, i64)> = Vec::new();
         for (t, block, seq) in matched {
-            let pieces: Vec<(i64, bool, String)> = {
-                let mut stmt = if block != 0 {
-                    self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND block = ?2 ORDER BY seq")?
-                } else {
-                    self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND seq = ?2")?
-                };
-                let rows = stmt.query_map(params![t, if block != 0 { block } else { seq }], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            if block != 0 && pieces.last().is_some_and(|(_, open, _)| *open) {
+            let (changed, open) = self.redact_action(t, block, seq, &mut done, &mut flushed)?;
+            if open {
                 in_flight.push((t, block));
             }
-            let mut changed = false;
-            for (seq, _, body) in pieces {
-                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, row_hint, mut inner_tools, inner_calls, created_entities, inner_past, images }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
-                let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
-                // A Code Mode call's steps say what its script touched (their
-                // labels and files), and its pictures are what it returned:
-                // redacted with it, and the count of its further steps too.
-                // Which tools it called, and what it made, stay, as its own
-                // tool's name does. What its folded line says of it (whom,
-                // how many) is what it returned too.
-                if label != REDACTED_ACTION_LABEL || output.is_some() || row_hint.is_some() || !inner_calls.is_empty() || inner_past != 0 || !images.is_empty() || retitled {
-                    let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, row_hint: None, inner_tools, inner_calls: Vec::new(), created_entities, inner_past: 0, images: Vec::new() });
-                    let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-                    self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
-                    done.pieces += 1;
-                    changed = true;
-                }
-                let gone = self.conn.prepare_cached("DELETE FROM detail WHERE t = ?1 AND seq = ?2")?.execute(params![t, seq])?;
-                if gone > 0 {
-                    done.details += gone as u64;
-                    changed = true;
-                }
-            }
-            let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
-            if let Some(due) = said::forget_entry(&self.conn, t, &key)? {
-                done.said_rows += 1;
-                changed = true;
-                if let Some(due_t) = due {
-                    *flushed.due.entry(due_t).or_default() -= 1;
-                }
-            }
-            if changed {
-                done.blocks += 1;
-                if !threads.contains(&t) {
-                    threads.push(t);
-                }
+            if changed && !threads.contains(&t) {
+                threads.push(t);
             }
         }
         // Every thread it reaches, each since it first called it: those it
@@ -7594,7 +8051,7 @@ impl Writer {
             self.conn.prepare_cached("INSERT OR REPLACE INTO retention_job (id, body) VALUES (?1, ?2)")?.execute(params![job.id, body])?;
             done.job = Some(job);
         }
-        Ok((done, flushed, relined))
+        Ok((done, flushed, relined, observed))
     }
 
     /// Every other action of each thread in `windows` within its window
@@ -7637,42 +8094,8 @@ impl Writer {
         let mut changed_actions: HashSet<(i64, String)> = HashSet::new();
         for (t, seq, block, body) in rows {
             let Ok(Body { mut entry, turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
-            let Some(EntryBody::Action { label, output, subagent, tool_id, category, row_hint, inner_tools, inner_calls, images, .. }) = entry.as_mut() else { continue };
-            // What it was given is read by the tool it was called by.
-            let called = tool_id.clone().unwrap_or_default();
-            // A tool's id that is a title's words says `unknown`: first, as
-            // the label is said from it.
-            let retitled = tool_id.iter_mut().chain(inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
-            // The integration's own, redacted whole: its detail is gone.
-            // One redacted before its steps were still has them: they are
-            // scrubbed, and it still says it was redacted.
-            let whole = label.as_str() == REDACTED_ACTION_LABEL && output.is_none();
-            if whole && row_hint.is_none() && inner_calls.is_empty() && images.is_empty() && !retitled {
-                continue;
-            }
+            let Some(ScrubbedEntry { called, label_changed, piece_changed }) = entry.as_mut().and_then(scrub_entry) else { continue };
             let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
-            let tool = tool_id.clone().unwrap_or_default();
-            let now = if whole { label.clone() } else { scrubbed_label(subagent.is_some(), *category, &tool) };
-            // Memory's entry of it says its label and its tool's id.
-            let label_changed = now != *label || retitled;
-            let mut piece_changed = label_changed;
-            if label_changed {
-                *label = now;
-            }
-            if output.take().is_some() {
-                piece_changed = true;
-            }
-            if let Some(run) = subagent.as_mut() {
-                piece_changed |= scrub_run(run);
-            }
-            for step in inner_calls.iter_mut() {
-                piece_changed |= scrub_tool_id(&mut step.tool_id);
-                piece_changed |= scrub_step(&mut step.label, &mut step.path, step.category, &step.tool_id);
-                piece_changed |= !std::mem::take(&mut step.images).is_empty();
-                piece_changed |= step.row_hint.take().is_some();
-            }
-            piece_changed |= row_hint.take().is_some();
-            piece_changed |= !std::mem::take(images).is_empty();
             if piece_changed {
                 let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                 self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
@@ -7708,6 +8131,152 @@ impl Writer {
             *scrubbed.entry(t).or_default() += 1;
         }
         Ok((scrubbed, said_rows))
+    }
+
+    /// The names each thread was seen calling `scope`'s integration by, and
+    /// since when ([`Self::redact_retention`]); or one thread's alone
+    /// (`only`, a fork's copy by the names it carries of its source).
+    fn seen_by(&self, scope: &RetentionScope, only: Option<i64>) -> rusqlite::Result<HashMap<i64, Seen>> {
+        let mut observed: HashMap<i64, Seen> = HashMap::new();
+        // For one profile's purge: the names (servers' and bare tools') its
+        // siblings were seen called by in the same thread, which sibling,
+        // since when.
+        let mut siblings: Vec<(i64, String, String, String, Millis)> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare_cached(match only {
+                None => "SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1",
+                Some(_) => "SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1 AND t.id = ?2",
+            })?;
+            let binds: Vec<&dyn rusqlite::ToSql> = std::iter::once(&scope.integration_id as &dyn rusqlite::ToSql).chain(only.as_ref().map(|t| t as &dyn rusqlite::ToSql)).collect();
+            let rows = stmt.query_map(binds.as_slice(), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)))?;
+            for row in rows {
+                let (t, thread, profile, tool, at) = row?;
+                let tool = seen_name(tool);
+                if !scope.takes_profile(&profile) {
+                    siblings.push((t, thread, profile, tool, at));
+                    continue;
+                }
+                let seen = observed.entry(t).or_insert_with(|| Seen { since: at, names: HashMap::new() });
+                seen.since = seen.since.min(at);
+                let name = seen.names.entry(tool).or_insert(SeenName { first: at, after: None, until: None });
+                name.first = name.first.min(at);
+            }
+        }
+        // A name a sibling was called by too (a server's bare name, of a
+        // profile alone where the thread is, each in its turn; or the same
+        // tool of both, by a harness that names it bare). Seen of the
+        // sibling later: the sibling's from then on. Seen of it before: this
+        // profile's only once the sibling was done with it, by its last call
+        // there. When each name was first seen is all that is kept of it, so
+        // where the sibling called again since (or when it last did is no
+        // longer kept) whose a call by that name is cannot be told: none is
+        // taken by it. What is redacted never comes back, so a doubt is the
+        // sibling's, the skew too.
+        for (t, thread, profile, name, at) in siblings {
+            let Some(names) = observed.get_mut(&t).map(|seen| &mut seen.names) else { continue };
+            let Some(own) = names.get_mut(&name) else { continue };
+            if at > own.first {
+                let until = at.saturating_sub(SEEN_SKEW_MS);
+                own.until = Some(own.until.map_or(until, |kept| kept.min(until)));
+                continue;
+            }
+            match self.last_called(&thread, &scope.integration_id, &profile)?.map(|last| last.saturating_add(SEEN_SKEW_MS)) {
+                Some(done) if done < own.first => own.after = Some(own.after.map_or(done, |kept| kept.max(done))),
+                _ => {
+                    names.remove(&name);
+                }
+            }
+        }
+        Ok(observed)
+    }
+
+    /// Which of `candidates` (`(t, seq, block, at, body)`) are calls `order`
+    /// matches still to redact ([`Self::retention_hit`]), each block once,
+    /// with each thread's earliest.
+    #[allow(clippy::type_complexity)]
+    fn retention_matched(&self, order: Matching<'_>, candidates: Vec<(i64, i64, i64, i64, String)>, observed: &HashMap<i64, Seen>) -> rusqlite::Result<(Vec<(i64, i64, i64)>, BTreeMap<i64, Millis>)> {
+        // (t, block, seq): a block of 0 is its piece alone.
+        let mut matched: Vec<(i64, i64, i64)> = Vec::new();
+        // Each thread's earliest matched action.
+        let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
+        // The `exec` blocks told a shell command or not so far: each of a
+        // block's pieces is a candidate, and nothing is written until all
+        // are told.
+        let mut shells: HashMap<(i64, i64), bool> = HashMap::new();
+        for (t, seq, block, at, body) in candidates {
+            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
+            if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
+                continue;
+            }
+            let tool_id = tool_id.unwrap_or_default();
+            let said = SaidAction { tool_id: &tool_id, integration: integration.as_deref(), subagent: subagent.is_some(), inner_tools: &inner_tools, inner_calls: &inner_calls, inner_past };
+            // Done before: taken again only for what it left (a detail
+            // written after it).
+            let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
+                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
+            } else {
+                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
+            };
+            if hit {
+                matched.push((t, block, seq));
+                let first = since.entry(t).or_insert(at);
+                *first = (*first).min(at);
+            }
+        }
+        Ok((matched, since))
+    }
+
+    /// Redacts the action of block `block` (or, in no block, piece `seq`)
+    /// of thread `t` in place ([`Self::redact_retention`]): each piece says
+    /// [`REDACTED_ACTION_LABEL`] with no output, what it was given and
+    /// returned is deleted, and Memory's entry of it. Whether any of it
+    /// changed, and whether it is still under way.
+    fn redact_action(&mut self, t: i64, block: i64, seq: i64, done: &mut RetentionRedacted, flushed: &mut said::Flushed) -> rusqlite::Result<(bool, bool)> {
+        let pieces: Vec<(i64, bool, String)> = {
+            let mut stmt = if block != 0 {
+                self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND block = ?2 ORDER BY seq")?
+            } else {
+                self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND seq = ?2")?
+            };
+            let rows = stmt.query_map(params![t, if block != 0 { block } else { seq }], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let open = block != 0 && pieces.last().is_some_and(|(_, open, _)| *open);
+        let mut changed = false;
+        for (seq, _, body) in pieces {
+            let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, row_hint, mut inner_tools, inner_calls, created_entities, inner_past, images }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
+            let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
+            // A Code Mode call's steps say what its script touched (their
+            // labels and files), and its pictures are what it returned:
+            // redacted with it, and the count of its further steps too.
+            // Which tools it called, and what it made, stay, as its own
+            // tool's name does. What its folded line says of it (whom,
+            // how many) is what it returned too.
+            if label != REDACTED_ACTION_LABEL || output.is_some() || row_hint.is_some() || !inner_calls.is_empty() || inner_past != 0 || !images.is_empty() || retitled {
+                let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, row_hint: None, inner_tools, inner_calls: Vec::new(), created_entities, inner_past: 0, images: Vec::new() });
+                let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+                self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
+                done.pieces += 1;
+                changed = true;
+            }
+            let gone = self.conn.prepare_cached("DELETE FROM detail WHERE t = ?1 AND seq = ?2")?.execute(params![t, seq])?;
+            if gone > 0 {
+                done.details += gone as u64;
+                changed = true;
+            }
+        }
+        let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
+        if let Some(due) = said::forget_entry(&self.conn, t, &key)? {
+            done.said_rows += 1;
+            changed = true;
+            if let Some(due_t) = due {
+                *flushed.due.entry(due_t).or_default() -= 1;
+            }
+        }
+        if changed {
+            done.blocks += 1;
+        }
+        Ok((changed, open))
     }
 
     /// The agent's own words in thread `t` within the window `reached`
@@ -7821,12 +8390,12 @@ impl Writer {
 
     /// When `thread` last called `integration` as `profile`, or no earlier
     /// than that (when a session that did was cleared); none where neither
-    /// is kept any more.
+    /// is kept any more. Never a time a fork's split made ([`Taint::called`]).
     fn last_called(&self, thread: &str, integration: &str, profile: &str) -> rusqlite::Result<Option<Millis>> {
         self.conn
             .prepare_cached(
-                "SELECT MAX(at) FROM (SELECT last_at AS at FROM thread_retention WHERE thread = ?1 AND integration_id = ?2 AND profile_id = ?3 \
-                 UNION ALL SELECT cleared_at FROM thread_retention_history WHERE thread = ?1 AND integration_id = ?2 AND profile_id = ?3)",
+                "SELECT MAX(at) FROM (SELECT COALESCE(called_at, last_at) AS at FROM thread_retention WHERE thread = ?1 AND integration_id = ?2 AND profile_id = ?3 \
+                 UNION ALL SELECT COALESCE(called_at, cleared_at) FROM thread_retention_history WHERE thread = ?1 AND integration_id = ?2 AND profile_id = ?3)",
             )?
             .query_row([thread, integration, profile], |row| row.get(0))
     }
@@ -7859,7 +8428,7 @@ impl Writer {
     /// steps, only where not every one of them was kept whole to tell for
     /// itself, and where some are not said at all, whatever its script says.
     /// `shells`: this purge's, kept by [`Self::ran_shell`].
-    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64), shells: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
+    fn retention_hit(&self, order: Matching<'_>, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64), shells: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
         let script = said.ran_script();
         // A name the thread was seen calling it by, from when it was first
@@ -8262,8 +8831,11 @@ impl Writer {
                         self.shared.start_sent(start, left);
                     }
                 }
-                Write::ForkChunk { dest, done: Some(done), .. } => {
+                Write::ForkChunk { dest, forking, done: Some(done), .. } => {
                     let copied = forks.remove(&dest).unwrap_or_else(|| Err("the transcript store could not write the copy".to_owned()));
+                    // Written (or not): its count among the copies being
+                    // made goes before its caller hears.
+                    drop(forking);
                     let _ = done.send(copied);
                 }
                 Write::Settle(done) if self.settled() => {
@@ -16790,6 +17362,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A store whose taints were kept before when each was last called was
+    /// kept apart from its window gains it, unsaid: each was when its window
+    /// ends. Opened again, nothing changes.
+    #[test]
+    fn a_store_from_before_taints_kept_their_last_call_gains_it_unsaid() {
+        let dir = scratch("schema-called-at");
+        let path = dir.join("transcripts.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE thread_retention (thread TEXT NOT NULL, integration_id TEXT NOT NULL, profile_id TEXT NOT NULL DEFAULT '',\
+                    first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (thread, integration_id, profile_id)) WITHOUT ROWID;\
+                 CREATE TABLE thread_retention_history (thread TEXT NOT NULL, integration_id TEXT NOT NULL, profile_id TEXT NOT NULL DEFAULT '',\
+                    first_at INTEGER NOT NULL, cleared_at INTEGER NOT NULL, PRIMARY KEY (thread, integration_id, profile_id, cleared_at)) WITHOUT ROWID;\
+                 INSERT INTO thread_retention VALUES ('thr_01JD0000000000000000000001', 'gws', '', 5, 9);\
+                 INSERT INTO thread_retention_history VALUES ('thr_01JD0000000000000000000001', 'gws', '', 1, 4);",
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let conn = open_for_writing(&path).unwrap();
+            let kept = load_retention(&conn).unwrap();
+            let windows = |of: &HashMap<ThreadId, Vec<Taint>>| of.values().flatten().map(|t| (t.first_at, t.last_at, t.called_at, t.called())).collect::<Vec<_>>();
+            assert_eq!((windows(&kept.taints), windows(&kept.history)), (vec![(5, 9, None, 9)], vec![(1, 4, None, 4)]));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An older store gains `told_seq` (at each thread's last end) and the
     /// columns added since all at once, or not at all: a store that cannot
     /// take the last of it is left as it was, every table and column, and
@@ -19543,11 +20142,11 @@ mod tests {
 
         /// A matched call leaves its thread's window open and its session
         /// owed, though its taint was cleared after it and that history is
-        /// not pruned: a fork holds its source's history though its own
-        /// session was never cleared and was given the copied call, and a
-        /// thread's next session may be given it again from the transcript.
-        /// So what came after the clear is scrubbed in both. Again, nothing
-        /// more, and both are still owed.
+        /// not pruned: a thread's next session may be given it again from
+        /// the transcript. A fork, whose session is given the copied call, is
+        /// held from it beside its source's history. So what came after the
+        /// clear is scrubbed in both. Again, nothing more, and both are still
+        /// owed.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_matched_call_before_a_clear_still_owes_its_thread_and_its_fork_a_purge() {
             let dir = scratch("retention-cleared-fork");
@@ -19583,10 +20182,13 @@ mod tests {
             }
             store.flush().await;
             let scope = RetentionScope { integration_id: "gws".into(), profile_id: None, include_bare: true };
-            for thread in [&source, &fork] {
-                assert!(!store.tainted(thread) && !store.session_purge_owed(thread), "the premise: history alone");
+            assert!(!store.tainted(&source), "the premise: history alone");
+            assert_eq!(store.retention_sources(&fork), vec![RetentionSource { integration_id: "gws".into(), profile_id: None, at: 2_000 }], "held from the call its copy holds");
+            assert_eq!(store.inner.shared.retention().history.get(&fork).map(Vec::len), Some(1), "beside its source's history");
+            for (thread, last_at) in [(&source, Some(3_000)), (&fork, None)] {
+                assert!(!store.session_purge_owed(thread), "the premise: owed nothing yet");
                 let window = store.tainted_threads(&scope, None).into_iter().find(|t| &t.thread == thread).map(|t| (t.first_at, t.last_at));
-                assert_eq!(window, Some((2_000, Some(3_000))), "the premise: not pruned");
+                assert_eq!(window, Some((2_000, last_at)), "the premise: not pruned");
             }
 
             let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
@@ -20701,9 +21303,10 @@ mod tests {
 
         /// A fork holds what its source still holds, and keeps what its
         /// source's session was cleared of as its own history, never as
-        /// held: across a restart, with the names it was seen calling it
-        /// by (so a purge still redacts the copy's bare-named call, and owes
-        /// the fork's session for it). A source that holds a newer taint of
+        /// held where its copy holds nothing unredacted of that window:
+        /// across a restart, with the names it was seen calling it by (so a
+        /// purge still redacts the copy's bare-named call, and owes the
+        /// fork's session for it). A source that holds a newer taint of
         /// an integration it was cleared of before gives the fork the newer
         /// one held, from when it began, and the older as history. A
         /// session purge the source owes is never the fork's. A fork of a
@@ -20724,9 +21327,15 @@ mod tests {
                     &store,
                     &node,
                     vec![
-                        called(&cleared, 1, "gmail_search", "Searched zephyrine", serde_json::json!({}), "zephyrine"),
+                        // Called after its session was cleared: nothing of the window it was cleared of.
+                        EntryFrame { at: 40_000, ..called(&cleared, 1, "gmail_search", "Searched zephyrine", serde_json::json!({}), "zephyrine") },
                         called(&owing, 1, "mcp:gws:search", "Searched zephyrine", serde_json::json!({}), "zephyrine"),
-                        text(&both, 1, 1, false, "Plover plans"),
+                        // Said after its session was cleared, before it called again.
+                        {
+                            let mut said = text(&both, 1, 1, false, "Plover plans");
+                            said.at = 40_000;
+                            said
+                        },
                         text(&clean, 1, 1, false, "Plover plans"),
                     ],
                 )
@@ -20794,7 +21403,9 @@ mod tests {
                 &node,
                 vec![
                     at(text(&source, 1, 1, false, "Plover plans"), 1_000),
-                    at(text(&source, 2, 2, false, "More plover plans"), end),
+                    // Within drive's window, its words a purge of it took:
+                    // the copy holds none of it unredacted.
+                    at(text(&source, 2, 2, false, REDACTED_RECORD_TEXT), end),
                     at(called(&source, 3, "gmail_search", "Searched zephyrine", serde_json::json!({}), "zephyrine"), 400_000),
                 ],
             )
@@ -20810,9 +21421,9 @@ mod tests {
             {
                 let retention = store.inner.shared.retention();
                 let held = retention.taints.get(&cut).cloned().unwrap_or_default();
-                assert_eq!(held, vec![Taint { integration: "gws".into(), profile: String::new(), first_at: end + SEEN_SKEW_MS, last_at: end + SEEN_SKEW_MS }], "at the skew: carried, never ending before it began; past it: not");
+                assert_eq!(held, vec![Taint { integration: "gws".into(), profile: String::new(), first_at: end + SEEN_SKEW_MS, last_at: end + SEEN_SKEW_MS, called_at: None }], "at the skew: carried, never ending before it began; past it: not");
                 let cleared = retention.history.get(&cut).cloned().unwrap_or_default();
-                assert_eq!(cleared, vec![Taint { integration: "drive".into(), profile: String::new(), first_at: 5_000, last_at: end }], "cleared to the copy's end");
+                assert_eq!(cleared, vec![Taint { integration: "drive".into(), profile: String::new(), first_at: 5_000, last_at: end, called_at: None }], "cleared to the copy's end");
             }
             store.flush().await;
             let tools: Vec<String> = store
@@ -20867,6 +21478,9 @@ mod tests {
             store.taint(&past, "gws", None, None, swept + 1);
             store.taint(&mixed, "gws", None, None, swept - 100);
             store.taint(&mixed, "gws", None, None, swept + 100);
+            store.flush().await;
+            // The sweep takes what was said by its mark, then moves it on.
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
             store.keep_swept_to("gws", swept).await;
             store.flush().await;
 
@@ -20874,7 +21488,7 @@ mod tests {
                 store.fork_copy(source, fork, &[], 1, None).await.unwrap();
             }
             assert_eq!(store.fork_copy(&mixed, &cut_mixed, &[], 1, Some(1)).await.unwrap().pieces, 1);
-            let gws = |first_at: Millis, last_at: Millis| vec![Taint { integration: "gws".into(), profile: String::new(), first_at, last_at }];
+            let gws = |first_at: Millis, last_at: Millis| vec![Taint { integration: "gws".into(), profile: String::new(), first_at, last_at, called_at: None }];
             {
                 let retention = store.inner.shared.retention();
                 let held = |thread: &ThreadId| retention.taints.get(thread).cloned().unwrap_or_default();
@@ -20934,6 +21548,556 @@ mod tests {
             let read = store.read(&second, 0, 50, false).unwrap();
             assert!(matches!(&read[1].entry, Some(EntryBody::Action { label, .. }) if label == REDACTED_ACTION_LABEL), "{read:?}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A fork's copy read before a sweep redacted its source, and written
+        /// after the sweep moved its mark on (which no later sweep reads back
+        /// past), is redacted by it at its end: its calls (in an earlier
+        /// part and in its last), what they were given and returned, and the
+        /// agent's words after them, in Memory too. Nothing is kept for it
+        /// once it is written.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_read_before_a_sweep_is_redacted_by_it_at_its_end() {
+            let dir = scratch("retention-fork-race");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (source, fork, member): (ThreadId, ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(
+                &store,
+                &node,
+                vec![
+                    message(&source, 1, 1_000, &member, "Read my mail"),
+                    called(&source, 2, "mcp:gws_gmail:search", "Searched mail for zephyrine", serde_json::json!({ "query": "zephyrine" }), "zephyrine invoice body"),
+                    text(&source, 3, 3, false, "The zephyrine invoice is due."),
+                    called(&source, 4, "mcp:gws_gmail:search", "Searched mail for zephyrine again", serde_json::json!({ "query": "zephyrine" }), "zephyrine second body"),
+                ],
+            )
+            .await;
+            store.taint(&source, "gws", None, None, 1_002);
+            store.flush().await;
+            let limits = ForkLimits { chunk: 2, ..ForkLimits::default() };
+            let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            // The sweep runs between the read and the write.
+            let swept: Millis = 10_000;
+            let done = store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+            assert!(done.threads.contains(&source) && !done.threads.contains(&fork), "{done:?}");
+            store.keep_swept_to("gws", swept).await;
+            assert_eq!(store.inner.shared.retention().logged.len(), 1, "kept for the copy being made");
+            assert_eq!(store.fork_write(&fork, read, &limits).await.unwrap().pieces, 4);
+            store.flush().await;
+
+            let copy = store.read(&fork, 0, 50, false).unwrap();
+            for seq in [2, 4] {
+                let piece = copy.iter().find(|p| p.seq == seq).unwrap();
+                assert!(matches!(&piece.entry, Some(EntryBody::Action { label, output: None, .. }) if label == REDACTED_ACTION_LABEL), "{piece:?}");
+                assert!(store.action_detail(&fork, seq).unwrap().is_none(), "what it was given and returned is gone: {seq}");
+            }
+            let words = copy.iter().find(|p| p.seq == 3).unwrap();
+            assert!(matches!(&words.entry, Some(EntryBody::Text { text }) if text == REDACTED_RECORD_TEXT), "{words:?}");
+            assert!(found(&store, "zephyrine").is_empty(), "Memory finds none of it");
+            let mut tools = query("zephyrine", &[&fork]);
+            tools.include_tools = true;
+            assert!(store.find(&tools).unwrap().hits.is_empty(), "nor does thread.find");
+            assert_ne!(store.view(&fork).unwrap().last_line, "Searched mail for zephyrine again", "its last line is read again");
+            {
+                let retention = store.inner.shared.retention();
+                assert!(retention.forking.is_empty() && retention.logged.is_empty(), "nothing kept once it is written");
+                assert!(!retention.taints.contains_key(&fork), "the sweep took its window: never held");
+                assert_eq!(retention.history.get(&fork).map(|t| (t[0].first_at, t[0].last_at)), Some((1_002, 1_002)));
+            }
+            assert!(!store.session_purge_owed(&fork), "the fork has no session to owe a purge");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A redaction written while no copy is being made is never kept,
+        /// and one written while one is, is let go with it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_redaction_is_kept_only_while_a_copy_is_being_made() {
+            let dir = scratch("retention-fork-log");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (source, fork): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![text(&source, 1, 1, false, "Plover plans")]).await;
+            store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert!(store.inner.shared.retention().logged.is_empty(), "no copy: nothing kept");
+            let limits = ForkLimits::default();
+            let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert_eq!(store.inner.shared.retention().logged.len(), 1);
+            drop(read);
+            let retention = store.inner.shared.retention();
+            assert!(retention.logged.is_empty() && retention.forking.is_empty(), "let go with it, read or written");
+            drop(retention);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A fork is held from the earliest its copy holds unredacted of
+        /// its source's window (with its integration's matcher for calls):
+        /// - reaching past the sweep's mark, split at the earliest call past
+        ///   it or the agent's words before that call (history before, held
+        ///   from it), whole with no call found or no matcher;
+        /// - wholly swept, split at words said past the mark, history alone
+        ///   with none;
+        /// - cleared with its session, held beside its history from words
+        ///   within its window, never from a fresh session's after it;
+        /// - a call a sweep missed (at or before its mark) holds it from that
+        ///   call, never with history ending before it began.
+        ///
+        /// The next sweep reaching those words owes each such fork a purge
+        /// and redacts them; one held from a later call is left.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_holds_a_taint_from_the_earliest_its_copy_holds_unredacted() {
+            let dir = scratch("retention-fork-post-mark");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [unpaid, paid, quiet, bare, spoke, late, late_mid, cleaned]: [ThreadId; 8] = std::array::from_fn(|_| ids.id(1));
+            let [of_unpaid, of_paid, of_quiet, of_bare, of_spoke, of_late, of_late_mid, of_cleaned, unmatched]: [ThreadId; 9] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let at = |mut frame: EntryFrame, at: Millis| {
+                frame.at = at;
+                frame
+            };
+            let swept: Millis = 100_000;
+            let search = |thread: &ThreadId, seq: u64, when: Millis| at(called(thread, seq, "mcp:gws_gmail:search", "Searched mail for zephyrine", serde_json::json!({ "query": "zephyrine" }), "zephyrine body"), when);
+            let said = |thread: &ThreadId, seq: u64, when: Millis, words: &str| at(text(thread, seq, seq, false, words), when);
+            let mut pieces = Vec::new();
+            for thread in [&unpaid, &paid] {
+                pieces.extend([search(thread, 1, swept - 50), said(thread, 2, swept + 20, "Plover plans"), search(thread, 3, swept + 100), search(thread, 4, swept + 300)]);
+            }
+            pieces.extend([search(&quiet, 1, swept - 50), search(&quiet, 2, swept + 100)]);
+            pieces.extend([search(&bare, 1, swept - 50), said(&bare, 2, swept + 100, "Plover plans")]);
+            pieces.extend([search(&spoke, 1, swept - 50), said(&spoke, 2, swept + 20, "Plover plans")]);
+            pieces.extend([search(&late, 1, swept - 50), search(&late_mid, 1, swept - 50)]);
+            pieces.extend([search(&cleaned, 1, swept - 50), said(&cleaned, 2, swept - 40, "Plover plans")]);
+            hand(&store, &node, pieces).await;
+            for thread in [&unpaid, &paid, &late, &late_mid] {
+                store.taint(thread, "gws", None, None, swept - 100);
+                store.taint(thread, "gws", None, None, swept + 300);
+            }
+            for thread in [&quiet, &bare] {
+                store.taint(thread, "gws", None, None, swept - 100);
+                store.taint(thread, "gws", None, None, swept + 100);
+            }
+            for thread in [&spoke, &cleaned] {
+                store.taint(thread, "gws", None, None, swept - 100);
+            }
+            store.flush().await;
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+            store.keep_swept_to("gws", swept).await;
+            store.session_cleared(&paid, swept + 500, false);
+            store.session_cleared(&cleaned, swept + 10, false);
+            // After the sweep: calls it missed (a node past its margin),
+            // and a fresh session's clean words after a clear.
+            hand(&store, &node, vec![search(&late, 2, swept - 200), search(&late_mid, 2, swept - 30), said(&cleaned, 3, swept + 60, "Fresh plover plans")]).await;
+            store.flush().await;
+
+            let matchers = || ForkMatchers(HashMap::from([("gws".to_owned(), gws())]));
+            for (source, fork) in [(&unpaid, &of_unpaid), (&paid, &of_paid), (&quiet, &of_quiet), (&bare, &of_bare), (&spoke, &of_spoke), (&late, &of_late), (&late_mid, &of_late_mid), (&cleaned, &of_cleaned)] {
+                store.fork_copy_matching(source, fork, &[], 1, None, matchers()).await.unwrap();
+            }
+            store.fork_copy(&unpaid, &unmatched, &[], 1, None).await.unwrap();
+            let gws_ = |first_at: Millis, last_at: Millis| vec![Taint { integration: "gws".into(), profile: String::new(), first_at, last_at, called_at: None }];
+            {
+                let retention = store.inner.shared.retention();
+                // Their windows alone: when each was last called is another test's.
+                let windows = |of: Option<&Vec<Taint>>| of.into_iter().flatten().map(|t| Taint { called_at: None, ..t.clone() }).collect::<Vec<_>>();
+                let held = |thread: &ThreadId| windows(retention.taints.get(thread));
+                let history = |thread: &ThreadId| windows(retention.history.get(thread));
+                assert_eq!(held(&of_unpaid), gws_(swept + 20, swept + 300), "held from the words before the call past the mark");
+                assert_eq!(history(&of_unpaid), gws_(swept - 100, swept + 19), "history to just before them");
+                assert_eq!(held(&of_paid), gws_(swept + 20, swept + 500), "cleared, yet the copy holds its words: held from them");
+                assert_eq!(history(&of_paid), gws_(swept - 100, swept + 500), "beside its history");
+                assert_eq!(held(&of_quiet), gws_(swept + 100, swept + 100), "nothing said before the call past the mark: held from it");
+                assert_eq!(history(&of_quiet), gws_(swept - 100, swept + 99));
+                assert_eq!(held(&of_bare), gws_(swept - 100, swept + 100), "no call past the mark in the copy: held whole");
+                assert!(history(&of_bare).is_empty());
+                assert_eq!(held(&of_spoke), gws_(swept + 20, swept + 20), "wholly swept, words past the mark: held from them");
+                assert_eq!(history(&of_spoke), gws_(swept - 100, swept + 19));
+                assert_eq!(held(&of_late), gws_(swept - 200, swept + 300), "a call the sweep missed, before the taint began: held from it");
+                assert!(history(&of_late).is_empty(), "never history ending before it began");
+                assert_eq!(held(&of_late_mid), gws_(swept - 30, swept + 300), "a call the sweep missed: held from it");
+                assert_eq!(history(&of_late_mid), gws_(swept - 100, swept - 31));
+                assert!(held(&of_cleaned).is_empty(), "words of a fresh session after the clear: never held");
+                assert_eq!(history(&of_cleaned), gws_(swept - 100, swept + 10));
+                assert_eq!(held(&unmatched), gws_(swept - 100, swept + 300), "no matcher: held whole");
+            }
+            let stamped = |fork: &ThreadId| store.retention_sources(fork).into_iter().map(|s| s.at).collect::<Vec<_>>();
+            for fork in [&of_unpaid, &of_paid, &of_spoke] {
+                assert_eq!(stamped(fork), vec![swept + 20], "{fork}");
+            }
+            assert_eq!(stamped(&of_quiet), vec![swept + 100]);
+            for fork in [&of_unpaid, &of_paid, &of_quiet, &of_bare, &of_spoke, &of_late, &of_late_mid, &of_cleaned, &unmatched] {
+                assert!(!store.session_purge_owed(fork), "{fork}");
+            }
+            store.flush().await;
+            drop(store);
+            let (store, _out, _marks) = super::store(&dir, &node);
+            {
+                let retention = store.inner.shared.retention();
+                assert_eq!(retention.taints.get(&of_unpaid).map(|t| (t[0].first_at, t[0].last_at)), Some((swept + 20, swept + 300)), "on disk as in memory");
+                assert_eq!(retention.history.get(&of_unpaid).map(|t| (t[0].first_at, t[0].last_at)), Some((swept - 100, swept + 19)));
+                assert_eq!(retention.taints.get(&of_paid).map(|t| (t[0].first_at, t[0].last_at)), Some((swept + 20, swept + 500)));
+                assert_eq!(retention.taints.get(&of_late).map(|t| (t[0].first_at, t[0].last_at)), Some((swept - 200, swept + 300)));
+                assert!(!retention.history.contains_key(&of_late));
+            }
+
+            // The next sweep, past those words: each fork held from them owes
+            // its session a purge and loses them; one held from a later call
+            // is left.
+            store.redact_retention(order(gws(), RetentionSpan { after: Some(swept), before: Some(swept + 50) })).await.unwrap();
+            for fork in [&of_unpaid, &of_paid, &of_spoke] {
+                assert!(store.session_purge_owed(fork), "{fork}");
+                let words = store.read(fork, 0, 50, false).unwrap().into_iter().find(|p| p.seq == 2).unwrap();
+                assert!(matches!(&words.entry, Some(EntryBody::Text { text }) if text == REDACTED_RECORD_TEXT), "{fork}: {words:?}");
+            }
+            assert!(!store.session_purge_owed(&of_quiet), "held from a later call: left");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Any of the agent's words a copy holds unredacted past a wholly
+        /// swept window hold the fork from them: its thinking, a
+        /// compaction's summary, what a handoff carried. Words a purge
+        /// scrubbed, or left empty, never do.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_is_held_from_any_words_its_copy_holds_unredacted() {
+            let dir = scratch("retention-fork-words");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [thought, compacted, handed, scrubbed]: [ThreadId; 4] = std::array::from_fn(|_| ids.id(1));
+            let [of_thought, of_compacted, of_handed, of_scrubbed]: [ThreadId; 4] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let swept: Millis = 100_000;
+            let piece = |thread: &ThreadId, seq: u64, when: Millis, entry: EntryBody| EntryFrame { at: when, entry: Some(entry), ..text(thread, seq, seq, false, "") };
+            let search = |thread: &ThreadId| EntryFrame { at: swept - 50, ..called(thread, 1, "mcp:gws_gmail:search", "Searched mail for zephyrine", serde_json::json!({}), "zephyrine body") };
+            let end = crate::handoff::end(Some("model"), Some("harness"), None);
+            let handoff = EntryBody::Handoff {
+                from: end.clone(),
+                to: end,
+                state: Progress::Done,
+                carried: vec![String::new(), "Plover plans".into()],
+                left_out: Vec::new(),
+                mode: None,
+                carried_tokens: None,
+                target_window: None,
+                generation: None,
+                from_slot: None,
+                to_slot: None,
+            };
+            let mut pieces = Vec::new();
+            for thread in [&thought, &compacted, &handed, &scrubbed] {
+                pieces.push(search(thread));
+            }
+            pieces.extend([
+                piece(&thought, 2, swept + 20, EntryBody::Thinking { text: "Plover plans".into() }),
+                piece(&compacted, 2, swept + 20, EntryBody::Compaction { before: 10, after: 2, state: Progress::Done, summary: "Plover plans".into(), trigger: None }),
+                piece(&handed, 2, swept + 20, handoff),
+                piece(&scrubbed, 2, swept + 20, EntryBody::Text { text: REDACTED_RECORD_TEXT.into() }),
+                piece(&scrubbed, 3, swept + 30, EntryBody::Thinking { text: String::new() }),
+            ]);
+            hand(&store, &node, pieces).await;
+            for thread in [&thought, &compacted, &handed, &scrubbed] {
+                store.taint(thread, "gws", None, None, swept - 100);
+            }
+            store.flush().await;
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+            store.keep_swept_to("gws", swept).await;
+            for (source, fork) in [(&thought, &of_thought), (&compacted, &of_compacted), (&handed, &of_handed), (&scrubbed, &of_scrubbed)] {
+                store.fork_copy(source, fork, &[], 1, None).await.unwrap();
+            }
+            let retention = store.inner.shared.retention();
+            let held = |thread: &ThreadId| retention.taints.get(thread).map(|t| (t[0].first_at, t[0].last_at));
+            for fork in [&of_thought, &of_compacted, &of_handed] {
+                assert_eq!(held(fork), Some((swept + 20, swept + 20)), "{fork}");
+            }
+            assert_eq!(held(&of_scrubbed), None, "scrubbed or empty: never held");
+            assert_eq!(retention.history.get(&of_scrubbed).map(|t| (t[0].first_at, t[0].last_at)), Some((swept - 100, swept - 100)));
+            drop(retention);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A sweep that lands between a fork's parts (its first written, its
+        /// last still to come) is redacted from all of them at its end:
+        /// actions, what they were given, the agent's words, Memory and
+        /// `thread.find`. Nothing is kept for it once it is written.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_sweep_between_a_forks_parts_is_redacted_from_all_of_them() {
+            let dir = scratch("retention-fork-mid");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (source, fork, member): (ThreadId, ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(
+                &store,
+                &node,
+                vec![
+                    message(&source, 1, 1_000, &member, "Read my mail"),
+                    called(&source, 2, "mcp:gws_gmail:search", "Searched mail for zephyrine", serde_json::json!({ "query": "zephyrine" }), "zephyrine invoice body"),
+                    text(&source, 3, 3, false, "The zephyrine invoice is due."),
+                    called(&source, 4, "mcp:gws_gmail:search", "Searched mail for zephyrine again", serde_json::json!({ "query": "zephyrine" }), "zephyrine second body"),
+                ],
+            )
+            .await;
+            store.taint(&source, "gws", None, None, 1_002);
+            store.flush().await;
+            let limits = ForkLimits { chunk: 1, ..ForkLimits::default() };
+            let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            let ForkStart::Write(mut writing) = store.fork_writing(&fork, read) else { panic!("a copy to write") };
+            for _ in 0..2 {
+                assert!(store.fork_write_part(&fork, &mut writing, &limits).await.unwrap().is_none(), "a part, not the last");
+            }
+            let swept: Millis = 10_000;
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+            store.keep_swept_to("gws", swept).await;
+            let stats = loop {
+                if let Some(stats) = store.fork_write_part(&fork, &mut writing, &limits).await.unwrap() {
+                    break stats;
+                }
+            };
+            assert_eq!(stats.pieces, 4);
+            store.flush().await;
+            let copy = store.read(&fork, 0, 50, false).unwrap();
+            for seq in [2, 4] {
+                let piece = copy.iter().find(|p| p.seq == seq).unwrap();
+                assert!(matches!(&piece.entry, Some(EntryBody::Action { label, output: None, .. }) if label == REDACTED_ACTION_LABEL), "{piece:?}");
+                assert!(store.action_detail(&fork, seq).unwrap().is_none(), "{seq}");
+            }
+            let words = copy.iter().find(|p| p.seq == 3).unwrap();
+            assert!(matches!(&words.entry, Some(EntryBody::Text { text }) if text == REDACTED_RECORD_TEXT), "{words:?}");
+            assert!(found(&store, "zephyrine").is_empty(), "Memory finds none of it");
+            let mut tools = query("zephyrine", &[&fork]);
+            tools.include_tools = true;
+            assert!(store.find(&tools).unwrap().hits.is_empty(), "nor does thread.find");
+            let retention = store.inner.shared.retention();
+            assert!(retention.forking.is_empty() && retention.logged.is_empty(), "nothing kept once it is written");
+            drop(retention);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// What a fork's copy gave its other tools may quote what the
+        /// integration gave, as its words may: a sweep written after the copy
+        /// read its source scrubs them in the copy as in the source, and one
+        /// the copy holds past the sweep's mark (in its entry, or only in
+        /// what is kept beside it) is what the fork is held from.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_forks_copy_is_scrubbed_and_held_by_what_its_other_tools_were_given() {
+            let dir = scratch("retention-fork-others");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [source, beside, fork, of_source, of_beside]: [ThreadId; 5] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let swept: Millis = 100_000;
+            let search = |thread: &ThreadId| EntryFrame { at: swept - 50, ..called(thread, 1, "mcp:gws_gmail:search", "Searched mail for zephyrine", serde_json::json!({}), "zephyrine body") };
+            let note = |thread: &ThreadId, seq: u64, at: Millis| EntryFrame { at, ..called(thread, seq, "write_note", "Noted zephyrine is due", serde_json::json!({ "text": "zephyrine is due" }), "zephyrine kept") };
+            // Its entry says nothing of it: what it was given alone does.
+            let mut quiet = note(&beside, 2, swept + 20);
+            if let Some(EntryBody::Action { label, output, .. }) = quiet.entry.as_mut() {
+                (*label, *output) = ("write_note".into(), None);
+            }
+            hand(&store, &node, vec![search(&source), note(&source, 2, swept - 40), note(&source, 3, swept + 20)]).await;
+            hand(&store, &node, vec![search(&beside), quiet]).await;
+            for thread in [&source, &beside] {
+                store.taint(thread, "gws", None, None, swept - 100);
+            }
+            store.flush().await;
+            let limits = ForkLimits { chunk: 2, ..ForkLimits::default() };
+            let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+            store.keep_swept_to("gws", swept).await;
+            store.fork_write(&fork, read, &limits).await.unwrap();
+            store.fork_copy(&source, &of_source, &[], 1, None).await.unwrap();
+            store.fork_copy(&beside, &of_beside, &[], 1, None).await.unwrap();
+            store.flush().await;
+
+            let kept = [REDACTED_ACTION_LABEL, "write_note", "Noted zephyrine is due"];
+            for thread in [&source, &fork, &of_source] {
+                assert_eq!(settled_labels(&store, thread), kept, "scrubbed up to the mark alone");
+                let given = store.action_detail(thread, 2).unwrap().expect("its shape is kept");
+                assert_eq!(given.input, Some(serde_json::json!({ "text": REDACTED_RECORD_TEXT })));
+                assert_eq!(given.output.as_deref(), Some(REDACTED_RECORD_TEXT));
+            }
+            let mut tools = query("zephyrine", &[&fork]);
+            tools.include_tools = true;
+            assert_eq!(store.find(&tools).unwrap().hits.iter().map(|hit| hit.seq).collect::<Vec<_>>(), [3], "Memory finds what is past the mark alone");
+            {
+                let retention = store.inner.shared.retention();
+                for fork in [&fork, &of_source, &of_beside] {
+                    let window = |t: &Vec<Taint>| (t[0].first_at, t[0].last_at);
+                    assert_eq!(retention.taints.get(fork).map(window), Some((swept + 20, swept + 20)), "held from it: {fork}");
+                    assert_eq!(retention.history.get(fork).map(window), Some((swept - 100, swept + 19)), "history before it: {fork}");
+                }
+            }
+            // The next sweep reaching it takes it, and owes each a purge.
+            store.redact_retention(order(gws(), RetentionSpan { after: Some(swept), before: Some(swept + 50) })).await.unwrap();
+            for fork in [&fork, &of_source, &of_beside] {
+                assert!(store.session_purge_owed(fork), "{fork}");
+            }
+            assert_eq!(settled_labels(&store, &fork), [REDACTED_ACTION_LABEL, "write_note", "write_note"]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A call redacted while it was under way, whose closing piece a
+        /// fork's copy read before the purge came back for it, is redacted
+        /// whole in the copy: the purge's later pass names its source's block
+        /// alone.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_redacts_whole_what_was_redacted_under_way_in_its_source() {
+            let dir = scratch("retention-fork-in-flight");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [source, before, during]: [ThreadId; 3] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            // Its closing piece says nothing of what it was given.
+            let mut closing = EntryFrame { block: 2, at: 2_000, ..called(&source, 3, "integration_exec", "Listed zephyrine files", serde_json::json!({}), "zephyrine.xlsx") };
+            if let Some(detail) = closing.detail.as_mut() {
+                detail.input = None;
+            }
+            let opened = EntryFrame { detail: Some(ActionDetail { input: Some(serde_json::json!({ "integration": "gws" })), ..ActionDetail::default() }), ..opening(&closing, 2, 1_500) };
+            hand(&store, &node, vec![text(&source, 1, 1, false, "Looking"), opened]).await;
+            store.taint(&source, "gws", None, None, 1_500);
+            store.flush().await;
+            let job = |job: Option<RetentionJob>| RetentionOrder { job, ..order(gws(), RetentionSpan::default()) };
+            let first = store.redact_retention(job(Some(kept_job("rtn_gws", &job(None))))).await.unwrap().job.expect("its job");
+            assert_eq!(first.in_flight, [RetentionBlock { thread: source.clone(), block: 2 }]);
+            hand(&store, &node, vec![closing]).await;
+            store.flush().await;
+            assert_eq!(settled_labels(&store, &source), ["Listed zephyrine files"], "its purge is yet to come back for it");
+
+            // One copied before the purge's second pass, and one it lands on.
+            store.fork_copy(&source, &before, &[], 1, None).await.unwrap();
+            let limits = ForkLimits::default();
+            let read = store.fork_read(&source, &during, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            store.redact_retention(job(Some(first))).await.unwrap();
+            store.fork_write(&during, read, &limits).await.unwrap();
+            store.flush().await;
+            for thread in [&source, &before, &during] {
+                let labels = settled_labels(&store, thread);
+                assert!(!labels.is_empty() && labels.iter().all(|label| label == REDACTED_ACTION_LABEL), "{thread}: {labels:?}");
+                assert!(store.action_detail(thread, 3).unwrap().is_none(), "{thread}");
+                let mut tools = query("zephyrine", &[thread]);
+                tools.include_tools = true;
+                assert!(store.find(&tools).unwrap().hits.is_empty(), "{thread}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// One profile's purge written while a fork's copy is made takes from
+        /// the copy the calls it takes from its source by a name a sibling
+        /// had before, whatever its source did since: when the sibling was
+        /// done with the name is the purge's to have said. The sibling's own
+        /// stays in both.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_profiles_purge_is_redacted_from_a_fork_by_its_sources_names() {
+            let dir = scratch("retention-fork-siblings");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let (t1, t2) = (1_000, 10 * SEEN_SKEW_MS);
+            for since in ["nothing", "its session cleared", "the sibling called again"] {
+                let (source, fork): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+                store.taint_by(&source, "gws", Some(&home), None, Some("gws"), t1);
+                store.taint_by(&source, "gws", Some(&work), None, Some("gws"), t2);
+                hand(&store, &node, vec![bare_call(&source, 1, "Home's zephyrine", t1), bare_call(&source, 2, "Work's zephyrine", t2)]).await;
+                store.flush().await;
+                let limits = ForkLimits::default();
+                let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+                assert_eq!(store.redact_retention(of_profile(&work)).await.unwrap().blocks, 1, "{since}");
+                match since {
+                    "its session cleared" => store.session_cleared(&source, t2 + 5_000, true),
+                    "the sibling called again" => store.taint_by(&source, "gws", Some(&home), None, Some("gws"), t2 + 5_000),
+                    _ => {}
+                }
+                store.flush().await;
+                store.fork_write(&fork, read, &limits).await.unwrap();
+                store.flush().await;
+                for thread in [&source, &fork] {
+                    assert_eq!(settled_labels(&store, thread), ["Home's zephyrine", REDACTED_ACTION_LABEL], "{since}: {thread}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A fork holds a sibling's swept taint from what its copy holds
+        /// unredacted, which may be the purged profile's own call: when the
+        /// sibling last called stays when it did, so that call goes from the
+        /// fork as from its source. So it does from a fork of the fork,
+        /// across a restart, and once the fork's session is cleared. A call
+        /// the sibling really made since in the fork counts: whose the name
+        /// is cannot be told there, and no call is redacted whole by it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_forks_split_taint_never_moves_when_a_sibling_last_called() {
+            // How far before the hub saw the call its node says it began.
+            for lead in [0, 50] {
+                let dir = scratch("retention-fork-split-siblings");
+                let mut ids = IdGen::new();
+                let node: NodeId = ids.id(1);
+                let [source, plain, matched, cleared, of_fork, again]: [ThreadId; 6] = std::array::from_fn(|_| ids.id(1));
+                let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+                let swept = 100 * SEEN_SKEW_MS;
+                let (t1, t2) = (swept - SEEN_SKEW_MS, swept + 10 * SEEN_SKEW_MS);
+                {
+                    let (store, _out, _marks) = store(&dir, &node);
+                    let closing = EntryFrame { block: 2, ..bare_call(&source, 3, "Work's zephyrine", t2 + 500) };
+                    store.taint_by(&source, "gws", Some(&home), None, Some("gws"), t1);
+                    hand(&store, &node, vec![bare_call(&source, 1, "Home's zephyrine", t1), opening(&closing, 2, t2 - lead)]).await;
+                    store.taint_by(&source, "gws", Some(&work), None, Some("gws"), t2);
+                    hand(&store, &node, vec![closing]).await;
+                    store.flush().await;
+                    store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
+                    store.keep_swept_to("gws", swept).await;
+                    for fork in [&plain, &cleared, &again] {
+                        store.fork_copy(&source, fork, &[], 1, None).await.unwrap();
+                    }
+                    store.fork_copy_matching(&source, &matched, &[], 1, None, ForkMatchers(HashMap::from([("gws".to_owned(), gws())]))).await.unwrap();
+                    store.session_cleared(&cleared, t2 + 5_000, false);
+                    // Its first turn is sent to the machine, whose pieces it then takes.
+                    store.set(&again, Meta::Node(node.clone()));
+                    store.taint_by(&again, "gws", Some(&home), None, Some("gws"), t2 + 5_000);
+                    let next = store.view(&again).unwrap().last_seq + 1;
+                    hand(&store, &node, vec![bare_call(&again, next, "Home's zephyrine again", t2 + 5_000)]).await;
+                    store.flush().await;
+
+                    let retention = store.inner.shared.retention();
+                    let of_home = |of: &HashMap<ThreadId, Vec<Taint>>, thread: &ThreadId| of.get(thread).into_iter().flatten().filter(|t| t.profile == home.to_string()).cloned().collect::<Vec<_>>();
+                    for fork in [&plain, &matched] {
+                        let held = of_home(&retention.taints, fork);
+                        assert_eq!(held.iter().map(|t| (t.first_at, t.last_at, t.called())).collect::<Vec<_>>(), [(t2 - lead, t2 - lead, t1)], "held from Work's call, last called before it");
+                        let history = of_home(&retention.history, fork);
+                        assert_eq!(history.iter().map(|t| (t.first_at, t.last_at, t.called())).collect::<Vec<_>>(), [(t1, t2 - lead - 1, t1)]);
+                    }
+                    assert!(of_home(&retention.history, &cleared).iter().all(|t| t.called() == t1), "a clear keeps it");
+                    assert_eq!(of_home(&retention.taints, &again)[0].called(), t2 + 5_000, "a call of its own moves it");
+                    let on_disk = load_retention(&open_for_reading(&dir.join("transcripts.db")).unwrap()).unwrap();
+                    for fork in [&plain, &matched, &cleared, &again] {
+                        assert_eq!(of_home(&on_disk.taints, fork), of_home(&retention.taints, fork), "on disk as in memory");
+                        let by_end = |mut of: Vec<Taint>| {
+                            of.sort_by_key(|t| t.last_at);
+                            of
+                        };
+                        assert_eq!(by_end(of_home(&on_disk.history, fork)), by_end(of_home(&retention.history, fork)), "on disk as in memory");
+                    }
+                }
+                let (store, _out, _marks) = store(&dir, &node);
+                store.fork_copy(&plain, &of_fork, &[], 1, None).await.unwrap();
+                store.redact_retention(of_profile(&work)).await.unwrap();
+                for thread in [&source, &plain, &matched, &cleared, &of_fork] {
+                    let labels = settled_labels(&store, thread);
+                    assert!(labels.len() == 2 && labels.iter().all(|label| label == REDACTED_ACTION_LABEL), "{lead}: {thread}: {labels:?}");
+                    for piece in store.read(thread, 0, 50, false).unwrap() {
+                        assert!(store.action_detail(thread, piece.seq).unwrap().is_none(), "{lead}: {thread}: {}", piece.seq);
+                    }
+                    let mut tools = query("zephyrine", &[thread]);
+                    tools.include_tools = true;
+                    assert!(store.find(&tools).unwrap().hits.is_empty(), "{lead}: {thread}");
+                }
+                // The sweep took the first. Neither of the rest is redacted
+                // whole: their words go, as any other call's do there.
+                assert_eq!(settled_labels(&store, &again), [REDACTED_ACTION_LABEL, "mcp__gws__search", "mcp__gws__search"], "{lead}");
+                drop(store);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// A session purged on its node forgets the opening the hub held for
