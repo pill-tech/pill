@@ -321,7 +321,7 @@ Source read at tag `v2.107.0`:
 What the exemption still refuses (tests in `crates/proto`, `crates/hub` and `crates/node`):
 
 - The value, or what follows any `@` in it, starting at `/`, `\`, `~`, `file:`/`fileb:`, `..`, a rooted drive or a variable that expands to a path; a `..` component or a `file:/` or `fileb:/` anywhere, any case; a `scheme://` address on the host. So `gist create -d --jq /etc/passwd` (`-d` takes `--jq` as its value and `/etc/passwd` is a file to upload), `api -F --jq=@/etc/passwd`, `api -F -qfoo=@/etc/passwd` and `api --input -q/../../etc/passwd` are refused.
-- One exception to the leading `\`: off a Windows host, a jq string interpolation `\(` starting the value, what follows an `@`, or a scheme's path after `://` is no path, so `"https://\(.full_name)@\(.default_branch)"` and `"\(.name)@\(.sha)"` pass (2026-12-22: before this, both were refused as host paths). On a Windows host, where a leading `\` roots a path, the node still refuses them. `\\host\share`, `\x`, `https://\etc\passwd` and a `..` after the interpolation (`https://\(/../../etc/passwd`) are refused everywhere.
+- One exception to the leading `\`: off a Windows host, a jq string interpolation `\(` starting the value, what follows an `@`, or a scheme's path after `://` is no path, so `"https://\(.full_name)@\(.default_branch)"` and `"\(.name)@\(.sha)"` pass (2026-12-22: before this, both were refused as host paths). On a Windows host, where a leading `\` roots a path, the node still refuses them, and the hub refuses them before sending the call when it knows the host is Windows. `\\host\share`, `\x`, `https://\etc\passwd` and a `..` after the interpolation (`https://\(/../../etc/passwd`) are refused everywhere.
 - A next word starting with `-` gets the full check, so a flag that consumes `--jq` as its own value cannot smuggle a path: `api -X --jq --input=/etc/passwd` and `api -X --jq -Fbody=@/etc/passwd` are refused.
 - A cluster is never read as the flag: `-Fq=...` is `-F` with `q=...` and gets the full check.
 - After a standalone `--`, every word gets the full check (`api -- --jq "total=\($t)"` is refused).
@@ -342,7 +342,7 @@ What is still refused (tests in `crates/proto`, `crates/plugin`, `crates/hub` an
 
 - A path in any flag's value: `search code --owner /etc/passwd`, `--owner=/etc/passwd`.
 - A leading-`/` term after a switch or a flag not listed (`search code --web /tx/info`): put the term before it, or after the listed flags. The same after a separate value that starts with `-` (`--template --input /etc/passwd`).
-- A term holding a `..` component, `file:/` or `fileb:/` anywhere, or starting, itself or after an `@`, at `//`, `/\`, `\`, `~`, a drive or a variable that expands to a path. After an `@`, a single `/` is refused too (`a@/x`).
+- A term holding a `..` component, `file:/` or `fileb:/` anywhere, or starting, itself or after an `@`, at `//`, `/\`, `\` (but for `\(` off a Windows host), `~`, a drive or a variable that expands to a path. After an `@`, a single `/` is refused too (`a@/x`).
 - After a standalone `--`, a word starting with `-` that names a path; after a `--` in a flag's value place, any word that does.
 - The same words under any other subcommand (`gist create /etc/passwd`), or with a flag before `search`.
 - A hub or node from before this field sends or reads no rules, and holds every word to the full check (fail closed).
