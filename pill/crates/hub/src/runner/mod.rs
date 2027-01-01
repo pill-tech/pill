@@ -2002,6 +2002,38 @@ fn keep_pending(pending: &mut Vec<pill_proto::cua::CuaControl>, control: pill_pr
     pending.push(control);
 }
 
+/// What a runner whose hub a move demoted does of a message: says it was
+/// heard, where somebody waits to know that (its watch, a settle, a test's
+/// pause), and lets everything else go. A question it does not answer is
+/// told so by its answer's sender being dropped.
+async fn stood_down(health: &health::RunnerHealth, msg: Msg) {
+    match msg {
+        Msg::Canary(seq) => health.canary_acked(seq),
+        Msg::Events(events) => {
+            if let Some(rev) = events.iter().map(|event| event.rev).max() {
+                health.events_seen(rev);
+            }
+        }
+        Msg::Settle(done) => {
+            let _ = done.send(());
+        }
+        Msg::Pause { entered, release } => {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        _ => {}
+    }
+}
+
+/// The runner's place on a hub that runs no turn (a shadow, or a copy a hub
+/// move left): what the record and the transcripts tell it is heard and let
+/// go, so no queue of it grows.
+pub(crate) async fn runs_nothing(health: Arc<health::RunnerHealth>, mut rx: mpsc::UnboundedReceiver<Msg>) {
+    while let Some(msg) = rx.recv().await {
+        stood_down(&health, msg).await;
+    }
+}
+
 impl Runner {
     /// Reads every node's skills and MCP servers from the record; each
     /// connected node whose tools changed is sent its settings again.
@@ -2087,6 +2119,15 @@ impl Runner {
         // let a message by ([`next_up`]).
         let mut in_a_row = 0;
         while let Some(next) = next_up(&mut prepared, &mut rx, &mut in_a_row).await {
+            // Demoted by a move: the hub it moved to has these threads, their
+            // turns and their transcripts as they stood. Nothing is run,
+            // ended or written for one here from now on, whatever is heard.
+            if self.record.is_demoted() {
+                if let NextUp::Message(msg) = next {
+                    Box::pin(stood_down(&health, msg)).await;
+                }
+                continue;
+            }
             let msg = match next {
                 NextUp::Message(msg) => msg,
                 NextUp::Prepared(done) => {

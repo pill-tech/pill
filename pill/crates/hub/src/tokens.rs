@@ -1027,6 +1027,26 @@ impl Tokens {
         }
     }
 
+    /// Waits for a move to demote this copy, then ends what is served of
+    /// every token here: whoever waits for a thread's wake looks again, and
+    /// `ask_again` is told each thread, so the gateway lets go of an answer
+    /// it holds from before. Returns with nothing done where the record is
+    /// gone first. A hub started as such a copy needs none of it: nothing
+    /// waits, and a gateway says what it holds as it connects, and is
+    /// answered anew ([`Tokens::whose_asks`]).
+    pub(crate) async fn end_once_demoted(self: Arc<Self>, mut thaws: crate::record::Thaws, ask_again: impl Fn(&ThreadId)) {
+        while thaws.next().await {}
+        if !self.keys.is_demoted() {
+            return;
+        }
+        let mut threads: HashSet<ThreadId> = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
+        threads.extend(self.ephemeral.read().unwrap_or_else(std::sync::PoisonError::into_inner).values().map(|seat| seat.thread.clone()));
+        self.stir(true);
+        for thread in &threads {
+            ask_again(thread);
+        }
+    }
+
     /// Those `keys.db` refuses again wait for the next thaw. `by_thread` is
     /// held throughout: one [`Tokens::forget`] was refused just before the
     /// thaw is among them, and none has a token made since. All go in one
@@ -1443,8 +1463,13 @@ impl Tokens {
         self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).unconfirmed.contains_key(thread)
     }
 
-    /// Whose a token is, as things are now.
+    /// Whose a token is, as things are now. On a copy a hub move left, closed
+    /// for whoever it is ([`Tokens::left_by_a_move`]).
     pub fn whose_now(&self, token: &str) -> Whose {
+        self.left_by_a_move(self.whose_here(token))
+    }
+
+    fn whose_here(&self, token: &str) -> Whose {
         let Some(thread) = self.thread_of(token) else {
             return Whose::Unknown;
         };
@@ -1456,9 +1481,27 @@ impl Tokens {
         }
     }
 
+    /// Nothing is served on a copy a hub move left: its threads' turns run on
+    /// the hub it moved to, which has the same tokens. None can be taken away
+    /// here (`keys.db` refuses it, and no runner is there to ask it), so each
+    /// is closed for as long as the copy is there, one whose thread left its
+    /// machine with a turn open among them. Looked at once the answer is
+    /// made, so none made before the demotion is given after it.
+    fn left_by_a_move(&self, whose: Whose) -> Whose {
+        match whose {
+            Whose::Thread(seat) | Whose::SideGrace(seat) if self.keys.is_demoted() => Whose::Closed(seat.thread),
+            whose => whose,
+        }
+    }
+
     /// Whose a token is for a model request: its thread's, while it has work
-    /// going ([`Tokens::turn_open`]); closed, between turns.
+    /// going ([`Tokens::turn_open`]); closed, between turns, and on a copy a
+    /// hub move left ([`Tokens::left_by_a_move`]).
     pub fn whose_asks(&self, token: &str) -> Whose {
+        self.left_by_a_move(self.whose_asks_here(token))
+    }
+
+    fn whose_asks_here(&self, token: &str) -> Whose {
         if let Some(seat) = self.ephemeral.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(token) {
             return Whose::Thread(seat.clone());
         }
@@ -1506,8 +1549,12 @@ impl Tokens {
 
     /// Whether a closed token's thread may wake by itself at any moment
     /// ([`Seats::may_wake`]). Of a slot's lease, only the foreground's while
-    /// it holds: a stale or lapsed one is never served again.
+    /// it holds: a stale or lapsed one is never served again. None on a copy
+    /// a hub move left, where no thread wakes.
     fn may_wake(&self, token: &str) -> bool {
+        if self.keys.is_demoted() {
+            return false;
+        }
         let lease = {
             let leases = self.leases.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             leases.by_token.get(token).map(|lease| {
@@ -2844,6 +2891,54 @@ mod tests {
             .await;
             assert!(matches!(whose, Whose::Thread(_)));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MB9KH117EEVYVSGRV8AGAZFX`: a copy a hub move left serves no
+    /// token, whatever its thread has going: a turn, the grace after one, a
+    /// slot's lease or a system job. Each is closed, not unknown, and is on
+    /// disk as it was. One that waits for a wake is answered at once, and
+    /// the gateway is told of each. A copy called off closes none.
+    #[tokio::test]
+    async fn a_copy_a_move_left_serves_no_token() {
+        let (tokens, dir) = tokens("moved-away");
+        let record = crate::record::Record::stopped();
+        tokens.keys.moves_with(&record);
+        let told = Arc::new(Mutex::new(HashSet::<ThreadId>::new()));
+        let ending = tokio::spawn(tokens.clone().end_once_demoted(record.each_thaw(), {
+            let told = told.clone();
+            move |thread| {
+                told.lock().unwrap().insert(thread.clone());
+            }
+        }));
+        let (running, runs) = seated(&tokens, ThreadState::Running);
+        let leased = tokens.foreground_lease(&running, "fg:claude-code", None, "claude-code", 1_900_000_000_000).unwrap();
+        let (graced, grace) = waiting_on_a_shell(&tokens, true);
+        let (waiting, waits) = waiting_on_a_shell(&tokens, false);
+        let job = tokens.open_ephemeral_seat("opencode", SeatReach::default(), 1_900_000_000_000).unwrap();
+        let (asks, jobs) = (job.token().to_owned(), job.thread().clone());
+
+        copying(&record, &tokens.keys).await;
+        called_off(&record, &tokens.keys).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!ending.is_finished() && told.lock().unwrap().is_empty(), "a copy called off ends nothing");
+        for token in [&runs, &leased, &asks] {
+            assert!(matches!(tokens.whose_asks(token), Whose::Thread(_)), "served still");
+        }
+        assert!(matches!(tokens.whose_asks(&grace), Whose::SideGrace(_)));
+        assert_eq!(tokens.caller(&runs), Some(running.clone()));
+        let kept = tokens.keys.tokens().unwrap();
+
+        let whose = asked_while(&tokens, &waits, "a wake that will not come", || record.found_demoted()).await;
+        assert!(matches!(whose, Whose::Closed(of) if of == waiting));
+        for (what, token, thread) in [("a turn", &runs, &running), ("a lease", &leased, &running), ("a grace", &grace, &graced), ("a job", &asks, &jobs)] {
+            assert!(matches!(tokens.whose_asks(token), Whose::Closed(of) if of == *thread), "{what}");
+            assert_eq!(tokens.caller(token), None, "{what}");
+        }
+        assert!(matches!(tokens.whose_asks("no token of any"), Whose::Unknown));
+        tokio::time::timeout(Duration::from_secs(5), ending).await.expect("it ends").unwrap();
+        assert_eq!(*told.lock().unwrap(), HashSet::from([running, graced, waiting, jobs]), "the gateway is told of each");
+        assert_eq!(tokens.keys.tokens().unwrap(), kept, "on disk as they were");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -921,7 +921,7 @@ impl Keys {
     /// [`Keys::writing`] over all of it.
     fn conn_to_write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         let conn = self.file();
-        if self.moving.get().is_some_and(crate::record::Moving::is_demoted) {
+        if self.is_demoted() {
             return Err(MOVED.to_owned());
         }
         if self.copying.load(Ordering::SeqCst) {
@@ -935,6 +935,12 @@ impl Keys {
     /// Said once, as the hub starts, before anything is written here.
     pub fn moves_with(&self, record: &crate::record::Record) {
         let _ = self.moving.set(record.moving());
+    }
+
+    /// Whether this is the copy a hub move left: nothing is written here, and
+    /// nothing kept here is served ([`crate::tokens::Tokens::whose_asks`]).
+    pub(crate) fn is_demoted(&self) -> bool {
+        self.moving.get().is_some_and(crate::record::Moving::is_demoted)
     }
 
     /// Refused while the hub is copied for its move, and after, and for as

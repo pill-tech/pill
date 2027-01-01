@@ -596,11 +596,18 @@ impl Hub {
         // Everything on disk as the record opens is seen; what is written
         // after is seen once its events reach the runner (`Runner::seen_rev`).
         let seen_rev = record.revision();
+        // A copy of the folder a hub move left: its threads, their turns,
+        // tokens and sandboxes are the hub's it moved to. Known from here on,
+        // before anything is begun; only looked at, and `transcripts.db` and
+        // `keys.db` left as the move left them.
+        let moved_away = record.is_demoted();
+        // Where no turn is run, and nothing that follows, sends, ends or
+        // sweeps one: a shadow, and such a copy.
+        let no_turns = shadow || moved_away;
         // Whether the runner keeps up: each batch the record hands it is
-        // noted as it is handed. Never watched on a shadow, which runs no
-        // runner.
-        let runner_health = runner::health::RunnerHealth::new(runner::health::Thresholds::of(&config), !shadow);
-        if !shadow {
+        // noted as it is handed. Never watched where none runs.
+        let runner_health = runner::health::RunnerHealth::new(runner::health::Thresholds::of(&config), !no_turns);
+        if !no_turns {
             runner_health.set_seen(seen_rev);
             record.watch_runner(runner_health.clone());
         }
@@ -613,8 +620,10 @@ impl Hub {
         // The transcripts of hidden hub workers the record removed while
         // no hub was there to drop them (it stopped before it heard), or
         // before hubs dropped them at all. Every one is forgotten, held or
-        // not, so a piece a node still sends of one is acknowledged.
+        // not, so a piece a node still sends of one is acknowledged. A copy a
+        // move left takes none, and its transcripts stay as they were.
         match record.read(|store| store.removed_hidden_workers()).await {
+            Ok(_) if moved_away => {}
             Ok(removed) => {
                 let total = removed.len();
                 let dropped = transcripts.forget_removed(removed);
@@ -685,7 +694,7 @@ impl Hub {
         // The record went on past the revisions lost with no event at the one
         // it went on to: nothing for the runner to take in, so no lag of its.
         // The notices written after are, until it has.
-        if !shadow {
+        if !no_turns {
             runner_health.set_seen(past);
         }
         stages.part("rollback");
@@ -701,7 +710,7 @@ impl Hub {
             let withheld = config.withheld_tools();
             move || tools::Catalog::build(only.as_deref()).withholding(withheld)
         };
-        let turn_waits = !shadow
+        let turn_waits = !no_turns
             && (!transcripts.pending_recoveries().is_empty()
                 || !transcripts.open_turns().is_empty()
                 || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
@@ -807,6 +816,17 @@ impl Hub {
             }
             None => None,
         };
+        // Demoted by a move while it runs: what is served of every token
+        // ends as the record says so, not once the move's answer is out. One
+        // demoted already serves none from the start.
+        if !moved_away {
+            let kept = gateway.clone();
+            tasks.push(tokio::spawn(tokens.clone().end_once_demoted(record.each_thaw(), move |thread| {
+                if let Some(kept) = &kept {
+                    kept.ask_again(thread);
+                }
+            })));
+        }
         // A start that fails from here on stops the gateway it began.
         let mut begun = GatewayBegun(gateway.clone());
         drop(threads);
@@ -968,7 +988,9 @@ impl Hub {
         }
         // The programs' own sign-ins the hub keeps (`oauth_pkce`), renewed
         // before they run out, for the triggers a machine polls by itself.
-        if !shadow {
+        // Never on a copy a move left: a refresh token used there is used up
+        // for the hub it moved to.
+        if !no_turns {
             integrations::oauth_pkce::spawn_refresher(&way);
         }
         // Metered integration sessions (NI-P4): kept as they start, their
@@ -1119,7 +1141,7 @@ impl Hub {
         // written before the stop returns); [`Hub::settle`] waits for it.
         let mut sweeps = Sweeps::default();
         let integration_asks_settled = sweeps.add();
-        if shadow {
+        if no_turns {
             let _ = integration_asks_settled.send(true);
         } else {
             tasks.push(sweeps.spawn(integration_asks_settled, {
@@ -1322,9 +1344,10 @@ impl Hub {
         // Every end said here is written past `seen_rev`, so it reaches the
         // runner once it runs and wakes whoever waits on it; a reattached
         // job handing its files on waits for its link as any job does.
-        // Never from a shadow, whose sandboxes are the live hub's.
+        // Never from a shadow, whose sandboxes are the live hub's, nor from a
+        // copy a move left, whose jobs and sandboxes went with the hub.
         let mut sandboxes_looked_after = Vec::new();
-        if !shadow {
+        if !no_turns {
             // Those to be reached again are marked before all of it: a job
             // reattached to may wake a sandbox to hand its files on, making
             // room, and the reaper looks as it starts; either would put one
@@ -1353,7 +1376,8 @@ impl Hub {
 
         // Steers and stops on their way to a node, kept across a restart.
         let orders = Arc::new(orders::PendingOrders::open(&config.transcripts_path())?);
-        if let (Ok(None), Some(seq)) = (orders.steers_through(), opened_seq) {
+        // No steer is taken where no turn runs, so none is said to be.
+        if let (false, Ok(None), Some(seq)) = (no_turns, orders.steers_through(), opened_seq) {
             orders.reset_steers_through(seq);
         }
         let kept = orders.load()?;
@@ -1391,7 +1415,10 @@ impl Hub {
                 // however its connection ended.
                 let connections = outbox.clone();
                 grants.set_connected(move |node| connections.connected(node));
-                if !shadow {
+                // One demoted while it runs keeps this up: it leases nothing
+                // for a node let go, and gives back what such a node held.
+                // A copy demoted before it started has leased nothing.
+                if !no_turns {
                     let keeping = grants.clone().run(feed, record.clone(), move |node, frame| transcripts.send_after(node, frame), clock.clone());
                     tasks.push(keeping);
                 }
@@ -1403,14 +1430,16 @@ impl Hub {
         // on: now, each time it is asked (`workspace.pill_router_sync_wanted`,
         // the runner wakes it), every five minutes, and sooner while it is
         // unreachable (10 s doubling to a minute); what it routes kept.
-        let pill_router_sync = if shadow {
+        let mut stops_early = Vec::new();
+        let pill_router_sync = if no_turns {
             Arc::new(tokio::sync::Notify::new())
         } else {
             let (pill_router_sync, syncing) = pill_router::Syncer::start(record.clone(), keys.clone(), clock.clone());
-            tasks.push(syncing);
             // Its cache readout, asked about the requests harnesses sent it
             // themselves, every minute while it is connected and on.
-            tasks.push(router_cache_recent::Poller::new(record.clone(), keys.clone(), usage_store.clone(), clock.clone()).start());
+            let polling = router_cache_recent::Poller::new(record.clone(), keys.clone(), usage_store.clone(), clock.clone()).start();
+            stops_early.extend([syncing.abort_handle(), polling.abort_handle()]);
+            tasks.extend([syncing, polling]);
             pill_router_sync
         };
         // System jobs (Memory's answer, a thread's name, a dictation's
@@ -1425,7 +1454,7 @@ impl Hub {
             .memory_assist
             .then(|| {
                 decider.use_memory_assist();
-                (!shadow).then(|| {
+                (!no_turns).then(|| {
                     let enriching = recall_plan::Enricher::start(record.clone(), decider.clone());
                     let handle = enriching.abort_handle();
                     tasks.push(enriching);
@@ -1498,7 +1527,7 @@ impl Hub {
         files.set_way(Arc::downgrade(&way));
         // Before any machine is on its line: what removed profiles left on those
         // that were away is known again.
-        if !shadow {
+        if !no_turns {
             Box::pin(files.settle_used(&way)).await;
         }
         let stale_pause = Arc::new(runner::StaleWorkPause::default());
@@ -1660,22 +1689,25 @@ impl Hub {
             chunked: Default::default(),
             steer_cursor: Default::default(),
         };
-        if shadow {
-            // Nothing is dispatched from a shadow: what the record and the
-            // transcripts tell the runner is heard and let go.
+        if no_turns {
+            // Nothing is dispatched from a shadow, nor from a copy a move
+            // left: its start would end the open turns of threads that left
+            // their machine and take up what waits, all of it the hub's it
+            // moved to. What the record and the transcripts tell the runner
+            // is heard and let go. A token such a thread still has is served
+            // nothing meanwhile ([`Tokens::whose_asks`]).
             drop(runner);
-            tasks.push(tokio::spawn(async move {
-                let mut rx = rx;
-                while rx.recv().await.is_some() {}
-            }));
+            tasks.push(tokio::spawn(runner::runs_nothing(runner_health.clone(), rx)));
         } else {
             tasks.push(tokio::spawn(Box::pin(runner.run(rx))));
             // Hub-run media renders a restart cut short (marked `failed`
             // when their file was opened): their threads are told now.
-            tasks.push(tokio::spawn({
+            let telling = tokio::spawn({
                 let way = way.clone();
                 async move { integrations::media_render::recover(&way).await }
-            }));
+            });
+            stops_early.push(telling.abort_handle());
+            tasks.push(telling);
         }
         // Its watch, on an OS thread no busy worker can starve: canaries
         // down its queue, and a stall said in the log and on `/healthz`.
@@ -1944,10 +1976,12 @@ impl Hub {
         }
 
         // What stops once the hub is demoted: channels kept, pull requests
-        // followed, the clock's tick, the providers counted, and the threads'
+        // followed, the clock's tick, the providers counted, the threads'
         // sandboxes put to sleep once idle (a sweep under way too) or left
-        // being made: those are the hub's that moved.
+        // being made (those are the hub's that moved), pill-router asked and
+        // cut short renders told.
         let mut stop_on_demotion = sandboxes_looked_after;
+        stop_on_demotion.extend(stops_early);
         // The pill.link relay: connected while the owner keeps it on, and
         // never otherwise (never from a shadow, which holds the live hub's
         // key). Screens' streams through it go to the feed.
@@ -2065,14 +2099,15 @@ impl Hub {
         // Pieces of uploads left unfinished past their time (a cancelled
         // upload, a client gone while the hub was down) are let go now,
         // not left until the next upload in pieces.
-        if !shadow {
+        if !no_turns {
             let stores = book.stores();
             tokio::task::spawn_blocking(move || attachments::prune_pieces_of(&stores));
         }
         // Files kept before origin notes were (an ask's media, a reply's
         // pictures) are noted as made in the thread that kept them, once:
-        // never on a shadow, whose files are the live hub's.
-        if !shadow {
+        // never on a shadow, whose files are the live hub's, nor on a copy a
+        // move left.
+        if !no_turns {
             backfill_origins(&record, &transcripts, book.stores().uploads).await;
         }
         let _ = way.book.set(book.clone());
@@ -2576,7 +2611,7 @@ impl Hub {
         // Nodes can come back only from here on: what jobs that wait for
         // theirs have to be heard in is counted from now, never from the
         // sweep above, however long the start took since.
-        if !shadow {
+        if !no_turns {
             jobs.arm_reattach_deadlines();
             // So is the away wait of a node gone across the restart whose
             // turns the record holds running.

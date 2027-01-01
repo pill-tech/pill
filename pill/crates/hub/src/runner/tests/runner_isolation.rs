@@ -5745,6 +5745,101 @@ async fn a_compaction_noted_on_a_server_its_thread_left_is_never_held_again() {
     stopped(hub, dir).await;
 }
 
+// ------------------ a copy of the hub a move left
+
+/// Every row `transcripts.db` has, as it is on disk, by its table.
+fn transcripts_on_disk(config: &crate::Config) -> BTreeMap<String, Vec<String>> {
+    let raw = rusqlite::Connection::open(config.transcripts_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut tables = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('thread', 'piece')").unwrap();
+    let names: Vec<String> = tables.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(names.len(), 2, "the tables looked at are there: {names:?}");
+    let rows = |name: &String| {
+        let mut all = raw.prepare(&format!("SELECT * FROM {name}")).unwrap();
+        let columns = all.column_count();
+        let mut rows: Vec<String> = all
+            .query_map([], |row| Ok((0..columns).map(|n| format!("{:?}", row.get_ref(n).unwrap())).collect::<Vec<_>>().join("|")))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        rows.sort();
+        rows
+    };
+    names.iter().map(|name| (name.clone(), rows(name))).collect()
+}
+
+/// `itm_01MB9KH117EEVYVSGRV8AGAZFX`: a copy of the hub a move left ends no
+/// turn open there, one whose thread left its server among them: neither as
+/// it is demoted nor started again so. Its transcripts and its tokens on
+/// disk stay as they stood, and the token that is not taken away serves
+/// nobody. The same hub, not demoted, lets go of that thread as it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_demoted_copy_ends_no_turn_left_open_and_serves_its_token_to_nobody() {
+    use pill_gateway::hub::Whose;
+    for demoted in [true, false] {
+        let what = format!("demoted: {demoted}");
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let (hub, owner, dir) = hub_that_runs_with(&format!("moved-away-{demoted}"), "claude-code", clock.clone(), |_| {}).await;
+        let (shop, other, server) = a_projects_server(&hub, &owner).await;
+        let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Open as the hub moved").await;
+        if demoted {
+            // Its token's digest, as the hub fills it in for the owner.
+            let digest = crate::keys::digest("the move's token");
+            owner_does(&hub, &owner, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" }, "digest": digest })).await;
+        }
+        say(&hub, &owner, &thread, "second").await;
+        let second = server.started(&thread, 2).await;
+        server.answers(&hub, &second, None);
+        marks(&hub, &server, &thread, 3, begun()).await;
+        server.caught_up(&hub).await;
+        let token = hub.tokens.for_thread(&thread, 1).unwrap();
+        within("its turn is served", || async { matches!(hub.tokens.whose_asks(&token), Whose::Thread(_)).then_some(()) }).await;
+        assert_eq!(hub.tokens.caller(&token), Some(thread.clone()), "{what}: the premise");
+        let open = hub.transcripts.view(&thread).unwrap();
+        assert!(open.node.as_ref() == Some(&server.node) && open.turn_open, "the premise: {open:?}");
+        left_unheard(&hub, &thread, &other);
+
+        let closed = |hub: &crate::Hub, when: &str| {
+            assert!(matches!(hub.tokens.whose_asks(&token), Whose::Closed(of) if of == thread), "{when}: no model is asked with it");
+            assert!(matches!(hub.tokens.whose_now(&token), Whose::Closed(of) if of == thread), "{when}: nor anything else");
+            assert_eq!(hub.tokens.caller(&token), None, "{when}: nor is it a caller of the hub's tools");
+            assert!(hub.keys.tokens().unwrap().contains(&(thread.clone(), token.clone())), "{when}: on disk as it was");
+            let view = hub.transcripts.view(&thread).unwrap();
+            assert_eq!((&view.node, view.turn_open, view.started_seq, &view.sent), (&open.node, true, open.started_seq, &open.sent), "{when}: {view:?}");
+        };
+        if demoted {
+            let moved = pill_proto::command::HubDemoted { to: "a new machine".into(), export_id: "e1".into() };
+            hub.record.hub("demoted:e1", Command::HubDemoted(moved)).await.unwrap();
+            closed(&hub, "as it is demoted");
+            tell(&hub, Msg::Reconcile { node: None, conn: None });
+            // Answered still: whoever waits on the runner is not left there.
+            tokio::time::timeout(SOON, hub.settle()).await.expect("it settles");
+            closed(&hub, "a reconcile later");
+            assert_eq!(server.starts(&thread).len(), 2, "nothing more is sent to the server");
+        }
+        let config = hub.config.clone();
+        hub.stop().await;
+        let (left, kept) = (transcripts_on_disk(&config), crate::keys::Keys::open(&config.keys_path(), &config.local_key_path()).unwrap().tokens().unwrap());
+
+        let hub = crate::Hub::start((*config).clone(), clock).await.unwrap();
+        assert_eq!(hub.record.is_demoted(), demoted);
+        tell(&hub, Msg::Reconcile { node: None, conn: None });
+        tokio::time::timeout(SOON, hub.settle()).await.expect("it settles");
+        if demoted {
+            closed(&hub, "started again");
+            hub.stop().await;
+            assert_eq!(transcripts_on_disk(&config), left, "its transcripts are as the move left them");
+            assert_eq!(crate::keys::Keys::open(&config.keys_path(), &config.local_key_path()).unwrap().tokens().unwrap(), kept, "and its tokens");
+        } else {
+            let view = within("it is let go of", || async { hub.transcripts.view(&thread).filter(|view| view.node.is_none()) }).await;
+            assert!(!view.turn_open, "its turn ended: {view:?}");
+            assert_eq!(hub.tokens.thread_of(&token), None, "its token taken away");
+            hub.stop().await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // ------------------ a compaction over, its message's turn being prepared
 
 /// `node` writes piece `seq` of `thread`: a turn of it begun, or ended.
