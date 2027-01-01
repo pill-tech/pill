@@ -3,7 +3,7 @@
 // Trusted group, on (each its note) and off; a Fine-tuned one, the switch among its capabilities, then with Run tools
 // off, the switch gone with it; a Read only one, which has none. Each from its Access heading. Then the Trusted person's
 // Changes, the switch turned off in them with its Undo, and as undone, who and when on one line under the words of every
-// row. At a computer's 1440x900 with a mouse, an iPad's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and
+// row. Then the toast each turn is said in, with its Undo, for the person and the group, and as undone. At a computer's 1440x900 with a mouse, an iPad's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and
 // Paper (light). Each picture is read for what it must show; anything found is in notes.json and the script exits 1.
 // Each device and mode ends as one sheet, its scenes named (`sheet-<device>-<mode>.png`): what the owner signs off on.
 // CHROME=… node test/contact-cards-shots.mjs <folder>
@@ -37,12 +37,18 @@ const NAMES = {
   "7-read-only": "Read only",
   "8-changes": "Changes, turned off",
   "9-changes-undone": "Changes, undone",
+  "10-toast-off": "Toast, turned off",
+  "11-toast-undone": "Toast, undone",
+  "12-toast-group": "Toast, a group",
 };
 const PERSON = "Without asking you";
 const GROUP = "For anyone in the group, without asking you";
 const ACCESS = ".asx .adp [data-sec=access]";
 const ROW = `${ACCESS} [data-cap=public_cards]`;
 const TOOLS = `${ACCESS} [data-cap=run_tools] [role=switch]`;
+const TOAST = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving])')`;
+/** What the toast says, and its buttons. */
+const TOLD = `((e) => e && [e.querySelector('.u-toast-t').textContent.trim(), ...[...e.querySelectorAll('.u-toast-a')].map((b) => b.textContent.trim())])(${TOAST})`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The row as drawn: whole in view, nothing cut or past its edge, the note on one line, a finger's target 44px.
@@ -62,6 +68,19 @@ const READ = `(() => {
   if (!knob || knob.width < 8 || getComputedStyle(s).backgroundColor === 'rgba(0, 0, 0, 0)') found.push('the switch is not drawn');
   for (const t of li.querySelectorAll('.acn > *')) { const range = document.createRange(); range.selectNodeContents(t); if (new Set([...range.getClientRects()].map((x) => Math.round(x.top))).size > 1) found.push('wraps: ' + t.textContent); }
   return { found, tier, on: s.getAttribute('aria-checked') === 'true', note: li.querySelector('.aq')?.textContent ?? null, card: [Math.round(card.width), Math.round(card.height)] };
+})()`;
+
+// The toast as drawn: whole in view, its words not cut, and never over the switch it is about.
+const READ_TOAST = `(() => {
+  const e = ${TOAST}, found = [];
+  if (!e) return { found: ['no toast'], says: null };
+  const r = e.getBoundingClientRect(), s = document.querySelector(${J(`${ROW} [role=switch]`)}).getBoundingClientRect(), t = e.querySelector('.u-toast-t');
+  if (document.documentElement.scrollWidth > innerWidth + 1) found.push('the page scrolls sideways');
+  if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) found.push('the toast is past the edge');
+  if (t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1) found.push('its words are cut');
+  if (s.top < 0 || s.bottom > innerHeight) found.push('the switch is not in view');
+  if (r.left < s.right && s.left < r.right && r.top < s.bottom && s.top < r.bottom) found.push('the toast is over the switch');
+  return { found, says: ${TOLD}, on: document.querySelector(${J(`${ROW} [role=switch]`)}).getAttribute('aria-checked') === 'true', toast: [r.left, r.top, r.width, r.height].map(Math.round) };
 })()`;
 
 /** The newest change: what it says and its button, if any. */
@@ -107,6 +126,8 @@ for (const d of DEVICES) {
       if (d.finger) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] });
       const tiles = [];
       sheets.push({ theme, tiles });
+      // The last press's toast gone, so each picture shows its own scene alone.
+      const quiet = () => app.until(`!document.querySelector('.u-toast-item')`, 20_000);
       const shot = async (scene, sel, want) => {
         try {
           await app.run(`__pill.go(${J({ project: null, screen: { kind: "assistant", tab: "approved", sel } })})`);
@@ -121,6 +142,7 @@ for (const d of DEVICES) {
             await app.until(`!document.querySelector(${J(ROW)})`, 15_000);
           }
           await sleep(700);
+          await quiet();
           await app.run(`(document.querySelector(${J(ACCESS)}).scrollIntoView({ block: 'start' }), document.activeElement?.blur(), true)`);
           await sleep(400);
         } catch (e) {
@@ -150,6 +172,7 @@ for (const d of DEVICES) {
           await app.run(act);
           await app.until(`${NEWEST}?.join('|') === ${J(want.join("|"))}`, 15_000);
           await sleep(700);
+          await quiet();
           await app.run(`(document.querySelector('.asx .adp .aaud').previousElementSibling.scrollIntoView({ block: 'center' }), document.activeElement?.blur(), true)`);
           await sleep(400);
           got = await app.run(`(() => { const found = [], li = document.querySelector('.asx .adp .aaud > li'), r = li.getBoundingClientRect(); if (document.documentElement.scrollWidth > innerWidth + 1) found.push('the page scrolls sideways'); if (r.top < 0 || r.bottom > innerHeight) found.push('the newest change is not in view'); if ([...li.querySelectorAll('*')].some((x) => x.getBoundingClientRect().right > innerWidth)) found.push('past the edge'); found.push(...${META}); return { found, says: ${NEWEST} }; })()`);
@@ -166,6 +189,35 @@ for (const d of DEVICES) {
       const turnedOff = `${NOOR.name}: sharing public pill.link cards turned off`;
       await changes("8-changes", [turnedOff, "Undo"], `(async () => { const s = () => document.querySelector(${J(`${ROW} [role=switch]`)}); for (let i = 0; i < 50 && s().getAttribute('aria-checked') !== 'true'; i++) await new Promise((r) => setTimeout(r, 100)); s().click(); return true; })()`);
       await changes("9-changes-undone", [`Undid: ${turnedOff}`, ""], `(document.querySelector('.asx .adp .aaud > li .btn').click(), true)`);
+      // The toast each turn is said in: the switch in view as it is pressed, as a person has it, and the toast at rest.
+      const toasts = async (scene, sel, want, on, act) => {
+        let got = { found: [], says: null };
+        try {
+          await app.run(`__pill.go(${J({ project: null, screen: { kind: "assistant", tab: "approved", sel } })})`);
+          await app.until(`location.hash.endsWith(${J(`/${sel}`)}) && !!document.querySelector(${J(ROW)})`, 20_000);
+          await sleep(500);
+          await app.run(`(document.querySelector(${J(ACCESS)}).scrollIntoView({ block: 'start' }), document.activeElement?.blur(), true)`);
+          await sleep(300);
+          await app.run(act);
+          await app.until(`${TOLD}?.join('|') === ${J(want.join("|"))} && document.querySelector(${J(`${ROW} [role=switch]`)}).getAttribute('aria-checked') === '${on}' && !${TOAST}.dataset.entering && !${TOAST}.getAnimations({ subtree: true }).length`, 15_000);
+          await sleep(300);
+          got = await app.run(READ_TOAST);
+        } catch (e) {
+          got.found.push(String(e?.message ?? e).slice(0, 300));
+        }
+        const file = `${d.name}-${theme}-${scene}.png`;
+        await app.shot(join(out, file));
+        tiles.push({ scene, file });
+        screens.push({ file, ...got });
+        if (got.found.length) notes.push(`${file}: ${got.found.join("; ")}`);
+      };
+      const group = rows("contact").find((c) => c.id === ids.trustedGroup).name;
+      const flip = `(document.querySelector(${J(`${ROW} [role=switch]`)}).click(), true)`;
+      cmd("contact.update", { contact: ids.trustedGroup, cards_public_links: true });
+      await sleep(500);
+      await toasts("10-toast-off", ids.trusted, [`Public pill.link cards turned off for ${NOOR.name}`, "Undo"], false, flip);
+      await toasts("11-toast-undone", ids.trusted, ["Undone"], true, `([...${TOAST}.querySelectorAll('.u-toast-a')].find((b) => b.textContent.trim() === 'Undo').click(), true)`);
+      await toasts("12-toast-group", ids.trustedGroup, [`Public pill.link cards turned off for ${group}`, "Undo"], false, flip);
       // As they were, for the next mode's.
       for (const contact of [ids.trusted, ids.trustedGroup]) cmd("contact.update", { contact, cards_public_links: true });
       hiveMinds({ cmd, rows });

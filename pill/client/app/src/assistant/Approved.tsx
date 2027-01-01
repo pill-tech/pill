@@ -32,7 +32,7 @@ import type { Style } from "../chat/chat";
 import { current, refocus, useAs } from "./Assistant";
 import { act, auditOf, readLatest, readThread, useWikiDocs, usingFixture } from "./data";
 import type { AssistantData, ContactThread, ThreadMessage, ThreadPage } from "./data";
-import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, contactThreadMoves, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, latestUnskipped, lineIcon, liveReads, memberWikis, memberWikisLine, movedRoots, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, stampOf, tierOf, when, wikiModeOf, withEarlier, withLatest } from "./logic";
+import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, contactThreadMoves, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, latestUnskipped, lineIcon, liveReads, memberWikis, memberWikisLine, movedRoots, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, publicCardsSaid, removeWords, capsSaver, seedFineTune, stampOf, tierOf, when, wikiModeOf, withEarlier, withLatest } from "./logic";
 import type { CapKey, CapValue, Caps, CapsSaver, Choice, LiveReads, ThreadMove, Tier } from "./logic";
 import { AccessChoice, Badge, Changes, DoNow, GROUP_CHAT, NO_CHAT, NameInPlace, PEOPLE_HINT, Pic, Sel, WhereItRuns, groupLine, memberShown, nameShown, openChatName, say } from "./parts";
 import { hasFeature } from "../features";
@@ -641,9 +641,13 @@ function sayRefused(name: string, reason: string): void {
 const [cardPressTick, setCardPressTick] = createSignal(0, { ownedWrite: true });
 /** Presses on their way, for every contact: the details are drawn anew for each one opened, so none is kept there. */
 const cardPresses = pressSaver(
-  (contact, on) => act("contact.update", publicCardsArgs(contact, on)),
+  async (contact, on) => {
+    const out = await act("contact.update", publicCardsArgs(contact, on));
+    return out.ok ? { ok: true, rev: out.rev, entry: auditOf(out) } : out;
+  },
   sayRefused,
   () => setCardPressTick((n) => n + 1),
+  (name, on, entry) => say(publicCardsSaid(name, on), entry),
 );
 onHubSwitch(() => cardPresses.forget());
 

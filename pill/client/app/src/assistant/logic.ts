@@ -371,15 +371,17 @@ export const publicCardsOn = (contact: Bag | null | undefined): boolean => conta
  * replies and runs tools). Never the owner's page, a Read only contact's or a blocked one's.
  */
 export const publicCardsOffered = (tier: Tier, caps: Caps): boolean => (tier === "trusted" || tier === "custom") && caps.auto_reply && caps.run_tools;
+/** The toast once the hub has it, whichever contact is open by then. */
+export const publicCardsSaid = (name: string, on: boolean): string => (on ? t("assistant.cards.turnedOn", { name }) : t("assistant.cards.turnedOff", { name }));
 /** What turning it on or off sends (`contact.update`): that field alone. */
 export const publicCardsArgs = (contact: string, on: boolean): { contact: string; cards_public_links: boolean } => ({ contact, cards_public_links: on });
 
-/** How a press ended: kept, at the hub's revision (`rev`; none on the stand-in), or refused. */
-export type PressEnd = { ok: true; rev?: number } | { ok: false; reason: string };
+/** How a press ended: kept, at the hub's revision (`rev`; none on the stand-in), in the change `entry` undoes; or refused. */
+export type PressEnd = { ok: true; rev?: number; entry?: string } | { ok: false; reason: string };
 export interface PressSaver {
   /** What a contact's switch shows: the press on its way, else what its row says (`hub`, a row at `rev`). */
   shown(contact: string, hub: boolean, rev: number): boolean;
-  /** `name`: the contact's, for a refusal that comes with another's page open. */
+  /** `name`: the contact's, as last pressed, for what is said with another's page open. */
   press(contact: string, on: boolean, name: string): void;
   /** The hub changed, or was restored (`onHubSwitch`): its revisions are counted anew, so no row is waited for. */
   forget(): void;
@@ -388,10 +390,17 @@ export interface PressSaver {
  * Presses of one switch, kept for each contact whatever page is open (PC-4b Review 1). A press shows at once, and until
  * the contact's row is at the revision the hub answered with: a row from before it, or from a press since overtaken, is
  * never drawn. Presses are sent one at a time, the last one made while another is out after it. A refusal goes back to
- * what the hub last had, and is said (`refused`) only when the press it refused is still the one shown. A press out
- * across a `forget` keeps its place, and marks nothing when it answers.
+ * what the hub last had, and is said (`refused`) only when the press it refused is still the one shown. Kept, the last
+ * press alone is said (`kept`), once nothing is out: never one overtaken. A press out across a `forget` keeps its place,
+ * and marks nothing when it answers: nor is it said, kept or refused, nor one kept before it, whose `entry` is the old
+ * hub's.
  */
-export function pressSaver(send: (contact: string, on: boolean) => Promise<PressEnd>, refused: (name: string, reason: string) => void, changed: () => void = () => {}): PressSaver {
+export function pressSaver(
+  send: (contact: string, on: boolean) => Promise<PressEnd>,
+  refused: (name: string, reason: string) => void,
+  changed: () => void = () => {},
+  kept: (name: string, on: boolean, entry?: string) => void = () => {},
+): PressSaver {
   /** `was`: what the hub last had. `rev`: the row to wait for once nothing is out. */
   interface Held {
     want: boolean;
@@ -404,6 +413,7 @@ export function pressSaver(send: (contact: string, on: boolean) => Promise<Press
   let session = 0;
   const run = async (contact: string, h: Held) => {
     let why: string | null = null;
+    let done: { on: boolean; entry?: string; session: number } | null = null;
     while (h.want !== h.was) {
       const on = h.want;
       const was = session;
@@ -411,14 +421,16 @@ export function pressSaver(send: (contact: string, on: boolean) => Promise<Press
       if (end.ok) {
         h.was = on;
         if (was === session) h.rev = end.rev ?? h.rev;
+        done = was === session ? { on, entry: end.entry, session: was } : null;
       } else {
-        if (h.want === on) why = end.reason;
+        if (h.want === on && was === session) why = end.reason;
         h.want = h.was;
       }
     }
     h.out = false;
     changed();
     if (why !== null) refused(h.name, why);
+    else if (done && done.session === session) kept(h.name, done.on, done.entry);
   };
   return {
     shown: (contact, hub, rev) => {
@@ -427,8 +439,10 @@ export function pressSaver(send: (contact: string, on: boolean) => Promise<Press
     },
     press: (contact, on, name) => {
       const had = held.get(contact);
-      if (had?.out) had.want = on;
-      else {
+      if (had?.out) {
+        had.want = on;
+        had.name = name;
+      } else {
         const h = { want: on, was: !on, rev: had?.rev ?? 0, out: true, name };
         held.set(contact, h);
         void run(contact, h);

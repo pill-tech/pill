@@ -6381,7 +6381,8 @@ pub struct ContactUpdate {
     pub place: Option<PlaceId>,
     #[serde(default)]
     pub projects: Option<Vec<ProjectId>>,
-    /// Whether their conversation may publish public pill.link cards (on by default).
+    /// Whether their conversation may publish public pill.link cards (default on). The member's
+    /// alone to approve, unless on his direct word outside an Isolated VM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_public_links: Option<bool>,
 }

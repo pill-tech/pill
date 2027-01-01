@@ -3037,9 +3037,10 @@ pub(crate) fn contact_update(ctx: &mut Ctx, a: &ContactUpdate) -> R<Output> {
     if row.name != before.name {
         super::assistant::retag_threads(ctx, &row)?;
     }
-    super::assistant::address_book_changed(ctx, &row, Some(&before), &added, "contact.update")?;
+    let audited = super::assistant::address_book_changed(ctx, &row, Some(&before), &added, "contact.update")?;
     ctx.emit(EventKind::ContactUpdated, ctx::row_ref(&row), json!({}));
-    Ok(Output::Done)
+    // The entry it is undone by, as `assistant.contact.update` answers.
+    Ok(audited.map_or(Output::Done, |audit_id| Output::Audited { audit_id, row: None }))
 }
 
 pub(crate) fn contact_remove(ctx: &mut Ctx, a: &OnContact) -> R<Output> {

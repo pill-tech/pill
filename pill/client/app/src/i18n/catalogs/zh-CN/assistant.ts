@@ -767,6 +767,8 @@ export const assistant: Translated<typeof en> = {
   "cards.name": "分享公开 pill.link 卡片",
   "cards.group": "群聊中任何人都可用，无需问你",
   "cards.one": "无需问你",
+  "cards.turnedOn": "已为{name}开启公开 pill.link 卡片",
+  "cards.turnedOff": "已为{name}关闭公开 pill.link 卡片",
   "policy.text": "发消息让我批准",
   "policy.textHow": "保留消息，并向你发送回复选项。",
   "policy.hold": "留在“申请”中",

@@ -1339,7 +1339,9 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     let installs = setting(|command| matches!(command, Command::HarnessUpdate(_)));
     // A key or where it is sent set up, a custom sandbox plugin, a sandbox
     // provider's max job size, what may
-    // notify the owner, or a View deleted for good
+    // notify the owner, who may share public pill.link cards (a contact's
+    // `contact.update` with `cards_public_links` among them), or a View
+    // deleted for good
     // (`pill_proto::members_own_change`): refused to it with
     // `KEY_SETUP_MEMBERS_OWN`, so it is told so here too (TP-3 Review 2).
     let members_own = setting(pill_proto::members_own_change);
@@ -4199,10 +4201,12 @@ fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// credential moved, a provider's, pill-router's, or dictation's key,
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
 /// plugin added), a sandbox provider's Linux max job size, what may interrupt
-/// him, or a View deleted for good (`pill_proto::members_own_change`); any
-/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]); or
-/// a wall's change ([`moves_wall`]). Nor anything on a turn that goes back to
-/// the hub's local key alone (`direct::by_local_key`).
+/// him, who may share public pill.link cards (`card.set_public_links`, or a
+/// `contact.update` that sets `cards_public_links`), or a View deleted for
+/// good (`pill_proto::members_own_change`); any part of a hosted MCP server's
+/// elicitation ([`remote_mcp_elicit_ask`]); or a wall's change
+/// ([`moves_wall`]). Nor anything on a turn that goes back to the hub's local
+/// key alone (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if super::direct::by_local_key(ctx)? {
         return not_allowed(super::direct::LOCAL_KEY_REFUSED);

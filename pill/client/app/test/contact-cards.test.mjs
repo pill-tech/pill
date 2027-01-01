@@ -3,7 +3,8 @@
 // until the hub has them (`pressSaver`); then its switch, first on the stand-in (a person, a group, Read only,
 // Fine-tuned, blocked, the owner, a refusal), then on real hubs: one that says `feat:pill_link_cards` (a press kept,
 // two at once, one left behind and come back to, the line down), and one that does not, where nothing of it is drawn.
-// Each turn is in the contact's Changes, whose Undo moves the switch back.
+// Each turn is said in a toast with Undo, as the SMS switch's is, and is in the contact's Changes; either Undo moves the
+// switch back.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -44,19 +45,22 @@ test("on until it is turned off, and a press sends that field alone", () => {
   assert.deepEqual(L.publicCardsArgs("ctc_1", true), { contact: "ctc_1", cards_public_links: true });
   assert.equal(L.publicCardsNote(false), "Without asking you");
   assert.equal(L.publicCardsNote(true), "For anyone in the group, without asking you");
-  for (const words of [L.PUBLIC_CARDS_NAME(), L.publicCardsNote(false), L.publicCardsNote(true)]) assert.deepEqual(L.hygiene(words), [], words);
+  assert.equal(L.publicCardsSaid("Sam", false), "Public pill.link cards turned off for Sam");
+  assert.equal(L.publicCardsSaid("Weekend plans", true), "Public pill.link cards turned on for Weekend plans");
+  for (const words of [L.PUBLIC_CARDS_NAME(), L.publicCardsNote(false), L.publicCardsNote(true), L.publicCardsSaid("Sam", true), L.publicCardsSaid("Sam", false)]) assert.deepEqual(L.hygiene(words), [], words);
 });
 
-/** A saver whose sends the test answers by hand: what was sent, what was said of a refusal, and what `ctc_1` shows. */
+/** A saver whose sends the test answers by hand: what was sent, what was said of a refusal and of a press kept, and what `ctc_1` shows. */
 function heldPresses() {
   const sent = [];
   const said = [];
-  const saver = L.pressSaver((contact, on) => new Promise((answer) => sent.push({ contact, on, answer })), (name, reason) => said.push([name, reason]));
+  const kept = [];
+  const saver = L.pressSaver((contact, on) => new Promise((answer) => sent.push({ contact, on, answer })), (name, reason) => said.push([name, reason]), undefined, (name, on, entry) => kept.push([name, on, entry]));
   const answer = async (i, end) => {
     sent[i].answer(end);
     await new Promise((r) => setTimeout(r, 0));
   };
-  return { sent, said, saver, answer, shows: (hub, rev) => saver.shown("ctc_1", hub, rev) };
+  return { sent, said, kept, saver, answer, shows: (hub, rev) => saver.shown("ctc_1", hub, rev) };
 }
 
 test("a press shows until the contact's row is at the hub's answer, whichever comes first", async () => {
@@ -117,6 +121,81 @@ test("a refusal goes back to what the hub has, and is said only for the press st
   assert.deepEqual(p.said.at(-1), ["Sam", "Not now"]);
 });
 
+test("a press kept is said once, with the change its Undo undoes: the last one's alone, never one refused", async () => {
+  const p = heldPresses();
+  p.saver.press("ctc_1", false, "Sam");
+  assert.deepEqual(p.kept, [], "not before the hub has it");
+  await p.answer(0, { ok: true, rev: 9, entry: "aud_1" });
+  assert.deepEqual(p.kept, [["Sam", false, "aud_1"]]);
+  // Two quick ones: the first is overtaken, so only the second is said.
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.press("ctc_1", false, "Sam");
+  await p.answer(1, { ok: true, rev: 10, entry: "aud_2" });
+  assert.equal(p.kept.length, 1, "one still out");
+  await p.answer(2, { ok: true, rev: 11, entry: "aud_3" });
+  assert.deepEqual(p.kept.slice(1), [["Sam", false, "aud_3"]]);
+  // The first kept, the second refused: the refusal alone.
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.press("ctc_1", false, "Sam");
+  await p.answer(3, { ok: true, rev: 12, entry: "aud_4" });
+  await p.answer(4, { ok: false, reason: "No" });
+  assert.equal(p.kept.length, 2);
+  assert.deepEqual(p.said, [["Sam", "No"]]);
+  // A hub that names no entry: said, with nothing to undo.
+  p.saver.press("ctc_1", false, "Sam");
+  await p.answer(5, { ok: true, rev: 13 });
+  assert.deepEqual(p.kept.at(-1), ["Sam", false, undefined]);
+  // Answered after the hub changed: its entry is the old hub's, never offered on the new one.
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.forget();
+  await p.answer(6, { ok: true, rev: 14, entry: "aud_5" });
+  assert.equal(p.kept.length, 3);
+});
+
+test("across a hub switch nothing of the old hub is said: not a press it kept, nor one it refused", async () => {
+  // Off, kept by the old hub; on, out across the switch; off again, so the refusal of on is overtaken.
+  const p = heldPresses();
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam");
+  await p.answer(0, { ok: true, rev: 9, entry: "aud_old" });
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.forget();
+  await p.answer(1, { ok: false, reason: "No" });
+  assert.equal(p.sent.length, 2, "nothing more to send");
+  assert.deepEqual([p.kept, p.said], [[], []], "its entry is the old hub's");
+  // The same with no switch: the one kept is said, with its Undo.
+  const q = heldPresses();
+  q.saver.press("ctc_1", false, "Sam");
+  q.saver.press("ctc_1", true, "Sam");
+  await q.answer(0, { ok: true, rev: 9, entry: "aud_1" });
+  q.saver.press("ctc_1", false, "Sam");
+  await q.answer(1, { ok: false, reason: "No" });
+  assert.deepEqual([q.kept, q.said], [[["Sam", false, "aud_1"]], []]);
+  // Refused by the old hub, still the one shown: not said on the new one, whose own refusal is.
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.forget();
+  await p.answer(2, { ok: false, reason: "No" });
+  assert.deepEqual([p.kept, p.said], [[], []]);
+  assert.equal(p.shows(false, 5), false, "the row's again");
+  p.saver.press("ctc_1", true, "Sam");
+  await p.answer(3, { ok: false, reason: "Not now" });
+  assert.deepEqual(p.said, [["Sam", "Not now"]]);
+});
+
+test("a contact renamed while a press is out is said by the name last pressed", async () => {
+  const p = heldPresses();
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam K");
+  await p.answer(0, { ok: true, rev: 9, entry: "aud_1" });
+  await p.answer(1, { ok: true, rev: 10, entry: "aud_2" });
+  assert.deepEqual(p.kept, [["Sam K", true, "aud_2"]]);
+  p.saver.press("ctc_1", false, "Sam K");
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.press("ctc_1", false, "Sam B");
+  await p.answer(2, { ok: false, reason: "No" });
+  assert.deepEqual(p.said, [["Sam B", "No"]]);
+});
+
 test("a hub switch or restore lets go of the row a press waited for, and one still out marks nothing after it", async () => {
   const hub = await load("shell/hubSwitch");
   const p = heldPresses();
@@ -160,6 +239,11 @@ const CHANGES = `[...document.querySelectorAll('.asx .adp .aaud > li')].map((li)
 const turned = (name, on) => `${name}: sharing public pill.link cards turned ${on ? "on" : "off"}`;
 /** Presses Undo beside the newest change that says `words`. */
 const undoes = (app, words) => app.run(`([...document.querySelectorAll('.asx .adp .aaud > li')].find((li) => li.querySelector('.aw').textContent === ${J(words)} && li.querySelector('.btn')).querySelector('.btn').click(), true)`);
+/** The Assistant's toast: what it says, and its buttons. */
+const TOAST = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving])')`;
+const TOLD = `((e) => e && [e.querySelector('.u-toast-t').textContent.trim(), ...[...e.querySelectorAll('.u-toast-a')].map((b) => b.textContent.trim())])(${TOAST})`;
+const told = (app, ...want) => app.until(`${TOLD}?.join('|') === ${J(want.join("|"))}`, 15_000).catch(async (e) => assert.fail(`${e.message}: the toast says ${J(await app.run(TOLD))}, not ${J(want)}`));
+const toastUndo = (app) => app.run(`([...${TOAST}.querySelectorAll('.u-toast-a')].find((b) => b.textContent.trim() === 'Undo').click(), true)`);
 const open = async (app, sel) => {
   await app.run(`__pill.go(${J({ project: null, screen: { kind: "assistant", tab: "approved", sel } })})`);
   await app.until(`location.hash.endsWith(${J(`/${sel}`)}) && !!document.querySelector('.asx .adp .adh')`, 20_000);
@@ -201,6 +285,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     assert.equal((await app.run(SAID)).on, "false", "kept");
     await press(app);
     await is(app, true);
+    await told(app, L.publicCardsSaid("Sam", true), "Undo");
     assert.deepEqual(await app.run(`__pill.assistant.sent().at(-1)`), { name: "contact.update", args: { contact: SAM, cards_public_links: true } });
 
     // Both turns are in Sam's Changes, newest first; undone one by one, the switch goes back with each.
@@ -211,6 +296,17 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     await undoes(app, turned("Sam", false));
     await is(app, true);
     assert.deepEqual((await app.run(CHANGES)).slice(0, 2), [[turned("Sam", true), "undone"], [turned("Sam", false), "undone"]]);
+
+    // Said in a toast as it is kept, whose Undo is that change's: pressed from another contact's page, it is still Sam's.
+    await press(app);
+    await told(app, L.publicCardsSaid("Sam", false), "Undo");
+    await open(app, WEEKEND);
+    await toastUndo(app);
+    await told(app, "Undone");
+    assert.equal((await app.run(SAID)).on, "false", "the open contact's own, untouched");
+    await open(app, SAM);
+    await is(app, true);
+    assert.deepEqual((await app.run(CHANGES))[0], [turned("Sam", false), "undone"]);
 
     // Fine-tuned: in its capabilities, right after what it goes with, and gone as that is turned off.
     await open(app, ALI);
@@ -234,10 +330,9 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     await app.run(`__pill.inApp.cards({ cards: [] })`);
     await open(app, SAM);
     await press(app);
-    await app.until(`!!document.querySelector('.u-toast-item[data-toast="assistant-status"]')`, 15_000);
+    await told(app, "Couldn't update Sam");
     await is(app, true);
-    const refusal = await app.run(`document.querySelector('.u-toast-item[data-toast="assistant-status"]').textContent`);
-    assert.ok(refusal.includes("Couldn't update Sam"), refusal);
+    const refusal = await app.run(`${TOAST}.textContent`);
     assert.deepEqual(L.hygiene(refusal), []);
   } finally {
     await app.close();
@@ -284,13 +379,12 @@ async function presses(app, ids, kept, cmd) {
   await keeps(kept, ids.trusted, null);
 
   // Refused once another contact is open: said of the one it was, never of the page's.
-  const TOAST = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving])')`;
   await app.run(`(() => { const p = __pill.the(); window.__send = p.send; p.send = (n, a, o) => (n === 'contact.update' ? { id: '', answer: new Promise((r) => setTimeout(() => r({ id: '', ok: false, reason: 'Not now' }), 1500)) } : window.__send(n, a, o)); return true; })()`);
   await press(app);
   await open(app, ids.trustedGroup);
-  await app.until(`!!${TOAST}`, 15_000);
+  await told(app, `Couldn't update ${NOOR.name}`);
   const refusal = await app.run(`${TOAST}.textContent`);
-  assert.ok(refusal.includes(`Couldn't update ${NOOR.name}`) && refusal.includes("Not now."), refusal);
+  assert.ok(refusal.includes("Not now."), refusal);
   assert.equal((await app.run(SAID)).on, "true", "the open contact's own");
   await open(app, ids.trusted);
   assert.equal((await app.run(SAID)).on, "true", "put back");
@@ -365,6 +459,15 @@ for (const [name, env, said] of [
         await keeps(kept, ids.trusted, false);
         await app.until(`${CHANGES}[0]?.join() === ${J(`${off},undo`)}`, 15_000);
         await undoes(app, off);
+        await is(app, true);
+        await keeps(kept, ids.trusted, null);
+        await app.until(`${CHANGES}.slice(0, 2).map((c) => c.join()).join('|') === ${J(`Undid: ${off},|${off},undone`)}`, 15_000);
+        // From the toast, the same: its Undo is the entry the hub's answer named.
+        await press(app);
+        await keeps(kept, ids.trusted, false);
+        await told(app, L.publicCardsSaid(NOOR.name, false), "Undo");
+        await toastUndo(app);
+        await told(app, "Undone");
         await is(app, true);
         await keeps(kept, ids.trusted, null);
         await app.until(`${CHANGES}.slice(0, 2).map((c) => c.join()).join('|') === ${J(`Undid: ${off},|${off},undone`)}`, 15_000);

@@ -66,6 +66,11 @@ test("a toast names what was answered, its quotes the region's, a verb the title
   assert.deepEqual(each(() => Toast.toastText([{ title: "a", approve: true }, { title: "b", approve: true }])), ["Approved 2 asks", "已批准 2 个请求", "已核准 2 個請求"]);
 });
 
+test("a contact's public cards switch is told in the language spoken, their name spaced as it asks", () => {
+  assert.deepEqual(each(() => Logic.publicCardsSaid("Sam", true)), ["Public pill.link cards turned on for Sam", "已为 Sam 开启公开 pill.link 卡片", "已為 Sam 開啟公開 pill.link 卡片"]);
+  assert.deepEqual(each(() => Logic.publicCardsSaid("小明", false)), ["Public pill.link cards turned off for 小明", "已为小明关闭公开 pill.link 卡片", "已為小明關閉公開 pill.link 卡片"]);
+});
+
 test("a time is said once: Chinese has no second word for ago, and days are the region's", () => {
   assert.deepEqual(each(() => Ago.agoSaid("now")), ["just now", "刚刚", "剛剛"]);
   assert.equal(((locale = "en"), Ago.agoSaid("9 min")), "9 min ago");

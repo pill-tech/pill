@@ -5904,14 +5904,17 @@ fn a_contacts_public_cards_switch_is_audited_and_undone_by_itself() {
     let kept = |w: &World| w.store.find::<Contact>(ali.as_str()).unwrap().unwrap();
 
     // On is the default: said again, or a change of something else, it is no change.
-    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, true)));
-    s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { name: Some("Ali K".into()), cards_public_links: None, ..share_cards(&ali, true) }));
+    let same = s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, true)));
+    let renamed = s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { name: Some("Ali K".into()), cards_public_links: None, ..share_cards(&ali, true) }));
     assert!(cards_said(&s.w).is_empty());
+    assert_eq!((same.output, renamed.output), (Output::Done, Output::Done), "no entry to name");
 
-    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
-    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    // Its answer names the entry, for the toast's Undo; said again, there is none.
+    let off = s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    let again = s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
     assert_eq!(cards_said(&s.w), ["Ali K: sharing public pill.link cards turned off"], "once");
     let entry = latest_audit(&s.w, |e| e.command == "contact.update").unwrap();
+    assert_eq!((off.output, again.output), (Output::Audited { audit_id: entry.id.clone(), row: None }, Output::Done));
     assert_eq!((entry.subject.kind.as_str(), entry.subject.id.as_str(), &entry.by), ("contact", ali.as_str(), &s.w.member()));
     undo_last(&mut s.w, "contact.update");
     assert_eq!(kept(&s.w).cards_public_links, None, "on again, kept as nothing");
@@ -5948,10 +5951,11 @@ fn a_public_cards_switch_sent_with_a_handle_is_one_change() {
     let mut addresses = contact_named(&s.w, "Ali").addresses;
     let before = addresses.clone();
     addresses.push(book_address("imessage", "phone", "+15550150"));
-    s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { addresses: Some(addresses), ..share_cards(&ali, false) }));
+    let both = s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { addresses: Some(addresses), ..share_cards(&ali, false) }));
     assert_eq!(cards_said(&s.w), ["Changed Ali: released 1 earlier message, sharing public pill.link cards turned off"]);
     // All of it is the owner's to undo, never his assistant's.
     let entry = latest_change(&s.w, "contact.update");
+    assert_eq!(both.output, Output::Audited { audit_id: entry.clone(), row: None });
     let refused = s.w.refused(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
     assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("who may share public cards is the owner's alone"), "{refused:?}");
     assert!(!contact_named(&s.w, "Ali").may_share_public_cards());
@@ -5990,6 +5994,30 @@ fn an_undo_of_the_public_cards_switch_is_the_owners_alone() {
     let entry = latest_change(&s.w, "assistant.contact.set_tier");
     s.w.ok(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
     assert_eq!(contact_named(&s.w, "Ali").tier(), Tier::Trusted);
+}
+
+/// On the owner's own direct word his assistant turns a contact's public
+/// cards on or off at once, but still never by an undo: that stays his.
+#[test]
+fn an_undo_of_the_public_cards_switch_is_refused_even_on_the_owners_word() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::Trusted);
+    s.w.ok(s.w.member(), text_to(&mine, "Stop Ali sharing public cards"));
+    his_clean_turn(&mut s, &mine);
+    assert!(row_of(&s.w, &mine).directed_by.is_some(), "the premise: on his word");
+    for on in [false, true] {
+        let done = s.w.ok(World::agent(&mine), Command::ContactUpdate(share_cards(&ali, on)));
+        assert!(!matches!(done.output, Output::Raised { .. }), "the premise: at once: {:?}", done.output);
+        assert_eq!(contact_named(&s.w, "Ali").may_share_public_cards(), on);
+        let entry = latest_change(&s.w, "contact.update");
+        let refused = s.w.refused(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
+        assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+        assert!(refused.to_string().contains("undoing a change to who may share public cards is the owner's alone"), "{refused}");
+        assert_eq!(contact_named(&s.w, "Ali").may_share_public_cards(), on, "as it was");
+    }
+    undo_last(&mut s.w, "contact.update");
+    assert!(!contact_named(&s.w, "Ali").may_share_public_cards(), "his own undo");
 }
 
 /// Nor does the owner's assistant say yes for him to its own ask to turn a

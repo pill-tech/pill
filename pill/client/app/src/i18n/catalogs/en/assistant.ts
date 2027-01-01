@@ -766,6 +766,8 @@ export const assistant = english("assistant", {
   "cards.name": "Share public pill.link cards",
   "cards.group": "For anyone in the group, without asking you",
   "cards.one": "Without asking you",
+  "cards.turnedOn": "Public pill.link cards turned on for {name}",
+  "cards.turnedOff": "Public pill.link cards turned off for {name}",
   "policy.text": "Text me to approve",
   "policy.textHow": "Holds the message and texts you with reply options.",
   "policy.hold": "Hold in Requests",

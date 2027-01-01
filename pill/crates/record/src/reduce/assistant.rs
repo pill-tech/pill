@@ -409,8 +409,11 @@ pub(crate) fn undo_lets_sms_in(conn: &rusqlite::Connection, undo: &Undo) -> R<bo
 
 /// Whether undoing a change to a contact, left as the change left it (`now`),
 /// would turn their public cards on or off. From a thread, `contact.update`
-/// asks the member for that, so an undo never does it unasked. A row that
-/// cannot be read, or a contact no longer there, is taken for one that would.
+/// does that at once on the member's direct word, else asks him, his alone to
+/// answer (`setting::by_thread`, as `card.set_public_links`). An undo from one
+/// is stricter: refused even on his word, so it is his alone to make. A row
+/// that cannot be read, or a contact no longer there, is taken for one that
+/// would.
 fn undo_sets_public_cards(row: &UndoRow, now: Option<&Contact>) -> bool {
     // `now` is only ever read for a contact: any other row sets no cards.
     let (RowKind::Contact, Some(before)) = (row.row.kind, &row.before) else { return false };
@@ -2170,8 +2173,8 @@ fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Sett
 /// when the Assistant adds one, in one audit entry with the contact as it
 /// was (`before`, none for one just made), so undo puts both back. Whether
 /// they may share public cards, turned on or off, is said in that entry too,
-/// or in one of its own.
-pub(crate) fn address_book_changed(ctx: &mut Ctx, contact: &Contact, before: Option<&Contact>, added: &[Address], command: &str) -> R<()> {
+/// or in one of its own. Gives back the entry, if it made one.
+pub(crate) fn address_book_changed(ctx: &mut Ctx, contact: &Contact, before: Option<&Contact>, added: &[Address], command: &str) -> R<Option<AuditId>> {
     let settled = settle_waiting(ctx, contact, added)?;
     let on = contact.may_share_public_cards();
     let cards = before
@@ -2180,11 +2183,9 @@ pub(crate) fn address_book_changed(ctx: &mut Ctx, contact: &Contact, before: Opt
     if settled.changed.is_empty() {
         // That switch alone is what its undo puts back: a name or a project
         // sent with it, which the entry does not say, stays.
-        if let Some((was, said)) = cards {
-            let kept = Contact { cards_public_links: was.cards_public_links, ..contact.clone() };
-            audit(ctx, format!("{}: {said}", contact.name), about_contact(contact), command, vec![snap(&kept)])?;
-        }
-        return Ok(());
+        let Some((was, said)) = cards else { return Ok(None) };
+        let kept = Contact { cards_public_links: was.cards_public_links, ..contact.clone() };
+        return audit(ctx, format!("{}: {said}", contact.name), about_contact(contact), command, vec![snap(&kept)]).map(Some);
     }
     let mut changed = vec![match before {
         Some(row) => snap(row),
@@ -2198,9 +2199,9 @@ pub(crate) fn address_book_changed(ctx: &mut Ctx, contact: &Contact, before: Opt
         None => format!("Added {}, {words}", contact.name),
     };
     changed.extend(settled.changed.iter().cloned());
-    audit(ctx, summary, about_contact(contact), command, changed)?;
+    let audit_id = audit(ctx, summary, about_contact(contact), command, changed)?;
     settled.emit(ctx, contact);
-    Ok(())
+    Ok(Some(audit_id))
 }
 
 pub(crate) fn add_owner_line(ctx: &mut Ctx, a: &OwnerLineAdd) -> R<Output> {

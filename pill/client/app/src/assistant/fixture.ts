@@ -862,13 +862,14 @@ function build(asked: FixtureOptions): Fixture {
       case "contact.update": {
         const c = find("contact", String(a.contact));
         if (!c) return no("No such contact.");
-        // Logged where it changes, undoable, as the hub logs it; its answer names no entry.
+        // Logged where it changes, undoable, as the hub logs it, its answer naming the entry.
+        let entry: string | null = null;
         if (typeof a.cards_public_links === "boolean" && a.cards_public_links !== (c.cards_public_links !== false)) {
-          log(`${c.name}: sharing public pill.link cards turned ${a.cards_public_links ? "on" : "off"}`, subject(c), keep("contact", c));
+          entry = log(`${c.name}: sharing public pill.link cards turned ${a.cards_public_links ? "on" : "off"}`, subject(c), keep("contact", c));
         }
         if (a.cards_public_links === false) c.cards_public_links = false;
         else if (a.cards_public_links === true) delete c.cards_public_links;
-        return yes;
+        return entry ? logged(entry) : yes;
       }
       case "contact.remove": {
         const c = find("contact", String(a.contact));
