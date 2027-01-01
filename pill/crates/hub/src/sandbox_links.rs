@@ -1007,6 +1007,11 @@ pub struct SandboxLinks {
     /// sleep for another's wake nor by the reaper again for
     /// [`STOP_FAILED_BACKOFF`]. Only threads with a binding are kept.
     stop_failed: Mutex<HashMap<ThreadId, (String, Millis, String)>>,
+    /// Each thread's running sandbox last stopped and woken because its
+    /// server was killed as it started, and when
+    /// ([`SandboxLinks::cycle_killed`]): not again for
+    /// [`KILLED_CYCLE_BACKOFF`]. Only threads with a binding are kept.
+    cycled: Mutex<HashMap<ThreadId, (String, Millis)>>,
     /// Each thread's running sandbox whose provider was last asked to move
     /// on the time it stops it at, and when
     /// ([`SandboxLinks::renew_used`]): asked again [`RENEW_EVERY`] later.
@@ -1774,6 +1779,9 @@ struct Tried {
     /// server never reached or answering. Else the way to it, its
     /// provider's calls.
     sandbox_failed: bool,
+    /// The server it started was killed as it started
+    /// ([`killed_at_start`]).
+    killed: bool,
     /// The sandbox being made it is reached for, where it is.
     making: Option<Arc<Making>>,
 }
@@ -2075,6 +2083,21 @@ fn bootstrap_failed(code: Option<i32>, out: &str, err: &str, secret: &str) -> St
     crate::sandbox_git::with_cut_exit(said.chars().take(300).collect(), code, out)
 }
 
+/// Whether a bootstrap that ended with `code`, `out` and `err` says the
+/// sandbox's server was killed (`SIGKILL`, as the kernel kills when memory
+/// runs out) as it started, or the bootstrap itself was. Never another way
+/// the server stopped, nor the plugin's own error.
+fn killed_at_start(code: Option<i32>, out: &str, err: &str) -> bool {
+    if crate::sandbox_bin::plugin_error(out).is_some() {
+        return false;
+    }
+    match code {
+        Some(137) => true,
+        Some(3) => err.lines().any(|line| line.trim_end().ends_with(&format!("{SERVER_STOPPED} (exit 137)"))),
+        _ => false,
+    }
+}
+
 /// Which sandboxes' links a reader of [`SandboxLinks::node_versions_for`]
 /// is told of. Each link names its thread, so only the workspace's member
 /// (and the hub's own status) sees every one.
@@ -2304,6 +2327,7 @@ impl SandboxLinks {
             reach_failures: Mutex::default(),
             unwelcomed: Mutex::default(),
             stop_failed: Mutex::default(),
+            cycled: Mutex::default(),
             renewed: Mutex::default(),
             renewing: tokio::sync::Mutex::default(),
             upgrade_held,
@@ -3021,6 +3045,24 @@ impl SandboxLinks {
         }
         failed.remove(&b.thread);
         None
+    }
+
+    /// Whether `b`'s sandbox may be stopped and woken now for its server
+    /// killed as it started, noted as done if so: once each
+    /// [`KILLED_CYCLE_BACKOFF`], whether or not that helped, so one whose
+    /// server is always killed is not cycled by every turn. Threads that no
+    /// longer have a binding are let go as it is noted.
+    fn take_cycle(&self, b: &Binding) -> bool {
+        let bound: HashSet<ThreadId> = self.store.all().into_iter().map(|b| b.thread).collect();
+        let now = self.clock.now();
+        let backoff = KILLED_CYCLE_BACKOFF.as_millis().min(i64::MAX as u128) as i64;
+        let mut cycled = self.cycled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cycled.retain(|thread, _| bound.contains(thread));
+        if cycled.get(&b.thread).is_some_and(|(sandbox, at)| *sandbox == b.sandbox_id && now - *at < backoff) {
+            return false;
+        }
+        cycled.insert(b.thread.clone(), (b.sandbox_id.clone(), now));
+        true
     }
 
     /// Whether nothing of any thread's work was ever done in `b`'s sandbox:
@@ -4819,26 +4861,89 @@ impl SandboxLinks {
     async fn reach_said_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         let was_member_stopped = self.is_member_stopped(&b.thread);
         match b.state {
-            BindingState::Running | BindingState::Creating => match self.connect(b, provider, self.start_of(b)).await {
-                Ok(link) => Ok(Reached::Link(link)),
-                Err(why) => match self.on_connect_failed(b, provider, why, allow_wedged_expire, b.state == BindingState::Creating).await {
+            BindingState::Running | BindingState::Creating => {
+                let release = crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id);
+                let mut tried = Tried::default();
+                let why = match self.connect_for(b, provider, self.start_of(b), &release, &mut tried).await {
+                    Ok(link) => return Ok(Reached::Link(link)),
+                    Err(why) => why,
+                };
+                // Its member may have stopped it while it was being reached
+                // (a stop waits for the thread's lock no longer than
+                // [`STOPPED_WAITS`]): then left stopped. One stopped before
+                // that is woken, as whoever reaches it now asks.
+                let stopped_meanwhile = || !was_member_stopped && self.is_member_stopped(&b.thread);
+                if tried.killed && b.state == BindingState::Running && !stopped_meanwhile() {
+                    match self.cycle_killed(b, provider, &why).await {
+                        Cycled::Not => {}
+                        Cycled::Gone => return Ok(Reached::Gone),
+                        Cycled::Stopped if stopped_meanwhile() => {
+                            self.store.set_state(&b.thread, BindingState::Sleeping);
+                            return Err(Unwoken::failed(TRANSFER_MEMBER_STOPPED));
+                        }
+                        // Woken once, and what comes of that is said: never
+                        // stopped twice in one reach.
+                        Cycled::Stopped => return self.resume(b, provider, allow_wedged_expire, line).await,
+                    }
+                }
+                match self.on_connect_failed(b, provider, why, allow_wedged_expire, b.state == BindingState::Creating).await {
                     ConnectFailed::Settled(reached) => reached.map_err(Unwoken::failed),
-                    // Its member stopped it while it was being reached (a
-                    // stop waits for the thread's lock no longer than
-                    // [`STOPPED_WAITS`]): left stopped. One stopped before
-                    // that is woken, as whoever reaches it now asks.
-                    ConnectFailed::Stopped(_) if !was_member_stopped && self.is_member_stopped(&b.thread) => {
+                    ConnectFailed::Stopped(_) if stopped_meanwhile() => {
                         self.store.set_state(&b.thread, BindingState::Sleeping);
                         Err(Unwoken::failed(TRANSFER_MEMBER_STOPPED))
                     }
                     // Asleep at its provider: woken, in the room it has.
                     ConnectFailed::Stopped(_) => self.resume(b, provider, allow_wedged_expire, line).await,
-                },
-            },
+                }
+            }
             BindingState::Sleeping | BindingState::Waking => self.resume(b, provider, allow_wedged_expire, line).await,
             BindingState::Destroying | BindingState::Expired => {
                 self.expire(b, Some(provider)).await;
                 Ok(Reached::Gone)
+            }
+        }
+    }
+
+    /// Stops `b`'s running sandbox, whose server was killed as it started
+    /// (`why`), for its caller to wake: processes a dead server left behind
+    /// may hold all its memory, and a server started beside them is killed
+    /// again each time. Its files are kept, as in any sleep; whether those
+    /// processes end with it is its provider's (one that keeps memory over a
+    /// `stop` brings them back, and its server is then killed again).
+    ///
+    /// Not done where its provider cannot stop and wake one, where it was
+    /// done within [`KILLED_CYCLE_BACKOFF`], nor where its provider failed
+    /// to stop it lately ([`SandboxLinks::stop_backed_off`]) or fails now:
+    /// it runs on, and is not reached. Called holding the thread's lock.
+    async fn cycle_killed(&self, b: &Binding, provider: &SandboxProvider, why: &str) -> Cycled {
+        if !(provider.effective_capabilities().resume && provider.fields.stop_action) || self.stop_backed_off(b).is_some() || !self.take_cycle(b) {
+            return Cycled::Not;
+        }
+        eprintln!("pill-hub: WARNING: thread {}'s sandbox {} at {} killed its server as it started ({why}): it is stopped and woken, once", b.thread, b.sandbox_id, provider.name);
+        let closing = "the thread's sandbox is stopped and woken: its server was killed as it started";
+        // Waking from here, its room kept: nothing is handed to it, and one
+        // whose hub stops now is woken by its next reach.
+        self.store.set_state(&b.thread, BindingState::Waking);
+        self.revoke_before_sleep(b, closing).await;
+        self.close(&b.thread, closing);
+        match self.sandboxes().stop(provider, &b.sandbox_id, false).await {
+            Ok(StopOutcome::Stopped(_)) => {
+                self.forget_stop_failed(&b.thread);
+                Cycled::Stopped
+            }
+            Ok(StopOutcome::NotFound(gone)) => {
+                eprintln!("pill-hub: thread {}'s sandbox {} at {} is already gone, expiring binding: {gone}", b.thread, b.sandbox_id, provider.name);
+                self.expire_gone(b).await;
+                Cycled::Gone
+            }
+            Err(stopped) => {
+                let stopped = redact_token(&stopped);
+                if self.binding(&b.thread).is_some_and(|cur| cur.link == b.link && cur.state == BindingState::Waking) {
+                    self.store.set_state(&b.thread, BindingState::Running);
+                }
+                self.note_stop_failed(b, &stopped);
+                eprintln!("pill-hub: thread {}'s sandbox {} could not be stopped to be woken: {stopped}", b.thread, b.sandbox_id);
+                Cycled::Not
             }
         }
     }
@@ -6132,7 +6237,7 @@ impl SandboxLinks {
         let mut wanted = release.clone();
         let mut provisioned = false;
         let mut deferred = false;
-        (tried.bootstrapped, tried.sandbox_failed) = (true, false);
+        (tried.bootstrapped, tried.sandbox_failed, tried.killed) = (true, false, false);
         let making = tried.making.clone();
         let times = making.as_deref().map(|making| &making.times);
         // Held from its update to its server's start on it.
@@ -6214,6 +6319,7 @@ impl SandboxLinks {
             }
             if code != Some(0) {
                 tried.sandbox_failed = crate::sandbox_bin::plugin_error(&out).is_none();
+                tried.killed = killed_at_start(code, &out, &err);
                 let said = bootstrap_failed(code, &out, &err, secret);
                 return Err(format!("the sandbox server could not be started in {}'s sandbox: {said}", provider.name));
             }
@@ -8222,6 +8328,12 @@ pub const EVICT_IDLE_LEAST: Duration = Duration::from_secs(5);
 /// threads' locks held) at most this often.
 pub const STOP_FAILED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 
+/// How long a thread's sandbox stopped and woken because its server was
+/// killed as it started ([`SandboxLinks::cycle_killed`]) is not cycled for
+/// that again: one whose server is always killed (a broken image, too little
+/// memory) fails each reach meanwhile, without a stop and a wake each time.
+pub const KILLED_CYCLE_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
 /// How often a sandbox in use is renewed at its provider
 /// ([`SandboxLinks::renew_used`]): several times within the shortest time
 /// one gives (boat.dev's trial, two hours), so one that fails is made up for.
@@ -9035,6 +9147,17 @@ enum ConnectFailed {
     /// Asleep at its provider, with why its link could not be made: the
     /// caller wakes it, or not.
     Stopped(String),
+}
+
+/// What became of a sandbox to be stopped for its caller to wake
+/// ([`SandboxLinks::cycle_killed`]).
+enum Cycled {
+    /// Stopped at its provider: the caller wakes it, or not.
+    Stopped,
+    /// Gone at its provider, its binding let go.
+    Gone,
+    /// Not stopped: as it was.
+    Not,
 }
 
 /// Why a sandbox was not made at a provider, and whether the next in
@@ -10083,6 +10206,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only a kill (137) of the server as it started, or of the bootstrap
+    /// itself, says its sandbox may be out of memory: never another exit, a
+    /// kill the server only logged, nor the plugin's own error.
+    #[test]
+    fn only_a_server_or_bootstrap_killed_at_start_reads_as_killed() {
+        let stopped = |exit: i32| format!("starting\n{SERVER_STOPPED} (exit {exit})\n");
+        for (code, err) in [(Some(3), stopped(137)), (Some(137), String::new()), (Some(137), "Killed".to_owned())] {
+            assert!(killed_at_start(code, "", &err), "{code:?} {err}");
+        }
+        for (code, err) in [
+            (Some(3), stopped(1)),
+            (Some(3), stopped(143)),
+            (Some(3), format!("a job ended (exit 137)\n{}", stopped(1))),
+            (Some(0), stopped(137)),
+            (Some(1), stopped(137)),
+            (Some(124), String::new()),
+            (None, "Killed".to_owned()),
+        ] {
+            assert!(!killed_at_start(code, "", &err), "{code:?} {err}");
+        }
+        assert!(!killed_at_start(Some(137), r#"{"error":{"code":"timeout","message":"no answer in time"}}"#, "Killed"));
+    }
+
     /// An upgrade the hub's `pill-node` never got through to (its
     /// provider's plugin failed on the way) says the plugin's own words,
     /// redacted, and never that the sandbox's release is older nor how a
@@ -10700,7 +10846,12 @@ pub(crate) mod tests {
         /// `deaf`, and makes `revoked-late` `revoked`. With `stops-at-endpoint`
         /// a sandbox is stopped as its address is given, once (`stops-woken`:
         /// the first address after its next `resume`); with
-        /// `asleep-unaddressed` one stopped is given none.
+        /// `asleep-unaddressed` one stopped is given none. With `hogged`, a
+        /// server started is killed (137) until the sandbox's next `resume`
+        /// after a `stop`, or `always`, as that file says; with `unstartable`
+        /// it stops with the exit that file says; with `stop-fails` `stop`
+        /// does, and it waits while `stop-held` is there, noted in
+        /// `stops-asked` before.
         const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -10754,14 +10905,20 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs";
     if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi
     if [ -f "$here/in-place" ] && [ "$7" = "$(cat "$here/in-place")" ]; then rm -f "$here/version"; fi
     if [ -f "$here/version" ] && [ -n "$7" ] && [ "$7" != "$(cat "$here/version")" ]; then echo "this sandbox's pill-node is \"pill-node $(cat "$here/version")\", not release $7" >&2; exit 2; fi
+    x="$(cat "$here/unstartable" 2>/dev/null)"; if [ -f "$here/hogged" ]; then x=137; fi
+    if [ -n "$x" ]; then printf 'starting\nthe sandbox server stopped as it started (exit %s)\n' "$x" >&2; exit 3; fi
     rm -f "$here/deaf"; if [ -f "$here/revoked-late" ]; then mv "$here/revoked-late" "$here/revoked"; fi
     echo "$id" >> "$here/started"; exit 0 ;;
   esac ;;
 resume) shift; id="$1"; echo "$id" >> "$here/resumes"
   if [ -f "$here/expire" ]; then echo '{"error":{"code":"snapshot_expired","message":"the snapshot is gone"}}'; exit 1; fi
   [ -d "$root/$id" ] || gone; if [ -f "$here/stops-woken" ]; then mv "$here/stops-woken" "$here/stops-at-endpoint"; fi
+  if [ "$(cat "$root/$id/state")" = stopped ] && [ "$(cat "$here/hogged" 2>/dev/null)" != always ]; then rm -f "$here/hogged"; fi
   echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
-stop) shift; id="$1"; [ -d "$root/$id" ] || gone; echo stopped > "$root/$id/state"; echo "$id" >> "$here/stops"; echo "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
+stop) shift; id="$1"; echo "$id" >> "$here/stops-asked"; while [ -f "$here/stop-held" ]; do sleep 0.02; done
+  [ -d "$root/$id" ] || gone
+  if [ -f "$here/stop-fails" ]; then echo "$id" >> "$here/stops-failed"; echo '{"error":{"code":"internal","message":"it would not stop"}}'; exit 1; fi
+  echo stopped > "$root/$id/state"; echo "$id" >> "$here/stops"; echo "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
 destroy) shift; rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
 warm)
@@ -13960,6 +14117,135 @@ esac
                 assert_eq!((w.state(&thread), w.noted("resumes").len(), w.made_so_far()), (BindingState::Running, 3, 1), "its own sandbox, woken");
                 assert!(w.noted("destroyed").is_empty());
             }
+        }
+
+        /// [`World::placed`]'s sandbox, its link gone and nothing in it
+        /// listening, each server started in it killed as `hogged` says. A
+        /// reach may take 4 s, so its dead server is dialled for one before
+        /// it is started ([`probe_for`]): a cycle is well within [`at_once`].
+        async fn hogged(name: &str, hogged: &str) -> (World, ThreadId, NodeId) {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut w = World::start_with(name, clock.clone(), clock, |config| config.sandbox_wake_ms = 4_000).await;
+            let (thread, link) = w.placed("Build").await;
+            w.links().close(&thread, "a test's");
+            w.tell("deaf", "");
+            w.tell("hogged", hogged);
+            (w, thread, link)
+        }
+
+        /// A running sandbox whose server is killed as it starts (the
+        /// processes of one before it hold all its memory) is stopped and
+        /// woken, once, in the same reach, and its server started then: the
+        /// same sandbox, nothing let go.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_running_sandbox_whose_server_is_killed_at_start_is_stopped_and_woken_once() {
+            let (w, thread, link) = hogged("killed-once", "").await;
+            let (sandbox, boots) = (w.links().binding(&thread).unwrap().sandbox_id, w.noted("bootstraps").len());
+            assert_eq!(at_once(w.ready(&thread, std::slice::from_ref(&w.provider))).await, Ok(link));
+            assert_eq!((w.noted("stops"), w.noted("resumes")), (vec![sandbox.clone()], vec![sandbox.clone()]));
+            assert_eq!(w.noted("bootstraps").len(), boots + 2, "killed, then started");
+            assert_eq!((w.state(&thread), w.links().binding(&thread).unwrap().sandbox_id, w.made_so_far()), (BindingState::Running, sandbox, 1));
+            assert!(w.noted("destroyed").is_empty());
+        }
+
+        /// One whose server is killed once woken too is said to have failed,
+        /// and is not stopped again by the reaches after it until
+        /// [`KILLED_CYCLE_BACKOFF`] is over: then once more.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_whose_server_is_always_killed_is_cycled_once_each_backoff() {
+            let (w, thread, link) = hogged("killed-always", "always").await;
+            let sandbox = w.links().binding(&thread).unwrap().sandbox_id;
+            let b = || w.links().binding(&thread).unwrap();
+            let cycles = || (w.noted("stops").len(), w.noted("resumes").len());
+            let fails = || async {
+                let now = b();
+                let Err(unwoken) = at_once(w.links().reach_said(&now, &w.provider, false, InLine::Behind)).await else { panic!("reached") };
+                assert!(!unwoken.transient && unwoken.why.ends_with(&format!("{SERVER_STOPPED} (exit 137)")), "{}", unwoken.why);
+                assert_eq!((w.state(&thread), b().sandbox_id == sandbox), (BindingState::Running, true));
+            };
+            for _ in 0..3 {
+                fails().await;
+                assert_eq!(cycles(), (1, 1));
+            }
+            w.clock.advance(KILLED_CYCLE_BACKOFF.as_millis() as i64 - 1);
+            fails().await;
+            assert_eq!(cycles(), (1, 1), "not over yet");
+            w.clock.advance(1);
+            fails().await;
+            fails().await;
+            assert_eq!(cycles(), (2, 2));
+            // Nothing holds its memory any more: reached, and not stopped.
+            std::fs::remove_file(w.here.join("hogged")).unwrap();
+            assert_eq!(at_once(w.ready(&thread, std::slice::from_ref(&w.provider))).await, Ok(link));
+            assert_eq!((cycles(), w.made_so_far()), ((2, 2), 1));
+            assert!(w.noted("destroyed").is_empty());
+        }
+
+        /// One its member stops while it is being stopped to be woken is left
+        /// asleep, never woken; one gone at its provider by then is let go.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_cycled_sandbox_its_member_stops_meanwhile_sleeps_and_one_gone_is_let_go() {
+            for gone in [false, true] {
+                let (w, thread, _) = hogged(&format!("killed-meanwhile-{gone}"), "").await;
+                let b = w.links().binding(&thread).unwrap();
+                w.tell("stop-held", "");
+                let meanwhile = async {
+                    while w.noted("stops-asked").is_empty() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert_eq!(w.state(&thread), BindingState::Waking, "nothing is handed to it meanwhile");
+                    if gone {
+                        std::fs::remove_dir_all(w.here.join("boxes").join(&b.sandbox_id)).unwrap();
+                    } else {
+                        w.links().store.set_member_stopped(&thread, true);
+                    }
+                    std::fs::remove_file(w.here.join("stop-held")).unwrap();
+                };
+                let (reached, ()) = at_once(async { tokio::join!(w.links().reach_said(&b, &w.provider, false, InLine::Behind), meanwhile) }).await;
+                if gone {
+                    assert!(matches!(reached, Ok(Reached::Gone)) && w.links().binding(&thread).is_none());
+                } else {
+                    let Err(unwoken) = reached else { panic!("reached") };
+                    assert_eq!((unwoken, w.state(&thread)), (Unwoken::failed(TRANSFER_MEMBER_STOPPED), BindingState::Sleeping));
+                }
+                assert!(w.noted("resumes").is_empty());
+            }
+        }
+
+        /// Never stopped: one whose server stops as it starts for any other
+        /// reason, and one whose provider cannot stop and wake it. One its
+        /// provider fails to stop runs on, asked once for
+        /// [`STOP_FAILED_BACKOFF`], why its server did not start said.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_is_not_cycled_for_another_exit_nor_where_it_cannot_be() {
+            let (w, thread, link) = hogged("killed-not", "always").await;
+            let b = w.links().binding(&thread).unwrap();
+            let (mut unstopped, mut unwoken) = (w.provider.clone(), w.provider.clone());
+            unstopped.fields.stop_action = false;
+            unwoken.capabilities.resume = false;
+            for provider in [&unstopped, &unwoken] {
+                assert!(at_once(w.links().reach_said(&b, provider, false, InLine::Behind)).await.is_err());
+            }
+            std::fs::remove_file(w.here.join("hogged")).unwrap();
+            for exit in ["1", "134", "143"] {
+                w.tell("unstartable", exit);
+                let Err(said) = at_once(w.links().reach_said(&b, &w.provider, false, InLine::Behind)).await else { panic!("reached") };
+                assert!(said.why.ends_with(&format!("{SERVER_STOPPED} (exit {exit})")), "{}", said.why);
+            }
+            assert_eq!((w.noted("stops").len(), w.noted("resumes").len()), (0, 0));
+
+            std::fs::remove_file(w.here.join("unstartable")).unwrap();
+            w.tell("hogged", "");
+            w.tell("stop-fails", "");
+            for _ in 0..2 {
+                let Err(said) = at_once(w.links().reach_said(&b, &w.provider, false, InLine::Behind)).await else { panic!("reached") };
+                assert!(said.why.ends_with("(exit 137)"), "{}", said.why);
+                assert_eq!((w.state(&thread), w.noted("stops-failed").len(), w.noted("resumes").len()), (BindingState::Running, 1, 0));
+            }
+            std::fs::remove_file(w.here.join("stop-fails")).unwrap();
+            w.clock.advance(KILLED_CYCLE_BACKOFF.max(STOP_FAILED_BACKOFF).as_millis() as i64);
+            assert_eq!(at_once(w.ready(&thread, std::slice::from_ref(&w.provider))).await, Ok(link));
+            assert_eq!((w.noted("stops").len(), w.noted("resumes").len(), w.made_so_far()), (1, 1, 1));
         }
 
         /// [`World::placed`]'s sandbox stopped at its provider, by no member,
