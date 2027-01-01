@@ -7431,6 +7431,76 @@ async fn a_value_let_go_is_in_the_file_no_more() {
     assert_eq!(seals_left(&h, &edits), [false; 4], "sent");
 }
 
+/// Which of `seals` are in a copy of `keys.db` an update made.
+fn seals_in_backups(h: &Hub, seals: &[Vec<u8>]) -> Vec<bool> {
+    let backups = h.hub.config.keys_path().with_file_name("backups");
+    let files: Vec<Vec<u8>> = std::fs::read_dir(backups).unwrap().flatten().flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten()).map(|file| std::fs::read(file.path()).unwrap()).collect();
+    seals.iter().map(|seal| files.iter().any(|file| file.windows(48).any(|w| w == &seal[..48]))).collect()
+}
+
+/// What the owner deletes, fetches live from now on or disconnects is in no
+/// copy an update made before by the time he is answered, and the rest is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_let_go_is_in_no_backup_any_more() {
+    let h = Hub::start("backups-let-go").await;
+    let keys = &h.hub.way.keys;
+    let (live, live_names) = synced_vault(&h, "BackupsLive", &["One"]).await;
+    let (dropped, dropped_names) = synced_vault(&h, "BackupsDropped", &["Two"]).await;
+    for name in ["team-key", "kept-key"] {
+        h.owner("secret.save", json!({ "name": name, "kind": "api_key", "value": format!("{name}-0123456789") })).await.unwrap();
+    }
+    let names = ["team-key".to_owned(), live_names[0].clone(), dropped_names[0].clone(), "kept-key".to_owned()];
+    let (seals, credential) = (seals(&h, &names), keys.sealed_row(&v::source_secret_name(&dropped)).unwrap());
+    let data = h.hub.config.keys_path().parent().unwrap().to_path_buf();
+    for version in ["0.2.0", "0.3.0"] {
+        pill_watchdog::snapshot(&data, version).unwrap();
+    }
+    assert_eq!(seals_in_backups(&h, &seals), [true; 4], "the premise");
+
+    h.owner("secret.delete", json!({ "name": "team-key" })).await.unwrap();
+    assert_eq!(seals_in_backups(&h, &seals), [false, true, true, true]);
+    assert_eq!(seals_left(&h, &seals[..1]), [false], "nor in the file's free pages or journal");
+    h.owner("vault.source_update", json!({ "id": live, "mode": "jit_metadata" })).await.unwrap();
+    assert_eq!(seals_in_backups(&h, &seals), [false, false, true, true]);
+    assert!(seals_in_backups(&h, std::slice::from_ref(&credential))[0], "the premise");
+    h.owner("vault.source_delete", json!({ "id": dropped })).await.unwrap();
+    assert_eq!(seals_in_backups(&h, &seals), [false, false, false, true]);
+    assert_eq!(seals_in_backups(&h, &[credential]), [false], "nor its source's key");
+    assert!(keys.gone_names().is_empty());
+
+    // Let go with nobody asking (past its grace, by another command), a tick
+    // does it.
+    keys.drop_secret("kept-key").unwrap();
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(seals_in_backups(&h, &seals), [false; 4]);
+}
+
+/// A login deleted here stays in the file and the copies until its password
+/// manager has taken the delete, or is disconnected: then it goes, and the
+/// items kept as the owner's own stay, each where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_its_manager_is_still_to_delete_stays_in_the_backups_until_it_has() {
+    let h = Hub::start("backups-owed").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "BackupsOwed", &["Sent", "Owed", "Kept"]).await;
+    let (seals, credential) = (seals(&h, &names), keys.sealed_row(&v::source_secret_name(&id)).unwrap());
+    let data = h.hub.config.keys_path().parent().unwrap().to_path_buf();
+    pill_watchdog::snapshot(&data, "0.2.0").unwrap();
+    assert!(seals_in_backups(&h, &seals) == [true; 3] && seals_in_backups(&h, std::slice::from_ref(&credential)) == [true], "the premise");
+
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    assert!(keys.provenance(&names[0]).unwrap().tombstoned() && seals_in_backups(&h, &seals) == [true; 3] && seals_left(&h, &seals) == [true; 3], "its manager has it still");
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!((seals_in_backups(&h, &seals), seals_left(&h, &seals)), (vec![false, true, true], vec![false, true, true]));
+
+    h.owner("secret.delete", json!({ "name": names[1] })).await.unwrap();
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.unwrap();
+    assert_eq!((seals_in_backups(&h, &seals), seals_left(&h, &seals)), (vec![false, false, true], vec![false, false, true]));
+    assert_eq!(seals_in_backups(&h, &[credential]), [false], "nor its source's key");
+    assert!(keys.secret_kept(&names[2]) && keys.gone_names().is_empty());
+}
+
 /// Another program reading `keys.db` as a value is let go keeps it in the
 /// journal: the source is noted as holding none only once the file is scrubbed,
 /// which a tick does when that program has ended, however the value went.

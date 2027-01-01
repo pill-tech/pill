@@ -505,6 +505,10 @@ impl Keys {
         // Read before it is written over: whether it is locked now says
         // whether what goes back is.
         let open = !before.locked();
+        // None was kept before it: what was written of it is let go whole.
+        if before.secret.is_empty() {
+            super::let_go::note_refused(&tx, name)?;
+        }
         put_rows(&tx, "hub_secret", name, &before.hubs)?;
         let value = match before.secret.first() {
             Some(row) if open => {

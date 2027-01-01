@@ -2190,6 +2190,7 @@ impl WayIn {
             // A synced item (VS-1): owed to its two-way source as a delete,
             // refused on a pull-only one.
             if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
+                self.let_go_swept(true).await;
                 return done.map(|output| self.vault_done(output));
             }
             // One a source let go of, under a name a pull may take again:
@@ -2206,6 +2207,7 @@ impl WayIn {
             let _writing = self.vault_writing().await?;
             self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?
         };
+        self.let_go_swept(true).await;
         // Its policy goes with it. One that would not go is let go before
         // another is kept under the name (`stale_policy_dropped`).
         let clear = Envelope::new(format!("{}:policy", envelope.id), envelope.actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.clone(), clear: true, ..Default::default() }));

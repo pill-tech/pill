@@ -2205,6 +2205,7 @@ impl WayIn {
             // values go at a later tick ([`WayIn::live_values_swept`]).
             if source.mode == SyncMode::JitMetadata {
                 let _ = self.live_values_let_go(&source, key).await;
+                self.let_go_swept(true).await;
             } else {
                 // Mirrored, it keeps values again.
                 looked_through_again(&self.keys, &source.id);
@@ -2281,6 +2282,7 @@ impl WayIn {
         // Each policy is a write of the record's own, which a move is not
         // held up for: one it refuses stays, for an item that is gone.
         drop(writing);
+        self.let_go_swept(true).await;
         self.clear_policies_of(&actor, &id, &dropped).await;
         eprintln!("pill-hub: the owner disconnected password manager source `{}` ({} item(s) let go)", source.id, dropped.len());
         if left > 0 && delete.keep_items {
@@ -3933,11 +3935,28 @@ impl WayIn {
     /// runs once; one due whose machines are all away waits, counted. A
     /// halted source waits for the owner; a failing one for its backoff. Then
     /// what is past its grace goes, of those too, and each value still kept of
-    /// one fetched live.
+    /// one fetched live; and last, every copy of what was let go, here or
+    /// anywhere else.
     pub async fn vault_sync_tick(&self) {
         self.due_sources_run().await;
         self.live_values_swept().await;
         self.tombstones_let_go().await;
+        self.let_go_swept(false).await;
+    }
+
+    /// Has no copy of `keys.db` the hub keeps hold what was let go of it
+    /// ([`crate::keys::Keys::gone_swept`]): at once where `asked`. What could
+    /// not be done is said, and done by a later tick.
+    pub(crate) async fn let_go_swept(&self, asked: bool) {
+        // Written down, for the hub that is left standing to do.
+        if self.keys.not_moving().is_err() {
+            return;
+        }
+        let (keys, now) = (self.keys.clone(), self.clock.now());
+        let swept = tokio::task::spawn_blocking(move || keys.gone_swept(asked, now)).await.unwrap_or_else(|err| Err(err.to_string()));
+        if let Err(why) = swept {
+            eprintln!("pill-hub: a secret let go may stay in keys.db's free pages or in a copy an update made of it a while; it is tried again: {why}");
+        }
     }
 
     /// Lets go of every value still kept of a source fetched live, whether or

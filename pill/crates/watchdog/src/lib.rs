@@ -173,7 +173,7 @@ use serde_json::{json, Value};
 mod windows;
 mod private;
 
-pub use private::{make_dir as make_private_dir, make_new_dir as make_new_private_dir, refresh_key_backups, KEYS_DB};
+pub use private::{make_dir as make_private_dir, make_new_dir as make_new_private_dir, refresh_key_backups, rewrite_key_backups, KEYS_DB};
 
 /// The hub's program in the install folder: `pill-hub`, `pill-hub.exe` on
 /// Windows.
@@ -2403,7 +2403,7 @@ fn prune_snapshots(data: &Path, kept: &[PathBuf], started: SystemTime, free: &dy
 
 /// When a [`failed_folder`] named `name` was made, from its name; the oldest
 /// (0) where it does not say. None for a folder of another kind.
-fn failed_at(name: &str) -> Option<i64> {
+pub fn failed_at(name: &str) -> Option<i64> {
     let mut parts = name.strip_prefix("failed-")?.rsplit('-').map(|part| part.parse::<i64>().ok());
     // `-<ms>`, or `-<ms>-<n>`.
     let (last, before) = (parts.next().flatten(), parts.next().flatten());
@@ -2443,19 +2443,27 @@ pub fn failed_folder(data: &Path, failed_version: &str, stamp_ms: i64) -> PathBu
 
 /// [`restore`] into the folder `kept` (made here) that the failed run's
 /// databases are moved to. Each file comes back as a copy-on-write clone
-/// where the disk makes them, else a plain copy: the snapshot itself is
-/// never touched, so a rollback cut short can be made again from it.
+/// where the disk makes them, else a plain copy: nothing the snapshot holds is
+/// touched, so a rollback cut short can be made again from it. Only a
+/// `keys.db` being written anew as the hub stopped is put in its place first
+/// ([`private::finish_rewrite`]).
 pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Result<()> {
     restore_with(data, snapshot, kept, reflink_allowed())
 }
 
 /// [`restore_into`], with copy-on-write clones tried only if `allow_reflink`.
 fn restore_with(data: &Path, snapshot: &Path, kept: &Path, allow_reflink: bool) -> std::io::Result<()> {
+    if let Err(err) = private::finish_rewrite(snapshot) {
+        eprintln!("pill-watchdog: the keys.db written anew in {} is put back from where it is: {err}", snapshot.display());
+    }
+    // Where it still is not: taken as it is, with no log of the one before.
+    let ready = private::ready_in(snapshot);
+    let from = |name: &str| ready.clone().filter(|_| name == private::KEYS_DB).unwrap_or_else(|| snapshot.join(name));
     let listed: Value = serde_json::from_slice(&fs::read(snapshot.join("snapshot.json"))?).map_err(std::io::Error::other)?;
-    let held: Vec<String> = listed["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let held: Vec<String> = listed["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).filter(|name| ready.is_none() || !private::is_keys_log(name)).collect();
     // Nothing of the live ones moves for a snapshot that is not whole.
     for name in &held {
-        fs::metadata(snapshot.join(name)).map_err(|err| while_doing(err, format_args!("the snapshot's {name}")))?;
+        fs::metadata(from(name)).map_err(|err| while_doing(err, format_args!("the snapshot's {name}")))?;
     }
     if let Some(backups) = kept.parent() {
         private::make_dir(backups)?;
@@ -2467,7 +2475,7 @@ fn restore_with(data: &Path, snapshot: &Path, kept: &Path, allow_reflink: bool) 
     }
     for name in held {
         let tmp = data.join(format!("{name}{RESTORING}"));
-        let put_back = copy_file_with(&snapshot.join(&name), &tmp, allow_reflink).and_then(|_| {
+        let put_back = copy_file_with(&from(&name), &tmp, allow_reflink).and_then(|_| {
             if let Ok(f) = fs::File::open(&tmp) {
                 let _ = f.sync_all();
             }

@@ -275,6 +275,13 @@ fn note_provenance(conn: &Connection, name: &str, prov: &Provenance) -> Result<(
     .map_err(|err| err.to_string())
 }
 
+/// Whether source `id` is noted as keeping no value but what it owes, with no
+/// item left unread ([`Keys::note_holds_no_value`]).
+pub(super) fn noted_holding_none(conn: &Connection, id: &str) -> Result<bool, String> {
+    let noted: Option<String> = conn.query_row("SELECT value FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
+    Ok(noted.and_then(|noted| serde_json::from_str::<BTreeSet<String>>(&noted).ok()).is_some_and(|unread| unread.is_empty()))
+}
+
 impl Keys {
     /// Keeps a synced item: its sealed value, what is noted of it and its
     /// provenance, in one write, for the workspace. Its version. With a
@@ -289,6 +296,10 @@ impl Keys {
         let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let existed: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
+        // Fetched live from now on, the value kept until now goes for good.
+        if existed && crate::vault::is_jit(value) {
+            self.note_value_gone(&tx, name, &prov.source_id)?;
+        }
         let version = Self::next_version(&tx, name)?;
         let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value, None)?;
         tx.execute(

@@ -997,12 +997,20 @@ impl Keys {
     /// write nothing anew until it has ended.
     pub(crate) fn written_over_scrubbed(&self) -> Result<bool, String> {
         let conn = self.conn_to_write()?;
-        if self.scrub_owed.load(Ordering::SeqCst) && !journal_empties_now(&conn) {
-            return Ok(false);
+        Ok(self.scrubbed_on(&conn))
+    }
+
+    /// [`Keys::written_over_scrubbed`], on the connection the caller holds.
+    pub(super) fn scrubbed_on(&self, conn: &Connection) -> bool {
+        if self.scrub_owed.load(Ordering::SeqCst) && !journal_empties_now(conn) {
+            return false;
         }
-        let done = scrub(&conn);
+        let done = scrub(conn);
         self.scrub_owed.store(!done, Ordering::SeqCst);
-        Ok(done)
+        if done {
+            super::let_go::note_scrubbed(conn);
+        }
+        done
     }
 
     /// The notices of the password still owed the owner (each its key and
@@ -1165,7 +1173,7 @@ pub(super) fn backups_behind(conn: &Connection) -> Result<(), String> {
 }
 
 /// The folder `keys.db` is in.
-fn folder_of(conn: &Connection) -> Option<&std::path::Path> {
+pub(super) fn folder_of(conn: &Connection) -> Option<&std::path::Path> {
     conn.path().map(std::path::Path::new).and_then(std::path::Path::parent)
 }
 

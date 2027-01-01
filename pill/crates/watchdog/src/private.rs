@@ -10,6 +10,8 @@
 //!   from before the Vault password was set holds every vault item under the
 //!   hub's master key alone, and one from before it was changed still opens
 //!   with the password before.
+//! - **No secret let go since** ([`rewrite_key_backups`]): one deleted, or no
+//!   longer kept here, is taken out of each copy, which stays its own.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
@@ -145,27 +147,68 @@ pub(crate) fn tighten_file(path: &Path) -> io::Result<()> {
 
 /// Whether a file of the hub's folder, or of a copy of it, holds its keys:
 /// `keys.db` with its log and journal, a key's own file, or one of those
-/// half written by [`refresh_key_backups`].
+/// half written by [`refresh_key_backups`], or whole and not yet in its place
+/// ([`READY`]).
 fn holds_keys(name: &str) -> bool {
     let name = name.strip_prefix('.').unwrap_or(name);
-    let name = name.strip_suffix(NEW).unwrap_or(name);
-    name == KEYS_DB || name.strip_prefix(KEYS_DB).is_some_and(|rest| rest.starts_with('-')) || name.ends_with(".key")
+    let name = name.strip_suffix(NEW).or_else(|| name.strip_suffix(".ready")).unwrap_or(name);
+    name == KEYS_DB || is_keys_log(name) || name.ends_with(".key")
 }
 
 /// What a file being put in a snapshot is named until it is whole:
 /// `.<name>.new`.
 const NEW: &str = ".new";
 
+/// The folder in a backup its copy of `keys.db` is read in as it is written
+/// anew ([`rewrite_key_backups`]): one that [`holds_keys`].
+const WORK: &str = ".keys.db-work";
+
+/// A backup's `keys.db` written anew ([`rewrite_key_backups`]), whole and on
+/// disk, from before the log of the one it is made from goes until it is in
+/// that one's place. All that log held may be in it alone by then: it is never
+/// deleted, but finished ([`finish_rewrite`]) by whoever comes upon it.
+const READY: &str = ".keys.db.ready";
+
+/// Whether `name` is a log or journal of `keys.db`.
+pub(crate) fn is_keys_log(name: &str) -> bool {
+    name.strip_prefix(KEYS_DB).is_some_and(|rest| rest.starts_with('-'))
+}
+
 fn names_in(dir: &Path) -> io::Result<Vec<String>> {
     Ok(fs::read_dir(dir)?.flatten().filter_map(|entry| entry.file_name().to_str().map(str::to_owned)).collect())
 }
 
-/// Nothing there is what was wanted: a folder a prune took meanwhile.
-fn gone_is_fine(done: io::Result<()>) -> io::Result<()> {
-    match done {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
+/// Whether nothing at all is at `path`, not even a link to nowhere.
+fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+}
+
+/// Makes what was made, renamed or deleted in the folder `dir` outlast a power
+/// cut, where its disk can say so (Windows keeps a log of names itself).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    match File::open(dir)?.sync_all() {
+        Err(err) if err.raw_os_error().is_some_and(|code| [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)) => {}
+        done => return done,
     }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Lets the file `path` be deleted or replaced: on Windows a read-only one is
+/// neither.
+fn let_replace(path: &Path) -> io::Result<()> {
+    if !cfg!(windows) || is_gone(path) {
+        return Ok(());
+    }
+    let mut mode = fs::symlink_metadata(path)?.permissions();
+    if mode.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        mode.set_readonly(false);
+        fs::set_permissions(path, mode)?;
+    }
+    Ok(())
 }
 
 /// Leaves no key in `<data>/backups` older than `fresh`, a whole copy of
@@ -181,6 +224,42 @@ fn gone_is_fine(done: io::Result<()>) -> io::Result<()> {
 /// Each folder is done whatever became of the others; the first error is
 /// answered, and it is safe to do again.
 pub fn refresh_key_backups(data: &Path, fresh: &Path) -> io::Result<()> {
+    each_backup(data, |dir, listed| match listed {
+        Some(listed) => refresh_snapshot(data, dir, listed, fresh),
+        None => drop_keys(dir),
+    })
+}
+
+/// Writes every copy of `keys.db` in `<data>/backups` anew, each by
+/// `rewrite`: given the backup's folder, the copy with its log beside it in a
+/// folder of its own, and the empty file, its owner's alone, to write the
+/// whole of it to. Nothing else of a folder is touched, its key files neither:
+/// a snapshot can be put back before, after, and wherever this stops
+/// ([`finish_rewrite`]). One being deleted (`.trash-*`) only loses its keys.
+///
+/// Each folder is done whatever became of the others; the first error is
+/// answered, and it is safe to do again.
+pub fn rewrite_key_backups(data: &Path, rewrite: impl FnMut(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    rewrite_with(data, rewrite, |from, to| fs::rename(from, to))
+}
+
+/// [`rewrite_key_backups`], each new copy put in its place with `rename`.
+fn rewrite_with(data: &Path, mut rewrite: impl FnMut(&Path, &Path, &Path) -> io::Result<()>, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    each_backup(data, |dir, _| {
+        let (work, new) = (dir.join(WORK), dir.join(format!(".{KEYS_DB}{NEW}")));
+        let done = rewrite_copy(dir, &work, &new, &mut rewrite, &rename);
+        // Neither is left with what was to go, whatever became of it.
+        let left = crate::remove_any(&work).and_then(|()| crate::remove_any(&new));
+        done.and(left)
+    })
+}
+
+/// Does `each` of the folders in `<data>/backups`, with the `snapshot.json`
+/// of one a rollback may put back ([`listed_in`]); one being deleted
+/// (`.trash-*`) only loses its keys, and nothing is made in it. The first
+/// error is answered, once all were tried; a folder a prune took meanwhile
+/// has none, but one that is there still does, whatever is missing in it.
+fn each_backup(data: &Path, mut each: impl FnMut(&Path, Option<Value>) -> io::Result<()>) -> io::Result<()> {
     let _one = crate::PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let backups = data.join("backups");
     let folders = match fs::read_dir(&backups) {
@@ -197,17 +276,98 @@ pub fn refresh_key_backups(data: &Path, fresh: &Path) -> io::Result<()> {
         if let Err(err) = tighten_dir(&dir) {
             eprintln!("pill-watchdog: {} could not be made its owner's alone: {err}", dir.display());
         }
-        let snapshot = folder.file_name().to_str().is_some_and(|name| name.starts_with("pre-"));
-        let done = match if snapshot { listed_in(&dir) } else { Ok(None) } {
-            Ok(Some(listed)) => refresh_snapshot(data, &dir, listed, fresh),
-            Ok(None) => drop_keys(&dir),
-            Err(err) => Err(err),
+        let named = |start: &str| folder.file_name().to_str().is_some_and(|name| name.starts_with(start));
+        let done = if named(".trash-") {
+            drop_keys(&dir)
+        } else if named("pre-") {
+            listed_in(&dir).and_then(|listed| each(&dir, listed))
+        } else {
+            each(&dir, None)
         };
-        if let Err(err) = gone_is_fine(done) {
-            failed.get_or_insert(io::Error::new(err.kind(), format!("{}: {err}", dir.display())));
+        if let Err(err) = done {
+            if !is_gone(&dir) {
+                failed.get_or_insert(io::Error::new(err.kind(), format!("{}: {err}", dir.display())));
+            }
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// [`rewrite_key_backups`] for one folder: the new copy is whole, on disk and
+/// named [`READY`] before anything of the old one goes.
+fn rewrite_copy(dir: &Path, work: &Path, new: &Path, rewrite: &mut impl FnMut(&Path, &Path, &Path) -> io::Result<()>, rename: &impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    // One cut short has in it what its log no longer does; and it is written
+    // anew itself below, for what was let go since.
+    finish_with(dir, rename)?;
+    crate::remove_any(work)?;
+    crate::remove_any(new)?;
+    if is_gone(&dir.join(KEYS_DB)) {
+        // A log with no database is of none.
+        return drop_logs(dir);
+    }
+    make_new_dir(work)?;
+    // Written to, whatever the mode of the copy. Never its `-shm`, which is
+    // made anew from the log.
+    let logs = names_in(dir)?.into_iter().filter(|name| is_keys_log(name) && !name.ends_with("-shm"));
+    let mut held = 0;
+    for name in std::iter::once(KEYS_DB.to_owned()).chain(logs) {
+        held += io::copy(&mut File::open(dir.join(&name))?, &mut new_file(&work.join(&name))?)?;
+    }
+    drop(new_file(new)?);
+    rewrite(dir, &work.join(KEYS_DB), new)?;
+    let fresh = fs::OpenOptions::new().write(true).open(new)?;
+    if held > 0 && fresh.metadata()?.len() == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "its keys.db was written anew as an empty file: the one there is kept"));
+    }
+    fresh.sync_all()?;
+    drop(fresh);
+    fs::rename(new, dir.join(READY))?;
+    sync_dir(dir)?;
+    finish_with(dir, rename)
+}
+
+/// A backup's `keys.db` written anew and not yet in its place, if it has one.
+pub(crate) fn ready_in(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join(READY)).filter(|ready| !is_gone(ready))
+}
+
+/// Puts a `keys.db` written anew ([`READY`]) in its place, where a rewrite of
+/// the backup `dir` stopped before it did; nothing where there is none.
+pub(crate) fn finish_rewrite(dir: &Path) -> io::Result<()> {
+    finish_with(dir, &|from: &Path, to: &Path| fs::rename(from, to))
+}
+
+/// [`finish_rewrite`], renaming with `rename`. Each step is on disk before the
+/// next, and it is safe to do again from any: a log is never beside a database
+/// it is not of.
+fn finish_with(dir: &Path, rename: &impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let Some(ready) = ready_in(dir) else { return Ok(()) };
+    drop_logs(dir)?;
+    let at = dir.join(KEYS_DB);
+    let_replace(&at)?;
+    rename(&ready, &at)?;
+    // What it was written from, where that was left too.
+    crate::remove_any(&dir.join(WORK))?;
+    sync_dir(dir)
+}
+
+/// Deletes the logs of a backup's `keys.db`, each unlisted in its
+/// `snapshot.json` first: a rollback never looks for one that is gone.
+fn drop_logs(dir: &Path) -> io::Result<()> {
+    if let Some(mut listed) = listed_in(dir)? {
+        let files = listed["files"].as_array().cloned().unwrap_or_default();
+        let kept: Vec<Value> = files.iter().filter(|name| !name.as_str().is_some_and(is_keys_log)).cloned().collect();
+        if kept.len() < files.len() {
+            listed["files"] = json!(kept);
+            crate::write_json(&dir.join("snapshot.json"), &listed)?;
+        }
+    }
+    for name in names_in(dir)?.iter().filter(|name| is_keys_log(name)) {
+        let log = dir.join(name);
+        let_replace(&log)?;
+        crate::remove_any(&log)?;
+    }
+    sync_dir(dir)
 }
 
 /// A whole snapshot's `snapshot.json`. None for one cut off before it was
@@ -224,7 +384,11 @@ fn listed_in(dir: &Path) -> io::Result<Option<Value>> {
 
 fn drop_keys(dir: &Path) -> io::Result<()> {
     for name in names_in(dir)?.iter().filter(|name| holds_keys(name)) {
-        gone_is_fine(crate::remove_any(&dir.join(name)))?;
+        match crate::remove_any(&dir.join(name)) {
+            // A prune deleting the folder took it first.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            done => done?,
+        }
     }
     Ok(())
 }
@@ -233,6 +397,8 @@ fn drop_keys(dir: &Path) -> io::Result<()> {
 /// rollback can still use: a file is listed only once it is there, and a log
 /// goes, and is unlisted, before the database it is not of takes its place.
 fn refresh_snapshot(data: &Path, dir: &Path, mut listed: Value, fresh: &Path) -> io::Result<()> {
+    // Never left for a rollback to put in the place of `fresh`.
+    finish_rewrite(dir)?;
     let put = |from: &Path, name: &str| -> io::Result<PathBuf> {
         let new = dir.join(format!(".{name}{NEW}"));
         crate::remove_any(&new)?;
@@ -374,6 +540,183 @@ mod tests {
         let _ = fs::remove_dir_all(data);
     }
 
+    /// Each copy is written anew from itself and its log, never from the live
+    /// file, and nothing else of its folder is touched.
+    #[test]
+    fn each_copy_is_written_anew_and_stays_its_own() {
+        let (data, snap) = hub("rewrite");
+        let failed = data.join("backups/failed-0.1.0-7");
+        // A hub stopped in the middle left these.
+        fs::create_dir_all(snap.join(WORK)).unwrap();
+        fs::write(snap.join(WORK).join("keys.db"), "OLD half").unwrap();
+        fs::write(snap.join(".keys.db.new"), "OLD half").unwrap();
+        // A log left with no database.
+        let bare = data.join("backups/failed-0.0.9-1");
+        fs::create_dir_all(&bare).unwrap();
+        fs::write(bare.join("keys.db-wal"), "OLD log").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(snap.join("keys.db"), fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let mut given = Vec::new();
+        rewrite_key_backups(&data, |_, copy, fresh| {
+            let log = copy.with_file_name("keys.db-wal");
+            given.push((read(copy), log.exists().then(|| read(&log))));
+            fs::OpenOptions::new().write(true).open(copy)?;
+            assert_eq!(read(fresh), "", "there, and empty");
+            fs::write(fresh, format!("{} anew", read(copy).replace("OLD", "its own")))
+        })
+        .unwrap();
+        assert_eq!(given.iter().filter(|(db, log)| db == "OLD keys" && log.as_deref() == Some("OLD log")).count(), 1, "{given:?}");
+        assert_eq!((read(snap.join("keys.db")), read(failed.join("keys.db"))), ("its own keys anew".into(), "its own keys anew".into()));
+        assert_eq!((read(snap.join("local.key")), read(failed.join("master.key"))), ("OLD local".into(), "OLD master".into()), "its key files stay");
+        for dir in [&snap, &failed, &bare] {
+            assert!(names_in(dir).unwrap().iter().all(|name| !name.starts_with("keys.db-") && !name.starts_with(".keys.db")), "{}", dir.display());
+        }
+        let listed: Value = serde_json::from_slice(&fs::read(snap.join("snapshot.json")).unwrap()).unwrap();
+        assert_eq!(listed["files"], json!(["keys.db", "local.key", "master.key", "record.db"]));
+        assert!(listed["at"].is_i64(), "the rest of it stands");
+        restore(&data, &snap, "0.2.0").unwrap();
+        assert_eq!((read(data.join("keys.db")), read(data.join("local.key"))), ("its own keys anew".into(), "OLD local".into()));
+        let _ = fs::remove_dir_all(data);
+    }
+
+    /// One that cannot be written anew is left as it was, with nothing beside
+    /// it, and keeps none of the others from it.
+    #[test]
+    fn a_copy_that_cannot_be_written_anew_stays_as_it_was() {
+        let (data, snap) = hub("rewrite-fails");
+        let refused = rewrite_key_backups(&data, |_, copy, fresh| {
+            fs::write(fresh, "half")?;
+            if copy.with_file_name("keys.db-wal").exists() {
+                return Err(io::Error::other("no"));
+            }
+            fs::write(fresh, "anew")
+        })
+        .unwrap_err();
+        assert!(refused.to_string().contains("pre-0.2.0"), "{refused}");
+        assert_eq!((read(snap.join("keys.db")), read(snap.join("keys.db-wal"))), ("OLD keys".into(), "OLD log".into()));
+        assert!(!snap.join(WORK).exists() && !snap.join(".keys.db.new").exists());
+        assert_eq!(read(data.join("backups/failed-0.1.0-7/keys.db")), "anew");
+        fs::remove_dir_all(data.join("backups")).unwrap();
+        rewrite_key_backups(&data, |_, _, _| unreachable!()).unwrap();
+        let _ = fs::remove_dir_all(data);
+    }
+
+    /// Stands in for SQLite: what the log alone holds is in the new copy, and
+    /// what is OLD is not.
+    fn folded(_: &Path, copy: &Path, fresh: &Path) -> io::Result<()> {
+        let log = copy.with_file_name("keys.db-wal");
+        let all = read(copy) + &if log.exists() { read(log) } else { String::new() };
+        fs::write(fresh, all.replace("OLD", ""))
+    }
+
+    /// What is only in a copy's log outlives a stop, or a rename that fails,
+    /// with that log gone and the new copy not yet in its place: a rollback
+    /// puts it back, and so does one that cannot write to the snapshot; and
+    /// the next sweep finishes it.
+    #[test]
+    fn what_only_the_log_held_outlives_a_rewrite_cut_short() {
+        for (case, stopped) in [("a failed rename", false), ("a stop", true)] {
+            for next in ["rollback", "rollback that cannot finish it", "sweep", "refresh"] {
+                let what = format!("{case}, then a {next}");
+                let (data, snap) = hub("only-the-log");
+                fs::write(snap.join("keys.db"), "OLD base").unwrap();
+                fs::write(snap.join("keys.db-wal"), "OLD but this").unwrap();
+                let refused = rewrite_with(&data, folded, |_, to| {
+                    let dir = to.parent().unwrap();
+                    assert!(!names_in(dir).unwrap().iter().any(|name| is_keys_log(name)), "no log is beside a database it is not of");
+                    Err(io::Error::other("no rename"))
+                });
+                assert!(refused.unwrap_err().to_string().contains("no rename"), "{what}");
+                assert_eq!((read(snap.join("keys.db")), read(snap.join(READY))), ("OLD base".into(), " base but this".into()), "{what}: the premise");
+                assert!(!snap.join("keys.db-wal").exists() && !snap.join(WORK).exists() && !snap.join(".keys.db.new").exists(), "{what}");
+                if stopped {
+                    fs::create_dir(snap.join(WORK)).unwrap();
+                    fs::write(snap.join(WORK).join("keys.db"), "OLD base").unwrap();
+                }
+                match next {
+                    "sweep" => {
+                        // Written anew once more, for what was let go since.
+                        rewrite_key_backups(&data, |dir, copy, fresh| folded(dir, copy, fresh).and_then(|()| fs::write(fresh, read(fresh).replace("but", "and")))).unwrap();
+                        assert_eq!(read(snap.join("keys.db")), " base and this", "{what}");
+                        assert_eq!(read(data.join("backups/failed-0.1.0-7/keys.db")), " keys", "{what}");
+                    }
+                    "refresh" => {
+                        refresh_key_backups(&data, &data.join("fresh")).unwrap();
+                        assert_eq!(read(snap.join("keys.db")), "NEW keys", "{what}");
+                    }
+                    "rollback" => {
+                        restore(&data, &snap, "0.2.0").unwrap();
+                        assert_eq!((read(data.join("keys.db")), read(snap.join("keys.db"))), (" base but this".into(), " base but this".into()), "{what}");
+                    }
+                    _ => {
+                        // Nothing takes the place of a folder that holds another.
+                        fs::remove_file(snap.join("keys.db")).unwrap();
+                        fs::create_dir_all(snap.join("keys.db/in")).unwrap();
+                        restore(&data, &snap, "0.2.0").unwrap();
+                        assert_eq!(read(data.join("keys.db")), " base but this", "{what}");
+                        assert!(snap.join(READY).exists() && !data.join("keys.db-wal").exists(), "{what}");
+                    }
+                }
+                if next != "rollback that cannot finish it" {
+                    assert!(names_in(&snap).unwrap().iter().all(|name| !name.starts_with(".keys.db")), "{what}");
+                    assert_eq!(holding(&snap, "OLD"), [snap.join("local.key")].into_iter().filter(|_| next != "refresh").collect::<Vec<_>>(), "{what}");
+                }
+                let _ = fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    /// A rewrite that says it is done and wrote nothing replaces nothing: the
+    /// copy, its log and what lists them are as they were.
+    #[test]
+    fn a_copy_written_anew_as_nothing_takes_no_ones_place() {
+        let (data, snap) = hub("empty");
+        let listed = read(snap.join("snapshot.json"));
+        let refused = rewrite_key_backups(&data, |_, _, _| Ok(())).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!((read(snap.join("keys.db")), read(snap.join("keys.db-wal")), read(snap.join("snapshot.json"))), ("OLD keys".into(), "OLD log".into(), listed));
+        assert!(names_in(&snap).unwrap().iter().all(|name| !name.starts_with(".keys.db")));
+        let _ = fs::remove_dir_all(data);
+    }
+
+    /// A folder being deleted only loses its keys, with nothing made in it;
+    /// and a file missing in one that is there is no folder gone.
+    #[test]
+    fn only_a_folder_that_is_gone_has_nothing_left_to_do() {
+        let (data, snap) = hub("gone");
+        let trash = data.join("backups/.trash-pre-0.0.9-5");
+        let mut given = Vec::new();
+        rewrite_key_backups(&data, |dir, copy, fresh| {
+            given.push(dir.to_path_buf());
+            fs::copy(copy, fresh).map(drop)
+        })
+        .unwrap();
+        assert!(!given.contains(&trash) && given.contains(&snap), "{given:?}");
+        assert_eq!(names_in(&trash).unwrap(), ["record.db"]);
+
+        // Taken by a prune as it is done.
+        rewrite_key_backups(&data, |dir, copy, fresh| {
+            if dir == snap {
+                fs::remove_dir_all(dir).unwrap();
+                return Err(io::Error::other("cannot be read"));
+            }
+            fs::copy(copy, fresh).map(drop)
+        })
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let failed = data.join("backups/failed-0.1.0-7");
+            fs::remove_file(failed.join("keys.db")).unwrap();
+            std::os::unix::fs::symlink(data.join("nowhere"), failed.join("keys.db")).unwrap();
+            let refused = rewrite_key_backups(&data, |_, copy, fresh| fs::copy(copy, fresh).map(drop)).unwrap_err();
+            assert!(refused.to_string().contains("failed-0.1.0-7"), "{refused}");
+        }
+        let _ = fs::remove_dir_all(data);
+    }
+
     /// Cut off at any file it writes, it leaves a snapshot that can be put
     /// back, and is finished the next time.
     #[test]
@@ -408,10 +751,10 @@ mod tests {
 
     #[test]
     fn what_holds_keys_is_told_by_name() {
-        for name in ["keys.db", "keys.db-wal", "keys.db-shm", "keys.db-journal", "master.key", "local.key", ".keys.db.new", ".master.key.new"] {
+        for name in ["keys.db", "keys.db-wal", "keys.db-shm", "keys.db-journal", "master.key", "local.key", ".keys.db.new", ".master.key.new", WORK, READY] {
             assert!(holds_keys(name), "{name}");
         }
-        for name in ["record.db", "record.db-wal", "snapshot.json", "keys.dbx", "monkeys.db", "master.key.lock", "warm.json"] {
+        for name in ["record.db", "record.db-wal", "snapshot.json", "keys.dbx", "monkeys.db", "master.key.lock", "warm.json", "keys.db.old"] {
             assert!(!holds_keys(name), "{name}");
         }
     }

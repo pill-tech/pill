@@ -327,8 +327,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   - For every manager but 1Password the hub keeps a keyed fingerprint (HMAC-SHA256) of each whole
     item, its password included, to tell whether it changed before writing to it. Its key is sealed
     under the master key.
-  - The copies the hub's updates made before the change, in `<data>/backups`, are not cleaned. They
-    hold the old values until later updates replace them. So do backups of your own.
+  - The values are removed from the copies the hub's updates keep in `<data>/backups` too (see **What
+    is cleaned up** below), but not from backups of your own. Values a hub from before it did this
+    removed from `keys.db` stay in those copies until later updates replace them.
 - **The ACP agent registry.** Browsing the registry, or adding or updating an agent from it, reads
   its index and icons from `cdn.agentclientprotocol.com` and the agent's download from where the
   index points. The Antigravity agent's entry comes from `raw.githubusercontent.com` and its server
@@ -2099,6 +2100,17 @@ Setting or changing the password also cleans the copies the hub's own updates ke
 in place of its own; every other folder there loses them. What cannot be done then is tried again,
 within minutes at first and then up to an hour apart. The same is done when an item is locked later. A
 hub that locked its vault before it did this does it once, soon after it starts.
+
+With or without a Vault password, a secret you delete, one that goes with a password manager you
+disconnect, and a value no longer kept because its source is on Live fetch are also removed from
+`keys.db`'s free pages and journal and from every copy in `<data>/backups`. Only those are taken out:
+each copy keeps the rest as it was, so an update can still be rolled back. This is done before you are
+answered where you asked for it, and within minutes otherwise (up to about an hour for keys the hub
+made for its own use). One exception: an item mirrored both ways with a password manager is unusable in
+Pill as soon as you delete it, but its value stays in `keys.db` and in those copies until the manager
+has accepted the delete, or you disconnect it; it is then removed from both within minutes. What cannot
+be done then is tried again, up to an hour apart, and the hub logs it. A value you write over, rather
+than delete, stays in those copies until later updates replace them.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key

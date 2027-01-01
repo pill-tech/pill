@@ -18,6 +18,7 @@
 pub mod authored;
 pub mod claims;
 pub mod kek;
+mod let_go;
 pub mod os_store;
 pub mod seal;
 pub mod synced;
@@ -270,6 +271,9 @@ pub struct Keys {
     copying: AtomicBool,
     /// Whether the last [`Keys::written_over_scrubbed`] left something behind.
     scrub_owed: AtomicBool,
+    /// Held by a sweep of what was let go ([`Keys::gone_swept`]): how many in
+    /// a row failed, and when the next nobody asks for is.
+    sweeping: Mutex<(u32, Millis)>,
     /// Whether the hub is being moved, as its record says it
     /// ([`Keys::moves_with`]). None: a file no running hub holds.
     moving: std::sync::OnceLock<crate::record::Moving>,
@@ -683,7 +687,9 @@ impl Keys {
         vault_lock::make_schema(conn)?;
         // Who made each secret, and the earlier versions of an agent's
         // (AVW-1).
-        authored::make_schema(conn)
+        authored::make_schema(conn)?;
+        // What was let go, until no copy of it is left.
+        let_go::make_schema(conn)
     }
 
     /// The sealed check that a master key is this file's, if one is kept.
@@ -827,6 +833,7 @@ impl Keys {
             vault_rekey: tokio::sync::RwLock::default(),
             copying: AtomicBool::new(false),
             scrub_owed: AtomicBool::new(false),
+            sweeping: Mutex::default(),
             moving: std::sync::OnceLock::new(),
             provider_names: Mutex::default(),
             #[cfg(test)]
@@ -2022,6 +2029,7 @@ impl Keys {
             .ok();
         if let Some(version) = kept {
             Self::note_version(&tx, name, version as u64)?;
+            let_go::note(&tx, name, version)?;
         }
         let gone = tx.execute("DELETE FROM secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM hub_secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
@@ -2052,6 +2060,7 @@ impl Keys {
             return Ok(false);
         }
         Self::note_version(&tx, name, version)?;
+        let_go::note(&tx, name, version as i64)?;
         tx.execute("DELETE FROM hub_secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         // And what it owes a password manager: never sent as the next one's
@@ -3712,7 +3721,7 @@ mod tests {
             names(&conn, "table"),
             [
                 "appdrop_drop", "device", "device_key", "device_push", "device_session", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
-                "reset_claim", "reset_spend", "secret", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "sound_task", "token",
+                "reset_claim", "reset_spend", "secret", "secret_gone", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "sound_task", "token",
                 "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
@@ -3770,9 +3779,9 @@ mod tests {
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
         // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
         // `vault_tries`, VA-4H's `vault_approved_use`, AVW-1's
-        // `secret_history`, SEC-5C's `device_key` and `device_session` and
-        // Sound's `sound_task` with them.
-        assert_eq!(names(&conn, "table").len(), 24);
+        // `secret_history`, SEC-5C's `device_key` and `device_session`,
+        // Sound's `sound_task` and `secret_gone` with them.
+        assert_eq!(names(&conn, "table").len(), 25);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();
