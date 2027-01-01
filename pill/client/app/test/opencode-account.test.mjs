@@ -307,7 +307,7 @@ test("ModelsPanel always stands in a page's Models section: labelledBy is requir
   assert.match(AUTH, /export function ModelsPanel\(props: \{ account: Row; sub: Sub \| undefined; discovers: boolean; \/\*\*[^*]*\*\/ labelledBy: string \}\)/);
   assert.doesNotMatch(models, /<h3\b|acx-sub|listedBy/, "no fallback Models heading: every caller passes its section's");
   assert.match(models, /<div class="acx-models" role="group" aria-labelledby=\{props\.labelledBy\}>/);
-  assert.match(models, /<ul class="u-list acx-rows acx-ml" aria-labelledby=\{props\.labelledBy\}>/);
+  assert.match(models, /<ul class="u-list acx-rows acx-ml" data-models aria-labelledby=\{props\.labelledBy\}>/);
 });
 
 test("the account panel's buttons are named by the words they show first (WCAG 2.5.3 Label in Name, #32222 residual)", () => {
