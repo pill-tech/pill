@@ -325,8 +325,9 @@ mod tests {
 
     /// A thread the caller sees, queued for a resource kept from the caller,
     /// is refused by the record itself as no entry, and stays refused so,
-    /// byte for byte: neither that it waits nor what for is told. One that
-    /// sees the resource runs it next.
+    /// byte for byte: neither that it waits nor what for is told. So is one
+    /// of another project's, as not its to run next, with no more said. Its
+    /// project's Hive, which sees the resource, runs it next.
     #[test]
     fn a_seen_thread_queued_for_hidden_room_stays_refused_as_no_entry() {
         let mut w = World::new();
@@ -348,20 +349,24 @@ mod tests {
 
         let no_entry = Rejected::not_found(RowRef::new(RowKind::QueueEntry, Runner::Thread { thread: waiter.clone() }.key()));
         let outside: ThreadId = made(w.ok(&me, "thread.create", json!({ "title": "Outside projects" }))).parse().unwrap();
-        for caller in [outside, w.thread(&other, "Elsewhere")] {
+        let elsewhere = w.thread(&other, "Elsewhere");
+        for (caller, manages) in [(outside, true), (elsewhere, false)] {
             let row = w.store.find::<Thread>(caller.as_str()).unwrap().unwrap();
             let sight = crate::reads::sight_among_bounded(&w.store, &row, [waiter.clone()]).unwrap();
             assert!(sight.sees_thread(&w.store.find::<Thread>(waiter.as_str()).unwrap().unwrap()), "the premise: it sees the thread");
             let revision = w.store.revision();
             let (refused, told) = w.call(&caller, "queue.run_next", by_thread(waiter.as_str()));
             assert_eq!(told, None, "nothing better is said");
-            assert_eq!(crate::tools::refusal(&refused), crate::tools::refusal(&no_entry));
+            match manages {
+                true => assert_eq!(crate::tools::refusal(&refused), crate::tools::refusal(&no_entry)),
+                false => assert!(matches!(&refused, Rejected::NotAllowed { reason } if !reason.contains("plotter")), "{refused:?}"),
+            }
             assert_eq!(w.store.revision(), revision, "nothing moved");
         }
 
         // The resource alone kept it from them.
-        let sibling = w.thread(&launch, "Sibling");
-        assert_eq!(w.ok(&agent(&sibling), "queue.run_next", by_thread(waiter.as_str())).output, Output::Done);
+        let discussion = w.thread(&launch, "Another discussion with Hive");
+        assert_eq!(w.ok(&agent(&discussion), "queue.run_next", by_thread(waiter.as_str())).output, Output::Done);
     }
 
     /// Through the tool call itself: the answers are the call's whole

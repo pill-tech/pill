@@ -3651,12 +3651,12 @@ fn reach_named(command: &Command) -> Option<&Reach> {
 /// and the thread or job it takes or gives it back for
 /// ([`Viewer::runner_seen`]), so no thread probes a runner across a wall
 /// through `by`, then one it manages ([`by_managed`]), so no thread takes
-/// or releases a hold for a sibling it does not answer for; and who waits in a `queue.run_next`, `queue.move` or
-/// `queue.cancel` ([`Viewer::runner_seen`], then
-/// `run::routine_kept_from_assistant`,
-/// then [`queued_room_seen`]), so no thread controls or probes another
-/// wall's place in the queue, and no workspace routine's run the owner's
-/// assistant thread's.
+/// or releases a hold for a sibling it does not answer for; and who waits in
+/// a `queue.run_next`, `queue.move` or `queue.cancel`
+/// ([`Viewer::runner_seen`], then [`by_managed`], then
+/// [`queued_room_seen`]), so no thread controls or probes another wall's
+/// place in the queue, no worker a sibling's, and no workspace routine's
+/// run the owner's assistant thread's.
 fn resource_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     // A queue entry run next, moved or cancelled by a thread: who waits
     // must be a thread or a job it sees, before the entry is looked up, so
@@ -3670,22 +3670,14 @@ fn resource_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     if let Command::QueueRunNext(OnQueued { who }) | Command::QueueCancel(OnQueued { who }) | Command::QueueMove(QueueMove { who, .. }) = command {
         let viewer = Viewer::thread(ctx, row)?;
         viewer.runner_seen(ctx, who)?;
-        // A workspace routine's run, or a thread under one, that sees the
-        // owner's assistant thread (a run of his own routine, tagged his)
-        // runs, moves or cancels nothing that waits for it, nor for a job
-        // of it: as `thread.interrupt` would, a cancelled wait sends it to
-        // sleep. Refused once the runner is seen (a run held from it is
-        // told it is not there first), before where it waits is looked at.
-        let waits_for = match who {
-            Runner::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
-            Runner::Job { job } => match ctx.get::<Job>(job.as_str())? {
-                Some(job) => ctx.get::<Thread>(job.thread.as_str())?,
-                None => None,
-            },
-        };
-        if let Some(target) = &waits_for {
-            super::run::routine_kept_from_assistant(ctx, row, target)?;
-        }
+        // Then one it manages, as `thread.interrupt` and `resource.take`'s
+        // `by` hold it: a cancelled wait sends a thread to sleep, so no
+        // worker runs, moves or cancels a sibling's, nor its job's, and no
+        // workspace routine's run the owner's assistant thread's
+        // (`run::routine_kept_from_assistant`, told in its own words).
+        // Refused once the runner is seen, and before where it waits, or
+        // whether it waits at all, is looked at: a sibling learns neither.
+        by_managed(ctx, who, WHO_MANAGED)?;
         // Where it is moved to is seen as a wait is
         // (`Viewer::capacity_seen`): a resource kept from the thread reads
         // as none, so no entry is moved onto it, nor is it told apart from
@@ -3718,7 +3710,7 @@ fn resource_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
         }
         viewer.resource_seen(ctx, &a.resource)?;
         if let Some(by) = &a.by {
-            by_managed(ctx, by)?;
+            by_managed(ctx, by, BY_MANAGED)?;
         }
         return Ok(());
     }
@@ -3735,7 +3727,7 @@ fn resource_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     viewer.resource_seen(ctx, resource)?;
     if let Some(by) = by {
         viewer.runner_seen(ctx, by)?;
-        by_managed(ctx, by)?;
+        by_managed(ctx, by, BY_MANAGED)?;
     }
     Ok(())
 }
@@ -3744,21 +3736,27 @@ fn resource_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
 /// does not manage.
 const BY_MANAGED: &str = "`by` names the calling thread, a thread it started, or a job of one; its project's writing Hive any of its project's; a thread outside projects any it sees";
 
+/// Why a thread may not run next, move or cancel the wait of a runner it
+/// does not manage.
+const WHO_MANAGED: &str = "`who` names the calling thread, a thread it started, or a job of one; its project's writing Hive any of its project's; a thread outside projects any it sees";
+
 /// The runner a thread's `resource.take` or `.give_back` names in `by`,
-/// once seen ([`Viewer::runner_seen`]) and the resource too: a thread it
+/// once seen ([`Viewer::runner_seen`]) and the resource too, or its
+/// `queue.run_next`, `.move` or `.cancel` in `who`, once seen: a thread it
 /// manages (`run::may_manage_thread`: itself or one it started, any of
 /// its project's for its writing Hive, any it sees for work outside
 /// projects), or a job of one. A sibling it does not answer for is
-/// refused, so no worker holds room in another's name nor releases
-/// another's hold. Checked last, so a runner or a resource it does not
-/// see still reads as not there, word for word as a ghost.
-fn by_managed(ctx: &Ctx, by: &Runner) -> R<()> {
+/// refused with `deny`, so no worker holds room in another's name, releases
+/// another's hold nor takes another's place in the queue. Checked after
+/// both, so a runner or a resource it does not see still reads as not
+/// there, word for word as a ghost.
+fn by_managed(ctx: &Ctx, by: &Runner, deny: &str) -> R<()> {
     let thread = match by {
         Runner::Thread { thread } => thread.clone(),
         Runner::Job { job } => ctx.need::<Job>(job.as_str())?.thread,
     };
     let row: Thread = ctx.need(thread.as_str())?;
-    super::run::may_manage_thread(ctx, &row, BY_MANAGED)
+    super::run::may_manage_thread(ctx, &row, deny)
 }
 
 /// The room a seen runner's queue entry waits for, as `queue.run_next`,

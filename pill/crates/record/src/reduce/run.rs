@@ -44,19 +44,25 @@ fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
 
 /// What a workspace routine's run (the owner's own included), or a thread
 /// under one, is told when it writes straight into the owner's assistant
-/// thread: what it found goes to him by agent-to-agent alone.
+/// thread, or into a thread that works for it: what it found goes to him by
+/// agent-to-agent alone.
 pub(crate) const WORKSPACE_ROUTINE_A2A_ONLY: &str =
-    "a workspace routine's run hands the owner's assistant what it found with assistant_a2a_send (leave `to` out), never a message written into its thread nor any act on it";
+    "a workspace routine's run hands the owner's assistant what it found with assistant_a2a_send (leave `to` out), never a message written into its thread or a thread that works for it, nor any act on either";
 
 /// A workspace routine's run, or a thread under one
 /// (`assistant::is_workspace_routine_thread`), acting as `by` on the
-/// owner's assistant thread `row`: refused with
-/// [`WORKSPACE_ROUTINE_A2A_ONLY`], whatever the act. It writes nothing
+/// owner's assistant thread `row`, or on a thread that works for it: refused
+/// with [`WORKSPACE_ROUTINE_A2A_ONLY`], whatever the act. It writes nothing
 /// into that thread (a message, a steer, a peer question), edits or takes
 /// back nothing queued there (its own agent-to-agent handoff included,
 /// which once landed is the assistant's to judge), and interrupts, wakes,
 /// settles, renames, moves, pins, snoozes or reorders nothing of it. What
-/// it found goes by `assistant.a2a.send` alone. A run the assistant holds
+/// it found goes by `assistant.a2a.send` alone. Nor does it do any of that
+/// to a helper of his assistant's, or any other thread whose end is told up
+/// to it (`assistant::is_assistants_beside`): what it wrote there would
+/// come back into his assistant thread as that thread's report. Its own
+/// line, and a question one of them asked it, which it still answers
+/// (`thread.answer_peer`), are not held. A run the assistant holds
 /// that thread from is told it is not there before this
 /// (`assistant::holds_from`); a run of the owner's own routine (tagged
 /// his) sees it, and is told this.
@@ -70,7 +76,7 @@ pub(crate) fn routine_kept_from_assistant(ctx: &Ctx, by: &Thread, row: &Thread) 
 /// Whether [`routine_kept_from_assistant`] refuses `by` acting on `row`: a
 /// storage error is passed on, never read as either answer.
 fn is_routine_kept_from_assistant(ctx: &Ctx, by: &Thread, row: &Thread) -> R<bool> {
-    Ok(by.id != row.id && super::assistant::is_owners_assistant(ctx, &row.id)? && super::assistant::is_workspace_routine_thread(ctx.conn, by)?)
+    Ok(by.id != row.id && super::assistant::is_assistants_beside(ctx.conn, by, row)? && super::assistant::is_workspace_routine_thread(ctx.conn, by)?)
 }
 
 /// [`routine_kept_from_assistant`] for the thread acting now, if a thread
@@ -102,8 +108,9 @@ fn actor_kept_from_assistant(ctx: &Ctx, row: &Thread) -> R<()> {
 /// written into his thread. A workspace routine's run, or a thread under
 /// one, that the assistant does not hold his thread from (a run of the
 /// owner's own routine, tagged his, and its helpers) writes nothing
-/// straight into it either: it sees that thread, so it is told plainly to
-/// hand it over with `assistant.a2a.send` ([`WORKSPACE_ROUTINE_A2A_ONLY`]).
+/// straight into it either, nor into a thread that works for it: it sees
+/// that thread, so it is told plainly to hand it over with
+/// `assistant.a2a.send` ([`WORKSPACE_ROUTINE_A2A_ONLY`]).
 /// Past that, the member, the hub, a Hive that writes, a thread outside
 /// every project and a thread writing to itself are held as before
 /// ([`kept_from_sender`]).
@@ -2026,9 +2033,10 @@ fn routine_passes_hold(ctx: &Ctx, routine: &Routine, row: &Thread) -> R<bool> {
 /// manages none.
 ///
 /// Nor does a workspace routine's run, or a thread under one, manage the
-/// owner's assistant thread, though it sees it (a run of his own routine,
-/// tagged his): it neither interrupts, wakes nor settles it, nor cancels or
-/// reorders what waits there, its own handoff included. That is refused
+/// owner's assistant thread, or a thread that works for it, though it sees
+/// it (a run of his own routine, tagged his): it neither interrupts, wakes
+/// nor settles it, nor cancels or reorders what waits there, its own
+/// handoff included. That is refused
 /// here first, before anything answers for `row`, with
 /// [`WORKSPACE_ROUTINE_A2A_ONLY`] ([`routine_kept_from_assistant`]), so
 /// every caller tells the run where what it found goes rather than its own
@@ -2040,8 +2048,8 @@ fn manages(ctx: &Ctx, row: &Thread) -> R<bool> {
 }
 
 /// [`manages`], for a caller that has already refused a workspace routine's
-/// run acting on the owner's assistant thread ([`actor_kept_from_assistant`]),
-/// so that check is not walked twice.
+/// run acting on the owner's assistant thread, or one that works for it
+/// ([`actor_kept_from_assistant`]), so that check is not walked twice.
 fn manages_after_a2a_check(ctx: &Ctx, row: &Thread) -> R<bool> {
     if super::registry::answers_for(ctx, row)? {
         return Ok(true);
@@ -2061,7 +2069,7 @@ fn manages_after_a2a_check(ctx: &Ctx, row: &Thread) -> R<bool> {
 /// A thread the caller sees ([`thread_seen_by_actor`], first: else refused
 /// as no thread at all) and manages ([`manages`]); else refused with
 /// `deny`. A workspace routine's run, or a thread under one, acting on the
-/// owner's assistant thread it sees is refused with
+/// owner's assistant thread it sees, or one that works for it, is refused with
 /// [`WORKSPACE_ROUTINE_A2A_ONLY`] instead ([`routine_kept_from_assistant`]).
 /// The one rule for one thread acting on another.
 pub(crate) fn may_manage_thread(ctx: &Ctx, row: &Thread, deny: &str) -> R<()> {

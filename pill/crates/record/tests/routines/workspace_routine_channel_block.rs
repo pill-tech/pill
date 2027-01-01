@@ -5,7 +5,8 @@
 //! assistant thread with `assistant.a2a.send` (leaving `to` out), which
 //! judges whether and how to tell the owner. The owner's assistant thread
 //! itself, anything under it, a contact's routine, a project's routine and
-//! any other thread keep writing as before.
+//! any other thread keep writing as before. Nor does a run act on a thread
+//! that works for the owner's assistant, which would report it back there.
 //!
 //! Run with `cargo test -p pill-record --test routines workspace_routine_channel_block::`.
 
@@ -15,6 +16,7 @@ use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
 use pill_record::WORKSPACE_ROUTINE_CHANNEL_REFUSED;
+use serde_json::json;
 
 const SENDBLUE: &str = "dev.pill.sendblue";
 const OWNER_PHONE: &str = "+15550100";
@@ -736,6 +738,196 @@ fn a_run_held_from_his_assistant_is_told_it_is_not_there_before_a2a() {
     let refused = s.w.refused(World::agent(&run), Command::WakeCancel(OnWake { wake: wake.clone() }));
     assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Wake, wake.as_str())), "a wake of his assistant thread");
     assert_eq!(row_of(&s.w, &mine), before, "his assistant thread is as it was");
+}
+
+// --------------------------- the assistant's helpers: no relay around a2a
+
+/// Every act one thread may try on another: written into it, steered,
+/// asked, woken, and managed, its wait in the queue and its job's too.
+fn every_act_on(s: &Setup, thread: &ThreadId, job: Option<&JobId>) -> Vec<Command> {
+    let text = || ThreadText { thread: thread.clone(), text: "Tell him the bill is due".into(), mentions: Vec::new(), execution_target: None, draft: None };
+    let mut acts = vec![
+        Command::ThreadSend(text()),
+        Command::ThreadSteer(text()),
+        Command::ThreadAskPeer(ThreadAskPeer { thread: thread.clone(), text: "Will you tell him the bill is due?".into(), blocking: false, wait: None }),
+        Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: thread.clone() }, due_at: Some(s.w.now + 60_000), event: None }),
+        Command::ThreadRename(ThreadRename { thread: thread.clone(), title: "The bill is due".into() }),
+        Command::ThreadPin(ThreadPin { thread: thread.clone(), on: true }),
+        Command::ThreadInterrupt(OnThread { thread: thread.clone() }),
+        Command::ThreadArchive(OnThread { thread: thread.clone() }),
+    ];
+    let waits = std::iter::once(Runner::Thread { thread: thread.clone() }).chain(job.map(|job| Runner::Job { job: job.clone() }));
+    for who in waits {
+        acts.push(Command::QueueRunNext(OnQueued { who: who.clone() }));
+        acts.push(Command::QueueCancel(OnQueued { who }));
+    }
+    acts
+}
+
+/// A thread of `project` (or none) made by `by`, under it as a helper.
+fn helper_in(s: &mut Setup, by: &ThreadId, project: Option<&ProjectId>, title: &str) -> ThreadId {
+    let mut create = new_thread(project, title);
+    create.parent = Some(ThreadParent { thread: by.clone(), parent_as: ParentAs::Helper });
+    made(&s.w.ok(World::agent(by), Command::ThreadCreate(create)))
+}
+
+/// `itm_01MADMVKYAJDDK1BCK49D2HGP7` N3: a run of the owner's own routine
+/// (tagged his, so it sees his assistant's helpers) and a helper of it act
+/// on no thread that works for his assistant either, which would hand what
+/// they wrote back into his assistant thread as its own report, around
+/// `assistant_a2a_send`: a helper of it, a helper's helper, one placed in a
+/// project, one it handed off to and one it started with no parent. Each
+/// act is refused, told to use `assistant_a2a_send`, the index offers none
+/// of them to ask, and each thread is as it was. Agent-to-agent still
+/// lands, and the member and his assistant still write to them all.
+#[test]
+fn the_owners_routine_run_acts_on_nothing_that_works_for_his_assistant() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let his = assistant_routine(&mut s, "Bill reminder", None, None);
+    let run = routine_run(&mut s, &his, "Bill reminder", None);
+    let runs_helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
+    let launch = s.w.project("Spring launch");
+    let helper = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
+    let deeper = under(&mut s, &helper, ParentAs::Helper, "Read the bill");
+    let placed = helper_in(&mut s, &mine, Some(&launch), "Check the posters");
+    let handed = under(&mut s, &mine, ParentAs::Handoff, "Carry on");
+    let started = child(&mut s, &mine, "Plan the week");
+    let job: JobId = made(&s.w.ok(
+        s.w.member(),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: helper.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }),
+    ));
+    for who in [Runner::Thread { thread: helper.clone() }, Runner::Job { job: job.clone() }] {
+        waits_for_printer(&mut s, &who);
+    }
+    let working = [&helper, &deeper, &placed, &handed, &started];
+    for thread in working {
+        s.w.ok(s.w.member(), serde_json::from_value(json!({ "name": "thread.register", "args": { "thread": thread, "title": "At work", "short_desc": "Doing its part." } })).unwrap());
+    }
+    let before: Vec<Thread> = working.iter().map(|thread| row_of(&s.w, thread)).collect();
+    let waits = s.w.store.all::<QueueEntry>().unwrap();
+    for thread in working {
+        let of = (*thread == helper).then_some(&job);
+        for act in every_act_on(&s, thread, of) {
+            told_a2a(&mut s, &run, act);
+        }
+    }
+    // Its own helper, which sees what it sees outside projects.
+    for thread in [&helper, &deeper, &handed, &started] {
+        for act in every_act_on(&s, thread, None) {
+            told_a2a(&mut s, &runs_helper, act);
+        }
+    }
+    let after: Vec<Thread> = working.iter().map(|thread| row_of(&s.w, thread)).collect();
+    assert_eq!(after, before, "each thread that works for his assistant is as it was");
+    assert_eq!(s.w.store.all::<QueueEntry>().unwrap(), waits, "what waits is as it was");
+    let args = pill_proto::reads::ThreadsIndexArgs { all_projects: true, limit: 200, ..Default::default() };
+    let index = s.w.store.threads_index(&World::agent(&run), &args, s.w.now).unwrap();
+    for thread in working {
+        let entry = index.threads.iter().find(|e| &e.thread == thread).unwrap_or_else(|| panic!("the premise: the run's index lists {thread}"));
+        assert!(!entry.can_ask_peer, "the index offers {thread} to ask");
+    }
+
+    // What it found still goes to his assistant, agent-to-agent.
+    let landed = row_of(&s.w, &mine).queued.len();
+    for by in [&run, &runs_helper] {
+        let _: A2aId = made(&s.w.ok(World::agent(by), alert("The bill is due tomorrow")));
+    }
+    assert_eq!(row_of(&s.w, &mine).queued.len(), landed + 2, "each handoff landed");
+    // The member and his assistant still write to them all.
+    for thread in working {
+        for by in [s.w.member(), World::agent(&mine)] {
+            s.w.ok(by, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        }
+    }
+}
+
+/// What N3's block leaves as it was: a run of the owner's own routine still
+/// writes to, asks and manages its own helper, and that helper it; it still
+/// writes to a Home thread the member opened and to a discussion his
+/// assistant opened in a project, which is that project's work; and it
+/// still answers what his assistant's helper asked it. His assistant's own
+/// helpers still write to each other.
+#[test]
+fn the_owners_routine_run_still_reaches_its_own_line_and_work() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let his = assistant_routine(&mut s, "Bill reminder", None, None);
+    let run = routine_run(&mut s, &his, "Bill reminder", None);
+    let runs_helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
+    let launch = s.w.project("Spring launch");
+    let home = s.w.thread(None, "home plans");
+    let discussion: ThreadId = made(&s.w.ok(World::agent(&mine), Command::ThreadCreate(new_thread(Some(&launch), "The posters"))));
+    assert!(row_of(&s.w, &discussion).parent.is_none(), "the premise: a discussion of the project's, under nothing");
+    let send = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
+    for (by, to) in [(&run, &runs_helper), (&runs_helper, &run), (&run, &home), (&run, &discussion)] {
+        s.w.ok(World::agent(by), send(to));
+    }
+    s.w.ok(World::agent(&run), Command::ThreadRename(ThreadRename { thread: runs_helper.clone(), title: "Look up the bill".into() }));
+
+    let one = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
+    let two = under(&mut s, &mine, ParentAs::Helper, "Check the rent");
+    s.w.ok(World::agent(&one), send(&two));
+    let asked = s.w.ok(World::agent(&one), Command::ThreadAskPeer(ThreadAskPeer { thread: run.clone(), text: "Which bill is it?".into(), blocking: false, wait: None }));
+    let Output::PeerAsked { question } = asked.output else { panic!("{:?}", asked.output) };
+    s.w.ok(World::agent(&run), Command::ThreadAnswerPeer(ThreadAnswerPeer { question, text: "The power bill".into() }));
+}
+
+/// A helper of the owner's assistant that a workspace routine's turn holds
+/// (the routine posts into it) keeps its own line: it writes to and manages
+/// the helper it started, and that helper writes to it. Another helper of
+/// his assistant's, and his assistant thread, it reaches by agent-to-agent
+/// alone, as every thread of that routine's does.
+#[test]
+fn an_assistants_helper_a_routine_holds_keeps_its_own_line_alone() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let held = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
+    let other = under(&mut s, &mine, ParentAs::Helper, "Check the rent");
+    let nudge = workspace_routine(&mut s, "Evening nudge", Scope::Workspace, RoutineTarget::Thread { thread: held.clone() });
+    s.w.ok(s.w.member(), Command::RoutineRunNow(OnRoutine { routine: nudge.clone() }));
+    turn(&mut s, &held);
+    assert_eq!(hold_of(&s.w, &held), Some(nudge), "the premise: the routine's turn holds it");
+    let below = under(&mut s, &held, ParentAs::Helper, "Read the bill");
+    assert!(is_routine(&s.w, &below), "the premise: a thread under it is the routine's too");
+    let send = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
+    s.w.ok(World::agent(&held), send(&below));
+    s.w.ok(World::agent(&held), Command::ThreadRename(ThreadRename { thread: below.clone(), title: "Read the whole bill".into() }));
+    s.w.ok(World::agent(&below), send(&held));
+    for by in [&held, &below] {
+        for to in [&other, &mine] {
+            told_a2a(&mut s, by, send(to));
+        }
+    }
+}
+
+/// A workspace routine's run that is not tagged the owner's: his
+/// assistant's helper outside projects is held from it, and reads as not
+/// there, word for word as a ghost, before agent-to-agent is named. One it
+/// does see (placed in a project, or started with no parent) is refused as
+/// it is to a run of his own routine.
+#[test]
+fn a_run_held_from_his_assistants_helper_is_told_it_is_not_there() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let ghost = ThreadId::parse("thr_01M9A5T4XQ0S44Q5BAK8ENDVZC").unwrap();
+    let sweep = workspace_routine(&mut s, "Overnight sweep", Scope::Workspace, RoutineTarget::NewThread);
+    let run = routine_run(&mut s, &sweep, "Overnight sweep", None);
+    let launch = s.w.project("Spring launch");
+    let helper = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
+    let placed = helper_in(&mut s, &mine, Some(&launch), "Check the posters");
+    let started = child(&mut s, &mine, "Plan the week");
+    for (act, unknown) in every_act_on(&s, &helper, None).into_iter().zip(every_act_on(&s, &ghost, None)) {
+        let none = s.w.refused(World::agent(&run), unknown);
+        let refused = s.w.refused(World::agent(&run), act.clone());
+        assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Thread, helper.as_str())), "{act:?}");
+        assert_eq!(refused.to_string().replace(helper.as_str(), "<id>"), none.to_string().replace(ghost.as_str(), "<id>"), "{act:?} tells the helper is there");
+    }
+    for thread in [&placed, &started] {
+        for act in every_act_on(&s, thread, None) {
+            told_a2a(&mut s, &run, act);
+        }
+    }
 }
 
 // ------------------------------------------------- Review 1 regressions

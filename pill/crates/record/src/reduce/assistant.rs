@@ -84,6 +84,53 @@ pub(crate) fn is_workspace_routine_thread(conn: &rusqlite::Connection, row: &Thr
     }
 }
 
+/// Whether `row` is the owner's assistant thread, or a thread that works for
+/// it beside `by`: one whose end is told up to it ([`told_up_to`]), so what
+/// is written into it comes back into his assistant thread as its report.
+/// What a workspace routine's run acts on none of
+/// (`run::routine_kept_from_assistant`).
+///
+/// `by`'s own line is never one: a thread under it, nor one it is under (a
+/// thread of his assistant's that a workspace routine's turn holds steers
+/// the helpers it started, and they write to it). The assistant thread
+/// itself is one even to a thread under it.
+pub(crate) fn is_assistants_beside(conn: &rusqlite::Connection, by: &Thread, row: &Thread) -> R<bool> {
+    let Some(assistant) = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(false) };
+    if row.id == assistant {
+        return Ok(true);
+    }
+    Ok(told_up_to(conn, row, &assistant, Some(&by.id))? && !told_up_to(conn, by, &row.id, None)?)
+}
+
+/// Whether what `row` ends with is told, thread by thread, up to `to`
+/// ([`pill_proto::waited_parent_of`]: a helper's parent, the thread a
+/// handoff took over from, the thread that started one with no parent;
+/// never a fork's source), without passing through `but`. A thread begun in
+/// a project with no parent (a discussion there) is that project's work and
+/// ends the walk, as it does for [`is_workspace_routine_thread`]. So does a
+/// thread that is gone, which is told nothing, and a lineage that comes
+/// back on itself.
+fn told_up_to(conn: &rusqlite::Connection, row: &Thread, to: &ThreadId, but: Option<&ThreadId>) -> R<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mut at: std::borrow::Cow<'_, Thread> = std::borrow::Cow::Borrowed(row);
+    loop {
+        if at.parent.is_none() && at.project.is_some() {
+            return Ok(false);
+        }
+        let Some(up) = pill_proto::waited_parent_of(&at).map(|(up, _)| up.clone()) else { return Ok(false) };
+        if &up == to {
+            return Ok(true);
+        }
+        if Some(&up) == but || !seen.insert(at.id.clone()) {
+            return Ok(false);
+        }
+        match ctx::get::<Thread>(conn, up.as_str())? {
+            Some(up) => at = std::borrow::Cow::Owned(up),
+            None => return Ok(false),
+        }
+    }
+}
+
 /// The workspace routine that holds `at` itself, if any: the hold its
 /// turn left ([`Thread::routine_hold`]), else whose turn it is now (a row
 /// written before the hold was kept). Its lineage is not read.

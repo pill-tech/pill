@@ -225,18 +225,21 @@ fn a_job_that_runs_or_ended_is_no_waiting_job() {
     }
 }
 
-/// A cancel stops it as `job.stop` would, with that stop's own check: a
-/// thread of the same project, which sees the job (it passes the wall), but
-/// is neither its thread, one over it, nor its project's Hive, stops
-/// nothing and is told of no job.
+/// A cancel stops it as `job.stop` would: a thread of the same project,
+/// which sees the job (it passes the wall), but is neither its thread, one
+/// over it, nor its project's Hive, stops nothing, runs nothing next, and
+/// is told whose it may.
 #[test]
 fn a_thread_that_does_not_answer_for_it_never_cancels_a_queued_sandbox_job() {
     let (mut w, thread) = world();
     let job = job(&mut w, &thread, true);
     let project = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().project.expect("its project");
     let peer = w.thread(Some(&project), "Peer");
-    let refused = w.refused(World::agent(&peer), cancel(&job));
-    assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Job, job.as_str()) }, "refused by job.stop's own check, as no job");
+    for command in [cancel(&job), run_next(&job)] {
+        let refused = w.refused(World::agent(&peer), command);
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.starts_with("`who` names")), "refused as one it does not manage: {refused:?}");
+    }
+    assert_eq!(job_row(&w, &job).run_next, None, "never run next");
     assert_eq!(job_row(&w, &job).state, JobState::Queued, "it still waits");
 }
 

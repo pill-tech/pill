@@ -13,7 +13,11 @@
 //! learns whether one is queued there. A seen runner's entry that waits
 //! for room the thread does not see reads as no entry, word for word as
 //! one never queued. Nothing changes on a refusal. Its own wait, and its
-//! own job's, every thread controls, a straddler too.
+//! own job's, every thread controls, a straddler too. Another's it controls
+//! only where it manages that thread (`run::may_manage_thread`): one it
+//! started, any of its project's for its Hive, any it sees for work outside
+//! projects. A sibling's wait is refused, in the same words whether or not
+//! one is queued there.
 //!
 //! Every command here is written as a tool call is (`name` and `args`), so
 //! the file reads the same against a record from before the fix.
@@ -305,10 +309,11 @@ fn an_entry_waiting_for_room_kept_from_the_thread_reads_as_none() {
 }
 
 /// Positive controls: a thread runs next and cancels its own wait, its own
-/// job's, and a wait of work it sees on room it sees, on either side of a
-/// wall; the member always may.
+/// job's, and a wait of work it manages on room it sees, on either side of
+/// a wall: its project's Hive any of the project's, a thread one it
+/// started, work outside projects any it sees; the member always may.
 #[test]
-fn a_thread_controls_waits_it_sees() {
+fn a_thread_controls_waits_it_manages() {
     let mut w = World::new();
     let walls = walls(&mut w);
     // Its own wait and its own job's.
@@ -316,23 +321,87 @@ fn a_thread_controls_waits_it_sees() {
         assert_eq!(w.ok(World::agent(by), run_next(who.clone())).output, Output::Done, "{who}: run next by its own");
         assert!(entry(&w, &who).unwrap().run_next.is_some(), "{who}: run next");
     }
-    // A sibling's, inside a sealed compartment.
+    // Its project's Hive, inside a sealed compartment.
+    let vault = w.store.find::<Thread>(walls.inside.as_str()).unwrap().unwrap().project.expect("its project");
+    let vault_hive = w.hive(&vault);
     let sealed_job = by_job(walls.sealed_job.as_str());
-    assert_eq!(w.ok(World::agent(&walls.keeper), run_next(sealed_job.clone())).output, Output::Done);
-    w.ok(World::agent(&walls.keeper), cancel(sealed_job.clone()));
-    assert!(entry(&w, &sealed_job).is_none(), "a sealed sibling cancels its compartment's job's wait");
-    // A sibling's in open work, moved and cancelled.
+    assert_eq!(w.ok(World::agent(&vault_hive), run_next(sealed_job.clone())).output, Output::Done);
+    w.ok(World::agent(&vault_hive), cancel(sealed_job.clone()));
+    assert!(entry(&w, &sealed_job).is_none(), "a sealed project's Hive cancels its job's wait");
+    // Its project's Hive in open work moves it; work outside projects
+    // cancels it.
     let worker = by_thread(walls.worker.as_str());
     let spare = resource(&mut w, "The spare printer", 1, everywhere());
     w.ok(World::agent(&walls.home), take(spare.as_str(), None));
-    w.ok(World::agent(&walls.writer), move_to(worker.clone(), spare.as_str()));
-    assert_eq!(entry(&w, &worker).unwrap().waits_for, Capacity::Resource { resource: spare.clone() }, "moved by its sibling");
-    w.ok(World::agent(&walls.writer), cancel(worker.clone()));
-    assert!(entry(&w, &worker).is_none(), "cancelled by its sibling");
+    let launch_hive = w.hive(&walls.launch);
+    w.ok(World::agent(&launch_hive), move_to(worker.clone(), spare.as_str()));
+    assert_eq!(entry(&w, &worker).unwrap().waits_for, Capacity::Resource { resource: spare.clone() }, "moved by its Hive");
+    w.ok(World::agent(&walls.home), cancel(worker.clone()));
+    assert!(entry(&w, &worker).is_none(), "cancelled by work outside projects");
+    // A helper's, by the worker that started it, and its job's.
+    let mut create = new_thread(Some(&walls.launch), "Checks the proofs");
+    create.parent = Some(ThreadParent { thread: walls.writer.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&walls.writer), Command::ThreadCreate(create)));
+    let helpers_job = job_of(&mut w, &helper);
+    for who in [by_thread(helper.as_str()), by_job(helpers_job.as_str())] {
+        assert!(matches!(w.ok(w.member(), take(spare.as_str(), Some(who.clone()))).output, Output::Queued { .. }), "the premise: {who} waits");
+        w.ok(World::agent(&walls.writer), run_next(who.clone()));
+        w.ok(World::agent(&walls.writer), move_to(who.clone(), walls.open.as_str()));
+        w.ok(World::agent(&walls.writer), cancel(who.clone()));
+        assert!(entry(&w, &who).is_none(), "{who}: cancelled by the thread that started it");
+    }
     // The member reaches any wait.
     let inside = by_thread(walls.inside.as_str());
     w.ok(w.member(), cancel(inside.clone()));
     assert!(entry(&w, &inside).is_none(), "the member cancels a sealed wait");
+}
+
+/// A worker runs next, moves and cancels no wait of a sibling's, nor of its
+/// job's (`itm_01MADMVKYAJDDK1BCK49D2HGP7` N4): refused as not its own, as
+/// `thread.interrupt` and `resource.take`'s `by` are, on either side of a
+/// wall. In the same words for one that waits for room it sees, one that
+/// waits for room kept from it and one that never queued, whatever a move
+/// names as `to`, so a sibling learns nothing of its queue. Nor does a
+/// helper its parent's, nor another project's Hive any. Nothing changes.
+#[test]
+fn a_worker_controls_no_siblings_wait() {
+    let mut w = World::new();
+    let walls = walls(&mut w);
+    let idler = w.thread(Some(&walls.launch), "Waits for nothing");
+    let hidden = w.thread(Some(&walls.launch), "Plots the posters");
+    // Kept for those two: the sibling that asks does not see it.
+    let kept = resource(&mut w, "The plotter", 1, json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [hidden, walls.worker] } }));
+    w.ok(World::agent(&walls.worker), take(kept.as_str(), None));
+    assert!(matches!(w.ok(World::agent(&hidden), take(kept.as_str(), None)).output, Output::Queued { .. }), "the premise: it waits for the plotter");
+    let mut create = new_thread(Some(&walls.launch), "Checks the posters");
+    create.parent = Some(ThreadParent { thread: walls.worker.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&walls.worker), Command::ThreadCreate(create)));
+    let other = w.project("Autumn launch");
+    let others_hive = w.hive(&other);
+    let cases = [
+        ("a sibling's wait", &walls.writer, by_thread(walls.worker.as_str()), &walls.open),
+        ("a sibling's job's wait", &walls.writer, by_job(walls.open_job.as_str()), &walls.open),
+        ("a sibling's wait for room kept from it", &walls.writer, by_thread(hidden.as_str()), &walls.open),
+        ("a sibling that never queued", &walls.writer, by_thread(idler.as_str()), &walls.open),
+        ("a sibling's wait, onto room kept from it", &walls.writer, by_thread(walls.worker.as_str()), &kept),
+        ("a sealed sibling's wait", &walls.keeper, by_thread(walls.inside.as_str()), &walls.vaults),
+        ("a sealed sibling's job's wait", &walls.keeper, by_job(walls.sealed_job.as_str()), &walls.vaults),
+        ("its parent's wait", &helper, by_thread(walls.worker.as_str()), &walls.open),
+        ("another project's wait", &others_hive, by_thread(walls.worker.as_str()), &walls.open),
+    ];
+    let before = snapshot(&w);
+    let mut words = std::collections::BTreeSet::new();
+    for (what, by, who, to) in cases {
+        for (name, cmd) in queue_commands(&who, to.as_str()) {
+            match w.refused(World::agent(by), cmd) {
+                Rejected::NotAllowed { reason } => words.insert(reason),
+                other => panic!("{what}: {name}: {other:?}"),
+            };
+            assert_eq!(snapshot(&w), before, "{what}: {name}: nothing changed");
+        }
+    }
+    assert_eq!(words.len(), 1, "told apart: {words:?}");
+    assert!(words.iter().all(|reason| reason.starts_with("`who` names")), "{words:?}");
 }
 
 /// A straddler controls its own wait and its own job's, as every thread
@@ -387,7 +456,8 @@ fn state(w: &World, id: &ThreadId) -> ThreadState {
 /// A turn the hub queued for an open project's role that runs one at once
 /// (not a resource): a thread across a wall, either compartment or a
 /// straddler, gets no thread for it, word for word as a ghost, and the
-/// turn still waits, its entry untouched. A sibling of its project runs
+/// turn still waits, its entry untouched. Nor does a sibling of its
+/// project, which sees it, run, move or cancel it. Its project's Hive runs
 /// it next and cancels it; cancelled, it waits for nothing and sleeps.
 #[test]
 fn a_queued_turn_is_run_next_and_cancelled_only_from_its_own_side() {
@@ -418,10 +488,19 @@ fn a_queued_turn_is_run_next_and_cancelled_only_from_its_own_side() {
     }
 
     // A sibling of its project.
-    assert_eq!(w.ok(World::agent(&walls.writer), run_next(who.clone())).output, Output::Done, "a sibling runs it next");
+    for (name, cmd) in queue_commands(&who, walls.open.as_str()) {
+        let refused = w.refused(World::agent(&walls.writer), cmd);
+        assert!(matches!(refused, Rejected::NotAllowed { .. }), "a sibling: {name}: {refused:?}");
+        assert_eq!(state(&w, &waiting), ThreadState::Queued, "a sibling: {name}: the turn still waits");
+        assert_eq!(entry(&w, &who).as_ref(), Some(&before), "a sibling: {name}: its entry is untouched");
+    }
+
+    // Its project's Hive.
+    let hive = w.hive(&launch);
+    assert_eq!(w.ok(World::agent(&hive), run_next(who.clone())).output, Output::Done, "its Hive runs it next");
     assert!(entry(&w, &who).unwrap().run_next.is_some(), "run next");
     assert_eq!(state(&w, &waiting), ThreadState::Queued, "still waits for the role's room");
-    assert_eq!(w.ok(World::agent(&walls.writer), cancel(who.clone())).output, Output::Done, "a sibling cancels it");
+    assert_eq!(w.ok(World::agent(&hive), cancel(who.clone())).output, Output::Done, "its Hive cancels it");
     assert!(entry(&w, &who).is_none(), "its entry is gone");
     assert_eq!(state(&w, &waiting), ThreadState::Asleep, "cancelled, it sleeps");
     assert_eq!(state(&w, &going), ThreadState::Running, "the running turn is left so");

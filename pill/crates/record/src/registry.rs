@@ -604,7 +604,6 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
 /// The thread that asks, as [`peer_refusal`] judges it: read once, for one
 /// question or for every row of an index.
 pub(crate) struct PeerAsker {
-    id: ThreadId,
     project: Option<ProjectId>,
     /// It is its own project's Hive.
     hive: bool,
@@ -613,33 +612,30 @@ pub(crate) struct PeerAsker {
     /// It may ask a project's Hive at all: not a contact's conversation,
     /// nor a thread that only reads.
     writes: bool,
-    /// The owner's assistant thread, which a workspace routine's run asks
-    /// nothing.
-    assistant: Option<ThreadId>,
+    /// Itself, where it is a workspace routine's run or a thread under one:
+    /// it asks the owner's assistant thread, and what works for it, nothing.
+    routine: Option<Box<Thread>>,
 }
 
 impl PeerAsker {
     pub(crate) fn of(conn: &Connection, cache: &mut RowCache, me: &Thread) -> R<PeerAsker> {
         let contact = me.contact_conversation();
         Ok(PeerAsker {
-            id: me.id.clone(),
             project: me.project.clone(),
             hive: is_hive(conn, cache, me)?,
             contact,
             writes: !contact && !crate::reduce::ask::reads_only_in(conn, &me.id)?,
-            assistant: ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread),
+            routine: crate::reduce::assistant::is_workspace_routine_thread(conn, me)?.then(|| Box::new(me.clone())),
         })
     }
 
     /// Whether it is a workspace routine's run (or under one) and `row` the
-    /// owner's assistant thread (`run::routine_kept_from_assistant`).
+    /// owner's assistant thread, or a thread that works for it
+    /// (`run::routine_kept_from_assistant`).
     fn kept_from_assistant(&self, conn: &Connection, row: &Thread) -> R<bool> {
-        if self.id == row.id || self.assistant.as_ref() != Some(&row.id) {
-            return Ok(false);
-        }
-        match ctx::get::<Thread>(conn, self.id.as_str())? {
-            Some(me) => crate::reduce::assistant::is_workspace_routine_thread(conn, &me),
-            None => Ok(false),
+        match &self.routine {
+            Some(me) if me.id != row.id => crate::reduce::assistant::is_assistants_beside(conn, me, row),
+            _ => Ok(false),
         }
     }
 }
@@ -665,7 +661,8 @@ pub(crate) fn peer_refusal(
 ) -> R<Option<Rejected>> {
     let refused = |why: &str| Ok(Some(Rejected::not_allowed(why)));
     // A workspace routine's run that sees the owner's assistant thread (a
-    // run of his own routine) asks it nothing: it hands over what it found.
+    // run of his own routine) asks it nothing, nor a thread that works for
+    // it: it hands over what it found.
     if let Some(asker) = asker {
         if asker.kept_from_assistant(conn, row)? {
             return refused(crate::reduce::run::WORKSPACE_ROUTINE_A2A_ONLY);
