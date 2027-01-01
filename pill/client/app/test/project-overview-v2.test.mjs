@@ -25,6 +25,9 @@ const step = (what) => console.log(`step: ${what}`);
 const LI = (id) => `.led li[data-row-id="${id}"]`;
 const GRIP = (id) => `${LI(id)} .led-grip`;
 const RANKED = `[...document.querySelectorAll('.led li[data-ranked]')].map((li) => li.dataset.rowId)`;
+// A list's whole length scrolled by a drag held at its edge: about 7 s, and with every CPU busy 17 to 33 s. A frame counts for
+// 50 ms at most (drag.ts, `edgeScroll`), so what a slow frame takes past that is lost to the scroll, not made up.
+const SELF_SCROLL_MS = 60_000;
 const READY = (n) => `document.querySelectorAll('.led li[data-ranked]').length === ${n}`;
 const WATCH = `(() => { const p = __pill.the(); if (p.__sent) return p.__sent.length = 0, true; const send = p.send.bind(p); p.__sent = []; p.send = (name, args, opts) => (name.startsWith('outcome.') && p.__sent.push([name, args]), send(name, args, opts)); return true; })()`;
 const SENT = `__pill.the().__sent.length`;
@@ -342,7 +345,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
       await sleep(200);
       const g3 = await point(app, GRIP(far)), edge = await app.run(`${body}.getBoundingClientRect().top + 6`);
       await finger(app, g3, { x: g3.x, y: edge }, { end: null, steps: 16 });
-      await app.until(`${body}.scrollTop === 0`, 15_000);
+      await app.until(`${body}.scrollTop === 0`, SELF_SCROLL_MS);
       await touch(app, "touchMove", { x: g3.x, y: edge - 2 });
       await sleep(80);
       await touch(app, "touchEnd", null);
@@ -357,7 +360,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
       if (small) await app.run(`(document.querySelector(${J(LI(down))}).scrollIntoView({ block: 'center' }), true)`), await sleep(200);
       const g6 = await point(app, GRIP(down)), foot = await app.run(`(document.querySelector('.u-dock')?.getBoundingClientRect().top + 30) || ${body}.getBoundingClientRect().bottom - 4`);
       await finger(app, g6, { x: g6.x, y: foot }, { end: null, steps: 16 });
-      await app.until(`${RANKED}.indexOf(${J(down)}) >= 39`, 30_000);
+      await app.until(`${RANKED}.indexOf(${J(down)}) >= 39`, SELF_SCROLL_MS);
       await touch(app, "touchEnd", null);
       await sleep(200);
       const went = (await app.run(RANKED)).indexOf(down);
