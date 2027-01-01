@@ -88,6 +88,11 @@ async function letGo(cmd, ms) {
   await sleep(Math.max(0, cmd.heldAt + ms - Date.now()));
   assert.equal(proxy.release("member.set_ui_prefs"), 1, "still held until now");
 }
+/** Every sample from the first at `at` or later that passes `test`: found in what the page took, so none is missed however late this process is told. */
+const since = (rows, at, test) => {
+  const first = rows.findIndex((r) => r.t >= at && test(r));
+  return first < 0 ? [] : rows.slice(first);
+};
 const brief = (rows) => J(rows.slice(0, 6));
 
 let app;
@@ -334,15 +339,16 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   await sampled(app, 8);
   await letGo(cmd, 600);
   await app.until(`${SW("Show settled threads")}.getAttribute('aria-checked') === 'false' && ${TOASTS}.length > 0`, 10_000);
-  const told = Date.now();
-  await sampled(app, 3, `r.t > ${told}`);
+  await sampled(app, 3, `r.t > ${Date.now()}`);
+  await sleep(300);
   let rows = await stopSamples(app);
   assert.ok(cmd.refusedAt - cmd.heldAt >= 580, `refused after ${cmd.refusedAt - cmd.heldAt}ms`);
   const waiting = rows.filter((r) => r.t > rows[0].t && r.t < cmd.refusedAt - 20);
   assert.ok(waiting.length >= 5, `sampled while it waited: ${waiting.length}`);
   assert.deepEqual(waiting.filter((r) => r.sw !== "true"), [], `off while it waited: ${brief(waiting)}`);
-  const back = rows.filter((r) => r.t > told);
-  assert.ok(back.length > 0 && back.every((r) => r.sw === "false"), `back on once refused: ${brief(back)}`);
+  const back = since(rows, cmd.refusedAt, (r) => r.sw === "false");
+  assert.ok(back.length >= 3, `sampled once it went back: ${brief(back)}`);
+  assert.deepEqual(back.filter((r) => r.sw !== "false"), [], `back once refused, and stays: ${brief(back)}`);
   assert.ok(rows.some((r) => r.toasts.length > 0), "the refusal is said");
   assert.equal((await kept())?.hide_settled_threads, true, "the hub never heard of it");
 
@@ -359,13 +365,15 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   await sampled(app, 2, `r.where === 'Cobalt' && r.snoozed && r.settled`);
   await letGo(off, 1200);
   await app.until(`${TOASTS}.length > 0 && !${SETTLED}`, 10_000);
-  const gone = Date.now();
-  await sampled(app, 3, `r.where === 'Cobalt' && r.snoozed && r.t > ${gone}`);
+  await sampled(app, 3, `r.where === 'Cobalt' && r.snoozed && r.t > ${Date.now()}`);
+  await sleep(300);
   rows = await stopSamples(app);
   const cobalt = rows.filter((r) => r.where === "Cobalt" && r.snoozed);
   assert.ok(cobalt.some((r) => r.settled && r.t < off.refusedAt), `shown while it waited: ${brief(cobalt)}`);
-  const after = cobalt.filter((r) => r.t > gone);
-  assert.ok(after.length > 0 && after.every((r) => !r.settled), `hidden again once refused: ${brief(after)}`);
+  const after = since(rows, off.refusedAt, (r) => r.where === "Cobalt" && r.snoozed && !r.settled);
+  assert.ok(after.length >= 3, `sampled once it went again: ${brief(after)}`);
+  const shown = after.filter((r) => r.where !== "Cobalt" || !r.snoozed || r.settled);
+  assert.deepEqual(shown, [], `hidden again once refused, and stays: ${brief(shown)}`);
   assert.deepEqual(await kept(), { hide_settled_outcomes: true, hide_settled_threads: true, hide_settled_discussions: true }, "the hub keeps all three");
 });
 

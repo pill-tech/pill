@@ -28,6 +28,9 @@ const setMsg = (v) => `(() => { const t = ${FIELD}; t.value = ${J(v)}; t.dispatc
 const caretEnd = `(() => { const t = ${FIELD}; t.focus(); const r = document.createRange(); r.selectNodeContents(t); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()`;
 const PNG = `(() => { const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0)); const t = ${FIELD}; t.focus(); const d = new DataTransfer(); d.items.add(new File([png], 'shot.png', { type: 'image/png' })); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`;
 
+/** The longest from Send to the composer seen clear: loose, for a page kept busy, yet far less than a wait for the hub. */
+const CLEARS_MS = 2_000;
+
 /** A tap with a finger at the middle of `sel`, as a phone's. */
 async function tap(app, sel) {
   const at = await app.until(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; const r = e.getBoundingClientRect(); return r.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : false; })()`);
@@ -39,19 +42,20 @@ async function tap(app, sel) {
  * Watches the thread for `marker`, every frame and on every change, from before Send: how many of its sent messages
  * hold it (drawn as sent or the transcript's), whether the Queued strip lists it, whether the composer is empty, and
  * whether any bubble shows what the agent alone is told. `samples` are eight, 150 ms apart, from the composer clearing
- * at Send; `sampled` waits for the last.
+ * at Send; `sampled` waits for the last. `clearedMs` is how long after Send (the form's submit) the composer was seen
+ * clear, by the page's own clock.
  */
 async function watch(app, marker) {
   await app.run(`(() => {
     const marker = ${J(marker)};
-    const w = { frames: 0, zeroAfterClear: 0, most: 0, queued: 0, leak: 0, samples: [], stop: false, cleared: false };
+    const w = { frames: 0, zeroAfterClear: 0, most: 0, queued: 0, leak: 0, samples: [], stop: false, cleared: false, clearedMs: null };
     window.__w = w;
     const look = () => {
       const mes = [...document.querySelectorAll('.th article.me')].filter((e) => e.textContent.includes(marker));
       const q = [...document.querySelectorAll('.qs .qt')].some((e) => e.textContent.includes(marker));
       const f = document.querySelector('.th #msg');
       const empty = !!f && !(f.value ?? '').trim();
-      if (empty && w.armed) w.cleared = true;
+      if (empty && w.armed && !w.cleared) { w.cleared = true; w.clearedMs = w.sentAt === undefined ? null : Math.round(performance.now() - w.sentAt); }
       if (w.cleared && mes.length + (q ? 1 : 0) === 0) w.zeroAfterClear++;
       w.most = Math.max(w.most, mes.length + (q ? 1 : 0));
       if (q) w.queued++;
@@ -65,14 +69,19 @@ async function watch(app, marker) {
     requestAnimationFrame(frame);
     w.arm = () => {
       w.armed = true;
+      document.addEventListener('submit', () => { w.sentAt ??= performance.now(); }, { capture: true, once: true });
       w.sampler = setInterval(() => { const s = look(); if (w.cleared && w.samples.push(s) === 8) clearInterval(w.sampler); }, 150);
     };
     return true;
   })()`);
+  const seen = () => app.run(`(() => { const w = window.__w; return { frames: w.frames, zeroAfterClear: w.zeroAfterClear, most: w.most, queued: w.queued, leak: w.leak, samples: w.samples, cleared: w.cleared, clearedMs: w.clearedMs, now: w.look() }; })()`);
   return {
     arm: () => app.run(`(window.__w.arm(), true)`),
-    sampled: () => app.until(`window.__w.samples.length === 8`, 15_000),
-    seen: () => app.run(`(() => { const w = window.__w; return { frames: w.frames, zeroAfterClear: w.zeroAfterClear, most: w.most, queued: w.queued, leak: w.leak, samples: w.samples, cleared: w.cleared, now: w.look() }; })()`),
+    sampled: () =>
+      app.until(`window.__w.samples.length === 8`, 15_000).catch(async (e) => {
+        throw new Error(`${e.message}: the composer never cleared at Send, or was not sampled: ${J(await seen())}`);
+      }),
+    seen,
     stop: () => app.run(`(() => { const w = window.__w; w.stop = true; clearInterval(w.sampler); w.observer.disconnect(); return true; })()`),
   };
 }
@@ -161,8 +170,7 @@ test("a delayed send of a PNG among formatted words on a phone: one pending bubb
   await w.sampled();
   assert.equal(cmd.forwardedAt, undefined, "still held once sampled");
   let seen = await w.seen();
-  assert.equal(seen.cleared, true, `the composer cleared at Send: ${J(seen)}`);
-  assert.equal(seen.samples.length, 8, J(seen));
+  assert.ok(seen.clearedMs !== null && seen.clearedMs < CLEARS_MS, `the composer cleared at Send: ${J(seen)}`);
   for (const [i, s] of seen.samples.entries()) {
     assert.equal(s.n, 1, `sample ${i}: one bubble while the hub's answer is on its way: ${J(seen)}`);
     assert.equal(s.pending, 1, `sample ${i}: drawn as sent: ${J(seen)}`);
@@ -184,7 +192,7 @@ test("a delayed send of a PNG among formatted words on a phone: one pending bubb
   await sleep(2_000);
   seen = await w.seen();
   await w.stop();
-  console.log(`delayed send: ${J({ frames: seen.frames, most: seen.most, zeroAfterClear: seen.zeroAfterClear, queued: seen.queued, leak: seen.leak })}`);
+  console.log(`delayed send: ${J({ clearedMs: seen.clearedMs, frames: seen.frames, most: seen.most, zeroAfterClear: seen.zeroAfterClear, queued: seen.queued, leak: seen.leak })}`);
   const why = await diagnose(thread);
   assert.equal(seen.zeroAfterClear, 0, `never the draft gone with nothing in the thread: ${J(seen)}`);
   assert.equal(seen.most, 1, `in one place at a time, never split or doubled: ${J(seen)} ${why}`);
@@ -254,7 +262,7 @@ test("a new thread's first message carrying a PNG, refused after a follow-up was
   await app.until(`document.querySelectorAll('#msg .ich[data-token-type=att]').length === 1`);
 
   step("Send: the thread opens at once, the message drawn as sent, its answer held");
-  proxy.hold("thread.send_attached", { delayMs: 4_000, refuse: { reason: "Held by the test" } });
+  proxy.hold("thread.send_attached", { refuse: { reason: "Held by the test" } });
   await app.run(`(document.querySelector('.comp').requestSubmit(), true)`);
   const PENDING = `[...document.querySelectorAll('.th article.me-snt')].filter((e) => e.textContent.includes(${J(marker)}))`;
   await app.until(`location.hash.includes('/t/') && ${PENDING}.length === 1`, 3_000);
@@ -265,9 +273,11 @@ test("a new thread's first message carrying a PNG, refused after a follow-up was
   await app.until(`!!${FIELD}`, 5_000);
   await app.run(setMsg(next));
   await app.run(`(document.querySelector('.th .comp').requestSubmit(), true)`);
-  await app.until(`(__pill.the().row('thread', ${J(thread)})?.queued ?? []).some((q) => q.text === ${J(next)}) || [...document.querySelectorAll('.th article.me')].some((e) => e.textContent.includes(${J(next)}))`, 5_000);
+  // The hub's own row or copy of it, not the page's: the refusal finds it there every time.
+  await app.until(`(__pill.the().row('thread', ${J(thread)})?.queued ?? []).some((q) => q.text === ${J(next)} && !q.local) || [...document.querySelectorAll('.th article.me[data-k]')].some((e) => e.textContent.includes(${J(next)}))`, 15_000);
 
   step("refused: its words back in the thread's own composer, and never again a bubble or a queued row of it");
+  assert.equal(proxy.release("thread.send_attached"), 1, "still held until the hub has the follow-up");
   await app.until(`${FIELD}?.value.includes(${J(marker)})`, 15_000).catch(async (e) => {
     throw new Error(`${e.message}: refused at ${refused.refusedAt}: ${J(await app.run(`({ hash: location.hash, msg: ${FIELD}?.value })`))} ${await diagnose(thread)}`);
   });
