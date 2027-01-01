@@ -3,8 +3,10 @@
 // all"; no Recommended group and no batch. A row is the ask and who raised it, with the answer its tick would send
 // (`rowAnswer.ts`), or grey words saying why nothing is ready. A row opens the ask; its tick answers it as it prints;
 // a drag across ticks answers every one it crosses, the access requests above them included (`inboxSweep.ts`), passing
-// over an ask that sends something out or cannot be undone ("One at a time"). A press on a tick counts only when its row
-// had been in its place for 400ms.
+// over an ask that sends something out or cannot be undone ("One at a time"). A press on a tick counts only once its row
+// had been in its place for a while: a moment after the member's own answer moved it, longer when it moved by itself. In a
+// window wide enough for the reading pane, the first thing that waits opens beside the list as the Inbox is come to
+// (`inboxVisit.ts`).
 
 import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { shownScreen } from "../shell/shownPlace";
@@ -14,7 +16,7 @@ import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
-import { usePage, useRow, useRowsLoaded } from "../sync";
+import { useListLoaded, usePage, useRow, useRowsLoaded } from "../sync";
 import type { PageHandle } from "../sync";
 import { go, phone, place } from "../route";
 import { ago, folded as foldOf } from "../kit/say";
@@ -32,6 +34,7 @@ import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
 import { answerOf, answerRows, answering, nameAsksWith } from "./answerRows";
 import { outsideOrDeleting } from "./quick";
+import { canRecallAnswer } from "./recall";
 import { CONNECT_ROW, CUA_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
 import { CARD_SAVE_ROW, UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
@@ -42,12 +45,14 @@ import { createInboxSweep, sweepableTick } from "./inboxSweep";
 import type { InboxSweep } from "./inboxSweep";
 import { createReflow } from "../shell/spatialTransition";
 import { keepListScroll } from "../shell/listScroll";
-import { SHOWN, forgetRow, groupsOf, isFolded, moved, nearestIn, queueIds, rememberNotices, rememberQueue, rowToFocus, rowsUnmeasured, setFold, showWhole, shownWhole } from "./focusQueue";
+import { SHOWN, advanced, forgetRow, groupsOf, isFolded, moved, nearestIn, queueIds, rememberNotices, rememberQueue, rowToFocus, rowsUnmeasured, setFold, showWhole, shownWhole } from "./focusQueue";
 import type { Group } from "./focusQueue";
 import { ProjectTag } from "./Provenance";
 import { fromChannel } from "./AskOrigin";
 import { listedNotice, listedNoticesHeld, noticeLead } from "./rowAnswer";
 import { openAsk, switchesBeside } from "./openAsk";
+import { mayOpenFirst, opensFirst, visitDecided } from "./inboxVisit";
+import { byHand } from "./byHand";
 import { clearReviewQueue, exitReviewQueue, isQueueActedOn, isReviewQueueActive, isReviewQueueCompleted, registerReviewQueueSource, reviewQueue, startReviewQueue } from "./reviewQueue";
 import { otherAnswer } from "./setupPush";
 import { ReviewQueueComplete } from "./ReviewQueueBar";
@@ -71,6 +76,7 @@ import { InboxScopePicker } from "./InboxScopePicker";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope, matchesInboxScope } from "./inboxScope";
 import type { InboxScopeId } from "./inboxScope";
 import { integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
+import { grantUndoable } from "../settings/integrations/grantLane";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
 import "./inbox-rows.css";
@@ -861,6 +867,12 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       const a = askAt().get(key);
       return !!a && (outsideOrDeleting(a) || neverSwept(a));
     },
+    final: (key) => {
+      const a = askAt().get(key);
+      if (!a) return requestAt().has(key) && !grantUndoable("grant_to_project", integrations.policiesLoaded() && integrations.profilesLoaded(), false);
+      const r = answerOf(a);
+      return r.ok && r.parts.some((p) => !canRecallAnswer(p.part, p.step.how === "draft" ? { kind: "yes" } : (p.step.value as Row)));
+    },
     says: (keys) => sweepWords(keys.map((k) => askAt().get(k)).map((a) => (a ? answerOf(a) : null))),
     approve: (keys) => {
       const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
@@ -893,11 +905,13 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     if (untrack(isReviewQueueCompleted)) clearReviewQueue();
   });
   // Where a session started with no asks given (the command bar, while this Inbox is drawn) reads them: this list's.
-  onSettled(() => registerReviewQueueSource((p) => (p === undefined || (p ?? null) === where ? untrack(waitIds) : [])));
+  onSettled(() => registerReviewQueueSource((p) => (p === undefined || (p ?? null) === where ? untrack(queueAll) : [])));
   /** The asks that wait: one just answered in a Quick review may still be listed for a moment, and waits for nobody. */
   const waitIds = () => order().filter((id) => !isQueueActedOn(id));
   const waits = () => waitIds().length;
-  const startQueue = () => void startReviewQueue(where, untrack(waitIds));
+  /** Everything there is to answer here, in the list's order: the access requests, then the asks. */
+  const queueAll = createMemo(() => [...requests().map((r) => r.id).filter((id) => !isQueueActedOn(id)), ...waitIds()], { equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) });
+  const startQueue = () => void startReviewQueue(where, untrack(queueAll));
   /** The cleared panel, for a session of this Inbox. */
   const cleared = () => {
     const q = reviewQueue();
@@ -1032,8 +1046,40 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   );
   onSettled(() => backToRow(untrack(saysClear) || !kept.back()));
   createEffect(
-    () => order(),
+    () => [...requests().map((r) => r.id), ...order()],
     (o) => rememberQueue(o),
+  );
+  // ---- The reading pane: the first thing that waits opens beside the list, once a visit (`inboxVisit.ts`) ----
+  onSettled(() => {
+    // Come to in a narrower window, the list is what was come to: widened later, nothing opens by itself.
+    if (untrack(phone) || !untrack(inboxWide) || isPopoutWindow()) return visitDecided(where);
+    if (!mayOpenFirst(where)) return;
+    // The member is on the list already: what opens is theirs to say.
+    const theirs = () => visitDecided(where);
+    window.addEventListener("pointerdown", theirs, true);
+    window.addEventListener("keydown", theirs, true);
+    return () => {
+      window.removeEventListener("pointerdown", theirs, true);
+      window.removeEventListener("keydown", theirs, true);
+    };
+  });
+  const asksHere = useListLoaded(() => ({ kind: "ask", where: { state: "open" }, limit: 1 }));
+  createEffect(
+    () => (inboxWide() && !phone() && !props.away && !openBeside() ? ([queueAll()[0] ?? "", asksHere() !== undefined] as const) : null),
+    (now) => {
+      if (!now || !opensFirst() || !mayOpenFirst(where) || untrack(isReviewQueueActive) || untrack(isReviewQueueCompleted)) return;
+      const [first, loaded] = now;
+      if (first) {
+        visitDecided(where);
+        // It opens by itself: a key or a press meant for the list waits before it counts there.
+        moved([`ask:${first}`]);
+        return void openAsk(first, { fromList: true });
+      }
+      // Read, and nothing waits: one that comes later is the member's to open. A beat, as the rows come just after the list.
+      if (!loaded) return;
+      const timer = setTimeout(() => visitDecided(where), 400);
+      return () => clearTimeout(timer);
+    },
   );
   // What J and K step through on a notice open beside the list (`NoticeView`).
   createEffect(
@@ -1165,7 +1211,11 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       }
       if (!first) {
         const shifted = [...now].filter(([aid, y]) => tops.get(aid) !== y).map(([aid]) => `row:${aid}`);
-        if (shifted.length) moved(shifted);
+        // Closed up over a row the member's own answer took, and nothing else came or went: their next tick is a moment
+        // away. Anything else (another device's answer, a new ask) moved them under the pointer by itself.
+        const went = [...tops.keys()].filter((id) => !now.has(id));
+        const mine = went.length > 0 && went.every((id) => byHand([id])) && [...now.keys()].every((id) => tops.has(id));
+        if (shifted.length) (mine ? advanced : moved)(shifted);
       }
       first = false;
       tops = now;
@@ -1253,10 +1303,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           </div>
           <SyncChromeStatus />
           <HistoryLink where={where} class="mh-hist" />
-          <Show when={waits() > 0}>
+          <Show when={queueAll().length > 0}>
             <button type="button" class="btn rq-go" onClick={startQueue}>
               {t("asks.queue.quick")}
-              <span class="num rq-cnt">{waits()}</span>
+              <span class="num rq-cnt">{queueAll().length}</span>
             </button>
           </Show>
         </div>
@@ -1277,7 +1327,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
                     answered={q().answered.length}
                     snoozed={q().snoozed.length}
                     dismissed={q().dismissed.length}
-                    waiting={waits()}
+                    waiting={queueAll().length}
                     notices={notices().length}
                     remote={q().remote}
                     alone={bare()}

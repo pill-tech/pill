@@ -2171,6 +2171,16 @@ export const PREDICT: Record<string, Predict> = {
     return [...[...drawn].map(([key, row]) => ({ kind: "ask", key, row })), ...answeredWakes(ctx, closed)];
   },
 
+  // An access request answered (`integration.resolve_access_request`): answered, it is no longer open, and leaves the copy
+  // at once, as an ask does. What the answer gives (the place's policy, a grant for the thread, other machines turned on) is
+  // the hub's to say: it holds the level to the profile's own and to what the integration offers. One not in the copy, or
+  // answered already, draws nothing; refused, it is there again.
+  "integration.resolve_access_request"(args, ctx) {
+    const id = str(obj(args).request);
+    const row = id ? ctx.get("integration_access_request", id) : undefined;
+    return id && row && row.state !== "answered" ? [{ kind: "integration_access_request", key: id, row: null }] : [];
+  },
+
   // The member's drafts on a deliverable sent as one batch (`deliverable.note_send_batch`): the thread it names is woken
   // with them at once, as the hub wakes it once the batch is sent (`hub/deliverables.rs::wake_for_notes`). Drawn from
   // the command's own words alone (the copy holds no deliverable or note rows): the notes it names (none named: every

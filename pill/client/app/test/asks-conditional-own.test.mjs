@@ -246,8 +246,9 @@ test("Journeys 2, 3 and 5: answered by the bar first, the secret stays, then or 
     assert.equal(await app.run(`${view(id)}.querySelectorAll('.akb').length`), 0, "no answer bar on an answered ask");
     assert.equal(await app.run(`${part(id, "extra")}.querySelector('.akv-na')?.textContent.trim() ?? ''`), "Not answered", "other optional questions read as they did");
     await press(app, save(p2));
-    await app.until(sent(p2), 20_000);
-    assert.ok(savedAs(app.hub, id, "tg-bar"));
+    await waitFor("saved", () => savedAs(app.hub, id, "tg-bar"));
+    // The last thing it asked for, from the list: on to the next, as any answer goes.
+    await app.until(`!location.hash.includes(${J(id)})`, 10_000);
 
     step("pressed while the bar's answer is still on its way: it waits for it, and saves");
     const quick = raise(app.hub, thread, "Telegram sign-in (both at once)", [secretPart("tg-both")]);
@@ -1214,7 +1215,8 @@ test("P2-2 and P2-3: Approve stays for the secret it brings in; Save secret neve
     assert.equal(await app.run(`location.hash.includes(${J(a)})`), true);
     await fillSecret(app, part(a, "p2"));
     await press(app, save(part(a, "p2")));
-    await app.until(sent(part(a, "p2")), 20_000);
+    await waitFor("saved", () => savedAs(app.hub, a, "tg-approve"));
+    await app.until(`!location.hash.includes(${J(a)})`, 10_000);
 
     for (const [what, first, more] of [
       ["a spend", { id: "p1", kind: "spend", vendor: "Telegram", item: "A business account", amount: 40000, currency: "USD", how_often: "once", recommended: "yes" }, {}],

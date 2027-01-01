@@ -60,11 +60,11 @@ const trail = (file) => {
 
 /** Screens, sheets and data the first screen never draws: a helper one of them holds belongs in a module of its own. */
 const LATER = [
-  "asks/AskCard.tsx", "asks/askMedia.ts", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "asks/cardApproval.ts", "asks/outwardDraft.ts", "asks/prPreflight.ts", "asks/preflightApproval.ts",
+  "asks/AskCard.tsx", "asks/askFoot.ts", "asks/askMedia.ts", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "asks/cardApproval.ts", "asks/outwardDraft.ts", "asks/prPreflight.ts", "asks/preflightApproval.ts",
   "asks/refusal.ts", "asks/secretLease.ts", "asks/secretNames.ts", "asks/secretWords.ts", "assistant/data.ts", "assistant/logic.ts", "attach/EntityHover.tsx", "attach/RefPicker.tsx", "attach/Sent.tsx", "chat/files.ts", "chat/group.ts", "craft/LaunchLayer.tsx", "craft/ReviewBar.tsx", "deliverables/library/bounds.ts", "deliverables/notes/noteAttachRegistry.tsx",
   "craft/ShipLayer.tsx", "deliverables/DeliverableOverlay.tsx", "deliverables/DeliverablePage.tsx", "deliverables/DeliverableView.tsx", "deliverables/adapters/index.ts",
   "deliverables/boot.ts", "deliverables/pullRequest/prTypes.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "files/explorer.ts", "files/filesReads.ts",
-  "hive/collisions.ts", "hive/provenance.ts", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "kit/permission.ts", "onboarding/Onboarding.tsx",
+  "hive/collisions.ts", "hive/provenance.ts", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "kit/permission.ts", "kit/toastFootPlace.ts", "onboarding/Onboarding.tsx",
   "onboarding/live.ts", "outcome/OutcomeFigures.tsx", "outcome/OutcomeLedger.tsx", "outcome/figures.ts", "outcome/order.ts", "outcome/useCounts.ts", "outcome/useFigures.ts", "outcome/useOutcomeOrder.ts", "project/NewProject.tsx", "project/NowBand.tsx", "project/ProjectOverview.tsx", "project/nowLists.ts", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Auth.tsx", "settings/authModel.ts", "settings/CaptureStatus.tsx",
   "settings/Devices.tsx", "settings/Form.tsx", "settings/Integrations.tsx", "settings/Overlay.tsx", "settings/Places.tsx", "settings/Reach.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
   "settings/integrations/roster.gen.ts", "settings/integrations/integrationSaid.ts", "settings/integrations/said/zh-CN.ts", "settings/integrations/said/zh-TW.ts", "settings/PlaceTargetPicker.tsx", "settings/targetReason.ts", "shell/AppImagePrompt.tsx", "shell/appImageShell.ts", "shell/desktopAppImage.ts", "shell/DesktopCountdown.tsx", "shell/HealthPanel.tsx", "shell/checks.ts", "shell/desktopCountdownClock.ts", "shell/fix.ts", "shell/whatsNewLogic.ts", "onboarding/data.ts", "onboarding/state.ts", "shell/MiniActivityPill.tsx", "shell/MoreSheet.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
@@ -148,6 +148,13 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
   const words = new Set(said.match(/[A-Za-z_][\w-]*/g));
   const starts = [...new Set([...said.matchAll(/([A-Za-z_][\w-]*-)\$\{/g)].map((m) => m[1]))];
+  // The thread's ask card (`.th .ask`): its class is a word said everywhere, so what draws one is read instead. None of them
+  // is on the first screen's path, and every one comes through `later`, which waits for these sheets.
+  const CARD = /:where\(\.th \.ask\)/;
+  const drawsCard = (code) => /\bclass=(?:"(?:[^"]*\s)?ask(?:\s[^"]*)?"|\{\{[^}]*\bask:|\{`(?:[^`]*\s)?ask[\s`$])/.test(code);
+  const cards = readdirSync(SRC, { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && drawsCard(readFileSync(join(SRC, f), "utf8")));
+  assert.deepEqual(cards.sort(), ["asks/AskCard.tsx", "asks/AskView.tsx", "asks/Questions.tsx"].map((f) => join(f)), "what draws an ask card: a new one is named here once it is off the first screen's path");
+  assert.deepEqual(cards.filter((f) => boot.has(join(SRC, f))).map((f) => trail(join(SRC, f))), [], "an ask card on the first screen: design/ask.css goes back among main.tsx's");
   const known = (c) => words.has(c) || starts.some((p) => c.startsWith(p));
   const page = readFileSync(join(APP, "index.html"), "utf8");
   const parts = (sel) => {
@@ -181,6 +188,14 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
   // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
   const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
+  // One said of its `@scope`'s own element asks for what the scope does.
+  const saidOf = (r) => {
+    const scope = r.parent.type === "atrule" && r.parent.name === "media" ? r.parent.parent : r.parent;
+    return (scope.name === "scope" ? r.selector.replaceAll(":scope", `:is${scope.params}`) : r.selector).replace(/\s+/g, " ");
+  };
+  const drawn = (r) => parts(saidOf(r)).some((p) => !CARD.test(p) && could(p));
+  // A rule nested in another draws only where that one does: `&` is what the rule round it matches.
+  const round = (r) => (!r.parent || r.parent.type === "root" ? [] : [...(r.parent.type === "rule" ? [r.parent] : []), ...round(r.parent)]);
   const met = [], limited = [];
   for (const sheet of late) {
     const css = postcss.parse(readFileSync(join(SRC, sheet), "utf8"));
@@ -188,10 +203,8 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
     css.walkAtRules("scope", (at) => void (/(?:^|\))\s*to\s*\(/i.test(at.params) && limited.push(`${sheet}: @scope ${at.params}`)));
     css.walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
-      // One said of its `@scope`'s own element asks for what the scope does.
-      const scope = r.parent.type === "atrule" && r.parent.name === "media" ? r.parent.parent : r.parent;
-      const sel = (scope.name === "scope" ? r.selector.replaceAll(":scope", `:is${scope.params}`) : r.selector).replace(/\s+/g, " ");
-      if (!FINE.test(sel) && parts(sel).some(could)) met.push(`${sheet}: ${sel}`);
+      const sel = saidOf(r);
+      if (!FINE.test(sel) && [r, ...round(r)].every(drawn)) met.push(`${sheet}: ${sel}`);
     });
   }
   assert.deepEqual(limited, [], "a late sheet's `@scope (…) to (…)`: say it with no end, or keep it in a sheet of main.tsx's");

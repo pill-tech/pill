@@ -68,7 +68,7 @@ describe("the rules", () => {
 
   test("Cmd/Ctrl+\\ from the column lands on the file's toggle while it is drawn, else on the strip", () => {
     const sidebar = code(read("shell/SidebarResize.tsx"));
-    assert.match(sidebar, /const DLV_TOGGLE = "\.app\.r27 > :is\(\.main, \.th:not\(\[data-parked\]\)\) \.dlv-sb-toggle";/);
+    assert.match(sidebar, /const DLV_TOGGLE = "\.app\.r27 > :is\(\.main, \.th\):not\(\[data-parked\]\) \.dlv-sb-toggle";/);
     assert.match(sidebar, /const toggle = document\.querySelector<HTMLElement>\(DLV_TOGGLE\);\s*if \(toggle && getComputedStyle\(toggle\)\.display !== "none" && toggle\.getClientRects\(\)\.length > 0\) toggle\.focus\(\);\s*else document\.querySelector<HTMLElement>\("\.sb-pull"\)\?\.focus\(\);/);
     assert.match(sidebar, /function fold\(\): void \{[\s\S]*?if \(lose\) focusAfterFold\(\);\s*\}/);
     // A pinned Deliverable never hands its bar the app's sidebar (canvas-focus-parity holds the same).

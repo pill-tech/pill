@@ -126,13 +126,13 @@ test("a note on a web page's element is kept on the page; one refused opens its 
   assert.doesNotMatch(add, /await /, "never waits on the hub with the box open");
   assert.match(add, /if \(!refused\) return void to\.onChanged\?\.\(\);/);
   // Refused while the view is still where notes go on that version, nothing else picked: its box again, its words, why.
-  assert.match(add, /if \(alive && !closed && ok\(\) && !picked\(\) && !picking\(\) && !props\.busy && samePageSink\(page, version\)\) \{\s*draft = \{ text, spoken: voice \};\s*setWhy\(refused\);\s*(\/\/.*\n\s*)*setPicked\(\{ \.\.\.p \}\);\s*return;\s*\}/);
+  assert.match(add, /if \(alive && !parked\(\) && !closed && ok\(\) && !picked\(\) && !picking\(\) && !props\.busy && samePageSink\(page, version\)\) \{\s*draft = \{ text, spoken: voice \};\s*setWhy\(refused\);\s*(\/\/.*\n\s*)*setPicked\(\{ \.\.\.p \}\);\s*return;\s*\}/);
   // Otherwise: kept in turn for the page, why said where the page is still on screen, and a toast with View to the ask.
   assert.match(add, /keepRefusedPageNote\(page, \{ picked: p, text, voice, why: refused, ask \}\);\s*(\/\/.*\n\s*)*if \(alive && !closed && !picked\(\) && !picking\(\) && !props\.busy && pageSink\(\)\?\.page === page\) setWhy\(refused\);/, "why said only while no other box is open (Minor 3)");
   assert.match(add, /toast\(\{\s*text: "Note not added",\s*subtitle: `“\$\{short\(text, 60\)\}” \$\{refused\}`,\s*tone: "fault",\s*actions: ask \? \[\{ label: "View", run: \(\) => openAsk\(ask, \{ under: null \}\) \}\] : undefined,\s*\}\);/);
   // Opened in turn wherever the page's notes go and nothing else is picked or being picked; Cancel clears why (drop).
   // Nor while its host's own note box is open (#48259 N2): `busy`, never two boxes at once.
-  assert.match(s, /return ps && ok\(\) && !gone\(\) && !picked\(\) && !picking\(\) && !props\.busy \? \{ page: ps\.page, ask: ps\.ask, rev \} : null;/);
+  assert.match(s, /return !parked\(\) && ps && ok\(\) && !gone\(\) && !picked\(\) && !picking\(\) && !props\.busy \? \{ page: ps\.page, ask: ps\.ask, rev \} : null;/);
   // Scoped by ask (#46831 residuals, as PageReview's own): coming free, the first kept whichever ask; staying free, a
   // note kept since opens only in a view of the ask it was written for, so another ask's view never takes it.
   assert.match(s, /const before = was;\s*was = free;\s*if \(!free \|\| closed\) return;\s*const stayed = before !== null && before\.page === free\.page && before\.ask === free\.ask;\s*if \(stayed && before\.rev === free\.rev\) return;/);
@@ -246,8 +246,8 @@ test("a page's whole-deliverable box and its web page's element box are never op
   assert.doesNotMatch(pr, /const viewBusy = \(\) => viewTools\(\)/);
   // The view hands its tools over on every mount, whatever it shows (an unreadable page, one gone), so none waits on it.
   assert.match(s, /\n {2}onSettled\(\(\) => \{\s*const api: HtmlViewApi = /);
-  assert.match(pr, /if \(alive && !pending\(\) && !viewBusy\(\) && canNote\(\) && chosen\(\) === undefined\) \{/);
-  assert.match(pr, /return canNote\(\) && chosen\(\) === undefined && !pending\(\) && !viewBusy\(\) && !viewHolds\(\) \? \{ page: props\.page, ask: props\.ask, rev \} : null;/);
+  assert.match(pr, /if \(alive && !parked\(\) && !pending\(\) && !viewBusy\(\) && canNote\(\) && chosen\(\) === undefined\) \{/);
+  assert.match(pr, /return !parked\(\) && canNote\(\) && chosen\(\) === undefined && !pending\(\) && !viewBusy\(\) && !viewHolds\(\) \? \{ page: props\.page, ask: props\.ask, rev \} : null;/);
   // Both coming free at once, each with a note kept: the view's opens first, the host's waits its turn.
   assert.match(pr, /import \{ hasRefusedPageNote, refusedPageRev \} from "\.\.\/viz\/refusedPageNotes";/);
   assert.match(pr, /const viewHolds = \(\) => \{\s*refusedPageRev\(\);\s*return viewDrawn\(\) && viewTakes\(\) && hasRefusedPageNote\(props\.page\);\s*\};/);
@@ -278,8 +278,8 @@ test("a view that takes no kept note (gone, never started, or its page unreadabl
   // The view: a page it cannot draw takes no kept note (its box would never be drawn, the note lost and the view busy
   // for good), opens no refused one again, and picks nothing.
   const take = /let was: \{ page: string; ask: string \| undefined; rev: number \} \| null = null;\s*createEffect\(([\s\S]*?)\n {2}\);/.exec(s)?.[1] ?? "";
-  assert.match(take, /return ps && ok\(\) && !gone\(\)/);
-  assert.match(s, /if \(alive && !closed && ok\(\) && !picked\(\)/);
+  assert.match(take, /return !parked\(\) && ps && ok\(\) && !gone\(\)/);
+  assert.match(s, /if \(alive && !parked\(\) && !closed && ok\(\) && !picked\(\)/);
   assert.match(s, /if \(closed \|\| \(on && \(props\.busy \|\| !ok\(\)\)\)\) return;/);
   // A view's page with no html is one it cannot draw (`readView`), and is shown as words, never a frame.
   const V = await load("viz/view");

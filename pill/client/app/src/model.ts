@@ -15,6 +15,8 @@ import { terminalOwnerBy } from "./terminal/offered";
 import type { Seen } from "./seen";
 import { reviewQueueHasActed, syncReviewQueueRejoin } from "./asks/reviewQueue";
 import { registerQuickReviewPaletteCommand } from "./asks/reviewQueuePalette";
+import { isLeaving } from "./asks/leaving";
+import { integrationRows } from "./settings/integrations/rows";
 
 export interface Model {
   projects: Accessor<Row[]>;
@@ -61,7 +63,8 @@ export function makeModel(): Model {
   // Newest to reach the member first (`surfaced_at`: raised to them, passed on by Hive, released as its project
   // resumed, opened again), then by when it was raised (a row an older hub wrote has no `surfaced_at`).
   const raw = useRows("ask", () => ({ kind: "ask", where: { state: "open" }, order: [{ field: "surfaced_at", desc: true }, { field: "raised.at", desc: true }, { field: "created_rev", desc: true }] }));
-  const open = createMemo(() => raw().filter(asksMember));
+  // Nor one whose answer the member just gave, still on its way to be sent (`asks/leaving.ts`).
+  const open = createMemo(() => raw().filter((a) => asksMember(a) && !isLeaving(str(a.id))));
   const threadKeys = createMemo(() => [...new Set(open().map((a) => str(a.thread)).filter(Boolean))], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const threadRows = useRowsOf("thread", threadKeys);
   const askThreads = createMemo(() => new Map(threadRows().map((t) => [str(t.id), t])));
@@ -109,11 +112,11 @@ export function makeModel(): Model {
   );
   const seen = makeSeen();
   // Quick review in the ⌘K palette, from any screen: its count read from these asks as the palette draws.
-  onCleanup(registerQuickReviewPaletteCommand({ asks, askThreads, projectOf }));
+  onCleanup(registerQuickReviewPaletteCommand({ asks, askThreads, projectOf, requests: () => integrationRows().requests() as unknown as Row[] }));
   // An ask a running Quick review acted on that waits again (a snooze undone or woken, an answer taken back): back in
   // the session's order and counter. The asks read only while the session has acted on any.
   createEffect(
-    () => (reviewQueueHasActed() ? new Set(asks().map((a) => str(a.id))) : null),
+    () => (reviewQueueHasActed() ? new Set([...asks().map((a) => str(a.id)), ...integrationRows().requests().map((r) => r.id)]) : null),
     (live) => {
       syncReviewQueueRejoin(live ?? new Set());
     },

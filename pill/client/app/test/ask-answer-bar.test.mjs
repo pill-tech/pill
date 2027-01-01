@@ -164,13 +164,18 @@ for (const cell of CELLS.filter((c) => !c.phone)) {
         await app.until(`!!${paneOf(id)}?.querySelector(${J(`${BAR} button, ${SECRET_BAR} button`)})`, 15_000);
         const p = await dismissed(app, press, id);
         const at = `${cell.name} ${which}: ${J(p)}`;
-        console.log(`leaves ${at}`);
-        assert.ok(p.live && p.left, `a picture of it leaves: ${at}`);
+        console.log(`goes on ${at}`);
+        assert.equal(p.copies, 0, `one ask in the page, never a copy of the last: ${at}`);
+        if (left === 1) continue;
+        assert.ok(p.now, `the next is there: ${at}`);
+        // A long ask's scrollbar takes its room and a short one has none: the column is in the middle of what is left.
+        const room = Math.abs(p.was.gutter - p.now.gutter), middleOf = (x, gutter) => (x.l + x.r + gutter) / 2;
         for (const part of ["head", "body", "bar"]) {
-          const [a, b] = [p.live[part], p.left[part]];
-          assert.ok(a && b && near(a.l, b.l) && near(a.r, b.r), `its ${part} as wide, and where it stood: ${at}`);
-          if (part !== "bar") assert.ok(near(a.t, b.t), `its ${part} as high as it stood: ${at}`);
+          const [a, b] = [p.was[part], p.now[part]];
+          assert.ok(a && b && near(a.l, b.l, 1 + room / 2) && near(a.r, b.r, 1 + room), `the next's ${part} as wide, and where the last's stood: ${at}`);
+          assert.ok(near(middleOf(a, p.was.gutter), middleOf(b, p.now.gutter)), `the next's ${part} on the same middle: ${at}`);
         }
+        assert.ok(near(p.was.head.t, p.now.head.t), `its head as high: ${at}`);
       }
     } finally {
       await app.close();

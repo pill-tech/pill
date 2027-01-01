@@ -559,16 +559,17 @@ test("the keys' hint on a notice beside the list is an ask's own, and comes and 
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     await app.until(`[${[...asks, one, two, three].map(ROW).join(", ")}].every(Boolean)`, 20_000);
 
-    // The hint as drawn: its words, its type, and where it stands in the head. An ask's says A Answer too, and has its
-    // stepper after it; a notice has nothing to answer.
+    // The hint as drawn: its words, its type, and where it stands in the head. An ask's says every key it
+    // takes (Enter, S, N, the arrows, Esc); a notice has nothing to answer.
     const hint = (id) => `(() => {
-      const nav = ${VIEW(id)}?.querySelector('.akv-nav'), k = nav?.querySelector('.akv-kh');
+      const nav = ${VIEW(id)}?.querySelector('.akv-nav'), k = nav?.querySelector('.akv-end > :is(.akv-kh, .rq-kh)');
       if (!k || !k.getClientRects().length) return null;
       const s = getComputedStyle(k), c = getComputedStyle(k.querySelector('kbd')), n = nav.getBoundingClientRect(), r = k.getBoundingClientRect(), x = nav.querySelector('.akv-x').getBoundingClientRect();
       return { words: k.textContent.replace(/\\s+/g, ' ').trim(), type: [s.fontSize, s.fontWeight, s.color, c.fontSize, c.fontWeight, c.color, c.borderRadius, c.height], end: Math.round(n.right - r.right), off: Math.round(Math.abs((r.top + r.bottom - x.top - x.bottom) / 2)) };
     })()`;
     await app.run(`${FACE(asks[0])}.click()`);
-    await app.until(`!!${hint(asks[0])}`, 15_000);
+    // Its answers are drawn a moment after its head, and Enter is said once they are.
+    await app.until(`!!${hint(asks[0])}?.words.includes('Enter Answer')`, 15_000);
     const asked = await app.run(hint(asks[0]));
     const title = (id) => `(() => { const h = ${VIEW(id)}.querySelector('h1.akv-t'), s = getComputedStyle(h); return [s.fontSize, s.fontWeight, s.lineHeight, s.letterSpacing, Math.round(h.getBoundingClientRect().top)]; })()`;
     const askTitle = await app.run(title(asks[0]));
@@ -577,7 +578,7 @@ test("the keys' hint on a notice beside the list is an ask's own, and comes and 
     await app.until(`!!${hint(two)}`, 15_000);
     const told = await app.run(hint(two));
     assert.deepEqual([told.words, told.type, told.end], ["J K Move", asked.type, 0], `an ask's hint, at the head's end: ${J({ asked, told })}`);
-    assert.ok(asked.words.startsWith("J K Move") && told.off <= 1, `on Close's line: ${J({ asked, told })}`);
+    assert.ok(asked.words.includes("← → Move") && asked.words.includes("Enter Answer") && told.off <= 1, `on Close's line: ${J({ asked, told })}`);
     // The title reads as an ask's does, on the same line of the pane, and its time as its row's.
     assert.deepEqual(await app.run(title(two)), askTitle, "whatever the pointer: Close is a finger's size where the stepper is");
     assert.equal(await app.run(`${VIEW(two)}.querySelector('.akv-m > .akv-fact:last-of-type > bdi').textContent`), await app.run(`${ROW(two)}.querySelector('.akr-at').textContent`));
@@ -624,7 +625,6 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
     const order = await app.run(`[...document.querySelectorAll('.main.akn li[data-ask-id]')].map((l) => l.dataset.askId)`);
     assert.equal(order[2], other, `the newest first, the other thread's last: ${J(order)}`);
     const label = (id) => `${VIEW(id)}?.querySelector('.akv-sz')?.getAttribute('aria-label')`;
-    const under = [];
     const menu = async (id, pick) => {
       await app.until(`!!${VIEW(id)}?.querySelector('.akv-sz')`, 15_000);
       // The ask has taken the focus it takes as it opens, and a toast that stepped aside for the last menu is back: what
@@ -633,18 +633,9 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
       // go while the deck is still unseen, and the press then meets a toast that was not there when looked for.
       await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])') && !document.querySelector('.u-toast-stack')?.getAnimations().length`, 10_000);
       const at = await app.run(`(() => { const b = ${VIEW(id)}.querySelector('.akv-sz'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return { x, y, clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
-      if (at.clear) {
-        for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
-      } else {
-        // The last snooze's toast stands in the corner, over the title's row: opened from the keyboard, as it is reached
-        // while the toast is up (as test/instant-asks.test.mjs opens More). Nothing else may stand there.
-        assert.ok(at.toast, `only a toast over Snooze: ${J(at)}`);
-        under.push(id);
-        await app.run(`(${VIEW(id)}.querySelector('.akv-sz').focus(), true)`);
-        const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-        await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
-        await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
-      }
+      // The last snooze's toast is at the ask's foot (kit/toastFoot.ts), so the next one is pressed with it up.
+      assert.ok(at.clear, `nothing over Snooze: ${J(at)}`);
+      for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
       await app.until(`!!document.querySelector('.snz .mi')`, 5_000).catch(async (e) => {
         const now = await app.run(`(() => { const b = ${VIEW(id)}?.querySelector('.akv-sz'), r = b?.getBoundingClientRect(), e = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), d = document.activeElement, s = document.querySelector('.u-toast-stack'); return { snooze: r && [r.left, r.top, r.width, r.height], open: b?.getAttribute('aria-expanded'), over: e && e.tagName + '.' + e.getAttribute('class'), focus: d && d.tagName + '.' + d.getAttribute('class'), stack: s && { ...s.dataset }, toasts: [...document.querySelectorAll('.u-toast-item')].map((t) => [t.textContent.slice(0, 60), 'leaving' in t.dataset]), hash: location.hash }; })()`);
         throw new Error(`${e.message}: ${J({ id, at, now })}`);
@@ -658,12 +649,11 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
     await app.run(`${FACE(order[0])}.click()`);
     await app.until(`${label(order[0])} === 'Snooze'`, 15_000);
     await menu(order[0], preset);
-    assert.deepEqual(under, [], "nothing over the first one's Snooze");
     await app.until(`!!${VIEW(other)}?.querySelector('.akv-x') && !${VIEW(order[0])} && ${ROW(other)}?.classList.contains('akr-op')`, 10_000);
     await shot(app, "snooze-next");
-    // The last one: the list alone.
+    // The last one, with the first's toast still up, in its answer bar: the list alone.
+    await app.until(`document.querySelector('.u-toast-item[data-toast^="snooze:"]:not([data-leaving])')?.dataset.dock === 'bar'`, 5_000);
     await menu(other, preset);
-    assert.deepEqual(under, [other], "the first snooze's toast stands over the next ask's Snooze");
     await app.until(`!document.querySelector('.main.akv') && !!${LIST}`, 10_000);
 
     // Opened from Snoozed: it says until when, another time keeps it open, and Unsnooze brings it back in place.

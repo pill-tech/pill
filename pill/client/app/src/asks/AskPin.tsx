@@ -20,12 +20,12 @@ import { Portal, type JSX } from "@solidjs/web";
 import { hasFeature } from "../features";
 import { FileTabs } from "./FileTabs";
 import { expandedFile } from "./askExpand";
-import { link, status } from "../sync";
+import { lineReady, link, status } from "../sync";
 import { phone } from "../route";
 import { toast } from "../kit/Toast";
 import { listAllNotes, onDeliverableChanged, readPins, sendDeliverableCommand } from "../deliverables/hubBridge";
 import { DeliverableView, type DeliverableLoaded } from "../deliverables/DeliverableView";
-import { repliesNamedSince, repliesToSend, takeBatchReplies } from "../deliverables/replyQueue";
+import { queuedReplies, repliesNamedSince, repliesToSend, takeBatchReplies } from "../deliverables/replyQueue";
 import { dropGoneReplies } from "../deliverables/goneReplies";
 import { readStartFacts } from "../deliverables/readStartFacts";
 import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
@@ -41,7 +41,11 @@ import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
+import { hubMap } from "../shell/hubMap";
+import { afterHandOver } from "../kit/handoff";
 import { useParked, whileShown } from "../thread/parked";
+import { keepPins, pinsKeyOf, warmPins } from "./askWarm";
+import type { Ahead } from "./sendRow";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 
@@ -59,6 +63,22 @@ const comparedKey = (ask: string, deliverable: string, head: string | null | und
  * or Compare opened); `prompted`, What changes? opened first. Only true sends the answer, and only false is a refusal.
  */
 export type CarryEnd = boolean | "prompted";
+
+/**
+ * What an answer carries, as the ask's screen runs it (`onCarry`). `run`: all of it, waited for before the answer goes.
+ * `clean`: for an answer that carries nothing the member wrote or changed on the files and that names the revision they
+ * looked at: what is left to do ahead of it (the pins read again, for a yes), to run behind the screen, which moves on at
+ * once (`answerBehind`); null when there is anything to carry, or to wait for, or to look at first: `run` it is.
+ */
+export interface AnswerCarry {
+  run: (verdict: "yes" | "no" | null) => Promise<CarryEnd>;
+  clean: (verdict: "yes" | "no" | null) => Ahead | null;
+}
+
+/** The asks whose yes was stopped behind the screen by a file someone else changed: Compare opens as they come back. */
+const compareNext = hubMap<string>();
+/** Whether `ask` opens in Compare as it comes back, which covers its bar. */
+export const comparesNext = (ask: string): boolean => compareNext.get(ask) !== undefined;
 
 export function AskPin(props: {
   ask: string;
@@ -80,7 +100,7 @@ export function AskPin(props: {
    * Hands the ask's screen what an answer carries: run it once the answer is ready to go, before it is sent. It
    * resolves how that ended (`CarryEnd`); the answer is sent only on true.
    */
-  onCarry?: (carry: ((verdict: "yes" | "no" | null) => Promise<CarryEnd>) | null) => void;
+  onCarry?: (carry: AnswerCarry | null) => void;
   /** The member's notes elsewhere on the ask that go with the answer (a page's, Review's): counted in Send notes (N). */
   extraNotes?: number;
   /** Hands the ask's screen how many notes and replies wait on the pinned files, for its own answer bar. */
@@ -110,7 +130,14 @@ export function AskPin(props: {
   /** The revision of the ask's last pin (`pins_rev`): when it moves, the pins are read again, those shown kept meanwhile. */
   pinsRev?: number;
 }): JSX.Element {
-  const [pins, setPins] = createSignal<readonly DeliverablePinRecord[]>([], { ownedWrite: true });
+  /** The ask is drawn ahead of being opened, out of sight (`AskPanes.tsx`): its files' list is read, no file is drawn yet. */
+  const parked = useParked();
+  const [opened, setOpened] = createSignal(!untrack(parked), { ownedWrite: true });
+  // Handed on to from an answer, its words and answers come first: the files are drawn once those have been painted.
+  createEffect(parked, (away) => (away || untrack(opened) ? undefined : afterHandOver(() => setOpened(true))));
+  // What was read ahead of opening it (`askWarm.ts`), drawn on the first frame and read again behind it.
+  const ahead = untrack(() => warmPins(props.ask, pinsKeyOf(props.pinnedCount, props.pinsRev, props.askRev)));
+  const [pins, setPins] = createSignal<readonly DeliverablePinRecord[]>(ahead?.deliverables ?? [], { ownedWrite: true });
   const [loaded, setLoaded] = createSignal<ReadonlyMap<string, DeliverableLoaded>>(new Map(), { ownedWrite: true });
   const [seen, setSeen] = createSignal<ReadonlySet<string>>(new Set([...compared].filter((k) => k.startsWith(`${props.ask}|`))), { ownedWrite: true });
   /** The pin open over the window (Expanded or Compare), by deliverable, and how. */
@@ -168,7 +195,7 @@ export function AskPin(props: {
    * The ask whose pins were read at least once. A read again that fails (offline, the line dropped on a tab switch)
    * keeps what that read said: the ask's screen never draws its own answer bar under the pinned file's meanwhile.
    */
-  let readFor: string | null = null;
+  let readFor: string | null = ahead ? untrack(() => props.ask) : null;
   /**
    * A read of the pins is under way; the newest one failed with none read for this ask; it outlasted `PINS_SLOW_MS`.
    * Under way from the start (the read below runs on mount), so a count already synced draws the place on frame 0.
@@ -189,12 +216,12 @@ export function AskPin(props: {
    * its own reads. A row with no count (an older hub's) has no `pins_rev` either: its own revision then says a pin
    * moved. An effect that read `askRev` itself would read the pins again on every write of the row, moved or not.
    */
-  const pinsKey = createMemo(() => (props.pinnedCount === undefined ? `row|${props.askRev ?? ""}` : `${props.pinsRev ?? 0}|${props.pinnedCount}`));
+  const pinsKey = createMemo(() => pinsKeyOf(props.pinnedCount, props.pinsRev, props.askRev));
   // Read on the ask, the line, a save here, Try again, and a pin that lands while the ask is open (`pins_rev`, pushed by
   // sync with the ask's row): the files shown stay while they are read again, never swapped back to their place.
   createEffect(
     () => [props.ask, link(), again(), pinsKey(), retried()] as const,
-    ([ask]) => {
+    ([ask, , , key]) => {
       const asked = ++pinsAsked;
       // Another ask's files are never shown under this one while its own are read.
       if (readFor !== null && readFor !== ask) {
@@ -212,6 +239,7 @@ export function AskPin(props: {
           clearTimeout(timer);
           readFor = ask;
           takePins(r.deliverables ?? []);
+          keepPins(ask, key, r);
           setReading(false);
           setRetrying(false);
         },
@@ -485,10 +513,71 @@ export function AskPin(props: {
       return false;
     }
   };
+  /**
+   * An answer with nothing of the member's on the files, given on the revisions they were shown (`AnswerCarry.clean`): what is
+   * ahead of it, read here as it is pressed, since the screen is gone by the time it runs. For a yes the pins are read
+   * again and each file must still be at the head shown, as `confirmYes` holds; a file not drawn yet is read for drafts or
+   * edits left on it before, which then go ahead of the answer in its review, as `carry` sends them. The hub hears the
+   * review first, then the answer. A yes that may not go says why; a file changed by someone else opens in Compare as the
+   * ask comes back.
+   */
+  const clean = (verdict: "yes" | "no" | null): Ahead | null => {
+    const ask = props.ask;
+    const list = pins();
+    // The files are known, the line is up, and nothing is written, saved or waiting on any of them.
+    if (readFor !== ask || !list.length || !lineReady()) return null;
+    if (totalNotes() > 0 || list.some((p) => queuedReplies(p.deliverable).size > 0)) return null;
+    if (pinsUnsaved(list.map((p) => saves.get(p.deliverable))) || list.some((p) => !!loaded().get(p.deliverable)?.edits)) return null;
+    // Nothing moved under the pins: a revision to name, or to compare first, is `carry`'s.
+    if (list.some((p) => modelOf(p).state !== "fresh")) return null;
+    const shown = new Map(list.map((p) => [p.deliverable, headOf(p)] as const));
+    const files = new Map(loaded());
+    const unread = list.map((p) => p.deliverable).filter((id) => !files.has(id));
+    const member = me();
+    // Taken back with Undo while a read is out (`aborted`): nothing of it goes, not the review, and nothing is kept for it.
+    return async (aborted) => {
+      if (verdict === "yes") {
+        let fresh: readonly DeliverablePinRecord[];
+        try {
+          fresh = (await readPins({ ask })).deliverables ?? [];
+        } catch {
+          return aborted() ? null : t("asks.pin.couldntCheck");
+        }
+        if (aborted()) return null;
+        const now = fresh.map((p) => ({ pin: p, live: livePinOf(p, files.get(p.deliverable), member) }));
+        const lead = now.map((x) => ({ deliverable: x.pin.deliverable, model: askPinModel({ pin: x.live.pin, me: member, edits: x.live.edits }) })).sort((a, b) => Number(b.model.state === "stale") - Number(a.model.state === "stale"))[0] ?? null;
+        const stop = approvalCheck({ shown, fresh: now.map((x) => ({ deliverable: x.pin.deliverable, head: x.live.pin.head_revision ?? x.pin.revision ?? null })), lead });
+        if (stop) {
+          if (stop.compare) compareNext.set(ask, stop.deliverable);
+          return t("asks.pin.changed");
+        }
+      }
+      if (!unread.length) return null;
+      const left = [...(await pinCarries(unread, () => undefined, (id) => readStartFacts(id, undefined, false))).values()];
+      if (aborted()) return null;
+      const drafts = left.flatMap((f) => [...f.draftIds]);
+      const edits = left.some((f) => f.edits);
+      if (drafts.length || edits) await sendDeliverableCommand("deliverable.answer_review", { ask, attached_note_ids: drafts, ...(edits ? { return_edits: true } : {}) });
+      return null;
+    };
+  };
   createEffect(
     () => pins().length > 0,
     (any) => {
-      props.onCarry?.(any ? carry : null);
+      props.onCarry?.(any ? { run: carry, clean } : null);
+    },
+  );
+  // Back after its yes was stopped behind the screen: the file that changed opens in Compare once it is drawn.
+  createEffect(
+    () => (opened() && !parked() && props.answerable ? pins() : null),
+    (list) => {
+      const id = list ? compareNext.get(props.ask) : undefined;
+      const p = id ? list!.find((x) => x.deliverable === id) : undefined;
+      if (!p) return;
+      // Only once the pins read say it moved: the list read ahead may still be the one it was pressed on.
+      if (askPinModel({ pin: livePinOf(p, untrack(loaded).get(p.deliverable), me()).pin, me: me() }).state !== "stale") return;
+      compareNext.delete(props.ask);
+      queueMicrotask(() => compare(p));
     },
   );
 
@@ -714,7 +803,7 @@ export function AskPin(props: {
         <Show when={tabbed()}>
           <FileTabs files={pins().map((p) => ({ id: p.deliverable, name: p.name, media: p.media_type }))} at={at()} label={t("asks.files")} panel={panel} onPick={setTab} />
         </Show>
-        <For each={pins().map((p) => p.deliverable)}>
+        <For each={opened() ? pins().map((p) => p.deliverable) : []}>
           {(id) => (
             <Show when={pins().find((p) => p.deliverable === id)}>
               {(p) => (

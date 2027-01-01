@@ -15,13 +15,17 @@
 // in a sandbox, for an integration whose owner turned "Other machines and sandboxes" off, the facts say so ("Other
 // machines: Off, Mac Studio only"), and the switch beside them turns it on with the grant, in one write (`enable_proxy`).
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { createMenuController } from "@ui-sdk/solid/menu";
 import { Btn, Toggle, toast } from "../../kit";
+import { dismissToast } from "../../kit/Toast";
+import { arriveFrom, handOff, handingOver } from "../../kit/handoff";
+import { hapticNotify } from "../../platform/haptics";
 import { Ic, cap } from "../../ui";
 import { ago } from "../../kit/say";
-import { goBack, hashOf, openThread, phone, previousPlace, settingsAt } from "../../route";
+import { goBack, hashOf, openThread, phone, place, previousPlace, settingsAt } from "../../route";
 import { climb, type Crumb } from "../../shell/breadcrumbs";
 import { ScreenTrail } from "../../shell/ScreenTrail";
 import { trailThread } from "../../shell/useTrail";
@@ -31,29 +35,40 @@ import { Options } from "../../asks/Options";
 import { sameContent } from "../../asks/sameContent";
 import { AskOrigin } from "../../asks/AskOrigin";
 import { ProjectTag } from "../../asks/Provenance";
-import { keepPlace, placeOf } from "../../asks/keepPlace";
+import { cameBackAt, comesBackAt, keepPlace, placeOf } from "../../asks/keepPlace";
 import { provenance } from "../../asks/lead";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
-import { escapeTaken } from "../../asks/PinFrame";
+import { KEEP_LIVE, escapeTaken } from "../../asks/PinFrame";
+import { QueueSteps, ReviewQueueBar, ReviewQueueKeys } from "../../asks/ReviewQueueBar";
+import { leftAsk } from "../../asks/cleared";
+import { advanced, clickStart, moved, nextOpen, openedFromList, pressCounts, pressSettled, pressTime, rememberQueue } from "../../asks/focusQueue";
+import { inboxOrder, parkedAs, readyNext } from "../../asks/inboxOrder";
+import { RQ_ARROWS, RQ_CONTROLS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, recordQueueAction, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "../../asks/reviewQueue";
+import { isPopoutWindow } from "../../shell/popout";
+import { useParked, whileShown } from "../../thread/parked";
 import { inboxBeside, inboxWide } from "../../shell/inboxSplit";
 import { shownScreen } from "../../shell/shownPlace";
-import { matchesInboxScope } from "../../asks/inboxScope";
+import { inboxScopeOf, matchesInboxScope } from "../../asks/inboxScope";
 import type { InboxScopeId } from "../../asks/inboxScope";
 import { sweepableTick } from "../../asks/inboxSweep";
 import type { InboxSweep } from "../../asks/inboxSweep";
 import { reqKey } from "../../asks/sweepApprove";
+import { isLeaving, leave, stay } from "../../asks/leaving";
 import { plainWords } from "../../shell/refusals";
-import { connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, resolveAccessRequest, revokeOnce, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
+import { connectionOf, fetchAccessRequest, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, requestLeft, resolveAccessRequest, revokeOnce, rowsToFollow, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
 import { connectedAs, levelWord, machineIn, namedEntry, offeredLevels, ownLabel, placeKey, policyFor, profileMachine, profileShown, settingsPathOf } from "./catalog";
 import { UNHEARD_HOST, entryLetsIn, hostsOf, othersCannot, othersGate } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { grantsOf, wholeOf } from "./AccessSheet";
+import { grantUndoable, inLane, policyWithout } from "./grantLane";
+import { hubMap } from "../../shell/hubMap";
 import { openIntegrations } from "./launch";
 import { runsWhere } from "./ThreadSuggestCard";
 import type { AccessDecision, AccessPolicyRow, AccessRequestRow, Entry, Level, Machine, Place, ProfileRow } from "./types";
 import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
+import "../../i18n/catalogs/en/asks";
 import { t } from "../../i18n/t";
 import { colon, factComma, nameComma } from "../commas";
 import { factGap } from "../../i18n/join";
@@ -187,7 +202,7 @@ export const isOpen = (r: Pick<AccessRequestRow, "state">): boolean => (r.state 
  *  or a project's in theirs. */
 export function inboxRequests(rows: readonly AccessRequestRow[], where: InboxScopeId): AccessRequestRow[] {
   const pid = (r: AccessRequestRow) => (r.place?.kind === "project" ? r.place.project : "");
-  return rows.filter((r) => isOpen(r) && matchesInboxScope(pid(r), where));
+  return rows.filter((r) => isOpen(r) && !isLeaving(r.id) && matchesInboxScope(pid(r), where));
 }
 
 // ------------------------------------------------------------------ one request, read
@@ -262,22 +277,53 @@ const SEND_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntSendAns
 /** Said when an Undo is refused: the answer stands. */
 const UNDO_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntUndoTryAgain");
 
-/** Writes a place's access to an integration as it was (`was`) before a grant. */
-function putBack(r: AccessRequestRow, e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[]) {
-  const offered = e ? offeredLevels(e) : [];
-  return setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(was, offered), profiles: grantsOf(was, offered, profiles) });
+/** The writes to one place's access to one integration go one after the other (`grantLane.ts`). */
+const laneOf = (r: Pick<AccessRequestRow, "place" | "integration_id">): string => `${placeKey(r.place)}/${r.integration_id}`;
+
+/** What `r`'s place may use of its integration as the copy has it now, everything told of it so far read in. */
+function policyNow(rows: GrantContext["rows"], r: AccessRequestRow): AccessPolicyRow | undefined {
+  flush();
+  return policyFor(rows.policies(), r.place, r.integration_id);
+}
+
+/**
+ * Takes grants to one place back, in their lane: its access as it is by then, less what each of them gave (`was`: what the
+ * place had before the first). What was granted there since stays.
+ */
+function putBack(asked: readonly AccessRequestRow[], e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], rows: GrantContext["rows"]) {
+  const r = asked[0]!;
+  return inLane(laneOf(r), async (until) => {
+    const offered = e ? offeredLevels(e) : [];
+    const to = asked.reduce((now, x) => policyWithout(x, was, now), policyNow(rows, r));
+    const followed = rowsToFollow();
+    const a = await setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(to, offered), profiles: grantsOf(to, offered, profiles) });
+    until(followed(a.ok ? a.rev : undefined));
+    return a;
+  });
+}
+
+/** Sends an answer to `r` as its lane's turn comes, telling what its place had just before (`had`, for its Undo). */
+function answerInTurn(r: AccessRequestRow, d: AccessDecision, enable: boolean, had?: (was: AccessPolicyRow | undefined) => void) {
+  return inLane(laneOf(r), async (until) => {
+    had?.(policyNow(integrationRows(), r));
+    const followed = rowsToFollow();
+    const a = await resolveAccessRequest(r.id, d, { enable_proxy: enable });
+    until(followed(a.ok ? a.rev : undefined));
+    return a;
+  });
 }
 
 /**
  * An answer given in Inbox, said in a toast (the row leaves the list; the page moves on): what was given and where,
  * Manage to its page in Settings, the thread that asked, and Undo where the record can take it back. A grant is taken
- * back by writing the place's access as it was before (`was`); Allow once by revoking its grant. A Deny has no way back:
- * the request stays answered.
+ * back by writing the place's access without it (`was`: what the place had before); Allow once by revoking its grant. A
+ * Deny has no way back: the request stays answered. `undoable`: whether this answer has one (`grantUndoable`). `sent`: how the answer ends, when it is said before the hub has taken it (the page moves on
+ * as it goes): Undo waits for it, and does nothing to one refused. Says the toast's id.
  */
-function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefined, known: boolean): void {
+function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | undefined, undoable: boolean, sent: Promise<{ ok: boolean }> = Promise.resolve({ ok: true })): string {
   const r = q.row();
   const e = q.entry();
-  if (!r) return;
+  if (!r) return "";
   const thread = str(r.thread);
   const project = q.projectId() || null;
   const p = q.profile();
@@ -286,26 +332,25 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
   const profiles = q.profiles();
   const failed = (a: { ok: boolean }) => void (a.ok || toast({ text: UNDO_FAILED(), tone: "fault" }));
   if (d === "deny") {
-    toast({ text: t("settingsInline.accessRequestCard.accessDenied", { name: q.name() }), actions: thread ? [{ label: t("settingsInline.agentManagedSandboxes.openThread"), phoneLabel: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, project, { under: null }) }] : [] });
-    return;
+    return toast({ foot: true, text: t("settingsInline.accessRequestCard.accessDenied", { name: q.name() }), actions: thread ? [{ label: t("settingsInline.agentManagedSandboxes.openThread"), phoneLabel: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, project, { under: null }) }] : [] });
   }
   const undo =
     d === "grant_to_project"
-      ? async () => failed(await putBack(r, e, was, profiles))
+      ? async () => void ((await sent).ok && failed(await putBack([r], e, was(), profiles, integrationRows())))
       : async () => {
-          // The grant Allow once made is on the request's row once the answer is in.
-          const grant = str(q.row()?.grant);
+          if (!(await sent).ok) return;
+          // The grant Allow once made is on the request's record once the answer is in.
+          const grant = str((await fetchAccessRequest(r.id).catch(() => null))?.grant);
           failed(grant ? await revokeOnce(grant) : { ok: false });
         };
-  toast({
+  return toast({
+    foot: true,
     text: d === "allow_once" ? t("settingsInline.accessRequestCard.allowedOnce", { name: q.name() }) : t("settingsInline.accessRequestCard.granted", { name: q.name(), place: q.place() }),
     subtitle: d === "allow_once" ? t("settingsInline.accessRequestCard.threadOnly2") : levelWord(r.requested_tier) || undefined,
     actions: [
       ...(path.length ? [{ label: t("settingsInline.multiSource.manage"), primary: true, run: () => openIntegrations(...path) }] : []),
       ...(thread ? [{ label: t("settingsInline.sandboxes.thread"), quiet: true, run: () => openThread(thread, project, { under: null }) }] : []),
-      // A grant's Undo writes back the access read before it: only when that read had come, never an empty guess
-      // that would wipe the place's other grants (M7). Allow once's Undo revokes its own grant, whatever was read.
-      ...(d === "allow_once" || known ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : []),
+      ...(undoable ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : []),
     ],
   });
 }
@@ -314,15 +359,16 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
  * Answers a request: one press, the hub's answer awaited. A refusal is said in plain words where it was given.
  * `proxy`: other machines are turned on with a grant or Allow once (the owner's switch beside the answers).
  */
-function useAnswer(id: () => string, onDone?: (d: AccessDecision) => void, proxy: () => boolean = () => false) {
+function useAnswer(row: () => AccessRequestRow | null | undefined, onDone?: (d: AccessDecision) => void, proxy: () => boolean = () => false) {
   const [busy, setBusy] = createSignal<AccessDecision | null>(null, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   const [given, setGiven] = createSignal<AccessDecision | null>(null, { ownedWrite: true });
   const answer = async (d: AccessDecision) => {
-    if (busy()) return;
+    const r = row();
+    if (busy() || !r) return;
     setBusy(d);
     setWhy("");
-    const a = await resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) });
+    const a = await answerInTurn(r, d, enablesProxy(d, proxy()));
     setBusy(null);
     if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());
     setGiven(d);
@@ -462,7 +508,7 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
   const [folded, setFolded] = createSignal<boolean | null>(null, { ownedWrite: true });
   const [proxy, setProxy] = createSignal(false, { ownedWrite: true });
   const a = useAnswer(
-    () => props.id,
+    () => q.row(),
     () => {
       setFolded(true);
       requestAnimationFrame(() => head?.focus({ preventScroll: true }));
@@ -569,16 +615,6 @@ function toldOf(r: AccessRequestRow, ctx: GrantContext): Told {
   return { row: () => r, entry: () => entry, name: () => entry?.name ?? t("settingsInline.accessRequestCard.integration"), profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
 }
 
-/** The writes to one place's access to one integration, each after the last: two at once could each undo the other's. */
-const lanes = new Map<string, Promise<unknown>>();
-function inLane<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const mine = (lanes.get(key) ?? Promise.resolve()).then(run);
-  lanes.set(key, mine);
-  const clear = () => void (lanes.get(key) === mine && lanes.delete(key));
-  mine.then(clear, clear);
-  return mine;
-}
-
 /** What was granted, by name: "Resend, GitLab, GitHub"; past three, the first two and how many more. */
 export function grantedNames(names: readonly string[]): string {
   const each = [...new Set(names)];
@@ -594,28 +630,29 @@ export function grantedNames(names: readonly string[]): string {
  * is live again.
  */
 export async function answerRequests(requests: readonly AccessRequestRow[], ctx: GrantContext, withAsks = false): Promise<void> {
-  const todo = requests.filter((r) => isOpen(r) && !answeringRequests().has(r.id));
+  const todo = requests.filter((r) => isOpen(r) && !answeringRequests().has(r.id) && !isLeaving(r.id));
   if (!todo.length) return;
   setAnsweringRequests((was) => new Set([...was, ...todo.map((r) => r.id)]));
   const byLane = new Map<string, Told[]>();
   for (const r of todo) {
-    const key = `${placeKey(r.place)}/${r.integration_id}`;
+    const key = laneOf(r);
     byLane.set(key, [...(byLane.get(key) ?? []), toldOf(r, ctx)]);
   }
   const done = await Promise.all(
     [...byLane].map(([key, asked]) =>
-      inLane(key, async () => {
-        const first = asked[0]!.row()!;
-        const was = policyFor(ctx.rows.policies(), first.place, first.integration_id);
+      inLane(key, async (until) => {
+        const was = policyNow(ctx.rows, asked[0]!.row()!);
         const known = ctx.rows.policiesLoaded() && ctx.rows.profilesLoaded();
         const granted: Told[] = [];
         const refused: Array<{ id: string; why: string }> = [];
         for (const q of asked) {
+          const followed = rowsToFollow();
           const a = await resolveAccessRequest(q.row()!.id, "grant_to_project");
-          if (a.ok) granted.push(q);
+          const shown = followed(a.ok ? a.rev : undefined);
+          if (a.ok) until(shown), granted.push(q);
           else refused.push({ id: q.row()!.id, why: plainWords(a.reason, SEND_FAILED()) || SEND_FAILED() });
         }
-        return { key, was, known, granted, refused };
+        return { was, known, granted, refused };
       }),
     ),
   );
@@ -630,15 +667,16 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
   const granted = took.flatMap((l) => l.granted).sort((a, b) => at.get(a.row()!.id)! - at.get(b.row()!.id)!);
   if (refused.length) toast({ text: refused.length === 1 ? refused[0]!.why : t("settingsInline.accessRequestCard.accessRequestsNotGranted", { n: refused.length }), subtitle: refused.length === 1 ? undefined : refused[0]!.why, tone: "fault" });
   const one = granted.length === 1 ? granted[0]! : null;
-  if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", took[0]!.was, took[0]!.known);
+  if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", () => took[0]!.was, grantUndoable("grant_to_project", took[0]!.known, false));
   else if (granted.length) {
     // Home's Inbox holds every project's: each row says where, once they are not all in one place.
     const places = new Set(granted.map((q) => placeKey(q.row()!.place))).size > 1;
     const undo = async () => {
-      const back = await Promise.all(took.map((l) => inLane(l.key, () => putBack(l.granted[0]!.row()!, l.granted[0]!.entry(), l.was, l.granted[0]!.profiles()))));
+      const back = await Promise.all(took.map((l) => putBack(l.granted.map((q) => q.row()!), l.granted[0]!.entry(), l.was, l.granted[0]!.profiles(), ctx.rows)));
       if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED(), tone: "fault" });
     };
     toast({
+      foot: true,
       text: one ? t("settingsInline.accessRequestCard.granted", { name: one.name(), place: one.place() }) : t("settingsInline.accessRequestCard.grantedAccessRequests", { n: granted.length }),
       subtitle: one ? levelWord(one.row()!.requested_tier) || undefined : grantedNames(granted.map((q) => q.name())),
       details: {
@@ -750,45 +788,53 @@ export function AccessRequestGroup(props: { where: InboxScopeId; showProject: bo
 // ------------------------------------------------------------------ in Inbox: its page
 
 /**
+ * Each request's last answer the hub refused, and why, said on it as it opens again with that answer still picked (its
+ * button has the focus: the key that sent a Deny, pressed again, never grants); gone with its next answer.
+ */
+const refusals = hubMap<{ why: string; gave: AccessDecision }>();
+
+/**
  * The request's page in Inbox (`#/needs/<request>`): the ask's own page, with a choice of three answers, each saying
  * what it does under it. The recommended one is picked from the start, so the primary reads "Grant to <place>".
+ *
+ * It is one of the asks that wait, first in the list's order, so it is stepped to, answered and gone on from as any other
+ * (`asks/inboxOrder.ts`): the answer goes, and the next that waits is there in the same step, before the hub has said it
+ * took it. Refused, it opens again where the screen still is, with why. The keys are an ask's (`asks/reviewQueue.ts`) but
+ * for S and N: it has no thread of its own to put to sleep, and its answer takes no comment.
  */
 export function AccessRequestPage(props: { id: string }): JSX.Element {
+  const m = useModel();
   const q = useRequest(() => props.id);
-  const [pick, setPick] = createSignal<AccessDecision>("grant_to_project");
+  /** Drawn ahead of its turn, or just left (`AskPanes.tsx`): out of sight, it takes no key and no focus. */
+  const parked = useParked();
+  const stands = parkedAs(parked);
+  const refused = untrack(() => refusals.get(props.id));
+  const [pick, setPick] = createSignal<AccessDecision>(refused?.gave ?? "grant_to_project", { ownedWrite: true });
   const [proxy, setProxy] = createSignal(false, { ownedWrite: true });
-  let was: AccessPolicyRow | undefined;
-  let known = false;
-  const a = useAnswer(
-    () => props.id,
-    (d) => answeredToast(q, d, was, known),
-    () => !!q.onlyOn() && !q.cannot() && proxy(),
+  const [why, setWhy] = createSignal(refused?.why ?? "", { ownedWrite: true });
+  /** Open to be answered: never while an answer given here is still on its way (another grant to the same place goes first). */
+  const open = () => !!q.row() && isOpen(q.row()!) && !isLeaving(props.id);
+  /** The answer given here, while it is on its way. */
+  const [given, setGiven] = createSignal<AccessDecision | undefined>(undefined, { ownedWrite: true });
+  const decision = () => q.row()?.decision ?? given();
+  // Answered, wherever it was: a refusal of before is nothing to say of it any more.
+  createEffect(
+    () => !!q.row() && !isOpen(q.row()!),
+    (done) => void (done && refusals.delete(props.id)),
   );
-  const give = (d: AccessDecision) => {
-    was = q.policy();
-    known = q.policyKnown();
-    letPlaceGo?.();
-    sentFrom?.stop();
-    sentFrom = placeOf(rootEl, "send");
-    return a.answer(d);
-  };
-  // Refused, the page stays where it was read, why and its button on screen, as an ask's does.
+  // Refused, the page is where it was read, why and its button on screen, as an ask's is (`keepPlace.ts`).
   let sentFrom: ReturnType<typeof placeOf> | undefined;
   let letPlaceGo: (() => void) | undefined;
-  createEffect(
-    () => a.why(),
-    (why) => {
-      if (!why || !rootEl || !sentFrom) return;
-      sentFrom.stop();
-      letPlaceGo = keepPlace(rootEl, sentFrom);
-    },
-  );
-  onCleanup(() => {
+  const placeDone = () => {
     sentFrom?.stop();
     letPlaceGo?.();
-  });
-  const open = () => !!q.row() && isOpen(q.row()!) && !a.given();
-  const decision = () => q.row()?.decision ?? a.given();
+  };
+  onCleanup(placeDone);
+  createEffect(parked, (away, was) => void (away && was === false && placeDone()));
+  const stayAt = (at: Parameters<typeof keepPlace>[1]) => {
+    letPlaceGo?.();
+    if (!gone && rootEl) letPlaceGo = keepPlace(rootEl, at);
+  };
   const group = `irq-${props.id}`;
   const asks = () => t("settingsInline.accessRequestCard.giveAccess", { place: q.place() });
   // By what they say: any project's row written makes the projects anew, and a list of new objects would draw the
@@ -800,6 +846,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     if (c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
     climb(c);
   };
+
   // ---- Beside the Inbox's list, or expanded from there to the full column (`askExpand.ts`), as an ask is ----
   let rootEl: HTMLDivElement | undefined;
   const expanded = () => isAskExpanded(props.id);
@@ -822,31 +869,199 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     collapseExpandedAsk();
     keepFocus(".akv-exp");
   };
-  /** Where Escape goes from the expanded request: where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
+  /** Where Escape goes from a request that is not beside the list: where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
   const back = () => {
     const prev = previousPlace();
     if (prev && hashOf(prev) !== hashOf(listPlace())) return void goBack(listPlace());
     backToList();
   };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || !expanded()) return;
-    const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-    // A field's Escape is its own (a picked answer is no field); so is a menu's, a toast's, or that of a dialog over the page.
-    if (t && (t.isContentEditable || t.matches?.('textarea, select, input:not([type="radio"], [type="checkbox"])'))) return;
-    if (escapeTaken(e, rootEl)) return;
-    e.preventDefault();
-    if (besideAgain()) return showBeside();
-    collapseExpandedAsk();
-    back();
+
+  // ---- Where it stands among what waits: the stepper, a Quick review, what comes next ----
+  const where = untrack(() => inboxScopeOf(place()));
+  const order = inboxOrder(m, where);
+  const queued = () => openedFromList() === props.id;
+  const rqOn = () => isReviewQueueActive() && queued();
+  /** A Quick review's row is its bar alone, with no trail before it; a pop-out has no bar and keeps its trail (`AskView.tsx`). */
+  const rqRow = () => rqOn() && !isPopoutWindow();
+  let lastOrder: string[] = [];
+  createEffect(() => (parked() ? null : order()), (o) => {
+    if (!o?.includes(props.id)) return;
+    lastOrder = o;
+    rememberQueue(o);
+  });
+  readyNext(() => props.id, order, queued, parked);
+  const steps = () => (rqOn() ? order().filter((id) => id === props.id || !isQueueActedOn(id)) : order());
+  const pos = () => steps().indexOf(props.id);
+  const step = (d: number) => {
+    const o = steps();
+    const i = o.indexOf(props.id);
+    const next = i < 0 ? (rqOn() && d > 0 ? nextReviewAsk(lastOrder, props.id, o) : null) : o[i + d];
+    if (!next) return;
+    handOff(rootEl, d > 0 ? "next" : "previous", { sideways: rqOn() });
+    openAsk(next, { replace: true });
   };
-  onSettled(() => {
+  let gone = false;
+  onCleanup(() => (gone = true));
+  createEffect(parked, (away, was) => void (away && was === false && (gone = true)));
+
+  /** Answered: the next that waits, or the list after the last. Where the screen went; undefined where it stays (opened from its thread). */
+  const goOn = (): string | null | undefined => {
+    if (!queued() || gone) return undefined;
+    const last = () => {
+      leftAsk(where, order().filter((id) => id !== props.id && !isQueueActedOn(id)).length);
+      if (!phone()) handOff(rootEl, "answered");
+      backToList();
+      return null;
+    };
+    const running = isReviewQueueActive();
+    if (running) recordQueueAction("answered", props.id);
+    // Expanded on its own: back to the list, never on into another.
+    if (!running && expanded()) return last();
+    const next = running ? nextReviewAsk(lastOrder, props.id, order()) : nextOpen(lastOrder, props.id, order());
+    if (!next) {
+      if (running) completeReviewQueue();
+      return last();
+    }
+    advanced([`ask:${next}`]);
+    handOff(rootEl, "answered");
+    openAsk(next, { replace: true });
+    return next;
+  };
+
+  /** The answer sent, said, and gone on from in one step; refused, it is open again where the screen still is. */
+  const give = (d: AccessDecision, e?: Event) => {
+    const r = q.row();
+    const id = props.id;
+    if (!r || !open() || gone || parked()) return;
+    const known = q.policyKnown();
+    const enable = enablesProxy(d, !!q.onlyOn() && !q.cannot() && proxy());
+    const undoable = grantUndoable(d, known, enable);
+    // One that came by itself, or under the bounce of the press before it, takes a press a moment later (`focusQueue.ts`),
+    // and later still an answer no Undo takes back.
+    if (!(undoable ? pressCounts : pressSettled)(`ask:${id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e))) return;
+    // Read now: this view is gone by the time the hub answers.
+    const now = { entry: q.entry(), name: q.name(), profile: q.profile(), profiles: q.profiles(), place: q.place(), project: q.projectId() };
+    const told: Told = { row: () => r, entry: () => now.entry, name: () => now.name, profile: () => now.profile, profiles: () => now.profiles, place: () => now.place, projectId: () => now.project };
+    refusals.delete(id);
+    setWhy("");
+    // What the place had, for Undo, is read as this answer's turn comes: after any grant before it to the same place and
+    // integration, so taking this one back never takes that one with it.
+    let was: AccessPolicyRow | undefined;
+    const going = answerInTurn(r, d, enable, (had) => (was = had));
+    requestLeft(id, going);
+    hapticNotify("success");
+    const mine = {};
+    leave(id, mine);
+    letPlaceGo?.();
+    sentFrom?.stop();
+    const from = (sentFrom = placeOf(rootEl, "send"));
+    setGiven(d);
+    const said = answeredToast(told, d, () => was, undoable, going);
+    const went = goOn();
+    void going.then((a) => {
+      stay(id, mine);
+      from.stop();
+      if (a.ok) return;
+      hapticNotify("warning");
+      setGiven(undefined);
+      const words = plainWords(a.reason, SEND_FAILED()) || SEND_FAILED();
+      unrecordQueueAction(id);
+      dismissToast(said);
+      const say = () => void toast({ text: words, tone: "fault" });
+      // Still on it: said here, and nothing is kept for another visit. Opened from its thread and left since: in a toast.
+      if (went === undefined) {
+        if (gone) return say();
+        setWhy(words);
+        return stayAt(from);
+      }
+      refusals.set(id, { why: words, gave: d });
+      const s = untrack(place).screen;
+      if (s.kind !== "needs" || (s.ask ?? null) !== went) return say();
+      // It comes back under the pointer by itself: a press waits a while before it counts there. Its own bar says why, so
+      // no toast says it again, unless something held where the member is keeps it from opening.
+      moved([`ask:${id}`]);
+      let back = false;
+      openAsk(id, { taken: () => ((back = true), comesBackAt(id, from)) });
+      if (!back) say();
+    });
+  };
+
+  // ---- The keys: an ask's own (`reviewQueue.ts`), whichever way it was opened ----
+  whileShown(parked, () => {
+    const modalOver = () => [...document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open]')].some((d) => d.getClientRects().length > 0 && !(rootEl && d.contains(rootEl)));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || !rootEl || isPopoutWindow()) return;
+      const at = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
+      // A field's keys are its own (a picked answer is no field); so are a menu's, a toast's, or those of a dialog over the page.
+      if (at && (at.isContentEditable || at.matches?.('textarea, select, input:not([type="radio"], [type="checkbox"])'))) return;
+      if (inPath(e, RQ_POPUPS) || inPath(e, KEEP_LIVE) || modalOver()) return;
+      const single = expanded() || !queued();
+      const within = (sel: string) => {
+        const path = e.composedPath();
+        const i = path.indexOf(rootEl!);
+        return (i >= 0 ? path.slice(0, i) : path).some((n) => n instanceof Element && n.matches(sel));
+      };
+      const act = classifyReviewQueueKey({ key: e.key, repeat: e.repeat, shift: e.shiftKey, control: within(RQ_CONTROLS), arrows: within(RQ_ARROWS), rtl: getComputedStyle(rootEl).direction === "rtl", answerable: open(), snoozable: false, single });
+      const primary = act?.do === "primary" || (e.key.toLowerCase() === "a" && !e.repeat && open());
+      if (primary) {
+        const pri = rootEl.querySelector<HTMLButtonElement>(RQ_PRIMARY);
+        if (!pri || pri.disabled) return;
+        e.preventDefault();
+        give(pick(), e);
+        return;
+      }
+      if (!act) return;
+      switch (act.do) {
+        case "exit":
+          if (expanded() && escapeTaken(e, rootEl)) return;
+          e.preventDefault();
+          if (besideAgain()) return showBeside();
+          if (rqOn()) exitReviewQueue();
+          else if (expanded()) {
+            collapseExpandedAsk();
+            return back();
+          } else if (!queued()) return back();
+          return backToList();
+        case "step":
+          e.preventDefault();
+          return step(act.by);
+        case "option": {
+          const input = rqOptionInputs(rootEl.querySelector("[data-rq-opt-target] fieldset.aop"))[act.n - 1];
+          e.preventDefault();
+          if (input && !input.checked) input.click();
+          return;
+        }
+        default:
+          return;
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  // In sight, it comes to rest as any ask handed on to does, and its title takes the focus once, as an ask's.
+  // Brought back by a refusal, it is where it was read, and the focus is its button's.
+  let drawnOnce = false;
+  createEffect(
+    () => !!q.row() && !parked(),
+    (on) => {
+      if (!on || drawnOnce) return;
+      drawnOnce = true;
+      const back = cameBackAt(props.id);
+      queueMicrotask(() => {
+        if (gone || !rootEl) return;
+        if (handingOver()) arriveFrom(rootEl);
+        if (back) return stayAt(back);
+        const at = document.activeElement;
+        if (at && (rootEl.contains(at) || at.closest("[role=menu]:not([data-ending-style]), [role=dialog]:not([data-ending-style])"))) return;
+        rootEl.querySelector<HTMLElement>(".akv-t")?.focus({ preventScroll: true });
+      });
+    },
+  );
   // Not found only once the row has had time to come: never said while it is on its way.
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), 1500);
   onCleanup(() => clearTimeout(timer));
+
   /** Open thread, in the title's row as every ask's (`AskView.tsx`). */
   const actions = () => (
     <Show when={str(q.row()?.thread)}>
@@ -860,8 +1075,38 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
       )}
     </Show>
   );
+  const at = () => reviewQueuePosition(props.id, order());
+  const noSnooze = createMenuController<string>();
+  /** The stepper, or a Quick review's bar in its place. */
+  const nav = () => (
+    <Show when={!isPopoutWindow()}>
+      <Show when={queued() && pos() >= 0 && !rqOn() && !expanded()}>
+        <QueueSteps at={pos() + 1} of={steps().length} onStep={step} />
+      </Show>
+      <Show when={rqOn()}>
+        <ReviewQueueBar
+          current={at().current}
+          total={at().total}
+          canPrev={pos() > 0}
+          canNext={pos() >= 0 ? pos() < steps().length - 1 : !!nextReviewAsk(lastOrder, props.id, steps())}
+          onStep={step}
+          onExit={() => {
+            exitReviewQueue();
+            backToList();
+          }}
+          thread={null}
+          threadName=""
+          snoozeMenu={noSnooze}
+          onSnoozeOpen={() => {}}
+          onSnoozed={() => {}}
+          phone={phone()}
+        />
+      </Show>
+    </Show>
+  );
+  const keys = () => <ReviewQueueKeys root={() => rootEl} answerable={open()} snoozable={false} single={expanded() || !queued()} beside={besideAgain()} closes={!expanded() && !rqOn()} />;
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv um-int-rqp" data-single-expand={expanded() ? "" : undefined} data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class={{ main: stands() !== "", nar: true, akv: true, "um-int-rqp": true }} data-parked={stands()} aria-hidden={parked() ? "true" : undefined} inert={parked() ? true : undefined} data-keys={!isPopoutWindow() ? "" : undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={expanded() ? "" : undefined} data-ask={stands() === "ready" ? "" : props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
       <Show
         when={phone()}
         fallback={
@@ -880,7 +1125,9 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                 </>
               }
             >
-              <ScreenTrail shape="stacked" onGo={goUp} />
+              <Show when={!rqRow()}>
+                <ScreenTrail shape="stacked" onGo={goUp} />
+              </Show>
             </Show>
             <Show when={besideAgain()}>
               <button type="button" class="btn akv-col" aria-label={t("settingsInline.accessRequestCard.showBesideInbox")} title={t("settingsInline.accessRequestCard.showBesideInboxEsc")} onClick={showBeside}>
@@ -888,16 +1135,28 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                 <span class="akv-col-w">{t("settingsInline.accessRequestCard.showBesideInbox")}</span>
               </button>
             </Show>
+            {nav()}
+            <Show when={!isPopoutWindow()}>
+              <span class="akv-end">{keys()}</span>
+            </Show>
           </div>
         }
       >
         <header class="pgh u-trail-h">
-          <ScreenTrail shape="stacked" onGo={goUp} />
+          {/* In a Quick review its bar has the first row in the trail's place, with Open thread at its end as ever, before the
+              title in the page as on the screen. */}
+          <Show when={rqRow()} fallback={<ScreenTrail shape="stacked" onGo={goUp} />}>
+            {nav()}
+            {actions()}
+          </Show>
           {/* Whole, on as many lines as it takes: it names the profile asked for at its end, which a cut would hide. */}
           <h1 class="tt who one akv-t u-trail-who" id={q.row() ? `${group}-t` : undefined} tabindex="-1" title={q.row() ? q.title() : undefined} data-whole="">
             <bdi>{q.row() ? q.title() : t("settingsInline.accessRequestCard.ask2")}</bdi>
           </h1>
-          {actions()}
+          <Show when={!rqRow()}>
+            {nav()}
+            {actions()}
+          </Show>
         </header>
       </Show>
       <Show
@@ -928,7 +1187,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                     {t("settingsInline.accessRequestCard.answered")}
                   </span>
                 </Show>
-                <AskOrigin ask={{ thread: r().thread, project: q.projectId() }} thread={q.thread()} role={q.role()} inThread={!!r().thread && trailThread() === str(r().thread)} class="q akv-from" tag={<ProjectTag project={q.projectId() || null} />} />
+                <AskOrigin ask={{ thread: r().thread, project: q.projectId() } as Row} thread={q.thread()} role={q.role()} inThread={!!r().thread && trailThread() === str(r().thread)} class="q akv-from" tag={<ProjectTag project={q.projectId() || null} />} />
               </div>
             </header>
             <div class="akv-b">
@@ -943,13 +1202,13 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                 )}
               </Show>
               {/* An ask's question card (`.akq-card`, asks-focus.css): the facts and the three answers in it. */}
-              <section class="akv-pt akq akq-card um-int-q" aria-labelledby={`${group}-q`}>
+              <section class="akv-pt akq akq-card um-int-q" aria-labelledby={`${group}-q`} data-rq-opt-target={open() ? "" : undefined}>
                 <h2 class="akq-h" id={`${group}-q`}>
                   <span class="akv-q">{asks()}</span>
                 </h2>
                 <div class="akq-b">
                   <Asked name={q.name()} entry={q.entry()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} answer={open() ? "" : answerWord(decision(), q.place())} />
-                  <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
+                  <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={false} cannot={q.cannot()} />
                   <Show
                     when={open()}
                     fallback={
@@ -975,14 +1234,14 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
             {/* The ask's answer bar, docked as any ask's (asks-focus.css, ask-view.css). */}
             <Show when={open()}>
               <div class="akb" role="group" aria-label={t("settingsInline.accessRequestCard.yourAnswer")}>
-                <Show when={a.why()}>
+                <Show when={why()}>
                   <p class="ask-err" role="alert">
                     <Ic i="i-fault" class="ic s" />
-                    <span>{a.why()}</span>
+                    <span>{why()}</span>
                   </p>
                 </Show>
                 <div class="acts akb-acts">
-                  <button type="button" class="btn pri" data-hold="" data-answers="send" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
+                  <button type="button" class="btn pri" data-hold="" data-answers="send" onClick={(e) => give(pick(), e)}>
                     {answerWord(pick(), q.place())}
                   </button>
                 </div>

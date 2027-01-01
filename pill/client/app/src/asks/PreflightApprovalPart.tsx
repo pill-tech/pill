@@ -25,7 +25,7 @@ import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
 import { balanceFault, balanceOf, categoryWord, isLedger, mimeWord, money, pinnedRoute, preflightDone, readPreflight, signerWord } from "./preflightApproval";
 import type { Fact, PinnedDeliverable } from "./preflightApproval";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import { prFactSaid, prIntent, prPinOf, prTargetSaid } from "./prPreflight";
 import { hubFeaturesSaid, hubSupportsPrCardActions, prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { pinRowOf } from "../deliverables/pullRequest/prRows";
@@ -112,6 +112,8 @@ export interface PreflightApprovalPartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
   /** The page's foot, once drawn: its answers stand there, where every ask's are. Left out, under its facts. */
   foot?: HTMLElement | null;
 }
@@ -187,18 +189,25 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
   const [why, setWhy] = createSignal("");
   const act = async (kind: "yes" | "no", e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind })) return;
     setBusy(kind);
     setWhy("");
     const [ask, part] = [askId(), pid()];
-    setWhy((await props.ensureActive?.({ kind })) || (await answerOnce(ask, part, { kind })));
+    const first = await props.ensureActive?.({ kind });
+    const going = first ? null : answerOnce(ask, part, { kind });
+    if (going) props.onSent?.({ kind }, going);
+    setWhy(first || (await going) || "");
     setBusy("");
   };
   /** A pull request's quiet Decline: the ask's own No, held as any press is. */
   const declinePr = async (e: Event): Promise<string> => {
-    if (props.beforeSend && !props.beforeSend(e)) return "";
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return "";
     const [ask, part] = [askId(), pid()];
-    return (await props.ensureActive?.({ kind: "no" })) || answerOnce(ask, part, { kind: "no" });
+    const first = await props.ensureActive?.({ kind: "no" });
+    if (first) return first;
+    const going = answerOnce(ask, part, { kind: "no" });
+    props.onSent?.({ kind: "no" }, going);
+    return going;
   };
   /** A ledger that does not balance (or whose totals say other than its lines) is never approved here. */
   const blocked = () => !!balance() && !balance()!.balanced;
@@ -431,7 +440,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
       >
         <Show
           when={!prActs()}
-          fallback={<PrPreflightActions ask={props.ask} part={props.part} pin={prPin()!} intent={prIntent(x())} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} declineLabel={x().declineLabel} decline={declinePr} />}
+          fallback={<PrPreflightActions ask={props.ask} part={props.part} pin={prPin()!} intent={prIntent(x())} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} onSent={props.onSent} declineLabel={x().declineLabel} decline={declinePr} />}
         >
           <InFoot foot={props.foot} when={props.live || !!props.trail || !!why()}>
             <Show when={props.live || props.trail}>

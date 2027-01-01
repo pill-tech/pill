@@ -694,7 +694,7 @@ test("NI-W5: one press sends the member's edit first, then the yes; Reset edits 
   const saved = send.indexOf("await save(e)");
   const yes = send.indexOf('answerOnce(ask, part, { kind: "yes" }');
   assert.ok(saved > 0 && yes > saved, "the edit is saved before the yes is sent");
-  assert.match(send, /setWhy\(s\.why \|\| \(await answerOnce/, "a refused edit never sends the yes");
+  assert.match(send, /const going = s\.why \? null : answerOnce\(/, "a refused edit never sends the yes");
   assert.ok(!/Save edits|>\s*Discard\s*</.test(part), "no separate save: one press sends");
   assert.match(part, /Reset edits/);
   assert.ok(!/Unsaved edits/.test(part));
@@ -856,7 +856,7 @@ test("NI-W5: on the ask's page Answer in words ends the draft's own answers; the
   const at = view.indexOf("<OutwardDraftPart");
   const mount = view.slice(at, at + 2000);
   assert.match(mount, /^<OutwardDraftPart [^\n]*trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
-  assert.match(mount, /class="ask akv-ctl od-words"[\s\S]*words=\{false\} note beforeSend=\{ownSend\}/, "notes on what the ask brings still show there");
+  assert.match(mount, /class="ask akv-ctl od-words"[\s\S]*words=\{false\} note beforeSend=\{\(e, value\) => ownSend\(p\(\), e, value\)\}/, "notes on what the ask brings still show there");
 });
 
 // ------------------------------------------------------------------ NI-W4 Step 4 (F10): the vault's profile, by its own name

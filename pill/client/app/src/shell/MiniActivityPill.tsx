@@ -50,16 +50,16 @@ const DISMISS_FOCUS = [
   ".app.r27>.th.pane:not([data-parked])[data-split-active] .cmp textarea",
   '.app.r27>.th.pane:not([data-parked]) .cmp [contenteditable="true"]',
   ".app.r27>.th.pane:not([data-parked]) .cmp textarea",
-  '.app.r27>.main .cmp [contenteditable="true"]',
-  ".app.r27>.main .cmp textarea",
-  ".app.r27>.main:not([hidden])",
+  '.app.r27>.main:not([data-parked]) .cmp [contenteditable="true"]',
+  ".app.r27>.main:not([data-parked]) .cmp textarea",
+  ".app.r27>.main:not([hidden], [data-parked])",
 ];
 /**
  * What a bottom corner keeps clear of: a thread's composer and the desk over it, the desk's band (laid over the thread's
  * foot while the reader is scrolled away, outside the desk's own box, which may then be no height at all), and the
  * phone's dock.
  */
-const FOOTS = ".app.r27>.th:not([data-parked])>.cmp, .app.r27>.th:not([data-parked])>.desk, .app.r27>.th:not([data-parked])>.desk>.desk-band, .app.r27>.main>.cmp, .app.r27>.sft, .u-dock";
+const FOOTS = ".app.r27>.th:not([data-parked])>.cmp, .app.r27>.th:not([data-parked])>.desk, .app.r27>.th:not([data-parked])>.desk>.desk-band, .app.r27>.main:not([data-parked])>.cmp, .app.r27>.sft, .u-dock";
 /** The desks whose band comes and goes as the reader scrolls away and back: watched for it, not only for their size. */
 const DESKS = ".app.r27>.th:not([data-parked])>.desk";
 

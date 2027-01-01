@@ -22,7 +22,7 @@ import { TICK_DRAG_PX, TICK_HOLD_MS, dropPicked, markSweep, pillTop } from "../s
 import type { PillAt } from "../shell/sweep";
 import { edgeStep } from "../shell/swipe";
 import { scrollerOf } from "../shell/window";
-import { clickStart, pressCounts } from "./focusQueue";
+import { clickStart, pressCounts, pressSettled } from "./focusQueue";
 import { askKey, bulkSafe, keyId, makeAnchor, reqKey, rowReached, shiftRange, sweepEnd, sweepRange } from "./sweepApprove";
 import type { Anchor } from "./sweepApprove";
 import type { SweepWord } from "./rowAnswer";
@@ -55,6 +55,8 @@ export interface InboxSweepOpts {
   tickable: (key: string) => boolean;
   /** A row that is only ever answered by itself. */
   risky: (key: string) => boolean;
+  /** A row whose answer nothing takes back (`recall.ts`): its press waits longer, though it may be swept with others. */
+  final?: (key: string) => boolean;
   /** What answering these rows does, for the count: a verb and how many, in the order said. */
   says: (keys: string[]) => SweepWord[];
   /** Answers these rows, in order. */
@@ -328,7 +330,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     if (end === v.start) {
       // A mouse brought back to where it began: nothing. A finger's lit row is taken as it lifts: held on it alone, only
       // if the row had been in its place when the finger came down.
-      if (!v.touch || !(v.wandered || pressCounts(`row:${keyId(end)}`, v.since))) return;
+      if (!v.touch || !(v.wandered || counts(end, v.since))) return;
     }
     const still = new Set(live);
     take(sweepRange([...v.ids], v.start, end).filter((k) => still.has(k)), end, v.start !== end);
@@ -339,12 +341,14 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     const ok = (many ? keys.filter((k) => !opts.risky(k)) : keys).filter(opts.tickable);
     if (ok.length) opts.approve(ok);
   };
+  /** Whether a press on a row's tick that began at `at` counts: one that goes by itself, or that no Undo takes back, waits longer, as on its ask. */
+  const counts = (key: string, at: number): boolean => (opts.risky(key) || opts.final?.(key) ? pressSettled : pressCounts)(`row:${keyId(key)}`, at);
   const tick = (key: string, e: MouseEvent) => {
     e.stopPropagation();
     // A click with no press of a pointer (the keyboard's) is never a release's.
     if (swallow && e.detail > 0) return void (swallow = false);
     // Only a row that had been in its place for a while takes a press: never one that just moved under the pointer.
-    if (!pressCounts(`row:${keyId(key)}`, clickStart(e))) return;
+    if (!counts(key, clickStart(e))) return;
     if (e.shiftKey) {
       e.preventDefault();
       clearSelection();

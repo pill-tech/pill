@@ -4,11 +4,23 @@
 // the button on screen with it, and holds there while it is still being drawn. An access request, which never leaves
 // the screen, keeps its place the same way.
 
+import { pageFocus } from "../thread/parked";
+
 /** Which button sent an answer: a verdict of its own, or the one that sends what was picked. Drawn on it as `data-answers`. */
 export type AnswerButton = "yes" | "no" | "always" | "send";
 
 /** Where an ask's page was read as its answer went, and the button that sent it. */
 export type Place = { readonly top: number; readonly button: AnswerButton };
+
+/**
+ * Whether the page's focus is nowhere the member put it: on nothing, in a pane out of sight that has yet to let go of it
+ * (the ask this one comes back over), or on the title the screen itself gave it to as it opened (the list's, after the
+ * last ask). A title takes no key of its own, so one pressed there would be the ask's: a yes, where a no was refused.
+ */
+function focusNowhere(): boolean {
+  const on = pageFocus();
+  return !on || on === document.body || !!on.closest("[inert]") || on.matches('h1[tabindex="-1"]');
+}
 
 /** What the member does to the page: from then on it is theirs to move. */
 const BY_HAND = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const;
@@ -79,41 +91,68 @@ function show(pane: HTMLElement, { why, bar }: { why: HTMLElement; bar: HTMLElem
 }
 
 /**
+ * The button that sent the answer, as `pane` draws it now, for a key to press: the one in the bar that says why, else
+ * wherever the ask's answers stand. A pinned file's stand in a foot that says nothing (`AskPin.tsx`), drawn once its
+ * files are read, and a second time over the window while one is Expanded.
+ */
+function buttonIn(pane: HTMLElement, button: AnswerButton, bar: HTMLElement | null): HTMLButtonElement | null {
+  const all = [...pane.querySelectorAll<HTMLButtonElement>(`[data-answers="${button}"]`)].filter((b) => b.getClientRects().length > 0 && !b.closest("[inert]"));
+  return all.find((b) => bar?.contains(b)) ?? all[0] ?? null;
+}
+
+/**
  * Keeps `pane`, an ask's page, at `top` with the refusal on screen, until the member moves it or it has had time to be
  * drawn. The focus goes back to the button that was pressed only where it is nowhere: that button left the page with its
  * focus, or was held back while the answer was on its way. Never to another: the key that sent a no, pressed again, would
- * send a yes. Where the one pressed is not drawn, the title has it. Says how to stop.
+ * send a yes. So it has the focus as soon as it is drawn and takes a press, however late, and whatever was pressed
+ * meanwhile. Where it is not drawn, the title has it. Says how to stop.
  */
 export function keepPlace(pane: HTMLElement, { top, button }: Place): () => void {
   const hand = new AbortController();
   const drawn = new ResizeObserver(() => put());
-  const stop = (): void => {
+  /** The button pressed has had the focus back. */
+  let given = false;
+  let held = true;
+  /** The page is let go of; the focus only once it is back. */
+  const letGo = (): void => {
+    held = false;
     drawn.disconnect();
     hand.abort();
     clearTimeout(timer);
+    if (given) again.disconnect();
+  };
+  const stop = (): void => {
+    letGo();
+    again.disconnect();
   };
   const timer = setTimeout(() => {
-    // A button held back all this while has its turn now.
-    refocus(reasonIn(pane)?.bar ?? null);
-    stop();
+    refocus(reasonIn(pane)?.bar ?? null, true);
+    letGo();
   }, HOLD_MS);
-  const refocus = (bar: HTMLElement | null): void => {
-    const on = document.activeElement;
-    if (on && on !== document.body) return;
-    const again = bar?.querySelector<HTMLButtonElement>(`[data-answers="${button}"]`);
-    // Still held back: looked at again as the page is drawn, and at the end.
-    if (again?.disabled) return;
-    (again ?? pane.querySelector<HTMLElement>(".akv-t"))?.focus({ preventScroll: true });
+  /** `title`: the title has it meanwhile, where the button is not drawn. */
+  const refocus = (bar: HTMLElement | null, title: boolean): void => {
+    if (!focusNowhere()) return;
+    const pressed = buttonIn(pane, button, bar);
+    // Still held back: looked at again as it is let go (`again`).
+    if (pressed?.disabled) return;
+    (pressed ?? (title ? pane.querySelector<HTMLElement>(".akv-t") : null))?.focus({ preventScroll: true });
+    given ||= !!pressed && document.activeElement === pressed;
   };
   const put = (): void => {
     if (!pane.isConnected) return stop();
     if (Math.abs(pane.scrollTop - top) > 1) pane.scrollTop = top;
     const at = reasonIn(pane);
-    if (!at) return;
-    show(pane, at);
-    refocus(at.bar);
+    if (at) show(pane, at);
+    refocus(at?.bar ?? null, !!at);
   };
-  for (const type of BY_HAND) window.addEventListener(type, stop, { capture: true, passive: true, signal: hand.signal });
+  // Drawn, or let go, with no change of size: seen before the next key can be pressed.
+  const again = new MutationObserver(() => {
+    if (!pane.isConnected) return stop();
+    refocus(reasonIn(pane)?.bar ?? null, false);
+    if (given && !held) again.disconnect();
+  });
+  again.observe(pane, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "inert"] });
+  for (const type of BY_HAND) window.addEventListener(type, letGo, { capture: true, passive: true, signal: hand.signal });
   drawn.observe(pane);
   for (const part of pane.children) drawn.observe(part);
   put();

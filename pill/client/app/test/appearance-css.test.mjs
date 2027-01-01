@@ -69,7 +69,8 @@ test("a package's sheet is left as it is, one under a src/ of its own too", () =
 test("a sheet joined from several is read part by part, each as the file it came from: what never scales still does not", async () => {
   const { CASCADE } = await import("../chunks.ts");
   const pathOf = (s) => (existsSync(join(SRC, s)) ? join(SRC, s) : fileURLToPath(import.meta.resolve(s)));
-  const bare = (css) => postcss.parse(css).nodes.map((n) => n.toString());
+  // What a node says, not how it is printed: a token the build writes in is spaced, and its block ended, as its file's first are.
+  const said = (n) => (n.type === "decl" ? [n.prop, n.value, !!n.important] : n.type === "comment" ? n.text : [n.selector ?? `@${n.name} ${n.params}`, n.nodes?.map(said)]);
   let fixed = 0;
   for (const { name, sheets } of [...CASCADE.filter((r) => r.sheets !== "BASE"), { name: "every fixed sheet", sheets: [...new Set(FIXED.map(([f]) => f))] }]) {
     const files = sheets.map(pathOf);
@@ -77,8 +78,8 @@ test("a sheet joined from several is read part by part, each as the file it came
     const root = postcss.parse("", { from: join(SRC, `${name}.cascade.css`) });
     for (const f of files) root.append(postcss.parse(readFileSync(f, "utf8"), { from: f }).nodes);
     const joined = postcss([pillAppearance()]).process(root, { from: join(SRC, `${name}.cascade.css`) }).root;
-    const alone = files.flatMap((f) => bare(postcss([pillAppearance()]).process(readFileSync(f, "utf8"), { from: f }).css));
-    assert.deepEqual(joined.nodes.map((n) => n.toString()), alone, name);
+    const alone = files.flatMap((f) => postcss([pillAppearance()]).process(readFileSync(f, "utf8"), { from: f }).root.nodes.map(said));
+    assert.deepEqual(joined.nodes.map(said), alone, name);
     fixed += sheets.filter((s) => FIXED.some(([f]) => f === s)).length;
   }
   assert.ok(fixed > FIXED.length / 2, "the sheets that hold fixed type are among them");

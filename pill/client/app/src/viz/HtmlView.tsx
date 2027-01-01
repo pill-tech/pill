@@ -506,7 +506,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     drop();
     void sent.then((refused) => {
       if (!refused) return void to.onChanged?.();
-      if (alive && !closed && ok() && !picked() && !picking() && !props.busy && samePageSink(page, version)) {
+      if (alive && !parked() && !closed && ok() && !picked() && !picking() && !props.busy && samePageSink(page, version)) {
         draft = { text, spoken: voice };
         setWhy(refused);
         // A copy: a box of its own, even when refused before the last one was gone (`send` refusing at once).
@@ -600,7 +600,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   // ask it was written for; while it stays free, one kept since (`refusedPageRev`) opens only if it was written for this
   // view's ask (`asks/PageReview.tsx` keeps its own the same way), so a view of the same page for another ask never
   // takes it, nor the focus. A page it cannot draw (`ok`) takes none: its box would never be drawn, the note lost in it
-  // and the view busy for good (#49944); the note stays kept for a view that can.
+  // and the view busy for good (#49944); the note stays kept for a view that can. Nor does one out of sight (`parked`: an
+  // ask drawn ahead of its turn, or just left), where no one would see the box: shown, it comes free.
   let was: { page: string; ask: string | undefined; rev: number } | null = null;
   createEffect(
     // Solid 2 effects never compare: the apply runs each time this does, so it tells what changed by what it last saw
@@ -608,7 +609,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     () => {
       const rev = refusedPageRev();
       const ps = pageSink();
-      return ps && ok() && !gone() && !picked() && !picking() && !props.busy ? { page: ps.page, ask: ps.ask, rev } : null;
+      return !parked() && ps && ok() && !gone() && !picked() && !picking() && !props.busy ? { page: ps.page, ask: ps.ask, rev } : null;
     },
     (free) => {
       const before = was;

@@ -122,7 +122,7 @@ test("2: a sheet's lines are its cells' own, its heads over all a scrolled cell 
 
 test("3: on the phone a toast with an action drops below the bar, as one that stays does", () => {
   const src = source("kit/Toast.tsx");
-  assert.match(src, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
+  assert.match(src, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0 && !atFoot\(t\)\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
   const css = source("design/unified.css");
   const below = ruleOf(css, 'html[data-u-at="phone"] .u-toast-stack[data-act="1"]');
   assert.ok(below, "the phone's rule names an action's stack");
@@ -135,8 +135,9 @@ test("3: on the phone a toast with an action drops below the bar, as one that st
 });
 
 test("4: the ask stepper's Previous and Next are a pair of chevrons", () => {
-  const view = source("asks/AskView.tsx");
-  const stepper = view.slice(view.indexOf('class="akv-sp"'), view.indexOf("</span>\n    </Show>", view.indexOf('class="akv-sp"')));
+  // One stepper, an ask's and an access request's (`QueueSteps`).
+  const bar = source("asks/ReviewQueueBar.tsx");
+  const stepper = bar.slice(bar.indexOf("export function QueueSteps"), bar.indexOf("export function ReviewQueueBar"));
   assert.match(stepper, /aria-label="Previous ask"[\s\S]*?<Ic i="i-upc" class="ic s" \/>/);
   assert.match(stepper, /aria-label="Next ask"[\s\S]*?<Ic i="i-down" class="ic s" \/>/);
   assert.doesNotMatch(stepper, /i="i-up"/);

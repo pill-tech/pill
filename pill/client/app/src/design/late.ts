@@ -3,6 +3,8 @@
 // gives them, and come once, with the first part of the app that comes after its first screen (`kit/later.tsx`), so no
 // later screen is ever drawn without them. What is drawn with no app round it asks for them itself (main.tsx).
 
+// The ask card in a thread, the boards' own: every rule of it is held to `.th .ask`.
+import "./ask.css";
 import "./memory.css";
 import "./accounts.css";
 import "./places2.css";

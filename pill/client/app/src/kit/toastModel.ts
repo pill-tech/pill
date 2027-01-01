@@ -99,6 +99,8 @@ export interface ToastOptions {
   heard?: string;
   /** Not a live region: its caller says it already (`[data-announcer]`). */
   silent?: boolean;
+  /** About an answer: one line at the open ask's foot while one is on screen, never over its head (`toastFoot.ts`). */
+  foot?: boolean;
 }
 
 export interface ToastItem {
@@ -121,6 +123,7 @@ export interface ToastItem {
   data?: Record<string, string>;
   focusAction: boolean;
   silent: boolean;
+  foot: boolean;
   /** Up: drawn, said, and its actions live. Down, it is leaving and is gone after `exitMs`. */
   on: boolean;
   /** Its Details drawer is open. */
@@ -286,6 +289,7 @@ export function createToastModel(
       data: o.data,
       focusAction: !!o.focusAction,
       silent: !!o.silent,
+      foot: !!o.foot,
       on: true,
       open,
       n: ++morphs,
@@ -392,9 +396,9 @@ export function createToastModel(
       const l = id === undefined ? all.find((x) => x.item.on) : find(id);
       if (l) take(l, byMember);
     },
-    /** Takes every toast down: Clear all (`byMember`), or the app. */
-    dismissAll(byMember = false): void {
-      for (const l of [...all]) take(l, byMember);
+    /** Takes every toast down, or each one `which` says: Clear all (`byMember`), or the app. */
+    dismissAll(byMember = false, which: (t: ToastItem) => boolean = () => true): void {
+      for (const l of all.filter((x) => which(x.item))) take(l, byMember);
     },
     /** Escape: the newest toast that is up and goes by itself is taken down. Says whether one was. */
     escape(): boolean {
@@ -423,9 +427,12 @@ export function createToastModel(
     },
     press,
     pressDetail,
-    /** ⌘Z: the newest toast up that takes it presses its `undo` action (else its first). Says whether one did. */
-    undo(): boolean {
-      const l = all.find((x) => x.item.on && x.item.undoShortcut && liveActions(x.item).length > 0);
+    /**
+     * ⌘Z: the newest toast up that takes it, of those that can be seen (`seen`), presses its `undo` action (else its
+     * first). Says whether one did.
+     */
+    undo(seen: (t: ToastItem) => boolean = () => true): boolean {
+      const l = all.find((x) => x.item.on && x.item.undoShortcut && liveActions(x.item).length > 0 && seen(x.item));
       if (!l) return false;
       press(l.item.id, undoIndex(l.item.actions));
       return true;

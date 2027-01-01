@@ -101,18 +101,17 @@ for (const phone of [false, true]) {
       await app.run(`(history.back(), true)`);
       await homeList();
 
-      step("Quick review: Home's asks alone, and Escape back to Home");
+      step("Quick review: what waits at Home alone, its access request first, and Escape back to Home");
       const REVIEW = phone ? ".main.mbi .mbi-tabs > .mbi-rq" : ".main.akn .rq-go";
       await app.until(`!!document.querySelector(${J(REVIEW)})`, 10_000);
-      // As the head counts them: every ask that waits, those under a fold too, and no access request.
-      const waiting = await app.run(phone ? `Number(document.querySelector('#mbi-tab-asks .mbi-tab-n').textContent) - document.querySelectorAll('.main.mbi li[data-request-id]').length` : `Number(document.querySelector('.main.akn .rq-cnt').textContent)`);
-      assert.ok(waiting >= 2, `Home's two at the least: ${waiting}`);
+      // As the head counts them: the access request, and every ask that waits, those under a fold too.
+      const waiting = await app.run(phone ? `Number(document.querySelector('#mbi-tab-asks .mbi-tab-n').textContent)` : `Number(document.querySelector('.main.akn .rq-cnt').textContent)`);
+      assert.ok(waiting >= 3, `Home's three at the least: ${waiting}`);
       await app.run(`(document.querySelector(${J(REVIEW)}).click(), true)`);
-      await app.until(`location.hash.startsWith('#/inbox/home/ask_') && !!document.querySelector('.main.akv[data-review-queue] .rq-pos')`, 10_000);
+      await app.until(`location.hash === ${J(`#/inbox/home/${ours.request}`)} && !!document.querySelector('.main.akv[data-review-queue] .rq-pos')`, 10_000);
       const pos = await app.run(`document.querySelector('.main.akv[data-review-queue] .rq-pos').textContent.replace(/\\s+/g, ' ')`);
       assert.match(pos, new RegExp(`\\b${waiting}\\b`), `counts Home's ${waiting}: ${pos}`);
-      const first = await app.run(SHOWN_ASK);
-      assert.notEqual(first, theirs.ask);
+      assert.equal(await app.run(SHOWN_ASK), ours.request, "the access request first, as on the list");
       await app.run(`(document.querySelector('.main.akv .rq-exit').click(), true)`);
       await homeList();
 

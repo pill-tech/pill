@@ -9,10 +9,11 @@
 // hub answers, and a line lost under the dismissal changes nothing on screen. From the list's order the next ask opens with its title focused; one
 // withdrawn meanwhile says so. A Settled row's More is a thumb's target that never swipes, and the keyboard moves to
 // the next row; a hidden Hive worker's Settled row says the unsettled case. A kept card answered meanwhile stays, the
-// keyboard on it. The toast a dismissal leaves stays top right over the next ask (on the phone, across the top under the
-// bar), still as the ask scrolls under it and stepping aside for More's menu, at 1440, 1194, 834 and 390 (a finger's
+// keyboard on it. The toast a dismissal leaves is one line at the next ask's foot, in its answer bar or, with that below
+// the fold, a pill over the page (kit/toastFoot.ts): over nothing of the ask's head, still as the ask scrolls, and
+// stepping aside for More's menu where they meet, at 1440, 1194, 834 and 390 (a finger's
 // pointer but at 1440). Under a toast that stays (an update), the deck keeps its place under the bar and the
-// ask starts 12px under it, alone or with a dismissal's toast in front, at 1440, 834 and 390 and on a wide desktop; a
+// ask starts 12px under it, with a dismissal's toast up at its foot or not, at 1440, 834 and 390 and on a wide desktop; a
 // short toast in front of a tall one never lifts it over the stack's top. The question at 1440 and 390, in Dark and in Light.
 
 import { test } from "node:test";
@@ -147,7 +148,7 @@ async function key(app, k) {
 
 /**
  * More, then Dismiss ask: the question, open, with the focus on Keep ask. `press` is a mouse's click or a finger's tap.
- * `byKey`: More opened from the keyboard, as it is reached while a toast in the corner stands over it.
+ * `byKey`: More opened from the keyboard.
  */
 async function askToDismiss(app, scope, press = click, { menuOpen = null, byKey = false } = {}) {
   await app.until(`!!${MORE(scope)}`, 20_000);
@@ -201,27 +202,32 @@ async function dismissInThread(app, scope) {
 const TOAST = `document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving])')`;
 const TOAST_UP = `(() => { const t = ${TOAST}; return !!t && t.getBoundingClientRect().height > 0; })()`;
 /**
- * The dismissal's toast over an open ask: in the top right corner (`corner`: 14px from the top and 16px in; on the phone
- * across the top, 12px in each side and 8px under the bar), whether it stands over More (`over`), and whether a press at
- * More's centre lands on More (`hit`), with where each is.
+ * The dismissal's toast while an ask is open: one line at that ask's foot (`foot`: in its answer bar, over the bar's own
+ * buttons, or with the bar below the fold a pill in the pane's last 80px), over nothing of the ask's head (`over`: what of
+ * it is under the toast), with whether a press at More's centre lands on More (`hit`), and where each is.
  */
-const TOAST_CORNER = (scope) => `(() => {
-  const m = ${MORE(scope)}; const t = ${TOAST}; const card = t?.querySelector('.u-toast-card') ?? t; const s = document.querySelector('.u-toast-stack');
-  const root = document.documentElement; const phone = root.dataset.uAt === 'phone'; const bar = parseFloat(getComputedStyle(root).getPropertyValue('--u-bar'));
-  const mr = m.getBoundingClientRect(); const tr = card ? card.getBoundingClientRect() : null;
-  const top = phone ? 12 + bar + 8 : 14; const side = phone ? 12 : 16;
+const TOAST_FOOT = (scope) => `(() => {
+  const v = ${scope}; const m = ${MORE(scope)}; const t = ${TOAST}; const card = t?.querySelector('.u-toast-card') ?? null;
+  const vis = (e) => e.getClientRects().length > 0;
+  const mr = m.getBoundingClientRect(); const tr = card ? card.getBoundingClientRect() : null; const vr = v.getBoundingClientRect();
+  const bar = v.querySelector(':scope > .akv-a > .akb'); const br = bar?.getBoundingClientRect(); const row = [...(bar?.querySelectorAll('.akb-acts > *, .akf-r') ?? [])].filter(vis).map((e) => e.getBoundingClientRect());
+  const meets = (r) => !!tr && tr.left < r.right && r.left < tr.right && tr.top < r.bottom && r.top < tr.bottom;
   const at = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2);
   const box = (r) => r ? [r.left, r.top, r.width, r.height].map(Math.round) : null;
-  return { corner: !!tr && Math.abs(tr.top - top) <= 1 && Math.abs(innerWidth - tr.right - side) <= 1 && (!phone || Math.abs(tr.left - side) <= 1), over: !!tr && tr.left < mr.right && mr.left < tr.right && tr.top < mr.bottom && mr.top < tr.bottom, hit: !!at && m.contains(at), want: [top, side], toast: box(tr), more: box(mr), head: box(${scope}.querySelector('.akv-a > .akv-h').getBoundingClientRect()), pad: getComputedStyle(${scope}.querySelector('.akv-a')).paddingTop, persistent: s?.dataset.persistent ?? null, at: at ? at.tagName + '.' + String(at.className).slice(0, 60) : null };
+  const dock = t?.dataset.dock ?? null;
+  const inBar = !!tr && !!br && tr.top >= br.top - 0.5 && row.length > 0 && row.every((r) => tr.bottom <= r.top + 0.5) && br.bottom <= vr.bottom + 2;
+  const pill = !!tr && tr.bottom <= vr.bottom && tr.bottom >= vr.bottom - 80 && !(br && meets(br));
+  const over = [...v.querySelectorAll('.u-cr, .akv-nav > *, .akv-t, .akv-m, .akv-acts > *')].filter(vis).filter((e) => meets(e.getBoundingClientRect())).map((e) => String(e.className).slice(0, 40));
+  return { foot: dock === 'bar' ? inBar : dock === 'page' && pill, dock, over, hit: !!at && m.contains(at), toast: box(tr), bar: box(br), more: box(mr), pad: getComputedStyle(v.querySelector('.akv-a')).paddingTop, at: at ? at.tagName + '.' + String(at.className).slice(0, 60) : null };
 })()`;
-/** In the corner, and More pressed where the toast does not stand over it. */
-const inCorner = (r) => r.corner && (r.hit || r.over);
-/** `TOAST_CORNER` once it holds (the stack's top moves on a transition), else what it last said. */
-async function untilCorner(app, scope, ms = 3000) {
+/** At the ask's foot, over nothing of its head, and More pressed. */
+const inFoot = (r) => r.foot && r.over.length === 0 && r.hit;
+/** `TOAST_FOOT` once it holds, else what it last said. */
+async function untilFoot(app, scope, ms = 3000) {
   const end = Date.now() + ms;
   for (;;) {
-    const r = await app.run(TOAST_CORNER(scope));
-    if (inCorner(r) || Date.now() > end) return r;
+    const r = await app.run(TOAST_FOOT(scope));
+    if (inFoot(r) || Date.now() > end) return r;
     await sleep(60);
   }
 }
@@ -467,12 +473,12 @@ test("an open blocking ask: Escape keeps it; Dismiss ask withdraws it with its n
     step("the next ask at once, the toast still up: More is reached; answered meanwhile, the question closes and says so");
     await app.run(`location.hash = ${J(`#/p/${project}/needs/${other}`)}; true`);
     await app.until(`!!${view(other)}?.querySelector('.akv-a .aop')`, 20_000);
-    // The first dismissal's toast (its actions' 7 seconds) stays top right: More is reached with it still up, from the
-    // keyboard where it stands over More, and its menu's rows are pressed, never the toast.
+    // The first dismissal's toast (its actions' 7 seconds) is at the next ask's foot: More is reached with it still up, and
+    // its menu's rows are pressed, never the toast.
     await app.until(`!!${view(other)}?.querySelector('.akd-more')`, 20_000);
     assert.equal(await app.run(TOAST_UP), true, "the first dismissal's toast is still up");
-    const corner = await untilCorner(app, view(other));
-    assert.ok(inCorner(corner), `the toast top right: ${J(corner)}`);
+    const foot = await untilFoot(app, view(other));
+    assert.ok(inFoot(foot), `the toast at the ask's foot, its head clear: ${J(foot)}`);
     await askToDismiss(app, view(other), click, { byKey: true });
     const answered = cmd(app.hub, "ask.answer", { ask: other, part: "day", value: { kind: "chosen", options: ["mon"] } });
     assert.ok(answered.ok !== false, J(answered).slice(0, 400));
@@ -776,7 +782,7 @@ test("opened from the list's order, a dismissed ask gives way to the next, its t
     assert.equal(await app.run(`__pillDismiss.done()`), true, "the next ask places the focus: the window leaves it alone");
 
     step("withdrawn by someone else while the question was open: it closes and says so");
-    // The first dismissal's toast is still up, top right: More from the keyboard.
+    // The first dismissal's toast is still up, at the ask's foot: More from the keyboard.
     await askToDismiss(app, view(second), click, { byKey: true });
     const gone = cmd(app.hub, "ask.withdraw", { ask: second, note: "Handled elsewhere." });
     assert.ok(gone.ok !== false, J(gone).slice(0, 400));
@@ -954,7 +960,7 @@ test("a hidden Hive worker's Settled row: Dismiss ask says the unsettled case, n
 /** A toast that stays, as the update's is drawn (shell/Update.tsx): its version under its title, the download icon, Reload. */
 const UPDATE_READY = `(__pill.toast({ id: "update-ready", text: "Update ready", subtitle: "Version 0.1.1-redpill.30", icon: "i-dl", duration: 0, silent: true, data: { update: "ready" }, action: { label: "Reload", primary: true, keepOpen: true, run: () => {} } }), true)`;
 /**
- * An open ask against the deck at rest, its pane scrolled to the top: how far the head row starts under the deck's foot
+ * An open ask against the deck at rest (a dismissal's toast is no card of it: it is at the ask's foot), its pane scrolled to the top: how far the head row starts under the deck's foot
  * (`gap`) and how far the column ends left of the deck (`side`), whether a press at More's centre lands on More (`hit`),
  * with where each is.
  */
@@ -962,7 +968,7 @@ const DECK_CLEAR = (scope) => `(() => {
   const v = ${scope}; v.scrollTop = 0;
   const a = v.querySelector('.akv-a'); const h = a.querySelector(':scope > .akv-h'); const m = v.querySelector('.akd-more');
   const s = document.querySelector('.u-toast-stack'); const sr = s.getBoundingClientRect();
-  const cards = [...s.querySelectorAll('.u-toast-item:not([data-leaving]):not([data-tucked]) .u-toast-card')].map((c) => c.getBoundingClientRect());
+  const cards = [...s.querySelectorAll('.u-toast-item:not([data-leaving], [data-tucked], [data-dock]) .u-toast-card')].map((c) => c.getBoundingClientRect());
   const bottom = Math.max(...cards.map((c) => c.bottom)); const left = Math.min(...cards.map((c) => c.left));
   const hr = h.getBoundingClientRect(); const mr = m.getBoundingClientRect();
   const at = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2);
@@ -972,7 +978,7 @@ const DECK_CLEAR = (scope) => `(() => {
 /** The deck at rest is held to its own box: no card, cut or not, above the stack's top or past the front card's foot and its peeks. */
 const DECK_BOUNDS = `(() => {
   const s = document.querySelector('.u-toast-stack'); const top = s.getBoundingClientRect().top;
-  const items = [...s.querySelectorAll('.u-toast-item:not([data-leaving]):not([data-tucked])')];
+  const items = [...s.querySelectorAll('.u-toast-item:not([data-leaving], [data-tucked], [data-dock])')];
   const front = items.find((i) => i.dataset.index === '0')?.querySelector('.u-toast-card').getBoundingClientRect().height ?? 0;
   const cards = items.map((i) => {
     const n = Math.min(Number(i.dataset.index), 3); const ir = i.getBoundingClientRect(); const c = i.querySelector('.u-toast-card'); const cr = c.getBoundingClientRect();
@@ -1000,7 +1006,7 @@ const underDeck = (r) => r.gap >= 11.5 && r.gap <= 36.5 && r.hit;
 /** The pointer off the deck, so it rests (never fanned out) and holds no toast's time. */
 const pointerAway = (app, height) => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 8, y: height - 20, timestamp: NOW() });
 
-test("a toast that stays (an update): the deck keeps its place under the bar and the ask starts under it, a dismissal's toast in front of it or not; a short toast in front of it cuts it to the deck", async (t) => {
+test("a toast that stays (an update): the deck keeps its place under the bar and the ask starts under it, a dismissal's toast up at its foot or not; a short toast in front of it cuts it to the deck", async (t) => {
   const app = await openApp({ hover: true, signal: t.signal });
   try {
     await app.listen();
@@ -1022,17 +1028,19 @@ test("a toast that stays (an update): the deck keeps its place under the bar and
     // Dismissed as a person would: More pressed where it is drawn, never asked from a script.
     await askToDismiss(app, view(first));
     await click(app, await app.run(centre(`${DIALOG}.querySelector('.akd-go')`)));
-    await app.until(`${TOAST}?.querySelector('.u-toast-t')?.textContent.trim().startsWith('Dismissed “') && ${TOAST}?.dataset.index === '0'`, 15_000);
+    await app.until(`${TOAST}?.querySelector('.u-toast-t')?.textContent.trim().startsWith('Dismissed “')`, 15_000);
     await app.until(`!${dialogOpen}`, 15_000);
 
-    step("the next ask opens with both up: the deck at its floor, deeper, and the ask under it");
+    step("the next ask opens with both up: the deck at its floor and the ask under it, the dismissal's at the ask's foot");
     await app.run(`location.hash = ${J(`#/p/${project}/needs/${next}`)}; true`);
     await app.until(`!!${view(next)}?.querySelector('.akv-a .aop') && !!${MORE(view(next))}`, 20_000);
     await app.until(`document.querySelector('.u-toast-stack')?.dataset.persistent === '1' && ${TOAST_UP}`, 5_000);
     await pointerAway(app, 900);
     const both = await settled(app, DECK_CLEAR(view(next)), (r) => underDeck(r) && Math.abs(r.deck[0] - floor) <= 1);
     assert.ok(Math.abs(both.deck[0] - floor) <= 1, `the deck keeps its place under the bar (${floor}), never under the head row: ${J(both)}`);
-    assert.ok(underDeck(both), `the head row 12px to 36px under the deeper deck, More pressed directly: ${J(both)}`);
+    assert.ok(underDeck(both), `the head row 12px to 36px under the deck, More pressed directly: ${J(both)}`);
+    const said = await untilFoot(app, view(next));
+    assert.ok(inFoot(said), `the dismissal's at the ask's foot, never in the deck: ${J(said)}`);
     const bounds = await app.run(DECK_BOUNDS);
     assert.equal(bounds.expanded, "0", J(bounds));
     assert.ok(bounds.ok, `every card within the deck at rest: ${J(bounds)}`);
@@ -1041,14 +1049,14 @@ test("a toast that stays (an update): the deck keeps its place under the bar and
     await app.until(`!${dialogOpen}`, 10_000);
     assert.equal(askRow(app.hub, next).state, "open", "kept");
 
-    step("the dismissal's toast gone: the update's alone keeps its place, and the ask follows it back up");
+    step("the dismissal's toast gone: the update's keeps its place, and so does the ask");
     await pointerAway(app, 900);
     await app.until(`!${TOAST}`, 15_000);
     const after = await settled(app, DECK_CLEAR(view(next)), (r) => underDeck(r) && Math.abs(r.deck[0] - floor) <= 1);
     assert.equal(after.persistent, "1", J(after));
     assert.ok(Math.abs(after.deck[0] - floor) <= 1, `under the bar, where it always was (${floor}): ${J(after)}`);
     assert.ok(underDeck(after), `the head row 12px to 36px under the deck again, More pressed directly: ${J(after)}`);
-    assert.ok(after.gap <= both.gap + 1 && after.deck[1] < both.deck[1], `the ask moved back up with the deck: ${J({ both, after })}`);
+    assert.ok(Math.abs(after.head[0] - both.head[0]) <= 1 && Math.abs(after.deck[1] - both.deck[1]) <= 1, `neither moved for it: ${J({ both, after })}`);
 
     step("a short toast in front of the tall update: the update stands at the stack's top, cut to the deck, and the ask holds still");
     // The head row, every frame for 700ms after `act`: the room over the ask never shrinks for the short toast (N1).
@@ -1095,7 +1103,7 @@ for (const [surface, width, height, finger] of [
   ["desktop", 1440, 900, false],
   ["phone", 390, 844, true],
 ]) {
-  test(`the update's toast leaves while a dismissal's is up at ${width}x${height}${finger ? " (coarse)" : ""}: the ask's room goes and the dismissal's toast goes back to the corner (P2-1)`, async (t) => {
+  test(`the update's toast leaves while a dismissal's is up at ${width}x${height}${finger ? " (coarse)" : ""}: the ask's room goes and the dismissal's toast keeps the ask's foot (P2-1)`, async (t) => {
     const app = await openApp({ width, height, hover: !finger, signal: t.signal });
     const press = finger ? tap : click;
     try {
@@ -1129,10 +1137,10 @@ for (const [surface, width, height, finger] of [
       // Shown again by its id with a short time of its own: it leaves by itself, as an update applied would.
       await app.run(`(__pill.toast({ id: "update-ready", text: "Update ready", subtitle: "Version 0.1.1-redpill.30", icon: "i-dl", duration: 300, silent: true }), true)`);
       await app.until(`!document.querySelector('.u-toast-item[data-toast="update-ready"]') && document.querySelector('.u-toast-stack')?.dataset.persistent === undefined`, 5_000);
-      const back = await settled(app, TOAST_CORNER(view(next)), (r) => inCorner(r) && r.pad === "0px", 3000);
+      const back = await settled(app, TOAST_FOOT(view(next)), (r) => inFoot(r) && r.pad === "0px", 3000);
       assert.equal(await app.run(TOAST_UP), true, "the dismissal's toast is still up");
       assert.equal(back.pad, "0px", `the ask's room is gone: ${J(back)}`);
-      assert.ok(inCorner(back), `the dismissal's toast back in the corner, never left where the update held it: ${J(back)}`);
+      assert.ok(inFoot(back), `the dismissal's toast at the ask's foot, as with the update's up: ${J(back)}`);
       assert.deepEqual(pageErrors(app), [], "nothing went wrong on the page");
     } finally {
       await app.close();
@@ -1247,7 +1255,7 @@ const SURFACES = [
   ["phone", 390, 844, true],
 ];
 for (const [surface, width, height, finger] of SURFACES) {
-  test(`the toast a dismissal leaves stays top right over the next ask at ${width}x${height}${finger ? " (coarse)" : ""}, in Dark and in Light: still as the ask scrolls, aside for More's menu`, async (t) => {
+  test(`the toast a dismissal leaves is at the next ask's foot, over nothing of its head, at ${width}x${height}${finger ? " (coarse)" : ""}, in Dark and in Light: still as the ask scrolls, aside for More's menu`, async (t) => {
     const app = await openApp({ width, height, hover: !finger, signal: t.signal });
     // A finger, as the UI gate's tablet and phone shots have it: touch, and its taps.
     const press = finger ? tap : click;
@@ -1277,13 +1285,14 @@ for (const [surface, width, height, finger] of SURFACES) {
         await app.run(`location.hash = ${J(`#/p/${project}/needs/${next}`)}; true`);
         await app.until(`!!${view(next)}?.querySelector('.akv-a .aop') && !!${MORE(view(next))}`, 20_000);
         await app.run(`document.fonts.ready.then(() => true)`);
-        const corner = await untilCorner(app, view(next));
+        const foot = await untilFoot(app, view(next));
         assert.equal(await app.run(TOAST_UP), true, "the dismissal's toast is still up");
-        console.log(`  corner ${J(corner)}`);
-        assert.ok(corner.corner, `the toast top right: ${J(corner)}`);
-        assert.ok(corner.hit || corner.over, `More, clear of the toast, takes its press: ${J(corner)}`);
+        console.log(`  foot ${J(foot)}`);
+        assert.ok(foot.foot, `the toast at the ask's foot: ${J(foot)}`);
+        assert.deepEqual(foot.over, [], `nothing of the ask's head under it: ${J(foot)}`);
+        assert.ok(foot.hit, `More takes its press: ${J(foot)}`);
         assert.ok(await app.run(noOverflow), "nothing runs off the side");
-        if (SHOTS) await app.shot(join(SHOTS, `ask-toast-top-right-${surface}-${width}x${height}${finger ? "-coarse" : ""}-${mode === "ink" ? "dark" : "light"}.png`));
+        if (SHOTS) await app.shot(join(SHOTS, `ask-toast-foot-${surface}-${width}x${height}${finger ? "-coarse" : ""}-${mode === "ink" ? "dark" : "light"}.png`));
         await app.until(TOAST_RESTS, 3000);
         const under = await app.run(SCROLLED_UNDER(view(next)));
         console.log(`  scrolled ${J(under)}`);
@@ -1291,7 +1300,6 @@ for (const [surface, width, height, finger] of SURFACES) {
         assert.ok(under.down <= 0.5 && under.across <= 0.5, `the toast holds still as the ask scrolls: ${J(under)}`);
         // More's menu opens, the toast still up: where they meet the deck steps aside, never over Dismiss ask.
         await askToDismiss(app, view(next), press, {
-          byKey: corner.over,
           menuOpen: async () => {
             assert.equal(await app.run(TOAST_UP), true, "the toast is still up with More's menu open");
             const menu = await app.until(`(() => { const r = ${TOAST_AND_MENU}; return r.hit && (!r.meets || r.yield === "1") ? r : null; })()`, 3000).catch(() => app.run(TOAST_AND_MENU));

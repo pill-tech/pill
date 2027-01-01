@@ -212,7 +212,21 @@ const AGAIN_MS = 400;
 
 const failed = (e: unknown) => (e instanceof Error ? e.message || t("inbox.couldNotRead") : String(e || t("inbox.couldNotRead")));
 
-export function useAskRow(id: Accessor<string>): AskRow {
+/** The ask as the device's copy has it now, when that is open and nothing of this device's is on its way for it. */
+function openNow(k: string): Row | undefined {
+  try {
+    const row = the().row("ask", k);
+    return row && str(row.state) === "open" && !the().pending("ask", k) ? row : undefined;
+  } catch {
+    return undefined; // Before the engine has started.
+  }
+}
+
+/**
+ * `resting`: the ask is drawn out of sight (made ready for its turn, or just left, `AskPanes.tsx`): its row is followed in
+ * the device's copy, and the hub's record is read for nobody. Back in sight with nothing to show, it is read then.
+ */
+export function useAskRow(id: Accessor<string>, resting: Accessor<boolean> = () => false): AskRow {
   const [live, setLive] = createSignal<Row | null | undefined>(undefined, { ownedWrite: true });
   const [fetched, setFetched] = createSignal<Row | undefined>(undefined, { ownedWrite: true });
   const [last, setLast] = createSignal<Row | undefined>(undefined, { ownedWrite: true });
@@ -234,7 +248,11 @@ export function useAskRow(id: Accessor<string>): AskRow {
   // how it stands now (answered, or open with parts still asked), whatever it says.
   let confirming = false;
 
+  /** The read of the record put off while the ask rests out of sight: only the last one asked for counts. */
+  let owed: (() => void) | null = null;
+
   const stopReads = () => {
+    owed = null;
     turn++;
     if (timer) clearTimeout(timer);
     timer = undefined;
@@ -246,6 +264,7 @@ export function useAskRow(id: Accessor<string>): AskRow {
    * each of its ends: closed, gone, still open, or not read.
    */
   const settle = (k: string) => {
+    if (untrack(resting)) return void (owed = () => settle(k));
     stopReads();
     const mine = turn;
     setError(null);
@@ -294,6 +313,7 @@ export function useAskRow(id: Accessor<string>): AskRow {
 
   /** Reads the record of an ask the copy does not hold; `quiet`: behind what is kept, so a failure leaves it shown. */
   const load = (k: string, how: Reading, quiet: boolean) => {
+    if (untrack(resting)) return void (owed = () => load(k, how, quiet));
     stopReads();
     const mine = turn;
     if (!quiet) {
@@ -341,8 +361,12 @@ export function useAskRow(id: Accessor<string>): AskRow {
       gone = false;
       confirming = false;
       const had = k ? keptAsk(k) : undefined;
-      setLive(undefined);
-      setFetched(() => had);
+      // Open in the device's copy, where the Inbox's list (or what was read ahead, `askWarm.ts`) holds it already: drawn on
+      // the first frame, never a step later when the worker has said it again. One with an answer on its way waits for that
+      // word, which says so.
+      const now = k ? openNow(k) : undefined;
+      setLive(() => now);
+      setFetched(() => (now ? undefined : had));
       setLast(undefined);
       setLoading(false);
       setMissing(false);
@@ -438,6 +462,14 @@ export function useAskRow(id: Accessor<string>): AskRow {
     if (untrack(settling) && gone) settle(k);
     else if (!untrack(live)) load(k, "fresh", false);
   };
+
+  // In sight: what was put off is read.
+  createEffect(resting, (rests) => {
+    if (rests || !owed) return;
+    const read = owed;
+    owed = null;
+    read();
+  });
 
   // The hub's line back: a read that failed is tried again.
   createEffect(

@@ -493,7 +493,7 @@ test("no yes in Pill approves a Link spend: the A key, a row's tick and the page
   const view = code("asks/AskView.tsx");
   assert.match(view, /openParts\(\)\.filter\(\(p\) => !isOwnPart\(p\) && !drawsCardApproval\(p\)\)\.map\(/);
   assert.match(code("asks/ownParts.ts"), /OWN\.has\(kind\)\) \|\| isLinkSpendPart\(part\)/);
-  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} checks=\{member\(\)\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
+  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} checks=\{member\(\)\} beforeSend=\{\(e, value\) => ownSend\(p\(\), e, value\)\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} onSent=\{\(value, going\) => ownSent\(p\(\), value, going\)\} \/>/);
   assert.match(code("asks/AskCard.tsx"), /<SpendApprovalPart ask=\{props\.askRow \?\? \{ id: props\.ask \}\} part=\{props\.part\} inline heading=\{false\} live=\{props\.live\}/);
   const part = code("asks/SpendApprovalPart.tsx");
   for (const w of ["Approve in Link", "Check status", "Deny", "Complete verification in Link", '"Merchant"', '"Account"', '"Card"', '"Frequency"']) assert.ok(part.includes(w), w);

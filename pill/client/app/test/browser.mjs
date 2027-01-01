@@ -41,6 +41,7 @@ const here = dirname(fileURLToPath(import.meta.url));
  * test reads `matchMedia('(any-hover: hover)')` to know it took. A test that needs a finger turns on touch emulation
  * (`Emulation.setTouchEmulationEnabled`) and reads `(any-hover: none)`; one left without either has whatever pointer
  * this Chrome has.
+ * `opensFirst`: the Inbox opens the first thing that waits beside its list, as the app does (`BARE_INBOX`).
  * `room`: This Mac's `at_once` raised to at least that many once the demo is seeded (never lowered; `roomOnThisMac`).
  * The lean seed's eight are taken by its own first turns as the demo starts, with more queued behind (demo/seed.mjs):
  * a test that wakes a turn and waits on what it does asks for room, or that turn waits behind the seed's for a slot
@@ -211,6 +212,12 @@ const SEEN_ONLY = `(() => {
   }
 })();`;
 const TEST_PAGE = `globalThis.__PILL_TEST__ = true; ${SEEN_ONLY}`;
+/**
+ * A wide window's Inbox opens the first thing that waits beside its list as it is come to (`asks/inboxVisit.ts`). A test
+ * that drives the bare list (its cursor, its ticks, its rows) starts from the list alone: said to the page before it
+ * loads. `openApp({ opensFirst: true })` leaves the app as anyone has it (ask-triage-speed-browser.test.mjs).
+ */
+const BARE_INBOX = "globalThis.__PILL_BARE_INBOX__ = true;";
 const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;
 
 /** How long `openApp`'s `run` (and a `page`'s) waits on a promise when the caller gave neither `timeoutMs` nor `signal`. */
@@ -358,7 +365,7 @@ export function stallError(method, ms, origin, seen = "") {
  * `stallMs` (else `PILL_CDP_STALL_MS`): a CDP call unanswered that long fails (`stallError`), rather than waiting for
  * ever; 0 (the default) waits. With `PILL_CDP_DIAG=1` the error says what the page's main thread was running then.
  */
-export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "" } = {}) {
+export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "", opensFirst = false } = {}) {
   const scale = scaleOf(asked);
   // No port asked: the demo binds port 0, a free one the OS gives as it binds, and says which (suites run side by side:
   // a fixed range of 100 collided, and a port picked here then bound by the demo could be taken in between, EADDRINUSE).
@@ -620,7 +627,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= PHONE_MAX }, sessionId);
     // The app's debug hooks (`window.__pill`) are only there for a test harness.
     await send("Page.enable", {}, sessionId);
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: opensFirst ? TEST_PAGE : `${TEST_PAGE} ${BARE_INBOX}` }, sessionId);
     if (diag) await send("Debugger.enable", {}, sessionId);
     if (listen) {
       await send("Runtime.enable", {}, sessionId);
@@ -675,7 +682,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       ({ targetId } = await send("Target.createTarget", { url: "about:blank" }));
       ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
       await send("Page.enable", {}, sessionId);
-      await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: opensFirst ? TEST_PAGE : `${TEST_PAGE} ${BARE_INBOX}` }, sessionId);
       if (listen) {
         await send("Runtime.enable", {}, sessionId);
         await send("Log.enable", {}, sessionId);

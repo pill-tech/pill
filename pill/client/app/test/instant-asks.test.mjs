@@ -142,14 +142,14 @@ async function openFromList(app, project, first) {
   await app.until(`!!${view(first)}?.querySelector('.akb .btn.pri') && __pillFocus.openedFromList() === ${J(first)}`, 20_000);
   await pressable(app, `ask:${first}`);
 }
-/** More, then Dismiss ask. `byKey`: More opened from the keyboard, as it is reached while the last ask's toast stands over
- *  the title's row in the corner (as test/ask-dismiss.test.mjs does); it says so, and fails once it is no longer under it. */
+/** More, then Dismiss ask. `byKey`: More opened from the keyboard with the last ask's toast up, which stands at the ask's
+ *  foot, never over More (as test/ask-dismiss.test.mjs says). */
 async function askToDismiss(app, id, { byKey = false } = {}) {
   await app.until(`!!${view(id)}?.querySelector('.akd-more')`, 20_000);
   await app.until(`!!document.activeElement?.closest?.('.main.akv')`, 10_000);
   if (byKey) {
     const under = await app.run(`(() => { const m = ${view(id)}.querySelector('.akd-more').getBoundingClientRect(), t = ${TOAST}?.querySelector('.u-toast-card')?.getBoundingClientRect(); return { more: [m.left, m.top, m.right, m.bottom], toast: t && [t.left, t.top, t.right, t.bottom], over: !!t && t.left < m.right && m.left < t.right && t.top < m.bottom && m.top < t.bottom }; })()`);
-    assert.ok(under.over, `More under the last ask's toast: ${J(under)}`);
+    assert.ok(under.toast && !under.over, `More clear of the last ask's toast: ${J(under)}`);
     await app.run(`(${view(id)}.querySelector('.akd-more').focus(), true)`);
     const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
@@ -258,7 +258,7 @@ test("Approve refused by the hub: the next ask at once, then the ask opens again
     assert.equal(await app.run(`!!${TOAST}`), false, "its bar says why: no toast says it again over its header");
     // P2-1: it came back under the pointer, not by the member's hand: a press right as it lands does not count.
     const key = J(`ask:${first}`);
-    const guard = await app.run(`(() => { const p = __pillFocus.placed.get(${key}); if (p === undefined) return null; return { since: p === Infinity || p >= ${before}, held: !__pillFocus.pressCounts(${key}, p === Infinity ? performance.now() : p + 1), after: p !== Infinity && __pillFocus.pressCounts(${key}, p + __pillFocus.HOLD) }; })()`);
+    const guard = await app.run(`(() => { const p = __pillFocus.placed.get(${key}); if (p === undefined) return null; return { since: p === Infinity || p >= ${before}, held: !__pillFocus.pressCounts(${key}, p === Infinity ? performance.now() : p - 1), after: p !== Infinity && __pillFocus.pressCounts(${key}, p) }; })()`);
     assert.ok(guard?.since && guard.held, `the reopened ask waits before a press counts: ${J(guard)}`);
     await pressable(app, `ask:${first}`);
     assert.equal(askRow(app.hub, first).state, "open", "nothing answered");

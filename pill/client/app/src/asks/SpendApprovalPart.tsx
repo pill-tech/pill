@@ -23,12 +23,12 @@ import { moneyWords } from "../secret-form/vaultWords";
 import { VaultAnswer } from "./VaultUnlockPart";
 import type { VaultUnlockPartProps } from "./VaultUnlockPart";
 import { clean } from "./preflightApproval";
-import { answerFelt } from "./answerFelt";
+import { answerFelt, whyNot } from "./answerFelt";
 import { askMoved } from "./askRow";
 import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import { amountWords, answeredStatus, approvedInLink, countdown, heldYes, howOften, onItsWay, readSpendPart, settled, spendHeading, statusWord, uncancelled } from "./spendApproval";
 import { HELD_WORD, actionWord, cancelledWord, checkedWord, heldWord, resumesChip, stepMessage } from "./spendStep";
 import { useParked } from "../thread/parked";
@@ -59,6 +59,8 @@ export interface SpendApprovalPartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
 }
 
 export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
@@ -152,14 +154,16 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
   const deny = async (e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return;
     setBusy("deny");
     setWhy("");
     const [ask, part] = [askId(), pid()];
     try {
       const first = await props.ensureActive?.({ kind: "no" });
       if (first) return void setWhy(first);
-      const a = await answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      const going = answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      props.onSent?.({ kind: "no" }, whyNot(going));
+      const a = await going;
       if (a.ok) release(ask, part);
       else if (isInactiveRefusal(str((a as { reason?: unknown }).reason))) setWhy(ANSWER_EARLIER());
       else setWhy(plainWords(str((a as { reason?: unknown }).reason), t("asks.notSent")));
@@ -353,7 +357,7 @@ export function VaultSpendPart(props: VaultUnlockPartProps): JSX.Element {
           </dd>
         </div>
       </dl>
-      <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.link.unlock")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
+      <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.link.unlock")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} onSent={props.onSent} />
     </section>
   );
 }

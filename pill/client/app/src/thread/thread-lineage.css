@@ -89,8 +89,9 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
    The thread's own parts stay mounted under it, hidden, so its place in the flow, its draft and what it watches are
    kept for Back. */
 .th[data-covered]>:not(.lns):not(.th-run):not(.th-run-flow):not(.tf-run):not(.lnp):not(.lnp-scrim){display:none !important}
-/* A thread kept mounted for coming back to (shell/keptPanes.ts): never drawn, whatever else says how it is laid out. */
-[data-parked]{display:none !important}
+/* A thread kept mounted for coming back to (shell/keptPanes.ts): never drawn, whatever else says how it is laid out. An
+   ask made ready is laid out ahead of its turn (ask-view.css). */
+[data-parked]:not([data-parked="ready"]){display:none !important}
 /* Where the browser can skip what is in it instead, its box stands behind the thread on screen, in the same place and as
    big, its turns neither styled, laid out nor painted, and all that was worked out for them kept: back on screen they are
    only painted. Out of the grid's flow, so it takes no room, and no press is its. */

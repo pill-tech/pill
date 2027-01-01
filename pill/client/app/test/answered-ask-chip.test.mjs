@@ -368,9 +368,9 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(t.thread)} } })`);
     await press(app, t.open);
     await app.until(`location.hash === ${J(`#/p/${project}/inbox/${t.open}`)} && !!${view(t.open)}?.querySelector('.akv-a .aop')`, 15_000);
-    const opened = await app.run(`(() => { const v = ${view(t.open)}; return { state: v.dataset.state, badge: !!v.querySelector('.akv-st'), q: v.querySelector('.akv-q')?.textContent.trim(), rows: [...v.querySelectorAll('.aop-o b')].map((b) => b.textContent.trim()), choose: [...v.querySelectorAll('.acts .btn')].map((b) => b.textContent.trim()), head: [...v.querySelectorAll('.akv-acts .btn')].map((b) => b.textContent.trim()), copy: v.querySelector('.akv-acts .cpi')?.getAttribute('aria-label') }; })()`);
+    const opened = await app.run(`(() => { const v = ${view(t.open)}; return { state: v.dataset.state, badge: !!v.querySelector('.akv-st'), q: v.querySelector('.akv-q')?.textContent.trim(), rows: [...v.querySelectorAll('.aop-o b')].map((b) => b.textContent.trim()), choose: [...v.querySelectorAll('.acts .btn')].map((b) => b.textContent.trim()), head: [...v.querySelectorAll('.akv-acts .btn')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), copy: v.querySelector('.akv-acts .cpi')?.getAttribute('aria-label') }; })()`);
     // Answer in words is a row of its own; the recommendation arrives picked and names the filled button.
-    assert.deepEqual(opened, { state: "open", badge: false, q: "Which day do we ship?", rows: ["Friday", "Monday", "Answer in words"], choose: ["Friday"], head: ["Open thread"], copy: "Copy ask ID" });
+    assert.deepEqual(opened, { state: "open", badge: false, q: "Which day do we ship?", rows: ["Friday", "Monday", "Answer in words"], choose: ["Friday"], head: ["Open thread", "Snooze"], copy: "Copy ask ID" });
     assert.deepEqual(await app.run(bareControls), [], "a bare control while it is answered");
     if (SHOTS) await app.shot(join(SHOTS, "ask-open-1440-ink.png"));
     // From here on, any moment the ask's screen shows no ask is a blank flash.

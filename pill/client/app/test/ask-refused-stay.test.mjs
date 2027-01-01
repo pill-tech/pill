@@ -370,7 +370,8 @@ test("a refused answer is said once, where it was given, and the page stays ther
       await open(alone, only);
       const onlyAt = await read(only);
       await press(only);
-      await stays(only, "the last ask", onlyAt);
+      const onlyNow = await stays(only, "the last ask", onlyAt);
+      is(onlyNow.on, "bar", `${tag} the last ask: the keyboard is still at the answer, not the list's title`);
 
       // ---- Opened by its address, it never left.
       await openAlone(project, prep, ask);
@@ -515,7 +516,11 @@ test("a refused answer is said once, where it was given, and the page stays ther
         await press(orphan);
         await sleep(300);
         await stays(orphan, "access request in a short window", low, reqSays);
-        await moves(orphan, "access request in a short window", reqSays);
+        // From the list, the next that waits has the screen meanwhile (above); opened by its address, it never left. Another
+        // opened from the list first: the last one opened there is still the list's, whichever way it is come back to.
+        await open(project, next);
+        await openAlone(project, prep, orphan);
+        await moves(orphan, "access request opened from its thread, in a short window", reqSays);
         await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: !!f.finger });
       }
 

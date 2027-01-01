@@ -6,6 +6,11 @@
 // before what brought it. Taken down by the member (×, a swipe, Escape), it is dropped here too. Mounted once, in
 // `App`; it draws nothing of its own.
 //
+// While an ask is open it is one line at that ask's foot, in the answer bar's own room, never over the head of the ask it
+// brought (`askFoot.ts`, kit/toastFoot.ts); anywhere else it is a card in the stack's corner. A failure is always the
+// card: it may be about an ask answered before the one open, whose bar is no place for it, and a line has no room to say
+// which ask it means.
+//
 // What the card says and which buttons it offers is planned in `askToast.ts` (Option C, #19748): Open thread, a quiet
 // View and Undo at the right for one ask; the arc and checklist of a multi-part ask answered in part, with Continue;
 // Undo all and Details with each ask's Thread and View for several; a fault's own buttons for a failure. Where the
@@ -15,7 +20,7 @@ import { createEffect, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { send } from "../sync";
 import { go, place } from "../route";
-import { dismissToast, isToastOpen, toast } from "../kit/Toast";
+import { dismissToast, followToasts, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction } from "../kit/Toast";
 import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusalWords";
 import { currentToast, dropToast, movedAll, showToast, toastText, watchToastHold } from "./focusQueue";
@@ -78,6 +83,11 @@ function hereNow(): Here {
 export function UndoToast(): JSX.Element {
   // The run's end waits while the card is up: held by the pointer or the focus, its Undo still stands (P2-5).
   watchToastHold(() => isToastOpen(ASKS_TOAST));
+  // The next ask, or the list after the last: the toast stands where that has room for it.
+  createEffect(
+    () => place().screen,
+    () => followToasts(),
+  );
   /** A planned button, as the kit draws it: where it goes, or what it takes back. */
   const actionOf = (t: Toast, a: PlannedAct): ToastAction => {
     const base = { label: a.label, primary: a.primary, quiet: a.quiet, phoneLabel: a.phoneLabel };
@@ -99,6 +109,7 @@ export function UndoToast(): JSX.Element {
     const rows = plan.rows?.map((r) => ({ label: r.label, actions: r.actions.map((a) => ({ label: a.label, primary: a.primary, run: actionOf(t, a).run as () => void })) }));
     toast({
       id: ASKS_TOAST,
+      foot: t.tone !== "fault",
       text: plan.text,
       subtitle: plan.subtitle,
       tone: plan.tone,
@@ -174,7 +185,7 @@ export function UndoToast(): JSX.Element {
     if (t.reopen && back) {
       const here = place().screen;
       // The film run backwards: the ask on screen goes back down, the one taken back comes down from where it went.
-      handOff(document.querySelector<HTMLElement>(".main.akv[data-ask]"), "undone");
+      handOff(document.querySelector<HTMLElement>(".main.akv[data-ask]:not([data-parked])"), "undone");
       openAsk(t.reopen, { replace: here.kind === "needs" && !!here.ask });
     }
   };

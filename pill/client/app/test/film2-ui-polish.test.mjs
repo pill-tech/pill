@@ -7,10 +7,9 @@
 //    `.dlv-marker`), and the cell keeps the marker's corner so the marker never sits over the cell's words. A number's
 //    marker rides the left corner, so a noted number stays on its column's right edge; a selected marker's ring is drawn
 //    inside the badge, clear of the cell's gridlines (follow-up, Layer 3 craft).
-// 3. A toast with an action (seven seconds) the moment an ask is answered: on the phone it stands below the bar,
-//    clear of the next ask's Back and its stepper, both in the bar there; on a tablet and the desktop it stays in the top right corner, never dropped
-//    over the ask's words (the owner's call, 23 Dec 2026), clear of Close or Back and the stepper beside it on the
-//    desktop; on an iPad upright Back and Previous stay clear and Next lies under it, the one step with no room.
+// 3. A toast with an action (seven seconds) the moment an ask is answered: it covers nothing of the next ask's head. It
+//    stands at that ask's foot, one line in the room its answer bar makes (kit/toastFoot.ts), so Close or Back, the
+//    stepper, the title and its actions each take their press with it up, at every size.
 // 4. The ask stepper: Previous and Next are a pair of chevrons (`i-upc`, `i-down`), never a shafted arrow and a chevron.
 // 5. Stacked helper and sub-agent cards take the thread column's whole width (no 640px cap since the owner's call on
 //    centred cards), so their status words share one right edge.
@@ -125,7 +124,7 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
   const beside = width >= 1240;
   const pad = !phone && !beside;
   const [away, awayName] = beside ? ["akv-x", "Close"] : ["u-cr-a", "The trail"];
-  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast ${phone ? "clear of the trail and the stepper" : "in the top right corner"}`, { timeout: 300_000 }, async (t) => {
+  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast at the next ask's foot, over nothing of its head`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, signal: t.signal });
     const view_ = width >= 1024 ? "desktop" : phone ? "phone" : "tablet";
     try {
@@ -185,7 +184,7 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
         await shoot(app, `${view_}-${m}-ask-origin-stepper`);
 
         {
-          step(`${tag}: answered, the next ask opens, the toast ${phone ? "below the bar" : "top right"}`);
+          step(`${tag}: answered, the next ask opens, the toast at its foot`);
           await app.until(`__pillFocus.pressCounts(${J(`ask:${top}`)}, performance.now())`, 10_000).catch(() => sleep(600));
           await app.run(`${view(top)}.querySelector('.akb .btn.pri').click()`);
           const next = rest[0];
@@ -202,35 +201,18 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
               const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
               return { cls: String(e.className), label: e.getAttribute('aria-label') ?? '', ...r, hit: !!hit && e.contains(hit) };
             });
-            return { act: document.querySelector('.u-toast-stack')?.dataset.act ?? null, card: R(card), heads };
+            const bar = [...v.querySelectorAll('.akb')].find((e) => e.getClientRects().length);
+            return { dock: card.closest('.u-toast-item').dataset.dock ?? null, act: document.querySelector('.u-toast-stack')?.dataset.act ?? null, card: R(card), bar: bar ? R(bar) : null, heads };
           })()`);
           console.log(`  toast ${J(at)}`);
-          assert.equal(at.act, "1", `${tag}: the stack says it holds an action`);
+          assert.equal(at.dock, "bar", `${tag}: the toast in the next ask's answer bar: ${J(at)}`);
+          assert.equal(at.act, null, `${tag}: no card up in the corner, so no page makes room for one`);
+          assert.ok(at.bar && at.card.top >= at.bar.top - 0.5 && at.card.bottom <= at.bar.bottom + 0.5, `${tag}: inside the bar: ${J({ card: at.card, bar: at.bar })}`);
           assert.ok(at.heads.some((h) => new RegExp(`\\b${away}\\b`).test(h.cls)) && at.heads.some((h) => /akv-t/.test(h.cls)) && at.heads.some((h) => /akv-sp/.test(h.cls)), `${tag}: ${awayName}, the title and the stepper drawn: ${J(at.heads)}`);
-          if (phone) {
-            // The trail and the stepper are both in the phone's bar, over where an answer's toast stands: each takes its tap.
-            for (const h of at.heads.filter((x) => /u-cr-a|akv-sp/.test(x.cls) || / ask$/.test(x.label))) {
-              assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.cls}: ${J({ card: at.card, h })}`);
-              assert.ok(h.hit, `${tag}: ${h.cls} takes a tap with the toast up: ${J(h)}`);
-            }
-          } else {
-            assert.ok(Math.abs(at.card.top - 14) <= 1 && Math.abs(width - at.card.right - 16) <= 1, `${tag}: the toast in the top right corner: ${J(at.card)}`);
-            // Named, never "whatever the toast happens to leave": what must take its press with an answer's toast up.
-            const named = (label) => at.heads.find((h) => h.label.startsWith(label)) ?? assert.fail(`${tag}: ${label} drawn: ${J(at.heads)}`);
-            const [leave, prev, following] = [at.heads.find((h) => new RegExp(`\\b${away}\\b`).test(h.cls)), named("Previous ask"), named("Next ask")];
-            for (const h of beside ? [leave, prev, following] : [leave, prev]) {
-              assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.label}: ${J({ card: at.card, h })}`);
-              assert.ok(h.hit, `${tag}: ${h.label} takes its press with the toast up: ${J(h)}`);
-            }
-            // An iPad upright: the stepper starts the row, Previous clear, and most of Next under it for its seven seconds.
-            if (pad) assert.ok(meets(at.card, following) && !following.hit, `${tag}: Next under the toast, as said: ${J({ card: at.card, following })}`);
-            // Beside the list the title's actions end its row, in the toast's corner: under it for its seven seconds, each one,
-            // as said. (An iPad upright has the trail's row over the title's.)
-            for (const label of beside ? ["Open thread", "Snooze", "Copy ask ID", "More"] : []) {
-              const h = named(label);
-              assert.ok(meets(at.card, h) && !h.hit, `${tag}: ${label} under the toast, as said: ${J({ card: at.card, h })}`);
-            }
-          }
+          // Named, never "whatever happens to be drawn": what must take its press with an answer's toast up.
+          for (const label of ["Previous ask", "Next ask", ...(beside ? ["Open thread", "Snooze", "Copy ask ID", "More"] : [])]) assert.ok(at.heads.some((h) => h.label.startsWith(label)), `${tag}: ${label} drawn: ${J(at.heads)}`);
+          for (const h of at.heads) assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.label || h.cls}: ${J({ card: at.card, h })}`);
+          for (const h of at.heads.filter((x) => x.label || /u-cr-a/.test(x.cls))) assert.ok(h.hit, `${tag}: ${h.label || h.cls} takes its press with the toast up: ${J(h)}`);
           await shoot(app, `${view_}-${m}-ask-answered-toast`);
           // Taken down, so the next round starts with none.
           await app.run(`(document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-x')?.click(), true)`);

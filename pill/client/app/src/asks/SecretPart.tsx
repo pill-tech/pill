@@ -598,7 +598,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       sayWhy();
       return focusMissing();
     }
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "given" })) return;
     setErr("");
     if (modeNow === "saved") return void keep({ kind: "given", saved: pickedNow });
     const v = typed() ? typedValue() : (field?.read() ?? "");
@@ -647,7 +647,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       setGuard(true);
       return void requestAnimationFrame(() => document.getElementById(`${id}-gm`)?.focus());
     }
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "text" })) return;
     setGuard(false);
     setBusy(true);
     if (!(await readied({ kind: "text", text }))) return;

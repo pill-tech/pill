@@ -10,6 +10,7 @@ import type { Accessor } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import type { ListSpec, Row } from "@pill/sync";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuSub, MenuSubContent, MenuSubTrigger, MenuTrigger } from "@ui-sdk/solid/menu";
+import type { createMenuController } from "@ui-sdk/solid/menu";
 import { send, the, useListLoaded, usePicks } from "../sync";
 import { openThread, place } from "../route";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
@@ -480,6 +481,7 @@ export function snoozeSaid(threads: string[], until: number, name?: string): voi
   const inside = at.kind === "thread" && at.id === one.id;
   toast({
     id,
+    foot: true,
     text: t("shell.settle.snoozed.until", { time: wakeLabel(until) }),
     subtitle: settledTitle(name || titleOf(one.id)),
     actions: [...(inside ? [] : [{ label: t("shell.settle.openThread"), phoneLabel: t("common.thread"), run: () => openThread(one.id, one.project, { under: null }) }]), undo],
@@ -641,6 +643,9 @@ export function SnoozeMenu(props: {
   onDone?: () => void;
   /** Put to sleep (a time picked), never Unsnooze. */
   onSnoozed?: () => void;
+  /** Opens it from elsewhere too (an open ask's S), the focus on its first time; `onOpen`: told as it opens and closes. */
+  menu?: ReturnType<typeof createMenuController<string>>;
+  onOpen?: (open: boolean) => void;
 }): JSX.Element {
   const choices = createMemo(() => presets(now()));
   const targets = () => (props.threads && props.threads.length > 0 ? props.threads : props.thread ? [props.thread] : []);
@@ -657,7 +662,9 @@ export function SnoozeMenu(props: {
   );
   return (
     <Menu
-      onAction={(v) => {
+      controller={props.menu}
+      onOpenChange={(o: boolean) => props.onOpen?.(o)}
+      onAction={(v: string) => {
         const ids = targets();
         if (v === "wake") {
           for (const id of ids) snooze(id, null);

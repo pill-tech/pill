@@ -42,7 +42,7 @@ import { answerOnce, openPinned } from "./PreflightApprovalPart";
 import { OutwardDraftPartLegacy } from "./OutwardDraftPartLegacy";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
 import { InFoot } from "./InFoot";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import "../design/ni-p3-asks.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -69,6 +69,8 @@ export interface OutwardDraftPartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
   /** Whether an edit can still be saved when it is sent: the hub takes one only on an open ask. Left out, it can. */
   canEdit?: boolean;
   /** Whether an edit can be saved with nothing sent: the hub takes one only to a part it asks. Left out, it can. */
@@ -471,7 +473,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
     const e = takeTyped();
     const f = editFault(e, x().channel);
     if (f) return void setWhy(f);
-    if (props.beforeSend && !props.beforeSend(ev)) return;
+    if (props.beforeSend && !props.beforeSend(ev, { kind: "yes" })) return;
     setBusy("send");
     setWhy("");
     const [ask, part] = [askId(), pid()];
@@ -485,17 +487,22 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
     // Its edit refused, rewritten under it or lost on the way: nothing went, felt as one refused (`warning`), as
     // AskCard's are. Sent, `answerOnce` feels it (`answerFelt`).
     if (s.why) hapticNotify("warning");
-    setWhy(s.why || (await answerOnce(ask, part, { kind: "yes" }, s.rev)));
+    const going = s.why ? null : answerOnce(ask, part, { kind: "yes" }, s.rev);
+    if (going) props.onSent?.({ kind: "yes" }, going);
+    setWhy(s.why || (await going) || "");
     setBusy("");
   };
 
   const onNo = async (ev: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(ev)) return;
+    if (props.beforeSend && !props.beforeSend(ev, { kind: "no" })) return;
     setBusy("no");
     setWhy("");
     const [ask, part] = [askId(), pid()];
-    const w = (await props.ensureActive?.({ kind: "no" })) || (await answerOnce(ask, part, { kind: "no" }));
+    const stuck = await props.ensureActive?.({ kind: "no" });
+    const going = stuck ? null : answerOnce(ask, part, { kind: "no" });
+    if (going) props.onSent?.({ kind: "no" }, going);
+    const w = stuck || (await going) || "";
     if (!w) forget();
     setWhy(w);
     setBusy("");

@@ -22,7 +22,7 @@ const WIN_HEARD = new Set(["pointerdown", "pointerup", "pointercancel"]);
  * A card and the words in it. Taking the capture to the card makes the words lose it, as a browser does with a touch
  * (implicit capture on the element first touched): their `lostpointercapture` bubbles to the card, its target the words.
  */
-function card() {
+function card({ low = false } = {}) {
   const listeners = {};
   const words = { closest: () => null };
   const button = { closest: (sel) => (sel.includes("button") ? button : null) };
@@ -70,6 +70,7 @@ function card() {
   const calls = { hold: 0, release: 0, layout: 0 };
   const drop = S.wireSwipe(el, {
     on: () => m.isOpen("file-opening"),
+    low: () => low,
     hold: () => (calls.hold++, m.hold("drag")),
     release: () => (calls.release++, m.release("drag")),
     dismiss: () => m.dismiss("file-opening", true),
@@ -440,4 +441,33 @@ test("a pointer the browser already let go of (capturing it throws) is dragged a
   c.fire("pointermove", { clientX: 200, clientY: 20 });
   c.fire("pointerup", { clientX: 200, clientY: 20 });
   assert.deepEqual([c.m.isOpen("file-opening"), c.calls.release], [false, 1]);
+});
+
+test("at an ask's foot a swipe down dismisses, on every screen and fading as it goes, or a swipe right; up is no drag of it", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const pointerType of ["mouse", "touch", "pen"]) {
+    const c = card({ low: true });
+    const p = { pointerType, buttons: 1 };
+    c.fire("pointerdown", { ...p, clientX: 100, clientY: 700 });
+    c.fire("pointermove", { ...p, clientX: 101, clientY: 760 });
+    assert.deepEqual([c.el.dataset.dragging, c.el.styles["--u-toast-dy"], c.el.styles["--u-toast-o"]], ["1", "60px", "0.500"], `${pointerType}: follows the pointer down, fading`);
+    now += 1000;
+    c.fire("pointerup", { ...p, buttons: 0, clientX: 101, clientY: 760, target: c.el });
+    assert.deepEqual([c.m.isOpen("file-opening"), c.dismissed], [false, ["member"]], `${pointerType}: swiped down`);
+    assert.deepEqual([c.el.styles["--u-toast-exit-x"], c.el.styles["--u-toast-exit-y"]], ["0px", "108px"], `${pointerType}: on down from where it was let go`);
+  }
+
+  let c = card({ low: true });
+  c.fire("pointerdown", { clientX: 50, clientY: 700 });
+  c.fire("pointermove", { clientX: 52, clientY: 600 });
+  c.fire("pointerup", { clientX: 52, clientY: 600, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.calls.hold, c.winCount()], [true, 0, 0], "up is not the line's");
+
+  c = card({ low: true });
+  c.fire("pointerdown", { clientX: 10, clientY: 700 });
+  c.fire("pointermove", { clientX: 120, clientY: 702 });
+  assert.equal(c.el.styles["--u-toast-o"], "0.500", "right: it fades too");
+  c.fire("pointerup", { clientX: 120, clientY: 702, target: c.el });
+  assert.equal(c.m.isOpen("file-opening"), false, "right: it goes");
 });

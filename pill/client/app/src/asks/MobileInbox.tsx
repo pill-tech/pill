@@ -118,6 +118,8 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
   /** The asks that wait: one just answered in a Quick review may be listed for a moment more, and is counted nowhere. */
   const waitIds = () => queueIds(props.groups).filter((id) => !isQueueActedOn(id));
   const waits = () => waitIds().length;
+  /** Everything there is to answer, in the list's order: the access requests, then the asks. */
+  const queueAll = () => [...props.requests.map((r) => r.id).filter((id) => !isQueueActedOn(id)), ...waitIds()];
   const counts = createMemo(() => tabCounts({ asks: waits(), requests: props.requests.length, notices: props.notices.length }));
   // The tab it lands on: the member's pick in this scope; else, once the notices have loaded, Notices when no ask waits
   // and a notice does (kept, so Back from a notice comes back to it), and Asks otherwise. Picked once: a row answered
@@ -202,7 +204,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
   const empty = () => (tab() === "asks" ? counts().asks === 0 && props.snoozed.length + props.settled.length === 0 : props.notices.length === 0);
 
   // ---- Review queue (`reviewQueue.ts`): the asks that wait, one at a time, from the Asks tab's head ----
-  const startQueue = () => void startReviewQueue(props.where, waitIds());
+  const startQueue = () => void startReviewQueue(props.where, queueAll());
 
   // The bar holds what is the screen's alone: its name and its scope, and History's clock, a 44px press at the end. Always
   // there, on both tabs and with nothing in the Inbox. A tab's own action is at the end of the tabs.
@@ -238,7 +240,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
               )}
             </For>
           </div>
-          <Show when={tab() === "asks" && waits() > 0}>
+          <Show when={tab() === "asks" && queueAll().length > 0}>
             <Btn kind="quiet" class="mbi-rq" onClick={startQueue}>
               {t("asks.queue.quick")}
             </Btn>
@@ -267,7 +269,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
                   answered={q().answered.length}
                   snoozed={q().snoozed.length}
                   dismissed={q().dismissed.length}
-                  waiting={waits()}
+                  waiting={queueAll().length}
                   notices={props.notices.length}
                   remote={q().remote}
                   alone={bare()}

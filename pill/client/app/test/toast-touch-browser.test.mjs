@@ -7,19 +7,18 @@
 //    buttons are way too big"; waves/active #12974): a 28px action, a 24px ×, the press an invisible area around each.
 // 2. Under a mouse (the desktop, 1440x900) nothing grows: no invisible area, the 28px action, the 24px ×, the 26px
 //    Details, 8px between footer buttons and 6px between an inline action and ×.
-// 3. An ask open on screen: every toast that goes (an answer's with its actions, a refused answer's fault and a few words
-//    with none) stays top right, 14px from the top and 16px in, never dropped down over the ask's words (the owner's
-//    report, 23 Dec 2026, on an iPad on its side), and still as the ask scrolls under it: at 1440, 1280 and 1024 under a
+// 3. An ask open on screen: every toast that goes and is about no answer given there (one with its actions, a fault and a
+//    few words with none) stays top right, 14px from the top and 16px in, never dropped down over the ask's words (the
+//    owner's report, 23 Dec 2026, on an iPad on its side), and still as the ask scrolls under it: at 1440, 1280 and 1024 under a
 //    mouse, on an iPad on its side and upright (14px under its status bar) and the phone under a finger. On the phone it
 //    keeps the top, one with an action under the bar, so Back and the stepper take their taps. What it does not cover
 //    takes its press, and its own buttons keep a finger's 44px.
-//    Quick review, answered at its own pace: the toast each answer leaves stands clear of Close, Previous, Next and Snooze
-//    each pressed with it up, at 1440 and 1024 under a mouse and on an iPad on its side (1366 and 1194); so does an ask
-//    opened from the list, its way out and the stepper's Previous and Next, but at 1024, where a long project's name in
-//    the trail puts Next under it. Quick review's Close is its one way out: it has no trail. Elsewhere it is the trail's
-//    nearest screen, or Close beside the list (#38479). On an iPad upright (834) Quick review's count and Snooze, and an
-//    ordinary ask's stepper, are under the toast while it is up. What is under it is checked to be, as said here. On the
-//    phone all of them are the bar, over where an answer's toast stands: each takes its press.
+//    An answer's own toast is at the next ask's foot instead (kit/toastFoot.ts), one line in the room its answer bar makes
+//    at its top: at every size, in Quick review and from the list, it covers nothing of that ask (its way out, Previous,
+//    Next, the count, Snooze, its title, where it came from, its keys, its actions, its options and its answers), each
+//    control takes its press with it up, and the filled button stands where it does with no toast. Its Undo is there at
+//    every width; what else it offers gives way as it narrows, never pressed unseen. Quick review's Close is its one way
+//    out: it has no trail. Elsewhere it is the trail's nearest screen, or Close beside the list (#38479).
 //    Every button of Quick review's row, and an ordinary ask's trail and stepper, stand on one line at every size.
 // 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
 //    (the trail, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
@@ -116,6 +115,19 @@ const STILL = `(() => { const els = [...document.querySelectorAll('.u-toasts .u-
 /** Every toast taken down by its own ×, as a person does, until none is left on the page. */
 const CLEAR = `(() => { for (const x of document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-x')) x.click(); return true; })()`;
 const NONE = `!document.querySelector('.u-toasts .u-toast-item')`;
+/** Clears the toast in an ask's bar, and says of each frame it is still seen in how far the bar's top is under its own. */
+const LEAVING = `(async () => {
+  const bar = [...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0).querySelector('.akb');
+  const item = document.querySelector('.u-toasts .u-toast-item[data-dock=bar]:not([data-leaving])');
+  const seen = [];
+  ${CLEAR};
+  while (item?.isConnected && seen.length < 600) {
+    await new Promise((r) => requestAnimationFrame(r));
+    const o = Number(getComputedStyle(item).opacity);
+    if (item.isConnected) seen.push({ o: Math.round(o * 100) / 100, off: Math.round((bar.getBoundingClientRect().top - item.getBoundingClientRect().top) * 10) / 10 });
+  }
+  return seen;
+})()`;
 
 /**
  * Each toast button on the page that a person can press: its face, the press it takes measured outward from its centre
@@ -422,17 +434,17 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
 const QUEUE = ["leave", "prev", "next", "snooze"];
 const STEPPER = ["leave", "prev", "next"];
 /**
- * Where Quick review and the stepper are pressed under an answer's toast. `queue`, `stepper`: which of their controls are
- * clear of it; the others are under it. `leave`: the way out of an ask opened from the list: Close beside the Inbox's
- * list, else its trail's Inbox. Quick review's is its own Close, at every size.
+ * Where Quick review and the stepper are pressed with an answer's toast up. `leave`: the way out of an ask opened from the
+ * list: Close beside the Inbox's list, else its trail's Inbox. Quick review's is its own Close, at every size. `acts`:
+ * what the toast offers beside Close, by the room its line has.
  */
 const QUEUE_VIEWS = [
-  { name: "desktop", width: 1440, height: 900, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
-  { name: "desktop-narrow", width: 1024, height: 768, queue: QUEUE, stepper: ["leave", "prev"], leave: "u-cr-a" },
-  { name: "ipad-pro-landscape", width: 1366, height: 1024, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
-  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
-  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, queue: ["leave", "prev", "next"], stepper: ["leave"], leave: "u-cr-a" },
-  { name: "phone", width: 390, height: 844, touch: true, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
+  { name: "desktop", width: 1440, height: 900, leave: "akv-x", acts: ["Open thread", "View", "Undo"] },
+  { name: "desktop-narrow", width: 1024, height: 768, leave: "u-cr-a", acts: ["Open thread", "View", "Undo"] },
+  { name: "ipad-pro-landscape", width: 1366, height: 1024, touch: true, safe: 24, leave: "akv-x", acts: ["Open thread", "View", "Undo"] },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, leave: "u-cr-a", acts: ["Open thread", "View", "Undo"] },
+  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, leave: "u-cr-a", acts: ["View", "Undo"] },
+  { name: "phone", width: 390, height: 844, touch: true, leave: "u-cr-a", acts: ["Undo"] },
 ];
 /** A real press at a point: a mouse's click, or a finger's tap. */
 async function pressAt(app, touch, { x, y }) {
@@ -450,6 +462,7 @@ const SHOWN_ASK = `([...document.querySelectorAll('.main.akv[data-ask]')].find((
  * The answer's toast, every control of the ask's row and the way out of it: each one's box, and whether its centre is its
  * own. `outs`: the trail's nearest screen, a Close (Quick review's too) and any Back on screen, so two ways out never
  * pass for one. `tops`: where each button of Quick review's row starts; `line`: the trail's and the stepper's middles.
+ * `covers`: what of the ask is under the toast; `pri`: the filled button's foot; `acts`: the toast's buttons that are drawn.
  */
 const ROW = `(() => { ${R}
   const card = document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-card');
@@ -465,14 +478,16 @@ const ROW = `(() => { ${R}
   const pos = v?.querySelector(".rq-pos");
   return { ask: v?.dataset.ask ?? null, card: card ? R(card) : null, at, outs: outs.map((e) => String(e.className)), pane: v ? R(v).w : null,
     trail: shown("nav.u-cr").length, tops: shown(".rq-bar button").map((e) => R(e).top), pos: pos ? { dir: pos.getAttribute("dir"), ...R(pos) } : null,
-    line: shown("nav.u-cr, .akv-sp").map((e) => R(e).top + R(e).h / 2) };
+    line: shown("nav.u-cr, .akv-sp").map((e) => R(e).top + R(e).h / 2),
+    covers: card ? shown(".u-cr, .akv-nav button, .pgh button, .rq-pos, .akv-t, .akv-m, .akv-acts > *, .rq-kh > span, .aop-o, .akb-acts > *, .akf-r").filter((e) => { const a = R(card), b = R(e); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }).map((e) => String(e.className || e.tagName).slice(0, 40)) : [],
+    dock: card?.closest(".u-toast-item").dataset.dock ?? null, pri: shown(".akb .btn.pri").map((e) => R(e).bottom)[0] ?? null,
+    acts: card ? [...card.querySelectorAll(".u-toast-a")].filter((e) => e.getClientRects().length).map((e) => (e.querySelector(".u-toast-a-full") ?? e.firstChild).textContent.trim()) : [] };
 })()`;
 /** The toast an answer leaves, held up past its seven seconds, so each press below is made with it there. */
-const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
+const HOLD_TOAST = raise({ id: "asks-undo", foot: true, text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
-for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave } of QUEUE_VIEWS) {
-  const under = [...QUEUE.filter((k) => !queue.includes(k)).map((k) => `Quick review's ${k}`), ...STEPPER.filter((k) => !stepper.includes(k)).map((k) => `the stepper's ${k}`)];
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast leaves Quick review's controls and the stepper their presses${under.length ? `, but ${under.join(", ")} under it` : ""}`, { timeout: 300_000 }, async (t) => {
+for (const { name, width, height, touch = false, safe = 0, leave, acts } of QUEUE_VIEWS) {
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast covers nothing of the next ask, and leaves Quick review's controls and the stepper their presses`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -502,8 +517,8 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
           await app.until(STILL, 10_000);
           await sleep(300);
         };
-        /** Each control named takes its press: its centre is its own, no part of it under the toast. The rest of `all` is under it. */
-        const holds = async (where, all, keys, way = leave) => {
+        /** The toast is in the answer bar, over nothing of the ask, and each control named takes its press. */
+        const holds = async (where, keys, way = leave) => {
           const row = await app.run(ROW);
           console.log(`  row ${tag} ${where} ${J(row)}`);
           assert.ok(row.card, `${tag} ${where}: the toast is up`);
@@ -512,7 +527,9 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
             assert.ok(row.at[k], `${tag} ${where}: ${k} drawn: ${J(row.at)}`);
             assert.ok(!meets(row.card, row.at[k]) && row.at[k].hit, `${tag} ${where}: ${k} clear of the toast: ${J({ card: row.card, [k]: row.at[k] })}`);
           }
-          for (const k of all.filter((x) => !keys.includes(x))) assert.ok(row.at[k] && meets(row.card, row.at[k]), `${tag} ${where}: ${k} under the toast, as said: ${J(row)}`);
+          assert.equal(row.dock, "bar", `${tag} ${where}: in the answer bar: ${J(row)}`);
+          assert.deepEqual(row.covers, [], `${tag} ${where}: nothing of the ask under it: ${J(row)}`);
+          assert.deepEqual(row.acts, acts, `${tag} ${where}: what it offers here: ${J(row)}`);
           return row;
         };
         const press = async (key) => {
@@ -528,7 +545,7 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
         await mode(app, m);
         for (const n of [1, 2]) {
           await answer();
-          const row = await holds(`Quick review, answer ${n}`, QUEUE, queue, "rq-exit");
+          const row = await holds(`Quick review, answer ${n}`, QUEUE, "rq-exit");
           assert.equal(row.trail, 0, `${tag}: no trail in Quick review: ${J(row)}`);
           assert.equal(row.tops.length, 4, `${tag}: Close, Previous, Next and Snooze, on the phone too: ${J(row)}`);
           assert.ok(Math.max(...row.tops) - Math.min(...row.tops) <= 0.5, `${tag}: every button on one line: ${J(row)}`);
@@ -540,6 +557,10 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
         await shoot(app, `toast-touch-queue-${name}-${width}-${m}`);
         await app.run(HOLD_TOAST);
         await app.until(STILL, 10_000);
+        const hits = await app.run(PROBE);
+        assert.equal(hits.length, acts.length + 1, `${tag}: every button of the line measured: ${J(hits.map((h) => h.label))}`);
+        if (touch) checkFinger(`${tag} in the bar`, hits);
+        else checkMouse(`${tag} in the bar`, hits);
         step(`${tag}: Next, Previous, each pressed`);
         const at0 = await app.run(SHOWN_ASK);
         await press((await app.run(ROW)).at.next.off ? "prev" : "next");
@@ -548,13 +569,11 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
         await press((await app.run(ROW)).at.prev.off ? "next" : "prev");
         await app.until(`${SHOWN_ASK} === ${J(at0)} && !!${ROW}.at.leave`, 10_000);
         await sleep(300);
-        if (queue.includes("snooze")) {
-          step(`${tag}: Snooze opens`);
-          await press("snooze");
-          await app.until(`[...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0)`, 5_000);
-          for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-          await app.until(`![...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0) && ${ROW}.at.leave?.hit`, 5_000);
-        }
+        step(`${tag}: Snooze opens`);
+        await press("snooze");
+        await app.until(`[...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0)`, 5_000);
+        for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await app.until(`![...document.querySelectorAll('[role="menu"]')].some((e) => e.getClientRects().length > 0) && ${ROW}.at.leave?.hit`, 5_000);
         step(`${tag}: Close leaves`);
         await press("leave");
         await app.until(`!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
@@ -566,16 +585,22 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
         await app.run(`(document.querySelector('.main :is(.akrl, .mbi-l) > li[data-ask-id] > .ar').click(), true)`);
         await app.until(`!!document.querySelector('.main.akv .akv-sp') && !!document.querySelector('.main.akv .akb .btn.pri')`, 20_000);
         await answer();
-        const row = await holds("stepper", STEPPER, stepper);
+        const row = await holds("stepper", STEPPER);
         if (leave === "u-cr-a") assert.ok(row.line.length === 2 && Math.abs(row.line[0] - row.line[1]) <= 1, `${tag}: the trail and the stepper on one line: ${J(row)}`);
         const from = await app.run(SHOWN_ASK);
-        if (stepper.includes("next")) {
-          const to = row.at.next.off ? "prev" : "next";
-          await press(to);
-          await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);
-        }
-        await app.run(CLEAR);
+        await press(row.at.next.off ? "prev" : "next");
+        await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);
+        await app.run(HOLD_TOAST);
+        await app.until(STILL, 10_000);
+        const up = await app.run(ROW);
+        const left = await app.run(LEAVING);
+        assert.ok(left.some((f) => f.o < 1), `${tag}: the line fades: ${J(left)}`);
+        assert.deepEqual(left.filter((f) => f.o > 0.05 && f.off > 0), [], `${tag}: the bar is under the line for as long as it is seen: ${J(left)}`);
         await app.until(NONE, 5_000);
+        await sleep(400); // the bar gives its room back
+        const gone = await app.run(ROW);
+        assert.ok(Math.abs(up.pri - gone.pri) <= 0.5, `${tag}: the filled button stands where it does with no toast: ${J({ up: up.pri, gone: gone.pri })}`);
+        assert.equal(await app.run(`!!document.querySelector('[data-said]')`), false, `${tag}: no room is left in the bar`);
       }
     } finally {
       await app.close();

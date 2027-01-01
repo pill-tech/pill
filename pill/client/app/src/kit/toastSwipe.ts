@@ -1,9 +1,10 @@
 // A toast card's swipe (`Toast.tsx`): drag right or up to dismiss (left gives a little, down a little and never dismisses),
-// on every screen and with every pointer (mouse, touch, pen). Its own module,
+// on every screen and with every pointer (mouse, touch, pen). One at an ask's foot goes down, not up. Its own module,
 // with what it moves and holds handed in, so it is run with no page (`test/toast-swipe.test.mjs`).
 //
 // Held, a card is a solid thing: it follows the finger whole and opaque, lifted over the stack (`data-dragging`,
 // unified.css), so the words of the card under it never show through its own. It fades only once let go, on its way out.
+// The line at an ask's foot has no card under it and, in the answer bar, no ground of its own: it fades as it goes.
 //
 // A touch's pointer is captured, from its `pointerdown`, by the element under the finger: often the card's words, not
 // the card. Taking the capture to the card once the drag starts makes that child lose it, and its `lostpointercapture`
@@ -38,6 +39,8 @@ export interface SwipeWin {
 export interface SwipeDeps {
   /** Whether the toast is still up: one going takes no drag. */
   on(): boolean;
+  /** Whether it stands at the page's foot: there the way off the screen is down, and it fades as it is dragged. */
+  low?(): boolean;
   /** Holds every toast's time while a drag is under way, and lets go of it. */
   hold(): void;
   release(): void;
@@ -57,6 +60,8 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
   let dx = 0;
   let dy = 0;
   let axis: "x" | "y" | null = null;
+  /** The way off the screen, up or down: up (-1), or down (1) at the page's foot. */
+  let out = -1;
   let tracking = false;
   let pointer: number | null = null;
   const RELEASES = ["pointerup", "pointercancel"] as const;
@@ -114,8 +119,9 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
     const my = e.clientY - y0;
     if (!axis) {
       if (Math.abs(mx) < 6 && Math.abs(my) < 6) return;
-      // Up (mostly up) swipes it up on every screen; sideways, right; mostly down is no drag of the card's.
-      axis = my < 0 && Math.abs(my) > Math.abs(mx) ? "y" : Math.abs(mx) >= Math.abs(my) ? "x" : null;
+      out = d.low?.() ? 1 : -1;
+      // Up (mostly up) swipes it up on every screen, down at the foot; sideways, right; mostly the other way is no drag of the card's.
+      axis = my * out > 0 && Math.abs(my) > Math.abs(mx) ? "y" : Math.abs(mx) >= Math.abs(my) ? "x" : null;
       if (!axis) {
         untrack();
         return;
@@ -132,9 +138,11 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
     if (axis === "x") {
       dx = mx < 0 ? mx * 0.22 : mx;
       el.style.setProperty("--u-toast-dx", `${dx}px`);
+      if (out > 0) el.style.setProperty("--u-toast-o", Math.max(0.2, 1 - Math.max(0, dx) / 220).toFixed(3));
     } else {
-      dy = my > 0 ? my * 0.2 : my;
+      dy = my * out > 0 ? my : my * 0.2;
       el.style.setProperty("--u-toast-dy", `${dy}px`);
+      if (out > 0) el.style.setProperty("--u-toast-o", Math.max(0.2, 1 - Math.max(0, dy) / 120).toFixed(3));
     }
   });
   const end = (e: PointerEvent) => {
@@ -148,12 +156,12 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
       el.style.setProperty("--u-toast-exit-x", `${Math.max(140, dx + 80)}px`);
       el.style.setProperty("--u-toast-exit-y", "0px");
       d.dismiss();
-    } else if (axis === "y" && (dy < -32 || -dy / dt > 0.35)) {
-      // 32px up is enough: the stack sits a few dozen pixels under the screen's top, so a finger or a mouse has only
+    } else if (axis === "y" && (dy * out > 32 || (dy * out) / dt > 0.35)) {
+      // 32px is enough: the stack sits a few dozen pixels under the screen's top, so a finger or a mouse has only
       // that much room above it.
       el.style.setProperty("--u-toast-exit-x", "0px");
-      // On from where the finger left it, never back down: at least 64px up, 48px past a long drag.
-      el.style.setProperty("--u-toast-exit-y", `${Math.min(-64, Math.round(dy - 48))}px`);
+      // On from where the finger left it, never back: at least 64px, 48px past a long drag.
+      el.style.setProperty("--u-toast-exit-y", `${out * Math.max(64, Math.round(dy * out + 48))}px`);
       d.dismiss();
     } else {
       el.style.setProperty("--u-toast-dx", "0px");

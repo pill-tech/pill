@@ -26,6 +26,7 @@ const [pending, askRow, felt, row, withdraw, bridge] = await loadMany(
     "./Draft": "const sendDraft = async () => true;",
     "./askNotes": "const clearAskNotes = () => {};",
     "./ShownOnce": "const withOnce = (x) => x;",
+    "./setupPush": "const otherAnswer = () => {};",
     "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload'));",
     "../md/imageRef": "const SVG_MOST = 4 << 20;",
     "../files/threadFile": "const readKept = async () => null; const readWholeBlob = async () => null;",
@@ -98,6 +99,8 @@ test("every answer sent from src/ goes through `answering`, which says its refus
     const text = readFileSync(resolve(SRC, f), "utf8");
     // Any call given the command, not `send` alone: a helper that sends it (`save("ask.answer", …)`) hides its id.
     for (const m of text.matchAll(/([\w.]+)\(\s*["'`]ask\.answer(?:_many)?["'`]/g)) {
+      // Told that the member let the ask go, for an answer on its way behind a check: nothing is sent by it (`byHand.ts`).
+      if (m[1] === "sentByHand") continue;
       sends++;
       from.add(f.replaceAll("\\", "/"));
       assert.equal(m[1], "send", `${f}: sent by \`send\` itself`);

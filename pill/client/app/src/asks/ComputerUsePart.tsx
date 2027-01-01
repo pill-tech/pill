@@ -14,12 +14,12 @@ import { plainWords } from "../shell/refusals";
 import { useThisComputer } from "../thread/thisComputer";
 import { CuaAccessPanel } from "../cua/CuaAccessPanel";
 import { CUA_ACT, askedExtra, cuaAnswerLine } from "../cua/access";
-import { answerFelt } from "./answerFelt";
+import { answerFelt, whyNot } from "./answerFelt";
 import { expectRev } from "./expect";
 import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
 import { InFoot } from "./InFoot";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import "../cua/cua-access.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -49,6 +49,8 @@ export interface ComputerUsePartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
   /** The page's foot, once drawn: its answer stands there, where every ask's is (`InFoot`). */
   foot?: HTMLElement | null;
 }
@@ -72,14 +74,16 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
   const [why, setWhy] = createSignal("");
   const notNow = async (e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return;
     setBusy(true);
     setWhy("");
     const [ask, part] = [askId(), pid()];
     try {
       const first = await props.ensureActive?.({ kind: "no" });
       if (first) return void setWhy(first);
-      const a = await answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      const going = answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      props.onSent?.({ kind: "no" }, whyNot(going));
+      const a = await going;
       const reason = str((a as { reason?: unknown }).reason);
       if (a.ok) release(ask, part);
       else if (isRewrittenRefusal(reason)) {

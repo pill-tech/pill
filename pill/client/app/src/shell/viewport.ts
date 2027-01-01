@@ -1035,8 +1035,10 @@ function changed(): void {
   later();
 }
 
-/** No keyboard here to follow the focus: a desktop's, its viewport as last measured, nothing of a keyboard's nor of a clamp's on the root. */
-const noKeys = () => !touch() && !kbShown() && !nativeKb && !clamped && !root.style.getPropertyValue("--app-h") && (window.visualViewport?.height ?? 0) === lastVvH;
+/** Nothing of a keyboard's nor of a clamp's on the root, on no touch screen: told without reading the page's layout. */
+const quiet = () => !touch() && !kbShown() && !nativeKb && !clamped && !root.style.getPropertyValue("--app-h");
+/** No keyboard here to follow the focus: a desktop's, its viewport as last measured. Its height read lays the page out. */
+const noKeys = () => quiet() && (window.visualViewport?.height ?? 0) === lastVvH;
 
 /** A field took the focus: measured now, and again as the keyboard settles; a field already up is kept in sight. */
 function focused(): void {
@@ -1056,9 +1058,23 @@ function focused(): void {
   if (root.hasAttribute("data-u-kb") || root.hasAttribute("data-u-kb-bar")) requestAnimationFrame(() => activeField() === f && seen(f, undefined, reduced() ? 0 : FIELD_MS));
 }
 
+/**
+ * A desktop's blur: its height is looked at a moment later, never in the blur. A button taken off the page while it holds
+ * the focus (an ask answered, the next drawn in its place) blurs in the middle of that change, and a height read there
+ * laid the whole page out half changed, then again whole: 9 to 25 ms of the press.
+ */
+let heightCheck: ReturnType<typeof setTimeout> | undefined;
+const HEIGHT_MS = 120;
+function heightLater(): void {
+  heightCheck ??= setTimeout(() => {
+    heightCheck = undefined;
+    if (!noKeys()) later();
+  }, HEIGHT_MS);
+}
+
 /** A field let go: kept while the keyboard may still be up, checked as it goes. */
 function blurred(): void {
-  if (noKeys()) return;
+  if (quiet()) return heightLater();
   // The focus moving to another field says so in its own focusin, right after.
   const at = (blurAt = now());
   blurDrawn = false;
@@ -1289,6 +1305,8 @@ export function startViewport(): () => void {
     on(document, type, (e) => (zoomable && (e.target as Element | null)?.closest?.(".rvx") ? undefined : e.preventDefault()), { passive: false });
   }
   return () => {
+    clearTimeout(heightCheck);
+    heightCheck = undefined;
     delete root.dataset.uPlatform;
     for (const off of offs.splice(0)) off();
     for (const c of [...checks.splice(0), ...returns.splice(0)]) clearTimeout(c);
@@ -1603,7 +1621,7 @@ export function watchPane(app: HTMLElement): () => void {
     const turned = wide === phoneNow;
     wide = !phoneNow;
     // Never the Inbox's list kept out of sight (App.tsx `inboxKept`): it has no width to tell, and keeps the tokens it had.
-    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th:not([data-parked])")];
+    const now = [...app.querySelectorAll(":scope > .main:not([hidden], [data-parked]), :scope > .th:not([data-parked])")];
     const sh = app.querySelector(":scope > .sh");
     const akn = app.querySelector(":scope > .main.akn:not([hidden]) > .akn-l");
     // Marked at once, before the frame is drawn: a pane or a head drawn anew never shows a frame without its tokens. A

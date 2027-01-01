@@ -100,7 +100,8 @@ describe("AskPin: its place, its live refresh, its error", () => {
 
   test("read again on the ask, the line, a save, a pin landed (pins_rev, the count) and Try again", () => {
     // The count and `pins_rev`; on a row with no count (an older hub's), the ask's own revision, never read by the effect.
-    assert.match(a, /const pinsKey = createMemo\(\(\) => \(props\.pinnedCount === undefined \? `row\|\$\{props\.askRev \?\? ""\}` : `\$\{props\.pinsRev \?\? 0\}\|\$\{props\.pinnedCount\}`\)\);/);
+    assert.match(a, /const pinsKey = createMemo\(\(\) => pinsKeyOf\(props\.pinnedCount, props\.pinsRev, props\.askRev\)\);/);
+    assert.match(read("asks/askWarm.ts"), /pinsKeyOf = [^\n]*count === undefined \? `row\|\$\{askRev \?\? ""\}` : `\$\{pinsRev \?\? 0\}\|\$\{count\}`/);
     assert.match(a, /createEffect\(\s*\(\) => \[props\.ask, link\(\), again\(\), pinsKey\(\), retried\(\)\] as const,/);
   });
 

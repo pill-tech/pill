@@ -161,7 +161,7 @@ export function enter(): void {
   if (!app) return;
   const [duration, easing] = soft();
   // the logo's own row stays: only what stands beside it comes in
-  const parts = [":scope>.rail,.sh>:not(.wmk)", ":scope>.col,:scope>.sft", ":scope>.main,:scope>.th:not([data-parked])"];
+  const parts = [":scope>.rail,.sh>:not(.wmk)", ":scope>.col,:scope>.sft", ":scope>:is(.main,.th):not([data-parked])"];
   parts.forEach((sel, i) => {
     for (const part of app.querySelectorAll<HTMLElement>(sel)) {
       for (const el of part.querySelector(":scope>.sh") ? ([...part.children] as HTMLElement[]).filter((x) => !x.matches(".sh")) : [part]) {

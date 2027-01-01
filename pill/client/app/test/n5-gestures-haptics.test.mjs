@@ -1090,14 +1090,14 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   // Felt on the tap that sends it (the hub's round trip never waited on), and again only if refused: `answered` is
   // `answerStart`'s settle, so both share the one feel.
   assert.match(card, /export function answered\([^)]*opts\?: \{ quiet\?: boolean \}\): Promise<string \| null> \{\s*\/\/[^\n]*\n\s*return answerStart\(ask, part, value, note, opts\)\.settle;\s*\}/);
-  assert.match(card, /sent = answer\(ask, part, value, note \|\| undefined, carried\);\s*\} catch \(e\) \{\s*warn\(\);[\s\S]{0,200}?\/\/ Sent: felt now[^\n]*\n\s*if \(!opts\?\.quiet\) hapticNotify\("success"\);/);
+  assert.match(card, /sent = answer\(ask, part, value, note \|\| undefined, carried\);\s*\} catch \(e\) \{\s*warn\(\);[\s\S]{0,200}?\/\/ Sent: felt now[^\n]*\n\s*if \(!opts\?\.quiet && !opts\?\.behind\) hapticNotify\("success"\);/);
   assert.match(card, /if \(why\) warn\(\);/, "the hub's refusal, felt as a warning; never a second success");
   assert.doesNotMatch(card, /hapticNotify\(why \? "warning" : "success"\)/, "never felt only once the hub answers");
   const row = source("asks/sendRow.ts");
   // A batch answered part by part is felt once, as a whole: each part's own answer is quiet.
   assert.equal((row.match(/await answered\([^;]*, undefined, QUIET\);/g) ?? []).length, 2);
-  assert.match(row, /settle: trackAnswer\(taken, felt\(settle\)\)/);
-  assert.match(row, /send\("ask\.answer_many", \{ answers: sent, through: "web" \}\)\)\);\s*\} catch \(e\) \{[\s\S]{0,240}?\}\s*\/\/ Sent: felt now[^\n]*\n\s*hapticNotify\("success"\);/);
+  assert.match(row, /settle: trackAnswer\(taken, over\(felt\(settle\)\)\)/);
+  assert.match(row, /send\("ask\.answer_many", \{ answers: sent, through: "web" \}\)\)\);\s*\} catch \(e\) \{[\s\S]{0,240}?\}\s*\/\/ Sent: felt now[^\n]*\n\s*\/\/ `quiet`: felt already[^\n]*\n\s*if \(!opts\?\.quiet\) hapticNotify\("success"\);/);
   assert.match(row, /if \(!s\.ok && !s\.undone\) hapticNotify\("warning"\);/);
   assert.match(row, /out = await sendRowPlan\(ask, list, yes\);\s*\} catch \(e\) \{[^}]*hapticNotify\("warning"\);\s*throw e;\s*\}\s*if \(!out\.ok\) hapticNotify\("warning"\);/, "refused or rejected: a warning");
   assert.match(row, /send\("ask\.answer_many", \{ answers: sent, through: "web" \}\)\)\)\.answer;\s*yes\(\);\s*const res = await going;/);
@@ -1295,6 +1295,7 @@ test("a row's answers and a batch sent at once: success on the tap, never twice;
     "./askNotes": "const clearAskNotes = () => {};",
     "./ShownOnce": "const withOnce = (x) => x;",
     "./askRow": "const answering = (_ids, p) => p;",
+    "./setupPush": "const otherAnswer = () => {};",
   });
   const approve = (id) => ({ id, required: true, updated_rev: 0, spec: { kind: "approve", action: "Ship it" } });
   globalThis.__copy = { r: { id: "r", state: "open", rev: 3, parts: [approve("a"), approve("b")] } };
@@ -1480,8 +1481,8 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   // Every part that answers by itself sends through it (#51394 n4), never a bare `ask.answer` of its own.
   for (const f of ["PreflightApprovalPart", "ComputerUsePart", "ConnectPart", "SpendApprovalPart", "SecretPart"]) {
     const text = source(`asks/${f}.tsx`);
-    assert.match(text, /import \{ answerFelt \} from "\.\/answerFelt";/, `${f} imports answerFelt`);
-    assert.match(text, /await answerFelt\(/, `${f} answers through answerFelt`);
+    assert.match(text, /import \{ answerFelt(?:, whyNot)? \} from "\.\/answerFelt";/, `${f} imports answerFelt`);
+    assert.match(text, /await answerFelt\(|const going = answerFelt\([^\n]*\);[\s\S]{0,120}?await going;/, `${f} answers through answerFelt`);
     assert.doesNotMatch(text, /send\("ask\.answer"/, `${f}: no unfelt ask.answer`);
   }
 
@@ -1501,7 +1502,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   // nothing, felt as one refused (`warning`) before its answer is short-circuited, as AskCard's are (#52262 m1).
   const od = source("asks/OutwardDraftPart.tsx");
   assert.match(od, /import \{ hapticNotify \} from "\.\.\/platform\/haptics";/);
-  assert.match(od, /const s = await save\(e\);\s*(?:\/\/[^\n]*\n\s*)*if \(s\.why\) hapticNotify\("warning"\);\s*setWhy\(s\.why \|\| \(await answerOnce\(/, "an edit refused before Send: a warning");
+  assert.match(od, /const s = await save\(e\);\s*(?:\/\/[^\n]*\n\s*)*if \(s\.why\) hapticNotify\("warning"\);\s*const going = s\.why \? null : answerOnce\(/, "an edit refused before Send: a warning");
   // Every way `save` refuses says why, so each is felt: the hub's refusal, a rewrite under it, a throw, a step refused.
   const saveFn = od.slice(od.indexOf("const save = async"), od.indexOf("const onSave = async"));
   assert.match(saveFn, /if \(step\.kind === "refuse"\) return \{ why: step\.why, rev: \{\} \};/);

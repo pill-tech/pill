@@ -347,7 +347,8 @@ test("M5/M6/M7: settle and snooze say so at once (OPT-1; a refusal turns the sam
   assert.match(s, /async function undoRun\([\s\S]*?moved\[i\] && !undone\[i\][\s\S]*?tone: "fault"/, "an Undo refused says so, never for one whose settle was refused");
   assert.match(s, /async function undoSettled\([\s\S]*?r\.undone = true;[\s\S]*?moved\[i\] && !undone\[i\][\s\S]*?tone: "fault"/, "a settle run's Undo all: the same rule");
   const r = read("settings/integrations/AccessRequestCard.tsx");
-  assert.match(r, /\.\.\.\(d === "allow_once" \|\| known \? \[\{ label: "Undo", undo: true, run: undo \}\] : \[\]\),/);
+  assert.match(r, /\.\.\.\(undoable \? \[\{ label: "Undo", undo: true, run: undo \}\] : \[\]\),/);
+  assert.equal(r.match(/grantUndoable\(/g).length, 2, "one rule for whether it has an Undo (ask-triage-speed.test.mjs)");
   assert.match(r, /const policyKnown = \(\) => rows\.policiesLoaded\(\) && rows\.profilesLoaded\(\);/);
   assert.match(read("settings/integrations/rows.ts"), /policiesLoaded: a\.loaded,/);
 });

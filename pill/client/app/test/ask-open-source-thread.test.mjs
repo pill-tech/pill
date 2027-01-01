@@ -298,8 +298,8 @@ test("at 700: the open ask's header keeps Open thread beside Copy ID, and the ti
     await app.until(`!!${card(title)}?.querySelector('.akv-acts .ask-src')`, 15_000);
     const head = await app.run(`(() => { const v = ${card(title)}; const m = v.querySelector('.akv-acts'); return { words: v.querySelector('.akv-acts .ask-src').textContent.trim(), order: [...m.querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), title: v.querySelector('h1').getBoundingClientRect().width }; })()`);
     assert.equal(head.words, "Open thread", J(head));
-    // More (Dismiss ask) ends the row, after Open thread.
-    assert.deepEqual(head.order, ["Open thread", "Copy ask ID", "More"], J(head));
+    // Snooze (S) is there at every width but a phone's; More (Dismiss ask) ends the row.
+    assert.deepEqual(head.order, ["Open thread", "Snooze", "Copy ask ID", "More"], J(head));
     assert.ok(head.title >= 120, `the title keeps its room: ${J(head)}`);
     assert.deepEqual(await app.run(past(card(title))), [], "nothing runs past the ask");
     assert.equal(await app.run(noOverflow), true, "the page does not scroll sideways");

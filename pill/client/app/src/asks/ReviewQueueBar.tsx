@@ -2,7 +2,7 @@
 // (Close, Previous and Next, where the session stands, `2 / 7`, Snooze), and on a desktop's wide pane the keys it takes,
 // at that row's end; in the Inbox, the calm panel the session leaves when the last ask has gone (Queue cleared).
 
-import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Menu as UiMenu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import type { createMenuController } from "@ui-sdk/solid/menu";
@@ -12,6 +12,7 @@ import "./review-queue.css";
 import { rqEnterHint, rqMatters, rqOptionInputs } from "./reviewQueue";
 import { AllClear } from "./AllClear";
 import { plays } from "../kit/pieces";
+import { useParked, whileShown } from "../thread/parked";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 
@@ -60,6 +61,23 @@ export function QueueSnooze(props: { thread: string; name: string; menu: SnoozeM
         </For>
       </MenuContent>
     </UiMenu>
+  );
+}
+
+/** Where an ask stands in the list's order, "3 of 10", and the way to the one before and after it. */
+export function QueueSteps(props: { at: number; of: number; onStep: (by: 1 | -1) => void }): JSX.Element {
+  return (
+    <span class="akv-sp" role="group" aria-label={t("asks.view.asks")}>
+      <button type="button" class="ib" aria-label={t("asks.view.previous")} title={t("asks.view.previousKey")} disabled={props.at <= 1} onClick={() => props.onStep(-1)}>
+        <Ic i="i-upc" class="ic s" />
+      </button>
+      <span class="num akv-pos">
+        <bdi>{t("asks.view.of", { i: props.at, n: props.of })}</bdi>
+      </span>
+      <button type="button" class="ib" aria-label={t("asks.view.next")} title={t("asks.view.nextKey")} disabled={props.at >= props.of} onClick={() => props.onStep(1)}>
+        <Ic i="i-down" class="ic s" />
+      </button>
+    </span>
   );
 }
 
@@ -137,33 +155,47 @@ type Seen = { options: number; enter: string | null; note: boolean };
  * The keys the queue takes, on a desktop's wide pane only (`review-queue.css`): each said only where it does something
  * on this ask (1 to 9 with options to pick, Enter with a filled button and What changes? closed (`rqEnterHint`), reading
  * Compare while a pinned file has changed, S with a thread, N with a comment field), read from the ask as drawn.
- * `single`: one ask expanded, with nothing to move to; `beside`: Escape puts it back beside the Inbox's list.
+ * `single`: one ask on its own, with nothing to move to; `beside`: Escape puts it back beside the Inbox's list; `closes`:
+ * there is no session to exit, Escape closes the ask.
  */
-export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean; single?: boolean; beside?: boolean }): JSX.Element {
+export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean; single?: boolean; beside?: boolean; closes?: boolean }): JSX.Element {
   const [seen, setSeen] = createSignal<Seen>({ options: 0, enter: null, note: false }, { ownedWrite: true, equals: (a, b) => a.options === b.options && a.enter === b.enter && a.note === b.note });
-  onSettled(() => {
+  const parked = useParked();
+  const read = () => {
     const root = props.root();
     if (!root) return;
-    let frame = 0;
-    const read = () => {
+    setSeen({
+      options: Math.min(9, rqOptionInputs(root.querySelector("[data-rq-opt-target] fieldset.aop")).length),
+      // The filled button Enter would press: nothing with What changes? open (the caret goes there) or a held button (a
+      // file still going up). An asker's update not looked at yet is not said here (`rqEnterHint`).
+      enter: rqEnterHint(root),
+      // A comment's field, never a secret's own (the value pasted, or said in words).
+      note: [...root.querySelectorAll(".akb textarea, .akq textarea")].some((f) => !f.closest(".um-secret-wrap, .um-secret-wf")),
+    });
+  };
+  // Read once as it is drawn, ahead of its turn too: it stands laid out there, so its keys are said from its first frame.
+  onSettled(read);
+  // Followed while it is on screen alone. What changed while it was not is read once it has been painted, never in the
+  // frame that shows it.
+  // One opened with nothing drawn ahead is followed from the start: its bar comes a moment after it, and Enter is said with it.
+  let fresh = !untrack(parked);
+  whileShown(parked, () => {
+    const root = props.root();
+    if (!root) return;
+    let frame = fresh ? 0 : requestAnimationFrame(() => (frame = requestAnimationFrame(look)));
+    const look = () => {
       frame = 0;
-      setSeen({
-        options: Math.min(9, rqOptionInputs(root.querySelector("[data-rq-opt-target] fieldset.aop")).length),
-        // The filled button Enter would press: nothing with What changes? open (the caret goes there) or a held button (a
-        // file still going up). An asker's update not looked at yet is not said here (`rqEnterHint`).
-        enter: rqEnterHint(root),
-        // A comment's field, never a secret's own (the value pasted, or said in words).
-        note: [...root.querySelectorAll(".akb textarea, .akq textarea")].some((f) => !f.closest(".um-secret-wrap, .um-secret-wf")),
-      });
+      read();
     };
     // Only the ask's own changes: never a pal drawing itself, the hints themselves, or a menu, a dialog or a modal in or
     // over the ask (as the Inbox's list reads its own, `NeedsYou.tsx`).
     const seenChanges = new MutationObserver((records) => {
       if (!records.some((m) => rqMatters(m, root))) return;
-      if (!frame) frame = requestAnimationFrame(read);
+      if (!frame) frame = requestAnimationFrame(look);
     });
     seenChanges.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-rq-opt-target", "disabled"] });
-    read();
+    if (fresh) read();
+    fresh = false;
     return () => {
       seenChanges.disconnect();
       cancelAnimationFrame(frame);
@@ -203,7 +235,7 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
         </span>
       </Show>
       <span>
-        <kbd>Esc</kbd> {props.beside ? t("asks.rq.besideShort") : t("asks.rq.exit")}
+        <kbd>Esc</kbd> {props.beside ? t("asks.rq.besideShort") : props.closes ? t("asks.w.close") : t("asks.rq.exit")}
       </span>
     </p>
   );

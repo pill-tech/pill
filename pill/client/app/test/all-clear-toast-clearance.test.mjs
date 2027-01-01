@@ -42,10 +42,10 @@ const ROOM = 12;
 test("a narrow pane's All clear is held below the toast by the pane's own width, never by whether the toast is up", () => {
   const ruled = (decl) => css.match(new RegExp(`([^{}]+)\\{${decl.replace(/[()]/g, "\\$&")}\\}`))?.[1].trim().split(/,\s*\n/);
   const sels = ruled("--_aclr-t:64px;padding-top:var(--_aclr-t)");
-  assert.equal(sels?.length, 2, "under the notices");
+  assert.equal(sels?.length, 1, "under the notices");
   // At the list's head, but while a toast that stays has moved the whole list under it (toast-clear.css).
   const NONE = ':not([data-u-toast-persistent="1"])';
-  assert.deepEqual(ruled("--_aclr-t:112px"), [`html${NONE} ${sels[0]}:first-child`, `${sels[1].replace('html[dir="rtl"]', `html[dir="rtl"]${NONE}`)}:first-child`], "at the list's head");
+  assert.deepEqual(ruled("--_aclr-t:112px"), [`html${NONE} ${sels[0]}:first-child`], "at the list's head");
   assert.deepEqual(ruled("padding-bottom:calc(var(--_aclr-t) - 8px)"), sels.map((s) => `${s}[data-alone]`), "alone, as much more under it as over it");
   for (const s of sels) {
     assert.match(s, /\.main\.akn\[data-pw~="le899\.98"\]>\.akn-l>\.ng>\.rq-done\.aclr$/);
@@ -53,8 +53,7 @@ test("a narrow pane's All clear is held below the toast by the pane's own width,
     assert.doesNotMatch(s, /data-u-toast/, "it holds still as the answer's toast goes");
   }
   assert.doesNotMatch(css.slice(0, css.indexOf('html[data-u-at="phone"]')), /u-toast-phone-act/);
-  assert.match(sels[0], /:not\(\.phn,\.ib-on\)/, "beside an open ask the list is clear of the toast");
-  assert.match(sels[1], /^html\[dir="rtl"\] .*\.ib-on/, "but not where the page reads right to left");
+  assert.match(sels[0], /:not\(\.phn,\.ib-on\)/, "beside an open ask the toast is at that ask's foot, whichever way the page reads");
 });
 
 test("the phone's makes room for a toast with an action alone, and moves only where motion is wanted", () => {
@@ -497,7 +496,7 @@ test("beside an open ask the list's All clear is clear of the toast, whichever w
   const app = await opened(t, { width: 1440, height: 900 });
   try {
     for (const left of ["snoozed", "folded"]) {
-      // The sidebar folded: read right to left, the list is then in the toast's own corner.
+      // The sidebar folded: read right to left, the list is then in the corner a toast has with no ask open.
       const { project, ask } = await approveLast(app, { folded: true, left });
       await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(ask)} } }), true)`);
       await app.until(`document.querySelector('.app.r27').classList.contains('ib-on') && !!${CLEAR} && !!${TOAST}`, 3000);
@@ -507,14 +506,17 @@ test("beside an open ask the list's All clear is clear of the toast, whichever w
       placed(ltr, left, "left to right");
       clearOf(ltr, "left to right");
       assert.equal(ltr.pad, "48px");
+      const beside = (s) => s.toasts.every((b) => b.r <= s.view.l || b.l >= s.view.r);
+      assert.ok(beside(ltr), `left to right: at the open ask's foot: ${J(ltr)}`);
       await app.run(`(document.documentElement.dir = 'rtl', true)`);
       await sleep(400);
       const rtl = await app.run(LOOK);
       t.diagnostic(`right to left, ${left}: ${J(rtl)}`);
-      assert.ok(rtl.toasts.some((b) => rtl.mark.l < b.r && b.l < rtl.mark.r), `right to left: the toast is over the list: ${J(rtl)}`);
+      // It went with the ask as the page turned.
+      assert.ok(beside(rtl), `right to left: at the open ask's foot: ${J(rtl)}`);
+      assert.ok(rtl.toasts.length === ltr.toasts.length && rtl.toasts.every((b, i) => Math.abs(b.l - (1440 - ltr.toasts[i].r)) <= 1), `right to left: where it was, mirrored: ${J(rtl.toasts)}`);
       clearOf(rtl, "right to left");
-      assert.equal(rtl.pad, padOf({ narrow: true }, rtl));
-      assert.ok(roomOf(rtl) >= ROOM, `${roomOf(rtl)}px under the toast`);
+      assert.equal(rtl.pad, "48px", "no room made for a toast that is not there");
     }
   } finally {
     await app.close();

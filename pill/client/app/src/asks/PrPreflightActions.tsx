@@ -23,7 +23,7 @@ import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
 import { readPreflight, type PinnedDeliverable } from "./preflightApproval";
 import { prAnswer } from "./prPreflight";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import "../design/pr-preflight.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -54,6 +54,8 @@ export interface PrPreflightActionsProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, or whose answers it would close the ask on, sent first (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as an action at the forge goes: the ask is answered only where the hub settled it with it. */
+  onSent?: OwnSent;
 }
 
 export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element {
@@ -77,7 +79,8 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
     const deliverable = props.pin.deliverable;
     // What the part waits on goes first, and what this answer would close the ask on: nothing is asked of the forge until
     // the hub asks this part.
-    const first = await props.ensureActive?.(prAnswer(a.action, readPreflight(props.part.spec).outwardKind, a.comment));
+    const value = prAnswer(a.action, readPreflight(props.part.spec).outwardKind, a.comment);
+    const first = await props.ensureActive?.(value);
     if (first) return first;
     const sent = actOnPr({ ask, part, deliverable, ...a, ...(head ? { head_sha: head } : {}), ...expectRev(ask, part) });
     // A screen of this ask showing the hub's record reads it again once the hub took it.
@@ -90,6 +93,8 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
     } else if (isInactiveRefusal(r.reason)) return ANSWER_EARLIER();
     const said = settlePrAnswer(deliverable, r);
     if (r.ok && a.action === "merge" && r.output?.settled === false) setMergedOpen(true);
+    // Done at the forge and the ask with it: only then is there anything to go on from.
+    if (r.ok && !said && r.output?.settled !== false) props.onSent?.(value, Promise.resolve(null), true);
     // Done at the forge, the ask not settled with it: said so, never as if it were.
     if (!said && r.ok && r.output?.settled === false) {
       const done = prDoneWord(a.action, shown?.forge_name ?? t("asks.pr.forge"), false);
@@ -138,7 +143,7 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
               </Show>
             }
           >
-            {(s) => <PrActionBar snapshot={s()} act={act} direct={props.intent === "merge"} intent={props.intent} beforeSend={props.beforeSend} decline={declines() ? { label: props.declineLabel, run: props.decline } : undefined} />}
+            {(s) => <PrActionBar snapshot={s()} act={act} direct={props.intent === "merge"} intent={props.intent} beforeSend={props.beforeSend && ((e) => props.beforeSend!(e, undefined, true))} decline={declines() ? { label: props.declineLabel, run: props.decline } : undefined} />}
           </Show>
         </Show>
         <Show when={props.trail}>

@@ -376,6 +376,7 @@ test("a row's send on a part rewritten unseen goes nowhere and marks the rewrite
     "./askNotes": "const clearAskNotes = () => {};",
     "./ShownOnce": "const withOnce = (x) => x;",
     "./askRow": "const answering = (_ids, p) => ({ answer: p });",
+    "./setupPush": "const otherAnswer = () => {};",
   });
   globalThis.__sent = [];
   const ask = "ask-row-stale";

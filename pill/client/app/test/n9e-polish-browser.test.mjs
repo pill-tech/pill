@@ -448,7 +448,7 @@ const takenBack = (app, a) => cmd(app.hub, "ask.withdraw", { ask: a.id, note: ""
 const listed = (app, n) => app.until(`document.querySelectorAll('.main.akn .akrl > li[data-ask-id]').length === ${n}`, 15_000);
 const inbox = (app) => app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs" } })`);
 /** Whether All clear, or an ask's picture leaving, was drawn at any moment from here on. */
-const WATCH = `(() => { window.__cleared = 0; window.__leaving = 0; const look = () => { if (document.querySelector('.aclr')) window.__cleared++; if (document.querySelector('[data-u-leave=handoff]')) window.__leaving++; requestAnimationFrame(look); }; look(); return true; })()`;
+const WATCH = `(() => { window.__cleared = 0; window.__dim = 0; const look = () => { if (document.querySelector('.aclr')) window.__cleared++; for (const e of document.querySelectorAll('.main.akv > .akv-a, .main.akv > .akv-a > .akv-b')) if (getComputedStyle(e).opacity !== '1') window.__dim++; requestAnimationFrame(look); }; look(); return true; })()`;
 
 test("an Inbox emptied by its askers never says All clear; the last ask answered on its row does", { timeout: 240_000 }, async (t) => {
   const app = await opened(t);
@@ -498,7 +498,7 @@ test("a Quick review whose last ask is taken back is complete, and says no All c
     takenBack(app, openAsks(app)[0]);
     await app.until(`document.querySelector('.main.akn .rq-done .rq-done-h')?.textContent.trim() === 'Quick review complete'`, 15_000);
     await sleep(900);
-    assert.deepEqual(await app.run(`({ cleared: window.__cleared, leaving: window.__leaving })`), { cleared: 0, leaving: 0 });
+    assert.deepEqual(await app.run(`({ cleared: window.__cleared, dim: window.__dim })`), { cleared: 0, dim: 0 });
   } finally {
     await app.close();
   }
@@ -511,19 +511,13 @@ const HEADER = `document.querySelector('.main.akv .akv-acts .akv-sz')`;
 const BAR = `document.querySelector('.main.akv .rq-snz')`;
 /** Everything the page animates by this wave's own hand has ended (All clear breathes out for over a second). */
 const atRest = (app) => app.until(`(() => { const l = ${LEFT}; return !l.pictures && !l.running; })()`, 5000);
-/** `under`: the last snooze's toast stands over it, in the corner where the title's actions end their row: opened from the
- *  keyboard then, as it is reached while the toast is up (as test/inbox-split.test.mjs does). Pressed anywhere else. */
-const snoozeBy = async (app, B, { under = false } = {}) => {
+/** Pressed with the last snooze's toast up, which is at the ask's foot (kit/toastFoot.ts): nothing stands over it. */
+const snoozeBy = async (app, B) => {
   await app.until(`!!${B}`, 15_000);
   await sleep(700);
   const at = await app.run(`(() => { const b = ${B}, r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
-  assert.deepEqual(at, { clear: !under, toast: under }, "what stands over Snooze");
-  if (under) {
-    await app.run(`(${B}.focus(), true)`);
-    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-    await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
-    await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
-  } else await press(app, B);
+  assert.deepEqual(at, { clear: true, toast: false }, "what stands over Snooze");
+  await press(app, B);
   await app.until(`!!document.querySelector('.snz .mi')`, 5000);
   await sleep(250);
   await app.run(`[...document.querySelectorAll('.snz .mi')].find((x) => !/Unsnooze/.test(x.textContent)).click()`);
@@ -543,11 +537,13 @@ test("in a Quick review at 1440 the ask stands alone, its one Snooze the bar's: 
     await app.until(`!!${PRIMARY} && !!document.querySelector('.main.akv[data-review-queue]')`, 20_000);
     // The list steps aside for a review (`App.tsx`), and the header's Snooze is only for an ask beside it.
     assert.deepEqual(await app.run(`({ list: !!document.querySelector('.main.akn'), header: !!${HEADER}, bar: !!${BAR} })`), { list: false, header: false, bar: true });
+    // The review's own coming in is over: what is watched is the hand over from one ask to the next.
+    await app.until(`document.querySelector('.main.akv > .akv-a').getAnimations().every((a) => a.playState === 'finished')`, 5000);
     await app.run(WATCH);
     const first = await app.run(SHOWN);
     await snoozeBy(app, BAR);
     await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)} && !!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
-    assert.ok(await app.run(`window.__leaving`) > 0, "the ask snoozed is seen leaving");
+    assert.equal(await app.run(`window.__dim`), 0, "the next is whole on every frame");
     await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
     await snoozeBy(app, BAR);
     await app.until(`!!${DONE}`, 10_000);
@@ -575,9 +571,9 @@ test("outside a review the header's Snooze hands over to the next ask, and the l
     const first = await app.run(SHOWN);
     await snoozeBy(app, HEADER);
     await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)}`, 10_000);
-    assert.ok(await app.run(`window.__leaving`) > 0, "handed over, not cut");
+    assert.equal(await app.run(`window.__dim`), 0, "the next is whole on every frame");
     await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
-    await snoozeBy(app, HEADER, { under: true });
+    await snoozeBy(app, HEADER);
     await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
     await atRest(app);
     assert.equal(await app.run(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim()`), "All clear", "and it stays");

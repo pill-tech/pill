@@ -177,9 +177,12 @@ test("A remote command approved, once or Always, starts at once: its toast offer
   const ctx = { approve: true, threadTitle: "Harbor site build", projectName: "Harbor launch" };
   for (const value of [{ kind: "yes" }, { kind: "always", limits: {} }]) assert.equal(toast.aboutAsk(ask, [{ part: jobPart(), value }], ctx).recallable, false, value.kind);
   assert.notEqual(toast.aboutAsk(ask, [{ part: jobPart(), value: { kind: "no" } }], { ...ctx, approve: false }).recallable, false, "declined");
-  // Any other change keeps its Undo.
+  // So is any setting a thread asked for, made in the step its yes is given (`setting.rs`), its answer then used: declined
+  // it keeps its Undo, and so does a change that is the asker's to make (a role's, a rule's).
   const configure = { id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "node.remote_commands_configure", args: { node: NODE, enabled: true } } } } };
-  assert.notEqual(toast.aboutAsk(ask, [{ part: configure, value: { kind: "yes" } }], ctx).recallable, false);
+  assert.equal(toast.aboutAsk(ask, [{ part: configure, value: { kind: "yes" } }], ctx).recallable, false, "a setting made");
+  assert.notEqual(toast.aboutAsk(ask, [{ part: configure, value: { kind: "no" } }], { ...ctx, approve: false }).recallable, false, "a setting declined");
+  for (const kind of ["role", "rule"]) assert.notEqual(toast.aboutAsk(ask, [{ part: { id: "p1", spec: { kind: "change", of: { kind } } }, value: { kind: "yes" } }], ctx).recallable, false, kind);
 });
 
 test("Find: a remote command's standing approval in plain words, never its key or an id (P2-1)", () => {

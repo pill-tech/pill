@@ -36,9 +36,9 @@
   .bd .akv-tr>.akv-acts>.btn{justify-content:center;width:var(--u-tap);min-width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
   .bd .akv-tr .akv-al{display:none}
 }
-.bd :is(.pgh,.akv-m)>.akv-acts{gap:0}
-.bd :is(.pgh,.akv-m)>.akv-acts>.btn{justify-content:center;width:44px;min-width:44px;min-height:44px;padding:0;background:none;color:var(--u-text-2)}
-.bd :is(.pgh,.akv-m)>.akv-acts .akv-al{display:none}
+.bd .pgh>.akv-acts{gap:0}
+.bd .pgh>.akv-acts>.btn{justify-content:center;width:44px;min-width:44px;min-height:44px;padding:0;background:none;color:var(--u-text-2)}
+.bd .pgh>.akv-acts .akv-al{display:none}
 /* A phone's bar has room for one: where there is a More, Copy ID is in it, and the title takes the room. */
 .bd .pgh>.akv-acts:has(.akd-more,.akn-ways)>.cpi{display:none}
 .bd .akv-acts>.cpi{flex:none;color:var(--u-text-2)}
@@ -47,7 +47,7 @@
    one of them where it is an icon too. */
 .bd .akv-acts>.akv-sz{justify-content:center;width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
 .bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){--u-wash:transparent;background:var(--u-step);color:var(--u-text)}
-.bd .akv-acts>.akv-sz .ic.s,.bd :is(.pgh,.akv-m)>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+.bd .akv-acts>.akv-sz .ic.s,.bd .pgh>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 @container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
 .bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:var(--ic-w,2)}
 .bd .akv-acts .akn-ways .u-ib:not(:hover,[aria-expanded=true]){color:var(--u-text-2)}
@@ -75,7 +75,7 @@
 .bd .akv-from :is(.ask-from-w,.akp-n){unicode-bidi:plaintext}
 .bd .akv-from>.ask-from-note{flex:0 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-m>.akv-fact{color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
-.bd .akv-m>:is(.akv-sp,.akv-acts){margin-inline-start:auto}
+.bd .akv-m>.akv-sp{margin-inline-start:auto}
 /* A View's ask says more (via its View, about its task): one run of words, cut once at the line's end. */
 .bd .akv-m>.akv-from.ask-from-view{display:block;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-from.ask-from-view :is(.ask-from-t,.ask-from-v,.ask-from-l,.ask-from-i){display:inline;max-width:none;overflow:visible}
@@ -187,6 +187,15 @@
 /* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; only for a mouse that
    hovers on a column over 560px (a 592px pane, its rows 16px in from each side), never a finger or the phone ---- */
 .bd .main.akv{container:akv-pane/inline-size}
+/* An ask just left (AskPanes.tsx) is not drawn, wherever the Inbox is opened from. Said here too: a thread's own rule
+   (thread-lineage.css) comes only with the thread screen. One made ready for its turn stands where it will be shown, in
+   the same cell of the frame and as big, styled and laid out, and clear, so nothing in it can show through; `inert`
+   (AskView.tsx) keeps every press and the focus out of it. Shown, it is only painted. */
+.akv[data-parked=""]{display:none !important}
+.akv[data-parked="ready"]{opacity:0 !important;z-index:-1}
+/* The phone's frame is a column, not cells: there it stands behind the ask on screen, as big as the frame, and takes no
+   room from it. */
+.app.phn>.akv[data-parked="ready"]{position:absolute !important;inset:0 !important}
 /* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
    specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
@@ -219,6 +228,20 @@
    panel. In Light the tray is a step past the panel, all but the control's own tone, so its field and buttons are the
    ground: the one place the page's colour fills a control. */
 :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground)}
+
+/* ---- Room for the toast of the answer before (askFoot.ts, kit/toastFoot.ts) ----
+   A line of its own over the bar's rows, as tall as the toast (`--akb-said`), which stands in it: so an answer is said, with
+   its Undo, and nothing of the next ask is under it. The bar is on the pane's foot and grows upward: its buttons never
+   move. The room comes with the ask, in its first frame, and eases away once the line has faded (toast-foot.css, its
+   160ms), so its words are never left standing on the ask. */
+.bd .akv :is(.akb,.akn-foot)[data-said]::before{content:"";display:block;flex:0 0 100%;height:var(--akb-said,32px)}
+.bd .akv .akn-foot[data-said]::before{margin-bottom:8px}
+.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{height:0;margin-bottom:-8px;transition:height var(--u-move) var(--u-ease) 160ms,margin-bottom var(--u-move) var(--u-ease) 160ms}
+.bd .akv .akn-foot[data-said=out]::before{margin-bottom:0}
+/* A phone's bar ends the ask, docked nowhere (asks-focus.css): for as long as it holds the toast it keeps to the foot, so
+   it too makes its room upward. */
+.bd .phn .akv .akb[data-said]{position:sticky;bottom:-16px}
+@media (prefers-reduced-motion:reduce){.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{transition:none}}
 
 /* ---- The script approval card (N4): every program readable word for word, 28px between sections ---- */
 .bd .akv-sc{display:grid;gap:28px;min-width:0}
@@ -446,18 +469,17 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
    its whole width and `akv-pane` measures all of it. Its other rows, and the page's own parts, hold the column: 752px at
    most, centred, 16px in from each side (by margin, so a row with a ground of its own, the offline strip, ends where the
    words do). The 356px toast stands 16px in from the window's right edge, which the pane's right edge never passes: the
-   column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane. An ask on its way out is a picture in
-   a copy of its pane that no longer says which ask it was (`data-u-leave`, kit/handoff.ts): it keeps the column it left. */
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave]){padding-inline:0}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a{box-sizing:border-box;width:100%}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a>:not(:is(.akb,.akn-foot)){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
+   column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane. */
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice]){padding-inline:0}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.akv-a{box-sizing:border-box;width:100%}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.akv-a>:not(:is(.akb,.akn-foot)){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
 /* The pane's width and how far in the column starts, as lengths, for the one bar that reaches the pane's sides from
    inside the column (a secret's, below). The ask is as wide as the room its pane has, so it is what is measured, on its
    own body: `100cqi` of the pane itself takes in a scrollbar that is always shown, and the bar would run under it and
    scroll the pane sideways. Anything deeper would measure the ask's body. */
 @property --akv-w{syntax:"<length>";inherits:true;initial-value:0px}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a{container-type:inline-size}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a>.akv-b{--akv-w:100cqi;--akv-in:max(16px,calc((var(--akv-w) - 752px)/2))}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.akv-a{container-type:inline-size}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.akv-a>.akv-b{--akv-w:100cqi;--akv-in:max(16px,calc((var(--akv-w) - 752px)/2))}
 /* A window of the ask's own (Wave N3) has the sync's words as a row by themselves, at the pane's end. */
 .bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.sy-st{margin-inline-end:16px}
 /* The ask's foot on the pane's foot whatever the ask's length, on a desktop and an iPad as on the phone

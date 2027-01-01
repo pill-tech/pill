@@ -106,18 +106,16 @@ test("ask-expand.css: tokens alone, hints and keycaps on a mouse's wide pane, 44
   assert.ok(!css.includes("\u00b7") && !rules.includes(":" + "dir("));
   assert.ok(!/box-shadow|outline/.test(rules), "flat");
   const fine = rules.match(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{[\s\S]*?\n\}/)?.[0] ?? "";
-  assert.ok(fine.includes(">.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap") && fine.includes("font:var(--u-t-small)") && fine.includes("counter(rq-opt)"));
-  // The row's end is a Quick review's too: its place, its keys, and the room what stands before it keeps.
-  const both = ".bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>";
+  assert.ok(fine.includes(">.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap") && fine.includes("font:var(--u-t-small)"));
+  // The row's end is every open ask's, a Quick review's too: its place, its keys, and the room what stands before it keeps.
+  const both = ".bd .main.akv[data-keys]>.akv-nav>";
   for (const r of [".akv-end{display:none}", ".sy-st,", ".scp-at>.scp{margin-inline-end:0}"]) assert.ok(rules.replace(fine, "").includes(both + r), r);
   for (const r of [".akv-end{display:flex;flex-shrink:99999}", ".sy-st,", ".scp-at>.scp{margin-inline-end:8px}", ".akv-end>.rq-kh{display:flex"]) assert.ok(fine.includes(both + r), r);
-  assert.ok(!rules.replace(fine, "").includes("counter(rq-opt)") && !rules.replace(fine, "").includes(".rq-kh"), "nowhere else");
-  // The keycaps are a Quick review's own, word for word: one restyled there is restyled here.
-  const said = (t) => t.replace(/\s+/g, "");
-  const queue = said(readFileSync(resolve(SRC, "asks/review-queue.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
-  const caps = said(rules).replaceAll("[data-single-expand]", "[data-review-queue]").match(/\.bd\.main\.akv\[data-review-queue\][^{}]*\{[^}]*\}/g).filter((r) => /rq-opt/.test(r));
-  assert.ok(caps.length >= 5);
-  for (const r of caps) assert.ok(queue.includes(r), `as review-queue.css says it: ${r}`);
+  assert.ok(!rules.replace(fine, "").includes(".rq-kh"), "nowhere else");
+  // The keycaps are said once, for every open ask that takes keys: in a Quick review's sheet, never again here.
+  assert.ok(!rules.includes("rq-opt"));
+  const queue = readFileSync(resolve(SRC, "asks/review-queue.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(queue, /\.bd \.main\.akv\[data-keys\] \.akq\[data-rq-opt-target\] fieldset\.aop \.aop-o:nth-of-type\(-n\+9\)::after\{\s*content:counter\(rq-opt\)/);
   // The mark of a pane at one side turns by itself right to left (turns.ts): turned here too, it would point the wrong way.
   assert.ok(!/scale/i.test(rules), "no mark turned here");
   const finger = rules.match(/@media \(pointer:coarse\),\(any-hover:none\)\{[\s\S]*?\n\}/)?.[0] ?? "";

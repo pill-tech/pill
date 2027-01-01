@@ -47,7 +47,7 @@ async function loadTsx(rel, real = {}) {
 const B = await load("thread/blocks", SYNC_FRAMES);
 const S = await loadTsx("settings/integrations/ThreadSuggestCard");
 // Whose Inbox lists a request is the Inbox's own rule: the real one.
-const R = await loadTsx("settings/integrations/AccessRequestCard", { "../../asks/inboxScope": await load("asks/inboxScope") });
+const R = await loadTsx("settings/integrations/AccessRequestCard", { "../../asks/inboxScope": await load("asks/inboxScope"), "../../asks/leaving": { isLeaving: () => false } });
 
 const start = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "started", harness: "claude-code", model: "opus" } });
 const end = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "ended", outcome: "completed" } });
@@ -282,7 +282,7 @@ test("the access request card: three answers of its own, no Dismiss beside Deny 
   for (const w of ["Grant to ${place}", '"Allow once"', '"Deny"', '"This thread only."', "Asked you: ", "Answered", "You answered", '"Every profile"', "Question for you"]) assert.ok(src.includes(w), w);
   assert.ok(src.includes('class="u-facts um-int-asked"'), "the facts, on the kit's dl");
   assert.ok(src.includes('class="ue-kids um-int-made"'), "after a grant, a row to Settings");
-  assert.ok(src.includes("resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) })"), "answered through the one call");
+  assert.ok(src.includes("await answerInTurn(r, d, enablesProxy(d, proxy()))") && src.includes("await resolveAccessRequest(r.id, d, { enable_proxy: enable })"), "answered through the one call");
   assert.ok(src.includes("<dt>Other machines</dt>"), "Ruling 36: a fact, never a sentence");
   assert.ok(src.includes("useAccessRequest(id)"), "Inbox and its thread draw the same row");
 });

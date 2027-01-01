@@ -26,13 +26,13 @@ import { openIntegrations, openSetup } from "../settings/integrations/launch";
 import { IntegrationIcon, WhyDetails } from "../settings/integrations/parts";
 import { SetupHost } from "../settings/integrations/SetupSheet";
 import { connHealth } from "../settings/connections";
-import { answerFelt } from "./answerFelt";
+import { answerFelt, whyNot } from "./answerFelt";
 import { expectRev } from "./expect";
 import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
 import { CONNECT_PART_HEADING, affectedOf, answeredHeading, connectActionWords, connectAnswer, connectFix, connectHeading, connectTargetOf, opensSheet } from "./connect";
 import type { ConnectAction } from "./connect";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import "../design/connect-part.css";
 import "../design/integrations.css";
 import { t } from "../i18n/t";
@@ -58,6 +58,8 @@ export interface ConnectPartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
 }
 
 type Tone = "ok" | "fault" | "quiet";
@@ -217,14 +219,16 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
   const [why, setWhy] = createSignal("");
   const notNow = async (e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return;
     setBusy(true);
     setWhy("");
     const [ask, part] = [askId(), pid()];
     try {
       const first = await props.ensureActive?.({ kind: "no" });
       if (first) return void setWhy(first);
-      const a = await answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      const going = answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
+      props.onSent?.({ kind: "no" }, whyNot(going));
+      const a = await going;
       const reason = str((a as { reason?: unknown }).reason);
       if (a.ok) release(ask, part);
       else if (isRewrittenRefusal(reason)) {

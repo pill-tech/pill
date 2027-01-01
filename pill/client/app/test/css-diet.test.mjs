@@ -385,7 +385,7 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
 
 test("the screens off the first screen's path are chunks of their own, preloaded once the app is idle", () => {
   const app = readFileSync(join(SRC, "App.tsx"), "utf8");
-  const LAZY = { NeedsYou: "asks/NeedsYou", AskView: "asks/AskView", Outcome: "outcome/Outcome", Board: "board/Board", Usage: "usage/Usage", Assistant: "assistant/Assistant", Files: "files/Files", Queue: "queue/Queue", AgentDiscussions: "agents/AgentDiscussions", ChannelChat: "chat/ChannelChat" };
+  const LAZY = { NeedsYou: "asks/NeedsYou", AskPanes: "asks/AskPanes", Outcome: "outcome/Outcome", Board: "board/Board", Usage: "usage/Usage", Assistant: "assistant/Assistant", Files: "files/Files", Queue: "queue/Queue", AgentDiscussions: "agents/AgentDiscussions", ChannelChat: "chat/ChannelChat" };
   for (const [name, path] of Object.entries(LAZY)) {
     assert.match(app, new RegExp(`const ${name} = later\\(\\(\\) => import\\("\\./${path}"\\), "${name}"\\);`), name);
     assert.doesNotMatch(app, new RegExp(`^import [^;]*from "\\./${path}";`, "m"), `${name} is not imported at the top as well`);

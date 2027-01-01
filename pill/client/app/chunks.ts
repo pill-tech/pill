@@ -167,7 +167,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   },
   { name: "deliverables", sheets: ["deliverables/notes/refused.css", "deliverables/notes/notes-rail.css", "deliverables/deliverables.css"] },
   { name: "origin", sheets: ["asks/ask-origin.css"] },
-  { name: "ask", sheets: ["asks/ask-view.css", "deliverables/pullRequest/pr-card.css"] },
+  // First a toast's line at an open ask's foot, which only an ask's or a notice's page has: over the card's own rules (`kit`).
+  { name: "ask", sheets: ["kit/toast-foot.css", "asks/ask-view.css", "deliverables/pullRequest/pr-card.css"] },
   { name: "integrations", sheets: ["design/integrations.css"] },
   {
     name: "asks",
@@ -184,7 +185,10 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "base", sheets: "BASE" },
-  // An outcome's and a task's page; what the first screen has of it is the last of `BASE`.
+  // The ask card in a thread, among the boards it was pulled with.
+  { name: "card", sheets: ["design/ask.css"] },
+  { name: "screens", sheets: { from: ["design/screens.css", "design/r5a-core.css"] } },
+  // An outcome's and a task's page; what the first screen has of it is the last of `screens`.
   { name: "ledger", sheets: ["design/outcome-ledger.css"] },
   // Settings' snooze times and the Assistant's own screens.
   { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },

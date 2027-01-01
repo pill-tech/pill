@@ -650,7 +650,7 @@ test("only a yes that makes a project now is pushed: never a no, nor one that wa
 test("every surface that says yes arms the push before it sends, and lands once the hub took it", () => {
   const card = source("asks/AskCard.tsx");
   // The thread's card.
-  assert.match(card, /const push = armSetup\(askNow\(\), \[\{ part: id\(\), value \}\]\);\s*const \[ask, part\] = \[props\.ask, id\(\)\];\s*const first = await props\.ensureActive\?\.\(value as Value\);\s*if \(first\) hold\(ask, part, \{ why: first \}\);\s*const refused = first \|\| \(await answered\(ask, part, value\)\);\s*setBusy\(false\);\s*if \(!refused\) void push\?\.land\(\);/);
+  assert.match(card, /const push = armSetup\(askNow\(\), \[\{ part: id\(\), value \}\]\);\s*const \[ask, part\] = \[props\.ask, id\(\)\];\s*const first = await props\.ensureActive\?\.\(value as Value\);\s*if \(first\) hold\(ask, part, \{ why: first \}\);\s*let refused = first \?\? null;\s*if \(!refused\) \{\s*const going = answered\(ask, part, value\);\s*props\.onSent\?\.\(value as Value, going\);\s*refused = await going;\s*\}\s*setBusy\(false\);\s*if \(!refused\) void push\?\.land\(\);/);
   const view = source("asks/AskView.tsx");
   assert.equal((view.match(/const push = armSetup\(/g) ?? []).length, 2, "one question by its verdict, and every other way");
   assert.match(view, /if \(s\.ok\) return void landIn\(push, rqSessionId\);/, "sent at once: once it settles");
@@ -658,7 +658,7 @@ test("every surface that says yes arms the push before it sends, and lands once 
   assert.match(view, /if \(!push \|\| \(await push\.land\(\)\) \|\| !onThisAsk\(\)\) return;[\s\S]{0,200}rqAdvanced = false;\s*(?:\/\/[^\n]*\s*)?rqMoveOn\(null, undefined, "answered"\);/);
   assert.equal((view.match(/\bafter\([\s\S]{0,260}?rqSessionId,? ?\n? *push,?\s*\)/g) ?? []).length, 6, "every way the answer goes waits here for it");
   // Every answer to another ask, in words, by option or by file, goes out by here.
-  assert.match(source("asks/answerSend.ts"), /export function answerStart\([\s\S]{0,700}?\n  otherAnswer\(ask\);[\s\S]{0,300}?if \(noteGoing\(heldNow\(ask, part\)\)\) \{/);
+  assert.match(source("asks/answerSend.ts"), /export function answerStart\([\s\S]{0,700}?\n  if \(!opts\?\.behind\) otherAnswer\(ask\);[\s\S]{0,300}?if \(noteGoing\(heldNow\(ask, part\)\)\) \{/);
   const list = source("asks/answerRows.ts");
   assert.match(list, /const only = plans\.length === 1/);
   assert.match(list, /if \(!only\) otherAnswer\(\);/, "several rows never move the list");

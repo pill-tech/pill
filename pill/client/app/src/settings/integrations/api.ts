@@ -23,9 +23,11 @@
 import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
-import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, status, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
+import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, status, the, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
 import type { ProductFeatureId } from "../../features";
+import { sentByHand } from "../../asks/byHand";
+import { hubMap } from "../../shell/hubMap";
 import { onHubSwitch } from "../../shell/hubSwitch";
 import { HUB_SAYS } from "../../shell/refusals";
 import { shared } from "../shared";
@@ -33,6 +35,7 @@ import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, flowOf, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
+import { followRows } from "./grantLane";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -48,8 +51,11 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 // ------------------------------------------------------------------ the answer of a call
 
-/** A call's answer: done, with what it answered; or refused, with the hub's reason (never shown raw: see `plainWords`). */
-export type Answer<T = Record<string, unknown>> = { ok: true; output: T } | { ok: false; reason: string };
+/**
+ * A call's answer: done, with what it answered, and the revision of the record it was taken at, where the hub said it; or
+ * refused, with the hub's reason (never shown raw: see `plainWords`).
+ */
+export type Answer<T = Record<string, unknown>> = { ok: true; output: T; rev?: number } | { ok: false; reason: string };
 
 /**
  * Sends a command and waits for its answer. Never throws: a call that could not be sent is refused with "". One made with
@@ -59,7 +65,7 @@ export async function call<T = Record<string, unknown>>(name: string, args: Reco
   try {
     const a = await send(name, args).answer;
     if (!a.ok) return { ok: false, reason: str((a as { reason?: unknown }).reason) };
-    return { ok: true, output: (a.output ?? {}) as T };
+    return { ok: true, output: (a.output ?? {}) as T, ...(typeof a.rev === "number" ? { rev: a.rev } : {}) };
   } catch {
     return { ok: false, reason: "" };
   }
@@ -882,7 +888,7 @@ export function useAccessRequest(id: () => string | null | undefined): () => Acc
       const had = keptRequests.get(k);
       if (had) setFetched(() => had);
       let live = true;
-      void fetchAccessRequest(k).then(
+      void Promise.resolve(answeringNow.get(k)).then(() => fetchAccessRequest(k)).then(
         (r) => void (live && key() === k && setFetched(() => r)),
         () => {},
       );
@@ -898,11 +904,14 @@ export function useAccessRequest(id: () => string | null | undefined): () => Acc
 }
 
 /** Access requests read from the hub's record (answered ones the copy no longer holds), the newest 50 kept. */
-const keptRequests = new Map<string, AccessRequestRow>();
+const keptRequests = hubMap<AccessRequestRow>();
+/** The answers given here and still on their way, by request. */
+const answeringNow = new Map<string, Promise<unknown>>();
 
 /** Every access request read from the record: another hub's are none of this one's. */
 export function forgetAccessRequests(): void {
   keptRequests.clear();
+  answeringNow.clear();
 }
 onHubSwitch(forgetAccessRequests);
 
@@ -910,11 +919,8 @@ onHubSwitch(forgetAccessRequests);
 export function fetchAccessRequest(id: string): Promise<AccessRequestRow | null> {
   return read<{ rows?: Row[] }>("record.rows", { collection: "integration_access_requests", id }).then((r) => {
     const got = ((r?.rows ?? []).find((x) => str(x.id) === id) as unknown as AccessRequestRow | undefined) ?? null;
-    keptRequests.delete(id);
-    if (got) {
-      keptRequests.set(id, got);
-      while (keptRequests.size > 50) keptRequests.delete(keptRequests.keys().next().value!);
-    }
+    if (got) keptRequests.set(id, got);
+    else keptRequests.delete(id);
     return got;
   });
 }
@@ -1103,8 +1109,37 @@ export const revokeOnce = (grant: string) => call("integration.revoke_once", { g
  * Answers an access request. `enable_proxy`: the owner turns "Other machines and sandboxes" on with the grant, in one
  * write (the hub sets `proxy_allowed` on the connection only where the answer is not a deny). Sent only when asked.
  */
-export const resolveAccessRequest = (request: string, decision: AccessDecision, opts: { enable_proxy?: boolean } = {}) =>
-  call("integration.resolve_access_request", { request, decision, ...(opts.enable_proxy && decision !== "deny" ? { enable_proxy: true } : {}) });
+export function resolveAccessRequest(request: string, decision: AccessDecision, opts: { enable_proxy?: boolean } = {}): Promise<Answer<Record<string, unknown>>> {
+  // The copy lets it go as it is sent (`predict.ts`): what shows it still (its thread's card) says it answered from now,
+  // and its record is read only once the hub has taken it, never one from before.
+  let row: AccessRequestRow | null | undefined;
+  try {
+    row = the().row("integration_access_request", request) as unknown as AccessRequestRow | null | undefined;
+  } catch {
+    row = undefined;
+  }
+  if (row) keptRequests.set(request, { ...row, state: "answered", decision });
+  const going = call("integration.resolve_access_request", { request, decision, ...(opts.enable_proxy && decision !== "deny" ? { enable_proxy: true } : {}) });
+  answeringNow.set(request, going);
+  void going.then((a) => {
+    if (answeringNow.get(request) === going) answeringNow.delete(request);
+    if (!a.ok) keptRequests.delete(request);
+  });
+  return going;
+}
+
+/** Followed from before a write to a place's access is sent: what the next write to the same place waits for (`grantLane.ts`). */
+export const rowsToFollow = (): ((rev: number | undefined) => Promise<void>) => {
+  try {
+    return followRows((fn) => the().onRows(fn));
+  } catch {
+    // Before the engine has started: nothing is written either.
+    return () => Promise.resolve();
+  }
+};
+
+/** The request leaves by the member's own hand from the press on, not from the moment its answer is sent (`byHand.ts`). */
+export const requestLeft = (request: string, going: Promise<unknown>): void => sentByHand("integration.resolve_access_request", { request }, going);
 
 // ------------------------------------------------------------------ Stripe Link (waves/active #21325)
 

@@ -272,8 +272,15 @@ test("a pop-out's Ask and Deliverable have no way out of themselves but back to 
   assert.match(ask, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
   assert.match(ask, /<Show when=\{!rqRow\(\)\}>\s*<ScreenTrail shape="stacked" onGo=\{goUp\} \/>/, "a pop-out keeps its trail");
   assert.match(ask, /data-review-queue=\{rqRow\(\) \? "" : undefined\}/, "nor is it laid out as a Quick review");
-  assert.match(ask, /<Show when=\{phone\(\) && rqRow\(\)\}>\{actions\(\)\}<\/Show>/, "narrow, its actions stand once, in its head");
-  assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<span class="akv-end">[^]*?<ReviewQueueKeys /);
+  // Narrow, its actions stand once, in its head: a Quick review's at the end of its own bar, any other's on the trail's row.
+  const narrow = ask.match(/<header class="pgh u-trail-h">[^]*?<\/header>/)[0];
+  assert.match(narrow, /<Show when=\{rqRow\(\)\} fallback=\{<ScreenTrail shape="stacked" onGo=\{goUp\} \/>\}>\s*\{queueBar\(\)\}\s*<SyncChromeStatus \/>\s*<Show when=\{ask\(\)\}>\{actions\(\)\}<\/Show>\s*<\/Show>/);
+  assert.match(narrow, /<Show when=\{!rqRow\(\)\}>\s*<SyncChromeStatus \/>\s*<Show when=\{ask\(\)\}>[^]*?\{actions\(\)\}\s*<\/Show>\s*<\/Show>\s*<\/header>$/);
+  assert.equal(narrow.match(/\{actions\(\)\}/g).length, 2, "one for each");
+  assert.equal(ask.match(/\{actions\(\)\}/g).length, 3, "and beside them only a wide ask's, on its title's row");
+  assert.match(ask, /<Show when=\{!phone\(\)\}>\s*<div class="akv-tr">[^]*?\{actions\(\)\}\s*<\/div>\s*<\/Show>/);
+  assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<span class="akv-end">[^]*?\{keys\(\)\}\s*<\/span>\s*<\/Show>/);
+  assert.equal(ask.match(/\{keys\(\)\}/g).length, 1, "the keys stand in that one place");
   const page = read("../deliverables/DeliverablePage.tsx");
   assert.match(page, /onClose=\{pop \? undefined : close\}/);
   assert.match(page, /canShowBeside=\{!pop && !phone\(\) && !!thread\(\)\}/);

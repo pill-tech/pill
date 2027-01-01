@@ -318,7 +318,7 @@ test("A: Places, the Inbox, the Assistant and a change's counts isolate their mi
   }
   const side = raw("shell/Sidebar.tsx");
   assert.ok(side.includes("<bdi>{`${n()} unread`}</bdi>") && side.includes("<bdi>{m()}</bdi>"), "the sidebar's counts");
-  assert.match(raw("asks/AskView.tsx"), /akv-pos">\s*<bdi>\s*\{`\$\{pos\(\) \+ 1\} of \$\{order\(\)\.length\}`\}\s*<\/bdi>/, "1 of 27");
+  assert.match(raw("asks/ReviewQueueBar.tsx"), /akv-pos">\s*<bdi>\s*\{`\$\{props\.at\} of \$\{props\.of\}`\}\s*<\/bdi>/, "1 of 27");
   for (const f of ["asks/FileUpload.tsx", "asks/NoteAttach.tsx"]) assert.match(raw(f), /akfu-s num">\s*<bdi>\s*\{`\$\{sizeWords\(u\(\)\.loaded\)\} of \$\{sizeWords\(u\(\)\.size\)\}`\}\s*<\/bdi>/, `${f}: 1 MB of 4 MB`);
   // A sentence of the Assistant's, and a wiki doc's one-line summary wherever it is drawn: its full stop at its end.
   assert.match(approved, /<bdi>Other agents ask yours [^<]*<\/bdi>/);

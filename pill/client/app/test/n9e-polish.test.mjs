@@ -17,27 +17,24 @@ const H = await load("kit/handoff");
 const P = await load("kit/pullAway");
 const K = await load("kit/pieces");
 
-test("an ask leaves by what was done to it, and Undo is the same way back", () => {
-  const { out, from } = H.paths("answered");
-  assert.ok(out.y < 0 && out.x === 0, "sent: up");
-  assert.ok(from.y > 0, "the next from below");
-  assert.ok(H.paths("dismissed").out.scale < out.scale, "let go: it sinks back further than one sent");
-  assert.ok(H.paths("snoozed").out.x > 0 && H.paths("snoozed", true).out.x < 0, "for later: toward the end of the line, whichever way the page reads");
-  const undo = H.paths("undone");
-  assert.ok(undo.out.y > 0 && undo.from.y < 0, "undone: the one on screen back down, the other down from above");
-  for (const v of ["next", "previous"]) assert.equal(H.paths(v).out, null, "a step does nothing to an ask, so none leaves");
-  assert.equal(Math.sign(H.paths("next", false, true).from.x), -Math.sign(H.paths("previous", false, true).from.x));
+test("the next ask comes to rest from where the one before went, and Undo is the same way back", () => {
+  const from = H.comesFrom;
+  assert.ok(from("answered").y > 0 && from("answered").x === 0, "sent: the next from below");
+  assert.ok(from("dismissed").y > 0 && from("dismissed").y < from("answered").y, "let go: from below, less");
+  assert.equal(Math.sign(from("snoozed").x), -Math.sign(from("snoozed", true).x), "for later: along the line, whichever way the page reads");
+  assert.ok(from("undone").y < 0, "undone: down from above");
+  assert.equal(Math.sign(from("next", false, true).x), -Math.sign(from("previous", false, true).x));
 });
 
-test("what comes in holds where it starts by its own frames, and ends at rest", () => {
-  const f = H.inFrames({ x: 0, y: 32, scale: 1 }, H.AFTER_MS);
-  assert.equal(f.ms, H.IN_MS + H.AFTER_MS);
-  assert.equal(f.move[0].translate, f.move[1].translate);
-  assert.equal(f.move.at(-1).translate, "0px 0px");
-  assert.equal(f.fade[0].opacity, 0);
-  assert.equal(f.fade.at(-1).opacity, 1);
-  // The one leaving can no longer be read as the one coming begins: two texts never smear.
-  assert.ok(H.AFTER_MS >= H.GONE_MS - 10 && H.GONE_MS < H.OUT_MS);
+test("the next ask is read and pressed from its first frame: no opacity is touched, nothing is copied or waited for", () => {
+  for (const v of ["answered", "dismissed", "snoozed", "undone", "next", "previous"]) {
+    const frames = H.inFrames(H.comesFrom(v));
+    for (const f of frames) assert.deepEqual(Object.keys(f), ["translate"], v);
+    assert.equal(frames.at(-1).translate, "0px 0px", "it ends at rest");
+  }
+  assert.ok(H.IN_MS <= 200);
+  const code = src("kit/handoff.ts").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(code, /cloneNode|picture\(|opacity|setTimeout|visibility:/, "nothing of the one that leaves is copied, held or faded");
 });
 
 test("a file goes with a pull far enough, or a flick, and never with one pushed back", () => {
@@ -150,7 +147,7 @@ test("All clear and the hand-over are the member's own: a review whose last ask 
   // The header's Snooze beside the list: the review's own while one runs; else it hands over as every other answer does.
   assert.match(view, /const snoozedBeside = \(\) => \{\s*if \(rqOn\(\)\) return void rqSnoozed\(\);/);
   assert.match(view, /handOff\(rootEl, "snoozed"\);\s*openAsk\(next, \{ replace: true \}\);\s*\} else leaveLast\("snoozed", same\);/);
-  assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(waitIds\)/, "a review started with no ids of its own opens no ask just acted on");
+  assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(queueAll\)/, "a review started with no ids of its own opens no ask just acted on");
   assert.match(src("asks/ReviewQueueBar.tsx"), /when=\{props\.waiting > 0 \|\| props\.remote \|\| !plays\("handoff"\)\}/);
   assert.match(src("asks/NeedsYou.tsx"), /announce\("All clear"\)/, "heard as well as seen");
 });

@@ -476,7 +476,7 @@ describe("the actions", () => {
     assert.deepEqual(["pr_merge", "", "pr_approve"].map((k) => kind("merge", k)), ["yes", "yes", "text"]);
     assert.deepEqual(["pr_merge", "pr_approve", ""].map((k) => kind("request_changes", k)), ["text", "text", "text"]);
     assert.deepEqual(Q.prAnswer("request_changes", "pr_merge", " Fix the tests\n"), { kind: "text", text: "Changes requested: Fix the tests" });
-    assert.match(code("asks/PrPreflightActions.tsx"), /await props\.ensureActive\?\.\(prAnswer\(a\.action, readPreflight\(props\.part\.spec\)\.outwardKind, a\.comment\)\);/);
+    assert.match(code("asks/PrPreflightActions.tsx"), /const value = prAnswer\(a\.action, readPreflight\(props\.part\.spec\)\.outwardKind, a\.comment\);\s*const first = await props\.ensureActive\?\.\(value\);/);
   });
 
   test("an action the forge took on an ask it did not settle says so: what was done where, the ask still open", () => {
@@ -749,7 +749,7 @@ describe("Inbox: a pull request's pre-flight", () => {
     assert.match(c, /answering\(\[ask\], \{ answer: sent\.then\(\(r\) => \(\{ ok: r\.ok \}\)\) \}\)/);
     assert.match(c, /if \(r\.ok\) release\(ask, part\);/);
     assert.match(c, /isRewrittenRefusal\(r\.reason\)/);
-    assert.match(code("asks/PreflightApprovalPart.tsx"), /return \(await props\.ensureActive\?\.\(\{ kind: "no" \}\)\) \|\| answerOnce\(ask, part, \{ kind: "no" \}\);/);
+    assert.match(code("asks/PreflightApprovalPart.tsx"), /const first = await props\.ensureActive\?\.\(\{ kind: "no" \}\);\s*if \(first\) return first;\s*const going = answerOnce\(ask, part, \{ kind: "no" \}\);/);
     assert.match(c, /<PrLiveCard deliverable=\{props\.pin\.deliverable\} rev=\{null\}/, "the pull request live, at its head");
   });
 });

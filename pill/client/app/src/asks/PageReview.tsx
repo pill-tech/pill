@@ -26,6 +26,7 @@ import type { Shown } from "./pageNotes";
 import { toast } from "../kit/Toast";
 import { openAsk } from "./openAsk";
 import { pageKindOf, pageViewId } from "./pageKind";
+import { useParked } from "../thread/parked";
 import { hasRefusedPageNote, refusedPageRev } from "../viz/refusedPageNotes";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -130,6 +131,8 @@ export function PageReview(props: {
       seen = v;
     },
   );
+  /** Kept drawn out of sight: an ask made ready for its turn, or just left. */
+  const parked = useParked();
   /** A new note begun: its box starts empty. */
   const begin = (p: { anchor: Anchor | null; where: string }) => {
     setAgain(null);
@@ -229,8 +232,8 @@ export function PageReview(props: {
     void sent.then((refused) => {
       if (!refused) return;
       // Opened again at once only where a note can be added now: an earlier version on screen, or one just chosen and
-      // not yet drawn (`chosen`), keeps it for later.
-      if (alive && !pending() && !viewBusy() && canNote() && chosen() === undefined) {
+      // not yet drawn (`chosen`), keeps it for later; so does an ask kept out of sight (`parked`), where no one would see it.
+      if (alive && !parked() && !pending() && !viewBusy() && canNote() && chosen() === undefined) {
         setWhyNot(refused);
         setAgain({ text, voice });
         setNoting(true);
@@ -260,14 +263,15 @@ export function PageReview(props: {
   // one's box is done. As the page comes free here (drawn, its box done, the newest version back) the first kept for it
   // opens, whichever ask it was written for; while it stays free, one kept since (`refusedRev`) opens only if it was
   // written for this ask, so a view of the same page for another ask never takes it, nor the focus. It stays free only
-  // on the same page and ask (`viz/HtmlView.tsx` keeps its own the same way): an ask switched in place comes free anew.
+  // on the same page and ask (`viz/HtmlView.tsx` keeps its own the same way): an ask switched in place comes free anew. Out
+  // of sight (`parked`: an ask drawn ahead of its turn, or just left) it takes none, as if not drawn: shown, it comes free.
   let was: { page: string; ask: string | undefined; rev: number } | null = null;
   createEffect(
     // Solid 2 effects never compare: the apply runs each time this does (read again, a box closed, a note kept), so it
     // tells what changed by what it last saw (`was`), never by this value being equal or not.
     () => {
       const rev = refusedRev();
-      return canNote() && chosen() === undefined && !pending() && !viewBusy() && !viewHolds() ? { page: props.page, ask: props.ask, rev } : null;
+      return !parked() && canNote() && chosen() === undefined && !pending() && !viewBusy() && !viewHolds() ? { page: props.page, ask: props.ask, rev } : null;
     },
     (free) => {
       const before = was;

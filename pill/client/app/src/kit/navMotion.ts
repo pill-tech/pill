@@ -104,7 +104,7 @@ export function moveMarks(was: Marks): Way {
 // ------------------------------------------------------------------------------------------------ the screens
 
 /** The frame's own panes, and the phone's list. */
-const PANES = ".main, .th:not([data-parked])";
+const PANES = ":is(.main, .th):not([data-parked])";
 const SIDES = ".sh, .rail, .col";
 /** What places its own rows by their measured boxes, or is typed in: never looked into. */
 const SEALED = ".msgs, [contenteditable], svg, .pd-md, [data-u-mark]";

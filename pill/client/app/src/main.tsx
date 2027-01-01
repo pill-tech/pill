@@ -8,7 +8,6 @@ import "./design/fonts.css";
 import "./design/selection.css";
 import "./design/board9a.css";
 import "./design/board9c.css";
-import "./design/ask.css";
 import "./design/screens.css";
 import "./design/picker.css";
 import "./design/picker-rows.css";

@@ -63,7 +63,7 @@ const EASE_SPRING = "linear(0, 0.0756, 0.2384, 0.4225, 0.5921, 0.7316, 0.8372, 0
 export const springEase = (plain: string): string => (typeof CSS !== "undefined" && CSS.supports?.("transition-timing-function", "linear(0, 1)") ? EASE_SPRING : plain);
 
 /** The pane in front (as `swipeBack.ts` follows it) and the phone's list beside it. */
-export const PANE_SEL = ":scope > :is(.main, .th:not([data-parked]))";
+export const PANE_SEL = ":scope > :is(.main, .th):not([data-parked])";
 export const LIST_SEL = ":scope > :is(.sh, .rail, .col)";
 /** The phone's dock, over the list. */
 export const DOCK_SEL = ":scope > .u-dock";

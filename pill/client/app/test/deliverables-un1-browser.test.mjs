@@ -623,7 +623,9 @@ const ASK_ENTRY = `import { render } from "@solidjs/web";
 import { AskPin } from ${J(resolve(SRC, "asks/AskPin.tsx"))};
 import { clearReplies, queueReply, queuedReplies, renameQueuedReply, takeBatchReplies } from ${J(resolve(SRC, "deliverables/replyQueue.ts"))};
 
+let rev = 0;
 function mount(o: any) {
+  rev++;
   const w = window as any;
   w.__pins = o.pins;
   w.__files = o.files;
@@ -649,12 +651,14 @@ function mount(o: any) {
     () => (
       <AskPin
         ask="ask_1"
+        // Other files on the ask move its revision, as on the hub: those of the case before are never drawn first.
+        askRev={rev}
         answerable
         verdict
         part={o.part}
         extraNotes={o.extraNotes}
         composer={o.part ? (p: any) => <textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} /> : undefined}
-        onAnswer={(_e: MouseEvent, v: "yes" | "no") => void carry?.(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() }))}
+        onAnswer={(_e: MouseEvent, v: "yes" | "no") => void carry?.run(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() }))}
         onCarry={(c: any) => (carry = c)}
       />
     ),
@@ -677,7 +681,9 @@ const free = (id: string) => {
 const ASK_STUBS = {
   "sync.ts": `export const link = () => 1;
 export const status = () => ({ member: "mem_1" });
+export const lineReady = () => true;
 export const lowBandwidthMode = () => "auto";
+export const read = async () => ({ deliverables: (window as any).__pins });
 export const send = () => ({ answer: Promise.resolve({ ok: true }) });
 export const the = () => { throw new Error("no line in this test"); };
 `,

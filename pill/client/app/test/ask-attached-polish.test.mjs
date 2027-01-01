@@ -104,8 +104,7 @@ test("an ask's answer bar and a notice's foot run their pane end to end, their c
   const view = css("asks/ask-view.css");
   const split = css("design/inbox-split.css");
   const focus = css("design/asks-focus.css");
-  // `data-u-leave`: the picture of an ask on its way out, which no longer says which ask it was (kit/handoff.ts).
-  const page = ":is([data-ask],[data-notice],[data-u-leave])";
+  const page = ":is([data-ask],[data-notice])";
   const feet = ":is(.akb,.akn-foot)";
   const pane = `.bd .app.r27:not(.phn)>.main.akv${page}`;
   assert.ok(view.includes(`${pane}{padding-inline:0}`), "the pane keeps no sides of its own");

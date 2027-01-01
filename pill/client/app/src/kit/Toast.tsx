@@ -9,9 +9,14 @@
 // heard (Review 1, P1-1). The host is a manual popover raised into the top layer each time a toast shows, so it stands
 // over an open sheet; `Sheet` and `Confirm` keep it out of their inert page (`TOAST_HOST`).
 //
+// A toast about an answer (`foot`) stands at the open ask's foot instead while one is on screen, one line in the answer
+// bar's own room (`toastFoot.ts`): the corner is that ask's head, which the next answer is read from. It is no card of the
+// deck then: the newest alone is drawn there, and one under it is seen, and its Undo ⌘Z's, once that goes. Clear all
+// leaves it be.
+//
 // One host for the whole app, put on the page the first time a toast is shown, so no screen mounts its own.
 
-import { For, Show, createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import { render } from "@solidjs/web";
 import { bindPersistentLayer } from "@ui-sdk/core";
@@ -27,6 +32,7 @@ import { isTypingActive } from "../shell/typing";
 import { AFTER_MS } from "./say";
 import { alignOf, boxesMeet, createToastModel, detailsShown, liveActions, partsShown } from "./toastModel";
 import { holdScrolled } from "./toastScrollHold";
+import { toastFoot } from "./toastFoot";
 import { wireSwipe } from "./toastSwipe";
 import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
@@ -58,6 +64,8 @@ const BACK_MS = 340;
 const restHeight = (front: number, up: number): number => front + Math.min(Math.max(0, up - 1), DECK - 1) * PEEK;
 
 const reduced = (): boolean => lessMotion();
+const phoneWide = (): boolean =>
+  typeof document !== "undefined" && (document.documentElement.dataset.uAt === "phone" || (typeof matchMedia === "function" && matchMedia("(max-width: 600px)").matches));
 
 const [items, setItems] = createSignal<readonly ToastItem[]>([], { ownedWrite: true });
 const model = createToastModel((next) => setItems(next), undefined, { exitMs: () => (reduced() ? 0 : 220) });
@@ -67,7 +75,21 @@ const [focused, setFocused] = createSignal(false, { ownedWrite: true });
 /** What the hidden live region says: the words of the last toast shown or changed (not `silent`). */
 const [said, setSaid] = createSignal("", { ownedWrite: true });
 
+/** An ask is open with a foot for a toast to stand at: said as one is raised, and measured as the stack is laid out. */
+const [footUp, setFootUp] = createSignal(false, { ownedWrite: true });
+/** The same, as the stack is laid out: a signal just set reads as it was until the page is drawn. */
+let standsAtFoot = false;
+function setFoot(on: boolean): void {
+  standsAtFoot = on;
+  setFootUp(on);
+}
+
 const live = () => items().filter((t) => t.on);
+/** The toasts at the ask's foot now, newest first; every other is the deck's. */
+const atFoot = (t: ToastItem): boolean => t.foot && (t.on ? standsAtFoot : els.get(t.key)?.dataset.dock !== undefined);
+const deck = () => live().filter((t) => !atFoot(t));
+/** Held unseen at the ask's foot, under a newer one there. */
+const underFoot = (t: ToastItem): boolean => atFoot(t) && model.items().find((x) => x.on && x.foot) !== t;
 const expanded = () => live().length > 0 && (hover() || focused() || live().some((t) => t.open));
 
 let host: HTMLElement | null = null;
@@ -165,10 +187,75 @@ function uncapCard(key: string, el: HTMLElement, whole: number): void {
   else uncapping.set(key, setTimeout(done, CAP_MS));
 }
 
+/** Lets go of the ask's foot: what it is followed by, and the room its bar made. */
+let unfollow: (() => void) | null = null;
+function leaveFoot(): void {
+  unfollow?.();
+  unfollow = null;
+  toastFoot()?.room(0);
+}
+
+/**
+ * The ask an answer brought has its room for the toast about it made as that toast is raised or changed, before anything
+ * lays the ask out (a focus given, the pointer's own look at what is under it): it is laid out once, its room in it.
+ */
+function readyFoot(): void {
+  const first = live().find((t) => t.foot);
+  if (first && !first.open) toastFoot()?.ready();
+}
+
+/**
+ * The toasts about an answer at the open ask's foot (`toastFoot.ts`): the newest in its place, any under it held unseen.
+ * With no ask open, or a sheet or dialog over it (whose own buttons are at the foot), they are the deck's.
+ */
+function layoutFoot(): void {
+  const foot = toastFoot();
+  const mine = live().filter((t) => t.foot);
+  // An ask come since, before the first thing measured here (`modalOpen` measures too).
+  readyFoot();
+  const page = foot && mine.length && !modalOpen() ? foot.read() : null;
+  if (!!page !== standsAtFoot) setFoot(!!page);
+  for (const t of items()) {
+    const el = els.get(t.key);
+    // One leaving goes from where it stood.
+    if (el && t.on && !(page && t.foot)) {
+      delete el.dataset.dock;
+      delete el.dataset.bare;
+    }
+  }
+  if (!page || !foot) return leaveFoot();
+  unfollow ??= foot.follow(relayout);
+  mine.forEach((t, i) => {
+    const el = els.get(t.key);
+    if (!el) return;
+    if (i === 0) {
+      foot.stand(page, el, () => naturalHeight(t.key, el), t.open);
+      delete el.dataset.tucked;
+    } else {
+      el.dataset.dock = "page";
+      el.dataset.tucked = "1";
+    }
+    delete el.dataset.index;
+    if (el.dataset.dragging !== "1") el.style.setProperty("--u-toast-o", i === 0 ? "1" : "0");
+    el.toggleAttribute("inert", i > 0);
+    if (i > 0) el.setAttribute("aria-hidden", "true");
+    else el.removeAttribute("aria-hidden");
+  });
+}
+
+/** A sheet or a dialog is open over the page. */
+function modalOpen(): boolean {
+  try {
+    return [...document.querySelectorAll<HTMLElement>(KEEP_OVER)].some((e) => e.getClientRects().length > 0);
+  } catch {
+    return false;
+  }
+}
+
 /** Where every card stands: the deck at rest, fanned out when held. Cards leaving keep the place they had. */
 function layout(): void {
   if (!stack) return;
-  const up = live();
+  const up = deck();
   const fan = expanded();
   stack.dataset.expanded = fan ? "1" : "0";
   stack.dataset.many = up.length >= 2 ? "1" : "0";
@@ -178,7 +265,7 @@ function layout(): void {
   // One with an action stays seven seconds: on the phone it drops below the bar too, so the next screen's Back, title and
   // stepper are never under it (Film 2 capture). Leaving ones count until gone, so the deck never slides up over the bar
   // as it fades.
-  if (items().some((t) => t.actions.length > 0)) stack.dataset.act = "1";
+  if (items().some((t) => t.actions.length > 0 && !atFoot(t))) stack.dataset.act = "1";
   else delete stack.dataset.act;
   for (const t of up) {
     const el = els.get(t.key);
@@ -187,7 +274,7 @@ function layout(): void {
   }
   // Every card up gone while a leaving one still holds the page's mark (an action's counts until it is off the page):
   // the newest leaving card's last height, never 52, so the page under it does not step twice as it leaves.
-  const lead = up[0] ?? items().find((t) => !t.on && heights.has(t.key));
+  const lead = up[0] ?? items().find((t) => !t.on && !atFoot(t) && heights.has(t.key));
   const front = heights.get(lead?.key ?? "") ?? 52;
   const persistent = stack.dataset.persistent === "1";
   // On the phone one with an action stands below the bar too (unified.css), for its seven seconds and as it leaves: the
@@ -260,6 +347,7 @@ function relayout(): void {
   queued = true;
   const go = () => {
     queued = false;
+    layoutFoot();
     layout();
   };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(go);
@@ -367,6 +455,8 @@ function untrackPopup(el: HTMLElement): boolean {
 function onPopupToggle(e: Event): void {
   const el = e.target;
   if (!(el instanceof HTMLElement)) return;
+  // A sheet has its own buttons at the foot: a toast about an answer is up in the corner while it is open.
+  if (live().some((t) => t.foot) && !host?.contains(el) && el !== host) relayout();
   const changed = (e as Event & { newState?: string }).newState === "open" ? trackPopup(el) : untrackPopup(el);
   if (changed) queueYield();
 }
@@ -419,13 +509,15 @@ function onDeckMoved(e: Event): void {
  * front while it still stands where it was fanned to, over a menu the deck at rest is clear of (Review 3, m1).
  */
 function deckBoxes(): Box[] {
-  const up = live();
-  if (up.some((t) => t.open)) {
-    return up.flatMap((t) => {
+  const drawnOf = (ts: readonly ToastItem[]) =>
+    ts.flatMap((t) => {
       const el = els.get(t.key);
       return el && el.dataset.tucked !== "1" ? [el.getBoundingClientRect()] : [];
     });
-  }
+  return [...drawnOf(live().filter(atFoot)), ...restBoxes(deck(), drawnOf)];
+}
+function restBoxes(up: readonly ToastItem[], drawnOf: (ts: readonly ToastItem[]) => Box[]): Box[] {
+  if (up.some((t) => t.open)) return drawnOf(up);
   // The newest one on the page: one just raised may not be drawn yet.
   const front = up.find((t) => els.has(t.key));
   const r = front && els.get(front.key)?.getBoundingClientRect();
@@ -472,11 +564,37 @@ function raise(): void {
   // The member is in a toast (its Undo focused): raising it again would take the focus out from under them.
   if (host.contains(document.activeElement)) return;
   try {
-    if (host.matches(":popover-open")) host.hidePopover();
+    if (host.matches(":popover-open")) {
+      // Up already, with nothing else in the top layer: over everything as it is, and the page need not be laid out again.
+      if (document.querySelectorAll(":popover-open, dialog:modal, :fullscreen").length === 1) return;
+      host.hidePopover();
+    }
     host.showPopover();
   } catch {
     // A browser with no popover: the host stays where it is, at its z-index.
   }
+}
+
+let raising = false;
+/**
+ * An answer's line is raised once what the press changes is all on the page, still ahead of the frame: opening the host
+ * lays the page out, and the line shown first, then the next ask drawn, had it laid out twice. A card new on the page has
+ * it raised before it is measured (`raiseNow`). Any other toast is raised at once: with its card already in the host, most
+ * of the page's ease to make room for one that stays was over before its first frame was drawn.
+ */
+function raiseSoon(): void {
+  if (raising) return;
+  raising = true;
+  queueMicrotask(raiseNow);
+}
+/**
+ * The raise still to come, now. In a host not yet open a card has no height: the page under a toast that stays was given
+ * the room of a plain one, then the card's own a frame later, and jumped where it eases.
+ */
+function raiseNow(): void {
+  if (!raising) return;
+  raising = false;
+  raise();
 }
 
 /**
@@ -489,10 +607,16 @@ export function toast(opts: ToastOptions): string;
 export function toast(a: string | ToastOptions, action?: ToastAction): string {
   mountToasts();
   const o: ToastOptions = typeof a === "string" ? { text: a, ...(action ? { action } : {}) } : a;
-  const before = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id)?.text;
+  // Drawn as the line it will be from its first frame, not as a card first.
+  if (o.foot && !standsAtFoot && toastFoot()?.up()) setFoot(true);
+  const was = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id);
+  const before = was?.text;
+  // From the ask's foot to the corner (an answer, then its failure) or back: another card, never one that crosses the page.
+  if (was && standsAtFoot && was.foot !== !!o.foot) model.dismiss(was.id);
   const id = model.show(o);
   if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
-  raise();
+  raiseSoon();
+  if (!o.foot) raiseNow();
   relayout();
   return id;
 }
@@ -507,6 +631,17 @@ function announce(text: string): void {
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(put);
   else queueMicrotask(put);
 }
+
+/** The screen went elsewhere: where a toast about an answer stands is looked at again, now and once the screen is still. */
+export function followToasts(): void {
+  if (!host || !live().some((t) => t.foot)) return;
+  relayout();
+  clearTimeout(stillTimer);
+  stillTimer = setTimeout(relayout, STILL_MS);
+}
+let stillTimer: ReturnType<typeof setTimeout> | undefined;
+/** A phone's screen slides in: past its longest. */
+const STILL_MS = 420;
 
 /** Changes the toast with this id in place (`progress` and `subtitle` alone keep its time). */
 export function updateToast(id: string, patch: Partial<ToastOptions>): string | undefined {
@@ -560,7 +695,8 @@ function inUntouched(e: KeyboardEvent): boolean {
  * press (a held key repeats nothing), never while the member types in a field or a select has the keys
  * (`isTypingActive`, `includeSelect`): a read-only or disabled field, a disabled select, and words that took the focus
  * on their own and are still untouched (`data-autofocused`) hold no keys from it. A press something else took is not
- * the toast's, but for ⌘Z in those untouched words (`inUntouched`).
+ * the toast's, but for ⌘Z in those untouched words (`inUntouched`). An Undo that is not seen is not ⌘Z's: a deck
+ * stepped aside for a menu, a line under a newer one at the ask's foot.
  */
 function onKey(e: KeyboardEvent): void {
   if (!live().length) return;
@@ -572,9 +708,8 @@ function onKey(e: KeyboardEvent): void {
     return;
   }
   if (undoChord) {
-    // Stepped aside for a menu: the toast's Undo is not seen, so ⌘Z is not its.
     if (e.repeat || yielding || isTypingActive(document, { includeSelect: true })) return;
-    if (model.undo()) e.preventDefault();
+    if (model.undo((t) => !underFoot(t))) e.preventDefault();
   }
 }
 
@@ -588,10 +723,11 @@ function syncFocus(): void {
   model.release("focus");
 }
 
-/** Drag right or up to dismiss, on every screen (`toastSwipe.ts`). Says how to let go of a drag under way. */
+/** Drag right or up to dismiss, on every screen; down, not up, at an ask's foot (`toastSwipe.ts`). Says how to let go of a drag under way. */
 function swipe(el: HTMLElement, t: Accessor<ToastItem>): () => void {
   return wireSwipe(el as unknown as SwipeEl, {
     on: () => t().on,
+    low: () => atFoot(t()),
     hold: () => model.hold("drag"),
     release: () => model.release("drag"),
     dismiss: () => model.dismiss(t().id, true),
@@ -603,7 +739,7 @@ function swipe(el: HTMLElement, t: Accessor<ToastItem>): () => void {
 /** The key hint an Undo shows on the desktop (hidden on the phone): ⌘Z on a Mac, Ctrl+Z elsewhere. */
 const undoKey = (): string => (typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘Z" : "Ctrl+Z");
 
-function ActionBtn(props: { t: Accessor<ToastItem>; a: ToastAction; i: number; right?: boolean }): JSX.Element {
+function ActionBtn(props: { t: Accessor<ToastItem>; a: ToastAction; i: number; right?: boolean; rank?: number }): JSX.Element {
   const kbd = () => props.a.kbd ?? (props.a.undo ? undoKey() : undefined);
   return (
     <button
@@ -613,6 +749,7 @@ function ActionBtn(props: { t: Accessor<ToastItem>; a: ToastAction; i: number; r
       data-quiet={props.a.quiet && !props.a.primary ? "" : undefined}
       data-align={props.right ? "right" : undefined}
       data-undo={props.a.undo ? "" : undefined}
+      data-rank={props.rank}
       disabled={props.a.disabled}
       onClick={(e: MouseEvent) => {
         e.stopPropagation();
@@ -636,6 +773,94 @@ function ActionBtn(props: { t: Accessor<ToastItem>; a: ToastAction; i: number; r
 /** The arc's circle: r 6.5 in an 18 box, so its length is 2π times 6.5. */
 const DIAL_R = 6.5;
 const DIAL_LEN = 2 * Math.PI * DIAL_R;
+
+/** What the toast is about, at its start: its icon, a spinner while work is under way, or the arc of a multi-part ask. */
+function Well(props: { t: Accessor<ToastItem> }): JSX.Element {
+  const t = props.t;
+  const icon = () => t().icon ?? (t().tone === "fault" ? "i-fault" : "i-check");
+  return (
+    <span class="u-toast-well" aria-hidden="true" data-dial={t().ring && !t().loading ? "1" : undefined}>
+      <Show when={!t().loading} fallback={<i class="u-toast-spin" />}>
+        <Show when={t().ring} fallback={<Ic i={icon()} class="u-toast-ic" />}>
+          {(r) => <Dial r={r()} />}
+        </Show>
+      </Show>
+    </span>
+  );
+}
+
+function Fraction(props: { r: ToastRing }): JSX.Element {
+  return (
+    <span class="u-toast-frac" aria-label={say("common.kit.toast.answeredOf", { done: String(props.r.done), total: String(props.r.total) })}>
+      {props.r.done}/{props.r.total}
+    </span>
+  );
+}
+
+function Close(props: { t: Accessor<ToastItem> }): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="u-toast-x"
+      aria-label={say("common.kit.toast.close")}
+      title={say("common.kit.toast.close")}
+      onClick={(e: MouseEvent) => {
+        e.stopPropagation();
+        model.dismiss(props.t().id, true);
+      }}
+    >
+      <Ic i="i-x" class="u-toast-ic" />
+    </button>
+  );
+}
+
+function DetailsToggle(props: { t: Accessor<ToastItem>; rank?: number }): JSX.Element {
+  const t = props.t;
+  return (
+    <button
+      type="button"
+      class="u-toast-det-toggle"
+      data-rank={props.rank}
+      aria-expanded={t().open ? "true" : "false"}
+      onClick={(e: MouseEvent) => {
+        e.stopPropagation();
+        model.toggleDetails(t().id);
+      }}
+    >
+      {t().open ? say("common.kit.toast.hideDetails") : say("common.kit.toast.details")}
+      <Ic i="i-down" class="u-toast-chev" />
+    </button>
+  );
+}
+
+/**
+ * A toast about an answer at the open ask's foot: one line, in the order it is read and reached by Tab. What was done, its
+ * actions with Undo at their end, and Close. As it narrows, what it is not for gives way first (`lineRanks`).
+ */
+function Line(props: { t: Accessor<ToastItem> }): JSX.Element {
+  const t = props.t;
+  const acts = () => {
+    const all = liveActions(t());
+    const ranks = toastFoot()?.ranks(all);
+    return all.map((a, i) => ({ a, i, rank: ranks?.[i] ?? 1 }));
+  };
+  return (
+    <div class="u-toast-line">
+      <Well t={t} />
+      {/* Its own direction, as a title has: right to left, its closing quote stays at its end. */}
+      <span class="u-toast-t" title={t().text}>
+        <bdi>{t().text}</bdi>
+      </span>
+      <Show when={t().ring}>{(r) => <Fraction r={r()} />}</Show>
+      <For each={acts().filter((x) => !x.a.undo)}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} rank={x.rank} />}</For>
+      <Show when={t().details}>
+        <DetailsToggle t={t} rank={2} />
+      </Show>
+      <For each={acts().filter((x) => x.a.undo)}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} rank={x.rank} />}</For>
+      <Close t={t} />
+    </div>
+  );
+}
 
 /** A multi-part ask's progress in the icon's place: a track and the arc answered so far (never a timer). */
 function Dial(props: { r: ToastRing }): JSX.Element {
@@ -775,7 +1000,10 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
   };
   const inline = () => !rich() && acts().length === 1;
   const compact = () => !rich() && acts().length === 0;
-  const icon = () => t().icon ?? (t().tone === "fault" ? "i-fault" : "i-check");
+  /** At the open ask's foot, one line; with its Details open, the card they are read in. */
+  let wasLine = false;
+  // As it leaves it is what it was: the foot is let go of with it.
+  const line = createMemo(() => (t().on ? (wasLine = t().foot && footUp() && !t().open) : wasLine));
   let stopDrag = () => {};
   let morphTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -785,6 +1013,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
     // What is in the card, never the card: a card cut to the deck changes its own height, never this one's.
     sizes?.observe(inner);
     stopDrag = swipe(el, t);
+    raiseNow();
     layout();
     const settle = () => {
       setEntering(false);
@@ -822,6 +1051,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
       clearTimeout(morphTimer);
       el.dataset.morph = "1";
       morphTimer = setTimeout(() => delete el.dataset.morph, 300);
+      readyFoot();
       relayout();
     },
   );
@@ -837,94 +1067,67 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
       data-toast={t().id}
       data-entering={entering() ? "1" : undefined}
       data-leaving={t().on ? undefined : "1"}
-      data-compact={compact() ? "1" : undefined}
-      data-rich={rich() ? "1" : undefined}
+      data-line={line() ? "1" : undefined}
+      data-compact={compact() && !line() ? "1" : undefined}
+      data-rich={rich() && !line() ? "1" : undefined}
       data-open={t().open ? "1" : undefined}
       inert={!t().on}
     >
       <div ref={card} class="u-toast-card" data-tone={t().tone}>
         <div ref={inner} class="u-toast-in">
-          <div class="u-toast-main">
-            <span class="u-toast-well" aria-hidden="true" data-dial={t().ring && !t().loading ? "1" : undefined}>
-              <Show when={!t().loading} fallback={<i class="u-toast-spin" />}>
-                <Show when={t().ring} fallback={<Ic i={icon()} class="u-toast-ic" />}>
-                  {(r) => <Dial r={r()} />}
-                </Show>
-              </Show>
-            </span>
-            <div class="u-toast-body">
-              <Show when={t().ring} fallback={<span class="u-toast-t">{t().text}</span>}>
-                {(r) => (
-                  <span class="u-toast-t-row">
-                    <span class="u-toast-t">{t().text}</span>
-                    <span class="u-toast-frac" aria-label={say("common.kit.toast.answeredOf", { done: String(r().done), total: String(r().total) })}>
-                      {r().done}/{r().total}
+          <Show when={!line()} fallback={<Line t={t} />}>
+            <div class="u-toast-main">
+              <Well t={t} />
+              <div class="u-toast-body">
+                <Show when={t().ring} fallback={<span class="u-toast-t">{t().text}</span>}>
+                  {(r) => (
+                    <span class="u-toast-t-row">
+                      <span class="u-toast-t">{t().text}</span>
+                      <Fraction r={r()} />
                     </span>
+                  )}
+                </Show>
+                <Show when={t().subtitle}>{(s) => <span class="u-toast-s">{s()}</span>}</Show>
+                <Show when={t().parts}>{(p) => <Parts parts={p()} />}</Show>
+                {/* A file's bytes: the one bar every read of a file is shown by, how many of how many said under it. */}
+                <Show when={bytesIn()}>{(p) => <StreamProgressBar class="u-toast-stream" progress={p()} label={t().text} delay={0} compact={!barAct()} cancelLabel={barAct()?.label} onCancel={() => model.press(t().id, 0)} />}</Show>
+                <Show when={typeof t().progress === "number"}>
+                  <span class="u-toast-prog">
+                    <span class="u-toast-track">
+                      <span class="u-toast-fill" style={{ width: `${percent()}%` }} />
+                    </span>
+                    <span class="u-toast-pct">{Math.round(percent())}%</span>
                   </span>
-                )}
-              </Show>
-              <Show when={t().subtitle}>{(s) => <span class="u-toast-s">{s()}</span>}</Show>
-              <Show when={t().parts}>{(p) => <Parts parts={p()} />}</Show>
-              {/* A file's bytes: the one bar every read of a file is shown by, how many of how many said under it. */}
-              <Show when={bytesIn()}>{(p) => <StreamProgressBar class="u-toast-stream" progress={p()} label={t().text} delay={0} compact={!barAct()} cancelLabel={barAct()?.label} onCancel={() => model.press(t().id, 0)} />}</Show>
-              <Show when={typeof t().progress === "number"}>
-                <span class="u-toast-prog">
-                  <span class="u-toast-track">
-                    <span class="u-toast-fill" style={{ width: `${percent()}%` }} />
-                  </span>
-                  <span class="u-toast-pct">{Math.round(percent())}%</span>
-                </span>
-              </Show>
+                </Show>
+              </div>
+              <div class="u-toast-right">
+                <Show when={inline() && acts()[0]}>{(a) => <ActionBtn t={t} a={a()} i={0} />}</Show>
+                <Close t={t} />
+              </div>
             </div>
-            <div class="u-toast-right">
-              <Show when={inline() && acts()[0]}>{(a) => <ActionBtn t={t} a={a()} i={0} />}</Show>
-              <button
-                type="button"
-                class="u-toast-x"
-                aria-label={say("common.kit.toast.close")}
-                title={say("common.kit.toast.close")}
-                onClick={(e: MouseEvent) => {
-                  e.stopPropagation();
-                  model.dismiss(t().id, true);
-                }}
-              >
-                <Ic i="i-x" class="u-toast-ic" />
-              </button>
-            </div>
-          </div>
-          {/* Details sit above the footer, full width: the actions never float in the middle of an open card. */}
-          <Show when={t().details}>
-            {(d) => (
-              <div class="u-toast-details">
-                {/* Closed, nothing in it is focused, pressed or heard (its Copy included). */}
-                <div class="u-toast-details-clip" inert={!t().open} aria-hidden={t().open ? undefined : "true"}>
-                  <div class="u-toast-details-box">
-                    <Show when={d().summary}>{(s) => <p class="u-toast-details-summary">{s()}</p>}</Show>
-                    <Show when={d().items?.length ? d().items : undefined}>{(rows) => <DetailRows t={t} items={rows()} />}</Show>
-                    <Show when={d().code}>{(c) => <DetailsCode code={c()} />}</Show>
+            {/* Details sit above the footer, full width: the actions never float in the middle of an open card. */}
+            <Show when={t().details}>
+              {(d) => (
+                <div class="u-toast-details">
+                  {/* Closed, nothing in it is focused, pressed or heard (its Copy included). */}
+                  <div class="u-toast-details-clip" inert={!t().open} aria-hidden={t().open ? undefined : "true"}>
+                    <div class="u-toast-details-box">
+                      <Show when={d().summary}>{(s) => <p class="u-toast-details-summary">{s()}</p>}</Show>
+                      <Show when={d().items?.length ? d().items : undefined}>{(rows) => <DetailRows t={t} items={rows()} />}</Show>
+                      <Show when={d().code}>{(c) => <DetailsCode code={c()} />}</Show>
+                    </div>
                   </div>
                 </div>
+              )}
+            </Show>
+            <Show when={!inline() && !barAct() && (acts().length > 0 || t().details)}>
+              <div class="u-toast-foot" data-crowded={crowded() ? "1" : undefined}>
+                <For each={footActs()}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} right={x.right} />}</For>
+                <Show when={t().details}>
+                  <DetailsToggle t={t} />
+                </Show>
               </div>
-            )}
-          </Show>
-          <Show when={!inline() && !barAct() && (acts().length > 0 || t().details)}>
-            <div class="u-toast-foot" data-crowded={crowded() ? "1" : undefined}>
-              <For each={footActs()}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} right={x.right} />}</For>
-              <Show when={t().details}>
-                <button
-                  type="button"
-                  class="u-toast-det-toggle"
-                  aria-expanded={t().open ? "true" : "false"}
-                  onClick={(e: MouseEvent) => {
-                    e.stopPropagation();
-                    model.toggleDetails(t().id);
-                  }}
-                >
-                  {t().open ? say("common.kit.toast.hideDetails") : say("common.kit.toast.details")}
-                  <Ic i="i-down" class="u-toast-chev" />
-                </button>
-              </Show>
-            </div>
+            </Show>
           </Show>
         </div>
       </div>
@@ -933,6 +1136,8 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
 }
 
 function ToastHost(): JSX.Element {
+  /** The corner's cards, which Clear all counts and clears: never the line at the ask's foot, nor its Undo. */
+  const cards = () => live().filter((t) => !(t.foot && footUp()));
   // Taken off the page: no page is left making room for a toast that is gone, and no relayout queued after (a card's
   // cleanup, a resize) finds the stack to mark the page again.
   // Taken off the page while stepped aside for a menu: the toasts' time is let go of again.
@@ -949,6 +1154,7 @@ function ToastHost(): JSX.Element {
     };
   });
   onCleanup(() => {
+    leaveFoot();
     stack = null;
     syncToastRoot(false, false);
   });
@@ -960,6 +1166,7 @@ function ToastHost(): JSX.Element {
         setHover(false);
         setFocused(false);
       }
+      readyFoot();
       relayout();
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncFocus);
     },
@@ -993,10 +1200,10 @@ function ToastHost(): JSX.Element {
         <For each={items()} keyed={(t) => t.key}>
           {(t) => <Card t={t} />}
         </For>
-        <Show when={expanded() && live().length >= 2}>
+        <Show when={expanded() && cards().length >= 2}>
           <div class="u-toast-clear">
-            <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true)}>
-              {say("common.kit.toast.clearAll", { n: String(live().length) })}
+            <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true, (t) => !atFoot(t))}>
+              {say("common.kit.toast.clearAll", { n: String(cards().length) })}
             </button>
           </div>
         </Show>
@@ -1024,7 +1231,15 @@ export function mountToasts(): void {
   window.addEventListener("resize", relayout);
   // A menu over the deck steps it aside (`YIELD_TO`): one open already as the first toast shows, and each one after.
   document.addEventListener("toggle", onPopupToggle, true);
-  window.addEventListener("scroll", () => menus.size && queueYield(), { capture: true, passive: true });
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (menus.size) queueYield();
+      // A phone's answer bar goes with the ask it ends: a toast about an answer stands in it, or clear of it.
+      if (standsAtFoot && phoneWide()) relayout();
+    },
+    { capture: true, passive: true },
+  );
   try {
     for (const el of document.querySelectorAll<HTMLElement>(":popover-open")) trackPopup(el);
   } catch {

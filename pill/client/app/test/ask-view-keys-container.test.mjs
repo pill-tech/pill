@@ -1,4 +1,4 @@
-// The keys beside "3 of 10" on an open ask (`asks/AskView.tsx`, `.akv-kh`; `asks/ask-view.css`): a hint shown to a mouse
+// The keys on an open ask, at its row's end (`asks/ReviewQueueBar.tsx`, `.rq-kh`; `asks/review-queue.css`): a hint shown to a mouse
 // that hovers on a pane wider than 592px (560px of column, 16px each side) and gone at 592px and under, decided by the
 // pane through the `akv-pane` size container (ruling 4). Never on a finger, however wide the pane; and with no keys
 // drawn the row's end they stand in is gone too, so what stands last keeps the column's end.
@@ -41,7 +41,7 @@ const li = (id) => `document.querySelector(${J(`.main .akrl > li[data-ask-id="${
 /** The pane's container names, its content width (what the query measures), and whether the keys are drawn. */
 const KEYS = (id) => `(() => {
   const m = ${view(id)};
-  const k = m?.querySelector('.akv-kh');
+  const k = m?.querySelector('.akv-end > .rq-kh');
   const c = m ? getComputedStyle(m) : null;
   const inner = m ? m.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight) : 0;
   return {
@@ -87,7 +87,7 @@ async function openOne(app, mode) {
   await app.until(`!!${li(id)}?.querySelector('.ar')`, 20_000);
   await app.until(`__pillFocus.pressCounts(${J(`row:${id}`)}, performance.now())`, 10_000);
   await app.run(`${li(id)}.querySelector('.ar').click()`);
-  await app.until(`!!${view(id)}?.querySelector('.akv-kh')`, 20_000);
+  await app.until(`!!${view(id)}?.querySelector('.akv-end > .rq-kh')`, 20_000);
   return id;
 }
 

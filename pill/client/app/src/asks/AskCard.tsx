@@ -8,6 +8,7 @@
 // stays one card, with Read it all opening the whole of it on its own screen.
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { useParked } from "../thread/parked";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { hashOf } from "../route";
@@ -256,9 +257,11 @@ export const speakable = (kind: unknown): boolean => kind !== "private" && kind 
 /**
  * Asked before any answer a part's controls send (`PartControls`): false holds the send back. The ask's own screen
  * passes one while its asker's update waits to be looked at (it shows the update instead) or a press came too soon
- * after the ask moved under the pointer (`focusQueue.ts`). Given the event that pressed, when there is one.
+ * after the ask moved under the pointer (`focusQueue.ts`). Given the event that pressed, when there is one, and what the
+ * press would answer: one that cannot be taken back waits longer (`recall.ts`), as does one that does not say. `final`:
+ * what it does nobody takes back, whatever its part says (a pull request merged or reviewed at its forge).
  */
-export type BeforeSend = (e?: Event) => boolean;
+export type BeforeSend = (e?: Event, value?: { kind: string; options?: string[] }, final?: boolean) => boolean;
 
 /**
  * Awaited once `beforeSend` lets a part answered by its own controls go, before its answer does: on the ask's own
@@ -268,6 +271,13 @@ export type BeforeSend = (e?: Event) => boolean;
  * nothing of the part's own is sent.
  */
 export type EnsureActive = (value: Value) => Promise<string | null>;
+
+/**
+ * Told by a part answered by its own controls in the call that sends its answer (`value`), with how it ends: "" or null
+ * once the hub took it, else why not. The ask's own screen goes on to the next ask from it. `done`: it was carried out
+ * somewhere else already (a pull request merged at its forge), so nothing here takes it back.
+ */
+export type OwnSent = (value: Value, going: Promise<string | null>, done?: boolean) => void;
 
 export function Words(props: {
   ask: string;
@@ -280,6 +290,7 @@ export function Words(props: {
   trail?: JSX.Element;
   beforeSend?: BeforeSend;
   ensureActive?: EnsureActive;
+  onSent?: OwnSent;
   attach?: boolean;
   /** Whether its words may be spoken (a mic, a speech model hearing them): never a private or secret value's
    *  (`speakable`). Left out, no mic. */
@@ -315,7 +326,7 @@ export function Words(props: {
     const typed = field?.value.trim();
     // While the mic records or writes down, Enter belongs to the bar (Done): nothing is sent from under it.
     if (!typed || busy() || going() || voice.on()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "text" })) return;
     setBusy(true);
     const [ask, part] = [props.ask, props.part];
     hold(ask, part, { words: field?.value ?? typed, open: true });
@@ -334,7 +345,9 @@ export function Words(props: {
     }
     // Words are the answer; a note typed beside the part before goes with them, never dropped.
     const text = joinWords(typed, heldNow(ask, part).note);
-    const refused = await answered(ask, part, { kind: "text", text });
+    const ends = answered(ask, part, { kind: "text", text });
+    props.onSent?.({ kind: "text", text }, ends);
+    const refused = await ends;
     setBusy(false);
     if (refused) {
       field?.focus();
@@ -460,7 +473,7 @@ function cardNotes(ask: string, a: Row | undefined, part: Row): number {
  * A part's answer buttons. Add a note opens the note field above the row, and
  * every button sends the note with its answer.
  */
-export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boolean; onWords: () => void; trail?: JSX.Element; always?: boolean; words?: boolean; note?: boolean; wordsOnly?: boolean; beforeSend?: BeforeSend; ensureActive?: EnsureActive }): JSX.Element {
+export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boolean; onWords: () => void; trail?: JSX.Element; always?: boolean; words?: boolean; note?: boolean; wordsOnly?: boolean; beforeSend?: BeforeSend; ensureActive?: EnsureActive; onSent?: OwnSent }): JSX.Element {
   const id = () => str(props.part.id);
   const kind = () => str(spec(props.part).kind);
   // Add a comment: where a thread reads it. Left out, as Answer in words (a thread's ask card has the comment, not the words: #17930).
@@ -498,14 +511,19 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
   const askNow = (): Row => props.askRow ?? { id: props.ask, parts: [props.part] };
   const act = async (value: Record<string, unknown>, e?: Event) => {
     if (busy() || dictating()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, value as { kind: string })) return;
     setBusy(true);
     // A yes to a proposed project goes on into its Project setup discussion (`setupPush.ts`).
     const push = armSetup(askNow(), [{ part: id(), value }]);
     const [ask, part] = [props.ask, id()];
     const first = await props.ensureActive?.(value as Value);
     if (first) hold(ask, part, { why: first });
-    const refused = first || (await answered(ask, part, value));
+    let refused = first ?? null;
+    if (!refused) {
+      const going = answered(ask, part, value);
+      props.onSent?.(value as Value, going);
+      refused = await going;
+    }
     setBusy(false);
     if (!refused) void push?.land();
   };
@@ -592,7 +610,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
             disabled={kind() === "draft" ? isSending(props.ask, id()) || going() || dictating() : held()}
             onClick={(e) => {
               if (kind() !== "draft") return void act({ kind: "yes" }, e);
-              if (!props.beforeSend || props.beforeSend(e)) void sendDraft(props.ask, props.part);
+              if (!props.beforeSend || props.beforeSend(e, { kind: "yes" })) void sendDraft(props.ask, props.part);
             }}
           >
             {yesLabel()}
@@ -646,7 +664,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
             class={props.first ? "btn pri" : "btn"}
             disabled={isSending(props.ask, id()) || going() || dictating()}
             onClick={(e) => {
-              if (!props.beforeSend || props.beforeSend(e)) void sendDraft(props.ask, props.part);
+              if (!props.beforeSend || props.beforeSend(e, { kind: "yes" })) void sendDraft(props.ask, props.part);
             }}
           >
             {t("asks.w.send")}
@@ -742,7 +760,7 @@ function Choose(props: { ask: string; askRow?: Row; part: Row; first: boolean; l
   const [busy, setBusy] = createSignal(false);
   const go = async (e?: Event) => {
     if ((!picked().length && !sendsNotes()) || busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, sendsNotes() ? { kind: "text" } : { kind: "chosen", options: picked() })) return;
     setBusy(true);
     await answered(props.ask, id(), sendsNotes() ? { kind: "text", text: notesText(heldOf(props.ask, id()).note) } : { kind: "chosen", options: picked() });
     setBusy(false);
@@ -1053,9 +1071,11 @@ export const PRIVATE_HINT = (): string => t("asks.privateHint");
  * read before and is refused until it is looked at. Wherever a part is answered: the card, the ask's own screen.
  */
 export function trackRewrite(ask: () => string, part: () => Row): void {
+  // Drawn out of sight (an ask made ready for its turn), its words are read by no one: that is no first read of it.
+  const parked = useParked();
   createEffect(
-    () => [ask(), str(part().id), Number(part().updated_rev ?? 0), offersOf(part())] as const,
-    ([a, p, rev, options]) => seenRev(a, p, rev, options),
+    () => [ask(), str(part().id), Number(part().updated_rev ?? 0), offersOf(part()), parked()] as const,
+    ([a, p, rev, options, away]) => seenRev(a, p, rev, options, !away),
   );
 }
 
@@ -1095,7 +1115,7 @@ export function RewriteWatch(props: { ask: string; part: Row }): JSX.Element {
  * Answer in words opening a field in their place. Notes on what the ask brings, waiting on the part, come first. The
  * card's, and the ask's own screen's.
  */
-export function PartControls(props: { ask: string; askRow?: Row; title: string; part: Row; first: boolean; always: boolean; words: boolean; note?: boolean; trail?: () => JSX.Element; native?: boolean; thread?: string | null; wordsOnly?: boolean; beforeSend?: BeforeSend; ensureActive?: EnsureActive }): JSX.Element {
+export function PartControls(props: { ask: string; askRow?: Row; title: string; part: Row; first: boolean; always: boolean; words: boolean; note?: boolean; trail?: () => JSX.Element; native?: boolean; thread?: string | null; wordsOnly?: boolean; beforeSend?: BeforeSend; ensureActive?: EnsureActive; onSent?: OwnSent }): JSX.Element {
   const s = () => spec(props.part);
   const note = () => props.note ?? props.words;
   const id = () => str(props.part.id);
@@ -1113,7 +1133,7 @@ export function PartControls(props: { ask: string; askRow?: Row; title: string; 
     <>
       {/* Notes on what the ask brings, waiting on this part: once, whatever answers it. */}
       <AskNoteChips ask={props.ask} part={id()} />
-      <Switch fallback={<Acts ask={props.ask} askRow={props.askRow} part={props.part} first={props.first} always={props.always} words={props.words} note={note()} onWords={() => setWords(true)} trail={props.trail?.()} wordsOnly={props.wordsOnly} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />}>
+      <Switch fallback={<Acts ask={props.ask} askRow={props.askRow} part={props.part} first={props.first} always={props.always} words={props.words} note={note()} onWords={() => setWords(true)} trail={props.trail?.()} wordsOnly={props.wordsOnly} beforeSend={props.beforeSend} ensureActive={props.ensureActive} onSent={props.onSent} />}>
         {/* A text part that starts filled: its proposal, edited in place, is the answer. */}
         <Match when={s().kind === "text" && initialOf(props.part)}>
           <ProposalAnswer ask={props.ask} part={props.part} first={props.first} trail={props.trail?.()} beforeSend={props.beforeSend} />
@@ -1133,6 +1153,7 @@ export function PartControls(props: { ask: string; askRow?: Row; title: string; 
             onCancel={() => setWords(false)}
             trail={props.trail?.()}
             beforeSend={props.beforeSend}
+            onSent={props.onSent}
             ensureActive={props.ensureActive}
           />
         </Match>
@@ -1161,7 +1182,7 @@ function ProposalAnswer(props: { ask: string; part: Row; first: boolean; trail?:
   const pid = `pa-${++proposalDrawn}`;
   const go = async (e?: Event) => {
     if (busy() || !text()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "text" })) return;
     setBusy(true);
     await answered(props.ask, id(), { kind: "text", text: text() });
     setBusy(false);
@@ -1198,7 +1219,7 @@ function FileAnswer(props: { ask: string; part: Row; first: boolean; words: bool
   const fid = `fu-${++fileDrawn}`;
   const go = async (e?: Event) => {
     if (busy() || uploading() || !files().length) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "files" })) return;
     setBusy(true);
     await answered(props.ask, id(), { kind: "files", files: files().map((f) => f.id) });
     setBusy(false);

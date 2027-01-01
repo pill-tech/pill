@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appSheets } from "./app-sheets.mjs";
 import { openApp } from "./browser.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 import { atRuleHolding } from "./css-selectors.mjs";
@@ -222,11 +223,12 @@ test("5: no ring round any composer's box (thread, ask note, task note) in any s
   atRuleHolding(noComments(source("design/no-focus-outline.css")), "@media (forced-colors: active)", `${contrast}{outline:2px solid Highlight !important;outline-offset:-2px !important}`);
   const fix = source("design/mobile-composer-fixes.css");
   assert.match(fix, /\.bd form\.comp:focus-within,\.bd \.cmp:focus-within,\.bd \.comp:is\(:focus-within,:has\(:is\(input,textarea,\.rte\):focus-visible\)\),\.bd \.ask \.nt \.comp:has\(:is\(input,textarea\):focus-visible\)\{outline:0\}/);
-  const main = source("main.tsx");
-  for (const s of ["app.css", "ask.css", "screens.css", "board9c.css"]) assert.ok(main.indexOf(`/design/${s}`) < main.indexOf("/design/mobile-composer-fixes.css"), `the override loads after ${s}`);
+  const order = appSheets();
+  for (const s of ["app.css", "ask.css", "screens.css", "board9c.css"]) assert.ok(order.includes(`design/${s}`) && order.indexOf(`design/${s}`) < order.indexOf("design/mobile-composer-fixes.css"), `the override stands after ${s}`);
   assert.doesNotMatch(noComments(source("design/board9c.css")), /\.comp:has\(textarea:focus-visible\)/, "board9c's duplicate ring gone");
   // No focus ring anywhere (no-focus-outline.css, loaded last): a chip's ring in inline-composer.css is outweighed too.
   assert.match(source("design/no-focus-outline.css"), /:focus-visible,[^{]*\{outline:none !important\}/, "no focus ring on the focused element");
+  const main = source("main.tsx");
   assert.ok(main.lastIndexOf('import "./design/') === main.indexOf('import "./design/no-focus-outline.css"'), "no-focus-outline.css loads last");
 });
 

@@ -86,7 +86,7 @@ try {
     const r = (e) => { if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map((n) => Math.round(n * 10) / 10); };
     const v = document.querySelector('.main.akv'), q = (s) => v?.querySelector(s);
     const t = q('.akv-a h1.akv-t'), sw = document.querySelector('.mhs [role=switch]'), sec = document.querySelector('.q-sec');
-    return { at: location.hash, keys: q('.akv-kh')?.getClientRects().length ? q('.akv-kh').textContent.trim() : null, keysAt: r(q('.akv-kh')), nav: r(q('.akv-nav')), title: t && [getComputedStyle(t).font, r(t)], head: r(q('.akv-h')), chip: r(q('.akn-chip')), ways: r(q('.akn-ways')), facts: r(q('.akv-m')), words: r(q('.akn-words')), open: r(document.querySelector('.main.akn .akr-op')), list: r(${list}), switch: r(sw), section: r(sec), sideways: document.documentElement.scrollWidth - innerWidth };
+    return { at: location.hash, keys: q(':is(.akv-kh, .rq-kh)')?.getClientRects().length ? q(':is(.akv-kh, .rq-kh)').textContent.trim() : null, keysAt: r(q(':is(.akv-kh, .rq-kh)')), nav: r(q('.akv-nav')), title: t && [getComputedStyle(t).font, r(t)], head: r(q('.akv-h')), chip: r(q('.akn-chip')), ways: r(q('.akn-ways')), facts: r(q('.akv-m')), words: r(q('.akn-words')), open: r(document.querySelector('.main.akn .akr-op')), list: r(${list}), switch: r(sw), section: r(sec), sideways: document.documentElement.scrollWidth - innerWidth };
   })()`;
   const shot = async (name) => {
     await sleep(700);
