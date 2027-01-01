@@ -3,6 +3,8 @@
 
 /** The least time between two reads that follow a thread's calls. */
 export const SETTLE_GAP_MS = 1_000;
+/** How long a read under way is waited for: a hub that never answers it holds back the ones after it no longer. */
+export const ANSWER_MOST_MS = 10_000;
 
 export interface SpacedReads {
   /** Reads at once, in place of a read under way and of one that waits: what `soon` asked for is in its answer. */
@@ -10,28 +12,40 @@ export interface SpacedReads {
   /**
    * Reads once what moved can be read: at once when nothing is under way and none went this way in the last `gap`, else
    * as soon as both are so, one read for all that moved meanwhile. So steps in a burst never drop each other's answers,
-   * and the last of them is always read.
+   * and the last of them is always read. A read not answered in `most` is no longer waited for; its answer, if it still
+   * comes, is its caller's to keep or drop.
    */
   soon: () => void;
-  /** Nothing waits any more (the thread closed or is out of sight). A read under way is left to its caller. */
+  /** Nothing waits any more (the thread closed or is out of sight), nor for a read under way: its answer is its caller's. */
   clear: () => void;
 }
 
 /** `read` asks the hub and ends, never rejecting, once its answer is kept or dropped. */
-export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS): SpacedReads {
+export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS, most = ANSWER_MOST_MS): SpacedReads {
   let underWay = 0;
   let count = 0;
   let owed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let patience: ReturnType<typeof setTimeout> | undefined;
+  /** Waits for no read any more. */
+  const letGo = () => {
+    clearTimeout(patience);
+    patience = undefined;
+    underWay = 0;
+  };
   const now = () => {
     owed = false;
+    letGo();
     const n = (underWay = ++count);
-    void read().finally(() => {
-      // A newer read went out since: that one is waited for.
+    const over = () => {
+      // A newer read went out since, or this one was let go of: nothing waits for it.
       if (n !== underWay) return;
-      underWay = 0;
+      letGo();
       next();
-    });
+    };
+    // Before the read: it may clear all as it starts.
+    patience = setTimeout(over, most);
+    void read().finally(over);
   };
   const next = () => {
     if (!owed || underWay || timer !== undefined) return;
@@ -49,6 +63,7 @@ export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS): Spa
     },
     clear: () => {
       owed = false;
+      letGo();
       clearTimeout(timer);
       timer = undefined;
     },

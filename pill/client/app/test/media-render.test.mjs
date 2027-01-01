@@ -141,6 +141,14 @@ describe("errors and refusals, said plainly", () => {
       [String.raw`timeout fetching https:\/\/cdn.example.com\/a.mp4?sig=s3cr3t`, "Timeout fetching a link"],
       ["cdn.example.com/a(1).mp4?sig=s3cr3t timed out after 30s", "Timed out · not retried"],
       [String.raw`https:\/\/cdn.example.com\/a.mp4?sig=s3cr3t timed out after 30s`, "Timed out · not retried"],
+      // Its slashes as their code, or no scheme before them (#105675).
+      [String.raw`Output not registered · https:\u002F\u002Fcdn.example.com\u002Fa.mp4?sig=s3cr3t timed out`, "Output not registered · a link timed out"],
+      [String.raw`timeout fetching https:\u002F\u002Fcdn.example.com\u002Fa.mp4?sig=s3cr3t`, "Timeout fetching a link"],
+      [String.raw`https:\u002F\u002Fcdn.example.com\u002Fa.mp4?sig=s3cr3t timed out after 30s`, "Timed out · not retried"],
+      ["timeout fetching //cdn.example.com/a(1).mp4?sig=s3cr3t", "Timeout fetching a link"],
+      [String.raw`timeout fetching \/\/cdn.example.com\/a.mp4?sig=s3cr3t`, "Timeout fetching a link"],
+      ["//cdn.example.com/a(1).mp4?sig=s3cr3t timed out after 30s", "Timed out · not retried"],
+      ["failed to read /srv/a(1)/b.png?sig=s3cr3t", "Failed to read a file"],
     ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
     for (const [text, said] of [
       ["GET (storage.googleapis.com/b/o?X-Goog-Signature=s3cr3t&x=a,b), then stopped", "GET (a link), then stopped"],
@@ -162,17 +170,54 @@ describe("errors and refusals, said plainly", () => {
       [String.raw`{"url":"https:\/\/cdn.example.com\/a(1).mp4?sig=s3cr3t"}`, `{"url":"a link"}`],
       [String.raw`at https:\\/\\/cdn.example.com\\/a.mp4?sig=s3cr3t gone`, "at a link gone"],
       [String.raw`at cdn.example.com\/a.mp4?sig=s3cr3t gone`, "at a link gone"],
+      // Its slashes as their code, in either case and escaped again, with a scheme or none (#105675).
+      [String.raw`{"url":"https:\u002F\u002Fcdn.example.com\u002Fa(1).mp4?sig=s3cr3t\u0026exp=1"}`, `{"url":"a link"}`],
+      [String.raw`at https:\u002f\u002fcdn.example.com\u002fa.mp4?sig=s3cr3t gone`, "at a link gone"],
+      [String.raw`at https:\\u002F\\u002Fcdn.example.com\\u002Fa.mp4?sig=s3cr3t gone`, "at a link gone"],
+      [String.raw`at cdn.example.com\u002Fa(1).mp4?sig=s3cr3t gone`, "at a link gone"],
+      [String.raw`at localhost\u002Fa?sig=s3cr3t gone`, "at a link gone"],
+      [String.raw`at \u002F\u002Fcdn.example.com\u002Fa(1).mp4?sig=s3cr3t gone`, "at a link gone"],
+      // Two slashes and no scheme before its host.
+      ["at //cdn.example.com/a.mp4?sig=s3cr3t gone", "at a link gone"],
+      ["GET (//cdn.example.com/a(1)/b[2].mp4?x=1&sig=s3cr3t), then stopped", "GET (a link), then stopped"],
+      ["url=`//cdn.example.com/a(1).png?token=s3cr3t`.", "url=a link."],
+      ["at //localhost:9000/a(1).mp4?sig=s3cr3t!", "at a link!"],
+      ["at //example.com?sig=s3cr3t", "at a link"],
+      [String.raw`{"url":"\/\/cdn.example.com\/a(1).mp4?sig=s3cr3t"}`, `{"url":"a link"}`],
+      [String.raw`at \\/\\/cdn.example.com\\/a.mp4?sig=s3cr3t gone`, "at a link gone"],
+      // A name left unfilled in its path.
+      ["at cdn.example.com/<id>/a.mp4?sig=s3cr3t gone", "at a link gone"],
+      ["at //cdn.example.com/<job-id>/a(1).mp4?sig=s3cr3t gone", "at a link gone"],
       // A path on a machine is a file still, whatever follows it.
       ["/srv/a.b/out.png?sig=s3cr3t gone", "a file gone"],
       ["~/renders/my.out/a.png?sig=s3cr3t gone", "a file gone"],
       ["C:\\renders\\a.png?sig=s3cr3t gone", "a file gone"],
+      ["/srv/a(1)/b.png?sig=s3cr3t gone", "a file gone"],
+      ["at (/srv/a(1)/b[2].png?sig=s3cr3t), then", "at (a file), then"],
+      ["~/renders/a(1).png?sig=s3cr3t gone", "a file gone"],
+      ["./a(1).png?sig=s3cr3t gone", "a file gone"],
+      ["C:\\renders\\a(1).png?sig=s3cr3t gone", "a file gone"],
+      [String.raw`\/srv\/a(1).png?sig=s3cr3t gone`, "a file gone"],
+      [String.raw`\u002Fsrv\u002Fa.png?sig=s3cr3t gone`, "a file gone"],
       // Nothing to hide: as it was.
-      ...["api.replicate.com", "localhost:9000 refused", "api.replicate.com/v1 timed out after 30s", "invalid --timeout=30 value", "Is it ready? width=4096", "ratio 16:9, seed=4.5", "Which one? a/b", "and/or? a=b", "and/or (maybe)? a=b", "gen4_turbo (v1.2) a=b", "black-forest-labs/flux-1.1-pro (fast) timed out"].map((t) => [t, t]),
+      ...["api.replicate.com", "localhost:9000 refused", "api.replicate.com/v1 timed out after 30s", "invalid --timeout=30 value", "Is it ready? width=4096", "ratio 16:9, seed=4.5", "Which one? a/b", "and/or? a=b", "and/or (maybe)? a=b", "gen4_turbo (v1.2) a=b", "black-forest-labs/flux-1.1-pro (fast) timed out", "a//b? c=d", "Is it / was it? a=b", "w/o a(1)? x=2", "3 < 4/5? a=b", "TCP/IP timed out"].map((t) => [t, t]),
     ]) assert.equal(M.scrubPaths(text), said, text);
     assert.equal(M.stateChip({ state: "failed" }).word, "Failed");
     // Pill's names taken out leave no doubled spaces, empty brackets or a dangling mid-dot.
     assert.equal(M.scrub("Output not registered · `file_path` ( `x` ) failed ·"), "Output not registered · failed");
     for (const e of ["C:\\Users\\sam\\out.png missing", "~/renders/out.png missing", `version ${"f".repeat(64)} gone`]) assert.doesNotMatch(M.errorToken({ error: e }), /Users|renders|ffff/, e);
+  });
+
+  test("text made to be slow to read is scrubbed at once", () => {
+    const long = (unit, n = 8_000) => unit.repeat(Math.ceil(n / unit.length));
+    for (const unit of ["\\", "/", "(", "<", "a", "a.", ":", "a:", "a://", "//a", " //a", "(/a", "/a(", "/<a>", "a/<a", "a/b?", "a/#", "a/b?c=)", " c:\\", " ~//a", "`/a(", String.raw`\u002F`, String.raw`\u002Fa`, String.raw`\/`, "\\u"]) {
+      const text = long(unit);
+      const from = performance.now();
+      M.scrubPaths(text);
+      const ms = performance.now() - from;
+      // Tens of milliseconds at most on a laptop: far over it is a pattern that backtracks.
+      assert.ok(ms < 1_000, `${JSON.stringify(unit)} took ${Math.round(ms)}ms`);
+    }
   });
 
   test("a thread's own error before why its output was not registered: both said, each filtered on its own", () => {
@@ -645,6 +690,36 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     t.mock.timers.tick(60_000);
     await settled();
     assert.equal(reads(), 7, "nothing waits once the thread closed");
+  });
+
+  test("a read the hub never answers holds back the steps after it ten seconds at most, and lands nothing later", async (t) => {
+    const h = await onHub([FEAT]);
+    const held = [];
+    h.hub.answer = (_, args) => (args.active_only ? { renders: [] } : new Promise((ok) => held.push(ok)));
+    const answer = async (n, label, at) => (held[n - 1]({ renders: [job({ label, state: "succeeded", updated_at: at })] }), await settled());
+    const [moves, setMoves] = createSignal(0, { ownedWrite: true });
+    const step = async () => (setMoves((n) => n + 1), await settled());
+    let r;
+    const dispose = createRoot((d) => ((r = h.C.useThreadRenders(() => "thr_stuck", moves)), d));
+    try {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await settled();
+      await answer(1, "open", T0 + 1);
+      await step();
+      await step();
+      t.mock.timers.tick(9_999);
+      await settled();
+      assert.equal(held.length, 2, "the step after it waits for its answer");
+      t.mock.timers.tick(1);
+      await settled();
+      assert.equal(held.length, 3, "no longer than that");
+      await answer(3, "fresh", T0 + 3);
+      assert.equal(r.list()[0].label, "fresh");
+      await answer(2, "stuck", T0 + 2);
+      assert.equal(r.list()[0].label, "fresh", "an answer after all is from before it");
+    } finally {
+      dispose();
+    }
   });
 
   test("a read under way as the hub takes it back never lands, and its poll stops", async (t) => {

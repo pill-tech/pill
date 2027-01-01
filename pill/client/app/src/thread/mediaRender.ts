@@ -319,19 +319,34 @@ export function ledger(j: Pick<MediaRenderJob, "provider" | "cost_estimate" | "o
 /** A raw id (`rnd_…`, `del_…`, `dlv_…`, any record id) is never said on a screen. */
 const RAW_ID = /\b[a-z]{2,5}_[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
+/** A slash of an address: as it is, escaped (`\/`), or as its code (`\u002F`), as JSON may write it. */
+const SLASH = String.raw`(?:\\*\/|\\+u002f)`;
+/** What may stand between an address's first slash and its query: brackets, escapes and a whole `<name>` are its own. */
+const IN_PATH = String.raw`(?:[^\s"'\`<>?#,;=\\]|\\+(?:\/|u[0-9a-f]{4})|<[\w.-]{1,64}>)*`;
+/** A query or fragment of named values, to its end; a bracket, quote or full stop after it is the sentence's. */
+const NAMED_VALUES = String.raw`[?#][^\s=]*=(?:\S*[^\s)\].,;:!?"'\`}>])?`;
+
 /**
  * An address of any scheme (`https://…`, `wss://…`, `s3://…`), said as `a link` on a screen: a provider's output link is
- * long and may be signed. Its slashes may be escaped, as JSON writes them (`https:\/\/…`). Its code marks go with it; a
- * bracket, quote or full stop after it is the sentence's.
+ * long and may be signed. Its slashes may be escaped (`SLASH`). Its code marks go with it; a bracket, quote or full stop
+ * after it is the sentence's.
  */
-const LINKISH = /(`?)[a-z][a-z0-9+.-]{0,31}:\\*\/\\*\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
+const LINKISH = new RegExp(String.raw`(\`?)[a-z][a-z0-9+.-]{0,31}:${SLASH}${SLASH}\S*[^\s)\].,;:!?"'\`}>]\1`, "gi");
 /**
  * An address with no scheme that carries a query or a fragment of named values (`storage.googleapis.com/b/o?sig=…`,
- * `bucket/out.png?token=…`), a link too: whatever the values are called, one may be its signature. A bare host
- * (`api.replicate.com`) is not, and a path on a machine, or a word inside one, is PATHISH's. Past its first slash,
- * escaped or not (`\/`), a bracket is the path's (`cdn.example.com/a(1).mp4?sig=…`); before it, the sentence's.
+ * `//cdn.example.com/out.png?token=…`), a link too: whatever the values are called, one may be its signature. A bare host
+ * (`api.replicate.com`) is not, and a path on a machine, or a word inside one, is a file. Past its first slash a bracket
+ * is the path's (`cdn.example.com/a(1).mp4?sig=…`); before it, the sentence's.
  */
-const QUERYISH = /(`?)(?<![\w.]|[/\\][^\s"'`(),;=]*)(?=[^\s"'`()<>?#,;=\\]*\\*[./])[\w[][^\s"'`()<>?#,;=\\/]*(?:\\*\/(?:[^\s"'`<>?#,;=\\]|\\+\/)*)?[?#][^\s=]*=(?:\S*[^\s)\].,;:!?"'`}>])?\1/gi;
+const QUERYISH = new RegExp(
+  String.raw`(\`?)(?<![\w.]|[/\\][^\s"'\`(),;=]*)(?:(?<!~)${SLASH}${SLASH})?(?=[^\s"'\`()<>?#,;=\\]*(?:\\*[./]|\\+u002f))[\w[][^\s"'\`()<>?#,;=\\/]*(?:${SLASH}${IN_PATH})?${NAMED_VALUES}\1`,
+  "gi",
+);
+/** A path on a machine with named values after it: a file whole, brackets and all (`/srv/a(1)/b.png?sig=…`). */
+const QUERIED_PATH = new RegExp(
+  String.raw`(^|[\s("'\`=])(?:(?:~|\.{1,2})?${SLASH}|[a-z]:\\)(?:[^\s"'\`<>?#,;=]|<[\w.-]{1,64}>)*${NAMED_VALUES}`,
+  "gi",
+);
 /** A path on a machine (`/Users/…`, `~/…`, `./…`, `C:\\…`), said as `a file` on a screen. */
 const PATHISH = /(^|[\s("'`=])((?:~|\.{1,2})?\/[^\s,;)"'`]+|[A-Za-z]:\\[^\s,;)"'`]+)/g;
 /** A provider's version hash (Replicate's 64 hex, a git sha): never said. */
@@ -344,6 +359,7 @@ export function scrubPaths(text: string | null | undefined): string {
   return String(text ?? "")
     .replace(LINKISH, "a link")
     .replace(QUERYISH, "a link")
+    .replace(QUERIED_PATH, "$1a file")
     .replace(PATHISH, "$1a file")
     .replace(HASHISH, "")
     .replace(/\s+/g, " ")
