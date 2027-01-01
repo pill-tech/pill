@@ -550,7 +550,8 @@ test("a wheel down that scrolled nothing, or turned back up before its first scr
   for (const [what, after] of [
     // One frame more than a fling's next scroll is waited for (`COAST_FRAMES`), each as long as the input is remembered.
     ["scrolled nothing", (t) => [1, 2, 3, 4].forEach(() => t.frame(0, 1300))],
-    ["turned back up", (t) => t.wheel(-120)],
+    // A short frame first: the wheel down is looked at again in the next one (`reader`), whatever scrolls in it.
+    ["turned back up", (t) => (t.wheel(-120), t.frame())],
   ])
     await flinging((t) => {
       t.wheel(120);
