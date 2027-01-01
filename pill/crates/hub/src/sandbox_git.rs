@@ -6541,6 +6541,7 @@ exit $rc
     /// A mirror one thread finds broken is cloned afresh for it, though
     /// another thread still holds a later copy of it, not yet found broken:
     /// that copy is of the same packs.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_copy_another_thread_holds_of_a_broken_mirror_is_never_given() {
         use std::os::unix::fs::PermissionsExt;
