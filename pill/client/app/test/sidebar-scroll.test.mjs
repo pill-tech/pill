@@ -612,6 +612,31 @@ test("phone (390x844): a project's discussions (windowed, past sixty): Back retu
   }
 });
 
+test("phone (390x844): a thread opened by no press in the list, before the frame that tells of its last scroll: Back returns to that scroll", { timeout: 240_000 }, async (t) => {
+  const app = await homeWith(t, 390, 844, 36, 4);
+  try {
+    await openAll(app, "Threads");
+    await app.until(`__s.rows(${J(THREAD_ROWS)}).length >= 25`, 10_000);
+    const max = await app.run(`__s.col().scrollHeight - __s.col().clientHeight`);
+    assert.ok(max > 300, `the column scrolls (${max})`);
+    const first = await scrollTo(app, max * 0.3, THREADS_SEL);
+    const tid = (await app.run(`__s.inView(${J(THREAD_ROWS)}, 1)`)).id;
+    assert.ok(tid, "a thread to open");
+    // Scrolled on and the thread opened in one go, as a notification's tap or a link opens it: no frame between them, so
+    // no scroll event has said where the list is.
+    const left = await app.run(`(() => { const at = __s.scroll(${first + 77}); __pill.go({ project: null, screen: { kind: "thread", id: ${J(tid)} } }); return at; })()`);
+    assert.ok(left > first + 40, `scrolled on from ${first} to ${left}`);
+    await app.until(`__s.col().clientHeight === 0 && !!document.querySelector('.th .thh .u-cr-it[data-parent]>.u-cr-a')`, 10_000);
+    await press(app, await app.run(`__s.center(document.querySelector('.th .thh .u-cr-it[data-parent]>.u-cr-a'))`));
+    await app.until(`__s.col().clientHeight > 0`, 10_000);
+    await sleep(1200);
+    const back = await app.run(`__s.col().scrollTop`);
+    assert.ok(Math.abs(back - left) <= 1, `back at ${back}, was left at ${left} (told of last at ${first})`);
+  } finally {
+    await app.close();
+  }
+});
+
 test("phone (390x844): Home's threads and the rail scrolled sideways: Back returns both to where they were, the top kept as the top", { timeout: 240_000 }, async (t) => {
   const app = await homeWith(t, 390, 844, 36, 4);
   try {

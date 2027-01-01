@@ -183,11 +183,16 @@ export function keepScroll(visible: () => boolean, key: () => string = () => "")
   let showing: Showing | null = null;
   /** A put-back under way: ends it. */
   let letGo: (() => void) | null = null;
+  /** How it stood when last worked out: on screen or not, only peeked at or not, and whose content it holds. */
+  let stood: string | null = null;
+  let glimpsed = false;
 
+  const keep = () => {
+    if (el && !letGo && showing?.visible) memory.save(showing.key, seenOf(el));
+  };
   const capture = () => {
     // Under a swipe's pane it is only peeked at: nobody scrolled it there, so where it was left stands.
-    if (!el || letGo || !showing?.visible || peeking()) return;
-    memory.save(showing.key, seenOf(el));
+    if (!peeking()) keep();
   };
   const stop = () => {
     letGo?.();
@@ -211,7 +216,17 @@ export function keepScroll(visible: () => boolean, key: () => string = () => "")
   };
 
   createEffect(
-    () => `${visible() ? 1 : 0}\u0000${key()}`,
+    () => {
+      const peeked = peeking();
+      const now = `${visible() ? 1 : 0}\u0000${key()}`;
+      // About to be hidden, slid over or given another's content: where it is now is kept first, while the page still
+      // stands as it was. Its scroll event comes only with the next frame drawn, which a screen opened by no press in
+      // the list (a notification tapped, a link, a shortcut) may not wait for, and a hidden scroller says 0.
+      if (stood !== null && !glimpsed && (now !== stood || peeked)) keep();
+      stood = now;
+      glimpsed = peeked;
+      return now;
+    },
     (v) => {
       const next: Showing = { visible: v.startsWith("1"), key: v.slice(2) };
       const prev = showing;
