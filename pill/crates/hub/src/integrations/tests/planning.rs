@@ -230,8 +230,76 @@ fn a_read_only_plan_takes_no_stdin_unless_its_manifest_opts_in() {
     assert_eq!(stdin_check(betterleaks, &scan, Some("token=ghp_x")), Ok(()));
     assert!(!plan_run(betterleaks, "default", &v(&["redact"])).unwrap().disallow_stdin);
     // Said with why a call from elsewhere ran at read-only.
-    let why = proxy_clamp_said(github, CapabilityTier::Standard, CapabilityTier::ReadOnly, stdin_check(github, &read, Some("x")).unwrap_err());
+    let why = stdin_check_held(github, &read, Some("x"), CapabilityTier::Standard, CapabilityTier::ReadOnly).unwrap_err();
     assert!(why.contains("takes no `stdin`") && why.contains("proxy_max_tier"), "{why}");
+}
+
+/// `runtime.deny_stdin` (`itm_01MADT366ZAE6DGBED467BD085`): a CLI that
+/// reads stdin as files or commands (ImageMagick's `mvg:-`, Tesseract's
+/// image list, Mustang's prompts) is planned to take no `stdin` at any
+/// level, the owner's own setup aside; refused without a byte of it,
+/// saying so.
+#[test]
+fn a_cli_that_denies_stdin_takes_none_at_any_level() {
+    let catalog = bundled();
+    for (id, call) in [("imagemagick", "x"), ("tesseract-ocr", "x"), ("mustang", "--help"), ("ffmpeg", "-version"), ("samtools", "flagstat"), ("qpdf", "--check")] {
+        let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
+        assert!(entry.manifest.runtime.deny_stdin(), "{id}");
+        for tier in entry.offered_tiers() {
+            let run = plan_run_for_tier(entry, "default", tier, &v(&[call])).unwrap_or_else(|why| panic!("{id} {tier:?}: {why}"));
+            assert!(run.disallow_stdin, "{id} {tier:?}");
+            for stdin in [Some("SECRETBODY"), Some("")] {
+                let why = stdin_check(entry, &run, stdin).unwrap_err();
+                assert!(why.contains("takes no `stdin` at any level") && why.contains("deny_stdin") && !why.contains("SECRETBODY"), "{id}: {why}");
+            }
+            assert_eq!(stdin_check(entry, &run, None), Ok(()));
+            // Refused on its own machine too: never told to run it there.
+            let why = stdin_check_held(entry, &run, Some("x"), CapabilityTier::Admin, CapabilityTier::ReadOnly).unwrap_err();
+            assert!(why.contains("takes no `stdin` at any level") && !why.contains("proxy_max_tier"), "{id}: {why}");
+        }
+        assert!(plan_run(entry, "default", &v(&[call])).unwrap().disallow_stdin, "{id}: unknown is the lowest");
+        if let Ok(setup) = plan_setup(entry, "default") {
+            assert!(!setup.disallow_stdin, "{id}: the owner's setup is no level's");
+        }
+    }
+    // A CLI that leaves it out keeps stdin above read-only.
+    let github = catalog.get("github").unwrap();
+    assert!(!github.manifest.runtime.deny_stdin());
+    assert!(!plan_run_for_tier(github, "work", CapabilityTier::Standard, &v(&["api", "graphql", "--input", "-"])).unwrap().disallow_stdin);
+}
+
+/// `#96164` P1-2: a job file names any input and output, so a QPDF call from
+/// another machine never reads one from its standard input: not by the
+/// device's path, and not by the one address of it a program that takes
+/// stdin may be given, now that QPDF takes none.
+#[test]
+fn a_proxied_qpdf_call_reads_no_job_from_stdin() {
+    let catalog = bundled();
+    let qpdf = catalog.get("qpdf").unwrap();
+    for word in ["--job-json-file=/dev/stdin", "--job-json-file=/dev/fd/0", "--job-json-file=file:///dev/stdin", "--password-file=/dev/stdin", "/dev/stdin"] {
+        let run = IntegrationRunSpec { proxied: true, ..plan_run_for_tier(qpdf, "default", CapabilityTier::Standard, &v(&[word])).unwrap() };
+        for os in [Some("macos"), Some("linux"), None] {
+            assert!(proxied_path_check_for_os(&run, os).is_err(), "{word} {os:?}");
+        }
+    }
+    let run = IntegrationRunSpec { proxied: true, ..plan_run_for_tier(qpdf, "default", CapabilityTier::Standard, &v(&["--check", "in.pdf"])).unwrap() };
+    assert_eq!(proxied_path_check_for_os(&run, Some("linux")), Ok(()));
+}
+
+/// `#96164` P1-1, P2-2: FFmpeg's plan refuses a `data:` address and the
+/// `movie` filter's `format_opts` however they are quoted, and sends the
+/// node the same names; the word itself is never said.
+#[test]
+fn an_ffmpeg_plan_refuses_a_quoted_data_address_and_carries_the_names() {
+    let catalog = bundled();
+    let ffmpeg = catalog.get("ffmpeg").unwrap();
+    for word in ["data:a/b;b,U0VDUkVU", "amovie=d\\ata\\:a/b\\;b\\,U0VDUkVU", "amovie=x:form\\at_opts=safe=0,U0VDUkVU"] {
+        let why = plan_run_for_tier(ffmpeg, "default", CapabilityTier::Standard, &v(&["-i", word])).unwrap_err();
+        assert!(why.contains("never takes an argument naming") && !why.contains("U0VDUkVU"), "{word}: {why}");
+    }
+    let run = plan_run_for_tier(ffmpeg, "default", CapabilityTier::Standard, &v(&["-i", "in.mp4", "-metadata:s:a:0", "language=eng", "out.mp4"])).unwrap();
+    assert_eq!(run.blocked_unquoted_names, ffmpeg.manifest.runtime.blocked_unquoted_names);
+    assert!(!run.blocked_unquoted_names.is_empty(), "carried to the node");
 }
 
 /// `runtime.allow_input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1):

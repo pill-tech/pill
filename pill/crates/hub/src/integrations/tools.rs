@@ -4,7 +4,7 @@
 //! elsewhere, and bringing kept connections to the catalog this hub ships.
 
 use super::*;
-use super::planning::{input_files_check, plan_run_held, proxy_clamp_said, scope_to_thread, stdin_check, INPUTS_CONFINED};
+use super::planning::{input_files_check, plan_run_held, plugin_tier, proxy_clamp_said, scope_to_thread, stdin_check_held, INPUTS_CONFINED};
 use super::suggest::{blocked_by, suggest, usage_hints};
 
 /// One call of a Layer-2 tool by `thread`: its answer, or why not.
@@ -1362,8 +1362,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // profile has none yet (the node refuses it again).
     bound_args(&run, &argv)?;
     // A read-only profile holds its calls to read-only whatever the grant:
-    // no `stdin` either, unless the manifest lets a read-only call pipe it.
-    if own_tier == CapabilityTier::ReadOnly && !entry.manifest.runtime.allow_read_only_stdin() {
+    // no `stdin` either, unless the manifest lets a read-only call pipe it;
+    // and none at any level where the manifest refuses it.
+    if entry.manifest.runtime.refuses_stdin_at(Some(plugin_tier(own_tier))) {
         run.disallow_stdin = true;
     }
     // Nor any files, at read-only by its grant or by its profile, whatever
@@ -1376,7 +1377,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     input_files_check(&entry, &run, &inputs, asked_folder.as_deref(), &gate, secret_lease.is_some()).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
     // Refused here, before the call leaves the hub (the node refuses it
     // again), saying why a call from elsewhere ran at read-only.
-    stdin_check(&entry, &run, stdin.as_deref()).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
+    stdin_check_held(&entry, &run, stdin.as_deref(), access.capability_tier, granted)?;
     run.proxied = confined;
     let holds_browsers = way.offers_feature(pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
     run.remote_browser = proxied && holds_browsers && drives_held_browser(&entry, profile.as_ref(), &argv);

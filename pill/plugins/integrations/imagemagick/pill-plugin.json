@@ -4,7 +4,7 @@
   "name": "ImageMagick",
   "display_name": "Image Editor & Resizer",
   "aliases": ["PNG", "JPEG", "WebP", "HEIC"],
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -42,6 +42,8 @@
     "blocked_flags": [
       { "flag": "-script" }
     ],
+    "blocked_arg_prefixes": ["@", "fd:"],
+    "deny_stdin": true,
     "block_coder_paths": true,
     "os_support": ["macos", "linux"],
     "capability_tiers": ["standard"],

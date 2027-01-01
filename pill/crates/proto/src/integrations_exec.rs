@@ -1665,6 +1665,13 @@ pub struct IntegrationRunSpec {
     /// out by an older hub.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_arg_substrings: Vec<String>,
+    /// Names no word of a caller's may hold, its quotes and backslashes
+    /// passed over (`runtime.blocked_unquoted_names`: FFmpeg's `data:`,
+    /// which its filtergraph reads in `d\ata:` too), checked again on the
+    /// node on the caller's own words ([`blocked_unquoted_name`]). Left out
+    /// by an older hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_unquoted_names: Vec<String>,
     /// Flag values no caller may pass ending in a suffix
     /// (`runtime.blocked_flag_value_suffixes`: Pandoc's `-t ./wlua`, a
     /// custom Lua writer named without the dot), checked again on the node
@@ -8675,10 +8682,14 @@ fn long_colon_value(arg: &str) -> Option<&str> {
 /// caller's words passes, and that word: a word passes a prefix when it,
 /// or a value inside it ([`value_parts`]: `--list=|cmd`, `-l|cmd`,
 /// `-sl|cmd`), starts with it, any ASCII case, tabs and line breaks inside
-/// it passed over (`ht\ttp://x`: [`starts_with_past_breaks`]). Only the
-/// caller's words are read, `--` or no `--`: the manifest's own
-/// `runtime.args` and the profile's flag are never refused. For a program
-/// that reads a file name as a command (`|cmd`) or an address (`http://`)
+/// it passed over (`ht\ttp://x`: [`starts_with_past_breaks`]). A word is
+/// read as written and with its unreserved percent-escapes decoded
+/// ([`unreserved_decoded`]: `%40` stays, `%43` is `C`), as an HTTP client
+/// sends a value it puts in a URL; an escape split by a tab or a line break
+/// (`%6\t8ttp://x`) is read joined, part by part ([`joined_head`]). Only the caller's words are read, `--`
+/// or no `--`: the manifest's own `runtime.args` and the profile's flag
+/// are never refused. For a program that reads a file name as a command
+/// (`|cmd`), an address (`http://`) or its arguments (`@-`, stdin)
 /// wherever it opens one, which no flag or subcommand names. One rule for
 /// the plugin runner, the hub and the node.
 pub fn blocked_arg_prefix<'a, 'w>(prefixes: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
@@ -8686,13 +8697,52 @@ pub fn blocked_arg_prefix<'a, 'w>(prefixes: &'a [String], caller: &'w [String]) 
         return None;
     }
     caller.iter().find_map(|word| {
-        let parts = value_parts(word);
+        let decoded = unreserved_decoded(word);
+        let mut parts = value_parts(word);
+        if let Some(decoded) = decoded.as_deref() {
+            parts.extend(value_parts(decoded));
+        }
+        // An escape a tab or a line break splits: only a word holding both.
+        let heads: Vec<String> = if word.contains('%') && word.contains(tab_or_break) {
+            let most = prefixes.iter().map(String::len).max().unwrap_or(0) * ESCAPED_BYTES_MOST;
+            value_parts(word).into_iter().filter_map(|part| joined_head(part, most)).filter_map(|head| unreserved_decoded(&head)).collect()
+        } else {
+            Vec::new()
+        };
         prefixes
             .iter()
             .filter(|prefix| !prefix.is_empty())
-            .find(|prefix| parts.iter().any(|part| starts_with_past_breaks(part, prefix)))
+            .find(|prefix| parts.iter().any(|part| starts_with_past_breaks(part, prefix)) || heads.iter().any(|head| starts_with_past_breaks(head, prefix)))
             .map(|prefix| (prefix, word))
     })
+}
+
+/// The most bytes [`unreserved_decoded`] reads as one: `%25252543`, encoded
+/// once for each of its passes.
+const ESCAPED_BYTES_MOST: usize = 2 * UNRESERVED_DECODE_PASSES + 1;
+
+/// The first `most` bytes or so of `part` with its tabs and line breaks
+/// dropped; None when none stands among them, or no `%` does. Each part is
+/// joined alone, never the whole word before it is split, which would read
+/// `---\ntitle: $x` as a long flag. None too for a part that starts with a
+/// break: what follows it is a part of its own, so a run of them is read by
+/// no more parts than `most`, and the word in linear time.
+fn joined_head(part: &str, most: usize) -> Option<String> {
+    if part.starts_with(tab_or_break) {
+        return None;
+    }
+    let (mut head, mut split) = (String::new(), false);
+    for c in part.chars() {
+        if head.len() >= most {
+            break;
+        }
+        if tab_or_break(c) {
+            split = true;
+        } else {
+            head.push(c);
+        }
+    }
+    (split && head.contains('%')).then_some(head)
 }
 
 /// Whether `part` starts with `prefix`, any ASCII case, as written or with
@@ -8726,28 +8776,36 @@ fn starts_with_past_breaks(part: &str, prefix: &str) -> bool {
 /// What a refused value prefix is said as. The word itself is never
 /// echoed: it may be a command line.
 pub fn blocked_arg_prefix_reason(prefix: &str, integration: &str) -> String {
-    format!("{integration} never takes an argument starting with `{prefix}`, alone or as a flag's value, even split by a tab or a line break. Start it another way (`./name` for a file whose name starts with one)")
+    format!("{integration} never takes an argument starting with `{prefix}`, alone or as a flag's value, even split by a tab or a line break or percent-encoded (`%2D` for `-`). Start it another way (`./name` for a file whose name starts with one)")
 }
 
 /// The first of `substrings` (`runtime.blocked_arg_substrings`) one of the
 /// caller's words holds anywhere, and that word, any ASCII case: for a
 /// program that expands a value mid-word (`x${.env:KEY}`), where no prefix
-/// rule sees it. Only the caller's words are read, `--` or no `--`: the
-/// manifest's own `runtime.args` and the profile's flag are never refused.
-/// A word is read as written and as a URL parser hands it on, its tabs and
-/// line breaks dropped ([`without_tabs_and_breaks`]): `/pr\toc/self/environ`
-/// holds `/proc/`. Linear in the word's length for each substring. One rule
-/// for the plugin runner, the hub and the node.
+/// rule sees it, or names a resource type in a URL
+/// (`federatedIdentityCredentials`). Only the caller's words are read, `--`
+/// or no `--`: the manifest's own `runtime.args` and the profile's flag are
+/// never refused. A word is read as written and as a URL parser hands it
+/// on, its tabs and line breaks dropped ([`without_tabs_and_breaks`]):
+/// `/pr\toc/self/environ` holds `/proc/`; and each of the two with its
+/// unreserved percent-escapes decoded ([`unreserved_decoded`]), as an HTTP
+/// client sends it: `federatedIdentity%43redentials`, and `%4\t3` for that
+/// `%43`, hold `federatedIdentityCredentials`. Linear in the word's length
+/// for each substring. One rule for the plugin runner, the hub and the
+/// node.
 pub fn blocked_arg_substring<'a, 'w>(substrings: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
     if substrings.is_empty() {
         return None;
     }
     caller.iter().find_map(|word| {
         let joined = without_tabs_and_breaks(word);
+        let decoded = unreserved_decoded(word);
+        let joined_decoded = joined.as_deref().and_then(unreserved_decoded);
+        let readings = [Some(word.as_str()), joined.as_deref(), decoded.as_deref(), joined_decoded.as_deref()];
         substrings
             .iter()
             .filter(|sub| !sub.is_empty())
-            .find(|sub| contains_ignore_ascii_case(word, sub) || joined.as_deref().is_some_and(|joined| contains_ignore_ascii_case(joined, sub)))
+            .find(|sub| readings.iter().flatten().any(|reading| contains_ignore_ascii_case(reading, sub)))
             .map(|sub| (sub, word))
     })
 }
@@ -8772,6 +8830,60 @@ fn without_tabs_and_breaks(word: &str) -> Option<String> {
     word.contains(tab_or_break).then(|| word.replace(tab_or_break, ""))
 }
 
+/// `word` with each percent-escape of an RFC 3986 unreserved character
+/// (`A-Za-z0-9`, `-`, `.`, `_`, `~`; hex in either case) and of `%`
+/// itself decoded, pass after pass until none is left or
+/// [`UNRESERVED_DECODE_PASSES`] have run (`%2543` is `%43`, then `C`, as a
+/// client and a server that each decode once read it); any other escape
+/// stays as written (`%40` is not `@`, `%2F` not `/`). Python's `requests`
+/// (`unquote_unreserved`) and most HTTP clients and servers read both
+/// spellings as one, so a blocked word spelled with them
+/// (`federatedIdentity%43redentials`) reaches the server as it. `None`
+/// when the word holds none. The passes are bounded, so a word nesting
+/// `%25` thousands deep is still read in linear time. Global: every
+/// manifest's `blocked_arg_prefixes` and `blocked_arg_substrings` read the
+/// decoded word too. It only ever refuses more, so a word whose escapes
+/// merely look like one is refused as well (a printf-style `seg%2d/x`
+/// reads as `seg-/x`, which FFmpeg's `-/` rule refuses).
+pub fn unreserved_decoded(word: &str) -> Option<String> {
+    let mut current: Option<String> = None;
+    for _ in 0..UNRESERVED_DECODE_PASSES {
+        let bytes = current.as_deref().unwrap_or(word).as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            let escaped = (bytes[at] == b'%')
+                .then(|| bytes.get(at + 1..at + 3))
+                .flatten()
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                .filter(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(byte));
+            match escaped {
+                Some(byte) => {
+                    out.push(byte);
+                    at += 3;
+                }
+                None => {
+                    out.push(bytes[at]);
+                    at += 1;
+                }
+            }
+        }
+        if out.len() == bytes.len() {
+            return current;
+        }
+        // An ASCII escape gave one ASCII byte: the rest is copied whole, so
+        // the text stays UTF-8.
+        current = Some(String::from_utf8(out).ok()?);
+    }
+    current
+}
+
+/// The most passes [`unreserved_decoded`] makes over a word: a value
+/// encoded up to four times over (`%25252543`) is read as decoded.
+pub const UNRESERVED_DECODE_PASSES: usize = 4;
+
 /// Whether `haystack` holds `needle`, any ASCII case.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     let (hay, needle) = (haystack.as_bytes(), needle.as_bytes());
@@ -8781,7 +8893,47 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 /// What a refused substring is said as. The word itself is never echoed:
 /// it may hold what the program would expand.
 pub fn blocked_arg_substring_reason(sub: &str, integration: &str) -> String {
-    format!("{integration} never takes an argument holding `{sub}` anywhere in it, even split by a tab or a line break")
+    format!("{integration} never takes an argument holding `{sub}` anywhere in it, even split by a tab or a line break or percent-encoded (`%2D` for `-`)")
+}
+
+/// The first of `names` (`runtime.blocked_unquoted_names`) one of the
+/// caller's words holds once the program has taken out its own quoting, and
+/// that word: the name's characters in order, exact case, with nothing but
+/// `\`, `'`, `"`, tabs and line breaks between them, where no ASCII letter
+/// stands before the first. For a program that unquotes a value itself and
+/// then reads a name in it: FFmpeg's filtergraph opens a `data:` address for
+/// `movie=d\ata\:x` and `movie=da''ta\:x`, which no substring rule sees,
+/// while `-metadata:s:a:0` and `title=Data: Q3` hold none. A name split from
+/// the letter before it by a quote alone (`meta'data:'`) is refused too.
+/// Percent-escapes are left as they are: such a program reads none in a
+/// name. Only the caller's words are read, `--` or no `--`. Linear in the
+/// word's length for each name: a run of quotes is read by no more starts
+/// than the name has bytes. One rule for the plugin runner, the hub and the
+/// node.
+pub fn blocked_unquoted_name<'a, 'w>(names: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
+    caller.iter().find_map(|word| names.iter().filter(|name| !name.is_empty()).find(|name| holds_unquoted(word.as_bytes(), name.as_bytes())).map(|name| (name, word)))
+}
+
+fn holds_unquoted(word: &[u8], name: &[u8]) -> bool {
+    (0..word.len()).filter(|&at| word[at] == name[0] && (at == 0 || !word[at - 1].is_ascii_alphabetic())).any(|at| {
+        let mut matched = 0;
+        for byte in &word[at..] {
+            if *byte == name[matched] {
+                matched += 1;
+                if matched == name.len() {
+                    return true;
+                }
+            } else if !matches!(byte, b'\\' | b'\'' | b'"' | b'\t' | b'\r' | b'\n') {
+                return false;
+            }
+        }
+        false
+    })
+}
+
+/// What a refused name is said as. The word itself is never echoed.
+pub fn blocked_unquoted_name_reason(name: &str, integration: &str) -> String {
+    format!("{integration} never takes an argument naming `{name}`, even split by quotes or backslashes, which it reads past")
 }
 
 /// Which `runtime.blocked_flag_value_suffixes` entry a caller's word broke
@@ -14649,7 +14801,19 @@ mod tests {
         assert!(blocked_arg_prefix(&[], &v(&["|sh"])).is_none());
         assert!(blocked_arg_prefix(&v(&[""]), &v(&["x"])).is_none(), "an empty prefix blocks nothing");
         assert!(blocked_arg_prefix(&v(&["é"]), &v(&["-xé"])).is_some(), "char boundaries are kept");
+        // An unreserved percent-escape is read decoded; a reserved one (`%40`
+        // for `@`) stays, as no CLI reads it as the character.
+        assert!(blocked_arg_prefix(&prefixes, &v(&["%68ttps://example.com"])).is_some());
+        assert!(blocked_arg_prefix(&prefixes, &v(&["--url=%48TTP://example.com"])).is_some());
+        let stdin = v(&["@-"]);
+        for bad in ["@-", "@%2D", "--set=@%2d", "-o@-"] {
+            assert!(blocked_arg_prefix(&stdin, &v(&[bad])).is_some(), "{bad}");
+        }
+        for ok in ["%40-", "@", "--query", "a@b.com", "@x-"] {
+            assert!(blocked_arg_prefix(&stdin, &v(&[ok])).is_none(), "{ok}");
+        }
         let reason = blocked_arg_prefix_reason("|", "SeqKit");
+        assert!(reason.contains("percent-encoded"), "{reason}");
         assert!(reason.contains("`|`") && !reason.contains("touch"), "{reason}");
         assert!(!reason.contains("command") && !reason.contains("address"), "a generic field says nothing of what one program reads: {reason}");
     }
@@ -14682,6 +14846,82 @@ mod tests {
         assert!(blocked_arg_prefix_reason("data:", "ElevenLabs").contains("line break"));
     }
 
+    /// `#96164` P2-1: a break inside a percent-escape hides a prefix no more
+    /// than it hides a substring, wherever the value starts, while text over
+    /// several lines is still read line by line.
+    #[test]
+    fn a_blocked_arg_prefix_with_a_break_inside_an_escape_is_refused() {
+        let prefixes = v(&["http://", "p/", "@-", "$"]);
+        for escaped in ["%68", "%2568", "%252568", "%25252568"] {
+            for at in 1..escaped.len() {
+                for c in ["\t", "\r", "\n", "\r\n\t"] {
+                    let value = format!("{}{c}{}ttp://evil.example", &escaped[..at], &escaped[at..]);
+                    for bad in [value.clone(), format!("--url={value}"), format!("--url= {value}"), format!("--url:{value}"), format!("x@{value}"), format!("-i{value}"), format!("-ji={value}")] {
+                        let call = v(&["cmd", &bad]);
+                        assert_eq!(blocked_arg_prefix(&prefixes, &call).map(|(_, word)| word), Some(&bad), "{bad:?}");
+                    }
+                }
+            }
+        }
+        for bad in ["%6\t8ttp://evil.example", "--url=%4\r\n8TTP://evil.example", "%25\n68ttp://evil.example", "h%7\n4%7\t4p://x", "ht\t%7\n4p://x", "@%2\nD", "-o@%\t2D"] {
+            assert!(blocked_arg_prefix(&prefixes, &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["---\ntitle: $x", "---\ntitle: 5%\nprice: $x\n", "50%\n68 people", "%4\t0-", "%2\nFp/", "a\n%6\n8ttp://x", "100%\n", "%\n"] {
+            assert_eq!(blocked_arg_prefix(&prefixes, &v(&[ok])), None, "{ok:?}");
+        }
+        // Long words end at once: every suffix of a single-dash one is read.
+        for unit in ["%\n25", "\n", "%\n", "%2\n5"] {
+            let long = format!("-{}", unit.repeat(130_000 / unit.len()));
+            let started = std::time::Instant::now();
+            assert!(blocked_arg_prefix(&prefixes, &v(&[&long])).is_none(), "{unit:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "{unit:?}: {:?}", started.elapsed());
+        }
+    }
+
+    /// `#96164` P1-1: a name a program reads once it has taken out its own
+    /// quoting is refused however it is quoted, and a longer name that only
+    /// ends in it is not.
+    #[test]
+    fn a_blocked_name_is_refused_past_quotes_and_backslashes() {
+        let names = v(&["data:", "format_opts"]);
+        for bad in [
+            "data:a/b;b,eA",
+            "data:,x",
+            "cache:data:a/b;b,eA",
+            "concat:a|data:a/b;b,eA",
+            "crypto+data:a/b;b,eA",
+            "amovie=data:a/b;b,eA",
+            "amovie='data:a/b;b,eA'",
+            "amovie=data\\:a/b\\;b\\,eA",
+            "amovie=d\\ata\\:a/b",
+            "amovie=d\\\\ata\\\\:a/b",
+            "amovie=da''ta:a/b",
+            "amovie='da'\"ta\":a/b",
+            "amovie=\\d\nata:a/b",
+            "[0:a]anull;amovie=x:f=y,amovie=data:a/b",
+            "amovie=x:format_opts=safe=0",
+            "amovie=x:form\\at_opts=safe=0",
+            "amovie=x:form'at_op'ts=s\\afe=0",
+        ] {
+            let call = v(&["-i", bad]);
+            assert_eq!(blocked_unquoted_name(&names, &call).map(|(_, word)| word.as_str()), Some(bad), "{bad:?}");
+        }
+        for ok in ["-metadata:s:a:0", "title=Data: Q3", "DATA:,x", "metadata=mode=print", "-map_metadata:g", "data", "d ata:", "d%61ta:", "xdata:", "-f", "format_name=concat", "informat_opts", ""] {
+            assert_eq!(blocked_unquoted_name(&names, &v(&[ok])), None, "{ok:?}");
+        }
+        assert!(blocked_unquoted_name(&[], &v(&["data:"])).is_none() && blocked_unquoted_name(&v(&[""]), &v(&["x"])).is_none());
+        let long = "d\\".repeat(65_000) + &"\\".repeat(65_000);
+        let started = std::time::Instant::now();
+        assert!(blocked_unquoted_name(&names, &v(&[&long])).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        let reason = blocked_unquoted_name_reason("data:", "FFmpeg");
+        assert!(reason.contains("`data:`") && reason.contains("quotes"), "{reason}");
+        let mut on = IntegrationRunSpec::default();
+        assert!(serde_json::to_value(&on).unwrap().get("blocked_unquoted_names").is_none(), "left out when empty");
+        on.blocked_unquoted_names = names;
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(serde_json::to_value(&on).unwrap()).unwrap(), on);
+    }
+
     /// Text over several lines still passes the shortest prefixes the
     /// built-ins block: a break never makes a one-character prefix refuse
     /// more, and a line is never read as a flag it is not (`---`).
@@ -14707,6 +14947,34 @@ mod tests {
         }
         // The cost: a value whose lines join into a longer prefix.
         assert!(blocked_arg_prefix(&v(&["p/"]), &v(&["p\n/x"])).is_some());
+    }
+
+    #[test]
+    fn unreserved_percent_escapes_are_decoded_until_none_is_left() {
+        for (word, decoded) in [
+            ("%43", "C"),
+            ("%6a%6A", "jj"),
+            ("a%2Db%2ec%5Fd%7E", "a-b.c_d~"),
+            ("%2543", "C"),
+            ("%252543", "C"),
+            ("%25252543", "C"),
+            ("%2525252543", "%43"),
+            ("%%3443", "D3"),
+            ("é%43", "éC"),
+            ("%40%43", "%40C"),
+            ("%25", "%"),
+            ("%25zz", "%zz"),
+        ] {
+            assert_eq!(unreserved_decoded(word).as_deref(), Some(decoded), "{word}");
+        }
+        // Bounded: a word nesting `%25` far deeper still ends at once.
+        let deep = format!("%{}43", "25".repeat(40_000));
+        let started = std::time::Instant::now();
+        assert!(unreserved_decoded(&deep).is_some_and(|out| out.len() < deep.len()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        for word in ["", "plain", "%40", "%2F", "%3A%2F%2F", "%", "%4", "%+4", "%G3", "%é", "100%"] {
+            assert_eq!(unreserved_decoded(word), None, "{word}");
+        }
     }
 
     #[test]
@@ -14785,6 +15053,21 @@ mod tests {
         assert!(blocked_arg_substring(&v(&["TOKEN"]), &v(&["my-token-x"])).is_some(), "any ASCII case");
         assert!(blocked_arg_substring(&[], &v(&["${x}"])).is_none());
         assert!(blocked_arg_substring(&v(&[""]), &v(&["x"])).is_none(), "an empty substring blocks nothing");
+        // Review 2 residual (`#48477`): an unreserved percent-escape, or an
+        // escaped `%` before one, is read decoded as ARM reads it.
+        let fic = v(&["federatedidentitycredentials"]);
+        for bad in ["federatedIdentity%43redentials", "federatedIdentityCredential%73", "%66ederatedIdentityCredentials", "--resource-type=federatedIdentity%63redentials", "federatedIdentity%2543redentials", "a/b/federated%49dentity%43redentials/f"] {
+            let call = v(&["resource", "create", "--resource-type", bad]);
+            let (sub, word) = blocked_arg_substring(&fic, &call).expect(bad);
+            assert_eq!((sub.as_str(), word.as_str()), ("federatedidentitycredentials", bad));
+        }
+        // Both at once: a break inside the escape, or beside it.
+        for bad in ["federatedIdentity%4\t3redentials", "federatedIdentity%\r\n43redentials", "federatedIdentity%25\n43redentials", "federated\tIdentity%43redentials"] {
+            assert!(blocked_arg_substring(&fic, &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["federatedIdentity%2Fredentials", "federatedIdentity%4", "federatedIdentity%G3redentials", "userAssignedIdentities"] {
+            assert!(blocked_arg_substring(&fic, &v(&["resource", "show", ok])).is_none(), "{ok}");
+        }
         let reason = blocked_arg_substring_reason("${", "Stripe");
         assert!(reason.contains("`${`") && reason.contains("Stripe") && !reason.contains("STRIPE_API_KEY"), "{reason}");
         let mut on = IntegrationRunSpec::default();
@@ -14833,7 +15116,7 @@ mod tests {
             assert!(blocked_arg_substring(&subs, &v(&[ok])).is_none(), "{ok:?}");
         }
         let reason = blocked_arg_substring_reason("/proc/", "Beancount");
-        assert!(reason.contains("`/proc/`") && reason.contains("line break"), "{reason}");
+        assert!(reason.contains("`/proc/`") && reason.contains("line break") && reason.contains("percent-encoded"), "{reason}");
     }
 
     /// Queries, bodies and values over several lines still pass the

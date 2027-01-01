@@ -36,7 +36,7 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("opa", &[("version", "--check"), ("version", "-c"), ("bench", "--e2e")]),
     ("wp-cli", &[("", "--exec"), ("", "--require"), ("", "--ssh-args")]),
     ("openbao", &[("", "-address"), ("", "--address"), ("", "-agent-address"), ("", "--agent-address"), ("", "-tls-skip-verify"), ("", "--tls-skip-verify"), ("", "-autocomplete-install"), ("", "--autocomplete-install"), ("", "-autocomplete-uninstall"), ("", "--autocomplete-uninstall"), ("", "-header"), ("", "--header")]),
-    ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen")]),
+    ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen"), ("", "-filter_script"), ("", "-filter_complex_script"), ("", "-safe"), ("", "-graph_file")]),
     // Group C
     ("aws", &[("", "--profile"), ("", "--p"), ("", "--pr"), ("", "--pro"), ("", "--prof"), ("", "--profi"), ("", "--profil"), ("", "--no-verify-ssl"), ("", "--no-v"), ("", "--no-ve"), ("", "--no-ver"), ("", "--no-veri"), ("", "--no-verif"), ("", "--no-verify"), ("", "--no-verify-"), ("", "--no-verify-s"), ("", "--no-verify-ss"), ("", "--endpoint-url"), ("", "--e"), ("", "--en"), ("", "--end"), ("", "--endp"), ("", "--endpo"), ("", "--endpoi"), ("", "--endpoin"), ("", "--endpoint"), ("", "--endpoint-"), ("", "--endpoint-u"), ("", "--endpoint-ur"), ("", "--debug"), ("", "--debu"), ("", "--deb"), ("", "--de"), ("", "--d"), ("", "--ca-bundle"), ("", "--ca-bundl"), ("", "--ca-bund"), ("", "--ca-bun"), ("", "--ca-bu"), ("", "--ca-b"), ("", "--ca-"), ("", "--ca"), ("agent-registry list-skills", "--authorizer"), ("agent-registry list-skills", "--authorize"), ("agent-registry list-skills", "--authoriz"), ("agent-registry list-skills", "--authori"), ("agent-registry list-skills", "--author"), ("agent-registry list-skills", "--autho"), ("agent-registry list-skills", "--auth"), ("agent-registry list-skills", "--aut"), ("agent-registry list-skills", "--au"), ("agent-registry list-skills", "--a")]),
     ("cloudflare", &[("", "--temporary-account"), ("", "--temporaryAccount")]),
@@ -958,10 +958,12 @@ fn a_callers_env_expansion_is_refused_and_everyday_calls_pass() {
     // `federatedIdentityCredentials` (a managed identity's federated
     // credential made as a generic ARM resource), and Zendesk's `/proc/` and `/fd/` (a
     // `--body-file` that would send the program's environment as a reply),
-    // their cases in `integration_manifest.rs`, and OpenTofu's
+    // their cases in `integration_manifest.rs`, FFmpeg's `-/` (an option's
+    // value read from a file or stdin), in `response_file_expansion.rs`,
+    // and OpenTofu's
     // `install-autocomplete`, whose flags it reads with white space around
     // them (`flags_that_reach_the_machine_or_a_token_are_refused_above_read_only`).
-    assert_eq!(named, strings(&["azure", "beancount", "cloudflare", "emails", "hledger", "lighthouse", "opengrep", "opentofu", "pandoc", "tesseract-ocr", "zendesk"]));
+    assert_eq!(named, strings(&["azure", "beancount", "cloudflare", "emails", "ffmpeg", "hledger", "lighthouse", "opengrep", "opentofu", "pandoc", "tesseract-ocr", "zendesk"]));
 }
 
 /// Every built-in's `runtime.blocked_arg_substrings`, read from its own
@@ -1878,7 +1880,14 @@ fn azures_values_never_aim_a_call_elsewhere() {
             for words in spelt(flag, from, value) {
                 let argv = [strings(command), words].concat();
                 assert!(why_refused_at(&azure, ReadOnly, &argv).is_some(), "{argv:?} at Read-only");
-                assert_eq!(why_refused_at(&azure, Standard, &argv), None, "{argv:?} at Standard: the member's own rights, on Azure's own host");
+                let at_standard = why_refused_at(&azure, Standard, &argv);
+                // `keyCredentials` is refused at every level, and its
+                // percent-escaped spelling is read as it.
+                if value.contains("key%43redentials") {
+                    assert!(at_standard.is_some_and(|why| why.contains("keycredentials")), "{argv:?} at Standard");
+                } else {
+                    assert_eq!(at_standard, None, "{argv:?} at Standard: the member's own rights, on Azure's own host");
+                }
             }
         }
     }

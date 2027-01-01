@@ -1846,6 +1846,7 @@
           "blocked_arg_prefixes",
           "tier_blocked_arg_prefixes",
           "blocked_arg_substrings",
+          "blocked_unquoted_names",
           "blocked_flag_value_suffixes",
           "blocked_flag_value_substrings",
           "flag_value_hosts",
@@ -1871,6 +1872,7 @@
           "allow_input_files",
           "blocked_input_files",
           "tier_tools",
+          "deny_stdin",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -2110,7 +2112,7 @@
         },
         "blocked_arg_prefixes": {
           "type": "array",
-          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
+          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. A word is read with its percent-escapes of unreserved characters (letters, digits, `-`, `.`, `_`, `~`) and of `%` decoded too, as most HTTP clients send it: `%43` counts as `C`, while `%40` and `%2F` stay as written. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -2147,13 +2149,23 @@
         },
         "blocked_arg_substrings": {
           "type": "array",
-          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
+          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. A word is read with its percent-escapes of unreserved characters (letters, digits, `-`, `.`, `_`, `~`) and of `%` decoded too, as most HTTP clients send it: `%43` counts as `C`, while `%40` and `%2F` stay as written. So a printf-style `seg%2d/x` reads as `seg-/x` and is refused where `-/` is blocked. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
           "uniqueItems": true,
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^\\S+$"
+          }
+        },
+        "blocked_unquoted_names": {
+          "type": "array",
+          "description": "For `mode: cli` alone: names no word of a call may hold once the program has taken out its own quoting, exact case: `[\"data:\", \"format_opts\"]` for FFmpeg, whose filtergraph opens a `data:` address for `movie=d\\ata\\:x` and `movie=da''ta\\:x`, which no substring rule sees. A name is matched with any `\\`, `'`, `\"`, tab or line break between its characters passed over, and only where no ASCII letter stands right before it: `-metadata:s:a:0` and `title=Data: Q3` hold no `data:`. Percent-escapes are left as written. Only the call's own words are read, and `--` hides nothing; the refusal names the name alone, never the word.",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z][^\\s\\\\'\"]*$"
           }
         },
         "blocked_flag_value_suffixes": {
@@ -2661,6 +2673,11 @@
             }
           }
         },
+        "deny_stdin": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone: no call may pipe its own standard input (`integration_exec`'s `stdin`), at any level. The hub refuses a call given any `stdin`, an empty one included, and the hosting node refuses it again, before anything runs. For a CLI that reads stdin as more than data, where piped text names files or commands no word of the call shows (ImageMagick's `mvg:-` and `-script -`, Tesseract's image list, Mustang's prompts for a file to write). Never with `allow_read_only_stdin: true`. Never on an MCP server."
+        },
         "tier_runtime": {
           "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
           "type": "object",
@@ -2856,6 +2873,7 @@
                   "blocked_arg_prefixes": false,
                   "tier_blocked_arg_prefixes": false,
                   "blocked_arg_substrings": false,
+                  "blocked_unquoted_names": false,
                   "blocked_flag_value_suffixes": false,
                   "blocked_flag_value_substrings": false,
                   "flag_value_hosts": false,
@@ -2873,7 +2891,8 @@
                   "run_folder": false,
                   "remote_browser": false,
                   "allow_input_files": false,
-                  "blocked_input_files": false
+                  "blocked_input_files": false,
+                  "deny_stdin": false
                 }
               }
             ]
@@ -2962,6 +2981,7 @@
               "output_redaction": false,
               "tier_blocked_arg_prefixes": false,
               "blocked_arg_substrings": false,
+              "blocked_unquoted_names": false,
               "blocked_flag_value_suffixes": false,
               "blocked_flag_value_substrings": false,
               "flag_value_hosts": false,
@@ -2971,7 +2991,8 @@
               "run_folder": false,
               "remote_browser": false,
               "allow_input_files": false,
-              "blocked_input_files": false
+              "blocked_input_files": false,
+              "deny_stdin": false
             }
           }
         },
@@ -3047,6 +3068,27 @@
                     "admin"
                   ]
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "deny_stdin": {
+                "const": true
+              }
+            },
+            "required": [
+              "deny_stdin"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "allow_read_only_stdin": {
+                "const": false
               }
             }
           }

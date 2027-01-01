@@ -64,7 +64,7 @@ kept as it was downloaded, never unpacked.
   name a file to write: an `upgrade`, `ubl`, `a3only`, `extract`, `combine`, `visualize` or `pdf` run with no `--out`
   writes wherever stdin says (`--action upgrade --source in.xml` with stdin `/abs/elsewhere/new.xml` prints `Written to
   /abs/elsewhere/new.xml`), or under the default name on an empty line. That is why Read-only does not rest on
-  refusing `--out`, but pins the action (below). On Standard, agents are told to pass `--source` and `--out`.
+  refusing `--out`, but pins the action (below). On Standard, agents are told to pass `--source` and `--out`. Since package `0.1.1` no call may pipe stdin at all (`runtime.deny_stdin`, "File list read from stdin" below), so a prompt finds no answer and the run fails (below).
 - **Levels.** `capability_tiers`: `read_only` and `standard`. Mustang picks its command with `--action <name>`, a flag,
   so `tier_subcommands` (subcommand words only) cannot list it.
   - **Read-only always validates.** `runtime.tier_runtime.read_only.args` pins `--action=validate`, which Pill puts
@@ -136,3 +136,11 @@ Every run starts in a fresh, empty working folder of its own, removed when the r
 - No run through Pill's own sandbox (a call from another machine) was checked; `proxy_allowed` is left out, so calls
   from elsewhere are off.
 - Windows is not offered (see Provenance).
+
+## File list read from stdin (2026-12-22)
+
+Package `0.1.1`. `-l`/`--listfromstdin` makes `metrics` and `validate` read the files to check from standard input, one per line, so a call's stdin could name any host file, which a call from another machine is refused on the command line. It is blocked at every level: `-l` inside any single-dash word (Commons CLI reads `-listfromstdin` and `-lis` as the long option too), and `--li` through `--listfromstdin`, the prefixes Commons CLI takes (`--l` is ambiguous with `--logAppend` and `--log-as-pdf`). Name the files with `--source`, or a folder with `-d`. The prompts above, which read a missing `--source` or `--out` from stdin, are closed too: `runtime.deny_stdin` refuses any standard input at every level, on the hub and again on the node, so no answer can name a file to write. A prompt then meets the end of its input, and Mustang 2.27.0 crashes: `validate` and `extract` with no `--source`, and `upgrade` and `ubl` with no `--out`, each ended in a `NullPointerException` at `Main.getFilenameFromUser`, exit 255, and wrote nothing (checked 2026-12-31). Only an empty line would take the default file name, and no call can send one.
+
+- Checked against the pinned `core-2.27.0` JAR in a clean cloud sandbox: its usage lists `[-l,--listfromstdin]`, and its options are parsed by Apache Commons CLI. The Java launcher does not expand `@file` words after `-jar`, so `@` reaches Mustang as a plain word.
+- Regression tests: `crates/plugin/tests/response_file_expansion.rs`; the stdin refusal in `pill-hub` (`a_cli_that_denies_stdin_takes_none_at_any_level`).
+

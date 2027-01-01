@@ -72,6 +72,10 @@
 //! - **Blocked substrings** ([`check_blocked_arg_substrings`]): a caller's
 //!   word may not hold one the manifest names anywhere (Stripe's `${`), for
 //!   a program that expands a value mid-word.
+//! - **Blocked unquoted names** ([`check_blocked_unquoted_names`]): a caller's
+//!   word may not hold one the manifest names once its quotes and backslashes
+//!   are passed over (FFmpeg's `data:`), for a program that unquotes a value
+//!   itself.
 //! - **Blocked flag value suffixes** ([`check_blocked_flag_value_suffixes`]):
 //!   a value a caller passes to a flag the manifest names may not end in its
 //!   suffix (Pandoc's `-t ./wlua`, a custom Lua writer without the dot), for
@@ -164,7 +168,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use pill_proto::integrations_exec::{
-    blocked_arg_prefix, blocked_arg_substring, blocked_flag_value_substring, blocked_flag_value_suffix, dotted_flag, flag_value_off_hosts, interpreter_family, is_flag_word, passes_argparse_cluster_flag, passes_flag, passes_normalized_flag, starts_with_flag,
+    blocked_arg_prefix, blocked_arg_substring, blocked_unquoted_name, blocked_flag_value_substring, blocked_flag_value_suffix, dotted_flag, flag_value_off_hosts, interpreter_family, is_flag_word, passes_argparse_cluster_flag, passes_flag, passes_normalized_flag, starts_with_flag,
     BlockedFlagValueSubstringRule, FlagValueHostRule,
 };
 
@@ -224,6 +228,10 @@ pub enum RunnerError {
     /// (`runtime.blocked_arg_substrings`). The word itself is never kept:
     /// it may hold what the program would expand.
     BlockedArgSubstring { substring: String },
+    /// A caller's word holds a name the manifest blocks, its quotes and
+    /// backslashes passed over (`runtime.blocked_unquoted_names`). The word
+    /// itself is never kept.
+    BlockedUnquotedName { name: String },
     /// A value the caller passes to a flag ends in a suffix the manifest
     /// blocks for it (`runtime.blocked_flag_value_suffixes`). The value
     /// itself is never kept: it may name a file the program would run.
@@ -274,6 +282,7 @@ impl fmt::Display for RunnerError {
             Self::BlockedFlag { subcommand: Some(prefix), flag, .. } => write!(f, "the flag `{flag}` is blocked for `{}` in this integration", prefix.join(" ")),
             Self::BlockedArgPrefix { prefix } => f.write_str(&pill_proto::integrations_exec::blocked_arg_prefix_reason(prefix, "This integration")),
             Self::BlockedArgSubstring { substring } => f.write_str(&pill_proto::integrations_exec::blocked_arg_substring_reason(substring, "This integration")),
+            Self::BlockedUnquotedName { name } => f.write_str(&pill_proto::integrations_exec::blocked_unquoted_name_reason(name, "This integration")),
             Self::BlockedFlagValueSuffix { flag, suffix, strip_after, attached_short } => {
                 let rule = pill_proto::integrations_exec::BlockedFlagValueSuffixRule { flag: flag.clone(), suffix: suffix.clone(), strip_after: strip_after.clone() };
                 f.write_str(&pill_proto::integrations_exec::blocked_flag_value_suffix_reason(&rule, *attached_short, "This integration"))
@@ -873,6 +882,22 @@ fn arg_prefixes_pass(prefixes: &[String], argv: &[String]) -> Result<(), RunnerE
 pub fn check_blocked_arg_substrings(manifest: &IntegrationManifest, argv: &[String]) -> Result<(), RunnerError> {
     match blocked_arg_substring(&manifest.runtime.blocked_arg_substrings, argv) {
         Some((substring, _)) => Err(RunnerError::BlockedArgSubstring { substring: substring.clone() }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `argv` (the caller's arguments, after `runtime.args`) when one
+/// of its words holds a name in the manifest's `blocked_unquoted_names`,
+/// its quotes and backslashes passed over
+/// ([`pill_proto::integrations_exec::blocked_unquoted_name`], the hub's and
+/// the node's own rule).
+///
+/// For a program that unquotes a value itself: FFmpeg's filtergraph reads
+/// `amovie=d\ata\:...` as a `data:` address, past every substring rule
+/// ([`check_blocked_arg_substrings`]).
+pub fn check_blocked_unquoted_names(manifest: &IntegrationManifest, argv: &[String]) -> Result<(), RunnerError> {
+    match blocked_unquoted_name(&manifest.runtime.blocked_unquoted_names, argv) {
+        Some((name, _)) => Err(RunnerError::BlockedUnquotedName { name: name.clone() }),
         None => Ok(()),
     }
 }
@@ -1675,6 +1700,7 @@ async fn exec_checked(request: ExecRequest<'_>, caller: Caller) -> Result<ExecOu
         }
         arg_prefixes_pass(&manifest.runtime.arg_prefixes_blocked_at(None), request.argv)?;
         check_blocked_arg_substrings(manifest, request.argv)?;
+        check_blocked_unquoted_names(manifest, request.argv)?;
         check_blocked_flag_value_suffixes(manifest, request.argv)?;
         flag_values_hold_nothing_blocked(manifest, None, &fixed, &args[pinned..], request.argv)?;
         flag_values_on_their_hosts(manifest, None, &fixed, &args[pinned..], request.argv)?;
@@ -1767,6 +1793,7 @@ async fn exec_checked(request: ExecRequest<'_>, caller: Caller) -> Result<ExecOu
         }
         arg_prefixes_pass(&manifest.runtime.arg_prefixes_blocked_at(None), request.argv)?;
         check_blocked_arg_substrings(manifest, request.argv)?;
+        check_blocked_unquoted_names(manifest, request.argv)?;
         check_blocked_flag_value_suffixes(manifest, request.argv)?;
         flag_values_hold_nothing_blocked(manifest, None, &fixed, rest, request.argv)?;
         flag_values_on_their_hosts(manifest, None, &fixed, rest, request.argv)?;

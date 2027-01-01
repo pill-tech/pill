@@ -3,7 +3,7 @@
   "id": "dev.pill.qpdf",
   "name": "QPDF",
   "display_name": "PDF Split & Merge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -43,6 +43,8 @@
     "mode": "cli",
     "command": "qpdf",
     "run_folder": "thread",
+    "blocked_arg_prefixes": ["@"],
+    "deny_stdin": true,
     "os_support": [
       "macos",
       "linux"

@@ -259,6 +259,10 @@ pub const BLOCKED_ARG_PREFIX_MAX: usize = 32;
 /// schema's `maxLength`.
 pub const BLOCKED_ARG_SUBSTRING_MAX: usize = 64;
 
+/// The longest `runtime.blocked_unquoted_names` entry, in characters: the
+/// schema's `maxLength`.
+pub const BLOCKED_UNQUOTED_NAME_MAX: usize = 64;
+
 /// The longest `runtime.blocked_flag_value_suffixes[].suffix`, in
 /// characters: the schema's `maxLength`.
 pub const BLOCKED_FLAG_VALUE_SUFFIX_MAX: usize = 64;
@@ -1617,6 +1621,13 @@ pub struct IntegrationRuntime {
     /// [`crate::runner::check_blocked_arg_substrings`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_arg_substrings: Vec<String>,
+    /// Names no word of a caller's may hold once the program has taken out
+    /// its own quoting, exact case, where no letter stands before one:
+    /// `["data:", "format_opts"]` for FFmpeg, whose filtergraph reads
+    /// `d\ata:` and `da''ta:` as `data:`, past every substring rule. For a
+    /// `cli` only. See [`crate::runner::check_blocked_unquoted_names`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_unquoted_names: Vec<String>,
     /// Flag values no caller may pass ending in a suffix, any ASCII case,
     /// alone or before a `strip_after` delimiter: `{"flag": "-t", "suffix":
     /// "lua", "strip_after": ["+", "-"]}` for a program that picks what to
@@ -1834,6 +1845,17 @@ pub struct IntegrationRuntime {
     /// server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_tools: Option<TierTools>,
+    /// No call may pipe its own standard input (`integration_exec`'s
+    /// `stdin`), at any level: for a `cli` alone that reads stdin as more
+    /// than data, where text a call pipes in names what no word of the
+    /// call shows (ImageMagick's `mvg:-` and `-script -`, Tesseract's image
+    /// list, Mustang's prompts for a file to write). The hub refuses such a
+    /// call before it reaches the node and the node refuses it again
+    /// (`IntegrationRunSpec::disallow_stdin`, set at every level). Left
+    /// out: `false`. Never with `allow_read_only_stdin: true`. See
+    /// [`Self::deny_stdin`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_stdin: Option<bool>,
     /// Per level, the flags and variables pill pins on a run at that level
     /// (`{"read_only": {"env": {"WACLI_READONLY": "1"}}}` for wacli,
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
@@ -2299,6 +2321,20 @@ impl IntegrationRuntime {
     /// (`allow_input_files`).
     pub fn allow_input_files(&self) -> bool {
         self.allow_input_files.unwrap_or(false)
+    }
+
+    /// Whether every call is refused any standard input, at every level
+    /// (`deny_stdin`).
+    pub fn deny_stdin(&self) -> bool {
+        self.deny_stdin.unwrap_or(false)
+    }
+
+    /// Whether a call at `tier` (none: its level unknown, the lowest) is
+    /// refused any standard input: always under `deny_stdin`, else held to
+    /// read-only unless `allow_read_only_stdin`. The one rule the hub's
+    /// plans follow (`IntegrationRunSpec::disallow_stdin`).
+    pub fn refuses_stdin_at(&self, tier: Option<CapabilityTier>) -> bool {
+        self.deny_stdin() || (tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly) && !self.allow_read_only_stdin())
     }
 
     /// Whether a caller's dotted flags are refused (`block_dotted_flags`).
@@ -6709,6 +6745,7 @@ impl IntegrationManifest {
                     ("blocked_flags", !runtime.blocked_flags.is_empty()),
                     ("blocked_arg_prefixes", !runtime.blocked_arg_prefixes.is_empty()),
                     ("blocked_arg_substrings", !runtime.blocked_arg_substrings.is_empty()),
+                    ("blocked_unquoted_names", !runtime.blocked_unquoted_names.is_empty()),
                     ("tier_blocked_arg_prefixes", !runtime.tier_blocked_arg_prefixes.is_empty()),
                     ("blocked_flag_value_suffixes", !runtime.blocked_flag_value_suffixes.is_empty()),
                     ("blocked_flag_value_substrings", !runtime.blocked_flag_value_substrings.is_empty()),
@@ -6849,6 +6886,15 @@ impl IntegrationManifest {
             }
             unique("runtime.blocked_input_files", &runtime.blocked_input_files, wrong);
         }
+        // No standard input at any level: a CLI's own word, never with the
+        // read-only opt-in it would contradict.
+        if let Some(denied) = runtime.deny_stdin {
+            if runtime.mode != RuntimeMode::Cli {
+                wrong.push("runtime.deny_stdin is for runtime.mode cli alone: an MCP server is never given a call's stdin".into());
+            } else if denied && runtime.allow_read_only_stdin == Some(true) {
+                wrong.push("runtime.deny_stdin refuses stdin at every level, and runtime.allow_read_only_stdin lets a read_only call pipe it: name one".into());
+            }
+        }
         if !runtime.exec_helpers.is_empty() {
             if runtime.mode != RuntimeMode::Cli {
                 wrong.push("runtime.exec_helpers is for runtime.mode cli alone: a helper program a CLI runs as a child when called from elsewhere".into());
@@ -6903,6 +6949,16 @@ impl IntegrationManifest {
             }
         }
         unique("runtime.blocked_arg_substrings", &runtime.blocked_arg_substrings, wrong);
+        if runtime.mode == RuntimeMode::StdioMcp && !runtime.blocked_unquoted_names.is_empty() {
+            wrong.push("runtime.blocked_unquoted_names is for a cli: its caller's words are read per call".into());
+        }
+        for (i, name) in runtime.blocked_unquoted_names.iter().enumerate() {
+            let quoting = |c: char| c.is_whitespace() || matches!(c, '\\' | '\'' | '"');
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic()) || name.chars().count() > BLOCKED_UNQUOTED_NAME_MAX || name.contains(quoting) {
+                wrong.push(format!("runtime.blocked_unquoted_names[{i}] {name:?} is not one name: 1 to {BLOCKED_UNQUOTED_NAME_MAX} characters, starting with a letter, no whitespace, quote or backslash"));
+            }
+        }
+        unique("runtime.blocked_unquoted_names", &runtime.blocked_unquoted_names, wrong);
         self.check_tier_blocked_arg_prefixes(wrong);
         self.check_blocked_flag_value_suffixes(wrong);
         self.check_flag_value_rules(wrong);

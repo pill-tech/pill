@@ -54,7 +54,7 @@ None needed: it has no subcommands, server or updater.
 ## Known gaps and design notes
 
 - Needs `tesseract` and `ghostscript` on the node (system packages; not installed by pill). The setup note says so.
-- `--plugin <module>` loads Python code into the run. `blocked_subcommands` cannot see flags; `runtime.blocked_flags` now refuses it, and the safety notes tell agents never to pass it. An `@file` argument (`ocrmypdf @args.txt ...`) is read by the plugin parser itself, so a `--plugin` inside the file is not seen.
+- `--plugin <module>` loads Python code into the run. `blocked_subcommands` cannot see flags; `runtime.blocked_flags` now refuses it, and the safety notes tell agents never to pass it. An `@file` argument (`ocrmypdf @args.txt ...`) is read by the plugin parser itself, so a `--plugin` inside the file would not be seen: `@` words are refused (below).
 
 ## Blocked flags (`runtime.blocked_flags`)
 
@@ -62,4 +62,4 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 - `--plugin` (global)
 
-Residual: plugins load from a first parser with `fromfile_prefix_chars='@'` (`cli.py`), so `ocrmypdf @args.txt ...` with `--plugin` inside the file loads a plugin without the flag on the command line. `safety_notes` still forbids plugins.
+Closed (package `0.2.1`): plugins load from a first parser with `fromfile_prefix_chars='@'` (`cli.py`), so `ocrmypdf @args.txt ...` with `--plugin` inside the file would load a plugin without the flag on the command line. `runtime.blocked_arg_prefixes: ["@"]` now refuses any word, or a value after `=`, that starts with `@`, for every caller, before OCRmyPDF starts; a file whose name starts with `@` is named `./@name`. Checked against the pinned `17.15.1` in a clean cloud sandbox: `ocrmypdf @rsp` with `--version` in the file prints the version, while `@-` opens a file named `-` (argparse never reads stdin). Regression test: `crates/plugin/tests/response_file_expansion.rs`.

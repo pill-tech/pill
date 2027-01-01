@@ -1881,6 +1881,53 @@ fn input_files_are_a_clis_boolean_and_its_blocked_names() {
     cases.valid("Cloudflare", cloudflare, |_| {});
 }
 
+/// `runtime.deny_stdin` (`itm_01MADT366ZAE6DGBED467BD085`): a boolean for
+/// a CLI alone, never an MCP server's either way, and never `true` beside
+/// `allow_read_only_stdin: true`; the schema and `IntegrationManifest::check`
+/// refuse it alike.
+#[test]
+fn deny_stdin_is_a_clis_boolean_never_beside_the_read_only_opt_in() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("deny_stdin {on}"), template(), |m| m["runtime"]["deny_stdin"] = json!(on));
+        cases.refused(&format!("a remote MCP with deny_stdin {on}"), remote(), |m| m["runtime"]["deny_stdin"] = json!(on), "/runtime/deny_stdin", "false");
+        cases.refused(
+            &format!("a stdio MCP server with deny_stdin {on}"),
+            template(),
+            |m| {
+                m["runtime"]["mode"] = json!("stdio_mcp");
+                m.as_object_mut().unwrap().remove("triggers");
+                m["runtime"]["deny_stdin"] = json!(on);
+            },
+            "/runtime/deny_stdin",
+            "false",
+        );
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("deny_stdin {value}"), template(), |m| m["runtime"]["deny_stdin"] = value.clone(), "/runtime/deny_stdin", "type");
+    }
+    cases.valid("deny_stdin beside a read-only opt-in left off", template(), |m| {
+        m["runtime"]["deny_stdin"] = json!(true);
+        m["runtime"]["allow_read_only_stdin"] = json!(false);
+    });
+    cases.refused(
+        "deny_stdin beside a read-only opt-in",
+        template(),
+        |m| {
+            m["runtime"]["deny_stdin"] = json!(true);
+            m["runtime"]["allow_read_only_stdin"] = json!(true);
+        },
+        "/runtime/allow_read_only_stdin",
+        "const",
+    );
+    for folder in ["ffmpeg", "imagemagick", "mustang", "samtools", "tesseract-ocr"] {
+        let shipped = read_json(&pill_dir().join(format!("plugins/integrations/{folder}/pill-plugin.json")));
+        assert_eq!(shipped["runtime"]["deny_stdin"], json!(true), "{folder}");
+        cases.valid(folder, shipped, |_| {});
+    }
+}
+
 /// `#20329`: `runtime.proxy_max_tier` is a level, only on a cli with a
 /// `tier_subcommands` list (`#26009`: whatever `proxy_allowed` says); the
 /// schema and `IntegrationManifest::check` refuse it alike. (That the
@@ -2557,6 +2604,23 @@ fn blocked_arg_prefixes_are_short_words_and_only_for_a_program() {
     cases.refused("a prefix too long", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!(["x".repeat(33)]), "/runtime/blocked_arg_prefixes/0", "maxLength");
     cases.refused("a prefix twice", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!(["|", "|"]), "/runtime/blocked_arg_prefixes", "uniqueItems");
     cases.refused("value prefixes as one string", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!("|"), "/runtime/blocked_arg_prefixes", "type");
+}
+
+#[test]
+fn blocked_unquoted_names_start_with_a_letter_and_are_only_for_a_cli() {
+    let schema = schema();
+    let field = &schema["$defs"]["runtime"]["properties"]["blocked_unquoted_names"];
+    assert_eq!(field["items"]["maxLength"], pill_plugin::integration::BLOCKED_UNQUOTED_NAME_MAX);
+    let cases = Cases { validator: Validator::new(&schema) };
+    for (what, names) in [("a scheme and an option", json!(["data:", "format_opts"])), ("none", json!([]))] {
+        cases.valid(what, template(), |m| m["runtime"]["blocked_unquoted_names"] = names.clone());
+    }
+    cases.refused("names on a remote MCP", remote(), |m| m["runtime"]["blocked_unquoted_names"] = json!(["data:"]), "/runtime/blocked_unquoted_names", "false");
+    for name in ["", ":x", "-x", "a b", "a\\b", "a'b", "a\"b", "a\t"] {
+        cases.refused(&format!("the name {name:?}"), template(), |m| m["runtime"]["blocked_unquoted_names"] = json!([name]), "/runtime/blocked_unquoted_names/0", "pattern");
+    }
+    cases.refused("a name too long", template(), |m| m["runtime"]["blocked_unquoted_names"] = json!(["x".repeat(65)]), "/runtime/blocked_unquoted_names/0", "maxLength");
+    cases.refused("a name twice", template(), |m| m["runtime"]["blocked_unquoted_names"] = json!(["a", "a"]), "/runtime/blocked_unquoted_names", "uniqueItems");
 }
 
 #[test]

@@ -393,6 +393,11 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     if let Some((rule, substring)) = blocked_flag_value_substring(&value_substrings, &fixed, after, argv) {
         return Err(refused(blocked_flag_value_substring_reason(rule, substring, entry.name())));
     }
+    // A name the program reads once it has taken out its own quoting
+    // (`runtime.blocked_unquoted_names`: FFmpeg's `data:`), at every level.
+    if let Some((name, _)) = pill_proto::integrations_exec::blocked_unquoted_name(&manifest.runtime.blocked_unquoted_names, argv) {
+        return Err(pill_proto::integrations_exec::blocked_unquoted_name_reason(name, entry.name()));
+    }
     let value_hosts = manifest.runtime.flag_value_hosts_at(level);
     if let Some(rule) = flag_value_off_hosts(&value_hosts, &fixed, after, argv) {
         return Err(refused(flag_value_off_hosts_reason(rule, entry.name())));
@@ -438,6 +443,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         blocked_flag_value_substrings: value_substrings,
         flag_value_hosts: value_hosts,
         block_dotted_flags: manifest.runtime.block_dotted_flags(),
+        blocked_unquoted_names: manifest.runtime.blocked_unquoted_names.clone(),
         normalize_blocked_flags: manifest.runtime.normalize_blocked_flags(),
         argparse_clusters: manifest.runtime.argparse_clusters(),
         block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
@@ -460,9 +466,10 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         package_dir: if pinned == 1 || (pinned == 2 && pins_jar(&manifest.runtime.args)) { entry.package_dir.clone() } else { None },
         // An agent's run at read-only (or its level unknown, the lowest)
         // takes no standard input unless its manifest says its read-only
-        // subcommands read it as data: refused here and on the node. The
-        // host's own setup steps are no level's.
-        disallow_stdin: !setup && tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly) && !manifest.runtime.allow_read_only_stdin(),
+        // subcommands read it as data, and none at any level where its
+        // manifest refuses it (`runtime.deny_stdin`): refused here and on
+        // the node. The host's own setup steps are no level's.
+        disallow_stdin: !setup && manifest.runtime.refuses_stdin_at(level),
         // Nor any files, whatever its manifest says of its input; and none
         // at any level unless its manifest lets it be given them: what a
         // tool reads from its working folder can undo every block above.
@@ -488,9 +495,13 @@ pub(super) fn pin_level(entry: &Entry, pins: TierPins, run: &mut IntegrationRunS
     Ok(())
 }
 
-/// Why a call held to read-only is refused its `stdin`
-/// ([`IntegrationRunSpec::disallow_stdin`]): never a byte of what it held.
+/// Why a call is refused its `stdin` ([`IntegrationRunSpec::disallow_stdin`]):
+/// at every level its manifest refuses it (`runtime.deny_stdin`), else held
+/// to read-only. Never a byte of what it held.
 fn read_only_stdin_refused(entry: &Entry) -> String {
+    if entry.manifest.runtime.deny_stdin() {
+        return format!("{} takes no `stdin` at any level: its manifest refuses piped input (`runtime.deny_stdin`), since it would read it as files or commands; run it without `stdin`", entry.name());
+    }
     format!("{} takes no `stdin` at read-only: its manifest lets no read-only call pipe input (`runtime.allow_read_only_stdin`); run it without `stdin`, or at a higher level", entry.name())
 }
 
@@ -505,6 +516,14 @@ pub(super) fn stdin_check(entry: &Entry, run: &IntegrationRunSpec, stdin: Option
         return Err(read_only_stdin_refused(entry));
     }
     pill_proto::agent_browser::blocked_in_batch(run, stdin.map(str::as_bytes)).map_or(Ok(()), Err)
+}
+
+/// [`stdin_check`] for a call [`proxy_granted`] may have held down from its
+/// grant (`given`) to `granted`: a refusal of that level says so
+/// ([`proxy_clamp_said`]), and one of every level (`runtime.deny_stdin`) does
+/// not, since the call is refused on the machine that keeps it too.
+pub(super) fn stdin_check_held(entry: &Entry, run: &IntegrationRunSpec, stdin: Option<&str>, given: CapabilityTier, granted: CapabilityTier) -> Result<(), String> {
+    stdin_check(entry, run, stdin).map_err(|why| if entry.manifest.runtime.deny_stdin() { why } else { proxy_clamp_said(entry, given, granted, why) })
 }
 
 /// A call's `input_files` held to its run before one of them is read: none,
