@@ -133,6 +133,11 @@ async fn asking_tells_of_no_card_its_thread_may_not_know_of() {
         // The store itself not read says so of every name alike: of one kept
         // from it, one of other work, one that is no card and one not kept.
         db.execute_batch("ALTER TABLE secret_meta RENAME COLUMN kind TO kind_away").unwrap();
+        // The first read after the table changed fails as it runs, each later
+        // one as it is prepared, which SQLite words apart whatever the name:
+        // so one not kept is asked for first, and the rest are compared.
+        let first = refusal(&mut agent, "NO_SUCH");
+        assert!(first.contains("not read just now"), "hidden {hidden}: {first}");
         let refused = ["TRAVEL_CARD", "THEIR_CARD", "GH_LOGIN", "NO_SUCH"].map(|card| refusal(&mut agent, card));
         db.execute_batch("ALTER TABLE secret_meta RENAME COLUMN kind_away TO kind").unwrap();
         assert!(refused[0].contains("not read just now") && refused.iter().all(|why| *why == refused[0]), "hidden {hidden}: {refused:?}");
