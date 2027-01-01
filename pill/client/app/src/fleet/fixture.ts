@@ -85,6 +85,8 @@ export interface FixtureOptions {
   wave?: number;
   /** The hub refuses every command, in its own words. */
   refuse?: string;
+  /** Commands go to the hub itself, on the line there is: for what a press comes to with none. */
+  toHub?: boolean;
   /** Nodes the copy holds (their ids and names): the first nodes of the fleet are these. */
   known?: Array<{ node: string; name: string }>;
   /**
@@ -440,7 +442,7 @@ export function install(given: FixtureOptions = {}): void {
     return new Promise((ok, no) => void out.push((fail) => (fail ? no(new Error("the hub refused")) : ok(said))));
   };
   const refused = (): Promise<FleetStatus> => Promise.reject(new Error("the hub refused"));
-  setFixture({ ws, status: opts.failStatus ? refused : opts.holdStatus ? asked : status, act, check });
+  setFixture({ ws, status: opts.failStatus ? refused : opts.holdStatus ? asked : status, ...(opts.toHub ? {} : { act }), check });
 }
 
 /** The `fleet.status` reads held back (`holdStatus`) and not answered yet, oldest first. */

@@ -78,14 +78,14 @@ export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase
 const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "tts.set_config", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
 
 /**
- * Commands that mean what they say only as they are pressed: the desktop app that runs the hub updated, restarted into
- * its update, or its restart called off, by its owner on another screen. One is sent on the line there is, or one that
- * comes within a moment (`ONLY_NOW_FOR`), and never again: not on a later line, nor after a reload. Come hours late a
- * Restart would stop whatever runs by then with nobody watching, and a Cancel would be of no use. It is answered as a
- * read is: `offline` when it never went, `the line dropped` when it went and its answer was lost, so the screen that
- * pressed it can say so.
+ * Commands that mean what they say only as they are pressed: an update of the hub and its machines started; the desktop
+ * app that runs the hub updated, restarted into its update, or its restart called off, by its owner on another screen.
+ * One is sent on the line there is, or one that comes within a moment (`ONLY_NOW_FOR`), and never again: not on a later
+ * line, nor after a reload. Come hours late an Update or a Restart would stop whatever runs by then with nobody
+ * watching, and a Cancel would be of no use. It is answered as a read is: `offline` when it never went, `the line
+ * dropped` when it went and its answer was lost, so the screen that pressed it can say so.
  */
-const ONLY_NOW: readonly string[] = ["fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
+const ONLY_NOW: readonly string[] = ["fleet.update_start", "fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
 export const onlyNow = (name: string): boolean => ONLY_NOW.includes(name);
 
 /**

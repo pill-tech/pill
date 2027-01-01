@@ -148,7 +148,7 @@ export function stopLine(g: Stop): string {
 }
 
 /** How long a confirm checks what stops before it says it could not, and lets the action be pressed all the same. */
-export const CHECK_MS = 5_000;
+const CHECK_MS = 5_000;
 
 /**
  * A confirm's list of what stops: a row a kind with how many; wakes as one line; else "Nothing else stops.". One region,
@@ -268,10 +268,17 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
     setAgain((n) => n + 1);
     retryLine();
   };
-  const stops = (): Stops | undefined => (props.stops?.busy && late() ? { groups: null, fail: t("fleet.overlay.couldntCheckStops"), retry } : props.stops);
-  // "Try again" goes as it is pressed, or as the answer comes: focus it had goes to Cancel, never out of the window.
-  const failed = createMemo(() => !!stops()?.fail);
-  createEffect(failed, (now) => {
+  // One fault at a time: why the action was refused is said in the failed check's own line, in its place and its region,
+  // without "Try again": the action itself is pressed again.
+  const stops = (): Stops | undefined => {
+    const said: Stops | undefined = props.stops?.busy && late() ? { groups: null, fail: t("fleet.overlay.couldntCheckStops"), retry } : props.stops;
+    return props.why && said?.fail && !said.busy ? { groups: null, fail: props.why } : said;
+  };
+  const whySaid = () => !!props.why && stops()?.fail === props.why;
+  // "Try again" goes as it is pressed, as the answer comes, or as a refusal takes its line: focus it had goes to Cancel,
+  // never out of the window.
+  const retries = createMemo(() => !!stops()?.retry);
+  createEffect(retries, (now) => {
     if (!now && win?.isConnected && !win.contains(document.activeElement)) cancel?.focus({ preventScroll: true });
   });
   // Inside `Show`, as the drawer is.
@@ -314,7 +321,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
               />
             </label>
           </Show>
-          <Show when={props.why}>
+          <Show when={props.why && !whySaid()}>
             <p class="q why" role="alert">
               {props.why}
             </p>

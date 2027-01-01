@@ -275,8 +275,8 @@ export interface Fixture {
   ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate; auto_update_schedule?: AutoUpdateSchedule; auto_update_download?: boolean; desktop_update?: Record<string, unknown> };
   /** `fleet.status`, as the hub would answer it now; a promise when the stand-in holds its answers back. */
   status(): FleetStatus | Promise<FleetStatus>;
-  /** A command applied to the stand-in: its answer. */
-  act(name: FleetCommand, args: Record<string, unknown>): { ok: true } | { ok: false; reason: string };
+  /** A command applied to the stand-in: its answer. Left out, commands go to the hub as the app's own do. */
+  act?(name: FleetCommand, args: Record<string, unknown>): { ok: true } | { ok: false; reason: string };
   /** `fleet.check` on the stand-in: what its look found. Throws as the hub refusing would. */
   check?(): Promise<FleetCheck>;
 }
@@ -354,7 +354,7 @@ export async function checkNow(): Promise<FleetCheck> {
 /** A rollout command: to the stand-in, else the hub. Its refusal in the hub's words. */
 export async function act(name: FleetCommand, args: Record<string, unknown> = {}): Promise<{ ok: true } | { ok: false; reason: string }> {
   const f = fixture();
-  if (f) {
+  if (f?.act) {
     sent.push({ name, args: JSON.parse(JSON.stringify(args)) });
     const out = f.act(name, args);
     touched();

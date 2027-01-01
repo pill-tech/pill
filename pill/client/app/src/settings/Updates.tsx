@@ -842,7 +842,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     setWhy("");
     try {
       const out = await act(name, args);
-      if (!out.ok) setWhy(hubUpdating() || lineDown(out.reason) ? "" : refusal(out.reason, fallback));
+      // An update is not kept for a later line (`onlyNow`, @pill/sync): with none, the press came to nothing, and is said to.
+      if (!out.ok) setWhy(hubUpdating() ? "" : lineDown(out.reason) ? t("shell.refusal.hub") : refusal(out.reason, fallback));
       else void fetchNow();
       return out.ok;
     } finally {
@@ -1020,6 +1021,12 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       toast(t("settings.updates.updateStarted"));
     }
   };
+  // One that went and whose answer was lost with the line may have started all the same: once the update is under way,
+  // there is nothing left to ask.
+  createEffect(
+    () => live(rollout()),
+    (now, was) => void (now && was === false && (asking() === "start" || asking() === "machines") && (setAsking(""), setWhy(""))),
+  );
   // Asks first unless the hub says outright it interrupts nothing: a hub that does not say is read as interrupting.
   const update = (a: UpdateAvailable) => (a.interrupts_threads !== false ? setAsking("start") : void start());
   // On a hub the desktop app updates, the machines alone.
@@ -1552,7 +1559,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             </LSection>
           )}
         </Show>
-        <Why why={why()} />
+        {/* Said once: in the confirm that asked, while it is up (`why` below), and here once there is none. */}
+        <Why why={["start", "machines", "cancel"].includes(asking()) ? "" : why()} />
 
         <Show when={showNodes(rollout(), available()) && st()?.nodes.length}>
           <LSection find="Machines" name={t("settingsInline.updates.machines3")} id={sectionId} note={picked().length < nodes().length || picked().length > NODE_ROWS_MOST ? <span class="num">{t("settings.updates.of", { n: drawn().length, n2: nodes().length })}</span> : undefined}>
