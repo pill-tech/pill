@@ -2704,6 +2704,82 @@ async fn a_forges_profile_leaves_nothing_on_the_machine_it_is_moved_off() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A forge's connection with no profile moved to another machine: the token it
+/// kept on the one it left is wiped as it moves, and moved back it finds
+/// nothing. Not where a profile pinned to that machine has its slug by now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_own_use_leaves_nothing_on_the_machine_it_is_moved_off() {
+    let (dir, hub, actor, node) = connected_hub("used-forge-own").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+    let connection = connection_of(&hub).await;
+    let own = Planned::Connection(connection.clone());
+    let place = |node: &NodeId| (node.clone(), "github".to_owned(), DEFAULT_PROFILE.to_owned());
+    let to = |node: &NodeId| json!({ "name": "integration.update", "args": { "connection": connection, "default_node": node } });
+    let files = hub.way.files().unwrap().clone();
+    signs_in_planned(&hub, &node, &own, "secret-P").await.unwrap();
+    // Set up where it is moved to before it is: that stays.
+    signs_in_planned(&hub, &attic, &Planned::Elsewhere(connection.clone()), "secret-P2").await.unwrap();
+    on_the_way_in(&hub, &actor, "move", to(&attic)).await;
+    until_so("the wipe where it was", || left.kept("github", DEFAULT_PROFILE).is_none()).await;
+    until_so("its end", || !files.wipe_pending(&place(&node))).await;
+    assert_eq!(runs_planned(&hub, &attic, &own).await.ok().as_deref(), Some("secret-P2"));
+    on_the_way_in(&hub, &actor, "back", to(&node)).await;
+    until_so("the wipe where it was since", || now.kept("github", DEFAULT_PROFILE).is_none()).await;
+    assert_eq!(runs_planned(&hub, &node, &own).await.ok().as_deref(), Some("nothing"));
+
+    signs_in_planned(&hub, &node, &own, "secret-Q").await.unwrap();
+    let row = add_slugged(&hub, &actor, "add", DEFAULT_PROFILE).await;
+    send_wiped(&hub, &actor, "pin", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+    let (command, used) = (serde_json::from_value::<Command>(to(&attic)).unwrap(), files.used_places());
+    assert!(used.contains(&used_places::Used::of(&place(&node), connection.as_str())), "the premise");
+    assert!(hub.record.read(move |store| wipe_targets(store, &command, &used)).await.unwrap().is_empty(), "the profile's by now");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Web Browser with no profile, its default machine changed or cleared: what it
+/// kept on that one, and on one its owner set it up on besides, is there still,
+/// for it to be moved back to, though the hub starts again. Disconnected, it is
+/// wiped off both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_connections_own_use_is_wiped_wherever_it_was_as_it_is_disconnected() {
+    const BROWSER: &str = "agent-browser";
+    for cleared in [false, true] {
+        let (dir, hub, actor, node) = connected_hub(&format!("used-own-moved-{cleared}")).await;
+        let attic = another_machine(&hub, &actor).await;
+        let pair = json!({ "name": "node.pair", "args": { "name": "Cellar", "public_key": format!("sha256:{}", "3c".repeat(32)) } });
+        let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, "pair-cellar", pair).await else { panic!("no machine") };
+        let cellar: NodeId = row.id.parse().unwrap();
+        send_wiped(&hub, &actor, "connect-browser", json!({ "name": "integration.connect", "args": { "integration_id": BROWSER, "default_node": node } })).await;
+        let id = hub.record.read(|store| store.integration_connection_of(BROWSER)).await.unwrap().unwrap().id;
+        let (left, beside) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        for (on, planned) in [(&node, Planned::Connection(id.clone())), (&attic, Planned::Elsewhere(id.clone()))] {
+            let secrets = pill_proto::integrations_exec::SecretMap([("BROWSER_USE_API_KEY".to_owned(), "secret-P".to_owned())].into());
+            let op = IntegrationOp::ProfileSecretSet { integration_id: BROWSER.into(), profile: DEFAULT_PROFILE.into(), secrets, forge_hosts: Vec::new() };
+            hub.way.files().unwrap().integration_planned(on, &planned, op, KEEPS_WAIT).await.unwrap();
+        }
+        let kept = || [&left, &beside].map(|machine| machine.kept(BROWSER, DEFAULT_PROFILE).is_some());
+        let change = match cleared {
+            true => json!({ "connection": id, "clear": ["default_node"] }),
+            false => json!({ "connection": id, "default_node": cellar }),
+        };
+        on_the_way_in(&hub, &actor, "move", json!({ "name": "integration.update", "args": change })).await;
+
+        let hub = started_again(hub, &dir).await;
+        let files = hub.way.files().unwrap().clone();
+        assert!(!files.wipes_pending_of(&node, BROWSER) && !files.wipes_pending_of(&attic, BROWSER), "cleared: {cleared}");
+        left.back(&hub, &node, 2);
+        beside.back(&hub, &attic, 2);
+        assert_eq!(kept(), [true, true], "cleared: {cleared}");
+        on_the_way_in(&hub, &actor, "disconnect", json!({ "name": "integration.disconnect", "args": { "connection": id } })).await;
+        until_so("the wipe wherever it was", || kept() == [false, false]).await;
+        until_so("their end", || files.used_places().iter().all(|used| used.integration != BROWSER)).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// The machine of the Git account it is on moved, by its owner or by his yes
 /// to a thread's ask: its profile goes there with it, and what that kept on
 /// the one it left is wiped, as by a move of its own.

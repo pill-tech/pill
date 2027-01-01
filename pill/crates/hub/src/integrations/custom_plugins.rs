@@ -1179,8 +1179,11 @@ pub struct WipeTarget {
 /// A forge's profile moved to another machine, by itself, as its connection is
 /// or as the Git account it is on is (`git_account.update`), leaves all but
 /// that one: the Git token it kept goes with it nowhere, and is not left for
-/// whatever has that slug there next. Any other integration's is there still,
-/// for it to be moved back to.
+/// whatever has that slug there next. So does what a forge's connection kept
+/// with no profile, as it is moved. Any other integration's is there still,
+/// for it to be moved back to: a browser open on the machine it left too, which
+/// ends by itself. Disconnected, it is wiped off each of them. A connection that
+/// names no machine any more is used on any, and leaves none.
 ///
 /// Another integration's profile or connection that does not read is no error
 /// here: neither leaves anything by it. One of its own is, never nothing left.
@@ -1219,10 +1222,14 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
         }
         Command::IntegrationUpdate(update) => {
             let Some(connection) = store.find::<IntegrationConnectionRow>(update.connection.as_str())?.filter(|c| git_token_kept(&c.integration_id)) else { return Ok(Vec::new()) };
-            // With no machine named, its profiles are used on any.
+            // With no machine named, it and its profiles are used on any.
             let Some(to) = update.default_node.clone().filter(|to| connection.default_node_id.as_ref() != Some(to)) else { return Ok(Vec::new()) };
             stays_on = Some(to);
-            (None, store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|row| row.node_id.is_none()).collect())
+            let profiles = store.integration_profiles_of(&connection.integration_id)?;
+            // What is under a slug some profile has is that one's by now, which
+            // may be pinned to the machine left.
+            let own = !profiles.iter().any(|row| row.slug == DEFAULT_PROFILE);
+            (own.then_some(connection), profiles.into_iter().filter(|row| row.node_id.is_none()).collect())
         }
         Command::GitAccountRemove(remove) => (None, store.all::<IntegrationProfileRow>()?.into_iter().filter(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&remove.git_account)).collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
@@ -1251,8 +1258,12 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
         }
     }
     if let Some(connection) = &connection {
-        let alert_assistant = profiles.is_empty() && told_of_connection(store, connection);
-        targets.extend(own_wipe_target(connection, alert_assistant));
+        let alone = store.integration_profiles_of(&connection.integration_id)?.is_empty();
+        let alert_assistant = alone && told_of_connection(store, connection);
+        // One only moved that has profiles left just what it was used for.
+        if alone || stays_on.is_none() {
+            targets.extend(own_wipe_target(connection, alert_assistant));
+        }
         for used in used.iter().filter(|used| used.by == connection.id.as_str()) {
             targets.push(WipeTarget { integration_id: used.integration.clone(), profile: used.slug.clone(), node: used.node.clone(), id: used.by.clone(), at: None, alert_assistant });
         }
@@ -1587,8 +1598,8 @@ fn removal_wipe(way: &WayIn, files: &crate::files::Files, target: WipeTarget, tu
     (wipe, Some(Removal { turn, number }))
 }
 
-/// What a profile's new slug leaves under its old one, or a forge's profile on
-/// the machine it is moved off ([`wipe_targets`]), read before the record is
+/// What a profile's new slug leaves under its old one, or a forge's profile, or
+/// its connection with none, on the machine it is moved off ([`wipe_targets`]), read before the record is
 /// told of it, and noted as used there. An order of
 /// another's under that slug has it wiped first by itself, from the moment the
 /// record says so ([`crate::files::Files::may_go`]). An error where the record

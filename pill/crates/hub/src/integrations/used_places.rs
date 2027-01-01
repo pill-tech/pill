@@ -181,6 +181,11 @@ impl UsedPlaces {
 /// [`UsedPlaces::owe`] alone: a hub that stopped between the move and that would
 /// leave the sign-in there, known to nobody. With no machine named it is used on
 /// any, and has left none.
+///
+/// A forge's connection's own use is wiped as it moves too, but is not told from
+/// where that is now: its owner may have set it up on another machine before
+/// moving it there. Were the hub to stop right between the two, what it left
+/// stays listed, and is wiped as it is next moved or disconnected.
 pub(crate) fn owed(store: &SqliteStore, used: &Used) -> Result<bool, StoreError> {
     if let Some(row) = store.find::<IntegrationProfileRow>(&used.by)? {
         if row.slug != used.slug {
