@@ -152,10 +152,13 @@ impl World {
         }
     }
 
-    /// Tells the hub's runner `msg`, and waits until it is done with it.
+    /// Tells the hub's runner `msg`, and waits until it is done with it and
+    /// what it left to the record's writer, waiting for none of it
+    /// ([`crate::record::Record::hub_detached`]), is written.
     async fn tell(&self, msg: Msg) {
         self.hub.runner.send(msg).unwrap_or_else(|_| panic!("the runner takes messages"));
         self.hub.settle().await;
+        self.hub.record.barrier().await;
     }
 
     /// The thread's first turn, run to its end on `line`.
