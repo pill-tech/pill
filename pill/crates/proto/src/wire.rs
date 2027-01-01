@@ -8668,8 +8668,15 @@ pub const GIT_CHECKPOINT_OMITTED_MOST: usize = 256;
 /// alone, and the hub says to update it for more.
 pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
 
-/// The largest handoff bundle: 32 MiB.
-pub const GIT_HANDOFF_BUNDLE_MOST: u64 = 32 << 20;
+/// The largest handoff bundle: 1 GiB (1024 MiB), so a commit of large
+/// binaries that no pack makes smaller is still carried. It moves in pieces
+/// of at most [`ATTACHMENT_PIECE_MOST`], as a small one does; a node from
+/// before holds itself to the 32 MiB it was built with, and says so.
+pub const GIT_HANDOFF_BUNDLE_MOST: u64 = 1024 << 20;
+/// The largest file a node from before [`GIT_HANDOFF_BUNDLE_MOST`] was
+/// raised takes staged as [`GitStageKind::Bundle`]: 32 MiB. It takes a
+/// larger one as [`GitStageKind::BridgePack`], and opens either the same.
+pub const GIT_HANDOFF_LEGACY_BUNDLE_MOST: u64 = 32 << 20;
 /// The largest bridge the hub sends in one pack: 128 MiB. Past it, a node
 /// with [`GIT_BRIDGE_MULTIPACK_FEATURE`] is sent several, split at this size.
 pub const GIT_HANDOFF_BRIDGE_MOST: u64 = 128 << 20;

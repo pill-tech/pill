@@ -11,7 +11,7 @@ use pill_git_handoff::{
     bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgeLimits, BridgePackFile, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
     DELETE_BATCH_MOST, DROPPED_PIN_TTL, UNSHALLOW_COMMITS_MOST, ZERO_OID,
 };
-use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST};
+use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST};
 
 /// A folder removed when the test ends.
 struct Dir(PathBuf);
@@ -348,6 +348,41 @@ fn a_handoff_more_than_a_mebibyte_travels_whole() {
     let refused = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: None, max_bytes: 1 << 20, skip_dirty: false, out: &small }).unwrap_err();
     assert!(refused.contains("past the 1 MiB"), "{refused}");
     assert!(!small.exists());
+}
+
+/// A large file changed a little goes as a delta, in a bundle that may be
+/// large as in one an older hub or a checkpoint takes. Of a branch and of a
+/// detached commit alike.
+#[test]
+fn a_large_file_changed_a_little_stays_small_in_a_bundle_of_either_limit() {
+    let tmp = Dir::new("large-file");
+    let (_, dev, _) = origin(&tmp);
+    let mut seed = 0x2545f4914f6cdd1du64;
+    let mut body: Vec<u8> = (0..(33 << 20) / 8)
+        .flat_map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()
+        })
+        .collect();
+    let keep = |body: &[u8], message: &str| {
+        std::fs::write(dev.join("frozen.bin"), body).unwrap();
+        sh(&dev, &["add", "--", "frozen.bin"]);
+        sh(&dev, &["commit", "-q", "-m", message]);
+        sh(&dev, &["rev-parse", "HEAD"])
+    };
+    let base = keep(&body, "Frozen");
+    body[1 << 20] ^= 1;
+    let head = keep(&body, "Frozen again");
+    let git = Git::default();
+    for commit in [None, Some(head.as_str())] {
+        for max_bytes in [GIT_HANDOFF_LEGACY_BUNDLE_MOST, GIT_HANDOFF_BUNDLE_MOST] {
+            let out = tmp.at("large.bundle");
+            let bytes = git.export(&ExportRequest { folder: &dev, branch: Some("main"), commit, base: Some(&base), max_bytes, skip_dirty: false, out: &out }).unwrap().bundle_bytes;
+            assert!(bytes < 1 << 20, "{commit:?} of at most {max_bytes}: {bytes}");
+        }
+    }
 }
 
 #[test]

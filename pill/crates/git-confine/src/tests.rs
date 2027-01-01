@@ -334,6 +334,13 @@ fn a_setting_a_caller_gives_is_one_known_to_be_harmless() {
     }
     // A bundle of the caller's own, for the `fetch` it is given to alone.
     assert!(guard("protocol.file.allow=always", "fetch").is_ok() && guard("protocol.ext.allow=always", "fetch").is_err());
+    // How many files a bundle compares each with: digits alone, and for no other command.
+    for set in ["pack.window=1", "Pack.Window=10"] {
+        assert!(guard(set, "bundle").is_ok() && guard(set, "status").is_err() && guard(set, "fetch").is_err(), "{set}");
+    }
+    for set in ["pack.window", "pack.window=", "pack.window=k", "pack.window=1k", "pack.window=/x", "pack.window=-1", "pack.window= 1", "pack.window=1 /x", "pack.x.window=1", "pack.windowMemory=1", "core.bigFileThreshold=32m"] {
+        assert!(guard(set, "bundle").is_err(), "{set}");
+    }
     // Each `-c`, and no other option's value for one.
     assert!(guarded(&["-c", "gc.auto=0", "-c", "core.sshCommand=/x", "fetch"], 4).is_err());
     assert!(guarded(&["--attr-source", "-c", "-c", "core.sshCommand=/x", "fetch"], 4).is_err());

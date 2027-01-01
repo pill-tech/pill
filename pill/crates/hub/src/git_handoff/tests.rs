@@ -353,6 +353,151 @@ fn handoffs_past_their_fourteen_days_are_swept_with_their_bundles() {
     assert!(again.get("prj_a", "gho_new", now).unwrap().is_some());
 }
 
+/// Every kept handoff's id, past its time or not, in the order kept.
+fn kept_ids(store: &Store) -> Vec<String> {
+    store.db().prepare("SELECT id FROM git_handoffs ORDER BY rowid").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// Past its budget the store lets go of what is past its time first, then
+/// published handoffs pushed to origin, then the other published ones, and
+/// the hub's own checkpoints last, the oldest first in each: row and bundle
+/// both, never the one just kept, never the ledger.
+#[test]
+fn a_store_past_its_budget_lets_go_of_expired_then_pushed_then_unpushed_then_auto() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let made = |id: &str, at: i64, auto: bool| Handoff { bundle_bytes: 10, auto, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+    // Each tier's are newer than every one of the tier after it, so age
+    // alone would take them in the other order.
+    keep(&store, &tmp, &made("gho_kept", 50, false));
+    keep(&store, &tmp, &made("gho_auto_new", 200, true));
+    keep(&store, &tmp, &made("gho_auto_old", 100, true));
+    keep(&store, &tmp, &made("gho_unpushed_1", 1_000, false));
+    keep(&store, &tmp, &made("gho_unpushed_2", 1_000, false));
+    keep(&store, &tmp, &made("gho_pushed_new", 3_000, false));
+    keep(&store, &tmp, &made("gho_pushed_old", 2_000, false));
+    keep(&store, &tmp, &Handoff { expires_at: 4_500, ..made("gho_expired_auto", 4_000, true) });
+    let push = |id: &str, project: &str, handoff: &str, new: &str| PushRecord {
+        id: id.into(),
+        project: project.into(),
+        thread: "thr_01JD0000000000000000000009".into(),
+        parent: None,
+        item: None,
+        handoff: handoff.into(),
+        repo: "https://github.com/o/r".into(),
+        remote_ref: format!("refs/heads/wip/{id}"),
+        old: None,
+        new: new.into(),
+        at: 3_500,
+        any_branch: Some(false),
+        pusher_seen: false,
+        item_seen: false,
+    };
+    let sha = "1".repeat(40);
+    let pushes = [
+        push("ghp_1", "prj_a", "gho_pushed_old", &sha),
+        push("ghp_2", "prj_a", "gho_pushed_new", &sha),
+        // Pushed too, so deleted from origin: still pushed.
+        push("ghp_3", "prj_a", "gho_pushed_new", ZERO_OID),
+        // None of these is a push of a published handoff of this project: a
+        // deletion alone, another project's, a checkpoint's.
+        push("ghp_4", "prj_a", "gho_unpushed_2", ZERO_OID),
+        push("ghp_5", "prj_b", "gho_unpushed_2", &sha),
+        push("ghp_6", "prj_a", "gho_auto_new", &sha),
+    ];
+    for push in &pushes {
+        store.record_push(push).unwrap();
+    }
+    let now = 5_000;
+    let mut left = kept_ids(&store);
+    // At its budget, nothing goes.
+    assert_eq!(store.enforce_budget("gho_kept", now, 80).unwrap(), 0);
+    assert_eq!(kept_ids(&store), left);
+    // Over it, one goes, and each next in its turn.
+    for (budget, gone) in [(79, "gho_expired_auto"), (69, "gho_pushed_old"), (50, "gho_pushed_new"), (49, "gho_unpushed_1"), (30, "gho_unpushed_2"), (29, "gho_auto_old"), (10, "gho_auto_new")] {
+        assert!(store.bundle_path("prj_a", gone).exists(), "{gone}");
+        assert_eq!(store.enforce_budget("gho_kept", now, budget).unwrap(), 1, "{gone}");
+        left.retain(|id| id != gone);
+        assert_eq!(kept_ids(&store), left, "{gone}");
+        assert!(!store.bundle_path("prj_a", gone).exists(), "{gone}'s bundle goes with its row");
+    }
+    // Alone and still over: the one just kept stays.
+    assert_eq!(store.enforce_budget("gho_kept", now, 5).unwrap(), 0);
+    assert_eq!(kept_ids(&store), ["gho_kept"]);
+    assert!(store.bundle_path("prj_a", "gho_kept").exists());
+    // Who pushed what is still known, its handoff gone or not.
+    for push in &pushes {
+        assert_eq!(store.last_push(&push.project, &push.repo, &push.remote_ref).unwrap().as_ref(), Some(push));
+    }
+    // Whether each was pushed is looked up, never the whole ledger read.
+    let db = store.db();
+    let plan: Vec<String> = db
+        .prepare("EXPLAIN QUERY PLAN SELECT id FROM git_handoffs ORDER BY EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?1)")
+        .unwrap()
+        .query_map([ZERO_OID], |row| row.get(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(plan.iter().any(|step| step.contains("git_handoff_pushes_handoff")), "{plan:?}");
+}
+
+/// Room that cannot be made never fails the handoff just kept: its row and
+/// bundle stay, as does what should have gone. A sweep says so.
+#[test]
+fn a_handoff_is_kept_though_no_room_can_be_made() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+    keep(&store, &tmp, &made("gho_old", STORE_BUDGET_BYTES, 1_000));
+    store.db().execute_batch("CREATE TRIGGER no_room BEFORE DELETE ON git_handoffs BEGIN SELECT RAISE(ABORT, 'no room'); END").unwrap();
+    // `keep` asserts that it was.
+    keep(&store, &tmp, &made("gho_new", 3, 2_000));
+    assert_eq!(kept_ids(&store), ["gho_old", "gho_new"]);
+    assert_eq!(std::fs::read(store.bundle_path("prj_a", "gho_new")).unwrap(), b"abc");
+    assert!(store.bundle_path("prj_a", "gho_old").exists(), "its row stays, so its bundle does");
+    let why = store.sweep(3_000).unwrap_err();
+    assert!(why.contains("no room"), "{why}");
+    // Room can be made again: the next sweep does.
+    store.db().execute_batch("DROP TRIGGER no_room").unwrap();
+    assert_eq!(store.sweep(3_000).unwrap(), 1);
+    assert_eq!(kept_ids(&store), ["gho_new"]);
+    assert!(!store.bundle_path("prj_a", "gho_old").exists());
+}
+
+/// Several go at once when one is not enough, no more than are needed.
+#[test]
+fn a_budget_takes_no_more_than_it_needs() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    for n in 1..=5 {
+        keep(&store, &tmp, &Handoff { bundle_bytes: 10, ..handoff(&format!("gho_{n}"), "prj_a", "feat/x", &"1".repeat(40), n) });
+    }
+    assert_eq!(store.enforce_budget("", 10, 25).unwrap(), 3);
+    assert_eq!(kept_ids(&store), ["gho_4", "gho_5"]);
+}
+
+/// The store is held to its budget as each handoff is kept, and as it is
+/// swept.
+#[test]
+fn keeping_and_sweeping_hold_the_store_to_its_budget() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+    keep(&store, &tmp, &made("gho_1", STORE_BUDGET_BYTES / 2, 1_000));
+    keep(&store, &tmp, &made("gho_2", STORE_BUDGET_BYTES / 2, 2_000));
+    assert_eq!(kept_ids(&store), ["gho_1", "gho_2"], "at its budget, both stay");
+    // The one just kept stays, though it is said to be the oldest.
+    keep(&store, &tmp, &made("gho_3", 1, 500));
+    assert_eq!(kept_ids(&store), ["gho_2", "gho_3"]);
+    assert!(!store.bundle_path("prj_a", "gho_1").exists());
+    // Swept: nothing over, nothing goes; over, the oldest does.
+    assert_eq!(store.sweep(3_000).unwrap(), 0);
+    store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id = 'gho_2'", [STORE_BUDGET_BYTES as i64]).unwrap();
+    assert_eq!(store.sweep(3_000).unwrap(), 1);
+    assert_eq!(kept_ids(&store), ["gho_2"]);
+    assert!(!store.bundle_path("prj_a", "gho_3").exists());
+}
+
 #[test]
 fn addresses_compare_without_keys_case_or_suffix() {
     assert_eq!(normal_url("https://bot:ghp_x@GitHub.com/Org/Repo.git/"), "https://github.com/Org/Repo");
@@ -446,7 +591,122 @@ async fn more_than_a_mebibyte_is_read_and_sent_in_pieces_of_at_most_one() {
     assert!(why.contains("changed"), "{why}");
     // Past the limit, nothing is asked.
     let why = read_pieces(|order| node.answer(order), "gh-token", GIT_HANDOFF_BUNDLE_MOST + 1, &tmp.0.join("huge.bundle")).await.unwrap_err();
-    assert!(why.contains("at most"), "{why}");
+    assert!(why.contains("at most 1024 MiB"), "{why}");
+    assert_eq!(node.asked.load(Ordering::Relaxed), before);
+    assert!(!tmp.0.join("huge.bundle").exists());
+}
+
+/// A node whose pieces take a while, a later one often answered before an
+/// earlier: how many were asked, and how many were on the way at once.
+#[derive(Default)]
+struct SlowNode {
+    export: Vec<u8>,
+    asked: AtomicUsize,
+    done: AtomicUsize,
+    in_flight: AtomicUsize,
+    most_in_flight: AtomicUsize,
+    /// The offset of each piece that had the bundle let go.
+    released: Mutex<Vec<u64>>,
+    /// Answers the piece at this offset one byte short.
+    short_at: Option<u64>,
+    /// Answers the piece at this offset one byte long.
+    long_at: Option<u64>,
+}
+
+impl SlowNode {
+    async fn answer(&self, order: HubFrame) -> Result<NodeFrame, String> {
+        let HubFrame::GitBundleReadPiece(o) = order else { panic!("not a piece: {order:?}") };
+        assert!((1..=ATTACHMENT_PIECE_MOST).contains(&o.length), "a piece is 1 byte to 1 MiB");
+        let nth = self.asked.fetch_add(1, Ordering::SeqCst);
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_in_flight.fetch_max(now, Ordering::SeqCst);
+        if o.release {
+            assert_eq!((now, self.done.load(Ordering::SeqCst)), (1, nth), "the bundle is let go only once every other piece has come");
+            self.released.lock().unwrap().push(o.offset);
+        }
+        for _ in 0..(READ_PIECES_WINDOW - nth % READ_PIECES_WINDOW) * 3 {
+            tokio::task::yield_now().await;
+        }
+        let mut bytes = self.export[o.offset as usize..(o.offset + o.length) as usize].to_vec();
+        if self.short_at == Some(o.offset) {
+            bytes.pop();
+        }
+        if self.long_at == Some(o.offset) {
+            bytes.push(0);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.done.fetch_add(1, Ordering::SeqCst);
+        Ok(NodeFrame::GitBundlePiece(GitBundlePiece { id: o.id, offset: o.offset, size: self.export.len() as u64, base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)), error: None }))
+    }
+}
+
+/// A bundle past the 32 MiB a handoff once held to is read whole, several
+/// pieces on the way at once and never more than the window, each asked for
+/// once, and let go with its last, alone.
+#[tokio::test]
+async fn a_large_bundles_pieces_come_several_at_once_and_its_last_alone() {
+    let tmp = Tmp::new();
+    let piece = ATTACHMENT_PIECE_MOST as usize;
+    // The last piece part of one, then a whole one; and fewer than a window.
+    for (n, size) in [33 * piece + 777, 10 * piece, 2 * piece, piece + 1].into_iter().enumerate() {
+        let node = SlowNode { export: noise(size), ..Default::default() };
+        let out = tmp.0.join(format!("read-{n}.bundle"));
+        read_pieces(|order| node.answer(order), "gh-token", size as u64, &out).await.unwrap();
+        assert!(std::fs::read(&out).unwrap() == node.export, "{size} bytes, as they were");
+        let pieces = size.div_ceil(piece);
+        assert_eq!(node.asked.load(Ordering::SeqCst), pieces, "{size} bytes: each piece asked for once");
+        assert_eq!(node.most_in_flight.load(Ordering::SeqCst), (pieces - 1).min(READ_PIECES_WINDOW), "{size} bytes");
+        assert_eq!(*node.released.lock().unwrap(), [((pieces - 1) * piece) as u64], "{size} bytes: let go once, with the last");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_bundle_asks_nothing_and_a_small_one_asks_once() {
+    let tmp = Tmp::new();
+    for (size, asked) in [(0, 0), (1, 1), (ATTACHMENT_PIECE_MOST as usize, 1)] {
+        let node = SlowNode { export: noise(size), ..Default::default() };
+        let out = tmp.0.join(format!("small-{size}.bundle"));
+        read_pieces(|order| node.answer(order), "gh-token", size as u64, &out).await.unwrap();
+        assert!(std::fs::read(&out).unwrap() == node.export, "{size} bytes, as they were");
+        assert_eq!((node.asked.load(Ordering::SeqCst), node.released.lock().unwrap().len()), (asked, asked), "{size} bytes");
+    }
+}
+
+/// A piece short or long, first, in the middle or last, is refused: never a
+/// gap in what is written, and nothing let go before its time.
+#[tokio::test]
+async fn a_piece_that_comes_short_or_long_is_refused() {
+    let tmp = Tmp::new();
+    let size = 10 * ATTACHMENT_PIECE_MOST + 5;
+    for nth in [0, 4, 10] {
+        let at = Some(nth * ATTACHMENT_PIECE_MOST);
+        for (what, short_at, long_at) in [("short", at, None), ("long", None, at)] {
+            let node = SlowNode { export: noise(size as usize), short_at, long_at, ..Default::default() };
+            let why = read_pieces(|order| node.answer(order), "gh-token", size, &tmp.0.join(format!("{what}-{nth}.bundle"))).await.unwrap_err();
+            assert!(why.contains("short or long"), "{what} {nth}: {why}");
+            assert_eq!(node.released.lock().unwrap().len(), usize::from(nth == 10), "{what} {nth}");
+        }
+    }
+}
+
+/// What a machine says of a bundle is taken up to 1 GiB, and no further.
+#[test]
+fn a_handoff_carries_up_to_a_gibibyte() {
+    assert_eq!(GIT_HANDOFF_BUNDLE_MOST, 1 << 30);
+    let said = |bundle_bytes: u64| GitExportInfo {
+        branch: "feat/x".into(),
+        commit: "a".repeat(40),
+        base_commit: "b".repeat(40),
+        base_ref: "origin/main".into(),
+        bundle_bytes,
+        bundle_sha256: "c".repeat(64),
+        ..Default::default()
+    };
+    for fits in [33 << 20, GIT_HANDOFF_BUNDLE_MOST] {
+        assert_eq!(bounded(said(fits)).unwrap().bundle_bytes, fits);
+    }
+    let why = bounded(said(GIT_HANDOFF_BUNDLE_MOST + 1)).unwrap_err();
+    assert!(why.contains("at most 1024 MiB"), "{why}");
 }
 
 /// A workspace with a project, its Hive's discussion, a workhorse thread
@@ -2322,7 +2582,8 @@ struct EngineNode {
 impl EngineNode {
     fn answer(&self, order: HubFrame) -> Result<NodeFrame, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
-        let git = Git::default();
+        // As long as a node gives it (its `git_handoff::NODE_GIT_WAIT`).
+        let git = Git::default().with_wait(Duration::from_secs(270));
         Ok(match order {
             HubFrame::GitBundleExport(o) => {
                 let out = self.dir.join(unique_name("exp-"));
@@ -2344,12 +2605,15 @@ impl EngineNode {
             }
             HubFrame::GitBundleReadPiece(o) => {
                 let mut exports = self.exports.lock().unwrap();
-                let bytes = exports.get(&o.token).cloned().unwrap_or_default();
-                let end = ((o.offset + o.length) as usize).min(bytes.len());
+                // The piece alone copied, never the whole for each.
+                let (size, piece) = exports.get(&o.token).map_or((0, String::new()), |bytes| {
+                    let end = ((o.offset + o.length) as usize).min(bytes.len());
+                    (bytes.len(), b64.encode(&bytes[o.offset as usize..end]))
+                });
                 if o.release {
                     exports.remove(&o.token);
                 }
-                NodeFrame::GitBundlePiece(GitBundlePiece { id: o.id, offset: o.offset, size: bytes.len() as u64, base64: Some(b64.encode(&bytes[o.offset as usize..end])), error: None })
+                NodeFrame::GitBundlePiece(GitBundlePiece { id: o.id, offset: o.offset, size: size as u64, base64: Some(piece), error: None })
             }
             HubFrame::GitBundleCheckBase(o) => {
                 // As a node does: the folder named, under the thread's own;
@@ -5486,6 +5750,20 @@ async fn tags_are_listed_by_a_projects_threads_and_pushed_or_deleted_by_the_hive
     let pushed = tag_with(&h(4), &json!({ "action": "push", "tag": "snap-3", "handoff_id": "gho_t", "message": "Release three" })).await.unwrap();
     assert_eq!((pushed["commit"].as_str(), pushed["annotated"].as_bool(), pushed["ref"].as_str()), (Some(c1.as_str()), Some(true), Some("refs/tags/snap-3")), "{pushed}");
     assert_eq!(tag_on(&bare, "snap-3").as_deref(), Some(c1.as_str()));
+    // Its bundle let go, a tag, a push and a fetch each say so alike, and
+    // never where the hub keeps it.
+    publish_with(&h(3), &json!({}), "gho_gone".into()).await.unwrap();
+    std::fs::remove_file(store.bundle_path(project.as_str(), "gho_gone")).unwrap();
+    for why in [
+        tag_with(&h(4), &json!({ "action": "push", "tag": "snap-5", "handoff_id": "gho_gone" })).await.unwrap_err(),
+        push_with(&h(4), &json!({ "handoff": "gho_gone", "remote_branch": "feat/gone" }), "ghp_gone".into()).await.unwrap_err(),
+        fetch_with(&h(4), &json!({ "handoff": "gho_gone" })).await.unwrap_err(),
+    ] {
+        assert_eq!(why, "handoff gho_gone's bundle is gone from the hub: publish it again");
+    }
+    assert_eq!((tag_on(&bare, "snap-5"), on_origin(&bare, "feat/gone")), (None, None));
+    let why = fetch_with(&h(4), &json!({ "handoff": "gho_never" })).await.unwrap_err();
+    assert!(why.contains("14 days") && why.contains("for space"), "{why}");
     // A lightweight one at a commit origin holds; never over an existing tag.
     let light = tag_with(&h(5), &json!({ "action": "push", "tag": "snap-4", "commit": e1 })).await.unwrap();
     assert_eq!((light["annotated"].as_bool(), light["object"].as_str()), (Some(false), Some(e1.as_str())));
@@ -6062,6 +6340,159 @@ async fn a_sleeps_checkpoint_keeps_committed_work_once_and_says_when_there_is_no
     sh(&a, &["checkout", "-q", "-B", "feat/sleepy", &b0]);
     let reset = checkpoint_with(&node, &checkpoint_of(&store, &project, &ta, "gho_s5", 6_000, CHECKPOINT_BUNDLE_MOST, wait)).await;
     assert_eq!(reset, CheckpointOutcome::Clean { branch: Some("feat/sleepy".into()) });
+}
+
+/// How an [`EngineNode`]'s publish goes wrong, once what it staged is there.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrong {
+    Nothing,
+    /// The piece at this offset fails.
+    Cut(u64),
+    /// The bundle is said to be past what a handoff carries.
+    TooLarge,
+    /// As [`Wrong::Cut`], and nothing asked after it is ever answered.
+    Hangs(u64),
+}
+
+/// [`EngineNode`], each piece asked of it kept (offset, length, release).
+struct WrongNode<'n> {
+    inner: &'n EngineNode,
+    wrong: Wrong,
+    pieces: Mutex<Vec<(u64, u64, bool)>>,
+}
+
+impl NodeLink for WrongNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        if let HubFrame::GitBundleReadPiece(o) = &order {
+            self.pieces.lock().unwrap().push((o.offset, o.length, o.release));
+            match self.wrong {
+                Wrong::Cut(at) | Wrong::Hangs(at) if o.offset == at && o.length > 0 => return Box::pin(async { Err("the machine went away".to_owned()) }),
+                Wrong::Hangs(_) if o.length == 0 => return Box::pin(std::future::pending()),
+                _ => {}
+            }
+        }
+        let mut answer = self.inner.answer(order);
+        if let (Wrong::TooLarge, Ok(NodeFrame::GitBundleExported(said))) = (self.wrong, &mut answer) {
+            said.info.as_mut().unwrap().bundle_bytes = GIT_HANDOFF_BUNDLE_MOST + 1;
+        }
+        Box::pin(async move { answer })
+    }
+}
+
+/// A commit of more than 32 MiB no pack makes smaller: published whole. Cut
+/// short on the way, or said to be too large, nothing is kept here and the
+/// machine is told to let go of what it staged, never waited on for long. A
+/// sleep's checkpoint still keeps no more than its own 16 MiB.
+#[tokio::test]
+async fn a_large_commit_is_published_and_one_cut_short_is_let_go_on_its_machine() {
+    let tmp = Tmp::new();
+    let bare = tmp.0.join("origin.git");
+    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let dev = tmp.0.join("dev");
+    sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    sh(&dev, &["checkout", "-q", "-b", "feat/big"]);
+    std::fs::write(dev.join("frozen.bin"), noise(33 << 20)).unwrap();
+    sh(&dev, &["add", "--", "frozen.bin"]);
+    sh(&dev, &["commit", "-q", "-m", "A frozen snapshot"]);
+
+    let thread = thread_n(1);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), dev.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let staged = || engine.exports.lock().unwrap().len();
+    let left_here = || std::fs::read_dir(store.scratch().unwrap()).unwrap().count();
+    let release = (0, 0, true);
+
+    // Cut short with pieces on the way, and refused before one is read.
+    let cut = 3 * ATTACHMENT_PIECE_MOST;
+    for (wrong, said, read) in [(Wrong::Cut(cut), "went away", true), (Wrong::TooLarge, "at most 1024 MiB", false)] {
+        let node = WrongNode { inner: &engine, wrong, pieces: Mutex::new(Vec::new()) };
+        let flow = Flow { node: &node, ..flow_of(&store, &project, &origin, &engine, &thread, false, 1_000) };
+        let why = publish_with(&flow, &json!({}), "gho_cut".into()).await.unwrap_err();
+        assert!(why.contains(said), "{why}");
+        let pieces = node.pieces.lock().unwrap().clone();
+        assert_eq!(pieces.last(), Some(&release), "{said}: {pieces:?}");
+        assert_eq!(pieces.iter().filter(|piece| piece.2).count(), 1, "{said}: {pieces:?}");
+        assert_eq!(pieces.len() > 1, read, "{said}: {pieces:?}");
+        assert_eq!((staged(), left_here()), (0, 0), "{said}: let go there, and nothing left here");
+        assert!(handoff_rows(&store, &project).is_empty(), "{said}");
+    }
+    // The machine never answers being told so: what went wrong is still said.
+    let node = WrongNode { inner: &engine, wrong: Wrong::Hangs(cut), pieces: Mutex::new(Vec::new()) };
+    let flow = Flow { node: &node, ..flow_of(&store, &project, &origin, &engine, &thread, false, 1_000) };
+    let why = tokio::time::timeout(RELEASE_WAIT + Duration::from_secs(60), publish_with(&flow, &json!({}), "gho_hung".into())).await.expect("not waited on for long").unwrap_err();
+    assert!(why.contains("went away"), "{why}");
+    engine.exports.lock().unwrap().clear();
+
+    // Nothing wrong: kept whole, let go with its last piece and never again.
+    let node = WrongNode { inner: &engine, wrong: Wrong::Nothing, pieces: Mutex::new(Vec::new()) };
+    let flow = Flow { node: &node, ..flow_of(&store, &project, &origin, &engine, &thread, false, 2_000) };
+    let published = publish_with(&flow, &json!({}), "gho_big".into()).await.unwrap();
+    let bytes = published["bundle_bytes"].as_u64().unwrap();
+    assert!(bytes > 32 << 20, "{bytes}");
+    assert_eq!(std::fs::metadata(store.bundle_path(project.as_str(), "gho_big")).unwrap().len(), bytes);
+    let pieces = node.pieces.lock().unwrap().clone();
+    assert_eq!(pieces.len() as u64, bytes.div_ceil(ATTACHMENT_PIECE_MOST));
+    assert_eq!(pieces.iter().filter(|piece| piece.2).collect::<Vec<_>>(), [pieces.last().unwrap()]);
+    assert_eq!((staged(), left_here()), (0, 0));
+
+    // A sleep's checkpoint of it: past its own 16 MiB, not kept.
+    let other = Arc::new(Store::open(&tmp.0.join("hub2")).unwrap());
+    let skipped = checkpoint_with(&engine, &checkpoint_of(&other, &project, &thread, "gho_cp", 3_000, CHECKPOINT_BUNDLE_MOST, Duration::from_secs(60))).await;
+    assert!(matches!(&skipped, CheckpointOutcome::Skipped(why) if why.contains("past the 16 MiB")), "{skipped:?}");
+    assert!(handoff_rows(&other, &project).is_empty());
+}
+
+/// One commit of large binaries goes the whole way: published, fetched into
+/// another thread's checkout (staged as what an older machine takes) and
+/// pushed to origin, every byte as it was. One file of 34 MiB;
+/// `PILL_TEST_HANDOFF_MIB=36x13` makes it 13 of 36 MiB each.
+#[tokio::test]
+async fn a_commit_of_large_binaries_is_published_fetched_and_pushed_whole() {
+    let (mib, files) = std::env::var("PILL_TEST_HANDOFF_MIB").map_or((34, 1), |asked| {
+        let (mib, files) = asked.split_once('x').expect("PILL_TEST_HANDOFF_MIB is <MiB>x<files>");
+        (mib.parse::<usize>().unwrap(), files.parse::<usize>().unwrap())
+    });
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    // No two alike, so no pack makes one smaller by another.
+    for (n, file) in noise((mib << 20) * files).chunks(mib << 20).enumerate() {
+        std::fs::write(a.join(format!("frozen-{n}.bundle")), file).unwrap();
+    }
+    sh(&a, &["add", "--", "."]);
+    sh(&a, &["commit", "-q", "-m", "Frozen snapshots"]);
+    let (tip, tree) = (sh(&a, &["rev-parse", "HEAD"]), sh(&a, &["rev-parse", "HEAD^{tree}"]));
+
+    let (publisher, receiver) = (thread_n(1), thread_n(2));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(publisher.clone(), a.clone()), (receiver.clone(), dev.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = KindNode { node: &engine, kinds: Mutex::default() };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+
+    let began = std::time::Instant::now();
+    let published = publish_with(&project_flow(&store, &project, &origin, &node, &publisher, false, 1), &json!({}), "gho_large".into()).await.unwrap();
+    let bytes = published["bundle_bytes"].as_u64().unwrap();
+    assert!(bytes > (mib * files) as u64 * (1 << 20) * 9 / 10 && bytes > GIT_HANDOFF_LEGACY_BUNDLE_MOST, "{bytes}");
+    eprintln!("a handoff of {} MiB, published after {:?}", bytes >> 20, began.elapsed());
+
+    fetch_with(&project_flow(&store, &project, &origin, &node, &receiver, false, 2), &json!({ "handoff": "gho_large", "ref_name": "refs/heads/feat/taken" })).await.unwrap();
+    eprintln!("fetched after {:?}", began.elapsed());
+    assert_eq!(node.staged(), [handoff_stage(bytes, true)]);
+    assert_eq!((sh(&dev, &["rev-parse", "feat/taken"]), sh(&dev, &["rev-parse", "feat/taken^{tree}"])), (tip.clone(), tree));
+    sh(&dev, &["fsck", "--connectivity-only", "feat/taken"]);
+
+    push_with(&project_flow(&store, &project, &origin, &node, &publisher, true, 3), &json!({ "handoff": "gho_large", "remote_branch": "wip/large" }), "ghp_large".into()).await.unwrap();
+    eprintln!("pushed after {:?}", began.elapsed());
+    assert_eq!(on_origin(&bare, "wip/large"), Some(tip));
 }
 
 #[tokio::test]
@@ -9625,6 +10056,43 @@ fn taken_in(cache: &Path) -> String {
     sh(cache, &["for-each-ref", "refs/pill/handoffs/"])
 }
 
+/// A handoff past the 32 MiB an older machine takes staged as a bundle is
+/// staged as a bridge's pack, up to the most that machine takes of one; past
+/// that, as the bundle only a newer machine takes.
+#[test]
+fn a_large_handoff_is_staged_as_what_an_older_machine_takes() {
+    let mib = |n: u64| n << 20;
+    for takes in [false, true] {
+        for fits in [0, 1, mib(32)] {
+            assert_eq!(handoff_stage(fits, takes), GitStageKind::Bundle, "{fits} {takes}");
+        }
+        for packed in [mib(32) + 1, mib(69), mib(128)] {
+            assert_eq!(handoff_stage(packed, takes), GitStageKind::BridgePack, "{packed} {takes}");
+        }
+        for newer in [mib(512) + 1, GIT_HANDOFF_BUNDLE_MOST] {
+            assert_eq!(handoff_stage(newer, takes), GitStageKind::Bundle, "{newer} {takes}");
+        }
+    }
+    for between in [mib(128) + 1, mib(452), mib(512)] {
+        assert_eq!((handoff_stage(between, true), handoff_stage(between, false)), (GitStageKind::BridgePack, GitStageKind::Bundle), "{between}");
+    }
+}
+
+/// A checkpoint is kept by the same insert a caller may give up on, which
+/// makes room once it has let go of the store: never stuck on itself.
+#[tokio::test]
+async fn a_checkpoint_kept_past_the_budget_makes_room_and_never_waits_on_itself() {
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0).unwrap());
+    let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, auto: true, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+    keep(&store, &tmp, &made("gho_old", STORE_BUDGET_BYTES, 1_000));
+    let bundle = tmp.0.join("new.bundle");
+    std::fs::write(&bundle, b"abc").unwrap();
+    tokio::time::timeout(Duration::from_secs(20), insert_or_undo(&store, &made("gho_new", 3, 2_000), &bundle)).await.expect("stuck on its own lock").unwrap();
+    assert_eq!(kept_ids(&store), ["gho_new"]);
+    assert!(!store.bundle_path("prj_a", "gho_old").exists());
+}
+
 /// A `main` begun afresh from one commit larger than a handoff may be is
 /// still fetched into a checkout of the old history, staged as a bridge's
 /// pack (which a machine takes larger), and work rebased onto it; a handoff
@@ -9633,7 +10101,7 @@ fn taken_in(cache: &Path) -> String {
 #[tokio::test]
 async fn git_fetch_brings_a_large_new_root_into_a_checkout_of_the_replaced_history() {
     assert_eq!((fetch_bundle_most("https://example.com/a.git", true), fetch_bundle_most("https://example.com/a.git", false)), (GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_MOST));
-    assert_eq!((fetch_bundle_most("https://example.com/a.git", false), bundle_stage_threshold("https://example.com/a.git")), (GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST));
+    assert_eq!((fetch_bundle_most("https://example.com/a.git", false), bundle_stage_threshold("https://example.com/a.git")), (GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST));
     let tmp = Tmp::new();
     let (bare, dev, a, b0) = lease_world(&tmp);
     commit(&a, "x.txt", "x\n", "C1");

@@ -2479,6 +2479,9 @@ fn may_set(set: &str, command: &str) -> bool {
         ("core", None, "hookspath" | "attributesfile" | "excludesfile") => nowhere,
         ("gc", None, "autodetach" | "autopacklimit" | "packrefs" | "pruneexpire" | "worktreepruneexpire" | "reflogexpire" | "reflogexpireunreachable") => true,
         ("pack", None, "usebitmaps") => true,
+        // How many others each file is compared with for a delta: a number,
+        // and only for a bundle, which holds the same files either way.
+        ("pack", None, "window") => command == "bundle" && value.is_some_and(is_number),
         ("commit" | "tag", None, "gpgsign") | ("log", None, "showsignature") => off,
         // A bundle of the caller's own is a file ([`FIXED`]). Only by a
         // `fetch`, which is given it, and never a helper's (`ext::`).
@@ -2489,6 +2492,11 @@ fn may_set(set: &str, command: &str) -> bool {
         ("core" | "index", None, _) => carried(&format!("{section}.{name}"), value).is_some(),
         _ => false,
     }
+}
+
+/// Whether `value` is digits and nothing else.
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn not_with(arg: &str) -> String {

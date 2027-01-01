@@ -518,7 +518,7 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   refused before anything is sent, naming each; nothing is pushed or kept and no commit changes. The account's key reaches Git on the hub alone, through a one-shot
   askpass for that forge's address, and is removed when Git is done. Sandboxes and nodes never hold
   it: they are sent bundles and packs, never credentials. Published bundles are kept under
-  `<data>/git-handoffs/` for 14 days.
+  `<data>/git-handoffs/` for up to 14 days (evicted sooner once the store exceeds 8 GiB).
 
   These rules (which branches a thread may push, what a routine's provenance holds it to, the leases
   and `no_ai_attribution`) hold the hub's own Git tools alone: `branch_push`, `branch_delete` and

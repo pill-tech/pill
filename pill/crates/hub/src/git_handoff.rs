@@ -11,7 +11,8 @@
 //!   commit it says) and kept: `<data>/git_handoffs.sqlite3` describes each,
 //!   `<data>/git-handoffs/<project>/<id>.bundle` (only the hub's user's,
 //!   written whole then renamed) holds it, for [`TTL_MS`] (swept by
-//!   `upkeep`).
+//!   `upkeep`), or less once all of them pass [`STORE_BUDGET_BYTES`]
+//!   ([`Store::enforce_budget`]).
 //! - **Fetched anywhere.** A handoff is found by its id, by its branch and
 //!   commit (a full id or a unique prefix of 7 or more, as a merge note
 //!   names one), or by its branch alone (the newest), and fetched onto
@@ -138,10 +139,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use futures_util::stream::{FuturesOrdered, StreamExt as _};
 use pill_git_handoff::{check_lease, is_local_origin_url, is_past_bridge_bytes, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, remove_packs_dir, sha256_file, unique_name, Auth, BaseCheck, BridgeLimits, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, DROPPED_PIN_TTL, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
 use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
-    NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
+    NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
 };
 use pill_proto::{Actor, ItemId, NodeId, ProjectId, ThreadId};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -166,6 +168,10 @@ pub const DB_FILE: &str = "git_handoffs.sqlite3";
 pub const TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 // What origin drops is known for longer than any handoff kept by then is.
 const _: () = assert!(DROPPED_PIN_TTL.as_millis() > TTL_MS as u128);
+/// The most every kept bundle takes on the hub's disk together: 8 GiB. Past
+/// it, some go before their time ([`Store::enforce_budget`]).
+pub const STORE_BUDGET_BYTES: u64 = 8 << 30;
+const _: () = assert!(GIT_HANDOFF_BUNDLE_MOST <= STORE_BUDGET_BYTES);
 /// How long what a transfer or a git run left behind is kept: as long as a
 /// node keeps what it is sent (its `STAGED_TTL`), for the packs of a bridge
 /// still on their way.
@@ -178,6 +184,11 @@ const NODE_WAIT: Duration = Duration::from_secs(300);
 /// ([`checkout_repo`]): a guess that only saves naming `repo`, so a machine
 /// that does not answer never holds up the refusal that asks for it.
 const ORIGIN_WAIT: Duration = Duration::from_secs(20);
+/// How many pieces of a staged bundle are asked for at once
+/// ([`read_pieces`]): up to 8 MiB on the way, whatever the bundle's size.
+const READ_PIECES_WINDOW: usize = 8;
+/// How long a machine is given to let go of a bundle the hub gave up on.
+const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// How long the hub's git may take for one command (a first fetch of a
 /// large `origin` into the cache).
 const HUB_GIT_WAIT: Duration = Duration::from_secs(600);
@@ -368,6 +379,7 @@ CREATE TABLE IF NOT EXISTS git_handoff_pushes (
     any_branch INTEGER
 );
 CREATE INDEX IF NOT EXISTS git_handoff_pushes_ref ON git_handoff_pushes(project_id, repo, remote_ref, pushed_at);
+CREATE INDEX IF NOT EXISTS git_handoff_pushes_handoff ON git_handoff_pushes(project_id, handoff_id);
 ";
 
 const COLUMNS: &str = "id, project_id, repo, branch, commit_sha, base_commit, base_ref, origin_url, source_thread, item_id, note, commit_count, subjects_json, files_json, dirty, bundle_bytes, bundle_sha256, created_at, expires_at, auto";
@@ -466,7 +478,8 @@ impl Store {
     }
 
     /// Keeps a handoff whose bundle is at `bundle` (moved into place,
-    /// atomically).
+    /// atomically), then holds the store to [`STORE_BUDGET_BYTES`], never at
+    /// this one's cost.
     pub fn insert(&self, handoff: &Handoff, bundle: &Path) -> Result<(), String> {
         self.insert_unless_given_up(handoff, bundle, None)
     }
@@ -525,7 +538,62 @@ impl Store {
         if let Some(state) = state.as_deref_mut() {
             *state = InsertState::Inserted;
         }
+        // Let go of both first: making room locks the store again.
+        drop(state);
+        drop(db);
+        // It is kept by now: room that could not be made is said here and
+        // tried again by the next sweep, never as this one's failure (its
+        // publisher would publish it twice).
+        if let Err(why) = self.enforce_budget(&handoff.id, handoff.created_at, STORE_BUDGET_BYTES) {
+            eprintln!("pill-hub: git handoff budget eviction failed after keeping {}: {why}", handoff.id);
+        }
         Ok(())
+    }
+
+    /// Takes out kept handoffs, and their bundles, until those left take at
+    /// most `budget` bytes: ones past their time first, then published ones
+    /// pushed to origin (which was given their commits), then the other
+    /// published ones, and the hub's own checkpoints ([`Handoff::auto`])
+    /// last: small, and maybe the only copy of what a sandbox let go since
+    /// had committed. The oldest first in each. Never `keep_id` (the one
+    /// just kept), and never a row of the push ledger, which says who may
+    /// continue a branch. How many went.
+    pub fn enforce_budget(&self, keep_id: &str, now: i64, budget: u64) -> Result<usize, String> {
+        let evicted: Vec<(String, String)> = {
+            let mut db = self.db();
+            let kept: i64 = db.query_row("SELECT COALESCE(SUM(bundle_bytes), 0) FROM git_handoffs", [], |row| row.get(0)).map_err(db_err)?;
+            let mut kept = kept.max(0) as u64;
+            if kept <= budget {
+                return Ok(0);
+            }
+            let tx = db.transaction().map_err(db_err)?;
+            let mut evicted = Vec::new();
+            {
+                let mut statement = tx
+                    .prepare(
+                        "SELECT project_id, id, bundle_bytes FROM git_handoffs WHERE id != ?1 \
+                         ORDER BY CASE WHEN expires_at <= ?2 THEN 0 ELSE 1 END ASC, \
+                         CASE WHEN auto = 0 AND EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?3) THEN 0 WHEN auto = 0 THEN 1 ELSE 2 END ASC, \
+                         created_at ASC, rowid ASC",
+                    )
+                    .map_err(db_err)?;
+                let mut rows = statement.query(params![keep_id, now, ZERO_OID]).map_err(db_err)?;
+                while kept > budget {
+                    let Some(row) = rows.next().map_err(db_err)? else { break };
+                    kept = kept.saturating_sub(row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64);
+                    evicted.push((row.get(0).map_err(db_err)?, row.get(1).map_err(db_err)?));
+                }
+            }
+            for (_, id) in &evicted {
+                tx.execute("DELETE FROM git_handoffs WHERE id = ?1", params![id]).map_err(db_err)?;
+            }
+            tx.commit().map_err(db_err)?;
+            evicted
+        };
+        for (project, id) in &evicted {
+            let _ = std::fs::remove_file(self.bundle_path(project, id));
+        }
+        Ok(evicted.len())
     }
 
     /// A handoff of `project` by its id; none for another project's.
@@ -740,7 +808,8 @@ impl Store {
             .map_err(db_err)
     }
 
-    /// Takes out every handoff past its time, and its bundle: how many.
+    /// Takes out every handoff past its time, and its bundle, then holds
+    /// what is left to [`STORE_BUDGET_BYTES`]: how many went.
     pub fn sweep(&self, now: i64) -> Result<usize, String> {
         let gone: Vec<(String, String)> = {
             let db = self.db();
@@ -774,7 +843,8 @@ impl Store {
                 }
             }
         }
-        Ok(gone.len())
+        let evicted = self.enforce_budget("", now, STORE_BUDGET_BYTES)?;
+        Ok(gone.len() + evicted)
     }
 }
 
@@ -1825,7 +1895,7 @@ pub fn normal_url(url: &str) -> String {
 /// its branch alone, the newest.
 pub fn resolve(store: &Store, project: &str, handoff: Option<&str>, branch: Option<&str>, commit: Option<&str>, now: i64) -> Result<Handoff, String> {
     if let Some(id) = handoff {
-        return store.get(project, id, now)?.ok_or_else(|| format!("no handoff {id} in this project (or it was kept past its 14 days)"));
+        return store.get(project, id, now)?.ok_or_else(|| format!("no handoff {id} in this project (it may have expired past its 14 days or been evicted for space)"));
     }
     if let Some(commit) = commit {
         check_commit_prefix(commit)?;
@@ -2848,8 +2918,30 @@ fn error_of(frame: &NodeFrame) -> Option<String> {
     }
 }
 
-/// Reads a bundle a node staged under `token`, piece by piece, into `out`:
-/// `size` bytes whole.
+/// The bytes of the piece asked for at `offset`, `length` of them exactly,
+/// of a staged bundle of `size` bytes.
+fn piece_bytes(answer: NodeFrame, size: u64, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+    let NodeFrame::GitBundlePiece(piece) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    if let Some(why) = piece.error {
+        return Err(why);
+    }
+    if piece.size != size || piece.offset != offset {
+        return Err("the machine's bundle changed while it was read".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(piece.base64.unwrap_or_default()).map_err(|_| "a piece's bytes are base64".to_owned())?;
+    // Every offset is fixed before any answer comes: a short piece would
+    // leave a gap.
+    if bytes.len() as u64 != length {
+        return Err("a piece of the bundle came short or long".into());
+    }
+    Ok(bytes)
+}
+
+/// Reads a bundle a node staged under `token` into `out`: `size` bytes
+/// whole, in pieces of at most 1 MiB, up to [`READ_PIECES_WINDOW`] asked for
+/// at once and each checked and written in order. The last is asked for
+/// alone, once every other has come: it has the node remove the bundle,
+/// which a piece still being read would then miss.
 pub async fn read_pieces<F, Fut>(mut ask: F, token: &str, size: u64, out: &Path) -> Result<(), String>
 where
     F: FnMut(HubFrame) -> Fut,
@@ -2860,28 +2952,28 @@ where
         return Err(format!("a handoff carries at most {} MiB", GIT_HANDOFF_BUNDLE_MOST >> 20));
     }
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut offset = 0u64;
-    while offset < size {
-        let length = ATTACHMENT_PIECE_MOST.min(size - offset);
-        let last = offset + length >= size;
-        let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("read"), token: token.to_owned(), offset, length, release: last });
-        let answer = ask(order).await?;
-        let NodeFrame::GitBundlePiece(piece) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
-        if let Some(why) = piece.error {
-            return Err(why);
+    if size > 0 {
+        let order = |offset: u64, length: u64, release: bool| HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("read"), token: token.to_owned(), offset, length, release });
+        // Where the last piece starts: every one before it is whole.
+        let last = (size - 1) / ATTACHMENT_PIECE_MOST * ATTACHMENT_PIECE_MOST;
+        let mut asked = FuturesOrdered::new();
+        let (mut next, mut written) = (0u64, 0u64);
+        while written < last {
+            while next < last && asked.len() < READ_PIECES_WINDOW {
+                asked.push_back(ask(order(next, ATTACHMENT_PIECE_MOST, false)));
+                next += ATTACHMENT_PIECE_MOST;
+            }
+            let Some(answer) = asked.next().await else { break };
+            let bytes = piece_bytes(answer?, size, written, ATTACHMENT_PIECE_MOST)?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            written += ATTACHMENT_PIECE_MOST;
         }
-        if piece.size != size || piece.offset != offset {
-            return Err("the machine's bundle changed while it was read".into());
-        }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(piece.base64.unwrap_or_default()).map_err(|_| "a piece's bytes are base64".to_owned())?;
-        if bytes.is_empty() || bytes.len() as u64 > length {
-            return Err("a piece of the bundle came short or long".into());
-        }
+        let answer = ask(order(last, size - last, true)).await?;
+        let bytes = piece_bytes(answer, size, last, size - last)?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
-        offset += bytes.len() as u64;
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    Ok(())
+    // Up to a gigabyte flushed to disk: never on the runtime's own threads.
+    blocking(move || file.sync_all().map_err(|e| e.to_string())).await
 }
 
 /// A file sent to a node for [`GitBundleApply`]: inline when small, else
@@ -2892,7 +2984,8 @@ where
     Fut: Future<Output = Result<NodeFrame, String>>,
 {
     use std::io::Read;
-    let sha256 = sha256_file(path)?;
+    let hashed = path.to_path_buf();
+    let sha256 = blocking(move || sha256_file(&hashed)).await?;
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let b64 = base64::engine::general_purpose::STANDARD;
     if size <= GIT_HANDOFF_INLINE_MOST {
@@ -3568,6 +3661,14 @@ async fn inherited_item(flow: &Flow<'_>) -> Option<String> {
     seen.then(|| own.clone())
 }
 
+/// Has the machine let go of a bundle it staged and the hub gave up on, so
+/// it takes no room there until the node's own sweep: tried once, for at
+/// most [`RELEASE_WAIT`], whatever comes of it.
+async fn release_staged(flow: &Flow<'_>, token: &str) {
+    let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("release"), token: token.to_owned(), offset: 0, length: 0, release: true });
+    let _ = tokio::time::timeout(RELEASE_WAIT, flow.ask(order)).await;
+}
+
 pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> Result<Value, String> {
     let branch = arg(args, "branch").map(str::to_owned);
     let base = arg(args, "base").map(str::to_owned);
@@ -3609,16 +3710,30 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     if let Some(why) = exported.error {
         return Err(why);
     }
-    let mut info = bounded(exported.info.ok_or("the machine said nothing of the bundle")?)?;
-    let incoming = Removed(flow.store.scratch()?.join(unique_name("in-")));
-    match (exported.base64, exported.token) {
-        (Some(text), _) => base64::engine::general_purpose::STANDARD
-            .decode(text.trim())
-            .map_err(|_| "the bundle's bytes are base64".to_owned())
-            .and_then(|bytes| pill_git_handoff::write_private(&incoming.0, &bytes, 0o600))?,
-        (None, Some(token)) => read_pieces(|order| flow.ask(order), &token, info.bundle_bytes, &incoming.0).await?,
-        (None, None) => return Err("the machine sent no bundle".into()),
+    let (said, inline, token) = (exported.info, exported.base64, exported.token);
+    let came = async {
+        let info = bounded(said.ok_or("the machine said nothing of the bundle")?)?;
+        let incoming = Removed(flow.store.scratch()?.join(unique_name("in-")));
+        match (inline, &token) {
+            (Some(text), _) => base64::engine::general_purpose::STANDARD
+                .decode(text.trim())
+                .map_err(|_| "the bundle's bytes are base64".to_owned())
+                .and_then(|bytes| pill_git_handoff::write_private(&incoming.0, &bytes, 0o600))?,
+            (None, Some(token)) => read_pieces(|order| flow.ask(order), token, info.bundle_bytes, &incoming.0).await?,
+            (None, None) => return Err("the machine sent no bundle".to_owned()),
+        }
+        Ok((info, incoming))
     }
+    .await;
+    let (mut info, incoming) = match came {
+        Ok(came) => came,
+        Err(why) => {
+            if let Some(token) = &token {
+                release_staged(flow, token).await;
+            }
+            return Err(why);
+        }
+    };
     // What came is what was bundled: its size and digest, and its header
     // carries the branch at its commit, built on its base.
     let (path, said) = (incoming.0.clone(), info.clone());
@@ -3810,8 +3925,8 @@ fn local_origin_refused(local: &str, configured: &[String], folder_named: bool) 
 // ------------------------------------------------- a sleep's checkpoint
 
 /// The largest bundle a cloud sandbox's sleep checkpoint keeps
-/// ([`checkpoint_folder`]): half a handoff's most, so a sleep never waits
-/// on a large one.
+/// ([`checkpoint_folder`]): far under what a published handoff may be
+/// ([`GIT_HANDOFF_BUNDLE_MOST`]), so a sleep never waits on a large one.
 pub const CHECKPOINT_BUNDLE_MOST: u64 = 16 << 20;
 const _: () = assert!(CHECKPOINT_BUNDLE_MOST <= GIT_HANDOFF_BUNDLE_MOST);
 
@@ -4151,6 +4266,27 @@ async fn insert_or_undo(store: &Arc<Store>, handoff: &Handoff, bundle: &Path) ->
     Ok(())
 }
 
+/// Why a handoff whose bundle was let go is not fetched, pushed or tagged.
+fn bundle_gone(id: &str) -> String {
+    format!("handoff {id}'s bundle is gone from the hub: publish it again")
+}
+
+/// Whether the bundle kept at `path` is there still and the very one `h`
+/// was published with. Never says where the hub keeps it.
+fn as_published(path: &Path, h: &Handoff) -> Result<(), String> {
+    match sha256_file(path) {
+        Ok(sha) if sha == h.bundle_sha256 => Ok(()),
+        Ok(_) => Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id)),
+        Err(_) => Err(bundle_gone(&h.id)),
+    }
+}
+
+/// Why the bundle at `path` was not taken into the cache: `why`, or that it
+/// was let go since it was checked ([`as_published`]).
+fn gone_or(path: &Path, h: &Handoff, why: String) -> String {
+    if path.is_file() { why } else { bundle_gone(&h.id) }
+}
+
 pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, String> {
     let handoff = resolve(&flow.store, flow.project.as_str(), arg(args, "handoff"), arg(args, "branch"), arg(args, "commit"), flow.now)?;
     let target = match arg(args, "ref_name") {
@@ -4168,14 +4304,9 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
     // The bundle kept is the one published: never sent on otherwise. Its
     // header names every commit it needs (its base, and any older or side
     // commit a merge in it brings): each is asked of the receiver.
-    let (path, kept) = (bundle.clone(), handoff.bundle_sha256.clone());
-    let id = handoff.id.clone();
+    let (path, kept) = (bundle.clone(), handoff.clone());
     let needs = blocking(move || {
-        match sha256_file(&path) {
-            Ok(sha) if sha == kept => {}
-            Ok(_) => return Err(format!("handoff {id}'s bundle on the hub no longer matches what was published: publish it again")),
-            Err(_) => return Err(format!("handoff {id}'s bundle is gone from the hub: publish it again")),
-        }
+        as_published(&path, &kept)?;
         prerequisites_of(&path)
     })
     .await?;
@@ -4195,7 +4326,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
             origin_url: handoff.origin_url.as_deref(),
             unshallow: false,
             for_origin_fetch: false,
-            bundle_stage: GitStageKind::Bundle,
+            bundle_stage: handoff_stage(handoff.bundle_bytes, flow.takes_bridge_multipack),
         },
     )
     .await?;
@@ -4633,13 +4764,13 @@ fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundl
     let limits = StackLimits::HUB;
     let looking = git.clone().with_wait_at_most(limits.wait);
     let carried: Carried<'_> = &|under, part| looking.bundle_commits(cache, under, part);
-    let mut stack = store.stack_under(handoff, &prerequisites_of(bundle)?, now, Look { held: &|sha| git.is_on_origin(cache, sha), carried: Some(carried), limits })?;
+    let mut stack = store.stack_under(handoff, &prerequisites_of(bundle).map_err(|why| gone_or(bundle, handoff, why))?, now, Look { held: &|sha| git.is_on_origin(cache, sha), carried: Some(carried), limits })?;
     if !stack.unresolved.is_empty() {
         stack.handoffs.clear();
     }
     let mut chain = stack.imports();
     chain.push(BundleImport { bundle, branch: &handoff.branch, commit: &handoff.commit });
-    git.import_bundle_chain_if(cache, &chain, into_ref, fits)?;
+    git.import_bundle_chain_if(cache, &chain, into_ref, fits).map_err(|why| gone_or(bundle, handoff, why))?;
     Ok(stack.handoffs.into_iter().map(|stacked| stacked.handoff).collect())
 }
 
@@ -4724,9 +4855,9 @@ fn unshallow_most(url: &str) -> (usize, u64) {
 }
 
 /// The most bytes the one commit `git_fetch` carries from `url` may take:
-/// past a handoff's ([`GIT_HANDOFF_BUNDLE_MOST`]), as a repository begun
-/// from one whole commit is; more for a machine that takes a larger file
-/// staged ([`GIT_HANDOFF_BRIDGE_SINGLE_MOST`], `takes_multipack`).
+/// as much as one bridge pack, as a repository begun from one whole commit
+/// may; more for a machine that takes a larger file staged
+/// ([`GIT_HANDOFF_BRIDGE_SINGLE_MOST`], `takes_multipack`).
 fn fetch_bundle_most(url: &str, takes_multipack: bool) -> u64 {
     #[cfg(test)]
     if let Some(most) = tests::fetch_most(url, takes_multipack) {
@@ -4741,15 +4872,28 @@ fn fetch_bundle_most(url: &str, takes_multipack: bool) -> u64 {
 }
 
 /// The bytes past which `git_fetch`'s bundle from `url` is staged as
-/// [`GitStageKind::BridgePack`]: the most a machine takes staged as
-/// [`GitStageKind::Bundle`].
+/// [`GitStageKind::BridgePack`]: the most any machine, one from before a
+/// handoff carried more too, takes staged as [`GitStageKind::Bundle`].
 fn bundle_stage_threshold(url: &str) -> u64 {
     #[cfg(test)]
     if let Some((_, threshold)) = tests::fetch_limits(url) {
         return threshold;
     }
     let _ = url;
-    GIT_HANDOFF_BUNDLE_MOST
+    GIT_HANDOFF_LEGACY_BUNDLE_MOST
+}
+
+/// What a handoff's bundle of `bytes` is staged as: a bridge's pack where a
+/// machine from before [`GIT_HANDOFF_BUNDLE_MOST`] was raised takes it so
+/// alone, as one bundle otherwise (past what a pack may be, only a newer
+/// machine takes it at all).
+fn handoff_stage(bytes: u64, takes_multipack: bool) -> GitStageKind {
+    let pack_most = if takes_multipack { GIT_HANDOFF_BRIDGE_SINGLE_MOST } else { GIT_HANDOFF_BRIDGE_MOST };
+    if bytes > GIT_HANDOFF_LEGACY_BUNDLE_MOST && bytes <= pack_most {
+        GitStageKind::BridgePack
+    } else {
+        GitStageKind::Bundle
+    }
 }
 
 /// The bridge [`deliver`] sends a shallow receiver asked to be unshallowed
@@ -5411,9 +5555,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let (store, now) = (flow.store.clone(), flow.now);
     let done = blocking(move || {
         let git = hub_git();
-        if sha256_file(&bundle)? != h.bundle_sha256 {
-            return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
-        }
+        as_published(&bundle, &h)?;
         // Origin's default branch, asked of origin and refused when it
         // cannot be: a worker never moves it, whatever it is called, and
         // whoever pushes shares its history. The branch's own tip read in
@@ -6082,9 +6224,7 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
             }
             return tagged().map(|pushed| (pushed, Vec::new()));
         };
-        if sha256_file(path)? != h.bundle_sha256 {
-            return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
-        }
+        as_published(path, h)?;
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
         let stands = |git: &Git, dir: &Path| git.check_shares_history_with_default(dir, git.remote_default_branch(dir, &remote)?.as_deref(), &at);
         let fits = |git: &Git, dir: &Path| {

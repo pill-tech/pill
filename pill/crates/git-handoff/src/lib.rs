@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
+use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
 use sha2::{Digest, Sha256};
 
 mod walls;
@@ -146,6 +146,24 @@ const EMPTY_PACK_BYTES: u64 = 32;
 /// restore from below the prerequisite (`bad tree object`). Without the
 /// bitmap the walk takes only the prerequisites' own trees as held.
 const BUNDLE_NO_BITMAPS: &str = "pack.useBitmaps=false";
+
+/// In a bundle that may be large, git compares each file with one other for
+/// a delta, not its usual ten: for large binaries that share nothing, that
+/// search is most of the time a bundle takes (up to 269 s for 18 of 26 MiB,
+/// against 25 s) and makes it no smaller. One is enough for a file changed a
+/// little, most often next to its older self, to go as a delta still.
+const BUNDLE_ONE_NEIGHBOUR: &str = "pack.window=1";
+
+/// What `git bundle create` is set to for a bundle of at most `max_bytes`.
+/// One kept to what an older hub or a checkpoint takes has git's usual ten:
+/// it is short of room, not of time.
+fn bundle_settings(max_bytes: u64) -> &'static [&'static str] {
+    if max_bytes > GIT_HANDOFF_LEGACY_BUNDLE_MOST {
+        &["-c", BUNDLE_NO_BITMAPS, "-c", BUNDLE_ONE_NEIGHBOUR]
+    } else {
+        &["-c", BUNDLE_NO_BITMAPS]
+    }
+}
 
 /// Set where git reads a thread's objects from a repository of ours, whose
 /// config is not [`pill_git_confine`]'s: a `multi-pack-index` among them may
@@ -2373,9 +2391,10 @@ impl Git {
         // No reachability bitmap (see `BUNDLE_NO_BITMAPS`): a publisher
         // checkout repacked with one would otherwise bundle a pack a
         // receiver holding the base alone cannot index or connect.
+        let settings = bundle_settings(req.max_bytes);
         let made = match req.commit {
-            Some(commit) => self.bundle_detached(root, &branch, commit, &base_commit, &room.0, &bundle),
-            None => self.writing(&room.0)?.git(root, &["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &bundle.to_string_lossy(), &format!("refs/heads/{branch}"), &format!("^{base_commit}")]),
+            Some(commit) => self.bundle_detached(root, &branch, commit, &base_commit, &room.0, &bundle, settings),
+            None => self.writing(&room.0)?.git(root, &[settings, &["bundle", "create", &bundle.to_string_lossy(), &format!("refs/heads/{branch}"), &format!("^{base_commit}")]].concat()),
         };
         let made = made?;
         if !made.ok {
@@ -2412,8 +2431,10 @@ impl Git {
     /// Bundles `commit` as `refs/heads/<branch>` past `base` into `out`, from
     /// a bare repository made for it in `room` (a folder of ours, `out` in it)
     /// that borrows the objects at `root` (and its shallow boundary) and holds
-    /// that one ref: nothing is written in the repository itself.
-    fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, room: &Path, out: &Path) -> Result<Ran, String> {
+    /// that one ref: nothing is written in the repository itself. git is set
+    /// to `settings` ([`bundle_settings`]) for it.
+    #[allow(clippy::too_many_arguments)]
+    fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, room: &Path, out: &Path, settings: &[&str]) -> Result<Ran, String> {
         // (Both of the one repository.)
         let common = pill_git_confine::common_folder(root, self.within.as_deref())?;
         // (Looked at here too: git goes on to what those borrow, and only one
@@ -2446,7 +2467,7 @@ impl Git {
         if !made.ok {
             return Err(format!("git update-ref failed: {}", said(&made.stderr)));
         }
-        own(&["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &out.to_string_lossy(), &name, &format!("^{base}")])
+        own(&[settings, &["bundle", "create", &out.to_string_lossy(), &name, &format!("^{base}")]].concat())
     }
 
     // --------------------------------------------------- checkpoint list
@@ -7679,7 +7700,7 @@ mod tests {
         let made = |name: &str| {
             let room = room.join(name);
             std::fs::create_dir_all(&room).unwrap();
-            Git::default().bundle_detached(&own, "feat", &head, &base, &room.canonicalize().unwrap(), &room.join("bundle"))
+            Git::default().bundle_detached(&own, "feat", &head, &base, &room.canonicalize().unwrap(), &room.join("bundle"), bundle_settings(pill_proto::wire::GIT_HANDOFF_BUNDLE_MOST))
         };
         assert!(made("whole").unwrap().ok);
         std::fs::create_dir_all(&info).unwrap();

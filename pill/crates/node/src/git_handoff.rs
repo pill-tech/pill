@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use pill_git_confine::Folder;
@@ -52,9 +52,27 @@ use crate::sessions::expand;
 /// remote the first was cloned from ([`resolve_local_origin_within`]).
 pub const MAX_LOCAL_ORIGIN_HOPS: usize = 4;
 
-/// How long a staged bundle or piece is kept unused: a bridge's first pack
-/// waits for all the others, up to 1 GiB over a slow link.
+/// How long a staged bundle or piece is kept unused (since it was written,
+/// or a piece of it last read, [`read_piece`]): a bridge's first pack waits
+/// for all the others, up to 1 GiB over a slow link.
 pub const STAGED_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How often an order sweeps what was staged, at most: a large bundle comes
+/// in a thousand orders or more, a piece each.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// When an order last swept.
+static LAST_SWEEP: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether an order at `now` sweeps: the first does, then one every
+/// [`SWEEP_EVERY`], kept in `last`.
+fn sweep_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+    let due = last.is_none_or(|at| now.saturating_duration_since(at) >= SWEEP_EVERY);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
 
 /// Whether a frame is a handoff's: taken by [`take`].
 pub fn is_order(frame: &HubFrame) -> bool {
@@ -78,7 +96,9 @@ pub async fn answer(node: &Arc<Node>, frame: HubFrame) -> Option<NodeFrame> {
     let id = order_id(&frame)?;
     let node = node.clone();
     let worked = tokio::task::spawn_blocking(move || {
-        sweep(&dir, STAGED_TTL);
+        if sweep_due(&LAST_SWEEP, Instant::now()) {
+            sweep(&dir, STAGED_TTL);
+        }
         match frame {
             HubFrame::GitBundleExport(order) => NodeFrame::GitBundleExported(export(&node, &dir, &order)),
             HubFrame::GitBundleReadPiece(order) => NodeFrame::GitBundlePiece(read_piece(&dir, &order)),
@@ -166,8 +186,15 @@ pub fn within(own: &Path, asked: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
+/// How long one git command may take here: a bundle of up to
+/// [`GIT_HANDOFF_BUNDLE_MOST`] takes longer to make, check or fetch than the
+/// library's own default gives, and the hub waits 300 s for the whole
+/// answer (its `git_handoff::NODE_WAIT`): 30 s less, left for the digest
+/// and the answer itself.
+const NODE_GIT_WAIT: Duration = Duration::from_secs(270);
+
 fn git() -> Git {
-    Git::default()
+    Git::default().with_wait(NODE_GIT_WAIT)
 }
 
 /// Where a handoff is fetched to (`branch_fetch`): a repository there
@@ -894,6 +921,10 @@ fn read_piece(dir: &Path, order: &GitBundleReadPiece) -> GitBundlePiece {
     })();
     if order.release {
         let _ = std::fs::remove_file(&path);
+    } else if read.is_ok() {
+        // Still being read: never swept part-way, however slow the line.
+        // Opened to write, as Windows needs to set a file's time.
+        let _ = std::fs::OpenOptions::new().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
     }
     read.unwrap_or_else(|why| GitBundlePiece { error: Some(why), ..base })
 }
@@ -1165,6 +1196,15 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_of_a_gibibyte_is_staged_and_git_given_the_time_for_it() {
+        assert_eq!(stage_most(GitStageKind::Bundle), GIT_HANDOFF_BUNDLE_MOST);
+        assert_eq!(stage_most(GitStageKind::Bundle), 1 << 30);
+        assert_eq!(stage_most(GitStageKind::BridgePack), GIT_HANDOFF_BRIDGE_SINGLE_MOST, "a bridge pack's own limit is as it was");
+        assert_eq!(NODE_GIT_WAIT, Duration::from_secs(270));
+        assert!(NODE_GIT_WAIT > pill_git_handoff::GIT_WAIT);
+    }
+
+    #[test]
     fn staged_tokens_name_no_path() {
         let dir = tmp("tokens");
         assert!(staged(&dir, &unique_name("gh-"), "in").is_ok());
@@ -1172,6 +1212,43 @@ mod tests {
             assert!(staged(&dir, bad, "in").is_err(), "{bad}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A bundle read over a slow line outlives the time an unused one is
+    /// kept: each piece read starts it again. A read that fails does not.
+    #[test]
+    fn a_bundle_still_being_read_is_never_swept() {
+        let dir = tmp("slow-line");
+        let (read, unread) = (unique_name("gh-"), unique_name("gh-"));
+        let long_ago = SystemTime::now() - STAGED_TTL - Duration::from_secs(60);
+        for token in [&read, &unread] {
+            let path = staged(&dir, token, "out").unwrap();
+            std::fs::write(&path, b"a bundle").unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        }
+        let piece = |token: &str, offset: u64| read_piece(&dir, &GitBundleReadPiece { id: "r".into(), token: token.into(), offset, length: 4, release: false });
+        assert_eq!(piece(&read, 2).error, None);
+        assert!(piece(&unread, u64::MAX).error.is_some());
+        let path = |token: &str| staged(&dir, token, "out").unwrap();
+        assert!(std::fs::metadata(path(&read)).unwrap().modified().unwrap() > long_ago + STAGED_TTL);
+        assert_eq!(std::fs::read(path(&read)).unwrap(), b"a bundle", "its bytes as they were");
+        sweep(&dir, STAGED_TTL);
+        assert!(path(&read).exists(), "read just now");
+        assert!(!path(&unread).exists(), "waited too long");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn orders_sweep_at_most_once_a_minute() {
+        let last = Mutex::new(None);
+        let began = Instant::now();
+        assert!(sweep_due(&last, began), "the first does");
+        for secs in [0, 1, 59] {
+            assert!(!sweep_due(&last, began + Duration::from_secs(secs)), "{secs}");
+        }
+        assert!(sweep_due(&last, began + Duration::from_secs(60)));
+        assert!(!sweep_due(&last, began + Duration::from_secs(119)), "counted from the last that swept");
+        assert!(sweep_due(&last, began + Duration::from_secs(120)));
     }
 
     #[test]
@@ -1416,8 +1493,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A staged pack of a bridge takes more than a bundle does, and no more
-    /// than one pack may.
+    /// A staged pack of a bridge takes no more than one pack may, less than
+    /// a bundle does.
     #[test]
     fn a_staged_bridge_pack_holds_up_to_what_one_pack_may() {
         assert_eq!((stage_most(GitStageKind::Bundle), stage_most(GitStageKind::BridgePack)), (GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST));
