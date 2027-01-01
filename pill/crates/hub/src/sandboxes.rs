@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use pill_proto::link_tokens::{self, OpenKey};
@@ -468,6 +468,9 @@ impl BulkUploadLimiter {
     }
 }
 
+/// Each sandbox's lock, by its provider and id, held weakly.
+type EndpointLocks = HashMap<(SandboxProviderId, String), Weak<tokio::sync::Mutex<()>>>;
+
 pub struct Sandboxes {
     keys: Arc<Keys>,
     described: Mutex<HashMap<PathBuf, Described>>,
@@ -495,6 +498,9 @@ pub struct Sandboxes {
     pause_ttl: Duration,
     /// The plugins that stay running, and ended with it.
     daemons: Arc<crate::sandbox_daemon::DaemonPool>,
+    /// Who asks for an address into each sandbox now
+    /// ([`Sandboxes::endpoint_lock`]): none kept once nobody does.
+    endpoint_locks: Mutex<EndpointLocks>,
 }
 
 /// A provider seen paused by its operator: its words (secrets redacted)
@@ -1858,6 +1864,7 @@ impl Sandboxes {
             pause_ttl: PROVIDER_PAUSE_TTL,
             daemons: Arc::new(crate::sandbox_daemon::DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk_uploads))),
             bulk_uploads,
+            endpoint_locks: Mutex::default(),
         }
     }
 
@@ -2467,8 +2474,28 @@ impl Sandboxes {
         }
         let sandbox = sandbox_id(sandbox)?;
         let port = port.to_string();
-        let out = self.run(provider, &["endpoint", "--", sandbox, "--port", &port]).await.map_err(|why| redact_token(&why))?;
+        let out = {
+            let turn = self.endpoint_lock(&provider.id, sandbox);
+            let _turn = turn.lock().await;
+            self.run(provider, &["endpoint", "--", sandbox, "--port", &port]).await.map_err(|why| redact_token(&why))?
+        };
         self.endpoint_said(provider, &out, loopback_http)
+    }
+
+    /// One sandbox's turn to be asked for an address: asks for its ports at
+    /// once race in some providers' proxies (boat.dev's gives out a URL
+    /// that answers 404), so they go one at a time. Other sandboxes never
+    /// wait for it.
+    fn endpoint_lock(&self, provider: &SandboxProviderId, sandbox: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.endpoint_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (provider.clone(), sandbox.to_owned());
+        if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key, Arc::downgrade(&lock));
+        lock
     }
 
     /// The private address a plugin's answer says, checked
@@ -11304,6 +11331,87 @@ mod tests {
         assert_eq!(warned_line(" \n\n"), None);
         assert_eq!(warned_line("one\n  two\u{7}\n").as_deref(), Some("one two"));
         assert_eq!(warned_line(&"x".repeat(5_000)).unwrap().len(), WARNED_MOST);
+    }
+
+    /// Addresses into one sandbox are asked for one at a time, whatever the
+    /// port; those into different sandboxes at once. Nothing is kept of a
+    /// sandbox once nobody asks.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_is_asked_for_one_address_at_a_time() {
+        // Each call notes how many calls run in its sandbox, as it starts and
+        // as it ends, and waits (10 s at most) until `want` have started.
+        const PLUGIN: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+mkdir -p "$here/on" "$here/started"
+: > "$here/on/$3.$$"
+: > "$here/started/$$"
+ls "$here/on" | grep -c "^$3\." >> "$here/same"
+n=0
+while [ "$(ls "$here/started" | wc -l)" -lt "$(cat "$here/want")" ]; do
+  n=$((n+1)); [ $n -gt 100 ] && { echo 1 >> "$here/alone"; break; }
+  sleep 0.1
+done
+sleep 0.3
+ls "$here/on" | grep -c "^$3\." >> "$here/same"
+rm "$here/on/$3.$$"
+echo "{\"url\":\"https://$3-$5.example\",\"port\":$5,\"public\":false}"
+"#;
+        let (dir, plugin) = script("pill-sandbox-turns", PLUGIN);
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let provider = SandboxProvider {
+            reach: Default::default(),
+            id: pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000009").unwrap(),
+            name: "Lab".into(),
+            kind: SandboxKind::Custom,
+            plugin: plugin.to_string_lossy().into_owned(),
+            credential: None,
+            fields: SandboxFields::default(),
+            count: None,
+            checked_at: None,
+            added_at: 0,
+            use_for_heavy_jobs: false,
+            package: None,
+            setup_url: None,
+            tier: None,
+            capabilities: SandboxCapabilities { endpoint: true, resume: true, ..SandboxCapabilities::default() },
+            resources: Default::default(),
+            sizing: Default::default(),
+            default_image: None,
+        };
+        let counts = |file: &str| {
+            let said = std::fs::read_to_string(dir.0.join(file)).unwrap_or_default();
+            let _ = std::fs::remove_file(dir.0.join(file));
+            said.split_whitespace().map(|n| n.parse::<u32>().unwrap()).collect::<Vec<_>>()
+        };
+
+        // One sandbox, three asks at once, two of them for one port.
+        std::fs::write(dir.0.join("want"), "1").unwrap();
+        let (a, b, c) = tokio::join!(
+            sandboxes.private_endpoint(&provider, "sb-1", 8897, false),
+            sandboxes.private_endpoint(&provider, "sb-1", 8896, false),
+            sandboxes.private_endpoint(&provider, "sb-1", 8897, false),
+        );
+        assert_eq!(a.unwrap().url, "https://sb-1-8897.example");
+        assert_eq!(b.unwrap().url, "https://sb-1-8896.example");
+        assert_eq!(c.unwrap().url, "https://sb-1-8897.example");
+        assert_eq!(counts("same"), vec![1; 6], "never two at once");
+
+        // Two sandboxes: neither answers until the other is asked too.
+        std::fs::remove_dir_all(dir.0.join("started")).unwrap();
+        std::fs::write(dir.0.join("want"), "2").unwrap();
+        let (a, b) = tokio::join!(sandboxes.private_endpoint(&provider, "sb-1", 8897, false), sandboxes.private_endpoint(&provider, "sb-2", 8897, false));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(counts("alone"), Vec::<u32>::new(), "both at once");
+
+        // What is left of them is dropped as the next one is asked for.
+        let other = pill_proto::SandboxProviderId::parse("sbx_01JD000000000000000000000A").unwrap();
+        let held = sandboxes.endpoint_lock(&other, "sb-1");
+        assert_eq!(sandboxes.endpoint_locks.lock().unwrap().keys().cloned().collect::<Vec<_>>(), vec![(other.clone(), "sb-1".to_owned())]);
+        assert!(Arc::ptr_eq(&held, &sandboxes.endpoint_lock(&other, "sb-1")), "one lock while it is held");
+        assert!(!Arc::ptr_eq(&held, &sandboxes.endpoint_lock(&provider.id, "sb-1")), "never another provider's");
     }
 
     /// Links are revoked only by a provider that can, never asked public,
