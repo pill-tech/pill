@@ -821,11 +821,14 @@ test("why a hosted sign-in could not finish is said plainly: only the member's o
   for (const r of ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", "the return code=4/0Abc was refused", "sign-in rmo_Ab3dEf9 is gone", "sign-in opk_Zz is gone", "Sign-in xyz_9fKq2LmN8pRtVwYz4bCd is gone", "it said invalid_grant"]) assert.equal(said(r), unfinished, r);
   // The code not traded, or a token meant for another server.
   for (const r of [AFTER.exchange, AFTER.audience, "", "boom_code: `x`"]) assert.equal(said(r), unfinished, r);
-  // The hub quotes what the token names (`named_for_error`), so what that says is never taken for the cause.
-  for (const aud of ["access_denied", "the authorization server refused the sign-in: access_denied", "you did not approve the sign-in", "x answered 503", "temporarily offline", "https://x could not be reached", "x does not resolve", "the sign-in broker could not be reached", "x did not take the new sign-in: x answered with more than 1", "data center (evil.example), not the one this profile names"]) {
-    const r = `the access token is for another audience than https://mcp.linear.app/mcp (it names \`${aud}\`): refused`;
-    assert.equal(said(r), unfinished, aud);
-    assert.equal(words.pasteMissWords(r, who), unfinished, `${aud}, pasted`);
+  // The hub quotes what the token names (`named_for_error`) and, for a listed `{uuid}` audience, who issued it
+  // (`issuer_for_error`), so what either says is never taken for the cause.
+  for (const text of ["access_denied", "the authorization server refused the sign-in: access_denied", "you did not approve the sign-in", "x answered 503", "temporarily offline", "https://x could not be reached", "x does not resolve", "the sign-in broker could not be reached", "x did not take the new sign-in: x answered with more than 1", "data center (evil.example), not the one this profile names"]) {
+    for (const names of [`\`${text}\``, `\`ari:cloud:jira::site/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9\`, and its issuer as \`${text}\``]) {
+      const r = `the access token is for another audience than https://mcp.linear.app/mcp (it names ${names}): refused`;
+      assert.equal(said(r), unfinished, names);
+      assert.equal(words.pasteMissWords(r, who), unfinished, `${names}, pasted`);
+    }
   }
   // A plain sentence of the hub's is said as it is.
   assert.equal(said("that profile was removed while it signed in"), "That profile was removed while it signed in");

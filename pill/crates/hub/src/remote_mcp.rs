@@ -689,7 +689,9 @@ fn parse_https(url: &str) -> Result<HttpsUrl, String> {
     let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let (host, port) = if authority.starts_with('[') {
         match authority.split_once(']') {
-            Some((host, after)) => (format!("{host}]"), after.strip_prefix(':')),
+            Some((host, "")) => (format!("{host}]"), None),
+            // Nothing but a port follows the `]`: `[::1]junk` is no address.
+            Some((host, after)) => (format!("{host}]"), Some(after.strip_prefix(':').ok_or_else(bad)?)),
             None => return Err(bad()),
         }
     } else {
@@ -7690,10 +7692,11 @@ mod tests {
         }
     }
 
-    /// Only a bracketed host holds a `:`: an address with two ports is none.
+    /// Only a bracketed host holds a `:`: an address with two ports is none,
+    /// nor is one with more than a port after its `]`.
     #[test]
     fn an_address_with_two_ports_is_none() {
-        for bad in ["https://auth.atlassian.com:443:443", "https://auth.atlassian.com:443:443/path", "https://u@auth.atlassian.com:1:443", "https://::1", "https://::1:443/", "https://:443:443"] {
+        for bad in ["https://auth.atlassian.com:443:443", "https://auth.atlassian.com:443:443/path", "https://u@auth.atlassian.com:1:443", "https://::1", "https://::1:443/", "https://:443:443", "https://[::1]junk", "https://[::1]x:8443"] {
             assert!(parse_https(bad).is_err(), "{bad}");
             assert!(!same_origin(bad, bad), "{bad}");
         }
