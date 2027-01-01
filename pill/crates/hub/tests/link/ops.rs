@@ -2206,6 +2206,7 @@ async fn an_op_wait_sent_again_waits_all_that_is_left_of_it() {
 /// as it does past its wait, its `at` as it was and no wait left: answered
 /// at once with the same job (never a second one), before the node gives up
 /// and the job's id is lost.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_start_sent_again_after_a_restart_past_its_wait_names_its_job_at_once() {
     use std::os::unix::fs::PermissionsExt;

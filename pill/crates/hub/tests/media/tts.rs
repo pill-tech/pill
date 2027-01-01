@@ -258,6 +258,7 @@ impl Phone {
     }
 
     /// Another line of the same device's.
+    #[cfg(unix)]
     async fn beside(&self, hub: &HubProcess) -> Phone {
         Phone::dial_as(hub, self.token.clone()).await
     }
@@ -338,6 +339,7 @@ impl Phone {
 
     /// That nothing of read aloud's comes for a while: a request answered
     /// with nothing before it.
+    #[cfg(unix)]
     async fn hears_nothing(&mut self, req: u64) {
         tokio::time::sleep(Duration::from_millis(300)).await;
         self.say(json!({ "t": "get", "req": req, "what": "tts_cancel", "session_id": "nothing-of-mine" })).await;
