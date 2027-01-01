@@ -49,7 +49,7 @@ test("the sync package knows the session rows, the live frame, the frames read a
   assert.match(frames, /integration_session_frames: \["req", "session_id", "frames", "live_url", "live_url_seq"\]/);
   assert.match(frames, /integration_session_live_url: \["session_id", "thread_id", "seq", "live_url"\]/);
   assert.match(frames, /what: "integration_session_frames"; session_id: string; limit\?: number/);
-  assert.match(frames, /"search_kind", "session_id", "refresh_live_url"\]/, "the get's fields name the session, and the ask for a fresh live view");
+  assert.match(frames, /"search_kind", "session_id", "refresh_live_url"[,\]]/, "the get's fields name the session, and the ask for a fresh live view");
   assert.match(sync("src/engine.ts"), /case "integration_pip":[\s\S]*?this\.post\(\{ op: "integration_pip", frame: pip \}\)/);
   assert.match(sync("src/engine.ts"), /case "integration_session_frames":/);
   assert.match(sync("src/client.ts"), /onIntegrationPip\(fn: \(frame: IntegrationPipFrameEvent\) => void\): \(\) => void/);
