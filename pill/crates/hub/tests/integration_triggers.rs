@@ -538,6 +538,36 @@ async fn a_machine_only_a_trigger_ran_on_is_wiped_of_the_profile_that_left_it() 
     wipe_ordered(&mut studio, "work").await;
 }
 
+/// The hub stopped between a forge's profile moved off a machine and that known
+/// to be owed a wipe: started again, it asks the machine as that is on its line
+/// again, with nothing of that name used there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_back_to_a_hub_that_stopped_as_a_forge_moved_is_wiped() {
+    let mut s = start("wavec-wipe-cut-short").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let (attic_id, _) = pair(&mut s, 2, "attic");
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    let profile = github_on(&mut s, &studio_id).await;
+    let id = new_prs_routine(&mut s).await;
+    sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
+    studio.close().await;
+    // Straight to the record: nothing after the move is done.
+    let owner = s.hub.record.read(|store| Ok(store.all::<pill_proto::Member>()?.remove(0).id)).await.unwrap();
+    let moved = serde_json::from_value(json!({ "name": "integration.profile_update", "args": { "profile": profile, "node": attic_id } })).unwrap();
+    s.hub.record.apply(pill_proto::Envelope::new("move-cut-short", pill_proto::Actor::Member { member: owner.clone() }, moved)).await.unwrap();
+
+    let Started { _scratch, hub, member, clock } = s;
+    drop(member);
+    hub.stop().await;
+    let mut config = Config::at(_scratch.dir.join("hub"));
+    config.tick_ms = 50;
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let s = Started { _scratch, hub, member, clock };
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    wipe_ordered(&mut studio, "work").await;
+}
+
 /// A profile gone with no wipe reserved for it, which nothing knows is still to
 /// be done: a trigger of the next one of its name finds it so, has it wiped, and
 /// is sent only then.

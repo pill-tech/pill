@@ -1277,7 +1277,7 @@ pub(crate) fn on_git_account(store: &SqliteStore, account: &pill_proto::GitAccou
 
 /// Whether a machine may keep a forge's Git token for that integration's
 /// profiles ([`pill_proto::integrations_exec::GIT_TOKEN_SECRETS`]).
-fn git_token_kept(integration: &str) -> bool {
+pub(super) fn git_token_kept(integration: &str) -> bool {
     !pill_proto::integrations_exec::git_token_secrets(integration).is_empty()
 }
 
@@ -1654,6 +1654,25 @@ pub(crate) fn spawn_renamed_wipes(way: &WayIn, RenamedWipes(wipes): RenamedWipes
     }
 }
 
+/// A machine is back on its line: what is still to be wiped there is asked of it
+/// at once ([`crate::files::Files::ensure_profile_clean`]), in a task of its own.
+/// Left to the next use of its slug alone, what a forge's profile kept on the
+/// machine it was moved off would stay there until it is moved back.
+pub(crate) fn wipes_node_back(way: &WayIn, node: &NodeId) {
+    let Some(files) = way.files().cloned() else { return };
+    let owed = files.unwiped_on(node);
+    if owed.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        for key in owed {
+            if let Err(err) = files.ensure_profile_clean(&key).await {
+                eprintln!("pill-hub: {}/{} is still to be wiped from a machine that is back: {}", key.1, key.2, told_why(&err.into_message()));
+            }
+        }
+    });
+}
+
 /// What the profile made for a Git account leaves on its machines, read and
 /// noted as [`renaming`] does before the record is told of `command`: of the
 /// account it removes, or, where it answers a thread's ask to remove one, of
@@ -1721,9 +1740,9 @@ pub(super) fn wipe_of(way: &WayIn, files: &crate::files::Files, target: WipeTarg
 }
 
 /// Each of `wipes`, all at once: over only once every one is done, or given
-/// up on and told ([`tell_not_wiped`]). One given up on is tried again only as
-/// a profile of the same slug is first used there
-/// ([`crate::files::Files::ensure_profile_clean`]). Those of one integration on
+/// up on and told ([`tell_not_wiped`]). One given up on is tried again as its
+/// machine is next back ([`wipes_node_back`]), and before a profile of the same
+/// slug is used there ([`crate::files::Files::ensure_profile_clean`]). Those of one integration on
 /// one machine are told of together: a disconnect with its machine away is one
 /// thing that went wrong, however many profiles it had there.
 pub(super) async fn wipe_profiles(files: std::sync::Arc<crate::files::Files>, record: crate::record::Record, wipes: Wipes) {
@@ -1886,7 +1905,7 @@ async fn alert_not_wiped(record: &crate::record::Record, said: &LeftAlert, slugs
         format!("Pill removed {what} {name} \u{b7} {profiles} from {machine}, but some of what was kept there is still on it.\nWhat: {why}\nPill never uses it again. Tell the owner.")
     } else {
         let (what, whose, again) = if one { ("the sign-in", "Its", "a profile with the same name") } else { ("the sign-ins", "Their", "a profile with one of those names") };
-        format!("Pill couldn't remove {what} kept for {name} \u{b7} {profiles} from {machine}.\nWhy: {why}\n{whose} files may still be on that machine. Pill tries again only when {again} is used there. Tell the owner.")
+        format!("Pill couldn't remove {what} kept for {name} \u{b7} {profiles} from {machine}.\nWhy: {why}\n{whose} files may still be on that machine. Pill tries again when that machine next connects, and before {again} is used there. Tell the owner.")
     };
     let alert = Command::AssistantA2aSend(pill_proto::assistant::A2aSend { id: None, to: Some(pill_proto::assistant::A2aParty::Owner), on_behalf: None, kind: pill_proto::assistant::A2aKind::Alert, text, urgent: false, spend: None });
     if let Err(err) = record.hub(alert_id.clone(), alert).await {

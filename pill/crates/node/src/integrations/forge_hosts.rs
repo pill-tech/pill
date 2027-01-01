@@ -164,7 +164,8 @@ impl Runner {
             if of.token != sum(token) {
                 return Err(format!("{kept} is not the one its server was noted for: {AGAIN}"));
             }
-            return if of.hosts.contains(&host) { Ok(()) } else { Err(format!("{kept} was saved for {}, not {}: {AGAIN}", of.hosts.join(" and "), if host.is_empty() { "a server that is not named" } else { &host })) };
+            // Compared as they are written now, however they were as it was noted.
+            return if !host.is_empty() && of.hosts.iter().any(|kept| pill_proto::integrations::forge_host_of(kept) == host) { Ok(()) } else { Err(format!("{kept} was saved for {}, not {}: {AGAIN}", of.hosts.join(" and "), if host.is_empty() { "a server that is not named" } else { &host })) };
         }
         match checked {
             None => Ok(()),
@@ -244,6 +245,26 @@ mod tests {
         assert!(asked(&runner, "forgejo", "git.example.org", Some(true)).await.is_err());
         let note = std::fs::read_to_string(runner.hosts_note("forgejo", "work").unwrap()).unwrap();
         assert!(note.contains("codeberg.org") && !note.contains("gitea-token"), "{note}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server noted as it was written once, its usual port said, is the same
+    /// one still; another port is not.
+    #[tokio::test]
+    async fn a_server_noted_as_it_was_written_before_is_the_same_one() {
+        let (dir, runner) = runner("written");
+        save(&runner, "forgejo", "GITEA_TOKEN", "gitea-token-0001", &["git.example.org"]).await;
+        let noted = [("GITEA_TOKEN".to_owned(), KeptFor { token: sum("gitea-token-0001"), hosts: vec!["git.example.org:443".into()] })].into();
+        runner.note_hosts("forgejo", "work", &noted).unwrap();
+        let goes = |host: &str, checked| runner.token_goes_to("forgejo", "work", ("GITEA_TOKEN", "gitea-token-0001"), host, checked);
+        for host in ["git.example.org", "git.example.org:443", "https://octo@git.example.org./x"] {
+            assert_eq!(goes(host, Some(false)), Ok(()), "{host}");
+        }
+        for host in ["git.example.org:8443", "https://git.example.org@evil.example.com", ""] {
+            assert!(goes(host, Some(true)).is_err(), "{host}");
+        }
+        // As a clone asks for it, by its host.
+        assert_eq!(asked(&runner, "forgejo", "git.example.org:443", Some(false)).await.as_deref(), Ok("gitea-token-0001"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

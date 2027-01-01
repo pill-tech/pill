@@ -3997,6 +3997,8 @@ impl Inner {
             crate::retention::on_node_welcomed(&way, &node);
             // And what it holds of a sign-in let go while it was away.
             crate::integrations::oauth_pkce::node_back(&way, &node);
+            // And what a profile gone or moved since left there.
+            crate::integrations::wipes_node_back(&way, &node);
             // The sign-ins' returns it may catch.
             crate::oauth_capture::node_back(&way, &node).await;
         }

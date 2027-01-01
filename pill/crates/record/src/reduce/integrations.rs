@@ -778,8 +778,8 @@ pub(crate) fn profile_checked(ctx: &mut Ctx, a: &IntegrationProfileChecked) -> R
     // so where it runs now stays not checked. Compared here, in the write
     // itself: a move between the check's last read and this is seen too.
     if let Some(at) = &a.checked_at {
-        if *at != IntegrationCheckedAt::of(connection_of(ctx, &row.integration_id)?.as_ref(), &row) {
-            return skipped("it moved to another machine or way in while it was checked");
+        if !at.holds(&IntegrationCheckedAt::of(connection_of(ctx, &row.integration_id)?.as_ref(), &row)) {
+            return skipped("it moved to another machine, way in or server while it was checked");
         }
     }
     // Tested since it began: an answer never given is not news of a sign-in

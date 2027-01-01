@@ -2989,6 +2989,83 @@ async fn a_forges_profile_moved_off_a_machine_away_is_wiped_before_it_is_used_th
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A hub that stopped once a forge's profile was moved, and before it knew that
+/// what it left is to be wiped, finds so as it starts again: the machine it left
+/// is asked as it is back, with nobody using that name there. Where it is now,
+/// and a profile that was not moved, nothing is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_stopped_as_a_forges_profile_moved_still_has_what_it_left_wiped() {
+    for by_connection in [true, false] {
+        let (dir, hub, actor, node, row) = wiped_hub(&format!("used-forge-cut-short-{by_connection}")).await;
+        let attic = another_machine(&hub, &actor).await;
+        let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        // Not moved, it is owed nothing as a hub starts.
+        let hub = started_again(hub, &dir).await;
+        assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)), "the premise");
+        // Straight to the record, as a hub that stops right then leaves it.
+        let to = match by_connection {
+            true => json!({ "name": "integration.update", "args": { "connection": connection_of(&hub).await, "default_node": attic } }),
+            false => json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } }),
+        };
+        send_wiped(&hub, &actor, "move", to).await;
+        now.back(&hub, &attic, 2);
+        signs_in(&hub, &attic, &row, "secret-P2").await.unwrap();
+        assert!(!hub.way.files().unwrap().wipes_pending_of(&node, "github"), "known to nobody yet");
+
+        let hub = started_again(hub, &dir).await;
+        let files = hub.way.files().unwrap().clone();
+        assert!(files.wipe_pending(&work_on(&node)) && !files.wipes_pending_of(&attic, "github"));
+        // Another machine back asks nothing of it.
+        now.back(&hub, &attic, 3);
+        wipes_node_back(&hub.way, &attic);
+        left.back(&hub, &node, 3);
+        wipes_node_back(&hub.way, &node);
+        until_so("the wipe where it was", || left.kept("github", "work").is_none()).await;
+        until_so("its end", || !files.wipe_pending(&work_on(&node))).await;
+        assert_eq!((left.wiped(), now.wiped(), now.kept("github", "work").as_deref()), (1, 0, Some("secret-P2")), "by connection: {by_connection}");
+        assert_eq!(files.used_places(), [used_places::Used::of(&work_on(&attic), row.id.as_str())]);
+
+        // Done once: not asked again, and moved back, what it signs in with stays.
+        on_the_way_in(&hub, &actor, "back", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+        signs_in(&hub, &node, &row, "secret-Q").await.unwrap();
+        let hub = started_again(hub, &dir).await;
+        left.back(&hub, &node, 4);
+        wipes_node_back(&hub.way, &node);
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-Q"));
+        assert_eq!(left.wiped(), 1);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Where a profile is now says what it left is to be wiped for a forge's alone,
+/// and only where it is on a machine that is named, and is another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_forges_profile_on_another_machine_is_owed_a_wipe_for_it() {
+    use super::used_places::{owed, Used};
+    let (dir, hub, actor, node, row) = wiped_hub("owed-forge-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    send_wiped(&hub, &actor, "connect-vercel", json!({ "name": "integration.connect", "args": { "integration_id": "vercel", "default_node": node } })).await;
+    let pill_proto::Output::Created { row: site } = send_wiped(&hub, &actor, "add-vercel", json!({ "name": "integration.profile_add", "args": { "integration_id": "vercel", "name": "Site", "slug": "work" } })).await else { panic!("no profile") };
+    let is_owed = async |integration: &str, by: &str| {
+        let used = Used::of(&(node.clone(), integration.to_owned(), "work".to_owned()), by);
+        hub.record.read(move |store| owed(store, &used)).await.unwrap()
+    };
+    assert!(!is_owed("github", row.id.as_str()).await && !is_owed("vercel", &site.id).await);
+    for (id, profile) in [("move", row.id.to_string()), ("move-site", site.id.clone())] {
+        send_wiped(&hub, &actor, id, json!({ "name": "integration.profile_update", "args": { "profile": profile, "node": attic } })).await;
+    }
+    assert!(is_owed("github", row.id.as_str()).await, "a forge's, moved");
+    assert!(!is_owed("vercel", &site.id).await, "any other may be moved back");
+    send_wiped(&hub, &actor, "unpin", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "clear": ["node"] } })).await;
+    assert!(!is_owed("github", row.id.as_str()).await, "on its connection's again");
+    send_wiped(&hub, &actor, "nowhere", json!({ "name": "integration.update", "args": { "connection": connection_of(&hub).await, "clear": ["default_node"] } })).await;
+    assert!(!is_owed("github", row.id.as_str()).await, "used on any");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Only a move to a machine that is named, and is another, leaves anything,
 /// and only a forge's: any other integration's profile may be moved back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

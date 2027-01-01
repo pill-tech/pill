@@ -1731,8 +1731,8 @@ these from a caller that shows the local key alone, and takes them only from a s
     account a profile came from (`git_account.remove`). Removing or disconnecting an integration that is no forge
     is not: the local key can end one, but adding another in its place, under the same slug or any, is held.
     Whoever makes the change, what the profile kept is wiped off its machine once it is removed, or a forge's
-    moved to another (itself, or with its connection or its Git account); a machine that is away is asked again
-    before a profile of that slug is next used there. And a machine gives a token it keeps for GitHub, GitLab or
+    moved to another (itself, or with its connection or its Git account); a machine that is away is asked
+    as it is back, and before a profile of that slug is next used there. And a machine gives a token it keeps for GitHub, GitLab or
     Forgejo only for the server it was saved for: not for another profile's server, nor for this one's once that
     is changed, until you sign in again. One saved before Pill noted that is given only where the profile's last
     check passed with it, at that server, and is that server's from then on. Both need Pill updated on that

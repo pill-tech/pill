@@ -10,10 +10,12 @@
 //! - a profile moved to another machine and then removed is wiped off both (a
 //!   forge's, off the one it left as it moves: [`super::wipe_targets`]);
 //! - what a machine away kept of a removed profile is still known to be there
-//!   after the hub starts again ([`crate::files::Files::settle_used`]).
+//!   after the hub starts again ([`crate::files::Files::settle_used`]), and it
+//!   is asked for it as it is back ([`super::wipes_node_back`]).
 //!
-//! A place is owed a wipe once its `by` is gone, or has another slug
-//! ([`owed`]); nothing is ever wiped for want of an entry. Once this hub knows
+//! A place is owed a wipe once its `by` is gone, has another slug or, a
+//! forge's, is on another machine ([`owed`]); nothing is ever wiped for want of
+//! an entry. Once this hub knows
 //! that it is, the list says so too ([`UsedPlaces::owe`]), until its machine
 //! says it is done.
 
@@ -172,11 +174,23 @@ impl UsedPlaces {
 
 /// Whether what `used` left at its place is nobody's any more: its profile is
 /// gone or goes by another slug now, or its connection is gone. One only moved
-/// to another machine is there still, and may yet be moved back: a forge's is
-/// wiped as it moves, and known to be owed that ([`UsedPlaces::owe`]).
+/// to another machine is there still, and may yet be moved back.
+///
+/// But for a forge's, which is wiped off each machine it is moved off
+/// ([`super::wipe_targets`]). That is told from where it is now, and not by
+/// [`UsedPlaces::owe`] alone: a hub that stopped between the move and that would
+/// leave the sign-in there, known to nobody. With no machine named it is used on
+/// any, and has left none.
 pub(crate) fn owed(store: &SqliteStore, used: &Used) -> Result<bool, StoreError> {
     if let Some(row) = store.find::<IntegrationProfileRow>(&used.by)? {
-        return Ok(row.slug != used.slug);
+        if row.slug != used.slug {
+            return Ok(true);
+        }
+        if !super::git_token_kept(&row.integration_id) {
+            return Ok(false);
+        }
+        let connection = store.integration_connection_of(&row.integration_id)?;
+        return Ok(pair_node(connection.as_ref(), Some(&row)).is_some_and(|on| on != used.node));
     }
     Ok(store.find::<IntegrationConnectionRow>(&used.by)?.is_none())
 }

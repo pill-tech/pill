@@ -173,9 +173,10 @@ pub use custom_plugins::{
 };
 pub(crate) use custom_plugins::{
     leaving_with_git_account, profile_still_on, renamed, renaming, reserve_wipes, spawn_git_account_wipes,
-    spawn_renamed_wipes, spawn_reserved_wipes, tell_left, wipe_targets, Errand, LeftAlert, Renaming,
-    ReservedWipe,
+    spawn_renamed_wipes, spawn_reserved_wipes, tell_left, wipe_targets, wipes_node_back, Errand, LeftAlert,
+    Renaming, ReservedWipe,
 };
+use custom_plugins::git_token_kept;
 // What [`renamed`] answers with, named nowhere else; kept at the path it had.
 #[allow(unused_imports)]
 pub(crate) use custom_plugins::RenamedWipes;

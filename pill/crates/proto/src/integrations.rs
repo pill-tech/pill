@@ -1115,12 +1115,23 @@ pub fn forge_default_host(forge: Forge) -> Option<&'static str> {
 }
 
 /// A host as written anywhere (`https://Git.Example.com/`, `gitlab.com`),
-/// as one compares: no scheme, no path, no trailing `/`, lowercase. Empty
-/// for none.
+/// as one compares: no scheme, no user, no path, no trailing `/` or `.`, no
+/// `https` port said as the usual one, lowercase. Any other port is kept: it is
+/// another server. One that is no plain address (a `\`, which not every program
+/// reads alike, or a space) is left as written, and so is nobody's. Empty for
+/// none.
 pub fn forge_host_of(said: &str) -> String {
     let said = said.trim();
-    let rest = said.split_once("://").map_or(said, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or_default().trim().to_ascii_lowercase()
+    let (scheme, rest) = said.split_once("://").map_or(("https", said), |(scheme, rest)| (scheme, rest));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default().trim().to_ascii_lowercase();
+    if authority.contains(|c: char| c == '\\' || c.is_whitespace()) {
+        return authority;
+    }
+    let host = authority.rsplit_once('@').map_or(authority.as_str(), |(_, host)| host);
+    // An IPv6 address's own colons are no port's, unless it is in brackets.
+    let (name, port) = host.rsplit_once(':').filter(|(name, _)| name.ends_with(']') || !name.contains(':')).map_or((host, ""), |(name, port)| (name, port));
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if port.is_empty() || (port == "443" && scheme.eq_ignore_ascii_case("https")) { name.to_owned() } else { format!("{name}:{port}") }
 }
 
 /// Where a forge profile's repositories are: its forge, its host and,
@@ -1594,8 +1605,8 @@ pub struct IntegrationProfileChecked {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// Where the profile stood as the check began: one moved to another
-    /// machine or way in since is left as it is, for what was found is of
-    /// the place it left. None: not compared.
+    /// machine, way in or forge's server since is left as it is, for what was
+    /// found is of the place it left. None: not compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<IntegrationCheckedAt>,
     /// Whose sign-in passed, where the check was of one just put in the
@@ -1614,20 +1625,33 @@ pub struct IntegrationProfileChecked {
     pub last_tested: Option<Millis>,
 }
 
-/// The machine a profile runs on (its own, else its connection's) and the
-/// way in it signs in with, as a check of it read them.
+/// The machine a profile runs on (its own, else its connection's), the way in
+/// it signs in with and, a forge's, the servers its Git token is for, as a check
+/// of it read them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IntegrationCheckedAt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// [`IntegrationProfileRow::forge_servers`], for an integration whose
+    /// machine keeps a Git token. None for any other, and from a hub from
+    /// before this was said: not compared ([`IntegrationCheckedAt::holds`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Vec<String>>,
 }
 
 impl IntegrationCheckedAt {
     pub fn of(connection: Option<&IntegrationConnectionRow>, profile: &IntegrationProfileRow) -> IntegrationCheckedAt {
         let node = profile.node_id.clone().or_else(|| connection.and_then(|c| c.default_node_id.clone()));
-        IntegrationCheckedAt { node, provider: profile.provider.clone() }
+        let keeps = !crate::integrations_exec::git_token_secrets(&profile.integration_id).is_empty();
+        IntegrationCheckedAt { node, provider: profile.provider.clone(), servers: keeps.then(|| profile.forge_servers()) }
+    }
+
+    /// Whether what a check that began here found is still of the profile, which
+    /// stands at `now`.
+    pub fn holds(&self, now: &IntegrationCheckedAt) -> bool {
+        self.node == now.node && self.provider == now.provider && (self.servers.is_none() || self.servers == now.servers)
     }
 }
 
@@ -1962,6 +1986,50 @@ mod tests {
         assert_eq!(profile(idg.id(5), "aws", CapabilityTier::Standard).forge_servers(), Vec::<String>::new());
         assert_eq!(forge_host_of(" HTTPS://Codeberg.org/x/y "), "codeberg.org");
         assert_eq!(forge_host_of(""), "");
+    }
+
+    /// One server however it is written; another port, or what is no plain
+    /// address, is never taken for it.
+    #[test]
+    fn a_forges_host_compares_however_it_is_written() {
+        for same in ["git.example.org", "git.example.org:443", "https://git.example.org:443/x", "git.example.org.", "git.example.org.:443", "https://octo@git.example.org", "https://octo:p@ss@Git.Example.org:443/", "git.example.org:"] {
+            assert_eq!(forge_host_of(same), "git.example.org", "{same}");
+        }
+        for (said, host) in [
+            ("git.example.org:8443", "git.example.org:8443"),
+            ("git.example.org.:8443", "git.example.org:8443"),
+            ("http://git.example.org:443", "git.example.org:443"),
+            ("https://git.example.org@evil.example.com", "evil.example.com"),
+            ("https://evil.example.com\\@git.example.org", "evil.example.com\\@git.example.org"),
+            ("https://evil.example.com @git.example.org", "evil.example.com @git.example.org"),
+            ("https://[fe80::1]:443", "[fe80::1]"),
+            ("[fe80::1]:8443", "[fe80::1]:8443"),
+            ("fe80::443", "fe80::443"),
+            (".", ""),
+        ] {
+            assert_eq!(forge_host_of(said), host, "{said}");
+        }
+    }
+
+    /// Where a check began says a forge's servers alone, and one from a hub
+    /// that said none is held to its machine and way in, as it was.
+    #[test]
+    fn where_a_check_began_is_held_to_a_forges_servers_where_it_says_them() {
+        let mut idg = ids();
+        let mut berg = profile(idg.id(1), "forgejo", CapabilityTier::Standard);
+        berg.fields.insert("server".into(), "https://git.example.org".into());
+        let here = IntegrationCheckedAt::of(None, &berg);
+        assert_eq!(serde_json::to_value(&here).unwrap(), serde_json::json!({ "servers": ["git.example.org", "git.example.org"] }));
+        berg.fields.insert("server".into(), "https://GIT.example.org:443/".into());
+        assert!(here.holds(&IntegrationCheckedAt::of(None, &berg)), "the same server, written otherwise");
+        berg.fields.insert("server".into(), "https://git.example.net".into());
+        let there = IntegrationCheckedAt::of(None, &berg);
+        assert!(!here.holds(&there) && there.holds(&there));
+        let older: IntegrationCheckedAt = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(older.servers.is_none() && older.holds(&there));
+        assert!(!IntegrationCheckedAt { provider: Some("token".into()), ..older }.holds(&there));
+        let aws = IntegrationCheckedAt::of(None, &profile(idg.id(2), "aws", CapabilityTier::Standard));
+        assert_eq!(serde_json::to_value(&aws).unwrap(), serde_json::json!({}));
     }
 
     #[test]

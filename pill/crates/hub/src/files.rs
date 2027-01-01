@@ -5028,6 +5028,13 @@ impl Files {
         self.unwiped().get(key).map(|unwiped| unwiped.removal)
     }
 
+    /// The places on `node` still to be wiped, in one order.
+    pub(crate) fn unwiped_on(&self, node: &NodeId) -> Vec<ProfileOnNode> {
+        let mut owed: Vec<ProfileOnNode> = self.unwiped().keys().filter(|key| key.0 == *node).cloned().collect();
+        owed.sort();
+        owed
+    }
+
     /// The node said that `removal`'s files are gone: not so of a later one's.
     /// Its turn is held, and what waits for it is told as that ends. Whether it
     /// was that one.
@@ -5077,9 +5084,11 @@ impl Files {
         self.used.has(&self.keys, used)
     }
 
-    /// As the hub starts, before any node is on its line: what removed profiles
-    /// left on machines that never said it was gone is still to be wiped, before
-    /// another of the same slug uses it ([`crate::integrations::used_places`]).
+    /// As the hub starts, before any node is on its line: what removed profiles,
+    /// and a forge's moved since, left on machines that never said it was gone is
+    /// still to be wiped: as its machine is back
+    /// ([`crate::integrations::wipes_node_back`]), and before another of the same
+    /// slug uses it ([`crate::integrations::used_places`]).
     pub(crate) async fn settle_used(&self, way: &crate::way_in::WayIn) {
         let all = self.used_places();
         if all.is_empty() {

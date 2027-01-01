@@ -893,6 +893,48 @@ fn a_finding_of_a_place_a_profile_has_left_is_not_kept() {
     assert_eq!(profile(&w, &home).auth_state, ProfileAuthState::Ok);
 }
 
+/// A check of a forge's profile begun at one server and told once the profile
+/// names another is not kept: it stays not checked, whatever was found. One
+/// that says no server, an older hub's, is kept as it was.
+#[test]
+fn a_finding_at_a_server_a_forges_profile_has_left_is_not_kept() {
+    let mut w = World::new();
+    let mac = machine(&mut w, "Mac", 1);
+    w.ok(w.member(), command("integration.connect", json!({ "integration_id": "forgejo", "default_node": mac })));
+    let Output::Created { row } = w.ok(w.member(), command("integration.profile_add", json!({ "integration_id": "forgejo", "name": "Work", "fields": { "server": "https://git.example.org" } }))).output else { panic!("no profile") };
+    let work: IntegrationProfileId = row.id.parse().unwrap();
+    let at = |w: &World| {
+        let connection = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|c| c.integration_id == "forgejo").unwrap();
+        IntegrationCheckedAt::of(Some(&connection), &profile(w, &work))
+    };
+    let found = |state: ProfileAuthState, at: IntegrationCheckedAt| {
+        let reason = (state != ProfileAuthState::Ok).then(|| "not allowed".to_owned());
+        Command::HubIntegrationProfileChecked(IntegrationProfileChecked { checked_at: Some(at), ..IntegrationProfileChecked::found(work.clone(), state, reason) })
+    };
+    let before = at(&w);
+    w.hub(found(ProfileAuthState::Ok, before.clone())).unwrap();
+    // The same server, written otherwise, is no other.
+    w.ok(w.member(), command("integration.profile_update", json!({ "profile": work, "fields": { "server": "https://GIT.example.org:443/" }, "reset_unchecked": true })));
+    w.pass(1_000);
+    assert!(!matches!(w.hub(found(ProfileAuthState::Ok, before.clone())).unwrap().output, Output::Skipped { .. }));
+    assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::Ok);
+
+    w.ok(w.member(), command("integration.profile_update", json!({ "profile": work, "fields": { "server": "https://git.example.net" }, "reset_unchecked": true })));
+    for state in [ProfileAuthState::PermissionRevoked, ProfileAuthState::Ok] {
+        w.pass(1_000);
+        let kept = w.hub(found(state, before.clone())).unwrap();
+        assert!(matches!(kept.output, Output::Skipped { .. }), "{state:?}: {:?}", kept.output);
+        let row = profile(&w, &work);
+        assert_eq!((row.auth_state, row.auth_reason, row.health_incident_epoch), (ProfileAuthState::Unchecked, None, 0), "{state:?}");
+    }
+    let now = at(&w);
+    w.hub(found(ProfileAuthState::Ok, now)).unwrap();
+    assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::Ok, "a check of the server it names now");
+    w.pass(1_000);
+    w.hub(found(ProfileAuthState::PermissionRevoked, IntegrationCheckedAt { servers: None, ..before })).unwrap();
+    assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::PermissionRevoked, "an older hub's says none");
+}
+
 /// Wave 4C: a thread asking for a profile not checked yet is told what
 /// moves it on: a test, or, where its check found macOS has not asked for
 /// the permission, the member's own press, which no test makes.
