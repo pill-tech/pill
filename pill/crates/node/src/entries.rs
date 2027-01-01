@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
-use pill_proto::transcript::{ActionCategory, ActionRowHint, ActionState, ActionVisibility, CODE_MODE_IMAGES_KEPT, CODE_MODE_STEPS_KEPT, CodeModeStepSummary, EntryBody, MessageFrom, Progress, SubagentRun};
+use pill_proto::transcript::{ActionCategory, ActionRowHint, ActionState, ActionVisibility, CODE_MODE_IMAGES_KEPT, CODE_MODE_STEPS_KEPT, CODE_MODE_TOOLS_KEPT, CodeModeStepSummary, EntryBody, MessageFrom, Progress, SubagentRun};
 use pill_proto::wire::{ActionDetail, AskAnswer, AskDetail, AskKind, AskQuestion, AskState, CodeModeCallDetail, EntryFrame, SubagentTraceItem, SubagentTraceKind, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::{AskId, Millis, ThreadId, TurnId};
 use zeron_proto::QuestionOrigin;
@@ -610,10 +610,6 @@ pub const CODE_MODE_MADE_KEPT: usize = 16;
 /// The most bytes of what one Code Mode step returned, or of what went
 /// wrong, kept in its call's detail.
 pub const CODE_MODE_OUTPUT_BYTES: usize = 2 * 1024;
-
-/// The most tools one Code Mode call's entry names
-/// ([`EntryBody::Action::inner_tools`]).
-pub const CODE_MODE_TOOLS_KEPT: usize = 32;
 
 /// One step of a Code Mode call: what its entry shows of it, and its words
 /// while it runs and whether it is plumbing, to say the call by.

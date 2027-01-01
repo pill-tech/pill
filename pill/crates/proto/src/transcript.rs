@@ -380,6 +380,12 @@ pub struct CodeModeStepSummary {
 /// first; those after them are counted ([`EntryBody::Action::inner_past`]).
 pub const CODE_MODE_STEPS_KEPT: usize = 32;
 
+/// The most tools one Code Mode call's entry names
+/// ([`EntryBody::Action::inner_tools`]): with this many, one a step past
+/// those kept first called may be missing. A retention purge reads entries
+/// kept by it, so a higher one must still tell those kept at this.
+pub const CODE_MODE_TOOLS_KEPT: usize = 32;
+
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
@@ -545,7 +551,8 @@ pub enum EntryBody {
         row_hint: Option<ActionRowHint>,
         /// A Code Mode call's ([`is_code_mode_tool`]) tools its script called,
         /// each once, by its canonical name ([`normalize_inner_tool_id`]), in
-        /// the order first called. Left out for any other action.
+        /// the order first called, at most [`CODE_MODE_TOOLS_KEPT`]. Left out
+        /// for any other action.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         inner_tools: Vec<String>,
         /// A Code Mode call's steps, as compact as a timeline shows them, at
