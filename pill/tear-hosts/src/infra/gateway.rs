@@ -428,6 +428,11 @@ impl GwApp {
         self.accounts.iter().find(|a| a.name == name)
     }
 
+    /// Where `name` is asked: no account moves here.
+    fn address(&self, name: &str) -> &str {
+        self.row(name).map_or("", |a| a.address.as_str())
+    }
+
     fn is_down(&self, name: &str) -> bool {
         self.board.is_down(name, self.rules.down_after)
     }
@@ -481,7 +486,7 @@ impl GwApp {
     }
 
     fn failed(&mut self, account: &str, now: Millis, sent: u64, reply: &mut GwReply) {
-        self.board.failed(account, now, &self.rules, sent);
+        self.board.failed(account, self.address(account), now, &self.rules, sent);
         self.shadow.next_try.insert(account.to_owned(), (now + self.rules.retry_down_ms, false));
         // As the board: a send from before the trial opened shuts nothing.
         if let Some(trial) = self.shadow.trials.get_mut(account).filter(|trial| trial.epoch <= sent) {
@@ -690,7 +695,7 @@ impl GwApp {
         }
         let taken = generation != 0 && self.shadow.probes.get(name).is_some_and(|p| p.live == generation);
         let (was_down, was_trial) = (self.is_down(name), self.board.on_trial(name));
-        let changed = self.board.probed(name, generation, reached, now, &self.rules);
+        let changed = self.board.probed(name, self.address(name), generation, reached, now, &self.rules);
         if !taken {
             mark(reply, "gw-reprobe-stale");
             if changed || self.is_down(name) != was_down || self.board.on_trial(name) != was_trial {
