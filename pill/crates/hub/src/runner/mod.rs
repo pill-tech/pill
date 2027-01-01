@@ -452,13 +452,15 @@ pub enum Msg {
     /// way (its `pill-node` is being updated, say): told of a turn that
     /// waits for it alone ([`Runner::on_sandbox_status`]).
     SandboxStatus { thread: ThreadId, status: pill_proto::SandboxReadying },
-    /// The thread's cloud sandbox could not be made ready: its turn fails
-    /// with why, its message still queued.
-    SandboxFailed { thread: ThreadId, why: String },
+    /// The thread's cloud sandbox could not be made ready by `wake`
+    /// ([`crate::sandbox_links::SandboxLinks::wake`]): the turn that waits
+    /// for that one fails with why, its message still queued.
+    SandboxFailed { thread: ThreadId, wake: u64, why: String },
     /// The workspace's limits let no more cloud sandboxes be awake, and the
-    /// thread's needs to be: its turn waits in the queue for `provider`'s
-    /// room (None: any's), in line under each of `limits`, those found full.
-    SandboxFull { thread: ThreadId, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String },
+    /// thread's needs to be: the turn that waits for `wake` waits in the
+    /// queue for `provider`'s room (None: any's), in line under each of
+    /// `limits`, those found full.
+    SandboxFull { thread: ThreadId, wake: u64, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String },
     /// The thread's cloud sandbox is destroyed with a turn open in it (a
     /// member killed it, or removed its provider): the turn ends, failed.
     /// Only `turn`, the one running when it went: never a newer one.
@@ -1630,6 +1632,10 @@ pub struct WaitWhy {
     /// ([`Msg::SandboxFailed`]): never a wait for a machine, or a sandbox of
     /// a provider's pool, to connect.
     pub start_failed: bool,
+    /// The wake of its cloud sandbox it waits for
+    /// ([`crate::sandbox_links::SandboxLinks::wake`]), whose failure alone
+    /// is its own. None: it waits for no sandbox to be made ready.
+    pub wake: Option<u64>,
 }
 
 /// Says that a notice could not be posted, and why. Not one whose key was
@@ -2633,13 +2639,8 @@ impl Runner {
                 Msg::ParkedWake { thread, wakes } => built_on_heap(|| self.wake_parked(&thread, wakes)).await,
                 Msg::SandboxReady { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
                 Msg::SandboxStatus { thread, status } => self.on_sandbox_status(&thread, status).await,
-                Msg::SandboxFailed { thread, why } => {
-                    if let Some(since) = self.waiting.get(&thread).copied() {
-                        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true });
-                        built_on_heap(|| self.on_no_node(thread, since)).await;
-                    }
-                }
-                Msg::SandboxFull { thread, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, provider, limits, why)).await,
+                Msg::SandboxFailed { thread, wake, why } => built_on_heap(|| self.on_sandbox_failed(thread, wake, why)).await,
+                Msg::SandboxFull { thread, wake, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, wake, provider, limits, why)).await,
                 Msg::LinkGone { thread } => self.tools.ops().node_gone(&thread),
                 // As a node that stays away: the turn's end, should its
                 // sandbox still send one, is this turn's alone, and the

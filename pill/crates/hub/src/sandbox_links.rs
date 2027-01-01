@@ -790,7 +790,7 @@ impl Store {
 }
 
 /// What a thread's sandbox is asked to be.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EnsureOpts {
     /// The thread is a conversation with someone who is not the owner: its
     /// sandbox is isolated and closed to the outside, or not made at all.
@@ -814,6 +814,24 @@ impl EnsureOpts {
     fn image_at(&self, provider: &SandboxProvider) -> Option<String> {
         self.image.clone().or_else(|| provider.default_base().map(str::to_owned))
     }
+}
+
+/// The wakes under way ([`SandboxLinks::wake`]), one at a time per thread,
+/// and the id last given to one.
+#[derive(Default)]
+struct Wakes {
+    last: u64,
+    under_way: HashMap<ThreadId, Wake>,
+}
+
+/// A wake under way: its id, and what it was asked for.
+struct Wake {
+    id: u64,
+    providers: Vec<pill_proto::SandboxProviderId>,
+    opts: EnsureOpts,
+    /// One for something else was asked for since, and put off for it: the
+    /// runner is told as it ends, however it does, so it asks again.
+    superseded: bool,
 }
 
 /// How the links behave: the hub's config, smaller in tests.
@@ -910,7 +928,7 @@ pub struct SandboxLinks {
     started_at: Millis,
     locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     live: Mutex<HashMap<ThreadId, Live>>,
-    waking: Mutex<HashSet<ThreadId>>,
+    waking: Mutex<Wakes>,
     /// Threads whose sandbox's `pill-node` is being updated in place, by how
     /// many hold it so ([`UpdatingGuard`]): what a turn that waits for it is
     /// told ([`SandboxLinks::readying`]).
@@ -4451,33 +4469,63 @@ impl SandboxLinks {
     /// let no more be awake now ([`Msg::SandboxFull`]). None is said of a turn left
     /// to its dropped link's redial ([`SandboxLinks::left_to_redial`]): the
     /// new link's `NodeUp`, or the away wait, sees it through.
-    pub fn wake(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) {
-        if !self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.clone()) {
-            return;
-        }
+    ///
+    /// Returns the id of the wake whose failure is this ask's: the one begun
+    /// here, or the one under way when it was asked for the same. While one
+    /// asked for something else is under way (the thread was moved to
+    /// another provider meanwhile) none is begun, and the id is one no wake
+    /// has: that one's failure is not this ask's. The runner hears as that
+    /// one ends, [`Msg::SandboxReady`] where it was left to a redial, and
+    /// places the turn again, which asks anew if it still needs a sandbox.
+    pub fn wake(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) -> u64 {
+        let providers: Vec<_> = candidates.iter().map(|p| p.id.clone()).collect();
+        let id = {
+            let mut waking = self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            waking.last += 1;
+            let id = waking.last;
+            match waking.under_way.get_mut(thread) {
+                Some(wake) if wake.providers == providers && wake.opts == opts => return wake.id,
+                Some(wake) => {
+                    wake.superseded = true;
+                    return id;
+                }
+                None => waking.under_way.insert(thread.clone(), Wake { id, providers, opts: opts.clone(), superseded: false }),
+            };
+            id
+        };
         let (me, thread) = (self.clone(), thread.clone());
         tokio::spawn(async move {
             let got = me.ensure_ready_unless_redialled(&thread, &candidates, opts).await;
             // Room kept for it and not used (it was up already) is let go.
             drop(me.take_kept_room(&thread));
-            me.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&thread);
+            let superseded = me.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).under_way.remove(&thread).is_some_and(|wake| wake.superseded);
             let _ = match got {
                 Ok(Some(_)) => {
                     me.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&thread);
                     me.runner.send(Msg::SandboxReady { thread })
                 }
+                // The redial sees through only the turn this wake was for as it
+                // was asked: one put off for it is asked for again.
+                Ok(None) if superseded => me.runner.send(Msg::SandboxReady { thread }),
                 Ok(None) => Ok(()),
                 Err(Unready { why, cap: Some(cap), full, failed }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox waits for room: {why}");
                     me.turn_away(&thread, failed);
-                    me.runner.send(Msg::SandboxFull { thread, provider: cap.provider, limits: full, why })
+                    me.runner.send(Msg::SandboxFull { thread, wake: id, provider: cap.provider, limits: full, why })
                 }
                 Err(Unready { why, .. }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox is not ready: {why}");
-                    me.runner.send(Msg::SandboxFailed { thread, why })
+                    me.runner.send(Msg::SandboxFailed { thread, wake: id, why })
                 }
             };
         });
+        id
+    }
+
+    /// The id of the thread's wake under way ([`SandboxLinks::wake`]).
+    #[cfg(test)]
+    pub(crate) fn wake_under_way(&self, thread: &ThreadId) -> Option<u64> {
+        self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).under_way.get(thread).map(|wake| wake.id)
     }
 
     /// The thread's sandbox, connected: as it is, reached again, woken, or
@@ -14258,6 +14306,52 @@ esac
             let (at, pin) = w.links().ensure_connected_or_replaced_for_pull(&child).await.unwrap();
             assert_eq!(pin.owner(), &child);
             assert_eq!(w.links().binding(&child).map(|b| b.link), Some(at), "its own, never its parent's");
+        }
+
+        /// A wake that leaves its turn to its dropped link's redial says
+        /// nothing, unless one for something else (another provider, or other
+        /// options) was asked for meanwhile and put off for it: the runner is
+        /// told then, as nothing else would have it ask again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_wake_left_to_a_redial_has_the_one_put_off_for_it_asked_for_again() {
+            let mut w = World::start("wake-put-off").await;
+            let (thread, link) = w.placed("Build").await;
+            let turn: pill_proto::TurnId = IdGen::new().id(9);
+            w.row_set(&thread, "turn", json!(turn));
+            w.row_set(&thread, "state", json!("running"));
+            w.hub.transcripts.set(&thread, Meta::Link(Some(link)));
+            w.hub.transcripts.set(&thread, Meta::Sent(format!("{turn}:handed")));
+            // What these links tell their runner is read here.
+            let (links, mut told) = w.links_again(w.links().config.clone());
+            links.dropped.lock().unwrap().insert(thread.clone(), 1);
+            let (here, opts) = (vec![w.provider.clone()], EnsureOpts::default());
+            assert!(links.left_to_redial(&thread, &here).await, "the premise: handed on a link that dropped");
+
+            let elsewhere = vec![SandboxProvider { id: IdGen::new().id(10), ..w.provider.clone() }];
+            let another = EnsureOpts { image: Some("another".into()), ..opts.clone() };
+            let asks = [(None, false), (Some((here.clone(), opts.clone())), false), (Some((elsewhere, opts.clone())), true), (Some((here.clone(), another)), true)];
+            for (n, (since, put_off)) in asks.into_iter().enumerate() {
+                // Under way until the thread's lock is let go.
+                let held = links.hold(&thread).await;
+                let wake = links.wake(&thread, here.clone(), opts.clone());
+                if let Some((candidates, opts)) = since {
+                    assert_eq!(links.wake(&thread, candidates, opts) != wake, put_off, "ask {n}");
+                }
+                drop(held);
+                if put_off {
+                    let said = tokio::time::timeout(Duration::from_secs(20), told.recv()).await.expect("told as it ends");
+                    assert!(matches!(said, Some(Msg::SandboxReady { thread: of }) if of == thread), "ask {n}");
+                }
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while links.wake_under_way(&thread).is_some() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("it ends");
+            }
+            assert!(told.try_recv().is_err(), "nothing said of the others");
+            assert_eq!(w.made_so_far(), 1);
         }
 
         /// A helper with a sandbox of its own that its parent's agent runs

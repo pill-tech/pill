@@ -2058,7 +2058,9 @@ async fn a_message_parked_for_an_away_token_is_let_go_as_that_token_is_refused()
         // before that wait begins, so the runner is done with both first.
         hub.settle().await;
         clock.advance(1_000);
-        tell(&hub, Msg::SandboxFailed { thread: thread.clone(), why: seeding(" (the laptop is away)") });
+        // Its provider answers nothing, so each try waits for this one wake.
+        let wake = hub.sandbox_links.wake_under_way(&thread).expect("its sandbox is being made");
+        tell(&hub, Msg::SandboxFailed { thread: thread.clone(), wake, why: seeding(" (the laptop is away)") });
         within("its message is parked", || async { parked().then_some(()) }).await;
         assert!(told_not_started(&hub, &thread).await.is_empty(), "{name}: nothing is said while it waits");
 
@@ -2066,7 +2068,7 @@ async fn a_message_parked_for_an_away_token_is_let_go_as_that_token_is_refused()
         // sandbox (told before it does, nothing takes it).
         let refused = seeding(note);
         within("it is let go", || async {
-            tell(&hub, Msg::SandboxFailed { thread: thread.clone(), why: refused.clone() });
+            tell(&hub, Msg::SandboxFailed { thread: thread.clone(), wake, why: refused.clone() });
             hub.settle().await;
             (!parked()).then_some(())
         })
@@ -2153,6 +2155,137 @@ async fn a_turn_moved_off_its_sandbox_to_a_paused_machine_runs_once_that_is_resu
     std::fs::write(&refuse, "").unwrap();
     desk.caught_up(&hub).await;
     assert_eq!(desk.told(&thread), ["start go"]);
+    stopped(hub, dir).await;
+}
+
+/// `thread`'s sandbox, being made, is refused by its provider for good
+/// (`refuse`), and the runner has heard of it.
+#[cfg(unix)]
+async fn refused_late(hub: &crate::Hub, thread: &ThreadId, refuse: &std::path::Path) {
+    let wake = hub.sandbox_links.wake_under_way(thread).expect("its sandbox is being made");
+    std::fs::write(refuse, "").unwrap();
+    within("its provider refuses", || async { (hub.sandbox_links.wake_under_way(thread) != Some(wake)).then_some(()) }).await;
+    // Told right after that wake is over.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    preps(hub).await;
+}
+
+/// A turn whose sandbox is being made is moved to a machine that is paused,
+/// and that sandbox then cannot be made, for want of room or refused for
+/// good: neither is the turn's any more, which waits on for the machine and
+/// runs there as it is resumed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_failure_of_a_sandbox_its_turn_was_moved_off_ends_no_turn() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-refused-after-move").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let desk = StandIn::pair(&hub, &owner, "Desk", "03", 1).await;
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": desk.node })).await;
+    let thread = resting_thread(&hub, &owner, "Moved").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    say(&hub, &owner, &thread, "go").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    within("it waits for no sandbox", || async { Some(row_of(&hub, &thread).await).filter(|row| row.sandbox_status.is_none()) }).await;
+    hub.settle().await;
+
+    let wake = hub.sandbox_links.wake_under_way(&thread).expect("its sandbox is still being made");
+    tell(&hub, Msg::SandboxFull { thread: thread.clone(), wake, provider: None, limits: vec![None], why: "no more may be awake".into() });
+    preps(&hub).await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row)), (ThreadState::Running, turn.clone()), "no room for it is not waited for");
+
+    refused_late(&hub, &thread, &refuse).await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row), heads(&row)), (ThreadState::Running, turn, vec!["go"]), "it waits for the machine");
+    assert!(told_not_started(&hub, &thread).await.is_empty());
+
+    owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": desk.node })).await;
+    desk.started(&thread, 1).await;
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go"]);
+    stopped(hub, dir).await;
+}
+
+/// That refusal come while the moved turn is still being prepared for the
+/// machine, not yet placed there: not its own either, then or a moment
+/// later.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_refused_as_its_turn_is_prepared_to_move_off_it_ends_no_turn() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-refused-in-move").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let desk = StandIn::pair(&hub, &owner, "Desk", "03", 1).await;
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": desk.node })).await;
+    let thread = resting_thread(&hub, &owner, "Moving").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    say(&hub, &owner, &thread, "go").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+
+    let gate = dispatch::prep_gate::hold(&thread);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    reading(&gate, 1).await;
+    refused_late(&hub, &thread, &refuse).await;
+    gate.release();
+    within("it waits for no sandbox", || async { Some(row_of(&hub, &thread).await).filter(|row| row.sandbox_status.is_none()) }).await;
+    // Past when a wait whose turn was being prepared is looked at again.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row), heads(&row)), (ThreadState::Running, turn, vec!["go"]), "it waits for the machine");
+
+    owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": desk.node })).await;
+    desk.started(&thread, 1).await;
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go"]);
+    stopped(hub, dir).await;
+}
+
+/// A turn moved off its sandbox to a paused machine, then to another
+/// provider's sandbox, all while the first is still being made: the first
+/// one's refusal, or want of room, is not its own, and its sandbox is made at
+/// the other then, whose refusal is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_moved_on_to_another_providers_sandbox_fails_with_that_ones_refusal_alone() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-refused-moved-on").await;
+    let (first, refuse_first) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let (other, refuse_other) = a_provider_named(&hub, &owner, &dir.join("other"), "Other Cloud").await;
+    let desk = StandIn::pair(&hub, &owner, "Desk", "03", 1).await;
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": desk.node })).await;
+    let thread = resting_thread(&hub, &owner, "Moved on").await;
+    let made_at = |target: &str| hub.sandbox_links.binding(&thread).filter(|made| format!("sandbox:{}", made.provider) == target).map(drop);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": first })).await;
+    say(&hub, &owner, &thread, "go").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    within("the first is asked to make it", || async { made_at(&first) }).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    within("it waits for no sandbox", || async { Some(row_of(&hub, &thread).await).filter(|row| row.sandbox_status.is_none()) }).await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": other })).await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    hub.settle().await;
+
+    let wake = hub.sandbox_links.wake_under_way(&thread).expect("the first's is still being made");
+    tell(&hub, Msg::SandboxFull { thread: thread.clone(), wake, provider: None, limits: vec![None], why: "no more may be awake".into() });
+    preps(&hub).await;
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row)), (ThreadState::Running, turn.clone()), "no room at the first is not waited for");
+
+    refused_late(&hub, &thread, &refuse_first).await;
+    within("the other is asked to make it", || async { made_at(&other) }).await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row), heads(&row)), (ThreadState::Running, turn.clone(), vec!["go"]), "it waits for the other's");
+
+    std::fs::write(&refuse_other, "").unwrap();
+    let row = within("its turn ends, refused", || async { Some(row_of(&hub, &thread).await).filter(|row| row.turn.is_none()) }).await;
+    let last = row.last_turn.as_ref().expect("a turn ended");
+    assert_eq!((last.turn.to_string(), last.how), (turn, HowEnded::Failed));
+    assert!(last.reason.as_deref().is_some_and(|why| why.contains("401 unauthorized")), "{last:?}");
+    assert!(desk.told(&thread).is_empty(), "{:?}", desk.told(&thread));
     stopped(hub, dir).await;
 }
 

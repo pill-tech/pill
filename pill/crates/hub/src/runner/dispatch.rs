@@ -3495,6 +3495,8 @@ impl Runner {
         let mut sandbox_provider: Option<pill_proto::SandboxProviderId> = None;
         // How many providers its sandbox is being made at, in turn.
         let mut sandbox_wait = 0;
+        // The wake that makes it ready, whose failure is this turn's.
+        let mut wake = None;
         // What to tell the record of its sandbox being made ready, once the
         // placing is done: being started, woken or updated, or reached.
         let mut sandbox_note: Option<Option<pill_proto::SandboxReadying>> = None;
@@ -3538,7 +3540,7 @@ impl Runner {
                                     // turn is sent once it is ready.
                                     None => {
                                         sandbox_note = Some(Some(links.readying(thread)));
-                                        links.wake(thread, candidates.clone(), crate::sandbox_links::opts_of(&row));
+                                        wake = Some(links.wake(thread, candidates.clone(), crate::sandbox_links::opts_of(&row)));
                                         why = Some(format!("its {named} is being made ready"));
                                         sandbox_wait = candidates.len();
                                         None
@@ -3746,7 +3748,7 @@ impl Runner {
             }
             // Nowhere to run it for now. It keeps its room for a set time.
             match why {
-                Some(why) => self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false }),
+                Some(why) => self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false, wake }),
                 None => self.wait_why.remove(thread),
             };
             let for_room = for_room && self.wait_for_room(thread, &row, others_up).await;
@@ -4062,7 +4064,7 @@ impl Runner {
                 self.busy.remove(thread);
                 match moved_to {
                     Some(_) => {
-                        self.wait_why.insert(thread.clone(), WaitWhy { why: ROOM_ELSEWHERE.into(), start_failed: false });
+                        self.wait_why.insert(thread.clone(), WaitWhy { why: ROOM_ELSEWHERE.into(), start_failed: false, wake: None });
                         self.wait_for_room(thread, &row, others_up).await;
                     }
                     None => self.later(PREP_LOOK_AGAIN, Msg::PlaceAgain { thread: thread.clone() }),
@@ -7950,14 +7952,47 @@ impl Runner {
         let _ = self.record.hub(id, command).await;
     }
 
+    /// The thread's cloud sandbox could not be made ready by `wake`: the
+    /// turn that waits for it fails at once, saying why.
+    pub(super) async fn on_sandbox_failed(&mut self, thread: ThreadId, wake: u64, why: String) {
+        let Some(since) = self.waiting.get(&thread).copied() else { return };
+        if !self.waits_for_wake_else_placed_again(&thread, wake).await {
+            return;
+        }
+        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true, wake: None });
+        Box::pin(self.on_no_node(thread, since)).await;
+    }
+
+    /// Whether the thread's waiting turn waits for `wake`, which made no
+    /// sandbox ready: what that says is the turn's own only then. Moved to a
+    /// machine since, it waits for that one, and nothing is done. So it is
+    /// while the turn is being prepared, as one just moved is: it is placed
+    /// in a moment, and wakes a sandbox afresh if it still needs one. Waiting
+    /// for a sandbox asked for since (it was moved to another provider), it
+    /// is placed again here, as `wake` may have been in the way of making
+    /// that: false is answered of it too.
+    async fn waits_for_wake_else_placed_again(&mut self, thread: &ThreadId, wake: u64) -> bool {
+        let Some(waited) = self.wait_why.get(thread).and_then(|waits| waits.wake) else { return false };
+        if self.chunked.preps.flight.contains_key(thread) {
+            return false;
+        }
+        if waited != wake {
+            self.dispatch(thread, None, false).await;
+        }
+        waited == wake
+    }
+
     /// No more cloud sandboxes may be awake, and the thread's running turn
     /// needs its own: the turn, which nothing took yet, goes back to wait in
     /// the queue for room, the same turn, its role's room free meanwhile.
     /// One its sandbox was handed or began, or a watch's probe, fails for
     /// now as any its sandbox is not ready for.
     /// `limits`: each one found full, for the line it waits in.
-    pub(super) async fn on_sandbox_full(&mut self, thread: ThreadId, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String) {
+    pub(super) async fn on_sandbox_full(&mut self, thread: ThreadId, wake: u64, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String) {
         let Some(since) = self.waiting.get(&thread).copied() else { return };
+        if !self.waits_for_wake_else_placed_again(&thread, wake).await {
+            return;
+        }
         let view = self.transcripts.view(&thread).unwrap_or_default();
         let row = self.thread(&thread).await.filter(|row| row.state == ThreadState::Running);
         let handed = view.turn_open || row.as_ref().and_then(|row| row.queued.first()).is_some_and(|first| sent_parts(&view.sent).1 == first.id);
@@ -7976,7 +8011,7 @@ impl Runner {
         }
         // Short of room, never a start that failed: it is tried again as any
         // that waited is.
-        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false });
+        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false, wake: None });
         Box::pin(self.on_no_node(thread, since)).await;
     }
 
