@@ -1266,17 +1266,19 @@ impl Runner {
         // ([`Runner::steers_at_start`]): no node's welcome is read yet.
         let starting = self.steer_cursor.replaying;
         // What was kept unsent for a node that is here goes first: nothing
-        // else may come to send it.
-        if !starting && self.keeps_unsent(&thread) && assigned.as_ref().is_some_and(|node| self.taken_link(&thread, node).is_some()) {
+        // else may come to send it. One whose `NodeUp` is still to come is
+        // sent it then, in order ([`Runner::send_kept`]).
+        let up = assigned.as_ref().is_some_and(|node| self.node_up_taken(node));
+        if !starting && up && self.keeps_unsent(&thread) {
             Box::pin(self.release_kept(&thread, true)).await;
         }
         let node = assigned.filter(|_| !starting).and_then(|node| self.taken_link(&thread, &node).map(|link| (node, link)));
         // Kept in order when the node is away, or when something kept
         // before and not sent yet is still to go first (it waits behind a
-        // steer its node has not answered). Never a stop, while its node is
-        // here: it goes at once, and what waited goes into the thread's next
-        // message as the turn ends.
-        let waiting = matches!(order, Order::Steer { .. }) && self.keeps_unsent(&thread);
+        // steer its node has not answered, or for its node's `NodeUp`).
+        // Never a stop, once that `NodeUp` is taken: it goes at once, and
+        // what waited goes into the thread's next message as the turn ends.
+        let waiting = (matches!(order, Order::Steer { .. }) || !up) && self.keeps_unsent(&thread);
         if (node.is_none() && !starting) || waiting {
             self.orders.keep(turn.as_deref(), &order);
             self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
@@ -1327,13 +1329,21 @@ impl Runner {
         self.kept.get(thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent))
     }
 
+    /// Whether the `NodeUp` of `node`'s present connection is taken
+    /// ([`Runner::up_on`]): until it is, it is what sends, in order, all that
+    /// is kept for the node's threads ([`Runner::send_kept`]).
+    fn node_up_taken(&self, node: &NodeId) -> bool {
+        self.outbox.link(node).is_some_and(|(conn, _)| self.up_on.get(node) == Some(&conn))
+    }
+
     /// `thread`'s turn was handed to its node, if it was: what was kept for
     /// it before, and never sent, goes right behind it, in order
     /// ([`Runner::release_kept`]). A hub that starts again has steers on disk
     /// for a turn no node had yet: that node's `NodeUp` came before the
     /// thread was its own, so it sent none of them ([`Runner::send_kept`]).
+    /// One whose `NodeUp` is still to come is sent them by it.
     pub(super) async fn send_kept_behind_start(&mut self, thread: &ThreadId) {
-        if !self.keeps_unsent(thread) {
+        if !self.keeps_unsent(thread) || !self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.node_up_taken(&node)) {
             return;
         }
         let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
