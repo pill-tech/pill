@@ -2746,7 +2746,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "wiki.read",
-            description: "Read a wiki page (body, metadata). `view: \"brief\"` lists headings; `section` reads one section; `version` an older one. Pass `version` to `wiki_write` as `expected_version`.",
+            description: "Read a wiki page. Omit `view`: long pages return headings, then read by `section`; `\"full\"` forces all. `version`: older one; pass it to `wiki_write` as `expected_version`.",
             args: schema_of::<WikiReadArgs>(),
         },
         ReadSpec {

@@ -1841,6 +1841,10 @@ fn check_go_hold(ctx: &Ctx, item: &Item) -> R<()> {
     Ok(())
 }
 
+/// Said after who is placing an item ([`check_placing`]). A refused caller is
+/// not woken when the placing ends, so it is told to move on, never to wait.
+const PLACING_REFUSAL: &str = "is placing this item right now; do not retry this turn — claim a different item";
+
 /// An item another Hive thread is placing mid-turn ([`hub::placing_active`])
 /// is that thread's: no other thread starts a worker on it, hands it on,
 /// parks it (`item.park`, which would clear the placing), sets or clears
@@ -1852,7 +1856,7 @@ fn check_go_hold(ctx: &Ctx, item: &Item) -> R<()> {
 /// refusal names the placing thread as [`placing_blocker_named`] does.
 pub(crate) fn check_placing(ctx: &Ctx, item: &Item) -> R<()> {
     let Some(who) = placing_blocker_named(ctx, item)? else { return Ok(()) };
-    conflict(format!("{who} is placing this item right now; wait for its turn to finish"))
+    conflict(format!("{who} {PLACING_REFUSAL}"))
 }
 
 /// Who holds the acting thread back from an item placed mid-turn
@@ -4942,7 +4946,7 @@ mod tests {
 
     use pill_proto::*;
 
-    use super::{check_placing, claim_holder_named, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
+    use super::{check_placing, claim_holder_named, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME, PLACING_REFUSAL};
     use crate::ctx::{Stop, R};
     use crate::SqliteStore;
 
@@ -5054,7 +5058,7 @@ mod tests {
         let (hive, rival, unseen) = (thread(&open, "Hive"), thread(&open, "Hive, too"), thread(&vault, "Hive, sealed"));
         let item: ItemId = made(send("item.file", serde_json::json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "system", "name": "ci" } }))).parse().unwrap();
 
-        const NOBODY: &str = "another Hive thread is placing this item right now; wait for its turn to finish";
+        let nobody = format!("another Hive thread {PLACING_REFUSAL}");
         const HELD: &str = "an item that closes by hand is closed by its holder; this one is held by the system";
         for (placing, named) in [(&rival, true), (&unseen, false)] {
             store
@@ -5066,7 +5070,7 @@ mod tests {
                     by.state = ThreadState::Running;
                     ctx.put(&mut by)?;
                     let refused = check_placing(ctx, &row).map_err(Stop::into_rejected).unwrap_err();
-                    let wanted = if named { NOBODY.replace("another Hive thread", placing.as_str()) } else { NOBODY.to_owned() };
+                    let wanted = if named { format!("{placing} {PLACING_REFUSAL}") } else { nobody.clone() };
                     assert!(matches!(&refused, Rejected::Conflict { reason } if *reason == wanted), "{refused:?}");
                     assert!(closes(ctx, &row).ends_with(HELD), "no way over it while it is being placed: {}", closes(ctx, &row));
                     // Its turn over, whatever the row still says.
