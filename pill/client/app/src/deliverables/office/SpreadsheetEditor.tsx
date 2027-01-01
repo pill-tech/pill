@@ -646,7 +646,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** True while Find moves to a match on another sheet: that sheet's load keeps the matches. */
   let finding = false;
   /** The latest request of each kind; an answer to an older one is dropped. */
-  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, notedLists: 0, filter: 0 };
+  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, drawn: 0, notedLists: 0, filter: 0 };
 
   const sheet = () => sheets().find((s) => s.index === active()) ?? { index: active(), name: activeName() ?? "Sheet1" };
   const sheetLocked = () => props.api.locked().has(`sheet:${sheet().name}`);
@@ -676,6 +676,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const token = ++latest.sheet;
     if (index !== untrack(active)) {
       shiftFrom = null;
+      // The refused mark names a cell of the sheet left: the same address here never shows it.
+      setInvalid(null);
       setSel(null);
       // Another sheet: a formula bar's edit on the last one is over (its Escape never writes back here).
       cd.barDone();
@@ -750,6 +752,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       if (why) fail(new Error(why));
       return false;
     }
+    latest.drawn = turn;
     if (info.kind !== "xlsx" || !info.xlsx) throw new Error(tr("deliverables.sheet.notWorkbook"));
     const c = proj.client();
     if (c && !listening) {
@@ -778,13 +781,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     setActiveName(pick.name);
     await loadSheet(pick.index);
     setPhase("ready");
-    // The formula bar follows what the cell now holds, unless something is being typed there (edits are applied
-    // while typing goes on: a redraw never overwrites a draft not yet sent, nor one begun while its read is on its way).
+    // The formula bar follows what the cell now holds. Words being typed there stay (edits are applied while typing goes
+    // on: a redraw never overwrites a draft not yet sent): what the cell holds now is only kept under them, for Escape.
     // A cell not read yet is always asked for: what is typed over it stays, and what it holds is filled in under that.
     // The foot's figures and the cell's list follow the new values too.
     const s = untrack(sel);
     const a = untrack(activeAt);
-    if (a && (!cd.heldKnown || (!cd.open && cd.text === cd.held))) void loadDraft(a.r, a.c, true);
+    if (a && (!cd.heldKnown || !cd.open)) void loadDraft(a.r, a.c, true);
     if (s) {
       void loadStats(s);
       void loadList(s, false);
@@ -1131,16 +1134,26 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * The formula bar's text for a cell, from the engine; an answer for an older pick or another sheet is dropped. The cell
    * before's text goes at once, so it never shows under this cell's address nor opens in its editor. Keys typed while
    * the read was on its way stay, over what the cell held (`CellDraft.loaded`); a redraw's read (`keepTyping`) of a cell
-   * already read gives way to them altogether.
+   * already read only brings what the cell holds now under them (`CellDraft.reread`).
    */
   async function loadDraft(r: number, c: number, keepTyping = false): Promise<void> {
-    if (cd.move(untrack(sheet).name, r, c)) drawDraft();
+    const moved = cd.move(untrack(sheet).name, r, c);
+    if (moved) drawDraft();
     const cl = proj.client();
-    // Counted before the tools are asked: a read for the cell before never lands here while they are away (a conflict),
-    // nor is it waited for as if it were this cell's.
+    if (!cl || !tooled()) {
+      // Nothing is read while the tools are away (a conflict). A pick still counts: a read for the cell before never lands
+      // here, nor is it waited for as if it were this cell's. A redraw of the same cell leaves its pick's read to land.
+      if (moved || !keepTyping) {
+        latest.cell++;
+        reading = null;
+      }
+      return;
+    }
     const token = ++latest.cell;
-    reading = null;
-    if (!cl || !tooled()) return;
+    // The engine holds everything written so far (every commit landed, and opened in it): only then may this answer
+    // replace a text already known.
+    const upToDate = !landing.active() && latest.drawn === latest.view;
+    const written = commits;
     const sheetIdx = untrack(active);
     const asked = cl.call("xlsx.cell", sheetIdx, r, c).then(
       (detail) => ({ input: cellInput(detail) }),
@@ -1155,7 +1168,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       opening = null;
       return;
     }
-    if (keepTyping && cd.heldKnown && cd.text !== cd.held) return;
+    if (keepTyping && cd.heldKnown && cd.text !== cd.held) {
+      // An answer from before an entry of ours says what the cell held then: typing that again would read as no change
+      // and be dropped. That entry's own redraw reads the cell once more.
+      if (upToDate && commits === written) {
+        cd.reread(got.input, r, c);
+        syncDraft();
+      }
+      return;
+    }
     cd.loaded(got.input, { r, c });
     drawDraft();
     // The pause came before the read landed and held off: now Escape has something true to put back.
@@ -1309,7 +1330,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
           }
           if (mine) reread();
         }
-        setInvalid({ r, c });
+        // Refused late, with another sheet in view: its cell of the same address is not the one refused.
+        if (untrack(active) === index) setInvalid({ r, c });
         props.api.say(refusalText(ref));
         props.api.refused?.(entered);
         return false;

@@ -706,18 +706,18 @@ describe("#52765 m2/m3: a pick ends the bar's edit and its pause; a read landing
     assert.equal(src.match(/commitAt\([^)]*, true\)/g).length, 2);
     assert.match(
       src,
-      /if \(ref\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(sameCell\(\)\) \{\s*const mine = cd\.held === text;\s*if \(mine\) cd\.held = was;\s*if \(!cd\.open && cd\.text === text\) \{\s*cd\.text = was;\s*drawDraft\(\);\s*\}\s*if \(mine\) reread\(\);\s*\}\s*setInvalid/,
+      /if \(ref\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(sameCell\(\)\) \{\s*const mine = cd\.held === text;\s*if \(mine\) cd\.held = was;\s*if \(!cd\.open && cd\.text === text\) \{\s*cd\.text = was;\s*drawDraft\(\);\s*\}\s*if \(mine\) reread\(\);\s*\}\s*(?:\/\/[^\n]*\n\s*)*if \(untrack\(active\) === index\) setInvalid\(\{ r, c \}\);/,
     );
     assert.equal(src.match(/cd\.held = was/g).length, 2, "no other revert");
     // A press in a formula being typed puts a reference in, never picks.
     assert.match(src, /if \(e\.button === 0 && !editingHere\(\) && pickRef\(r, c, e\)\) return;/);
     // The redraw after a save reads the cell through `loadDraft` alone: the bar's edit goes on.
-    assert.match(src, /if \(a && \(!cd\.heldKnown \|\| \(!cd\.open && cd\.text === cd\.held\)\)\) void loadDraft\(a\.r, a\.c, true\);/);
+    assert.match(src, /if \(a && \(!cd\.heldKnown \|\| !cd\.open\)\) void loadDraft\(a\.r, a\.c, true\);/);
     assert.match(src, /await loadDraft\(a\.r, a\.c\);/);
     assert.match(src, /void loadDraft\(at\.r, at\.c\);/);
     assert.match(
       src,
-      /async function loadDraft\(r: number, c: number, keepTyping = false\): Promise<void> \{\s*if \(cd\.move\(untrack\(sheet\)\.name, r, c\)\) drawDraft\(\);\s*const cl = proj\.client\(\);\s*(?:\/\/[^\n]*\n\s*)*const token = \+\+latest\.cell;\s*reading = null;\s*if \(!cl \|\| !tooled\(\)\) return;\s*const sheetIdx = untrack\(active\);\s*const asked = cl\.call\("xlsx\.cell", sheetIdx, r, c\)\.then\([\s\S]*?\(\) => null,\s*\);\s*reading = asked;\s*const got = await asked;\s*if \(reading === asked\) reading = null;\s*if \(token !== latest\.cell \|\| proj\.client\(\) !== cl \|\| untrack\(active\) !== sheetIdx \|\| \(cd\.open && cd\.heldKnown\)\) return;\s*(?:\/\/[^\n]*\n\s*)*if \(!got\) \{\s*opening = null;\s*return;\s*\}\s*if \(keepTyping && cd\.heldKnown && cd\.text !== cd\.held\) return;\s*cd\.loaded\(/,
+      /async function loadDraft\(r: number, c: number, keepTyping = false\): Promise<void> \{\s*const moved = cd\.move\(untrack\(sheet\)\.name, r, c\);\s*if \(moved\) drawDraft\(\);\s*const cl = proj\.client\(\);\s*if \(!cl \|\| !tooled\(\)\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(moved \|\| !keepTyping\) \{\s*latest\.cell\+\+;\s*reading = null;\s*\}\s*return;\s*\}\s*const token = \+\+latest\.cell;\s*(?:\/\/[^\n]*\n\s*)*const upToDate = !landing\.active\(\) && latest\.drawn === latest\.view;\s*const written = commits;\s*const sheetIdx = untrack\(active\);\s*const asked = cl\.call\("xlsx\.cell", sheetIdx, r, c\)\.then\([\s\S]*?\(\) => null,\s*\);\s*reading = asked;\s*const got = await asked;\s*if \(reading === asked\) reading = null;\s*if \(token !== latest\.cell \|\| proj\.client\(\) !== cl \|\| untrack\(active\) !== sheetIdx \|\| \(cd\.open && cd\.heldKnown\)\) return;\s*(?:\/\/[^\n]*\n\s*)*if \(!got\) \{\s*opening = null;\s*return;\s*\}\s*if \(keepTyping && cd\.heldKnown && cd\.text !== cd\.held\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(upToDate && commits === written\) \{\s*cd\.reread\(got\.input, r, c\);\s*syncDraft\(\);\s*\}\s*return;\s*\}\s*cd\.loaded\(/,
     );
     const model = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/sheetEditorModel.ts"), "utf8"), { tr: "" });
     assert.match(model, /else if \(b && !b\.staged\) b\.opened = text;/);
@@ -757,6 +757,14 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
     drawn.text = d.text;
     syncDraft();
   };
+  /** Commits made, and those not answered yet. */
+  let commits = 0;
+  let applying = 0;
+  const answered = (run) => {
+    commits++;
+    applying++;
+    return run.finally(() => applying--);
+  };
   function commitAt(r, c, text, syncBar = false) {
     const was = d.held;
     const known = d.heldKnown;
@@ -795,8 +803,8 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
         return landed;
       });
     };
-    if (!rules) return stage();
-    return new Promise((res) => asks.push(res)).then((refused) => {
+    if (!rules) return answered(stage());
+    return answered(new Promise((res) => asks.push(res)).then((refused) => {
       if (!refused) return stage();
       if (sameCell()) {
         const mine = d.held === text;
@@ -808,7 +816,7 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
         if (mine) reread();
       }
       return false;
-    });
+    }));
   }
   let pause;
   const commitBar = () => {
@@ -860,10 +868,18 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
     return loadDraft(r, c);
   }
   async function loadDraft(r, c, keepTyping = false) {
-    if (d.move(`${active}`, r, c)) drawDraft();
+    const moved = d.move(`${active}`, r, c);
+    if (moved) drawDraft();
+    if (!tooled()) {
+      if (moved || !keepTyping) {
+        token++;
+        reading = null;
+      }
+      return;
+    }
     const mine = ++token;
-    reading = null;
-    if (!tooled()) return;
+    const upToDate = applying === 0;
+    const written = commits;
     const sheetIdx = active;
     const asked = new Promise((res) => loads.push(res));
     reading = asked;
@@ -874,8 +890,15 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
       opening = null;
       return;
     }
-    if (keepTyping && d.heldKnown && d.text !== d.held) return;
-    d.loaded(cells[`${sheetIdx ? `${sheetIdx}!` : ""}${r}:${c}`] ?? "", { r, c });
+    const holds = cells[`${sheetIdx ? `${sheetIdx}!` : ""}${r}:${c}`] ?? "";
+    if (keepTyping && d.heldKnown && d.text !== d.held) {
+      if (upToDate && commits === written) {
+        d.reread(holds, r, c);
+        syncDraft();
+      }
+      return;
+    }
+    d.loaded(holds, { r, c });
     drawDraft();
     if (heldOff && d.dirty) pause.poke();
     heldOff = false;
@@ -984,7 +1007,7 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
     sheet: toSheet,
     /** The view drawn again after an edit, an undo or a save (`draw`). */
     redraw() {
-      if (sel && (!d.heldKnown || (!d.open && d.text === d.held))) void loadDraft(sel.r, sel.c, true);
+      if (sel && (!d.heldKnown || !d.open)) void loadDraft(sel.r, sel.c, true);
     },
     /** Escape in the bar (`cancelBar`). */
     escape() {
@@ -2721,4 +2744,386 @@ test("an edit whose change can't be told is made all the same, and drawn whole",
   assert.equal((await session.stage({ label: "Edit", ops: [{ op: "xlsx_clear_cell", cell: "A1" }] })).ok, true);
   assert.equal(session.state.staged, 1);
   assert.equal(session.view.delta, undefined);
+});
+
+// ---- The editor's own code, driven: `pick`, `loadSheet`, `clearValues` and everything from `loadDraft` to the flush
+// (`commitAt`, the inline editor, the bar, the pause) are taken out of `SpreadsheetEditor.tsx` as they are and compiled
+// alone, so a change there is what these run. The engine answers a read with what the cell held when it was asked, and
+// only when the test says; the session applies a stage the same way.
+
+const sheetEditorOf = await (async () => {
+  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const cut = (from, end) => {
+    const a = src.indexOf(from);
+    const b = src.indexOf(end, a);
+    assert.ok(a >= 0 && b > a, `${from} is found in SpreadsheetEditor.tsx`);
+    return src.slice(a, b + end.length);
+  };
+  const ts = (await import("typescript")).default;
+  const js = ts.transpileModule(
+    `export function editor(env) {
+      const { cd, proj, props, latest, active, setActive, sel, setSel, activeAt, sheet, sheets, tooled, typable, rule, setInvalid, idleStage, commitChain, cellInput, cellInputOps, a1Of, createEffect, drawn } = env;
+      const untrack = (f) => f();
+      const nothing = () => {};
+      const [setRuleOpen, setRule, setStats, setMm, setFound, setViewFilter, setScan, setActiveName, setRows, rowsDrawn, dropJumpScroll, endCellFx, focusGridCell, scrollToCell, onCleanup, setKept, keepDrawn, letKeptGo, rowsLanded, setListWide, dropCaret, refocusCell] = Array(22).fill(nothing);
+      const kept = () => null;
+      const ruleOpen = () => false;
+      const viewFilter = () => [];
+      const rowsMost = () => 100;
+      const sheetOutline = nothing;
+      const liveMerges = () => [];
+      const anchorToMerge = (s) => s;
+      const shiftAnchor = (s) => ({ r: s.r0, c: s.c0 });
+      const ordered = (s) => s;
+      const cellAt = nothing;
+      const anchorFromCells = nothing;
+      const document = { activeElement: null };
+      const grid = null;
+      let shiftFrom = null;
+      let finding = false;
+      let keptDue = false;
+      ${cut("  const landing = commitChain(", "\n")}
+      const drawDraft = () => {
+        drawn.text = cd.text;
+        syncDraft();
+      };
+      ${cut("  async function loadSheet(", "\n  }\n")}
+      ${cut("  async function pick(", "\n  }\n")}
+      ${cut("  let reading: Promise<unknown> | null = null;", "const offFlush = props.api.onFlush(commitDraft);\n")}
+      ${cut("  function clearValues(", "\n  }\n")}
+      ${cut("  const typeDraft = ", "\n  };\n").replace("setDraft(text)", "drawn.text = text")}
+      const redraw = () => {
+        const a = activeAt();
+        ${cut("    if (a && (!cd.heldKnown", "\n")}
+      };
+      return { loadSheet, pick, startInline, commitInline, clearValues, typeDraft, cancelBar, commitDraft, stageOpen, redraw };
+    }`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } },
+  ).outputText;
+  return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).editor;
+})();
+
+/** `cells` by `sheet!row:col`, as the engine holds them. `on.tools`: the tools are there; `rules`: a list rule is asked first. */
+function realSheet(cells, { rules = false } = {}) {
+  const cd = new M.CellDraft();
+  const on = { tools: true };
+  const drawn = { text: "", unsaved: false };
+  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, drawn: 0, notedLists: 0, filter: 0 };
+  const names = ["Budget", "Notes"];
+  let active = 0;
+  let sel = null;
+  let invalid = null;
+  let toolsEffect = null;
+  const reads = [];
+  const asks = [];
+  const stages = [];
+  const writes = [];
+  const client = {
+    call(name, ...args) {
+      if (name === "xlsx.cell") {
+        const holds = cells[`${args[0]}!${args[1]}:${args[2]}`] ?? "";
+        return new Promise((res) => reads.push(() => res(holds)));
+      }
+      if (name === "xlsx.refused") return new Promise((res) => asks.push((no) => res(no ? { message: "Not in the list" } : null)));
+      return Promise.resolve(name === "xlsx.block" ? { rows: [] } : null);
+    },
+  };
+  const { out: ed, dispose } = R.rooted(() =>
+    sheetEditorOf({
+      cd,
+      drawn,
+      latest,
+      proj: { client: () => client, opened: () => null },
+      props: {
+        compact: false,
+        onSelectAnchor() {},
+        api: {
+          busy: () => false,
+          say() {},
+          draft: (unsaved) => (drawn.unsaved = unsaved),
+          onFlush: () => () => {},
+          onStageOpen: () => () => {},
+          view: () => ({ inspection: { capabilities: { features: rules ? [{ feature: "data_validation" }] : [] } } }),
+          stage(_label, op) {
+            writes.push(op);
+            return new Promise((res) =>
+              stages.push((ok) => {
+                if (ok) {
+                  cells[`${op.sheet}!${op.at}`] = op.text;
+                  latest.view++;
+                }
+                res(ok);
+              }),
+            );
+          },
+        },
+      },
+      active: () => active,
+      setActive: (i) => (active = i),
+      sel: () => sel,
+      setSel: (s) => (sel = s),
+      activeAt: () => (sel ? { r: sel.r0, c: sel.c0 } : null),
+      sheet: () => ({ index: active, name: names[active] }),
+      sheets: () => names.map((name, index) => ({ name, index })),
+      tooled: () => on.tools,
+      typable: () => on.tools,
+      rule: () => null,
+      setInvalid: (v) => (invalid = v),
+      idleStage: (o) => R.S.idleStage({ ...o, ms: 60_000 }),
+      commitChain: R.S.commitChain,
+      cellInput: (held) => held,
+      cellInputOps: (name, at, text) => ({ sheet: names.indexOf(name), at, text }),
+      a1Of: (r, c) => `${r}:${c}`,
+      createEffect: (_when, run) => (toolsEffect = run),
+    }),
+  );
+  const next = async (list, answer) => {
+    assert.ok(list.length > 0, "something is waiting");
+    list.shift()(answer);
+    await R.settle();
+  };
+  return {
+    cd,
+    drawn,
+    writes,
+    on,
+    dispose,
+    reads,
+    invalid: () => invalid,
+    pick: (r, c) => void ed.pick({ r0: r, c0: c, r1: r, c1: c }),
+    /** Keys typed on the grid and Enter: the entry committed, the cell below picked. */
+    enter(text) {
+      const { r0, c0 } = sel;
+      ed.startInline(r0, c0, text);
+      void ed.commitInline();
+      void ed.pick({ r0: r0 + 1, c0, r1: r0 + 1, c1: c0 });
+    },
+    erase: () => ed.clearValues(),
+    type: (text) => ed.typeDraft(text),
+    escape: () => ed.cancelBar(),
+    flush: () => void ed.commitDraft(),
+    hidden: () => void ed.stageOpen(),
+    toSheet: (i) => ed.loadSheet(i),
+    /** The engine opened on the newest bytes, and the cell read again. */
+    redraw() {
+      latest.drawn = latest.view;
+      ed.redraw();
+    },
+    /** The end of an older redraw, a newer view not opened yet. */
+    redrawBehind: () => ed.redraw(),
+    toolsBack() {
+      on.tools = true;
+      toolsEffect(true);
+    },
+    read: () => next(reads),
+    /** Every read asked for, answered. */
+    async readAll() {
+      while (reads.length > 0) await next(reads);
+    },
+    land: (ok = true) => next(stages, ok),
+    ruled: async (refused) => (await R.settle(), await next(asks, refused)),
+  };
+}
+
+describe("#53387 follow-ups: what a cell holds is never the cell before's, nor an older answer", () => {
+  const at = (r, c, text, sheet = 0) => ({ sheet, at: `${r}:${c}`, text });
+  /** `cells` with (r, c) picked and read. */
+  const on = async (cells, r = 0, c = 0, opts) => {
+    const ed = realSheet(cells, opts);
+    ed.pick(r, c);
+    await ed.read();
+    return ed;
+  };
+
+  test("1: 5 Enter 5 Enter 5 Enter, no read landed in between: each cell is written", async () => {
+    const ed = await on({});
+    ed.enter("5");
+    ed.enter("5");
+    ed.enter("5");
+    for (let i = 0; i < 3; i++) {
+      await R.settle();
+      await ed.land();
+    }
+    assert.deepEqual(ed.writes, [at(0, 0, "5"), at(1, 0, "5"), at(2, 0, "5")]);
+    ed.dispose();
+  });
+
+  test("1: Delete on a cell just picked from an empty one, before its read: it is cleared, and the late read never brings it back", async () => {
+    const ed = await on({ "0!1:1": "West" });
+    ed.pick(1, 1);
+    ed.erase();
+    await R.settle();
+    assert.deepEqual(ed.writes, [at(1, 1, "")]);
+    await ed.land();
+    await ed.read();
+    assert.deepEqual(ed.drawn, { text: "", unsaved: false });
+    ed.dispose();
+  });
+
+  test("1: the cell before's very text typed in the bar before the read: written", async () => {
+    const ed = await on({ "0!0:0": "Gulf", "0!1:1": "West" });
+    ed.pick(1, 1);
+    ed.type("Gulf");
+    ed.flush();
+    await R.settle();
+    assert.deepEqual(ed.writes, [at(1, 1, "Gulf")]);
+    ed.dispose();
+  });
+
+  test("2: a redraw with the tools away leaves the pick's read to land", async () => {
+    const ed = await on({ "0!0:0": "Gulf", "0!1:1": "West" });
+    ed.pick(1, 1);
+    ed.on.tools = false;
+    ed.redraw();
+    await ed.read();
+    assert.deepEqual(ed.drawn, { text: "West", unsaved: false });
+    assert.equal(ed.cd.heldKnown, true);
+    ed.toolsBack();
+    assert.equal(ed.reads.length, 0, "nothing left to ask for");
+    ed.dispose();
+  });
+
+  test("2: a pick with the tools away still drops the read for the cell before, a redraw after it or not", async () => {
+    const ed = realSheet({ "0!0:0": "Gulf", "0!1:1": "West" });
+    ed.pick(0, 0);
+    ed.on.tools = false;
+    ed.pick(1, 1);
+    ed.redraw();
+    await ed.read();
+    assert.equal(ed.drawn.text, "", "never Gulf under B2");
+    ed.toolsBack();
+    await ed.read();
+    assert.equal(ed.drawn.text, "West");
+    ed.dispose();
+  });
+
+  test("3: refused late, the cell left on the same sheet is marked; once another sheet is in view, nothing is", async () => {
+    for (const [moves, marked] of [[(ed) => ed.pick(1, 1), { r: 0, c: 0 }], [(ed) => ed.toSheet(1), null]]) {
+      const ed = await on({ "0!0:0": "A" }, 0, 0, { rules: true });
+      ed.type("Apple");
+      ed.flush();
+      await moves(ed);
+      await ed.ruled(true);
+      assert.deepEqual(ed.invalid(), marked);
+      assert.deepEqual(ed.writes, []);
+      ed.dispose();
+    }
+  });
+
+  test("3: another sheet opened takes the mark away; the same sheet drawn again keeps it", async () => {
+    const ed = await on({ "0!0:0": "A" }, 0, 0, { rules: true });
+    ed.type("Apple");
+    ed.flush();
+    await ed.ruled(true);
+    assert.deepEqual(ed.invalid(), { r: 0, c: 0 });
+    await ed.toSheet(0);
+    assert.deepEqual(ed.invalid(), { r: 0, c: 0 });
+    await ed.toSheet(1);
+    assert.equal(ed.invalid(), null);
+    ed.dispose();
+  });
+
+  for (const typed of ["before the redraw", "while its read is on its way"]) {
+    test(`4: the cell changed under words typed in the bar ${typed}: they stay, and Escape shows what it holds now`, async () => {
+      const cells = { "0!0:0": "A" };
+      const ed = await on(cells);
+      if (typed === "before the redraw") ed.type("Ap");
+      cells["0!0:0"] = "Z";
+      ed.redraw();
+      if (typed !== "before the redraw") ed.type("Ap");
+      await ed.readAll();
+      assert.deepEqual(ed.drawn, { text: "Ap", unsaved: true });
+      ed.escape();
+      assert.deepEqual(ed.drawn, { text: "Z", unsaved: false });
+      assert.deepEqual(ed.writes, []);
+      ed.dispose();
+    });
+  }
+
+  test("4: the cell changed under them, its old text typed back: written, never taken for no change", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    ed.type("Ap");
+    cells["0!0:0"] = "Z";
+    ed.redraw();
+    await ed.readAll();
+    ed.type("A");
+    ed.flush();
+    await R.settle();
+    assert.deepEqual(ed.writes, [at(0, 0, "A")]);
+    ed.dispose();
+  });
+
+  test("4: once the pause has saved, Escape writes back what the cell held before that save", async () => {
+    const ed = await on({ "0!0:0": "A" });
+    ed.type("Ap");
+    ed.hidden();
+    await R.settle();
+    await ed.land();
+    ed.type("App");
+    ed.redraw();
+    await ed.readAll();
+    assert.equal(ed.drawn.text, "App");
+    ed.escape();
+    await R.settle();
+    assert.equal(ed.drawn.text, "A");
+    assert.deepEqual(ed.writes, [at(0, 0, "Ap"), at(0, 0, "A")]);
+    ed.dispose();
+  });
+
+  test("4: words a refusal left in the bar outlast a redraw's read, and Escape shows what the cell holds now", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    ed.type("Ap");
+    ed.flush();
+    await R.settle();
+    await ed.land(false);
+    cells["0!0:0"] = "Z";
+    ed.redraw();
+    await ed.readAll();
+    assert.deepEqual(ed.drawn, { text: "Ap", unsaved: true });
+    ed.escape();
+    assert.deepEqual(ed.drawn, { text: "Z", unsaved: false });
+    ed.dispose();
+  });
+
+  for (const asked of ["before the entry", "while the entry is applied"]) {
+    test(`4: a read asked ${asked} never says what the cell holds: its old text typed again is written`, async () => {
+      const ed = await on({ "0!0:0": "A" });
+      if (asked === "before the entry") ed.redraw();
+      ed.type("5");
+      ed.flush();
+      await R.settle();
+      if (asked !== "before the entry") ed.redraw();
+      ed.type("57");
+      await ed.readAll();
+      ed.type("A");
+      ed.flush();
+      await ed.land();
+      await ed.land();
+      assert.deepEqual(ed.writes, [at(0, 0, "5"), at(0, 0, "A")]);
+      ed.dispose();
+    });
+  }
+
+  test("4: nor does one asked once it is applied, the engine not yet opened on it; its own redraw does", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    ed.type("5");
+    ed.flush();
+    await R.settle();
+    await ed.land();
+    // An older redraw asks now, the engine still on the bytes from before the entry.
+    cells["0!0:0"] = "A";
+    ed.redrawBehind();
+    ed.type("57");
+    await ed.readAll();
+    assert.equal(ed.cd.held, "5");
+    cells["0!0:0"] = "5";
+    ed.redraw();
+    await ed.readAll();
+    assert.deepEqual(ed.cd.bar, { r: 0, c: 0, opened: "5", staged: false });
+    assert.equal(ed.drawn.text, "57");
+    ed.dispose();
+  });
 });

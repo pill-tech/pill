@@ -263,6 +263,17 @@ export class CellDraft {
   }
 
   /**
+   * The cell read again under words typed in the formula bar and not written: they stay, and a later Escape puts back
+   * what the cell holds now. Words a refusal left there are the bar's again. Once the pause has saved the bar's words,
+   * Escape goes back to what the cell held before that save, so nothing changes.
+   */
+  reread(text: string, r: number, c: number): void {
+    if (this.bar?.staged) return;
+    this.barTyped(r, c);
+    this.bar!.opened = this.held = text;
+  }
+
+  /**
    * Whether writing `text` changes the cell; when it does, it is now what the cell holds. Before the cell is read, any
    * text may change it: matching the placeholder says nothing.
    */
