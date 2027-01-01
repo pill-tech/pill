@@ -49,7 +49,11 @@ mod logins;
 /// Version 4: the password after a user name in brackets or quotes
 /// (`Password: (root@pam) …`), and one in the brackets between a label and
 /// its mark (`password (rack42, pass: …): …`).
-pub(crate) const RULES_VERSION: u32 = 4;
+/// Version 5: a password whose only word is one a label may be, a `:` or `=`
+/// after it (`_Password:_ $(!![!!:OK:[!!`), one that ends as a label does
+/// (`;NUfg%A<}7g2_pW:`), and one beside a user name that starts as a label
+/// (`K3-Pat%Qu_;…`).
+pub(crate) const RULES_VERSION: u32 = 5;
 
 /// What the rules are now, for whoever keeps redacted text and redacts it
 /// again once they change: [`RULES_VERSION`] and [`fingerprint`]. Memory's
@@ -856,7 +860,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (4, "4ba4f1a2d6183565d703cda6ee00afac7bc44c004d4b168f113ad8e1a294d763");
+        const MADE_AT: (u32, &str) = (5, "7b557f632dd1c765c0f28b1c99d9d24b1728ff77903f3925ea59c8e500937c93");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1260,6 +1264,54 @@ mod tests {
         // `credentials:` gives a login: neither half of it stays.
         let out = secrets("credentials: root / kestrel");
         assert!(!out.contains("kestrel"), "{out}");
+    }
+
+    /// A word a label may be, with a `:` or `=` after it, is a password's own
+    /// where no label is written so: with other marks around it, or in random
+    /// letters. All found by `any_generated_password_goes_whole`.
+    #[test]
+    fn a_password_that_holds_a_labels_word_goes_whole() {
+        for (password, left) in [
+            ("$(!![!!:OK:[!!", ""),
+            ("$(!![!!:no=[!!", ""),
+            ("$&*\"+?!host*:~$\\", "\\"),
+            ("+;[{$.)No:$\"!.#)", ")"),
+            ("^&%$!?^&%$!user:", ":"),
+            ("{{&){?~[}:or=!", ""),
+            ("8@@-hdoBCYEp-Pw=", "="),
+            (";NUfg%A<}7g2_pW:", ":"),
+            ("lpB5y!*\\xIW-paT:", ":"),
+            ("${A-;$^?]~host:", ":"),
+            ("E!::'2(oKJ(nOne=", "="),
+            ("'!m-#Z\"P4`qi_Pw=", "="),
+            ("$(w(.}4{'None=", "="),
+        ] {
+            for (before, after) in [("_Password:_ ", " ok"), ("**_Password:_** ", " ok"), ("<b>Password:</b> ", " ok"), ("root password: ", ""), ("host: 192.0.2.10\nuser: root\npass: ", "\nrack 4")] {
+                let out = secrets(&format!("{before}{password}{after}")).into_owned();
+                // At most the mark that ends it stays.
+                assert!([left, ""].iter().any(|left| out == format!("{before}{VALUE}{left}{after}")), "{password} -> {out}");
+            }
+        }
+        for (text, password) in [
+            ("login: root / K3-Pat%Qu_;kkh,host: 192.0.2.10", "K3-Pat%Qu_;kkh"),
+            ("login: root / K3dXxY98kD-z_keY,host: 192.0.2.10", "K3dXxY98kD-z_keY"),
+            ("192.0.2.10\nroot\nK3_KeY.HOY;mHNgB,user: ops", "K3_KeY.HOY;mHNgB"),
+        ] {
+            assert_eq!(secrets(text), text.replace(password, VALUE), "{text}");
+        }
+        // What is the next label stays one, and what it gives goes.
+        for (text, password) in [
+            ("password: Kestrel77!,host: 192.0.2.10", "Kestrel77!"),
+            ("Password: ***,user: root", "***"),
+            ("login: root db2_password: Kestrel77!", "Kestrel77!"),
+            ("login: root db2_password Kestrel77!", "Kestrel77!"),
+        ] {
+            assert_eq!(secrets(text), text.replace(password, VALUE), "{text}");
+        }
+        assert_eq!(secrets("Password: Kestrel77;dbPassword: Heron88!"), format!("Password: {VALUE};dbPassword: {VALUE}"));
+        for kept in [r#"{"password": {"ok": "secret"}}"#, "Password {secret:?}"] {
+            assert_eq!(secrets(kept), kept, "{kept}");
+        }
     }
 
     #[test]
@@ -2307,7 +2359,11 @@ mod tests {
                 ("192.0.2.10\nroot\n", ",user: ops"),
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
-            let (from, left) = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).and_then(|rest| rest.split_once(VALUE)).unwrap_or(("", &out));
+            // One that ends as a label with its mark does (`…"pAT=`) hides the
+            // word after it too, as that label's own.
+            let taken = after.strip_prefix(' ').filter(|_| password.ends_with([':', '='])).map(|rest| format!(" {VALUE}{}", &rest[rest.find(' ').unwrap_or(rest.len())..]));
+            let ends = |rest| str::strip_suffix(rest, after).or_else(|| rest.strip_suffix(taken.as_deref()?));
+            let (from, left) = out.strip_prefix(before).and_then(ends).and_then(|rest| rest.split_once(VALUE)).unwrap_or(("", &out));
             // A closing tag after what is redacted, marks alone around it, is
             // the page's, and stays (`…!</a>`).
             let marks = |text: &str| !text.contains(char::is_alphanumeric);
