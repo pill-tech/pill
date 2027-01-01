@@ -37,19 +37,23 @@ impl WayIn {
     /// A thread's change of the skills the hub keeps is refused when the
     /// thread is held back from them (`tools::kept_from_skills`: a
     /// contact's conversation, one that only reads, or one with a sealed
-    /// side; one the record does not know or cannot read is too),
-    /// whichever way it sends it; else the record asks the member, as of
+    /// side; one the record does not know is too, and one it cannot read is
+    /// to try again, `tools::SKILLS_UNCHECKED`), whichever way it sends it; else the record asks the member, as of
     /// any setting. An MCP server's change is no thread's at all: the way
     /// in refuses it before this (`unify_clean`; Integrations manages them).
     pub(crate) async fn skills_thread_check(&self, thread: pill_proto::ThreadId) -> Result<(), Rejected> {
+        let id = thread.clone();
         let kept = self
             .record
-            .read(move |store| match store.find::<pill_proto::Thread>(thread.as_str())? {
+            .read(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
                 Some(row) => crate::tools::kept_from_skills(store, &row),
                 None => Ok(true),
             })
             .await
-            .unwrap_or(true);
+            .map_err(|err| {
+                eprintln!("pill-hub: whether thread {thread} may change skills could not be read: {err}");
+                failed(crate::tools::SKILLS_UNCHECKED)
+            })?;
         if kept {
             return Err(Rejected::invalid(crate::tools::SKILLS_REFUSED));
         }

@@ -3701,6 +3701,11 @@ pub const SKILLS_TOOLS: &[&str] = &["skill_create", "skill_update", "skill_put_f
 /// [`SKILLS_TOOLS`]: the same words whatever the reason.
 pub const SKILLS_REFUSED: &str = "the workspace's skills are changed only by a thread that writes, outside any sealed compartment and never a contact's conversation: ask the member";
 
+/// Why a thread is refused one of [`SKILLS_TOOLS`] when the record could not
+/// be read to tell whether it is held back from them: to try again, never
+/// that it is ([`SKILLS_REFUSED`]).
+pub const SKILLS_UNCHECKED: &str = "the hub could not check whether this thread may change the workspace's skills, so nothing was changed: retry this same call in a moment";
+
 /// Whether a thread is kept from the skills the hub keeps (fails closed): a contact's conversation (or one the record does not
 /// know), a thread that only reads (`runner::reads_only_of`: its role, or
 /// a thread it helps up the chain), or one with a side of its work in a
@@ -8410,19 +8415,28 @@ impl Tools {
         list
     }
 
-    /// Whether a thread is kept from the skills the hub keeps, as the
-    /// record has it now ([`kept_from_skills`]). Unread,
-    /// or no longer there: it is.
-    async fn kept_from_skills(&self, thread: &ThreadId) -> bool {
+    /// Why a thread's change of the skills the hub keeps is refused, as the
+    /// record has it now ([`kept_from_skills`]), or when it is no longer
+    /// there: [`SKILLS_REFUSED`]. A record that could not be read refuses
+    /// too, to be tried again ([`SKILLS_UNCHECKED`]). None: it may go on.
+    async fn refused_from_skills(&self, thread: &ThreadId) -> Option<&'static str> {
         let id = thread.clone();
-        self.way
+        let kept = self
+            .way
             .record
             .read_fast(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
                 Some(row) => kept_from_skills(store, &row),
                 None => Ok(true),
             })
-            .await
-            .unwrap_or(true)
+            .await;
+        match kept {
+            Ok(false) => None,
+            Ok(true) => Some(SKILLS_REFUSED),
+            Err(err) => {
+                eprintln!("pill-hub: whether thread {thread} may change skills could not be read: {err}");
+                Some(SKILLS_UNCHECKED)
+            }
+        }
     }
 
     /// Why a thread's call of `tool` is refused if it only reads, as the
@@ -8442,7 +8456,10 @@ impl Tools {
         match only_reads {
             Ok(false) => None,
             Ok(true) => Some(refused.to_owned()),
-            Err(_) => Some(reads_only_unchecked(tool)),
+            Err(err) => {
+                eprintln!("pill-hub: whether thread {thread} may call {tool} could not be read: {err}");
+                Some(reads_only_unchecked(tool))
+            }
         }
     }
 
@@ -9423,8 +9440,10 @@ impl Tools {
         }
         // Nor does one held back from the skills the hub keeps change them
         // (the way in refuses its command too).
-        if SKILLS_TOOLS.contains(&frame.tool.as_str()) && self.kept_from_skills(&frame.thread).await {
-            return (String::new(), Some(SKILLS_REFUSED.to_owned()), ArgsWrong::None);
+        if SKILLS_TOOLS.contains(&frame.tool.as_str()) {
+            if let Some(why) = self.refused_from_skills(&frame.thread).await {
+                return (String::new(), Some(why.to_owned()), ArgsWrong::None);
+            }
         }
         // Nor is a snippet anyone's where the hub offers none (the way in
         // refuses its command too).
@@ -18892,6 +18911,7 @@ pub(crate) mod tests {
             (SANDBOX_DESTROY, json!({})),
             (SANDBOX_PREVIEW_REVOKE, json!({})),
             ("ask_raise", json!({ "deliverables": ["dlv_01ARZ3NDEKTSV4RRFFQ69G5FAV"] })),
+            ("skill_delete", json!({})),
         ];
         for (tool, arguments) in calls {
             let refused = async |thread: &ThreadId| {
@@ -18903,8 +18923,13 @@ pub(crate) mod tests {
             assert!(unread.contains("could not check") && unread.contains("retry this same call"), "{tool}: {unread}");
             assert!(!unread.contains("only reads") && !unread.contains("read_only"), "{tool}: {unread}");
             assert_eq!(unread == crate::integrations::outward_email_cal::SEND_UNCHECKED, tool == send, "{tool}: {unread}");
-            assert!(refused(&gone).await.contains("this thread only reads"), "{tool}");
+            let told = refused(&gone).await;
+            assert!(if tool == "skill_delete" { told == SKILLS_REFUSED } else { told.contains("this thread only reads") }, "{tool}: {told}");
         }
+        // The way in holds a skill's change to the same, however it is sent.
+        let unread = hub.way.skills_thread_check(thread.clone()).await.unwrap_err();
+        assert!(unread.to_string().contains(SKILLS_UNCHECKED) && !unread.to_string().contains(SKILLS_REFUSED), "{unread}");
+        assert_eq!(hub.way.skills_thread_check(gone.clone()).await.unwrap_err(), pill_proto::Rejected::invalid(SKILLS_REFUSED));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

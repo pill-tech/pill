@@ -1275,12 +1275,17 @@ fn timeout_cut_note(asked_ms: u64, given_ms: u64) -> String {
 }
 
 /// The profile a run of `integration` by `thread` naming `named` would use
-/// now ([`run_as`]); none where it has no profiles.
+/// now ([`run_as`]); none where it has no profiles. A record that could not
+/// be read is said to be tried again.
 pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
     let entry = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.clone();
     let withheld = is_withheld_built_in(integration, |feature| way.offers_feature(feature));
     let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
-    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &entry, withheld, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+    let run = way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &entry, withheld, now)).await.map_err(|err| {
+        eprintln!("pill-hub: which profile of {integration} a thread may use could not be read: {err}");
+        format!("the hub could not check which profile of `{integration}` this thread may use: retry this same call in a moment")
+    })?;
+    run.map(|run| run.profile)
 }
 
 /// An approved draft's yes spent (`claim`) once its machine is `ready` for

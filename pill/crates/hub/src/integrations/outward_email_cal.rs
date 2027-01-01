@@ -611,8 +611,9 @@ fn hashes_to(bytes: &[u8], sha256: &str) -> bool {
 /// (changed after approval), bytes that are not the ones kept (their size
 /// and SHA-256), a size other than the one declared, or past
 /// [`ATTACHMENT_MOST`] each or [`ATTACHMENTS_MOST`] together, refuses the
-/// whole send.
-pub async fn verify_attachments(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft) -> Result<Vec<VerifiedAttachment>, String> {
+/// whole send. One the record could not be read for is
+/// [`DraftRefused::Unread`], never one the thread may not read.
+pub async fn verify_attachments(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft) -> Result<Vec<VerifiedAttachment>, DraftRefused> {
     let mut out = Vec::new();
     let mut total: u64 = 0;
     for (index, file) in approved.attachments.iter().enumerate() {
@@ -620,31 +621,34 @@ pub async fn verify_attachments(way: &WayIn, thread: &ThreadId, approved: &Appro
         let checked = match (&file.deliverable, &file.attachment) {
             (Some(_), _) => verify_deliverable(way, thread, approved, file, &label).await?,
             (None, Some(_)) => verify_kept(way, thread, approved, file, &label).await?,
-            (None, None) => return Err(format!("{label} names neither a Deliverable nor a file: it is never sent")),
+            (None, None) => return Err(format!("{label} names neither a Deliverable nor a file: it is never sent").into()),
         };
         if file.size.is_some_and(|declared| declared != checked.size) {
-            return Err(format!("{label} is not the size it was approved at: changed since, so it is never sent"));
+            return Err(format!("{label} is not the size it was approved at: changed since, so it is never sent").into());
         }
         total = total.saturating_add(checked.size);
         if total > ATTACHMENTS_MOST {
-            return Err(format!("the draft's files are over {} MiB together: too large to send", ATTACHMENTS_MOST / (1024 * 1024)));
+            return Err(format!("the draft's files are over {} MiB together: too large to send", ATTACHMENTS_MOST / (1024 * 1024)).into());
         }
         out.push(checked);
     }
     Ok(out)
 }
 
-async fn verify_deliverable(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft, file: &OutwardAttachment, label: &str) -> Result<VerifiedAttachment, String> {
-    let Some(id) = file.deliverable.clone() else { return Err(format!("{label} names no Deliverable")) };
+async fn verify_deliverable(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft, file: &OutwardAttachment, label: &str) -> Result<VerifiedAttachment, DraftRefused> {
+    let Some(id) = file.deliverable.clone() else { return Err(format!("{label} names no Deliverable").into()) };
     let gone = || format!("{label} is not a Deliverable this thread may read now: it is never sent");
     let actor = Actor::Thread { thread: thread.clone() };
     let looked = id.clone();
     let found = way
         .record
         .read(move |store| {
-            // Read as the calling thread: one it may not see reads as not there.
-            if store.deliverable_get(&actor, &pill_proto::DeliverableGetArgs { deliverable: looked.clone() }).is_err() {
-                return Ok(None);
+            // Read as the calling thread: one it may not see reads as not
+            // there. Any other failure says nothing of what it may see.
+            match store.deliverable_get(&actor, &pill_proto::DeliverableGetArgs { deliverable: looked.clone() }) {
+                Ok(_) => {}
+                Err(pill_record::StoreError::Refused(_)) => return Ok(None),
+                Err(err) => return Err(err),
             }
             let Some(row) = store.find::<Deliverable>(looked.as_str())? else { return Ok(None) };
             let head = match &row.head_revision {
@@ -654,37 +658,50 @@ async fn verify_deliverable(way: &WayIn, thread: &ThreadId, approved: &ApprovedO
             Ok(Some((row, head)))
         })
         .await
-        .map_err(|err| err.to_string())?;
-    let Some((row, head)) = found else { return Err(gone()) };
+        .map_err(|err| {
+            eprintln!("pill-hub: whether thread {thread} may send deliverable {id} could not be read: {err}");
+            DraftRefused::Unread(format!("whether this thread may read {label}"))
+        })?;
+    let Some((row, head)) = found else { return Err(gone().into()) };
     if row.archived {
-        return Err(format!("{label} was archived: it is never sent"));
+        return Err(format!("{label} was archived: it is never sent").into());
     }
     // Of the draft's own project, when it has one: never another's.
     if approved.project.is_some() && row.project.is_some() && row.project != approved.project {
-        return Err(gone());
+        return Err(gone().into());
     }
-    let Some(head) = head.filter(|head| head.deliverable == row.id) else { return Err(format!("{label} has no revision to send")) };
+    let Some(head) = head.filter(|head| head.deliverable == row.id) else { return Err(format!("{label} has no revision to send").into()) };
     if head.created_at > approved.approved_at {
-        return Err(format!("{label} changed after the member approved the draft: ask again with it as it is now"));
+        return Err(format!("{label} changed after the member approved the draft: ask again with it as it is now").into());
     }
     let size = head.byte_size;
     let media_type = file.media_type.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| row.media_type.clone());
     small_enough(label, size)?;
     let sha256 = head.sha256.clone();
-    let bytes = crate::deliverables::materialized(way, &way.record, &row, head).await.map_err(|_| format!("{label}'s bytes could not be read: it is never sent"))?;
+    let bytes = crate::deliverables::materialized_or_why(way, &way.record, &row, head).await.map_err(|err| {
+        if err.code != crate::deliverables::RECORD_UNREAD {
+            return DraftRefused::Refused(format!("{label}'s bytes could not be read: it is never sent"));
+        }
+        eprintln!("pill-hub: the revision deliverable {} rests on could not be read for a send: {}", row.id, err.message);
+        DraftRefused::Unread(format!("the bytes of {label}"))
+    })?;
     if bytes.len() as u64 != size || !hashes_to(&bytes, &sha256) {
-        return Err(format!("{label}'s bytes are not the revision approved: it is never sent"));
+        return Err(format!("{label}'s bytes are not the revision approved: it is never sent").into());
     }
     Ok(VerifiedAttachment { name: file.name.clone(), media_type, size, bytes })
 }
 
-async fn verify_kept(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft, file: &OutwardAttachment, label: &str) -> Result<VerifiedAttachment, String> {
-    let Some(id) = file.attachment.clone() else { return Err(format!("{label} names no file")) };
+async fn verify_kept(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardDraft, file: &OutwardAttachment, label: &str) -> Result<VerifiedAttachment, DraftRefused> {
+    let Some(id) = file.attachment.clone() else { return Err(format!("{label} names no file").into()) };
     let gone = || format!("{label} is not a file this thread may read now: it is never sent");
-    let sender = way.sender_of(&Actor::Thread { thread: thread.clone() }).await;
-    let seen = crate::deliverables::kept_seen(way, thread, sender, vec![id.clone()], approved.project.clone()).await;
-    if !seen.contains(&id) {
-        return Err(gone());
+    let unread = || DraftRefused::Unread(format!("whether this thread may read {label}"));
+    let sender = way.sender_read(&Actor::Thread { thread: thread.clone() }).await.map_err(|err| {
+        eprintln!("pill-hub: who thread {thread} sends as could not be read: {err}");
+        unread()
+    })?;
+    let found = crate::deliverables::kept_seen_read(way, thread, sender, vec![id.clone()], approved.project.clone()).await;
+    if !found.seen.contains(&id) {
+        return Err(if found.unread { unread() } else { gone().into() });
     }
     let uploads = crate::deliverables::stores_of(way).uploads;
     let wanted = id.clone();
@@ -693,7 +710,7 @@ async fn verify_kept(way: &WayIn, thread: &ThreadId, approved: &ApprovedOutwardD
     small_enough(label, meta.size)?;
     let bytes = tokio::fs::read(&meta.path).await.map_err(|_| gone())?;
     if bytes.len() as u64 != meta.size || !hashes_to(&bytes, &meta.sha256) {
-        return Err(format!("{label} changed since it was kept: it is never sent"));
+        return Err(format!("{label} changed since it was kept: it is never sent").into());
     }
     Ok(VerifiedAttachment { name: file.name.clone(), media_type, size: meta.size, bytes })
 }
@@ -1257,7 +1274,7 @@ where
     // The profile: the draft's own when it names one, never another.
     let named = said("profile");
     let profile = match (&approved.profile_id, named) {
-        (Some(id), Some(named)) if !profile_names(way, &integration, id.as_str(), &named).await => return Err("that draft was approved for another of this integration's profiles".into()),
+        (Some(id), Some(named)) if !profile_names(way, &integration, id.as_str(), &named).await? => return Err("that draft was approved for another of this integration's profiles".into()),
         (Some(id), _) => Some(id.to_string()),
         (None, named) => named.or_else(|| approved.profile.clone()),
     };
@@ -1360,17 +1377,21 @@ where
 }
 
 /// Whether `named` names the profile `id` of `integration`: that row alone is
-/// read, and one that does not read is named by nothing.
-async fn profile_names(way: &WayIn, integration: &str, id: &str, named: &str) -> bool {
-    let (integration, id, named) = (integration.to_owned(), id.to_owned(), named.to_owned());
+/// read, and one that does not read is [`DraftRefused::Unread`], never
+/// another profile.
+async fn profile_names(way: &WayIn, integration: &str, id: &str, named: &str) -> Result<bool, DraftRefused> {
+    let (integration, row, named) = (integration.to_owned(), id.to_owned(), named.to_owned());
     way.record
         .read(move |store| {
             Ok(store
-                .find::<pill_proto::IntegrationProfileRow>(&id)?
+                .find::<pill_proto::IntegrationProfileRow>(&row)?
                 .is_some_and(|p| p.integration_id == integration && (p.id.as_str() == named || p.slug.eq_ignore_ascii_case(&named) || p.name.eq_ignore_ascii_case(&named))))
         })
         .await
-        .unwrap_or(false)
+        .map_err(|err| {
+            eprintln!("pill-hub: integration profile {id} could not be read for a send: {err}");
+            DraftRefused::Unread("which profile this draft was approved for".to_owned())
+        })
 }
 
 /// Who an email goes out as: the address `own` of the profile that sends
@@ -1465,7 +1486,9 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
             friendly_name(integration)
         ));
     }
-    let Some(way) = way else { return Err(mcp_refusal(integration, "the hub cannot check it against an approved draft yet: retry")) };
+    // Still starting: whether it is approved is not known yet, so never a
+    // reason to ask the member.
+    let Some(way) = way else { return Err(DraftRefused::Unread("this send against an approved draft yet".to_owned()).into()) };
     // As `integration_outward_send` is held from it, and in the same words:
     // its role may have been made one that only reads since the yes.
     writes_now(&way.record, thread).await?;
@@ -1481,21 +1504,27 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
         }
         None => return Err(mcp_refusal(integration, "this call names no draft, and Pill never picks one for it. If the member approved one for this send already, name that one")),
     };
-    let approved = crate::outward_draft::approved_from_record(way, &ask, &part).await.map_err(|why| match why {
+    let refused = |why: DraftRefused| match why {
         // It may be approved already: never a reason to ask the member again.
-        DraftRefused::Unread => SEND_UNCHECKED.to_owned(),
+        DraftRefused::Unread(_) => why.to_string(),
         DraftRefused::Refused(why) => mcp_refusal(integration, &why),
-    })?;
+    };
+    let approved = crate::outward_draft::approved_from_record(way, &ask, &part).await.map_err(refused)?;
     if approved.thread.as_ref() != Some(thread) {
         return Err(mcp_refusal(integration, "that draft was asked by another thread: only the thread that asked sends it"));
     }
     check_target(&approved, integration, Some(profile_matches), kind.channel()).map_err(|why| mcp_refusal(integration, &why))?;
     guard_headers(&approved).map_err(|why| mcp_refusal(integration, &why))?;
-    let files = verify_attachments(way, thread, &approved).await.map_err(|why| mcp_refusal(integration, &why))?;
-    let account = account_of(way, integration, profile_matches).await;
+    let files = verify_attachments(way, thread, &approved).await.map_err(refused)?;
+    // One not read stops only what is refused for want of it: a draft that
+    // shows no address goes without.
+    let (account, unread) = match account_of(way, integration, profile_matches).await {
+        Ok(account) => (account, None),
+        Err(unread) => (None, Some(unread)),
+    };
     let given = args.as_object().cloned().unwrap_or_default();
     let built = if integration == MICROSOFT_365 { rewrite_m365_args(tool, &given, &approved, &files, account.as_deref()) } else { rewrite_args(kind, tool, &given, &approved, &files, schema, account.as_deref()) };
-    let built = built.map_err(|why| mcp_refusal(integration, &why))?;
+    let built = built.map_err(|why| refused(unread.unwrap_or(DraftRefused::Refused(why))))?;
     let mut rewritten = message.clone();
     let Some(params) = rewritten.pointer_mut("/params").and_then(Value::as_object_mut) else { return Err(mcp_refusal(integration, "the call has no `params`")) };
     params.insert("arguments".into(), Value::Object(built));
@@ -1503,11 +1532,11 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
 }
 
 /// Why a send is refused when the record could not be read to tell whether
-/// its thread only reads, or whether its draft is approved. Never said as if
-/// it does (`tools::OUTWARD_SEND_READS_ONLY_REFUSED`) or is not
-/// ([`mcp_refusal`]): a thread that writes would give up a send the member
-/// approved, or ask for it again.
-pub(crate) const SEND_UNCHECKED: &str = "the hub could not check whether this thread may send, so nothing was sent and no approval was used: retry this same call in a moment";
+/// its thread only reads. Never said as if it does
+/// (`tools::OUTWARD_SEND_READS_ONLY_REFUSED`): a thread that writes would
+/// give up a send the member approved. What else of a send could not be read
+/// is said by [`DraftRefused::Unread`].
+pub(crate) const SEND_UNCHECKED: &str = "the hub could not check whether this thread may send, so this call sent nothing and used no approval: retry this same call in a moment";
 
 /// Refuses a thread that only reads, as the record has it now
 /// (`runner::reads_only_of`: its role does, or it helps a thread that does),
@@ -1524,7 +1553,10 @@ async fn writes_now(record: &crate::record::Record, thread: &ThreadId) -> Result
     match only_reads {
         Ok(false) => Ok(()),
         Ok(true) => Err(crate::tools::OUTWARD_SEND_READS_ONLY_REFUSED.to_owned()),
-        Err(_) => Err(SEND_UNCHECKED.to_owned()),
+        Err(err) => {
+            eprintln!("pill-hub: whether thread {thread} may send could not be read: {err}");
+            Err(SEND_UNCHECKED.to_owned())
+        }
     }
 }
 
@@ -1536,12 +1568,16 @@ fn mcp_refusal(integration: &str, why: &str) -> String {
 }
 
 /// The address the session's profile signs in as, where the record says one.
-/// Read from `integration`'s profiles alone.
-async fn account_of(way: &WayIn, integration: &str, profile_matches: &(dyn Fn(&str) -> bool + Sync)) -> Option<String> {
+/// Read from `integration`'s profiles alone: not read, it is
+/// [`DraftRefused::Unread`], never said to have none.
+async fn account_of(way: &WayIn, integration: &str, profile_matches: &(dyn Fn(&str) -> bool + Sync)) -> Result<Option<String>, DraftRefused> {
     let of = integration.to_owned();
-    let rows = way.record.read(move |store| store.integration_profiles_of(&of)).await.ok()?;
-    let row = rows.into_iter().find(|p| profile_matches(p.id.as_str()))?;
-    [row.fields.get("email").cloned(), Some(row.account_label)].into_iter().flatten().map(|said| said.trim().to_owned()).find(|said| is_address(said))
+    let rows = way.record.read(move |store| store.integration_profiles_of(&of)).await.map_err(|err| {
+        eprintln!("pill-hub: the address a profile of {integration} sends as could not be read: {err}");
+        DraftRefused::Unread("which address this profile sends as".to_owned())
+    })?;
+    let Some(row) = rows.into_iter().find(|p| profile_matches(p.id.as_str())) else { return Ok(None) };
+    Ok([row.fields.get("email").cloned(), Some(row.account_label)].into_iter().flatten().map(|said| said.trim().to_owned()).find(|said| is_address(said)))
 }
 
 fn html_escape(text: &str) -> String {
@@ -3121,7 +3157,8 @@ mod tests {
 
     /// Which profile a draft names, and the address it sends from, are read
     /// past another integration's profile that does not read; with its own
-    /// that does not, it is named by nothing and has none.
+    /// that does not, both are to be tried again, never said to be another's
+    /// or to have none.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_drafts_profile_and_address_are_read_past_another_integrations_rows() {
         use crate::integrations::tests::{Unread, UnreadHub};
@@ -3134,12 +3171,17 @@ mod tests {
             let named = profile_names(&w.hub.way, MICROSOFT_365, id.as_str(), "WORK").await;
             (named, account_of(&w.hub.way, MICROSOFT_365, &|profile: &str| profile == id.as_str()).await)
         };
-        let whole = (true, Some("ops@pill.dev".to_owned()));
+        let whole = (Ok(true), Ok(Some("ops@pill.dev".to_owned())));
         assert_eq!(reads().await, whole, "the premise");
-        assert!(!profile_names(&w.hub.way, MICROSOFT_365, id.as_str(), "home").await, "another name");
-        assert!(!profile_names(&w.hub.way, "docker", id.as_str(), "work").await, "another integration's");
+        assert_eq!(profile_names(&w.hub.way, MICROSOFT_365, id.as_str(), "home").await, Ok(false), "another name");
+        assert_eq!(profile_names(&w.hub.way, "docker", id.as_str(), "work").await, Ok(false), "another integration's");
         assert_eq!(w.spoiled(Unread::PROFILES, "docker", reads()).await, whole, "another's");
-        assert_eq!(w.spoiled(Unread::PROFILES, MICROSOFT_365, reads()).await, (false, None), "its own");
+        let (named, account) = w.spoiled(Unread::PROFILES, MICROSOFT_365, reads()).await;
+        for unread in [named.unwrap_err(), account.unwrap_err()] {
+            assert!(matches!(unread, DraftRefused::Unread(_)), "its own: {unread}");
+            let said = unread.to_string();
+            assert!(said.contains("could not check") && said.contains("retry this same call") && !said.contains("ask again"), "its own: {said}");
+        }
         w.end().await;
     }
 }

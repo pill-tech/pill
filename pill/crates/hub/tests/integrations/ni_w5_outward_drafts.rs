@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::*;
-use pill_hub::attachments::{carry, keep_upload, Stores};
+use pill_hub::attachments::{carry, keep_upload, note_made_in, Stores};
 use pill_hub::integrations::outward_email_cal::{self as outward, McpGate, OUTWARD_EMAIL_CAL_DRAFTS_FEATURE, OUTWARD_SEND_TOOL};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::command::{ChannelAdd, PluginInstall};
@@ -339,6 +339,24 @@ impl Hubbed {
         let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": { "_pill_outward_draft": { "ask": ask, "part": "p1" } } } });
         outward::mcp_gate(Some(&self.hub.way), thread, integration, &pill_hub::remote_mcp::token_key(integration, None), &schema, &call).await
     }
+
+    /// What `read` says while the row `id` of `table` does not read: a
+    /// number where its `field` is text.
+    async fn unreadable<T>(&self, table: &str, field: &str, id: &str, read: impl std::future::Future<Output = T>) -> T {
+        let db = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let body: String = db.query_row(&format!("SELECT body FROM {table} WHERE id = ?1"), [id], |row| row.get(0)).unwrap();
+        assert_eq!(db.execute(&format!("UPDATE {table} SET body = json_set(body, '{field}', 7) WHERE id = ?1"), [id]).unwrap(), 1);
+        let said = read.await;
+        assert_eq!(db.execute(&format!("UPDATE {table} SET body = ?2 WHERE id = ?1"), [id, body.as_str()]).unwrap(), 1);
+        said
+    }
+}
+
+/// A send the record could not be read for: to be tried again, of this call
+/// alone, and never by asking the member again.
+fn to_be_tried_again(why: &str) -> bool {
+    why.contains("could not check") && why.contains("this call sent nothing and used no approval") && why.contains("retry this same call") && !why.contains("Inbox ask") && !why.contains("ask again") && !why.contains("may read now")
 }
 
 /// The owner's assistant thread raises an email or an invite, and cannot
@@ -489,8 +507,9 @@ async fn an_approved_draft_that_cannot_be_read_is_tried_again_never_asked_again(
         let never = |_: Value, _claim: outward::Claim<'_>| async move { Err::<Value, String>("run unread".to_owned()) };
         let by_tool = outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": own, "part": "p1" }), never).await.unwrap_err();
         for refused in [by_server, by_tool] {
-            assert!(refused.contains("could not check") && refused.contains("retry this same call"), "{table}: {refused}");
-            assert!(!refused.contains("Inbox ask"), "{table}: {refused}");
+            assert!(to_be_tried_again(&refused), "{table}: {refused}");
+            // It is the draft that was not read, not what the thread may do.
+            assert!(!refused.contains("whether this thread may send"), "{table}: {refused}");
         }
         for (id, body) in kept {
             assert_eq!(db.execute(&format!("UPDATE {table} SET body = ?2 WHERE id = ?1"), [id, body.as_str()]).unwrap(), 1);
@@ -506,6 +525,54 @@ async fn an_approved_draft_that_cannot_be_read_is_tried_again_never_asked_again(
     })
     .await
     .expect("sent once it can be read");
+    // Sent already, its action not read: nothing says it never went.
+    let used = h.unreadable("r_outward_action", "$.summary", own_action.as_str(), outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": own, "part": "p1" }), |_, _claim| async move { Err::<Value, String>("run unread".to_owned()) })).await.unwrap_err();
+    assert!(to_be_tried_again(&used) && used.contains("whether this draft was sent already") && !used.contains("nothing was sent"), "{used}");
+}
+
+/// A draft's Deliverable or kept file whose reader, project, origin or own
+/// row cannot be read is refused to be tried again, never as one the thread
+/// may not read: the yes is kept, and it goes once it can be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attachment_that_cannot_be_checked_is_tried_again_never_asked_again() {
+    let h = start_hub("ni-w5-attachment-unread").await;
+    let assistant = h.assistant().await;
+    let uploads = Stores::under(&h.hub.config.data).uploads;
+    let (deliverable, _) = h.deliverable(b"%PDF-1.7 terms").await;
+    let carried = h.kept(b"%PDF-1.7 quote", "quote.pdf");
+    carry(&uploads, &carried.id, &h.project);
+    let made = h.kept(b"%PDF-1.7 notes", "notes.pdf");
+    note_made_in(&uploads, &made.id, &h.other).unwrap();
+    let deliverable_part = json!([{ "name": "terms.pdf", "deliverable": deliverable }]);
+    let carried_part = json!([{ "name": "quote.pdf", "attachment": carried.id }]);
+    let made_part = json!([{ "name": "notes.pdf", "attachment": made.id }]);
+    let project = ("r_project", "$.name", h.project.as_str());
+    let cases = [
+        ("the Deliverable", &h.thread, &deliverable_part, ("r_deliverable", "$.name", deliverable.as_str())),
+        ("who sends", &h.thread, &carried_part, ("r_workspace", "$.name", WORKSPACE_KEY)),
+        ("whether the thread straddles a wall", &h.thread, &carried_part, project),
+        ("the project it was carried into", &assistant, &carried_part, project),
+        ("the thread it was made in", &assistant, &made_part, ("r_thread", "$.title", h.other.as_str())),
+    ];
+    for (what, thread, attachments, (table, field, id)) in cases {
+        let hosted = h.raise_as(thread, email(json!({ "integration_id": "google-workspace", "from_label": "Pill Ops", "attachments": attachments }))).await.unwrap_or_else(|why| panic!("{what}: {why:?}"));
+        let own = h.raise_as(thread, email(json!({ "attachments": attachments }))).await.unwrap_or_else(|why| panic!("{what}: {why:?}"));
+        h.yes(&hosted).await;
+        h.yes(&own).await;
+        let call = json!({ "ask": own, "part": "p1" });
+        let never = |_: Value, _claim: outward::Claim<'_>| async move { Err::<Value, String>("run unread".to_owned()) };
+        let (by_server, by_tool) = h.unreadable(table, field, id, async { (h.gated(thread, "google-workspace", "send_email", &hosted).await, outward::send_via(&h.hub.way, thread, &call, never).await) }).await;
+        for refused in [by_server.unwrap_err(), by_tool.unwrap_err()] {
+            assert!(to_be_tried_again(&refused) && refused.contains("whether this thread may read"), "{what}: {refused}");
+        }
+        assert!(!h.used(&hosted).await && !h.used(&own).await, "{what}: the yes is kept");
+        outward::send_via(&h.hub.way, thread, &call, |_, claim| async move {
+            claim.await?;
+            Ok(sent_ok())
+        })
+        .await
+        .unwrap_or_else(|why| panic!("{what}, read again: {why}"));
+    }
 }
 
 /// Refused before the provider is called (here, by the run itself; a
@@ -692,7 +759,8 @@ async fn a_hosted_send_is_held_to_the_approved_draft_and_rewritten() {
         McpGate::Stripped(message) => assert!(message.pointer("/params/arguments/_pill_outward_draft").is_none()),
         other => panic!("{other:?}"),
     }
-    assert!(outward::mcp_gate(None, &h.thread, "google-workspace", key, &schema, &call(json!({}))).await.is_err(), "no way in: refused, never sent");
+    let starting = outward::mcp_gate(None, &h.thread, "google-workspace", key, &schema, &call(json!({}))).await.unwrap_err();
+    assert!(to_be_tried_again(&starting), "no way in: refused, never sent: {starting}");
 
     let ask = h.raise(email(json!({ "integration_id": "google-workspace", "from_label": "Pill Ops" }))).await;
     h.send(h.member(), "ask.edit", json!({ "ask": ask, "part": "p1", "patch": { "kind": "outward_draft", "body": "Edited by the member." } })).await.unwrap();
@@ -812,6 +880,20 @@ async fn a_hosted_draft_shows_no_sender_but_the_account() {
     }
     for label in ["Pill Ops <ops@pill.dev>", "ops@pill.dev", "Pill Ops"] {
         gate(known.clone(), label).await.unwrap_or_else(|why| panic!("{label}: {why}"));
+    }
+
+    // Its row not read, an address is to be checked again, never said to be
+    // unknown; a draft that shows none goes all the same.
+    for (label, goes) in [("Pill Ops <ops@pill.dev>", false), ("Pill Ops", true)] {
+        let ask = h.raise(email(json!({ "integration_id": "google-workspace", "from_label": label }))).await;
+        h.yes(&ask).await;
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "send_email", "arguments": { "_pill_outward_draft": { "ask": ask, "part": "p1" } } } });
+        let gated = h.unreadable("r_integration_profile", "$.slug", &profile, outward::mcp_gate(Some(&h.hub.way), &h.thread, "google-workspace", &known, &schema, &call)).await;
+        assert!(!h.used(&ask).await, "{label}: the gate spends nothing");
+        match gated {
+            Ok(_) => assert!(goes, "{label}"),
+            Err(why) => assert!(!goes && to_be_tried_again(&why) && why.contains("which address"), "{label}: {why}"),
+        }
     }
 }
 

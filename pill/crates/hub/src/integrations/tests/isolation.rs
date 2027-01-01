@@ -232,7 +232,7 @@ async fn a_run_and_a_request_for_access_are_worked_out_past_another_integrations
         let said = w.spoiled(table, "docker", async { (runs().await, asks("github").await, asks("no-such-one").await) }).await;
         assert_eq!(said, (Ok(Some("work".to_owned())), Ok(json!(true)), Err(unknown.clone())), "another's {table}");
         let said = w.spoiled(table, "github", async { (runs().await, asks("github").await) }).await;
-        assert!(said.0.is_err() && said.1.is_err(), "its own {table}: {said:?}");
+        assert!(said.0.as_ref().is_err_and(|why| why.contains("could not check") && why.contains("retry this same call")) && said.1.is_err(), "its own {table}: {said:?}");
     }
     w.end().await;
 }

@@ -1017,6 +1017,14 @@ fn walls_to_check(uploads: &std::path::Path, id: &pill_proto::AttachmentId, send
 /// there to those who now see it, and one moved in closes what it made
 /// before to those outside. A removed thread's work stays where it was.
 pub(crate) async fn threads_seen(way: &WayIn, thread: &pill_proto::ThreadId, made: Vec<String>) -> std::collections::HashSet<String> {
+    threads_seen_read(way, thread, made).await.unwrap_or_else(|err| {
+        eprintln!("pill-hub: which threads' work thread {thread} sees could not be read: {err}");
+        Default::default()
+    })
+}
+
+/// [`threads_seen`], a record that could not be read said as that.
+async fn threads_seen_read(way: &WayIn, thread: &pill_proto::ThreadId, made: Vec<String>) -> Result<std::collections::HashSet<String>, crate::record::RecordError> {
     let id = thread.clone();
     way.record
         .read(move |store| {
@@ -1037,15 +1045,15 @@ pub(crate) async fn threads_seen(way: &WayIn, thread: &pill_proto::ThreadId, mad
             Ok(seen)
         })
         .await
-        .unwrap_or_default()
 }
 
 /// Which of `projects` (by the names a kept file's carries are noted
 /// under, [`crate::attachments::carried_projects`]) `thread` sees the work
 /// of, as one thread sees another's ([`pill_proto::sees_thread`]): never
 /// across a sealed compartment's wall. None for a thread not there, nor a
-/// name that is no project's id, nor when the record cannot be read.
-async fn projects_seen(way: &WayIn, thread: &pill_proto::ThreadId, projects: Vec<String>) -> std::collections::HashSet<String> {
+/// name that is no project's id. A record that cannot be read is the
+/// caller's to fail closed on ([`kept_seen_read`]).
+async fn projects_seen(way: &WayIn, thread: &pill_proto::ThreadId, projects: Vec<String>) -> Result<std::collections::HashSet<String>, crate::record::RecordError> {
     let id = thread.clone();
     way.record
         .read(move |store| {
@@ -1061,7 +1069,6 @@ async fn projects_seen(way: &WayIn, thread: &pill_proto::ThreadId, projects: Vec
             Ok(seen)
         })
         .await
-        .unwrap_or_default()
 }
 
 /// A future kept on the heap, so the way in's futures that await the
@@ -1095,10 +1102,31 @@ pub(crate) type OnHeap<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// carries alone hold it. Fails closed: none, when the files or the
 /// record cannot be read.
 pub(crate) fn kept_seen<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, sender: crate::attachments::Sender, ids: Vec<pill_proto::AttachmentId>, project: Option<pill_proto::ProjectId>) -> OnHeap<'a, std::collections::HashSet<pill_proto::AttachmentId>> {
+    Box::pin(async move { kept_seen_read(way, thread, sender, ids, project).await.seen })
+}
+
+/// What [`kept_seen_read`] found.
+#[derive(Default)]
+pub(crate) struct KeptSeen {
+    /// Those the thread may use.
+    pub(crate) seen: std::collections::HashSet<pill_proto::AttachmentId>,
+    /// The record could not be read for some of it: one not in `seen` may
+    /// be one the thread may use all the same.
+    pub(crate) unread: bool,
+}
+
+/// [`kept_seen`], and whether the record could not be read for it (logged
+/// here), for a caller that says so rather than that the thread may not.
+pub(crate) fn kept_seen_read<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, sender: crate::attachments::Sender, ids: Vec<pill_proto::AttachmentId>, project: Option<pill_proto::ProjectId>) -> OnHeap<'a, KeptSeen> {
     Box::pin(async move {
         if ids.is_empty() {
-            return std::collections::HashSet::new();
+            return KeptSeen::default();
         }
+        let mut unread = false;
+        let mut failed = |err: crate::record::RecordError| {
+            eprintln!("pill-hub: whether thread {thread} may use a kept file could not be read: {err}");
+            unread = true;
+        };
         // A thread that straddles a sealed wall sees no project's work, its
         // own included: it uses no kept file at all, one carried nowhere
         // too. Not read: none (fail closed).
@@ -1110,9 +1138,12 @@ pub(crate) fn kept_seen<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, se
                 None => Ok(true),
             })
             .await
-            .unwrap_or(true);
+            .unwrap_or_else(|err| {
+                failed(err);
+                true
+            });
         if straddles {
-            return std::collections::HashSet::new();
+            return KeptSeen { seen: Default::default(), unread };
         }
         let uploads = stores_of(way).uploads;
         let checked = tokio::task::spawn_blocking(move || {
@@ -1133,16 +1164,29 @@ pub(crate) fn kept_seen<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, se
         let mut carried: Vec<String> = checked.iter().flat_map(|(_, carried, _)| carried.iter().cloned()).collect();
         carried.sort();
         carried.dedup();
-        let seen = if carried.is_empty() { std::collections::HashSet::new() } else { projects_seen(way, thread, carried).await };
+        let seen = match carried.is_empty() {
+            true => Default::default(),
+            false => projects_seen(way, thread, carried).await.unwrap_or_else(|err| {
+                failed(err);
+                Default::default()
+            }),
+        };
         let mut made: Vec<String> = checked.iter().filter_map(|(_, _, made)| made.clone()).collect();
         made.sort();
         made.dedup();
-        let made_seen = if made.is_empty() { std::collections::HashSet::new() } else { threads_seen(way, thread, made).await };
-        checked
+        let made_seen = match made.is_empty() {
+            true => Default::default(),
+            false => threads_seen_read(way, thread, made).await.unwrap_or_else(|err| {
+                failed(err);
+                Default::default()
+            }),
+        };
+        let seen = checked
             .into_iter()
             .filter(|(_, carried, made)| carried.iter().all(|project| seen.contains(project)) && made.as_ref().is_none_or(|made| made_seen.contains(made)))
             .map(|(id, _, _)| id)
-            .collect()
+            .collect();
+        KeptSeen { seen, unread }
     })
 }
 
@@ -1906,9 +1950,18 @@ fn stream_heavy() -> &'static Arc<tokio::sync::Semaphore> {
 /// most, each step's bytes checked against its hash, at most
 /// [`BYTES_MOST`]), the deliverable's ACL checked by the caller.
 pub(crate) async fn materialized(way: &WayIn, record: &Record, deliverable: &Deliverable, revision: DeliverableRevision) -> Result<Vec<u8>, String> {
+    materialized_or_why(way, record, deliverable, revision).await.map_err(|err| err.message)
+}
+
+/// The code of a [`ToolError`] for a record that could not be read: nothing
+/// is known of what was asked, so it is to be tried again.
+pub(crate) const RECORD_UNREAD: &str = "record_unread";
+
+/// [`materialized`], its failure with its code ([`RECORD_UNREAD`]).
+pub(crate) async fn materialized_or_why(way: &WayIn, record: &Record, deliverable: &Deliverable, revision: DeliverableRevision) -> Result<Vec<u8>, ToolError> {
     let source = StreamBytes { way };
     // The deliverable's ACL was the caller's to check: read as the hub.
-    revision_bytes_from(&source, stream_heavy(), &Actor::Hub, record, deliverable, revision, 0).await.map_err(|err| err.message)
+    revision_bytes_from(&source, stream_heavy(), &Actor::Hub, record, deliverable, revision, 0).await
 }
 
 // ----------------------------------------------------------- bytes in memory
@@ -3106,7 +3159,7 @@ impl Deliverables {
     /// A revision of `deliverable`, once the caller was let see it.
     async fn revision(record: &Record, deliverable: &DeliverableId, id: &DeliverableRevisionId) -> Result<DeliverableRevision, ToolError> {
         let key = id.clone();
-        let found = record.read(move |store| store.find::<DeliverableRevision>(key.as_str())).await.map_err(|err| ToolError::new("record_unread", err.to_string()))?;
+        let found = record.read(move |store| store.find::<DeliverableRevision>(key.as_str())).await.map_err(|err| ToolError::new(RECORD_UNREAD, err.to_string()))?;
         match found {
             Some(revision) if &revision.deliverable == deliverable => Ok(revision),
             _ => Err(ToolError::new("not_found", format!("revision {id} is not one of {deliverable}'s"))),

@@ -38,13 +38,21 @@ pub struct ApprovedOutwardDraft {
 /// Why no approved draft is given ([`approved_from_record`]).
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum DraftRefused {
-    /// The record could not be read: the draft may be approved all the
-    /// same, so the call is to be tried again, never the member asked again.
-    #[error("{}", crate::integrations::outward_email_cal::SEND_UNCHECKED)]
-    Unread,
+    /// The record could not be read, and what that left unchecked: the draft
+    /// may be approved all the same, so the call is to be tried again, never
+    /// the member asked again. It speaks of this call alone: an earlier one
+    /// may have sent the draft.
+    #[error("the hub could not check {0}, so this call sent nothing and used no approval: retry this same call in a moment")]
+    Unread(String),
     /// It is not one to send, and why.
     #[error("{0}")]
     Refused(String),
+}
+
+impl From<String> for DraftRefused {
+    fn from(why: String) -> DraftRefused {
+        DraftRefused::Refused(why)
+    }
 }
 
 impl From<DraftRefused> for String {
@@ -107,7 +115,10 @@ pub fn approved_outward_draft(ask: &Ask, part: &str) -> Result<ApprovedOutwardDr
 /// not be read is [`DraftRefused::Unread`], never a draft not approved.
 pub async fn approved_from_record(way: &WayIn, ask: &AskId, part: &str) -> Result<ApprovedOutwardDraft, DraftRefused> {
     let id = ask.clone();
-    let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|_| DraftRefused::Unread)?;
+    let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| {
+        eprintln!("pill-hub: whether the draft of ask {ask} is approved could not be read: {err}");
+        DraftRefused::Unread("the member's approval of this draft".to_owned())
+    })?;
     let row = row.ok_or_else(|| DraftRefused::Refused(format!("no ask {ask}")))?;
     let used = row.part(part).is_some_and(|slot| slot.answer.as_ref().is_some_and(|given| given.used.is_some()));
     let action = row.part(part).and_then(|slot| match &slot.spec {
@@ -116,7 +127,10 @@ pub async fn approved_from_record(way: &WayIn, ask: &AskId, part: &str) -> Resul
     });
     let said = approved_outward_draft(&row, part);
     let Some(action) = action.filter(|_| used || said.is_ok()) else { return said.map_err(DraftRefused::Refused) };
-    let action = way.record.read(move |store| store.find::<OutwardAction>(action.as_str())).await.map_err(|_| DraftRefused::Unread)?;
+    let action = way.record.read(move |store| store.find::<OutwardAction>(action.as_str())).await.map_err(|err| {
+        eprintln!("pill-hub: the outward action of ask {ask}'s draft could not be read: {err}");
+        DraftRefused::Unread("whether this draft was sent already".to_owned())
+    })?;
     let went = action.map(|action| (action.status, action.summary));
     let said = match said {
         Ok(approved) => match went {

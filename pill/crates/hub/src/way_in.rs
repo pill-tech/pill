@@ -9755,6 +9755,12 @@ impl WayIn {
         sender_in(&self.record, actor).await
     }
 
+    /// [`WayIn::sender_of`], a thread's record that could not be read said
+    /// as that, for a caller that tells the two apart.
+    pub(crate) async fn sender_read(&self, actor: &Actor) -> Result<crate::attachments::Sender, crate::record::RecordError> {
+        sender_read_in(&self.record, actor).await
+    }
+
     /// Who a file read, drawn or kept for `actor` is kept as, from its
     /// sender (`sender`): as it sends, but a thread of work that straddles
     /// a sealed wall (or one the record cannot read) keeps it in no
@@ -12920,16 +12926,22 @@ fn recorded_uncertain(detail: &serde_json::Value, why: &str) -> bool {
 /// [`WayIn::sender_of`], read from `record`: a thread the record does not
 /// hold, or one not read, sends as the narrowest, never the owner or work.
 async fn sender_in(record: &Record, actor: &Actor) -> crate::attachments::Sender {
+    sender_read_in(record, actor).await.unwrap_or_else(|err| {
+        eprintln!("pill-hub: who a thread sends as could not be read: {err}");
+        crate::attachments::Sender::Contact(String::new())
+    })
+}
+
+/// [`WayIn::sender_read`], read from `record`.
+async fn sender_read_in(record: &Record, actor: &Actor) -> Result<crate::attachments::Sender, crate::record::RecordError> {
     use crate::attachments::Sender;
     let thread = match actor {
-        Actor::Member { .. } | Actor::Hub => return Sender::Owner,
+        Actor::Member { .. } | Actor::Hub => return Ok(Sender::Owner),
         Actor::Thread { thread } => thread.clone(),
-        _ => return Sender::Work(None),
+        _ => return Ok(Sender::Work(None)),
     };
-    match record.read(move |store| thread_sender(store, &thread)).await {
-        Ok(Some(sender)) => sender,
-        Ok(None) | Err(_) => Sender::Contact(String::new()),
-    }
+    let sender = record.read(move |store| thread_sender(store, &thread)).await?;
+    Ok(sender.unwrap_or_else(|| Sender::Contact(String::new())))
 }
 
 /// Who `thread` sends as, read from one snapshot of the record; none for a
