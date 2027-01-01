@@ -1032,8 +1032,11 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
         cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // No colour is forced, by the node or by what it was started with:
         // every command in the job has these, and one that prints into a
-        // pipe (`gh ... | jq`) must stay readable there. The job's own `env`,
-        // set last, still may. Nothing waits for a person to type.
+        // pipe (`gh ... | jq`) must stay readable there. `env`, set last,
+        // would still win, but is no way for a caller to ask for colour:
+        // `RunJob::env` carries only the job's secrets, and `job_start` takes
+        // no other variables. A command that wants colour exports it itself.
+        // Nothing waits for a person to type.
         cmd.env_remove("CLICOLOR_FORCE").env_remove("FORCE_COLOR").env("GIT_TERMINAL_PROMPT", "0").env(crate::process::JOB, job.as_str());
         // The shell's own libraries are looked for before the command's first
         // word: never in the folder, whose writer may have put some there.
@@ -1184,8 +1187,11 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     use crate::process::{AsyncProcessTree, LaunchSpec, ProcessTree, StdioSpec};
     let (program, args) = windows_shell_for(&command, |name| std::env::var_os(name), |path| path.is_file());
     // No colour is forced, by the node or by what it was started with, so
-    // what a command prints into a pipe stays readable there. The job's own
-    // `env`, set last, still may. Nothing waits for a person to type.
+    // what a command prints into a pipe stays readable there. `env`, set
+    // last, would still win, but is no way for a caller to ask for colour:
+    // `RunJob::env` carries only the job's secrets, and `job_start` takes no
+    // other variables. A command that wants colour sets it itself. Nothing
+    // waits for a person to type.
     let spec = LaunchSpec::new(program)
         .args(args)
         .current_dir(&folder)
