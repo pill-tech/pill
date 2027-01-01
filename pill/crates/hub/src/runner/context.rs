@@ -3912,11 +3912,12 @@ pub(super) fn ready_bounded(
 
 /// What a thread's turn is prepared from, as it stands: the revisions of its
 /// row, its role, its project, the workspace and the places; which nodes
-/// take work; and whether it only reads, worked out through the threads it
-/// helps ([`reads_only_of`]), whose own rows change all the time. Read with
-/// what the turn needs ([`ready_bounded`]) and again as it is handed: where
-/// it differs, the turn is prepared again. Rows by key and two small
-/// tables, read on the short-read readers.
+/// take work, and can run it in their Isolated VM; and whether it only
+/// reads, worked out through the threads it helps ([`reads_only_of`]), whose
+/// own rows change all the time. Read with what the turn needs
+/// ([`ready_bounded`]) and again as it is handed: where it differs, the turn
+/// is prepared again. Rows by key and two small tables, read on the
+/// short-read readers.
 ///
 /// Not everything [`ready`] reads is in it: its opening may be as old as its
 /// preparation in what the wiki, the integrations, the models, the accounts
@@ -3937,9 +3938,16 @@ pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u
     let workspace = store.find::<Workspace>(WORKSPACE_KEY)?.map(|workspace| workspace.rev.0);
     let mut basis = vec![row.rev.0, role.unwrap_or(0), project.unwrap_or(0), workspace.unwrap_or(0), u64::from(reads_only_of(store, &row)?)];
     // A node's row is written as it is seen: only whether it takes work, and
-    // from other places too ([`withheld_from`]).
+    // from other places too ([`withheld_from`]), and what placing a turn
+    // reads of its Isolated VM (`targets::place_classified`), never the VMs
+    // it has, which change all the time. A machine says it can run one only
+    // once it is back: a turn prepared just before is prepared again, never
+    // left to wait on what was so then.
     let places = store.all::<Place>()?.into_iter().map(|place| format!("{}:{}", place.id, place.rev.0));
-    let nodes = store.all::<pill_proto::Node>()?.into_iter().map(|node| format!("{}:{}:{}", node.id, node.state.takes_work(), node.remote_commands));
+    let nodes = store.all::<pill_proto::Node>()?.into_iter().map(|node| {
+        let vm_available = node.microvm.as_ref().is_some_and(|said| said.available);
+        format!("{}:{}:{}:{vm_available}:{}:{:?}", node.id, node.state.takes_work(), node.remote_commands, node.vm.enabled, node.vm.network)
+    });
     let mut tables: Vec<u64> = places.chain(nodes).map(|row| pill_proto::fnv1a64(row.as_bytes())).collect();
     // The record gives them in no order it promises.
     tables.sort_unstable();

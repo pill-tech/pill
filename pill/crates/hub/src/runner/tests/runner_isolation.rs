@@ -3456,6 +3456,40 @@ fn a_helpers_turn_is_prepared_from_whether_the_thread_it_helps_only_reads() {
     assert_ne!(before, prep_basis(&w.store, &helper).unwrap());
 }
 
+/// A turn is prepared again once a machine says it can run an Isolated VM, or
+/// no more, and once its VM is set otherwise: placed from what was so before,
+/// it would wait for a VM that is there. Never for the VMs the machine has.
+#[test]
+fn a_turn_is_prepared_from_whether_a_machine_can_run_an_isolated_vm() {
+    use pill_proto::command::NodeVmReported;
+    use pill_proto::vm::{ActiveVm, VmReport, VmState};
+    let mut w = HiveWorld::new();
+    let thread = hive_role_thread(&mut w, "Placed", pill_proto::ThreadOrigin::Hub { why: "a test".into(), hidden: false, scope: None }, None);
+    let pair = pill_proto::command::NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) };
+    let studio: NodeId = w.made(w.me.clone(), Command::NodePair(pair)).parse().unwrap();
+    let basis = |w: &HiveWorld| prep_basis(&w.store, &thread).unwrap();
+    let says = |w: &mut HiveWorld, report: VmReport| w.send(Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })).unwrap();
+
+    let silent = basis(&w);
+    says(&mut w, VmReport::unavailable(pill_proto::VmDriverKind::None, "no KVM"));
+    assert_eq!(silent, basis(&w), "it runs none, as one that said nothing");
+    says(&mut w, VmReport { available: true, ..VmReport::default() });
+    let able = basis(&w);
+    assert_ne!(silent, able, "it can run one now");
+    let running = ActiveVm { id: "vm-1".into(), compartment: None, thread: None, label: String::new(), started_at: 1, idle_since: None, state: VmState::Running, network: None };
+    says(&mut w, VmReport { available: true, active: vec![running], ..VmReport::default() });
+    assert_eq!(able, basis(&w), "the VMs it has are no part of it");
+
+    // Its VM turned off, then kept off the network.
+    let set = |w: &mut HiveWorld, args: serde_json::Value| w.send(w.me.clone(), serde_json::from_value(serde_json::json!({ "name": "node.vm_configure", "args": args })).unwrap()).unwrap();
+    set(&mut w, serde_json::json!({ "node": studio, "enabled": false }));
+    assert_ne!(able, basis(&w), "turned off");
+    set(&mut w, serde_json::json!({ "node": studio, "enabled": true }));
+    assert_eq!(able, basis(&w), "on again, as it was");
+    set(&mut w, serde_json::json!({ "node": studio, "network": { "on": false, "lan": false, "tailnet": false } }));
+    assert_ne!(able, basis(&w), "another network");
+}
+
 /// A turn prepared with no machine to run it: what was steered into it is a
 /// message in the thread's queue at once, behind the turn's own (B67),
 /// never kept out of sight for as long as no machine comes.
