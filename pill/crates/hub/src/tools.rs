@@ -7262,6 +7262,52 @@ fn add_note(answer: &mut Value, note: &str) {
     };
 }
 
+/// How many sandbox jobs of its own a thread has started when a new one's
+/// answer starts to say they are better batched ([`sandbox_batch_note`]).
+pub const SANDBOX_JOB_BATCH_WARN_AT: usize = 5;
+
+/// What a thread is told as it starts one more of its `count` sandbox
+/// jobs: nothing below [`SANDBOX_JOB_BATCH_WARN_AT`]. Advice alone: its job
+/// runs either way.
+fn sandbox_batch_note(count: usize) -> Option<String> {
+    (count >= SANDBOX_JOB_BATCH_WARN_AT).then(|| {
+        format!(
+            "This thread has started {count} sandbox jobs. Batch lint, build, and tests into 1-2 compound `job_start` calls per revision (and inspect existing receipts with `job_find_verified`) instead of sequential micro-jobs that expire the 5m prompt cache."
+        )
+    })
+}
+
+/// What [`Tools::spend_note_for`] weighs: the sandbox jobs of the thread a
+/// new one was started for, or the context of the thread a message was
+/// queued for.
+enum Weighed {
+    SandboxJobsOf(ThreadId),
+    ContextOf(ThreadId),
+}
+
+/// The context in use, in tokens, from which a message queued for another
+/// thread is answered with how to spare it ([`high_context_note`]).
+pub const HIGH_CONTEXT_SEND_WARN_TOKENS: u64 = 120_000;
+
+/// What a sender is told of a thread it queued a message for whose context
+/// is at [`HIGH_CONTEXT_SEND_WARN_TOKENS`] or more: nothing where that
+/// thread was asked to compact since its last turn and has not yet, for its
+/// next turn compacts it first. Advice alone: the message is queued.
+fn high_context_note(store: &pill_record::SqliteStore, target: &ThreadId) -> Result<Option<String>, pill_record::StoreError> {
+    use pill_proto::EventKind;
+    let Some(row) = store.find::<pill_proto::Thread>(target.as_str())? else { return Ok(None) };
+    let Some(used) = row.context.as_ref().map(|context| context.used).filter(|used| *used >= HIGH_CONTEXT_SEND_WARN_TOKENS) else { return Ok(None) };
+    let compactions = store.events_of_kinds(&pill_proto::RowRef::new(pill_proto::RowKind::Thread, target.as_str()), &[EventKind::ThreadCompactAsked, EventKind::ThreadCompacted])?;
+    let last_turn = row.last_turn.as_ref().map_or(0, |turn| turn.at);
+    if compactions.last().is_some_and(|event| event.kind == EventKind::ThreadCompactAsked && event.at >= last_turn) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "Target thread context is at {}k tokens (>=120k). Before dispatching follow-up rounds to high-context threads, call `thread_compact` first or open a fresh thread with a compact structured handoff to avoid cache-expiry churn.",
+        used / 1_000
+    )))
+}
+
 /// `job_start(wait_ms)`'s answer, extended by how its wait ended (`said`,
 /// `Ops::wait_job`'s). A retry given back ([`retry_note`], `deduped`) keeps
 /// saying so: a still-running `note` follows the retry's, never replaces
@@ -9707,6 +9753,10 @@ impl Tools {
         // HM-7: a checked write's arguments, kept for its advisories.
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
+        // What a new job or message is weighed by once it is made
+        // ([`Tools::spend_note_for`]).
+        let in_sandbox = frame.tool == "job_start" && arguments.get("sandbox").is_some_and(|sandbox| !sandbox.is_null());
+        let sent_to = matches!(frame.tool.as_str(), "thread_send" | "thread_send_attached").then(|| arguments["thread"].as_str().and_then(|to| ThreadId::parse(to).ok())).flatten();
         // What a refusal of it may yet be answered by (`refused_calls`).
         let asked = crate::refused_calls::Asked::of(command, &arguments);
         // The arguments as handed to `WayIn`, before what it fills in itself,
@@ -9860,6 +9910,22 @@ impl Tools {
                             add_note(&mut answer, &note);
                         }
                     }
+                    // After any wait for its end, whose own note would else
+                    // take this one's place ([`extend_waited`]).
+                    let weighed = match output {
+                        _ if deduped => None,
+                        pill_proto::Output::Created { row } if in_sandbox => {
+                            let of = job_asked_for(&applied.events, &row.id).and_then(|of| ThreadId::parse(of).ok());
+                            Some(Weighed::SandboxJobsOf(of.unwrap_or_else(|| frame.thread.clone())))
+                        }
+                        pill_proto::Output::MessageQueued { .. } => sent_to.filter(|to| *to != frame.thread).map(Weighed::ContextOf),
+                        _ => None,
+                    };
+                    if let Some(weighed) = weighed {
+                        if let Some(note) = Box::pin(self.spend_note_for(weighed)).await {
+                            add_note(&mut answer, &note);
+                        }
+                    }
                     if id_ignored {
                         answer["id_ignored"] = json!(true);
                     }
@@ -9974,6 +10040,17 @@ impl Tools {
             Ok(workspace.sandbox_providers.into_iter().find(|p| p.id == provider && pill_proto::targets::provider_covers(Some(&reaching), p)))
         });
         read.await.ok().flatten().as_ref().and_then(larger_jobs_note)
+    }
+
+    /// What a call that made something is told of the tokens its way of
+    /// working spends ([`sandbox_batch_note`], [`high_context_note`]).
+    /// Nothing where the record could not be read: never in the call's way.
+    async fn spend_note_for(&self, weighed: Weighed) -> Option<String> {
+        let read = self.way.record.read_fast(move |store| match &weighed {
+            Weighed::SandboxJobsOf(thread) => store.sandbox_jobs_count_of(thread).map(sandbox_batch_note),
+            Weighed::ContextOf(thread) => high_context_note(store, thread),
+        });
+        read.await.ok().flatten()
     }
 
     /// Holds a blocking `thread_ask_peer` call until its question is
@@ -18460,6 +18537,126 @@ pub(crate) mod tests {
         kept.socket.remove(&5);
         assert!(calling_in(&kept, &thread, 2, most));
         task.abort();
+    }
+
+    /// The batching advice starts at [`SANDBOX_JOB_BATCH_WARN_AT`] sandbox
+    /// jobs, and follows what a wait for the job's end said: never under it.
+    #[test]
+    fn a_threads_fifth_sandbox_job_is_told_to_batch() {
+        assert_eq!(SANDBOX_JOB_BATCH_WARN_AT, 5);
+        for count in 0..SANDBOX_JOB_BATCH_WARN_AT {
+            assert_eq!(sandbox_batch_note(count), None, "{count}");
+        }
+        let note = sandbox_batch_note(5).expect("the fifth");
+        assert!(note.starts_with("This thread has started 5 sandbox jobs. Batch lint, build, and tests into 1-2 compound `job_start` calls per revision"), "{note}");
+        assert!(note.contains("`job_find_verified`"), "{note}");
+        assert!(sandbox_batch_note(46).unwrap().contains("started 46 sandbox jobs"));
+        let mut answer = json!({ "output": {}, "op": "job_1" });
+        extend_waited(&mut answer, json!({ "status": "still_running", "note": "Still running in background." }).as_object().unwrap().clone(), false);
+        add_note(&mut answer, &note);
+        assert_eq!(answer["note"], json!(format!("Still running in background. {note}")));
+    }
+
+    /// A message queued for another thread whose context is at
+    /// [`HIGH_CONTEXT_SEND_WARN_TOKENS`] or more is answered with how to
+    /// spare it, by either send; the message is queued all the same. Nothing
+    /// is said of a smaller context or none, of a thread's message to
+    /// itself, of a retry given back, nor while a compaction asked for since
+    /// its last turn is still to come; one asked before that turn, or done
+    /// with the context large still, leaves it said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_to_a_high_context_thread_is_answered_with_how_to_spare_it() {
+        use pill_proto::{Command, Envelope, Output};
+        const NOW: i64 = 1_900_000_000_000;
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-high-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let made = async |key: &str, command: Command| match hub.record.apply(Envelope::new(key, me.clone(), command)).await.unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = made("project", Command::ProjectCreate(serde_json::from_value(json!({ "name": "Work" })).unwrap())).await;
+        let mut threads = Vec::new();
+        for title in ["Sender", "Target"] {
+            let id = made(title, Command::ThreadCreate(serde_json::from_value(json!({ "project": project, "title": title })).unwrap())).await;
+            threads.push(ThreadId::parse(&id).unwrap());
+        }
+        let (sender, target) = (threads[0].clone(), threads[1].clone());
+        // A thread's context in use and when its last turn ended, as its
+        // turns leave them.
+        let stands = |thread: &ThreadId, used: u64, turn_over: i64| {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let context = json!({ "used": used, "limit": 1_000_000 }).to_string();
+            let turn = json!({ "turn": "trn_01JD0000000000000000000001", "how": "completed", "at": turn_over }).to_string();
+            let set = "UPDATE r_thread SET body = json_set(body, '$.context', json(?2), '$.last_turn', json(?3)) WHERE id = ?1";
+            assert_eq!(raw.execute(set, [thread.as_str(), &context, &turn]).unwrap(), 1);
+        };
+        // What a send, queued as any is, is answered with beside its output.
+        let sent = async |from: &ThreadId, call: &str, tool: &str, args: Value| {
+            let (content, error) = hub.tools.call_as_thread(from, call, tool, args).await;
+            assert_eq!(error, None, "{call}");
+            let answer: Value = serde_json::from_str(&content).unwrap();
+            assert_eq!(answer["output"]["kind"], "message_queued", "{call}: {answer}");
+            answer.get("note").and_then(Value::as_str).map(str::to_owned)
+        };
+        let send = async |call: &str| sent(&sender, call, "thread_send", json!({ "thread": target, "text": format!("Round {call}") })).await;
+        let advice = |used_k: u64| {
+            Some(format!("Target thread context is at {used_k}k tokens (>=120k). Before dispatching follow-up rounds to high-context threads, call `thread_compact` first or open a fresh thread with a compact structured handoff to avoid cache-expiry churn."))
+        };
+
+        assert_eq!(send("never-ran").await, None, "no context in use");
+        stands(&target, HIGH_CONTEXT_SEND_WARN_TOKENS - 1, NOW);
+        assert_eq!(send("under").await, None, "119,999 tokens");
+        stands(&target, HIGH_CONTEXT_SEND_WARN_TOKENS, NOW);
+        assert_eq!(send("at").await, advice(120));
+        stands(&target, 937_900, NOW);
+        assert_eq!(send("over").await, advice(937));
+        assert_eq!(sent(&sender, "attached", "thread_send_attached", json!({ "thread": target, "text": "With extras" })).await, advice(937));
+        // The same words again, waiting still: its retry's note alone.
+        let retried = send("over-again").await;
+        assert_eq!(retried, advice(937), "other words: a new message");
+        let again = sent(&sender, "retry", "thread_send", json!({ "thread": target, "text": "Round over-again" })).await.expect("a retry says so");
+        assert!(again.starts_with("Matched your identical message") && !again.contains("Target thread context"), "{again}");
+        // To itself: its own context is its own to spare.
+        stands(&sender, 937_900, NOW);
+        assert_eq!(sent(&sender, "itself", "thread_send", json!({ "thread": sender, "text": "Go on" })).await, None);
+
+        // Its compactions, as `thread.compact` and the runner leave them.
+        let noted = async |thread: &ThreadId| {
+            let thread = thread.clone();
+            hub.record.read(move |store| high_context_note(store, &thread)).await.unwrap()
+        };
+        let quiet = ThreadId::parse(&made("Quiet", Command::ThreadCreate(serde_json::from_value(json!({ "project": project, "title": "Quiet" })).unwrap())).await).unwrap();
+        stands(&quiet, 300_000, NOW);
+        assert_eq!(noted(&quiet).await, advice(300));
+        clock.set(NOW + 1_000);
+        let compact = Command::ThreadCompact(serde_json::from_value(json!({ "thread": quiet })).unwrap());
+        hub.record.apply(Envelope::new("compact-1", me.clone(), compact.clone())).await.unwrap();
+        assert_eq!(noted(&quiet).await, None, "asked since its last turn: its next one compacts it");
+        assert_eq!(sent(&sender, "pending", "thread_send", json!({ "thread": quiet, "text": "Next round" })).await, None, "through the tool too");
+        // A turn has run since it was asked: that ask is spent.
+        stands(&quiet, 300_000, NOW + 2_000);
+        assert_eq!(noted(&quiet).await, advice(300));
+        // Compacted, and large again (or still): said again, though the ask
+        // is no older than its last turn.
+        stands(&quiet, 300_000, NOW);
+        assert_eq!(noted(&quiet).await, None);
+        let compacted = pill_proto::command::HubThreadCompacted { thread: quiet.clone(), seq: 9, before_tokens: Some(300_000), after_tokens: Some(150_000), trigger: Some("manual".into()), at: NOW + 1_000 };
+        hub.record.hub("compacted-1", Command::HubThreadCompacted(compacted.clone())).await.unwrap();
+        assert_eq!(noted(&quiet).await, advice(150));
+        // Compacted to a small one: nothing to spare.
+        hub.record.hub("compacted-2", Command::HubThreadCompacted(pill_proto::command::HubThreadCompacted { seq: 10, after_tokens: Some(18_000), ..compacted })).await.unwrap();
+        assert_eq!(noted(&quiet).await, None);
+        let gone: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        assert_eq!(noted(&gone).await, None, "no such thread");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// itm_01MAMYXYKMW19SANMJBV07116A: a question asked through a tool is

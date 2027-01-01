@@ -19,15 +19,15 @@ use pill_proto::wire::{HubFrame, NodeFrame, ToolCallFrame, ToolResult};
 use pill_proto::{Actor, Envelope, NodeId, Output, ThreadId};
 use serde_json::{json, Value};
 
-struct World {
+pub(super) struct World {
     _scratch: Scratch,
     hub: Hub,
-    member: Client,
+    pub(super) member: Client,
     node: StandIn,
     calls: usize,
 }
 
-async fn start(name: &str) -> World {
+pub(super) async fn start(name: &str) -> World {
     start_offering(name, None).await
 }
 
@@ -59,7 +59,7 @@ async fn start_offering(name: &str, features: Option<&str>) -> World {
 
 impl World {
     /// Starts `thread` with a message, its turn under way.
-    async fn opened(&mut self, thread: &str) -> ThreadId {
+    pub(super) async fn opened(&mut self, thread: &str) -> ThreadId {
         let id = thread_id(thread);
         self.member.done("thread.send", json!({ "thread": thread, "text": "Begin" }));
         let turn = self
@@ -79,7 +79,7 @@ impl World {
     }
 
     /// `thread`'s `job_start` with `arguments`: its answer.
-    async fn job_start(&mut self, thread: &ThreadId, arguments: Value) -> Value {
+    pub(super) async fn job_start(&mut self, thread: &ThreadId, arguments: Value) -> Value {
         let result = self.job_start_told(thread, arguments).await;
         assert_eq!(result.error, None, "{}", result.call);
         serde_json::from_str(&result.content).expect("a tool's answer is JSON")

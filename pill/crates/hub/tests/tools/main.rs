@@ -15,6 +15,7 @@ mod hillclimb_22b;
 mod hillclimb_5b;
 mod hillclimb_5c;
 mod job_asked_why;
+mod job_batch_note;
 mod served_schemas;
 mod telemetry;
 mod tool_budgets;

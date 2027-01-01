@@ -820,6 +820,12 @@ pub(crate) fn local_active_jobs_sql() -> String {
     )
 }
 
+/// How many of a thread's jobs run in a sandbox, the thread bound to `?1`
+/// ([`SqliteStore::sandbox_jobs_count_of`]): through the index on a job's
+/// thread ([`schema::JOB_THREAD_AT`]), written exactly as it is.
+pub(crate) const SANDBOX_JOBS_OF_A_THREAD: &str =
+    "SELECT COUNT(*) FROM r_job WHERE json_extract(body, '$.thread') = ?1 AND json_extract(body, '$.sandbox') IS NOT NULL";
+
 /// The live jobs' keys, by id ([`SqliteStore::job_keys`]), of one state
 /// and one id where they are named, bound in that order: every one from
 /// the index over the jobs' columns (`r_job_keys`) alone, one by its key.
@@ -3169,6 +3175,16 @@ impl SqliteStore {
         let mut jobs = ctx::list::<Job>(&self.conn, crate::reduce::run::OPEN_JOBS_OF_A_THREAD, &[Sql::Text(thread.to_string())])?;
         jobs.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(jobs)
+    }
+
+    /// How many sandbox jobs `thread` started, ended or not: of those the
+    /// record still keeps whole (`reduce::job::JOBS_RETAINED`; one let go of
+    /// no longer says where it ran). Its own alone, never one it is only
+    /// told the end of. Read along the index on a job's thread
+    /// ([`schema::JOB_THREAD_AT`]), never every job.
+    pub fn sandbox_jobs_count_of(&self, thread: &ThreadId) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.prepare_cached(SANDBOX_JOBS_OF_A_THREAD)?.query_row([thread.as_str()], |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
     }
 
     /// The threads waiting on a job's end: each `notify_thread` (which may
@@ -10276,6 +10292,41 @@ mod active_job_tests {
         assert_eq!(active(&ours), [id(1), id(3), id(5)]);
         assert_eq!(active(&theirs), [id(2)]);
         assert!(active(&idle).is_empty());
+    }
+
+    /// A thread's sandbox jobs are counted whatever their state: never its
+    /// jobs on a machine, nor another thread's, one whose end wakes this
+    /// thread included. Counted along the index on a job's thread, with
+    /// statistics or none, never a scan of every job.
+    #[test]
+    fn a_threads_sandbox_jobs_are_counted_through_its_index() {
+        let store = SqliteStore::in_memory().unwrap();
+        let (ours, theirs, idle) = (thread(1), thread(2), thread(3));
+        assert_eq!(store.sandbox_jobs_count_of(&ours).unwrap(), 0, "no job");
+        for (n, state) in ["queued", "running", "done", "failed", "stopped"].into_iter().enumerate() {
+            job(&store, n as u32, &ours, None, Runs::Sandbox, state, false);
+        }
+        job(&store, 5, &ours, None, Runs::Local, "done", false);
+        job(&store, 6, &ours, None, Runs::Remote, "running", false);
+        job(&store, 7, &theirs, Some(&ours), Runs::Sandbox, "running", false);
+        job(&store, 8, &idle, None, Runs::Local, "done", false);
+        // `sandbox: null`, as a row may say it, is no sandbox.
+        store.conn.execute("UPDATE r_job SET body = json_set(body, '$.sandbox', NULL) WHERE id = 'job_00005'", []).unwrap();
+        let counted = |of: &ThreadId| store.sandbox_jobs_count_of(of).unwrap();
+        assert_eq!((counted(&ours), counted(&theirs), counted(&idle)), (5, 1, 0));
+
+        for n in 10..500 {
+            job(&store, n, &thread(n), None, Runs::Sandbox, "done", false);
+        }
+        for analyzed in [false, true] {
+            if analyzed {
+                store.conn.execute_batch("ANALYZE;").unwrap();
+            }
+            let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {}", super::SANDBOX_JOBS_OF_A_THREAD)).unwrap();
+            let plan: Vec<String> = stmt.query_map([ours.as_str()], |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert_eq!(plan, ["SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"], "analyzed: {analyzed}");
+        }
+        assert_eq!(counted(&ours), 5);
     }
 
     /// The live jobs alone are read, through the index on

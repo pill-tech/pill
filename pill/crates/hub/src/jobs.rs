@@ -2993,6 +2993,45 @@ struct Verified {
     /// Where in Git its own folder was packed from, kept on its receipt
     /// (a reuse's own, never its source's).
     git: Option<pill_proto::sandbox_jobs::PackGit>,
+    /// The jobs whose green receipts stood for its very tree when it found
+    /// none of its own command to reuse ([`same_tree_receipts`]): said with
+    /// its end.
+    same_tree_receipts: Vec<String>,
+}
+
+/// The most receipts of a job's tree its end names, and the newest ones
+/// looked through for them.
+const SAME_TREE_RECEIPTS_SAID: usize = 3;
+const SAME_TREE_RECEIPTS_READ: usize = 8;
+
+/// The jobs, newest first, whose receipts a run of their own command on
+/// `key`'s tree would reuse at `now`: a run that was itself reused, one
+/// too old, or a green one a newer red run of its command followed is none.
+fn same_tree_receipts(store: &JobOutputStore, key: &crate::job_receipts::ReceiptKey, now: i64) -> Result<Vec<String>, String> {
+    let mut jobs = Vec::new();
+    for receipt in store.find_receipts(&key.scope, &key.tree, None, SAME_TREE_RECEIPTS_READ)? {
+        if receipt.reused_of.is_none() && store.reusable(&receipt, now).unwrap_or(false) && !jobs.contains(&receipt.job) {
+            jobs.push(receipt.job);
+            if jobs.len() == SAME_TREE_RECEIPTS_SAID {
+                break;
+            }
+        }
+    }
+    Ok(jobs)
+}
+
+/// Why a job ended, with the receipts its tree already had said after it
+/// (`jobs`, [`same_tree_receipts`]). As it was for a job with none, or one
+/// that was stopped.
+fn with_same_tree_receipts(reason: Option<String>, state: JobState, jobs: &[String]) -> Option<String> {
+    if jobs.is_empty() || !matches!(state, JobState::Done | JobState::Failed) {
+        return reason;
+    }
+    let said = format!("Same tree already had fresh green verified receipt(s): {}; inspect with `job_find_verified` before running more checks on unchanged code.", jobs.join(", "));
+    Some(match reason.filter(|why| !why.is_empty()) {
+        Some(why) => format!("{why}; {said}"),
+        None => said,
+    })
 }
 
 /// Where a sandbox job's thread is: the workspace's providers, its project,
@@ -6258,7 +6297,7 @@ impl Jobs {
         // its end is recorded.
         let _job_pin = self.pin_sandbox_job(&row.thread);
         let Some(setup) = self.sandboxes.get().cloned() else { return };
-        let mut verified = Verified { key: noted.receipt.as_ref().map(|r| crate::job_receipts::ReceiptKey { scope: r.scope.clone(), tree: r.tree.clone(), command: r.command.clone(), env: r.env.clone() }), reused: None, git: noted.git.clone() };
+        let mut verified = Verified { key: noted.receipt.as_ref().map(|r| crate::job_receipts::ReceiptKey { scope: r.scope.clone(), tree: r.tree.clone(), command: r.command.clone(), env: r.env.clone() }), reused: None, git: noted.git.clone(), same_tree_receipts: Vec::new() };
         let group = noted.project.clone().unwrap_or_else(|| row.thread.to_string());
         let (hidden, blind) = self.hidden_again(&setup, &row, provider.as_ref()).await;
         // Failed closed: nothing it prints, nor anything said of it (its
@@ -7093,7 +7132,7 @@ impl Jobs {
     /// was asked, whose failure is never noted as a sandbox's. Nor is that
     /// of one not given its secrets ([`JobEnd::not_given`]). `keeps`: what
     /// its row may not say yet of where it ran.
-    async fn sandbox_job_ended_as(self: &Arc<Self>, row: &Job, end: JobEnd, verified: &mut Verified, sandbox_side: bool, keeps: Keeps) {
+    async fn sandbox_job_ended_as(self: &Arc<Self>, row: &Job, mut end: JobEnd, verified: &mut Verified, sandbox_side: bool, keeps: Keeps) {
         let job = row.id.clone();
         // Its leases, taken or not, are held for it no more.
         self.unstage_job(row).await;
@@ -7107,6 +7146,9 @@ impl Jobs {
         // not the work (a command that exits non-zero, or runs past its
         // timeout, fails by its own doing).
         let sandbox_failed = sandbox_side && !end.not_given && end.state == JobState::Failed && end.exit_code.is_none() && !end.timed_out;
+        // Its thread is told the checks its tree had passed already, in why
+        // it ended alone: never in what it printed.
+        end.reason = with_same_tree_receipts(end.reason.take(), end.state, &verified.same_tree_receipts);
         // A sandbox it was to keep, destroyed before its command started,
         // was never told to the record: said with its end, it changes
         // nothing there.
@@ -8711,8 +8753,25 @@ impl Jobs {
         }
         let now = crate::job_output::now_ms();
         let since = now.saturating_sub(pill_proto::sandbox_jobs::RECEIPT_FRESH_MS);
-        let mut found = match tokio::task::spawn_blocking(move || store.green_receipt(&key, since)).await {
-            Ok(Ok(found)) => found?,
+        // None for its very command: those of its tree are looked up too,
+        // to be said with its end. Unread, they are left out.
+        let job = row.id.clone();
+        let look = move || -> Result<(Option<crate::job_receipts::Receipt>, Vec<String>), String> {
+            if let Some(found) = store.green_receipt(&key, since)? {
+                return Ok((Some(found), Vec::new()));
+            }
+            let same_tree = same_tree_receipts(&store, &key, now).unwrap_or_else(|why| {
+                eprintln!("pill-hub: the receipts of job {job}'s tree could not be read, so its end names none: {why}");
+                Vec::new()
+            });
+            Ok((None, same_tree))
+        };
+        let mut found = match tokio::task::spawn_blocking(look).await {
+            Ok(Ok((Some(found), _))) => found,
+            Ok(Ok((None, same_tree))) => {
+                verified.same_tree_receipts = same_tree;
+                return None;
+            }
             Ok(Err(why)) => {
                 eprintln!("pill-hub: job {}'s receipts could not be read, so it runs: {why}", row.id);
                 return None;
@@ -23146,6 +23205,123 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let a_receipt = receipt_of(&jobs, &a.id).await.unwrap();
         let d_receipt = receipt_of(&jobs, &d.id).await.unwrap();
         assert!(!jobs.reusable(&a_receipt, now).await.unwrap() && jobs.reusable(&d_receipt, now).await.unwrap());
+    }
+
+    /// The receipts of a job's tree follow why it ended, and are said alone
+    /// where nothing else was; never of a job stopped, nor with none.
+    #[test]
+    fn the_receipts_of_a_jobs_tree_follow_why_it_ended() {
+        let jobs = ["job_b".to_owned(), "job_a".to_owned()];
+        let said = "Same tree already had fresh green verified receipt(s): job_b, job_a; inspect with `job_find_verified` before running more checks on unchanged code.";
+        for state in [JobState::Done, JobState::Failed] {
+            assert_eq!(with_same_tree_receipts(None, state, &jobs).as_deref(), Some(said));
+            assert_eq!(with_same_tree_receipts(Some(String::new()), state, &jobs).as_deref(), Some(said));
+            assert_eq!(with_same_tree_receipts(Some("It ran past its 60 s".into()), state, &jobs), Some(format!("It ran past its 60 s; {said}")));
+            assert_eq!(with_same_tree_receipts(Some("It failed".into()), state, &[]).as_deref(), Some("It failed"));
+            assert_eq!(with_same_tree_receipts(None, state, &[]), None);
+        }
+        assert_eq!(with_same_tree_receipts(Some("Stopped".into()), JobState::Stopped, &jobs).as_deref(), Some("Stopped"));
+        assert_eq!(with_same_tree_receipts(None, JobState::Stopped, &jobs), None);
+    }
+
+    #[cfg(unix)]
+    /// Another command on a tree that has fresh green receipts runs, and its
+    /// end names them, newest first and at most three, in its reason alone:
+    /// nothing of it in what it printed. Never a run forced, one that opted
+    /// out, one that reused its own command's, or one on a changed tree; nor
+    /// another project's, a red run's or a reuse's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_command_on_a_verified_tree_is_told_its_receipts_as_it_ends() {
+        const SAID: &str = "Same tree already had fresh green verified receipt(s)";
+        let named = |row: &Job, jobs: &[&Job]| {
+            let ids: Vec<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+            let want = format!("{SAID}: {}; inspect with `job_find_verified` before running more checks on unchanged code.", ids.join(", "));
+            assert!(row.log.as_deref().is_some_and(|log| log.ends_with(&want)), "want {want}: {:?}", row.log);
+        };
+        let unnamed = |row: &Job| assert!(!row.log.as_deref().unwrap_or_default().contains(SAID), "{:?}", row.log);
+        let mut w = World::new("receipt-same-tree").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("lib.rs"), "fn a() {}\n").unwrap();
+        let project = w.made("project.create", json!({ "name": "Web" })).await;
+        let builder = w.thread_in(Some(&project)).await;
+        let reviewer = w.thread_in(Some(&project)).await;
+        let made = || lines(&plugin.join("made")).len();
+
+        let (a, text) = w.sandbox_run(&jobs, &folder, &builder, "echo a", json!({})).await;
+        assert_eq!((a.state, a.exit_code), (JobState::Done, Some(0)), "{text}");
+        unnamed(&a);
+        // Another thread, another command: it runs, and is told of the first.
+        let (b, text) = w.sandbox_run(&jobs, &folder, &reviewer, "echo b", json!({})).await;
+        assert_eq!((b.state, b.exit_code, made()), (JobState::Done, Some(0), 2), "it ran: {text}");
+        named(&b, &[&a]);
+        assert!(text.contains("b\n") && !text.contains("Same tree") && !text.contains(a.id.as_str()), "nothing of it is printed: {text}");
+        // One that fails is told too, and its red receipt is never named.
+        let (red, text) = w.sandbox_run(&jobs, &folder, &reviewer, "echo c; exit 3", json!({})).await;
+        assert_eq!((red.state, red.exit_code), (JobState::Failed, Some(3)), "{text}");
+        named(&red, &[&b, &a]);
+        assert!(!text.contains("Same tree"), "{text}");
+        // Its own command's reused: that is what it says, alone.
+        let (reuse, text) = w.sandbox_run(&jobs, &folder, &reviewer, "echo a", json!({})).await;
+        assert!(reuse.log.as_deref().is_some_and(|log| log.starts_with(&format!("Reused verified {}", a.id))), "{:?}: {text}", reuse.log);
+        unnamed(&reuse);
+        // Newest first, three at most, the reuse none of them.
+        let (d, _) = w.sandbox_run(&jobs, &folder, &reviewer, "echo d", json!({})).await;
+        named(&d, &[&b, &a]);
+        let (e, _) = w.sandbox_run(&jobs, &folder, &reviewer, "echo e", json!({})).await;
+        named(&e, &[&d, &b, &a]);
+        let (f, _) = w.sandbox_run(&jobs, &folder, &reviewer, "echo f", json!({})).await;
+        named(&f, &[&e, &d, &b]);
+
+        // Asked to run whatever there is: told nothing.
+        for sandbox in [json!({ "force": true }), json!({ "reuse_verified": false })] {
+            let (row, text) = w.sandbox_run(&jobs, &folder, &reviewer, "echo g", sandbox.clone()).await;
+            assert_eq!(row.state, JobState::Done, "{sandbox}: {text}");
+            unnamed(&row);
+        }
+        // Another project's receipts are never named.
+        let elsewhere = w.made("project.create", json!({ "name": "Api" })).await;
+        let outsider = w.thread_in(Some(&elsewhere)).await;
+        let (row, _) = w.sandbox_run(&jobs, &folder, &outsider, "echo h", json!({})).await;
+        unnamed(&row);
+        // Nor any on a changed tree.
+        std::fs::write(folder.join("lib.rs"), "fn b() {}\n").unwrap();
+        let (row, _) = w.sandbox_run(&jobs, &folder, &reviewer, "echo i", json!({})).await;
+        unnamed(&row);
+    }
+
+    #[cfg(unix)]
+    /// A green receipt a newer red run of its command followed is not named
+    /// to another command on that tree, as it is not reused; green again,
+    /// the newest run is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_green_receipt_a_newer_red_run_followed_is_not_named() {
+        let mut w = World::new("receipt-same-tree-red").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("lib.rs"), "fn a() {}\n").unwrap();
+        let thread = w.thread_in(None).await;
+        let flag = w.dir.join("goes-red");
+        let command = format!("if [ -e '{}' ]; then exit 1; fi; echo ok", flag.display());
+        let (green, text) = w.sandbox_run(&jobs, &folder, &thread, &command, json!({})).await;
+        assert_eq!(green.state, JobState::Done, "{text}");
+        std::fs::write(&flag, "").unwrap();
+        let (red, text) = w.sandbox_run(&jobs, &folder, &thread, &command, json!({ "force": true })).await;
+        assert_eq!((red.state, red.exit_code), (JobState::Failed, Some(1)), "{text}");
+        // (Fails, so it leaves no green receipt of its own.)
+        let (row, text) = w.sandbox_run(&jobs, &folder, &thread, "echo lint; exit 2", json!({})).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(2)), "{text}");
+        assert!(!row.log.as_deref().unwrap_or_default().contains("Same tree"), "{:?}", row.log);
+        std::fs::remove_file(&flag).unwrap();
+        let (again, text) = w.sandbox_run(&jobs, &folder, &thread, &command, json!({})).await;
+        assert_eq!(again.state, JobState::Done, "{text}");
+        let (row, _) = w.sandbox_run(&jobs, &folder, &thread, "echo lint again", json!({})).await;
+        let log = row.log.unwrap_or_default();
+        assert!(log.contains(&format!("receipt(s): {};", again.id)) && !log.contains(green.id.as_str()), "{log}");
     }
 
     #[cfg(unix)]
