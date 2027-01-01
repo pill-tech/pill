@@ -844,15 +844,16 @@ impl<'a> Scan<'a> {
         if let Some(tag) = token.match_indices('<').map(|(n, _)| n).find(|&n| closes_tag(&token[n..], &self.text[to..])) {
             token = &token[..tag];
         }
+        // `self.password="correct horse"`: all that the field is set to, a mark
+        // at its start or not.
+        if let Some(close) = self.field_set(from, from + token.len()) {
+            return Some(Value { from, to: close, quoted: false, cut: false });
+        }
         if let Some(open) = token.rfind("[redacted").filter(|&open| open > 0 && !token[open..].contains(']')) {
             // A mark with a space in it (`[redacted token]`) goes whole.
             let mark = &self.text[from + open..self.within(from + open, PAREN_MOST)];
             let to = from + open + mark.find(']').map_or(token.len() - open, |n| n + 1);
             return Some(Value { from, to, quoted: false, cut });
-        }
-        // `self.password="correct horse"`: all that the field is set to.
-        if let Some(close) = self.field_set(from, from + token.len()) {
-            return Some(Value { from, to: close, quoted: false, cut: false });
         }
         let token = trimmed(token);
         (!token.is_empty()).then_some(Value { from, to: from + token.len(), quoted: false, cut })
@@ -870,7 +871,10 @@ impl<'a> Scan<'a> {
             return None;
         }
         let name = field.trim_end_matches(['"', '\'', ']']);
-        super::names_secret(&name[name.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + 1)..])?;
+        let name = &name[name.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + 1)..];
+        if super::names_secret(name).is_none() && names_password(name).is_none() {
+            return None;
+        }
         let line = &self.text[open + 1..self.within(open + 1, QUOTED_MOST)];
         let close = open + 1 + line[..line.find('\n').unwrap_or(line.len())].find(quote)?;
         (close >= to).then_some(close)

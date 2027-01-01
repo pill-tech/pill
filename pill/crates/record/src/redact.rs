@@ -59,7 +59,8 @@ mod logins;
 /// digits are in it (`…,DB2Password: …`) or code sets a field by it; and one
 /// that starts as JSON's numbers do, its label in no quotes (`0,'A':!a00a`).
 /// Version 7: what a label gives that follows a secret with no space between
-/// (`Password: …</td><td>Token: …`, `token: cfg.secret = …`); all of what a
+/// (`Password: …</td><td>Token: …`, `token: cfg.secret = …`) or in the same
+/// quotes (`cookie="[redacted token]; session=…"`); all of what a
 /// field in a chain is set to (`password = self.password="two words"`); a
 /// password that ends in a closing tag cut short (`…</p></abc`) or in labels
 /// joined by more marks than one (`ok/#&+|no=`); and a tag with attributes
@@ -707,7 +708,13 @@ fn assignments(text: &str) -> String {
             let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
             let limit = line_end.min(from + QUOTED_MOST);
             if let Some(close) = bytes[from..limit].iter().position(|b| *b == quote).map(|n| from + n) {
-                if close > from && !text[from..close].starts_with(REDACTED) {
+                // Redacted already, or its start is: the next label may be in
+                // the same quotes (`"[redacted token]; session=…"`).
+                if text[from..close].starts_with(REDACTED) {
+                    at = from + REDACTED.len();
+                    continue;
+                }
+                if close > from {
                     out.push_str(&text[last..from]);
                     out.push_str(VALUE);
                     last = close;
@@ -737,7 +744,7 @@ fn assignments(text: &str) -> String {
         // The value may end in the next label (`Token: …</td><td>Secret: …`,
         // `token: cfg.secret = …`): what that one gives is read as well. Never
         // where a plain word is all of it: a type's name (`key: Key = …`).
-        at = if words && p > end && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
+        at = if words && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
     }
     out.push_str(&text[last..]);
     out
@@ -889,7 +896,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (7, "dfc8e83880b5b365c1930a0fae44322f0a11310c8cff01dec15123c810c442a0");
+        const MADE_AT: (u32, &str) = (7, "33c666ecc6952b686637fcc350d3c0122f40cbda335228856bd85918960b292b");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1391,6 +1398,38 @@ mod tests {
         assert_eq!(secrets(&once), once);
     }
 
+    /// So does one in the same quotes as a secret redacted before it: a token
+    /// known by its shape, or a mark left before.
+    #[test]
+    fn a_secret_in_the_quotes_of_a_redacted_one_goes_too() {
+        let github = format!("ghp_{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        for first in [github.as_str(), TOKEN, VALUE] {
+            let mark = if first == VALUE { VALUE } else { TOKEN };
+            for (before, between, after) in [
+                ("cookie=\"", "; session=", "\""),
+                ("api_key=\"", "; secret=", "\""),
+                ("aws_key=\"", ";secret=", "\""),
+                ("{\"token\": \"", " secret: ", "\"}"),
+                ("token=\"", "</td><td>Secret: ", "\""),
+                ("token='", "</td><td>Session: ", "'"),
+                ("api_key = \"", "&token=", "\", kept"),
+            ] {
+                for second in ["Heron-4417x", "mysecretvalue4"] {
+                    let out = secrets(&format!("{before}{first}{between}{second}{after}")).into_owned();
+                    // A key's goes whole where no space parts the two.
+                    let whole = first == VALUE && before == "aws_key=\"";
+                    let kept = if whole { String::new() } else { format!("{between}{VALUE}") };
+                    assert_eq!(out, format!("{before}{mark}{kept}{after}"));
+                    assert_eq!(secrets(&out), out);
+                }
+            }
+            // With no other label in its quotes, what is there stays.
+            for text in [format!("token=\"{mark}\", kept: \"yes\""), format!("cookie=\"{mark}; Path=/; HttpOnly\" # kept")] {
+                assert_eq!(secrets(&text), text);
+            }
+        }
+    }
+
     /// So does what a chain of fields is set to, short or a placeholder in
     /// quotes: `[redacted].password = …` is a label as well.
     #[test]
@@ -1413,6 +1452,13 @@ mod tests {
                 let out = secrets(&format!("{text}\"{value}\" # kept")).into_owned();
                 assert!(out.ends_with("\" # kept") && !out.contains(value.rsplit(' ').next().unwrap()), "{text}{value}: {out}");
             }
+        }
+        // By a password's short name, and where a token is the first of them.
+        for field in ["db_pass", "rootpass", "passcode", "pw"] {
+            assert_eq!(secrets(&format!("password = self.{field}=\"correct horse\" # kept")), format!("password = {VALUE}\" # kept"));
+        }
+        for first in [format!("ghp_{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"), TOKEN.to_owned()] {
+            assert_eq!(secrets(&format!("password = self.password=\"{first} extra_secret\" # kept")), format!("password = {VALUE}\" # kept"));
         }
         // A type's name is no label: what it is set to stays.
         for text in ["let key: Key = (thread(), server.clone());", "let session: Session = serde_json::from_str(&kept);"] {
@@ -2432,7 +2478,11 @@ mod tests {
                     let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
                     let limit = line_end.min(from + QUOTED_MOST);
                     if let Some(close) = bytes[from..limit].iter().position(|b| *b == quote).map(|n| from + n) {
-                        if close > from && !text[from..close].starts_with("[redacted") {
+                        if text[from..close].starts_with(REDACTED) {
+                            at = from + REDACTED.len();
+                            continue;
+                        }
+                        if close > from {
                             out.push_str(&text[last..from]);
                             out.push_str(VALUE);
                             last = close;
@@ -2457,7 +2507,7 @@ mod tests {
                     out.push_str(VALUE);
                     last = value_start + value.len();
                 }
-                at = if words && p > end && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
+                at = if words && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
             }
             out.push_str(&text[last..]);
             out
