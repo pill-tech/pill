@@ -261,7 +261,7 @@ test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-fl
   assert.ok(cmd.forwardedAt - cmd.heldAt >= 980, `held ${cmd.forwardedAt - cmd.heldAt}ms`);
   const inSettings = rows.filter((r) => r.where === "settings" && r.sw !== null);
   assert.ok(inSettings.length >= 3, `sampled in Settings: ${inSettings.length}`);
-  assert.deepEqual(inSettings.filter((r) => r.sw !== "false"), [], `the switch snapped back (clicked at ${clicked}): ${brief(inSettings)}`);
+  assert.deepEqual(inSettings.filter((r) => r.sw !== "false"), [], `the switch snapped back (clicked at ${clicked}): ${brief(inSettings.filter((r) => r.sw !== "false"))}`);
   const home = rows.filter((r) => r.where === "Home");
   const loaded = home.findIndex((r) => r.snoozed);
   assert.ok(loaded >= 0, "Home's list drawn");
@@ -304,7 +304,7 @@ test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, 
   assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "false"), [], "the Outcomes switch never snapped back");
   const quietLoaded = rows.filter((r) => r.where === s.t.quiet && r.n > 0);
   assert.ok(quietLoaded.filter((r) => r.t < outcomes.forwardedAt).length >= 3, `the quiet project sampled mid-flight: ${brief(quietLoaded)}`);
-  assert.deepEqual(quietLoaded.filter((r) => r.head || r.outSettled || r.grips !== 0), [], `the Outcomes heading, its Settled fold or a grip showed: ${brief(quietLoaded.filter((r) => r.head || r.grips))}`);
+  assert.deepEqual(quietLoaded.filter((r) => r.head || r.outSettled || r.grips !== 0), [], `the Outcomes heading, its Settled fold or a grip showed: ${brief(quietLoaded.filter((r) => r.head || r.outSettled || r.grips !== 0))}`);
 
   await openGeneral();
   proxy.hold("member.set_ui_prefs", {});
@@ -345,10 +345,10 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   assert.ok(cmd.refusedAt - cmd.heldAt >= 580, `refused after ${cmd.refusedAt - cmd.heldAt}ms`);
   const waiting = rows.filter((r) => r.t > rows[0].t && r.t < cmd.refusedAt - 20);
   assert.ok(waiting.length >= 5, `sampled while it waited: ${waiting.length}`);
-  assert.deepEqual(waiting.filter((r) => r.sw !== "true"), [], `off while it waited: ${brief(waiting)}`);
+  assert.deepEqual(waiting.filter((r) => r.sw !== "true"), [], `off while it waited: ${brief(waiting.filter((r) => r.sw !== "true"))}`);
   const back = since(rows, cmd.refusedAt, (r) => r.sw === "false");
   assert.ok(back.length >= 3, `sampled once it went back: ${brief(back)}`);
-  assert.deepEqual(back.filter((r) => r.sw !== "false"), [], `back once refused, and stays: ${brief(back)}`);
+  assert.deepEqual(back.filter((r) => r.sw !== "false"), [], `back once refused, and stays: ${brief(back.filter((r) => r.sw !== "false"))}`);
   assert.ok(rows.some((r) => r.toasts.length > 0), "the refusal is said");
   assert.equal((await kept())?.hide_settled_threads, true, "the hub never heard of it");
 
