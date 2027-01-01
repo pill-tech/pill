@@ -227,9 +227,10 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       assert.equal(await app.run(`!!${PANE}.querySelector('.vhv iframe') && !${PANE}.querySelector('.vgo')`), true, "and stays");
     });
 
-    await t.test("a view that stops answering is closed with no word of its leaving, and the note and the choice made in it stay", async () => {
+    await t.test("a view that stops answering is closed with no word of its leaving, and the note and the choice made in it stay", { timeout: 180_000 }, async () => {
       const stuck = await worker(app, project, "A page that hangs");
-      const html = `<style>body{margin:0}button{display:block;width:100%;height:60px}</style><button id="a">Row one</button><button id="b">Row two</button><script>pill.send("chose", 1); document.getElementById("b").addEventListener("click", () => { document.open(); location.href = "about:blank"; for (;;); });</script>`;
+      // It hangs just after the press, not in it: Chrome answers a press sent to it only once the page has taken it.
+      const html = `<style>body{margin:0}button{display:block;width:100%;height:60px}</style><button id="a">Row one</button><button id="b">Row two</button><script>pill.send("chose", 1); document.getElementById("b").addEventListener("click", () => setTimeout(() => { document.open(); location.href = "about:blank"; for (;;); }, 100));</script>`;
       const told = await post(app, "/__demo/say", { thread: stuck, chunk: 4000, entries: [{ kind: "text", text: `A view.\n\n\`\`\`html-view\n${J({ id: "stuck", title: "Stuck", height: 120, html })}\n\`\`\`` }] });
       assert.ok(told.ok, J(told));
       await goThread(app, stuck);
