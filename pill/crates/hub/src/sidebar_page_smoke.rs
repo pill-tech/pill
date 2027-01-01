@@ -557,7 +557,12 @@ var i=input===undefined||input===null?{}:isObj(input)?input:null;if(!i)return fa
 var opts=o===undefined?{}:isObj(o)?o:null;if(!opts||keys(opts).some(function(k){return k!=="key"&&k!=="expectedRev";}))return false;
 var key=opts.key===undefined?undefined:token(opts.key),rev=opts.expectedRev===undefined?undefined:token(opts.expectedRev);if(key===null||rev===null)return false;
 return op!=="list"?key!==undefined&&rev!==undefined:key===undefined&&rev===undefined;};
-var follow=function(m,a,cb,why){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");if(clone)clone(a);var on=true;if(why){if(why.wrong)send({t:"error",kind:"rejection",message:cut(new Err(why.message))});later(function(){if(on)cb({error:{code:why.code,message:why.message}});},0);}return function(){on=false;};};
+var MAX_FEEDS=64,CONTRACT_FEEDS_MOST=8,feeds=0,slots=0;
+var follow=function(m,a,cb,why){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");if(clone)clone(a);var on=true,slot=m==="contract"?1:0;
+if(feeds>=MAX_FEEDS)why={code:"too_many_feeds",message:"a page holds at most "+MAX_FEEDS+" subscriptions",wrong:true};
+else if(slot&&slots>=CONTRACT_FEEDS_MOST)why={code:"too_many_feeds",message:"a page follows at most "+CONTRACT_FEEDS_MOST+" contract slots",wrong:true};
+var held=!(why&&why.wrong);if(held){feeds++;slots+=slot;}var free=function(){if(held){held=false;feeds--;slots-=slot;}};
+if(why){if(why.wrong)send({t:"error",kind:"rejection",message:cut(new Err(why.message))});later(function(){free();if(on)cb({error:{code:why.code,message:why.message}});},0);}return function(){on=false;free();};};
 var COLLECTIONS=%COLLECTIONS%;
 var dataOf=function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);if(COLLECTIONS.indexOf(a[0])<0){var e=new Err("pill.data reads "+COLLECTIONS.join(", "));define(e,"code",{__proto__:null,value:"bad_args",enumerable:true});throw e;}};
 var toast=checked("toast",2,function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
@@ -2136,6 +2141,15 @@ mod tests {
         assert!(host.contains("if (!COLLECTIONS.includes(collection)) throw new QueryRefused(`pill.data reads ${COLLECTIONS.join(\", \")}`);"));
         assert!(host.contains("class QueryRefused extends Error {\n  readonly code = \"bad_args\";\n}"));
         assert!(BOOT.contains("if(COLLECTIONS.indexOf(a[0])<0){var e=new Err(\"pill.data reads \"+COLLECTIONS.join(\", \"));define(e,\"code\",{__proto__:null,value:\"bad_args\",enumerable:true});throw e;}"));
+        // As many feeds at once as the bridge holds, looked at before what
+        // one is given, and refused in its words.
+        for (ts, source, name) in [("export const MAX_FEEDS = ", &bridge, "MAX_FEEDS"), ("export const CONTRACT_FEEDS_MOST = ", &types, "CONTRACT_FEEDS_MOST")] {
+            let (_, after) = source.split_once(ts).unwrap_or_else(|| panic!("{name}"));
+            let most = after.split_once(';').unwrap().0;
+            assert!(BOOT.contains(&format!("{name}={most},")), "the stub's {name} is {most}");
+        }
+        assert!(bridge.contains("`a page holds at most ${MAX_FEEDS} subscriptions`") && BOOT.contains("\"a page holds at most \"+MAX_FEEDS+\" subscriptions\""));
+        assert!(bridge.contains("`a page follows at most ${CONTRACT_FEEDS_MOST} contract slots`") && BOOT.contains("\"a page follows at most \"+CONTRACT_FEEDS_MOST+\" contract slots\""));
         // Only what the bridge itself refuses of a feed fails the check.
         assert!(BOOT.contains("f(function(what){wrong=true;bad(what);});return null;") && BOOT.contains("if(why.wrong)send("));
         assert!(boot("ab", KIT).contains(&format!("var COLLECTIONS={};", serde_json::to_string(&crate::sidebar_page_bridge::allowed_record_collection_names()).unwrap())));

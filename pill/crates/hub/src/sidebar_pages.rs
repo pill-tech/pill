@@ -1763,7 +1763,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses. Call it from the member's own tap, click or key handler: a copy with no user activation (on load, from a timer or a subscription) copies nothing and answers false.
 - `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge. Set it whenever what waits changes. Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `.set`, `.subscribe`: query parameters in the page's URL.
-- `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback, or given what cannot be copied (a function in its options), throws at once. Other malformed arguments of one reach its callback as a `FeedError` (`contract`'s as a `reset`). The publish's smoke check refuses a page that does any of these, or leaves a rejection unhandled, as it starts.
+- `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback, or given what cannot be copied (a function in its options), throws at once. Other malformed arguments of one, or more subscriptions than a page holds at once (64, of them 8 of `contract`), reach its callback as a `FeedError` (`contract`'s as a `reset`). The publish's smoke check refuses a page that does any of these, or leaves a rejection unhandled, as it starts. A `pill.data.subscribe` of a collection `pill.data` does not read is told to its callback alone, as a `FeedError`: the check passes it, so read that `error`.
 
 ### The contract, exact
 ```ts
@@ -2034,7 +2034,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:6058997fc0909915c66e59b8a912dec52e3f1055f9151f83b350351d95728648");
+        assert_eq!(Pages::blob_of(&two), "sha256:1284702facc936ca4c987b61756531fd22d09da02e67410444ecbbfac0489c8d");
         assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {

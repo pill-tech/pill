@@ -35,8 +35,8 @@ const LINT_RS = read(resolve(HUB, "sidebar_page_lint.rs"));
 const VIEW_HOST_TS = read(resolve(APP, "../views/viewHost.ts"));
 
 const { frameScript } = await load("sidebar-pages/frame");
-const { Bridge } = await load("sidebar-pages/bridge");
-const { CALLS, FEEDS } = await load("sidebar-pages/types");
+const { Bridge, MAX_FEEDS } = await load("sidebar-pages/bridge");
+const { CALLS, CONTRACT_FEEDS_MOST, FEEDS } = await load("sidebar-pages/types");
 const { RULE_IDS, KIT_API, KIT_TOKENS, KIT3_CLASSES, KIT3_HELPERS, KIT3_TOKENS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
 const C = await load("sidebar-pages/customize");
 const { ICON_NAMES, KIT_ICON_NAMES } = await load("sidebar-pages/icons");
@@ -721,6 +721,60 @@ test("parity: a feed of any kind with malformed arguments is told to its callbac
     const message = feed === "contract" ? "pill.contract.subscribe: expected a slot's name" : want[0]?.error.message;
     assert.deepEqual(why, want.length ? Array(2).fill(`rejection: Error: ${message}`) : [], said);
   }
+});
+
+test("parity: a page holds as many feeds in the smoke stub as in the app, and one past them is told the same way", async () => {
+  const numbers = /var MAX_FEEDS=(\d+),CONTRACT_FEEDS_MOST=(\d+),/.exec(bootOf(3));
+  assert.deepEqual(numbers?.slice(1).map(Number), [MAX_FEEDS, CONTRACT_FEEDS_MOST]);
+  const tooMany = [{ error: { code: "too_many_feeds", message: `a page holds at most ${MAX_FEEDS} subscriptions` } }];
+  const reset = [{ seq: 0, kind: "reset" }];
+  const sides = { app: appPill(), smoke: smokePill() };
+  /** Subscribes on both: what each hears, and its stop. */
+  const open = (feed, ...args) => {
+    const heard = { app: [], smoke: [] };
+    const stops = Object.keys(heard).map((side) => sides[side].pill[feed].subscribe(...args.map((a) => (a === cb ? (v) => heard[side].push(JSON.parse(JSON.stringify(v))) : a))));
+    return { heard, stop: () => stops.forEach((s) => s()) };
+  };
+  const hears = async (feed, want, said) => {
+    await settle(40);
+    assert.deepEqual(feed.heard, { app: want, smoke: want }, said);
+  };
+  const told = (from) => sides.smoke.said().slice(from).map((m) => `${m.kind}: ${m.message}`);
+
+  // Contract slots first: eight, and the ninth is refused though the page has room for other feeds.
+  const slots = Array.from({ length: CONTRACT_FEEDS_MOST }, () => open("contract", "tasks", cb));
+  await hears(open("contract", "tasks", cb), reset, "a contract feed too many");
+  for (const s of slots) assert.deepEqual(s.heard, { app: [], smoke: [] });
+  assert.deepEqual(told(0), [`rejection: Error: a page follows at most ${CONTRACT_FEEDS_MOST} contract slots`]);
+  // One let go of makes room for one, however often it is stopped.
+  slots[0].stop();
+  slots[0].stop();
+  slots[0] = open("contract", "tasks", cb);
+  await hears(slots[0], [], "a contract feed in a stopped one's place");
+  await hears(open("contract", "tasks", cb), reset, "and no more");
+
+  // The rest of the page's: a malformed one holds no place, nor does one of a collection the host does not read, once told.
+  await hears(open("actions", "", cb), [{ error: { code: "bad_args", message: "pill.actions.subscribe: expected an action name" } }], "malformed, with room");
+  await hears(open("data", "tasks", {}, cb), [{ error: { code: "bad_args", message: `pill.data reads ${COLLECTIONS.join(", ")}` } }], "unread, with room");
+  const rest = Array.from({ length: MAX_FEEDS - CONTRACT_FEEDS_MOST }, () => open("actions", "prices", cb));
+  await settle(40);
+  for (const r of rest) assert.deepEqual(r.heard, { app: [], smoke: [] });
+  const before = sides.smoke.said().length;
+  await hears(open("route", cb), tooMany, "a feed too many");
+  // How many is looked at before what it was given, and before whose it is.
+  await hears(open("actions", "", cb), tooMany, "a malformed feed too many");
+  await hears(open("data", "tasks", {}, cb), tooMany, "an unread feed too many");
+  await hears(open("contract", "tasks", cb), reset, "a contract feed too many of the page's");
+  // Wrong in every app, so the check is told of each.
+  assert.deepEqual(told(before), Array(4).fill(`rejection: Error: ${tooMany[0].error.message}`));
+  // Stopped before its refusal arrives: never heard, and its stop frees nobody else's place.
+  const late = open("route", cb);
+  late.stop();
+  await hears(late, [], "stopped at once");
+  await hears(open("route", cb), tooMany, "still full");
+  rest[0].stop();
+  await hears(open("store", cb), [], "a feed in a stopped one's place");
+  await hears(open("store", cb), tooMany, "full again");
 });
 
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {

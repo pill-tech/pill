@@ -330,6 +330,30 @@ function cssUnescape(css: string): string {
   });
 }
 
+/**
+ * A script's `\u` escapes read, for an emoji drawn with one; a pair of surrogates is its one character. The ends of a range
+ * (`/[\u2700-\u27BF]/`) are left as they are, as is a keycap's mark with no key before it (`c === "\u20E3"`): a script looks
+ * for them, and draws nothing. The hub's `js_escapes` reads the same.
+ */
+function jsUnescape(js: string): string {
+  if (!js.includes("\\u")) return js;
+  // Where a range that began goes on, and where the last one read ended.
+  let to = -1;
+  let last = 0;
+  return js.replace(/\\(?:u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|u([0-9a-f]{4})|u\{0*([0-9a-f]{1,6})\}|[^])/gi, (all: string, high: string | undefined, low: string | undefined, four: string | undefined, braced: string | undefined, at: number) => {
+    const hex = four ?? braced;
+    const ends = to === at;
+    const end = at + all.length;
+    to = (high || hex) && !ends && js.startsWith("-\\u", end) ? end + 1 : -1;
+    if (ends || to >= 0) return all;
+    const cp = high && low ? 0x10000 + ((parseInt(high, 16) - 0xd800) << 10) + (parseInt(low, 16) - 0xdc00) : hex ? parseInt(hex, 16) : -1;
+    if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return all;
+    if (cp === 0x20e3 && last !== at && !/[0-9#*\uFE0F]/.test(js[at - 1] ?? "")) return all;
+    last = end;
+    return String.fromCodePoint(cp);
+  });
+}
+
 const DECL = /(^|[{;\s])(-{0,2}[a-zA-Z][a-zA-Z0-9_-]*)\s*:\s*([^;{}]+)/g;
 
 /** Each declaration in some CSS, with its offset. A selector's pseudo-class (`a:hover {`) is not one. */
@@ -345,14 +369,36 @@ function declarations(clean: string): { prop: string; value: string; at: number 
 /** A value with every `var(--name` opening taken out: what is left is the fallbacks (and the rest of the value). */
 const unvar = (v: string) => v.replace(/var\(\s*--[a-zA-Z0-9_-]+\s*(?:\)|,)/g, " ");
 
+/**
+ * A value with each `calc()`, `clamp()`, `min()` and `max()` taken out, whatever is inside: a size or a line height, never a
+ * family. Null when one has no end. The hub's `without_math` reads the same.
+ */
+function withoutMath(v: string): string | null {
+  let out = "";
+  let depth = 0;
+  // The next `(` or `)`, with the name before a `(`.
+  let from = 0;
+  for (const m of v.matchAll(/(?<![\w\u0080-\uffff-])([\w\u0080-\uffff-]*)\(|\)/g)) {
+    if (depth > 0) depth += m[0] === ")" ? -1 : 1;
+    else if (m[1] !== undefined && /^(?:calc|clamp|min|max)$/i.test(m[1])) {
+      out += `${v.slice(from, m.index)} `;
+      depth = 1;
+    } else continue;
+    from = m.index! + m[0].length;
+  }
+  return depth > 0 ? null : out + v.slice(from);
+}
+
 /** Whether a `font:` shorthand names only the kit's families. */
 function fontShorthandOk(v: string): boolean {
   let ok = true;
-  const rest = v.replace(/var\(\s*--u-[a-z0-9-]+\s*\)/gi, " ").replace(/"([^"]*)"|'([^']*)'/g, (_, a: string | undefined, b: string | undefined) => {
+  const unquoted = v.replace(/var\(\s*--u-[a-z0-9-]+\s*\)/gi, " ").replace(/"([^"]*)"|'([^']*)'/g, (_, a: string | undefined, b: string | undefined) => {
     if (!FAMILY_OK.test((a ?? b ?? "").trim())) ok = false;
     return " ";
   });
-  if (!ok || /var\(/i.test(rest)) return false;
+  if (!ok || /var\(/i.test(unquoted)) return false;
+  const rest = withoutMath(unquoted);
+  if (rest === null) return false;
   // Families written out without quotes: what is left of each comma part once its sizes and keywords go.
   return rest
     .split(",")
@@ -1367,7 +1413,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!full("font") && d.prop === "font" && !fontShorthandOk(v)) add("font", at, said);
       if (!full("position-fixed") && d.prop === "position" && /^fixed$/i.test(v)) add("position-fixed", at, said);
       if (!full("viewport-height") && /(?:^|[\s(,*+/-])100[dsl]?vh\b/i.test(v)) add("viewport-height", at, said);
-      if (!full("emoji") && d.prop === "content" && EMOJI.test(decode(v))) add("emoji", at, said);
+      if (!full("emoji") && EMOJI.test(cssUnescape(v))) add("emoji", at, said);
       if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && (NAMED.test(fallbacks) || SYSTEM.test(fallbacks))))) add("raw-color", at, said);
     }
   }
@@ -1417,6 +1463,17 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     // The styles it writes use the kit's tokens too.
     const code = blankJs(s.text, true);
     tokens(code, (i) => s.at + i);
+    // An emoji it draws, as itself or escaped: told at its line, once for each.
+    if (!full("emoji")) {
+      let at = s.at;
+      for (const line of code.split("\n")) {
+        if (full("emoji")) break;
+        const text = jsUnescape(line);
+        const m = EMOJI.exec(text);
+        if (m) add("emoji", at, text.slice(Math.max(0, m.index - 20), m.index + 20));
+        at += line.length + 1;
+      }
+    }
     for (const m of s.text.matchAll(LOCATION)) {
       if (full("external-url")) break;
       if (ownLocation(s.text, m.index!)) add("external-url", s.at + m.index!, m[0]);

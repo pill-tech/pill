@@ -2757,6 +2757,58 @@
     {
       "css": "font: 13px \"Comic Sans MS\", var(--u-sans)",
       "refused": true
+    },
+    {
+      "css": "font: 600 calc(var(--u-fs) + 1px)/1.4 var(--u-sans)",
+      "refused": false
+    },
+    {
+      "css": "font: 600 clamp(12px, 2vw, 16px)/max(1.4, 1em) var(--u-sans), sans-serif",
+      "refused": false
+    },
+    {
+      "css": "font: min(13px, calc((1em + 2px) * 1.1))/calc(1.2 + .2) 'JetBrains Mono', monospace",
+      "refused": false
+    },
+    {
+      "css": "font: CALC(1em + 1px) var(--u-mono)",
+      "refused": false
+    },
+    {
+      "css": "font: 600 calc(var(--u-fs) + 1px)/1.4 Papyrus",
+      "refused": true
+    },
+    {
+      "css": "font: clamp(12px, 2vw, 16px)/1.4 var(--u-sans), Papyrus",
+      "refused": true
+    },
+    {
+      "css": "font: 600 calc(1em + 1px)/1.4 var(--brand-font)",
+      "refused": true
+    },
+    {
+      "css": "font: calc(var(--brand-size) + 1px) var(--u-sans)",
+      "refused": true
+    },
+    {
+      "css": "font: max(12px, 1em) 'Papyrus', var(--u-sans)",
+      "refused": true
+    },
+    {
+      "css": "font: calc(1em + 1px)Papyrus",
+      "refused": true
+    },
+    {
+      "css": "font: papyrus(1em) var(--u-sans)",
+      "refused": true
+    },
+    {
+      "css": "font: my-calc(1em) var(--u-sans)",
+      "refused": true
+    },
+    {
+      "css": "font: calc(1em + 1px var(--u-sans)",
+      "refused": true
     }
   ],
   "emoji": [
@@ -2879,6 +2931,120 @@
     {
       "text": "1&#xFE0F;&#x20E3;",
       "refused": true
+    }
+  ],
+  "emoji_escapes": [
+    {
+      "html": "<style>.a::before { content: \"\\2705\"; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: \"Done \\02705 ok\"; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: '\\25B6\\FE0F'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: '\\1f680'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a { --mark: '\\2705'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<p style=\"--mark: '\\2705'\">x</p>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: \"\\2713\"; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: '\\25B6'; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: \"\\\\2705\"; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: \"\\270 5\"; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: \"&#x2705;\"; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>/* \\2705 */ .a::before { content: \"\\201C\"; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<script>el.textContent = '\\u2705';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = \"\\u{2705} done\";</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = `${n} \\u{01F680}`;</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '\\uD83D\\uDE80';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '\\u25B6\\uFE0F';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = `a ${ok ? `\\u2705` : ''}`;</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '\\u2713 \\u{2605} \\u25B6';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>el.textContent = '\\\\u2705';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>el.textContent = '\\uD83D \\uDE80';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>el.textContent = 'u2705';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>// \\u2705\nel.textContent = 'x'; /* \\u{2705} */</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const plain = (s) => s.replace(/[\\u2700-\\u27BF\\u{1F300}-\\u{1FAFF}]/gu, '');</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>el.textContent = '1\\uFE0F\\u20E3 2';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '#\\u20E3';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const keycap = (c) => c === '\\u20E3' || /\\d\\uFE0F?\\u20E3/.test(c);</script>",
+      "refused": false
     }
   ],
   "system_colors": [

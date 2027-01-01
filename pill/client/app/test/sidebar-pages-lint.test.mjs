@@ -189,6 +189,10 @@ test("lint: a family beside or behind a var() is held to the kit's, and a symbol
     assert.equal(has(`<p>${f.text}</p>`, "emoji"), f.refused, `text: ${f.text}`);
     assert.equal(has(`<button title="${f.text}">x</button>`, "emoji"), f.refused, `title: ${f.text}`);
   }
+  // Escaped, in a style or a script: drawn alike.
+  for (const f of FIX.emoji_escapes) assert.equal(has(f.html, "emoji"), f.refused, f.html);
+  // Each at its own line.
+  assert.deepEqual(lintPage("<main>x</main>\n<script>\nlet a = '\\u2705';\n\nlet b = '\\u{1F680}';</script>").map((x) => [x.rule, x.line]), [["emoji", 3], ["emoji", 5]]);
 });
 
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
@@ -316,6 +320,21 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "opens and no address": "<script>" + fill('pill.open(".open(') + "</script>",
     "pictures with no end": "<style>.a{b:" + fill("image-set('") + "</style>",
     "comments in a row": "<script>" + fill("/**/ //\n") + "{ anchor</script>",
+    // Emoji, and text past ASCII that is none: as themselves, and with each kind of escape, whole and with no end.
+    "emoji": "<p>" + fill("\u2705") + "</p>",
+    "text past ASCII": "<p>" + fill("\u00e9\u2713 ") + "</p>",
+    "emoji references": "<p>" + fill("&#x2705;") + "</p>",
+    "emoji in a style": "<style>.a{--b:'" + fill("\\2705 ") + "'}</style>",
+    "escapes in a style": "<style>.a{--b:'" + fill("\\2713 \u00e9") + "'}</style>",
+    "emoji in a script": "<script>'" + fill("\\u2705\\u{1F680}\\uD83D\\uDE80") + "'</script>",
+    "escapes in a script": "<script>'" + fill("\\u2713\n") + "'</script>",
+    "ranges in a script": "<script>'" + fill("\\u2705-") + "'</script>",
+    "script escapes with no end": "<script>'" + fill("\\u{0") + "'</script>",
+    "a script escape of zeros": "<script>'\\u{" + fill("0") + "'</script>",
+    // Sizes, each inside the one before, one after another, and a name that is none.
+    "sizes with no end": "<style>.a{font:" + fill("calc(") + "}</style>",
+    "sizes": "<style>.a{font:" + fill("max(1px,min(2px,3px))/") + " var(--u-sans)}</style>",
+    "a size's name for ever": "<style>.a{font:" + fill("c") + "}</style>",
   };
   for (const [name, html] of Object.entries(cases)) {
     let found;
