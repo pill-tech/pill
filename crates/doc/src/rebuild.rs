@@ -223,6 +223,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 
@@ -297,6 +298,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();

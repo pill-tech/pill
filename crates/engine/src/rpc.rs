@@ -3864,6 +3864,7 @@ impl RpcService for EngineRpc {
                             device_id: self.doc_host.device_id().to_owned(),
                             status: Some(zeron_doc::MessageStatus::Complete),
                             continuation_of: None,
+                            by_agent: false,
                         })
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 }
@@ -7071,6 +7072,7 @@ pub(crate) mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         // Hold publication blocked: the opening must not await the full mirror.
@@ -7529,6 +7531,7 @@ mod context_usage_tests {
                     status: Some(zeron_doc::MessageStatus::Streaming),
                     continuation_of: None,
                     duration_ms: None,
+                    by_agent: false,
                 })
                 .unwrap()
         };
@@ -7650,6 +7653,7 @@ mod context_usage_tests {
             status: Some(zeron_doc::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
         source.update_context_usage(Some(10), Some(100)).unwrap();

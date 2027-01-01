@@ -9,13 +9,13 @@
 //! - A run it starts in a chat runs as that chat is set (its harness,
 //!   sandbox, access and plan mode, and its folder, or its project's, or the
 //!   home folder where it has neither), whatever the request says; its host
-//!   goes by its own row of the chat for the folder. A chat not
-//!   in this engine's list can't be run: how it is set isn't known here, and
-//!   its host takes what comes from here as said. So a run names no worktree to make (the host
-//!   would move the chat there, and run the project's setup Action in it,
-//!   outside any sandbox) and no harness session to go on from (the chat's
-//!   own is the engine's to pick). The model, its reasoning and its options
-//!   are the request's to say.
+//!   goes by its own row of the chat for the folder. So a run names no
+//!   worktree to make (the host would move the chat there, and run the
+//!   project's setup Action in it, outside any sandbox) and no harness
+//!   session to go on from (the chat's own is the engine's to pick). The
+//!   model, its reasoning and its options are the request's to say. A chat
+//!   not in this engine's list can't be run: how it is set isn't known here,
+//!   and its host takes what comes from here as said.
 //! - What it sends is words: no files of this machine for the host to read
 //!   and show the model, in a run, a steer or a queued message, and none to
 //!   carry to another device. The host also reads files off a text's own
@@ -34,7 +34,16 @@
 //! - What it writes into a chat carries Zeron's header naming the sending
 //!   chat, built here; a header in the text can't claim another chat. Its
 //!   answer to a question names that chat too, for the turn it begins where
-//!   the run that asked is gone.
+//!   the run that asked is gone. An answer in its own chat names none, and
+//!   nor does one from a server with no chat.
+//! - The id it gives a message is a new one, or its own message's sent again
+//!   as it was: under any other the chat has it would be acted on and never
+//!   shown, or taken for the one it repeats.
+//!   Checked where the message is queued (`DocHost::queue_agent_command`) and
+//!   as the chat's host runs it, which has the whole transcript and is told
+//!   the command is an agent's (`byAgent`; an older engine that sends it on
+//!   drops that). A message that reaches the host only after an agent used its
+//!   id there goes under a new one.
 //!
 //! The calling chat is the one its MCP server names (`x-zeron-chat`): the
 //! engine sets that server's environment, so a sandboxed agent can't change
@@ -509,7 +518,66 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
-    /// A run doesn't go where the agent says when the chat doesn't: one this
+    /// An agent's words never go under a message id the chat has other words
+    /// under: a run or a steer there would be acted on, the transcript still
+    /// showing the first. Its own message sent again goes, and so does
+    /// whatever anyone else sends.
+    #[tokio::test]
+    async fn an_agents_words_never_go_under_another_messages_id() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let handle = core.doc_host.open("other").unwrap();
+        handle.write_user_message("theirs", "What the person said", 1).unwrap();
+        let row = core.doc_host.queue_message("other", "What waits", Vec::new()).unwrap();
+        let run = |id: &str, words: &str| json!({"chatId":"other", "command":{"kind":"run", "messageId":id, "request":{
+            "prompt":words, "model":null, "reasoning":null, "cwd":"/", "sandbox":"read-only", "resume":null}}});
+        let steer = |id: &str, words: &str| json!({"chatId":"other", "command":{"kind":"steer", "messageId":id, "prompt":words}});
+        let sent = || handle.doc().read_commands().unwrap().len();
+        let taken = |answer: Result<zeron_rpc::RpcReply, RpcError>| {
+            matches!(answer, Err(RpcError::Failed(why)) if why.contains("already has another message"))
+        };
+        for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
+            // In the same words too: they are not its own, sent again.
+            for (id, theirs) in [("theirs", "What the person said"), (row.as_str(), "What waits")] {
+                for call in [run(id, "Unseen"), steer(id, "Unseen"), run(id, theirs), steer(id, theirs)] {
+                    let answer = with_caller(caller.clone(), rpc.handle(methods::QUEUE_COMMAND, call.clone())).await;
+                    assert!(taken(answer), "{caller:?} {call}");
+                }
+            }
+        }
+        // Sent on to the chat's host, it comes as another device's: still an
+        // agent's there, whatever the agent says of that.
+        for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
+            for mut call in [run("theirs", "Unseen"), steer("theirs", "Unseen")] {
+                call["byAgent"] = json!(false);
+                let forwarded = with_caller(caller.clone(), async { rpc.agent_gate(methods::QUEUE_COMMAND, call) }).await.unwrap();
+                let answer = with_caller(Caller::Peer { device: None }, rpc.handle(methods::QUEUE_COMMAND, forwarded.clone())).await;
+                assert!(taken(answer), "{caller:?} {forwarded}");
+            }
+        }
+        assert_eq!(sent(), 0, "none was queued");
+
+        // One not in the transcript yet holds its id as well, whichever of the
+        // two is there when the next comes.
+        for (id, first, again) in [("m1", run("m1", "Seen"), steer("m1", "Seen")), ("m2", steer("m2", "Seen"), run("m2", "Seen"))] {
+            for (call, goes) in [(first, true), (steer(id, "Unseen"), false), (run(id, "Unseen"), false), (again, true)] {
+                let before = sent();
+                let answer = with_caller(agent("careful"), rpc.handle(methods::QUEUE_COMMAND, call.clone())).await;
+                assert_eq!(answer.is_ok(), goes, "{call}: {:?}", answer.err());
+                assert_eq!(sent(), before + usize::from(goes), "{call}");
+            }
+        }
+        assert!(handle.doc().read_commands().unwrap().iter().all(|command| command.by_agent), "its host is told");
+        for caller in [Caller::Local, Caller::Peer { device: None }] {
+            let answer = with_caller(caller.clone(), rpc.handle(methods::QUEUE_COMMAND, run("theirs", "Said anew"))).await;
+            assert!(answer.is_ok(), "{caller:?}: {:?}", answer.err());
+        }
+        core.sessions.shutdown().await;
+    }
+
+    /// Nor does a run go where the agent says when the chat doesn't: one this
     /// engine doesn't know isn't run at all, here or on another device; one
     /// with no folder runs in its project's, or in the home folder.
     #[tokio::test]

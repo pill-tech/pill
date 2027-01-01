@@ -784,6 +784,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        by_agent: false,
     })
     .unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
@@ -798,6 +799,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Streaming),
         continuation_of: None,
         duration_ms: None,
+        by_agent: false,
     })
     .unwrap();
     doc.push_queued(&QueuedMessage::new("row-1", "and then this", "phone"))
@@ -1016,6 +1018,52 @@ async fn a_refused_upload_tells_the_user_and_a_retry_sends_it() {
     wait_for(|| commands(&core).len() == 2, "the retried message").await;
     wait_for(|| held(&core).is_empty(), "the outbox row to go").await;
     assert_eq!(edge.stored("up-1").as_deref(), Some(PNG));
+    core.shutdown().await;
+}
+
+/// An agent picks its message's id: never that of one still in the outbox,
+/// uploading, failed or a queued row, which would go out after it and run
+/// unseen, the agent's words shown for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_words_never_go_under_the_id_of_a_held_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    let edge = FakeEdge::start().await;
+    edge.fail_puts(&[413]);
+    let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
+    let agents = |id: &str, words: &str| {
+        let payload = SessionCommandPayload::Run { request: text_request(words), message_id: id.into() };
+        core.doc_host.queue_agent_command(CHAT, payload)
+    };
+    let refused = |id: &str| {
+        let why = agents(id, "unseen").expect_err(id).to_string();
+        assert!(why.contains("already has another message"), "{id}: {why}");
+    };
+    stage(&core, "up-1").await;
+    send(&core, "m1", "up-1").await;
+    wait_for(|| held(&core).first().is_some_and(|s| s.failure.is_some()), "the failure").await;
+    refused("m1");
+
+    // Those still on their way, behind one whose file won't go yet.
+    edge.fail_puts(&[503; 50]);
+    stage(&core, "up-2").await;
+    send(&core, "m2", "up-2").await;
+    let row = core.doc_host.queue_message(CHAT, "a queued one", Vec::new()).unwrap();
+    // (A row is someone's own though it starts as an agent's messages do.)
+    let headed = zeron_proto::agent_messages::agent_message("Asker (asker)", "asker", "pasted");
+    let pasted = core.doc_host.queue_message(CHAT, &headed, Vec::new()).unwrap();
+    agents("m3", "mine").unwrap();
+    assert_eq!(held(&core).len(), 5, "the premise");
+    for id in ["m2", row.as_str(), "m3"] {
+        refused(id);
+    }
+    // Nor in the very words of someone else's.
+    for (id, words) in [(&row, "a queued one"), (&pasted, headed.as_str())] {
+        let why = agents(id, words).expect_err(words).to_string();
+        assert!(why.contains("already has another message"), "{words}: {why}");
+    }
+    // Its own, again, is the one shown.
+    agents("m3", "mine").unwrap();
+    assert!(commands(&core).is_empty());
     core.shutdown().await;
 }
 
@@ -1606,12 +1654,13 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
 
 // ---- a queued row on a machine asleep for weeks
 
-/// A row on a Cloud machine's queue, sent `age_ms` ago.
+/// An agent's row on a Cloud machine's queue, sent `age_ms` ago.
 fn queue_row_sent(core: &EngineCore, id: &str, upload: &str, age_ms: i64) {
     core.workspace.set_chat_cwd(CHAT, "~").unwrap();
     let mut row = QueuedMessage::new(id, "what is this", "laptop");
     row.attachments = vec![pending_ref(upload)];
     row.issued_at = now() - age_ms;
+    row.by_agent = true;
     core.doc_host
         .open(CHAT)
         .unwrap()
@@ -1665,6 +1714,7 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     );
     let failed = commands(&machine).remove(0);
     assert_eq!(failed.issued_by, "laptop", "its sender's, to retry");
+    assert!(failed.by_agent, "an agent's still");
     assert_eq!(
         failed.resolution.as_deref(),
         Some("attachments never arrived")

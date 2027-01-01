@@ -4296,6 +4296,21 @@ impl SessionsEngine {
         push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
     }
 
+    /// The message `command` sends goes under `message_id` now: so does the
+    /// mark a Stop left on it.
+    pub(crate) fn cancelled_command_sends(&self, chat_id: &str, command_id: &str, message_id: &str) {
+        for mark in lock(&self.inner.cancelled_sends).iter_mut().filter(|mark| mark.of_command(chat_id, command_id)) {
+            mark.message = message_id.to_owned();
+        }
+    }
+
+    /// The commands whose marks are on `message_id`: what is dispatched under
+    /// it takes one of them, whoever's message it is.
+    pub(crate) fn cancelled_commands(&self, chat_id: &str, message_id: &str) -> Vec<String> {
+        let marks = lock(&self.inner.cancelled_sends);
+        marks.iter().filter(|mark| mark.of_message(chat_id, message_id)).map(|mark| mark.command.clone()).collect()
+    }
+
     /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
     /// command of the same id. A Stop marks what it finds pending by its
     /// command ([`crate::doc_host::DocHost::cancel_pending_prompt`]).
@@ -9946,6 +9961,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -15344,6 +15360,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -15385,6 +15402,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         }
@@ -16964,6 +16982,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const ERRORS: &[&str] = &[
@@ -17105,6 +17124,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const ERRORS: &[&str] = &[
@@ -17242,6 +17262,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let error = "Request contains an invalid argument.";
         // Multibyte prose ends its part; the line comes after a thought.
@@ -17318,6 +17339,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         // One text part, the whole reply one line: cut at the sign.
         let reply = assistant(vec![text("t0", &format!("Done.{ROTATED}"))]);
@@ -17400,6 +17422,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .collect();
         replay_messages(&entries, edit_entry, prompt)
@@ -17756,6 +17779,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const LIVE: &str = "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal";
@@ -17841,6 +17865,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -26384,6 +26409,7 @@ mod fresh_fork_owner_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 

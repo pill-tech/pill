@@ -49,6 +49,12 @@ pub struct QueuedMessage {
     /// `ReviewRequired`; they never silently become sendable again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_gate: Option<QueueDeliveryGate>,
+    /// An agent's message, as the host that queued it knows from the command
+    /// that brought it ([`crate::SessionCommandEntry::by_agent`]); it stays
+    /// one however its text is edited. Absent (false) for anyone else's, and
+    /// where an older engine wrote the row.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_agent: bool,
 }
 
 /// Why a queued row is not currently eligible for automatic or explicit
@@ -81,7 +87,27 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Which row a row is: its id may be another's too, from a device that hadn't
+/// seen this one. An edit or a move leaves these as they are, and so does
+/// taking a row and putting it back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct QueuedRowKey {
+    pub id: String,
+    pub by_agent: bool,
+    pub issued_by: String,
+    pub issued_at: i64,
+}
+
 impl QueuedMessage {
+    pub fn key(&self) -> QueuedRowKey {
+        QueuedRowKey {
+            id: self.id.clone(),
+            by_agent: self.by_agent,
+            issued_by: self.issued_by.clone(),
+            issued_at: self.issued_at,
+        }
+    }
+
     pub fn new(
         id: impl Into<String>,
         text: impl Into<String>,
@@ -96,6 +122,7 @@ impl QueuedMessage {
             issued_at: 0,
             edited_at: None,
             delivery_gate: None,
+            by_agent: false,
         }
     }
 }
@@ -348,6 +375,52 @@ impl SessionDoc {
         Ok(item)
     }
 
+    /// [`Self::take_queued`] for this very row, whatever else is under its id.
+    pub fn take_queued_row(&self, key: &QueuedRowKey) -> Result<Option<QueuedMessage>, DocError> {
+        let _row = self.queue_row_guard();
+        let _change = self.write_guard();
+        let queue = self.doc().get_movable_list("queue");
+        let Some((index, item)) = index_of_row(&queue, key) else {
+            return Ok(None);
+        };
+        if item.delivery_gate.is_some() {
+            return Ok(None);
+        }
+        queue.delete(index, 1)?;
+        self.commit();
+        Ok(Some(item))
+    }
+
+    /// [`Self::remove_queued`] for this very row.
+    pub fn remove_queued_row(&self, key: &QueuedRowKey) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
+        let _change = self.write_guard();
+        let queue = self.doc().get_movable_list("queue");
+        let Some((index, _)) = index_of_row(&queue, key) else {
+            return Ok(false);
+        };
+        queue.delete(index, 1)?;
+        self.commit();
+        Ok(true)
+    }
+
+    /// Give this very row the id `to`, where it is. `false` when it is gone.
+    pub fn rename_queued_row(&self, key: &QueuedRowKey, to: &str) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
+        let _change = self.write_guard();
+        let queue = self.doc().get_movable_list("queue");
+        let Some((index, _)) = index_of_row(&queue, key) else {
+            return Ok(false);
+        };
+        let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = queue.get(index)
+        else {
+            return Ok(false);
+        };
+        map.insert("id", to)?;
+        self.commit();
+        Ok(true)
+    }
+
     /// Remove and return the head — the host's turn-end flush.
     pub fn take_queue_head(&self) -> Result<Option<QueuedMessage>, DocError> {
         let Some(head) = self.read_queue()?.into_iter().next() else {
@@ -355,6 +428,16 @@ impl SessionDoc {
         };
         self.take_queued(&head.id)
     }
+}
+
+fn index_of_row(queue: &loro::LoroMovableList, key: &QueuedRowKey) -> Option<(usize, QueuedMessage)> {
+    (0..queue.len()).find_map(|at| {
+        let loro::ValueOrContainer::Container(loro::Container::Map(map)) = queue.get(at)? else {
+            return None;
+        };
+        let row = queued_from_json(map.get_deep_value().to_json_value())?;
+        (row.key() == *key).then_some((at, row))
+    })
 }
 
 fn index_of(queue: &loro::LoroMovableList, id: &str) -> Option<usize> {
@@ -411,6 +494,9 @@ impl<'a> QueuedRow<'a> {
         if let Some(gate) = &self.delivery_gate {
             map.insert("deliveryGate", gate.clone())?;
         }
+        if item.by_agent {
+            map.insert("byAgent", true)?;
+        }
         Ok(())
     }
 }
@@ -455,6 +541,7 @@ fn queued_from_json(v: serde_json::Value) -> Option<QueuedMessage> {
                 })
             }),
         },
+        by_agent: v.get("byAgent").and_then(|value| value.as_bool()).unwrap_or(false),
     })
 }
 
@@ -464,6 +551,66 @@ mod tests {
 
     fn doc() -> SessionDoc {
         SessionDoc::init("chat-1").unwrap()
+    }
+
+    /// Kept through an edit, a move and a take, and off the wire for anyone
+    /// else's, whose rows read as they did for an engine from before it.
+    #[test]
+    fn a_row_keeps_that_an_agent_sent_it() {
+        let doc = doc();
+        doc.push_queued(&QueuedMessage::new("q1", "theirs", "someone")).unwrap();
+        doc.push_queued(&QueuedMessage { by_agent: true, ..QueuedMessage::new("q2", "agents", "host") }).unwrap();
+        assert!(doc.set_queued_text("q2", "edited", 5).unwrap());
+        assert!(doc.finish_queued_edit_with_attachments("q2", Some("edited again"), Some(&["/a.png".into()]), 6).unwrap());
+        assert!(doc.move_queued("q2", 0).unwrap());
+        let raw = doc.doc().get_movable_list("queue").get_deep_value().to_json_value();
+        assert_eq!((raw[0].get("byAgent"), raw[1].get("byAgent")), (Some(&true.into()), None));
+        let rows: Vec<(String, bool)> = doc.read_queue().unwrap().into_iter().map(|row| (row.id, row.by_agent)).collect();
+        assert_eq!(rows, [("q2".into(), true), ("q1".into(), false)]);
+        let taken = doc.take_queued("q2").unwrap().unwrap();
+        doc.insert_queued(0, &taken).unwrap();
+        assert!(doc.read_queue().unwrap()[0].by_agent, "put back");
+    }
+
+    /// Two devices can each put a row under one id. The one named is the one
+    /// taken, dropped or renamed, in either order and once edited and moved.
+    #[test]
+    fn a_row_is_told_from_another_under_its_id() {
+        for (first, second) in [(0, 1), (1, 0)] {
+            let doc = doc();
+            let rows = [
+                QueuedMessage { by_agent: true, issued_at: 5, ..QueuedMessage::new("q1", "agents", "host") },
+                QueuedMessage { issued_at: 5, ..QueuedMessage::new("q1", "theirs", "host") },
+            ];
+            doc.push_queued(&rows[first]).unwrap();
+            doc.push_queued(&rows[second]).unwrap();
+            let agents = rows[0].key();
+            doc.set_queued_text("q1", "edited", 6).unwrap();
+            doc.move_queued("q1", 1).unwrap();
+
+            assert!(doc.rename_queued_row(&agents, "q2").unwrap());
+            assert!(!doc.rename_queued_row(&agents, "q3").unwrap(), "it goes by the new id");
+            let of = |id: &str| doc.read_queue().unwrap().into_iter().find(|row| row.id == id).unwrap();
+            assert!(of("q2").by_agent && !of("q1").by_agent);
+
+            assert!(doc.rename_queued_row(&of("q2").key(), "q1").unwrap());
+            assert!(doc.take_queued_row(&agents).unwrap().unwrap().by_agent);
+            assert!(doc.take_queued_row(&agents).unwrap().is_none());
+            doc.push_queued(&rows[0]).unwrap();
+            assert!(doc.remove_queued_row(&rows[1].key()).unwrap());
+            assert!(!doc.remove_queued_row(&rows[1].key()).unwrap());
+            assert!(doc.read_queue().unwrap().iter().all(|row| row.by_agent));
+
+            // One being edited is not to be taken by any name.
+            let gate = QueueDeliveryGate::ReviewRequired {
+                previous_lease_id: "lease-1".into(),
+                owner_device_id: "phone".into(),
+                since_ms: 1,
+                base_text_hash: "hash".into(),
+            };
+            assert!(doc.set_queued_delivery_gate("q1", Some(&gate)).unwrap());
+            assert!(doc.take_queued_row(&agents).unwrap().is_none());
+        }
     }
 
     /// Seen as a flake and as a real failed send: a drain taking a row another
@@ -507,6 +654,7 @@ mod tests {
             issued_at: 1_000,
             edited_at: None,
             delivery_gate: None,
+            by_agent: false,
         }
     }
 

@@ -96,6 +96,7 @@ fn entry(id: &str) -> SessionMessageEntry {
         status: None,
         continuation_of: None,
         duration_ms: None,
+        by_agent: false,
     }
 }
 

@@ -1434,6 +1434,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let mut writer = SegmentWriter::begin(&doc, "m-assist", device_id, 2).unwrap();
@@ -1541,6 +1542,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
     }
@@ -1609,6 +1611,7 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
     core.sessions
@@ -2113,6 +2116,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
     queue_as_viewer(
@@ -4272,6 +4276,7 @@ async fn deleting_a_chat_takes_the_files_only_its_messages_name() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
     };
@@ -4372,6 +4377,7 @@ async fn deleting_a_project_takes_the_files_only_its_chats_messages_name() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         [image, script, put(format!("v_{own}-asset-a.glb"))]

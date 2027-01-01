@@ -246,6 +246,7 @@ mod tests {
             device_id: "dev-a".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            by_agent: false,
         }
     }
 

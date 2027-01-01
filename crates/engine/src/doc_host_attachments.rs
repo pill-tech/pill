@@ -29,7 +29,7 @@ use zeron_sync::attachment_store::{
 
 use super::{
     ChatDocHandle, DocHost, EngineError, TRANSFER_BACKOFF_BASE, TRANSFER_BACKOFF_CAP,
-    TransferProgressGuard, lock, new_id, now_ms,
+    Said, TransferProgressGuard, lock, new_id, now_ms,
 };
 use crate::uploads::AttachmentTransfer;
 
@@ -383,6 +383,25 @@ impl DocHost {
             .iter()
             .filter_map(|send| send.payload.message_id().map(str::to_string))
             .collect()
+    }
+
+    /// Whether this chat's outbox has a message under the id an agent sends
+    /// `payload` under that isn't its own, sent again. One that failed counts:
+    /// its person's retry sends it still, and it would run with the other's
+    /// words shown for it.
+    pub(super) fn held_under_id(&self, chat_id: &str, payload: &SessionCommandPayload) -> Result<bool, EngineError> {
+        let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
+            return Ok(false);
+        };
+        // An agent's own, sent again, goes ([`Said::clashes`]). A row here is
+        // someone's own, as only the host leaves an agent's in the queue.
+        let mine = Said { by_agent: true, words: Some(words.into_owned()) };
+        Ok(self.inner.store.held_sends_for(chat_id)?.iter().any(|send| {
+            let by_agent = matches!(send.payload.body, HeldBody::Command { by_agent: true, .. });
+            send.payload.message_id().unwrap_or(&send.id) == id
+                && (matches!(send.payload.body, HeldBody::Row { .. })
+                    || Said::new(by_agent, send.payload.prompt().into()).clashes(&mine))
+        }))
     }
 
     /// A retried command whose host never got the bytes goes through the store
@@ -865,7 +884,7 @@ impl DocHost {
             expires_at: Some(now + CLOUD_COMMAND_TTL_MS),
             status: SessionCommandStatus::Rejected,
             resolution: Some("attachments never arrived".into()),
-            by_agent: false,
+            by_agent: row.by_agent,
         };
         // The command first: were the take to fail, the row is still queued
         // and nothing is lost; the other way round, it could be.
@@ -881,7 +900,7 @@ impl DocHost {
             tracing::warn!(chat = %handle.chat_id, row = %row.id, %err, "lost row not recorded");
             return false;
         }
-        match handle.doc.take_queued(&row.id) {
+        match handle.doc.take_queued_row(&row.key()) {
             Ok(_) => {
                 self.forget_row_mark(handle, &row.id);
                 handle.publish_queue();

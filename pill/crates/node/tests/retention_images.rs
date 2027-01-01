@@ -136,6 +136,7 @@ fn before_names_had_a_chat(node: &Node, uploads: &Uploads, doc: &str, copied: Op
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         saved.push_message(&entry).unwrap();
     };
