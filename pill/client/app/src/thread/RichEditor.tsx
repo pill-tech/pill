@@ -869,6 +869,12 @@ export function RichEditor(props: {
 
   // What was last sent from this field: undo stops short of bringing it back.
   let sentText: string | null = null;
+  // Whether those words were put back since (the message refused, or taken back to edit): they are the member's again, and
+  // an undo may reach them, such as after all of them were deleted.
+  let sentBack = false;
+  const putBack = (words: string) => {
+    if (words && words === sentText) sentBack = true;
+  };
   // At the send's floor: nothing typed since the field was emptied by a send (or all of it undone). An undo from here
   // would step back into the sent words, and is refused.
   let atFloor = false;
@@ -1185,6 +1191,7 @@ export function RichEditor(props: {
       // Words put in are the member's to undo from (a message brought back, a draft given back): an undo steps back
       // through them, and still never past the last send.
       if (t) atFloor = false;
+      putBack(t);
       markSoon();
     },
     serialized: () => serialize(value()),
@@ -1297,6 +1304,7 @@ export function RichEditor(props: {
         loading = false;
       }
       atFloor = false;
+      putBack(serialize(back).text);
       // Each upload is the field's again: one kept held by its chip (let go with it, as any of the field's), one still on
       // its way with its loading chip settled by it. One kept after Edit but before this field took it back is still its
       // loading chip in the words: settled as any other (its work answers at once), never stopped as one with no chip.
@@ -1339,10 +1347,12 @@ export function RichEditor(props: {
         loading = false;
       }
       atFloor = false;
+      putBack(words);
       markSoon();
     },
     clearSent() {
       sentText = text();
+      sentBack = false;
       api.load("");
       atFloor = true;
     },
@@ -1599,10 +1609,11 @@ export function RichEditor(props: {
             return;
           }
           const nextValue = next as unknown as Value;
-          // An undo past the field's last send would give the sent words back as a draft: it stops there. Only ever from the
-          // field that send emptied: the same words reached from others are the member's own (a refused message given back
-          // and typed after, or the same words typed again).
-          if (details.reason === "undo" && sentText !== null && flat(last) === "" && serialize(nextValue).text === sentText && details.cancel) {
+          // An undo past the field's last send would give the sent words back as a draft: it stops there. Only from
+          // an empty field: the same words reached from others are the member's own (typed after, or typed again). Nor once
+          // the sent words were put back (`sentBack`): the field may be empty because the member deleted them, and the undo
+          // gives them back. The floor still stops the next one, at the field the send emptied.
+          if (details.reason === "undo" && sentText !== null && !sentBack && flat(last) === "" && serialize(nextValue).text === sentText && details.cancel) {
             details.cancel();
             // The undo stack stepped back before the change was refused: stepped forward again, to the empty field.
             queueMicrotask(() => ctl.redo());

@@ -99,6 +99,8 @@ const MSG = `document.querySelector('form.comp:not([data-parked] *) #msg')`;
 const SEND = `document.querySelector('form.comp:not([data-parked] *)').requestSubmit()`;
 const value = `${MSG}.value`;
 const pendingChips = `${MSG}.querySelectorAll('.ich[data-pending]').length`;
+/** Edit on a message waiting on its files, drawn in the thread or over its composer. */
+const EDIT_WAITING = `document.querySelector('.th .me-up .me-up-b, .cmp-up-i .me-up-b')`;
 const putFile = (name) => `(() => { const t = ${MSG}; t.focus(); const d = new DataTransfer(); d.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])], ${J(name)}, { type: 'image/png' })); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`;
 const putWords = (text) => `(() => { const t = ${MSG}; t.focus(); const d = new DataTransfer(); d.setData('text/plain', ${J(text)}); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`;
 const LOG = Array.from({ length: 60 }, (_, i) => `2026-12-21T10:00:${String(i).padStart(2, "0")}Z INFO hub: sync tick ${i}`).join("\n");
@@ -127,6 +129,14 @@ const HELD = { sent: 1, moved: "thread", drawn: true, value: "" };
 const undo = async (app) => {
   for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
   await new Promise((r) => setTimeout(r, 100));
+};
+/** All of the field selected and deleted, by its keys. */
+const wipe = async (app) => {
+  await app.run(`(${MSG}.__api.focus(), getSelection().selectAllChildren(${MSG}), true)`);
+  // The editor takes the selection on its own event.
+  await new Promise((r) => setTimeout(r, 50));
+  for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Delete", code: "Delete", windowsVirtualKeyCode: 46, nativeVirtualKeyCode: 46 });
+  await app.until(`${value} === '' && ${MSG}.querySelectorAll('.ich').length === 0`, 5_000);
 };
 /** Typed after the words given back, as keys type it. */
 const typeOn = async (app, text, want) => {
@@ -168,6 +178,19 @@ test("refused while its composer is still drawn: the words back whole, over noth
     for (const what of ["the field the send emptied", "never past the send", "nor on another press"]) {
       await undo(app);
       assert.equal(await app.run(value), "", what);
+    }
+
+    step("all of it deleted after it came back: an undo gives it back; then the emptied field, and no further");
+    await fresh("Look at the relay");
+    assert.deepEqual((await app.run(refusedWhileDrawn())).held, HELD);
+    await wipe(app);
+    await app.until(`!${draft}`, 5_000);
+    await undo(app);
+    assert.equal(await app.run(value), "Look at the relay", "the words never delivered come back");
+    await app.until(`${draft} === "Look at the relay"`, 5_000);
+    for (let i = 0; i < 3; i++) {
+      await undo(app);
+      assert.equal(await app.run(value), "", "never past the send");
     }
 
     step("typed meanwhile: what was typed stays, and why is said");
@@ -239,6 +262,40 @@ test("refused in a thread: an undo gives back the refused words, never those sen
       await undo(app);
       assert.equal(await app.run(value), "", "neither sent message comes back");
     }
+
+    step("the next refused too, and all of it deleted: an undo gives it back, then the emptied field, never the first");
+    await app.run(`(window.__sends[${await sendNow("The next, refused")}].no(), true)`);
+    await app.until(`${value} === 'The next, refused'`, 5_000);
+    await wipe(app);
+    await undo(app);
+    assert.equal(await app.run(value), "The next, refused");
+    for (let i = 0; i < 6; i++) {
+      await undo(app);
+      assert.equal(await app.run(value), "", "nothing sent before comes back");
+    }
+
+    step("the same words sent again and taken: no undo brings them back");
+    await app.run(`(window.__sends[${await sendNow("The next, refused")}].yes(), true)`);
+    for (let i = 0; i < 3; i++) {
+      await undo(app);
+      assert.equal(await app.run(value), "", "taken: it stays sent");
+    }
+
+    step("a message waiting on its file, back by Edit, then all deleted: an undo gives it back");
+    await app.run(type("Waits on its file"));
+    await app.run(putFile("waits.png"));
+    await app.until(`${pendingChips} === 1 && window.__ups.length === 1`, 10_000);
+    await app.run(`(${SEND}, true)`);
+    await app.until(`${value} === '' && ${pendingChips} === 0 && !!${EDIT_WAITING}`, 10_000);
+    await app.run(`(${EDIT_WAITING}.click(), true)`);
+    await app.until(`${value}.trim() === 'Waits on its file' && ${pendingChips} === 1`, 5_000);
+    await wipe(app);
+    await undo(app);
+    assert.equal((await app.run(value)).trim(), "Waits on its file");
+    await undo(app);
+    assert.equal(await app.run(value), "", "then the emptied field");
+    await app.run(standIn(true));
+    await app.run(type(""));
 
     step("a file put in before the refusal came: it goes on uploading, the words before it");
     const third = await sendNow("The third, refused");
