@@ -150,6 +150,50 @@ test("a key held goes again after 350ms, then every 55ms, and is passed over whi
   assert.equal(r.running, false);
 });
 
+test("a page stopped under a quick tap sends its key once: a first repeat that comes late lets the lift be heard", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let at = 0;
+  let sent = 1;
+  const r = new M.Repeat(() => at);
+  /** `ms` go by; the page's timers run only at their end. */
+  const stopped = (ms) => ((at += ms), t.mock.timers.tick(ms));
+  const go = (ms) => { for (let i = 0; i < ms; i++) stopped(1); };
+  const start = () => ((sent = 1), r.start(() => sent++, () => 0));
+
+  start();
+  // Stopped for 600ms from the press: the timer is run first, the lift just behind it.
+  at = 600;
+  t.mock.timers.tick(350);
+  assert.deepEqual([sent, r.running], [1, true], "held back, not sent");
+  r.stop();
+  go(2_000);
+  assert.equal(sent, 1);
+
+  // Still held when the page is back: it goes again one turn later.
+  start();
+  at += 600;
+  t.mock.timers.tick(350);
+  go(54);
+  assert.equal(sent, 1);
+  go(1);
+  assert.equal(sent, 2);
+  go(110);
+  assert.equal(sent, 4);
+  r.stop();
+
+  // A page late every time: held back 3 turns, then it repeats all the same.
+  start();
+  for (const ms of [350, 55, 55]) {
+    at += 250;
+    stopped(ms);
+    assert.equal(sent, 1);
+  }
+  at += 250;
+  stopped(55);
+  assert.equal(sent, 2);
+  r.stop();
+});
+
 test("the bar's tiers go by the pane's width, the deck's layouts by its width and the keyboard's height", () => {
   assert.deepEqual([320, 351, 352, 390, 494, 559, 560, 735, 736, 1194].map(D.tierOf), ["tiny", "tiny", "base", "base", "base", "base", "wide", "wide", "full", "full"]);
   assert.deepEqual([[390, 300], [390, 200], [844, 180], [640, 247], [639, 247], [834, 300], [720, 352], [719, 352], [1194, 400]].map(([w, u]) => D.layOf(w, u)), ["pages", "pages", "short", "short", "pages", "pages", "all", "pages", "all"]);

@@ -44,6 +44,42 @@ export const KEYBOARD = `(() => {
   kb.off = () => ((kb.on = false), set(false));
   return true;
 })()`;
+/** Every turn the page gives an interval of `ms` from here on, counted in `__turns`: on a busy machine fewer than the clock
+ * has room for. */
+export const TURNS = (ms) => `(() => {
+  const real = globalThis.setInterval;
+  globalThis.__turns = 0;
+  globalThis.setInterval = (fn, every, ...a) => real(every === ${ms} ? () => (globalThis.__turns++, fn()) : fn, every, ...a);
+  return true;
+})()`;
+/** The next press on a page stopped for 600 ms just behind it: the timer of `ms` it starts is overdue and run first, the
+ * finger's lift heard only behind that. `__late`: how late the timer was. */
+export const LATE_LIFT = (ms) => `(() => {
+  const real = globalThis.setTimeout;
+  const not = (e) => e.stopImmediatePropagation();
+  let pointerId = 0;
+  globalThis.__late = null;
+  addEventListener("pointerup", not, true);
+  addEventListener("pointerdown", (e) => {
+    pointerId = e.pointerId;
+    real(() => { const to = performance.now() + 600; while (performance.now() < to); }, 0);
+  }, { capture: true, once: true });
+  globalThis.setTimeout = (fn, after, ...a) => {
+    if (after !== ${ms}) return real(fn, after, ...a);
+    globalThis.setTimeout = real;
+    const due = performance.now() + after;
+    return real(() => {
+      const late = performance.now() - due;
+      fn();
+      real(() => {
+        removeEventListener("pointerup", not, true);
+        dispatchEvent(new PointerEvent("pointerup", { pointerId, pointerType: "touch" }));
+        globalThis.__late = late;
+      }, 0);
+    }, after);
+  };
+  return true;
+})()`;
 export const asked = (app, m) => app.run(`__asked.filter((a) => a.m === ${J(m)})`);
 export const clear = (app) => app.run("(__asked.length = 0, true)");
 export const inFocus = (app) => app.run("document.activeElement?.classList.contains('xterm-helper-textarea') === true");
@@ -53,8 +89,10 @@ export const touch = (app, type, x, y, id = 1) => app.send("Input.dispatchTouchE
 export const keyTap = async (app, k, hold = 0) => {
   const p = await at(app, `.tm-foot [data-k="${k}"]`);
   assert.ok(p, `no key ${k}`);
+  // A tap's two ends go together: with a round trip between them a busy machine makes a hold of it, and the key repeats.
+  if (!hold) return void (await Promise.all([touch(app, "touchStart", p.x, p.y), touch(app, "touchEnd")]));
   await touch(app, "touchStart", p.x, p.y);
-  if (hold) await sleep(hold);
+  await sleep(hold);
   await touch(app, "touchEnd");
 };
 export const panel = (app) => app.run("document.querySelector('.tm-foot')?.dataset.panel ?? null");

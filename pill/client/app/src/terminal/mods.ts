@@ -103,6 +103,10 @@ export class ModKeys {
 /** A key held down goes again after this long, then this often. */
 export const REPEAT_AFTER_MS = 350;
 export const REPEAT_EVERY_MS = 55;
+/** A first repeat this late means the page was stopped, and the finger's lift may be waiting behind it: it is held back a
+ * turn of `REPEAT_EVERY_MS` for the lift to be heard, this many times at most (a page always late repeats all the same). */
+export const REPEAT_LATE_MS = 32;
+export const REPEAT_LATE_TURNS = 3;
 /** While this many inputs wait to be answered, a repeat is passed over: a slow line never runs on after the finger lifts. */
 export const REPEAT_WAITS_AT = 4;
 /** A finger this far off its key lets go of it. */
@@ -113,18 +117,25 @@ export class Repeat {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private every: ReturnType<typeof setInterval> | undefined;
 
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
   /** `send` again and again; `waiting` how many inputs are unanswered; `began` as the first repeat goes. */
   start(send: () => void, waiting: () => number, began: () => void = () => undefined): void {
     this.stop();
     const again = () => {
       if (waiting() < REPEAT_WAITS_AT) send();
     };
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      began();
-      again();
-      this.every = setInterval(again, REPEAT_EVERY_MS);
-    }, REPEAT_AFTER_MS);
+    const first = (ms: number, turns: number) => {
+      const due = this.now() + ms;
+      this.timer = setTimeout(() => {
+        if (turns > 0 && this.now() - due > REPEAT_LATE_MS) return first(REPEAT_EVERY_MS, turns - 1);
+        this.timer = undefined;
+        began();
+        again();
+        this.every = setInterval(again, REPEAT_EVERY_MS);
+      }, ms);
+    };
+    first(REPEAT_AFTER_MS, REPEAT_LATE_TURNS);
   }
 
   stop(): void {

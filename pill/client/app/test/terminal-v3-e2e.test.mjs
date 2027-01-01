@@ -2,9 +2,10 @@
 // architecture/standalone-terminal/wave-3-ux-v3/controls-deck-and-clipboard-ux, section 11):
 // - a tab gone back to is the same terminal, mounted all along, its size its own again; the seventh shown lets the first go;
 //   out of sight one copies nothing to the clipboard, holds no WebGL context, is not searched, and is never pasted into;
-// - a finger on a phone: a key's bytes leave as it lands, the focus never leaves the terminal, an arrow held a second
-//   goes 12 or 13 times and stops with the finger; ten swaps of letters and Controls change the terminal's size not once,
-//   rest to Controls to rest twice; on Android too, whose keyboard goes only for a focus let go for a while;
+// - a finger on a phone: a key's bytes leave as it lands, the focus never leaves the terminal, an arrow held goes
+//   at every turn of its repeat and stops with the finger, a quick tap goes once though the page stops under it; ten swaps
+//   of letters and Controls change the terminal's size not once, rest to Controls to rest twice; on Android too, whose
+//   keyboard goes only for a focus let go for a while;
 // - every target 44 x 44, nothing cut, nothing to scroll sideways at each width and layout, a notch either side too, the
 //   pane, the bar and the deck on one edge; right to left, Left points left; Android's Back lowers the deck before it leaves;
 // - a word held is selected, copied, let go; the scrollback follows the finger to the pixel and glides on;
@@ -19,7 +20,7 @@ import { join } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, liveNode, missing, sleep, withHubEnv } from "./integrations-live-node.mjs";
 import { activeKey, focusPane, press, sees, sized, tap, textOf, typeLine, until } from "./terminal-page.mjs";
-import { KB, KEYBOARD, WATCH, asked, at, clear, dismissed, doubleTap, faults, inFocus, keyTap, other, panel, sides, size, still, tapTerminal, toDeck, toLetters, toast, toasts, touch, typeLineBytes } from "./terminal-touch.mjs";
+import { KB, KEYBOARD, LATE_LIFT, TURNS, WATCH, asked, at, clear, dismissed, doubleTap, faults, inFocus, keyTap, other, panel, sides, size, still, tapTerminal, toDeck, toLetters, toast, toasts, touch, typeLineBytes } from "./terminal-touch.mjs";
 
 const J = JSON.stringify;
 const why = missing();
@@ -341,22 +342,35 @@ test("the Terminal under a finger: keys, letters and Controls, selection, scroll
     }
     await typeLineBytes(app, "\x03");
     await clear(app);
-    // Held a second, by the page's own clock: the finger lifts as it is told, not a round trip late.
+    // Held for eleven turns of the repeat, which is a second where the page keeps time (`terminal-keys.test.mjs` has the
+    // rate, on a clock of its own): a key for the press, for the first repeat and for each turn, none passed over.
     const p = await at(app, ".tm-keys [data-k=up]");
+    const count = () => app.run("({ turns: __turns, sent: __asked.filter((a) => a.m === 'terminalInput').length })");
+    const turned = (n) => until(async () => (await count()).turns >= n, 30_000, 20);
+    await app.run(TURNS(55));
     await touch(app, "touchStart", p.x, p.y);
-    await sleep(1_300);
+    await turned(11);
+    const held = await count();
     await touch(app, "touchEnd");
-    await sleep(200);
-    const ups = await asked(app, "terminalInput");
-    const inOne = ups.filter((x) => x.at <= ups[0].at + 1_000).length;
-    assert.ok(inOne === 12 || inOne === 13, `an arrow held a second goes 12 or 13 times: ${inOne}`);
-    const then = ups.length;
-    await sleep(300);
-    assert.equal((await asked(app, "terminalInput")).length, then, "and stops with the finger");
-    await app.run("(globalThis.__stall = true, true)");
+    assert.ok(held.turns >= 11, `an arrow held goes on and on: ${J(held)}`);
+    assert.equal(held.sent, held.turns + 2, `a key for every turn: ${J(held)}`);
+    const then = await count();
+    await sleep(500);
+    assert.deepEqual(await count(), then, "and stops with the finger");
+    // The page stopped as a quick tap lands, its first repeat run before its lift is heard: one key all the same.
+    for (let i = 0; i < 3; i++) {
+      await clear(app);
+      await app.run(LATE_LIFT(350));
+      await keyTap(app, "up");
+      await app.until("__late !== null", 10_000);
+      assert.ok((await app.run("__late")) > 100, "the repeat was overdue");
+      await sleep(300);
+      assert.equal((await asked(app, "terminalInput")).length, 1, `a tap on a page stopped sends once, ${i + 1}`);
+    }
+    await app.run("(globalThis.__stall = true, globalThis.__turns = 0, true)");
     await clear(app);
     await touch(app, "touchStart", p.x, p.y);
-    await sleep(1_200);
+    await turned(6);
     await touch(app, "touchEnd");
     assert.equal((await asked(app, "terminalInput")).length, 4, "four unanswered: no more is sent");
     });
