@@ -651,8 +651,9 @@ export function hostedTarget(opts, remoteUrl) {
 
 /**
  * Each tick's `hostedRuns` (makeHostedRuns of hostedTarget), or null when none
- * is watched. Settled at the first call git answers: until then the remote may
- * well be on GitHub, so that tick goes without and the next one asks again.
+ * is watched. Settled at the first call git answers, with an address or with
+ * "no such remote" (exit 2): until then the remote may well be on GitHub, so
+ * that tick goes without and the next one asks again.
  */
 export function hostedRunsFor(opts, { git, log = () => {}, make = makeHostedRuns }) {
   let settled;
@@ -660,7 +661,11 @@ export function hostedRunsFor(opts, { git, log = () => {}, make = makeHostedRuns
     if (settled !== undefined) return settled;
     let url = null;
     try {
-      if (!opts.hostedRepo) url = askGit(git, ["remote", "get-url", opts.remote]).stdout;
+      if (!opts.hostedRepo) {
+        const res = askGit(git, ["remote", "get-url", opts.remote]);
+        if (res.code !== 0 && res.code !== 2) throw new Error(`git remote get-url ${opts.remote} failed: ${res.stderr.trim()}`);
+        url = res.stdout;
+      }
     } catch (err) {
       log(`hosted workflows not looked at this time, asked again at the next: ${err.message}`);
       return null;

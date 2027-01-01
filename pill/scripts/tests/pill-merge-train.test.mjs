@@ -2280,6 +2280,9 @@ test("gitTreeFs: a git that starts and then fails throws too; only a path that i
     assert.deepEqual([fs.exists(p), fs.readText(p), fs.readJson(p), fs.listDir(p)], [false, null, null, []], p);
   }
   assert.deepEqual([fs.exists("dir"), fs.readText("dir"), fs.listDir("dir"), fs.listDir("dir/"), fs.listDir("dir/a.txt")], [true, null, ["a.txt", "é.txt"], ["a.txt", "é.txt"], []]);
+  // A file's path with a "/" after it names no file, as in a checkout.
+  for (const p of ["dir/a.txt/", "dir/a.txt//", "dir/", "nope/"]) assert.deepEqual([fs.readText(p), fs.readJson(p)], [null, null], p);
+  assert.equal(fs.exists("dir/a.txt/"), false);
   assert.deepEqual([fs.exists(":odd/b.txt"), fs.readText(":odd/b.txt"), fs.readText("dir/é.txt"), fs.readText("dir/../dir/a.txt")], [true, "b\n", "e\n", "a\n"]);
   // Asked from a folder below the root, the paths are still the root's.
   mkdirSync(join(fx.dev, "dir"), { recursive: true });
@@ -2375,17 +2378,26 @@ test("runBatch: a git rev-parse that does not start stops the batch, its root ba
   assert.deepEqual([s.status, s.merged.map((m) => m.seq)], ["merged", [101]]);
 });
 
-/** `git`, but each `git fetch` of a branch `hit` picks fails as `how` says: not started, or out of time. */
+/** `git`, but each `git.try` whose args `hit` picks finds nothing listening at its remote: a real exit 128 and no error, as for a host that does not resolve. */
+function remoteDown(git, hit) {
+  const wrapped = (args, o) => git(args, o);
+  return Object.assign(wrapped, git, {
+    try: (args, o) => git.try(hit(args) ? args.map((a) => (a === "origin" ? "http://127.0.0.1:1/x.git" : a)) : args, o),
+  });
+}
+
+/** `git`, but each `git fetch` of a branch `hit` picks fails as `how` says: not started, out of time, or its remote (`ls-remote` too) not reached. */
 function fetchUnanswered(git, how, hit) {
   const is = (args) => args[0] === "fetch" && hit(args.at(-1));
   if (how === "ENOENT") return gitUnstarted(git, is);
+  if (how === "unable to access") return remoteDown(git, (args) => is(args) || (args[0] === "ls-remote" && hit(`${args.at(-1)}:`)));
   const wrapped = (args, o) => git(args, o);
   // A real timeout: the remote's side of the fetch sleeps past it.
   const slow = (args) => ["fetch", "--upload-pack=sleep 5; git-upload-pack", ...args.slice(1)];
   return Object.assign(wrapped, git, { try: (args, o = {}) => (is(args) ? git.try(slow(args), { ...o, timeoutMs: 200 }) : git.try(args, o)) });
 }
 
-for (const how of ["ENOENT", "ETIMEDOUT"]) {
+for (const how of ["ENOENT", "ETIMEDOUT", "unable to access"]) {
   test(`runBatch: a branch whose git fetch gets no answer (${how}) waits, never ejected as missing; the rest of the batch merges`, (t) => {
     const fx = fixture(t);
     const a = fx.branch("fix/a", { "a.txt": "a\n" });
@@ -2428,6 +2440,41 @@ test("resolveCandidate: a fetch with no answer asks again only where the reviewe
   // A remote that answers that it has no such branch is still a no.
   const gone = find({ branch: "fix/gone", commit: "1".repeat(40) }, () => false);
   assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
+});
+
+test("resolveCandidate: a fetch that exits 128 is a missing branch only where the remote says it has none; otherwise it asks again, and no older local head merges", (t) => {
+  const fx = fixture(t);
+  fx.branch("fix/a", { "a.txt": "older\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin", "fix/a:fix/a");
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { from: "fix/a" });
+  const git = makeGit(fx.runner);
+  const find = (g, labels) => resolveCandidate(g, { seq: 101, labels }, { remote: "origin", lane: "A" });
+  const isFetch = (x) => x[0] === "fetch";
+  const isList = (x) => x[0] === "ls-remote";
+  const res = remoteDown(git, isFetch).try(["fetch", "--quiet", "origin", "+refs/heads/fix/a:refs/x"]);
+  assert.deepEqual([res.code, res.error, res.signal], [128, undefined, null]);
+
+  for (const [how, g] of [
+    ["the remote is not reached", remoteDown(git, (x) => isFetch(x) || isList(x))],
+    ["the fetch alone fails: the remote has the branch", remoteDown(git, isFetch)],
+    ["ls-remote does not start", gitUnstarted(remoteDown(git, isFetch), isList)],
+  ]) {
+    const open = find(g, { branch: "fix/a" });
+    assert.deepEqual([open.ok, open.retry, open.sha], [false, true, undefined], how);
+    assert.match(open.reason, /^branch fix\/a was not fetched: git fetch .* failed: fatal: unable to access /, how);
+    const away = find(g, { branch: "fix/a", commit: a });
+    assert.deepEqual([away.ok, away.retry], [false, true], how);
+  }
+  // The remote answers that it has no such branch, under either name.
+  for (const g of [git, remoteDown(git, isFetch)]) {
+    for (const labels of [{ branch: "fix/gone" }, { branch: "fix/gone", commit: "1".repeat(40) }]) {
+      const gone = find(g, labels);
+      assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
+      assert.match(gone.reason, /was (?:not found|found neither on origin)/);
+    }
+  }
+  // With nothing in the way, the remote's head and not the older one here.
+  assert.equal(find(git, { branch: "fix/a" }).sha, a);
 });
 
 test("preflightCandidates: a root whose git rev-parse does not start is logged and left to its batch; the rest are checked", (t) => {
@@ -2989,21 +3036,22 @@ test("P2-1 --break-stale-lock: a lock older than the limit is taken from its hol
   assert.deepEqual(breaking.if, { lock: "claimed", holder: "thr_DEAD" }, "broken by CAS on the old holder");
 });
 
-test("P2-1 git timeouts: every fetch and push carries one, and makeGit forwards it", (t) => {
+test("P2-1 git timeouts: every fetch, ls-remote and push carries one, and makeGit forwards it", (t) => {
   const fx = fixture(t);
   const a = fx.branch("fix/a", { "a.txt": "a\n" });
   const real = makeGit(fx.runner);
   const calls = [];
   const git = (args, o) => real(args, o);
   git.try = (args, o = {}) => {
-    if (args[0] === "fetch" || args[0] === "push") calls.push([args[0], o.timeoutMs]);
+    if (["fetch", "ls-remote", "push"].includes(args[0])) calls.push([args[0], o.timeoutMs]);
     return real.try(args, o);
   };
   git.repo = real.repo;
-  const board = new MockBoard([post(101, "fix/a", a)]);
+  const board = new MockBoard([post(101, "fix/a", a), post(102, "fix/gone", "1".repeat(40))]);
   const s = runBatch(opts(fx, { gitTimeoutMs: 4321 }), { ...deps(fx, board), git });
   assert.equal(s.status, "merged");
-  assert.ok(calls.some((c) => c[0] === "push"));
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[102, "missing"]]);
+  for (const cmd of ["push", "ls-remote"]) assert.ok(calls.some((c) => c[0] === cmd), cmd);
   assert.ok(calls.filter((c) => c[0] === "fetch").length >= 3);
   for (const c of calls) assert.equal(c[1], 4321, `${c[0]} without the timeout`);
   const hung = real.try(["-c", "alias.zz=!sleep 5", "zz"], { timeoutMs: 200 });

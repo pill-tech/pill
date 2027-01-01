@@ -1192,18 +1192,25 @@ export function commitTree(git, tree, parents, message) {
 
 /**
  * Fetches `refs/heads/<name>` from the remote into a private ref: { sha },
- * null when the remote did not give it, or { retry: true, reason } when git
- * never answered (askGit), which says nothing about the branch. Not thrown: a
- * slow remote is not to stop the whole batch.
+ * null when the remote has no such branch, or { retry: true, reason } when the
+ * remote never said so. A failed fetch does not: it exits 128 for a branch
+ * that is not there and for a host it cannot reach alike, so `git ls-remote
+ * --exit-code` is asked, which exits 2 for the first alone. Not thrown: a slow
+ * remote is not to stop the whole batch.
  */
 function fetchBranch(git, remote, name, into, timeoutMs) {
+  const args = ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`];
+  const unanswered = (reason) => ({ sha: null, retry: true, reason });
   let res;
   try {
-    res = askGit(git, ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`], { timeoutMs });
+    res = askGit(git, args, { timeoutMs });
   } catch (err) {
-    return { sha: null, retry: true, reason: err.message };
+    return unanswered(err.message);
   }
-  return { sha: res.code === 0 ? revParse(git, into) : null };
+  if (res.code === 0) return { sha: revParse(git, into) };
+  const listed = git.try(["ls-remote", "--exit-code", remote, `refs/heads/${name}`], { timeoutMs });
+  if (listed.code === 2) return { sha: null };
+  return unanswered(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
 }
 
 /** Where a root's branch is fetched to: per lane, so lanes running at once never delete each other's refs. */
@@ -1255,7 +1262,7 @@ function fetchHandoff(git, cand, { hub, lane }) {
  * head. A hub-only root (isHubHandoff) comes from `hub` (CliBoard's
  * fetchHandoff) unless its reviewed commit is here already; that commit, when
  * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
- * or { ok: false, reason, retry? }; `retry` says the hub, or a fetch that git
+ * or { ok: false, reason, retry? }; `retry` says the hub, or a remote that
  * never answered, is why and not the branch, so the root is put back to ready
  * and never ejected.
  */
@@ -3530,6 +3537,7 @@ export function gitTreeFs(git, rev) {
   };
   const blob = (path) => {
     const p = normalize(path);
+    if (p.endsWith("/")) return null; // names a folder, as it does in a checkout, even where a file has that name
     const args = ["cat-file", "blob", `${rev}:${p}`];
     const res = askGit(git, args);
     if (res.code === 0) return res.stdout;
