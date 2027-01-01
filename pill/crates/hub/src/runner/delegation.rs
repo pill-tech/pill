@@ -782,6 +782,20 @@ impl Vars {
         self.set(name, Held::Unknown, false);
     }
 
+    /// The same, and as if it had not been set here, so that only what sets
+    /// it later counts as setting it. Nothing can be told of any where there
+    /// was no room for another: one may have been set and not remembered.
+    fn undo(&mut self, name: &str) {
+        self.dim = true;
+        if self.held.contains_key(name) {
+            if self.full() {
+                self.lose();
+            } else {
+                Rc::make_mut(&mut self.held).remove(name);
+            }
+        }
+    }
+
     fn forget_all(&mut self) {
         self.dim = true;
         if self.held.values().any(|held| matches!(held, Held::Is(_))) {
@@ -1294,8 +1308,10 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum In {
         /// Commands, and where in `heredocs` those begin that their next
-        /// line is the body of: not one waiting outside a `$(…)`.
-        Parens(usize),
+        /// line is the body of: not one waiting outside a `$(…)`. `own`:
+        /// a `$(…)` or `<(…)`, past whose end none of its own waits, as one
+        /// of a plain subshell's does.
+        Parens { from: usize, own: bool },
         /// `((…))`, where `<<` shifts and `#` is a base.
         Sum,
         Quotes,
@@ -1307,6 +1323,8 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
     let mut heredocs: Vec<(Vec<char>, bool)> = Vec::new();
     // Whether a word, or a comment, may begin here.
     let mut begins = false;
+    // How many characters `quotes_in_braces` has looked ahead through.
+    let mut looked = 0;
     let mut at = open;
     while let Some(&c) = chars.get(at) {
         let next = chars.get(at + 1).copied();
@@ -1322,12 +1340,12 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
                 within.pop();
             }
             '$' if next == Some('(') => {
-                within.push(if chars.get(at + 2) == Some(&'(') { In::Sum } else { In::Parens(heredocs.len()) });
+                within.push(if chars.get(at + 2) == Some(&'(') { In::Sum } else { In::Parens { from: heredocs.len(), own: true } });
                 begins = true;
                 at += 1;
             }
             '$' if next == Some('{') => {
-                within.push(In::Braces { plain: now == Some(In::Quotes) && !quotes_in_braces(&chars[at + 2..]) });
+                within.push(In::Braces { plain: matches!(now, Some(In::Quotes | In::Braces { plain: true })) && !quotes_in_braces(&chars[at + 2..], &mut looked) });
                 at += 1;
             }
             _ if now == Some(In::Quotes) => {}
@@ -1349,22 +1367,24 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
                 within.push(match now {
                     Some(In::Sum) => In::Sum,
                     _ if next == Some('(') || before == Some('(') => In::Sum,
-                    Some(In::Parens(from)) if !matches!(before, Some('<' | '>')) => In::Parens(from),
-                    _ => In::Parens(heredocs.len()),
+                    Some(In::Parens { from, .. }) if !matches!(before, Some('<' | '>')) => In::Parens { from, own: false },
+                    _ => In::Parens { from: heredocs.len(), own: true },
                 });
             }
             ')' => {
-                within.pop();
+                if let Some(In::Parens { from, own: true }) = within.pop() {
+                    heredocs.truncate(from);
+                }
                 if within.is_empty() {
                     return Some(at + 1);
                 }
             }
-            '#' if began && matches!(now, Some(In::Parens(_))) => {
+            '#' if began && matches!(now, Some(In::Parens { .. })) => {
                 // To the end of its line, which is read next.
                 at += chars[at..].iter().position(|&c| c == '\n')?;
                 continue;
             }
-            '<' if matches!(now, Some(In::Parens(_))) && next == Some('<') => {
+            '<' if matches!(now, Some(In::Parens { .. })) && next == Some('<') => {
                 at += 2;
                 if chars.get(at) == Some(&'<') {
                     at += 1;
@@ -1372,7 +1392,13 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
                 }
                 let strip = chars.get(at) == Some(&'-');
                 at += usize::from(strip);
-                at += chars[at..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+                loop {
+                    at += match chars.get(at..at + 2) {
+                        Some([' ' | '\t', _]) => 1,
+                        Some(['\\', '\n']) => 2,
+                        _ => break,
+                    };
+                }
                 let from = at;
                 let delimiter = delimiter(chars, &mut at)?;
                 if at > from {
@@ -1382,7 +1408,7 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
             }
             '\n' => {
                 at += 1;
-                let Some(In::Parens(from)) = now else { continue };
+                let Some(In::Parens { from, .. }) = now else { continue };
                 for (delimiter, strip) in heredocs.drain(from..) {
                     loop {
                         let line = chars.get(at..)?;
@@ -1411,28 +1437,88 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
 }
 
 /// Whether a `'` quotes in the `${…}` that `inner` begins, itself within
-/// double quotes: in a pattern (`${f%'"'}`), not in a word given in its
-/// place (`${f:-it's}`).
-fn quotes_in_braces(inner: &[char]) -> bool {
-    let named = name_len(inner.iter().copied());
-    let said = inner[named..].iter().find(|c| **c != ':');
+/// double quotes: in a pattern (`${f%'"'}`), not in a word given in place
+/// of a variable (`${f:-it's}`), of what one names (`${!f:-…}`), of one of
+/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`). `looked`
+/// counts what is looked through for where an index ends: past the length of
+/// `inner`, none is, so many in others are still read in linear time.
+fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
+    let mut at = name_len(inner.iter().copied());
+    if at == 0 {
+        at = match inner.first() {
+            Some('!') => 1 + name_len(inner[1..].iter().copied()),
+            Some('@' | '*' | '#' | '?' | '-' | '$') => 1,
+            _ => 0,
+        };
+    }
+    if inner.get(at) == Some(&'[') {
+        if *looked > inner.len() {
+            return true;
+        }
+        let mut open = 0usize;
+        let end = inner[at..].iter().position(|c| {
+            match c {
+                '[' => open += 1,
+                ']' => open -= 1,
+                _ => {}
+            }
+            open == 0
+        });
+        *looked += end.unwrap_or(inner.len() - at);
+        let Some(end) = end else { return true };
+        at += end + 1;
+    }
+    let said = inner[at..].iter().find(|c| **c != ':');
     !matches!(said, Some('-' | '=' | '+' | '?'))
 }
 
 /// The here-document's delimiter at `at`, its quotes taken off, and past it;
-/// None where one of those never closes.
+/// None where one of those never closes, or a `$'…'` holds an escape for
+/// another character than the one it names. A line that goes on is as if it
+/// had not ended.
 fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
     let mut said = Vec::new();
     while let Some(&c) = chars.get(*at).filter(|c| !c.is_whitespace() && !";&|<>()".contains(**c)) {
         *at += 1;
         match c {
-            '\'' | '"' => {
+            '\'' => {
                 let quoted = chars[*at..].iter().position(|&end| end == c)?;
                 said.extend(&chars[*at..*at + quoted]);
                 *at += quoted + 1;
             }
+            '"' => loop {
+                let (c, next) = (*chars.get(*at)?, chars.get(*at + 1));
+                *at += 1;
+                match (c, next) {
+                    ('"', _) => break,
+                    ('\\', Some(&next @ ('"' | '\\' | '$' | '`' | '\n'))) => {
+                        said.extend(Some(next).filter(|next| *next != '\n'));
+                        *at += 1;
+                    }
+                    _ => said.push(c),
+                }
+            },
+            '$' if chars.get(*at) == Some(&'\'') => {
+                *at += 1;
+                loop {
+                    let c = *chars.get(*at)?;
+                    *at += 1;
+                    match c {
+                        '\'' => break,
+                        '\\' => {
+                            said.push(match *chars.get(*at)? {
+                                't' => '\t',
+                                next if next.is_ascii_alphanumeric() => return None,
+                                next => next,
+                            });
+                            *at += 1;
+                        }
+                        _ => said.push(c),
+                    }
+                }
+            }
             '\\' => {
-                said.extend(chars.get(*at));
+                said.extend(chars.get(*at).filter(|next| **next != '\n'));
                 *at += 1;
             }
             _ => said.push(c),
@@ -1607,16 +1693,24 @@ struct Frame {
     /// Of a function's body: what it sets.
     body: Option<Box<Body>>,
     /// Where in [`Shell::open`] the body of the function this is in stands,
-    /// if no subshell is between; and whether it is in a function at all.
+    /// if it is in one; and whether a subshell is between.
     function: Option<usize>,
-    within: bool,
+    apart: bool,
+    /// How many of that function's own variables it was entered with
+    /// ([`Body::made`]).
+    made: usize,
 }
 
 /// What a function's body sets beside the variables known in it.
 #[derive(Default)]
 struct Body {
-    /// Its own (`local`), gone when it ends.
+    /// Its own here (`local`), gone when it ends, and in the order made:
+    /// one made only on some runs, or maybe in a shell of its own, is its
+    /// own until what made it so ends ([`Shell::unsure`]).
     locals: HashSet<String>,
+    made: Vec<String>,
+    /// Those no longer so, which may still be its own.
+    unsure: HashSet<String>,
     /// Its caller's, set before one of its own took the name.
     outer: Vec<String>,
     /// Any (`eval`, `source`).
@@ -1651,8 +1745,9 @@ impl Shell {
             Kind::Group => !defined && (before.may() || around.is_some_and(|frame| frame.maybe)),
             Kind::Block | Kind::Case { .. } => true,
         };
-        let function = if defined { Some(self.open.len()) } else { around.filter(|_| kind != Kind::Subshell).and_then(|frame| frame.function) };
-        let within = defined || around.is_some_and(|frame| frame.within);
+        let function = if defined { Some(self.open.len()) } else { around.and_then(|frame| frame.function) };
+        let apart = !defined && (kind == Kind::Subshell || around.is_some_and(|frame| frame.apart));
+        let made = if defined { 0 } else { self.function().map_or(0, |body| body.made.len()) };
         if kind == Kind::Subshell {
             self.subshells += 1;
             if entered.is_none() {
@@ -1664,12 +1759,19 @@ impl Shell {
             // Read where it is made; run where it is called.
             self.vars = self.vars.unknown_within();
         }
-        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, within });
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made });
     }
 
     /// Leaves what was opened last, `after` standing after it: the folder
     /// and variables it was entered with, which its redirects are read by.
     fn leave(&mut self, after: Sep) -> Option<(Option<Rc<str>>, Vars)> {
+        // Its caller's variables are as they were past a subshell, and past
+        // what runs apart, whatever was its own in there.
+        let apart = self.kind() == Some(Kind::Subshell) || after.apart();
+        let made = match self.open.last()? {
+            frame if frame.body.is_none() && (apart || frame.maybe || frame.piped) => self.unsure(),
+            _ => Vec::new(),
+        };
         let frame = self.open.pop()?;
         let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, self.vars.unknown_within()));
         let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
@@ -1697,6 +1799,9 @@ impl Shell {
             vars.doubt(&self.vars);
             (self.cwd, self.vars) = (folder, vars);
         }
+        if !apart {
+            made.iter().for_each(|name| self.vars.undo(name));
+        }
         Some(entered)
     }
 
@@ -1713,24 +1818,52 @@ impl Shell {
         }
     }
 
-    /// The body of the function being read, in this subshell.
-    fn body(&mut self) -> Option<&mut Body> {
+    /// The body of the function being read, in this subshell or around it.
+    fn function(&mut self) -> Option<&mut Body> {
         let at = self.open.last()?.function?;
         self.open.get_mut(at)?.body.as_deref_mut()
+    }
+
+    /// The same, in this subshell.
+    fn body(&mut self) -> Option<&mut Body> {
+        if self.open.last()?.apart {
+            return None;
+        }
+        self.function()
+    }
+
+    /// The function's own variables made in what was opened last, which are
+    /// not surely its own past here: what sets one then may set its caller's.
+    fn unsure(&mut self) -> Vec<String> {
+        let from = self.open.last().map_or(0, |frame| frame.made);
+        let Some(body) = self.function().filter(|body| body.made.len() > from) else { return Vec::new() };
+        let made = body.made.split_off(from);
+        for name in &made {
+            body.locals.remove(name);
+            body.unsure.insert(name.clone());
+        }
+        made
+    }
+
+    /// An `else`, `elif` or arm of a `case`: what was made the function's own
+    /// in the one before is not in this one.
+    fn arm(&mut self) {
+        self.unsure().iter().for_each(|name| self.vars.undo(name));
     }
 
     /// `export`, `declare`, `typeset`, `local` or `readonly`, given `args`
     /// unexpanded: a plain value is taken as an assignment's is, all of them
     /// read before any is set; one the shell changes (`-l`, `-i`, `-n`…) is
-    /// never known.
-    fn declare(&mut self, name: &str, args: &[String], holds: bool, maybe: bool, spent: &mut usize) {
+    /// never known. `sure`: it runs, and in this shell, whenever what it
+    /// stands in does.
+    fn declare(&mut self, name: &str, args: &[String], holds: bool, sure: bool, maybe: bool, spent: &mut usize) {
         let flags = args.iter().take_while(|arg| arg.starts_with(['-', '+'])).count();
         let (flags, args) = args.split_at(flags);
         let has = |flag: char| flags.iter().any(|arg| arg.contains(flag));
         let plain = flags.iter().flat_map(|arg| arg.chars()).all(|c| "-+xrgtpf".contains(c) || (name == "export" && c == 'n'));
         let shows = has('p') || has('f') || has('F');
-        let within = self.open.last().is_some_and(|frame| frame.within);
-        let own = name == "local" || (matches!(name, "declare" | "typeset") && within && !has('g'));
+        let within = self.open.last().is_some_and(|frame| frame.function.is_some());
+        let own = !has('g') && (name == "local" || (matches!(name, "declare" | "typeset") && within));
         if !plain && has('n') {
             // Another name for a variable: setting it sets that one.
             self.vars.forget_all();
@@ -1744,17 +1877,20 @@ impl Shell {
             .collect();
         for (name, held) in given {
             // `-g` past one of its own: bash sets its caller's, zsh its own.
-            let past = has('g') && self.body().is_some_and(|body| body.locals.contains(name) && {
-                body.outer.push(name.to_owned());
-                true
-            });
+            // `local -g` is bash's alone.
+            let past = has('g') && (name == "local" || self.function().is_some_and(|body| body.locals.contains(name) || body.unsure.contains(name)));
+            let mut outer = past;
+            let mut made = false;
             if own {
                 let had = self.vars.has(name);
-                if let Some(body) = self.body() {
-                    if body.locals.insert(name.to_owned()) && had {
-                        body.outer.push(name.to_owned());
-                    }
+                if let Some(body) = self.function().filter(|body| !body.locals.contains(name)) {
+                    body.locals.insert(name.to_owned());
+                    body.made.push(name.to_owned());
+                    (outer, made) = (had, true);
                 }
+            }
+            if let Some(body) = self.body().filter(|_| outer) {
+                body.outer.push(name.to_owned());
             }
             match held {
                 _ if !plain => self.vars.never(name),
@@ -1763,6 +1899,12 @@ impl Shell {
                 Some(held) if holds && (within || !own) => self.vars.set(name, held, maybe),
                 None if !own => {}
                 _ => self.vars.forget(name),
+            }
+            if let Some(body) = self.function().filter(|_| made && !sure) {
+                body.made.pop();
+                body.locals.remove(name);
+                body.unsure.insert(name.to_owned());
+                self.vars.undo(name);
             }
         }
     }
@@ -1781,6 +1923,7 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
                 written_by_one(&simple, &mut shell, depth, out);
                 if let (Sep::Arm, Some(Frame { kind: Kind::Case { pattern }, .. })) = (simple.after, shell.open.last_mut()) {
                     *pattern = true;
+                    shell.arm();
                 }
             }
         }
@@ -1801,6 +1944,9 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
     let mut at = 0;
     while let Some(word) = words.get(at) {
         let kind = shell.kind();
+        if matches!(word.as_str(), "else" | "elif") && kind == Some(Kind::Block) {
+            shell.arm();
+        }
         match word.as_str() {
             "then" | "do" | "else" | "elif" | "!" | "time" => {}
             "{" => shell.enter(Kind::Group, std::mem::take(&mut before)),
@@ -1858,7 +2004,7 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
     let name = program(first);
     let cwd = shell.cwd.clone();
     match name {
-        "export" | "declare" | "typeset" | "local" | "readonly" if !outside => shell.declare(name, &said[at + 1..], holds, maybe, &mut out.expanded),
+        "export" | "declare" | "typeset" | "local" | "readonly" if !outside => shell.declare(name, &said[at + 1..], holds, holds && !before.may(), maybe, &mut out.expanded),
         "for" | "select" => args.iter().take(1).for_each(|name| shell.vars.forget(name)),
         "read" | "mapfile" | "readarray" | "getopts" | "unset" if !outside => args.iter().filter(|arg| is_name(arg)).for_each(|name| shell.vars.forget(name)),
         "printf" if !outside => args.windows(2).filter(|pair| pair[0] == "-v").for_each(|pair| shell.vars.forget(&pair[1])),
