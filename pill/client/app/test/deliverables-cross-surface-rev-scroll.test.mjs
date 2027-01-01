@@ -184,8 +184,19 @@ describe("the wiring, read from the source", () => {
     assert.match(thread, /if \(!\(await mayLeaveBeside\(props\.id\)\)\) return;\s*keepForBack\(props\.id, readingNow\(\),/);
     // At its end, nothing is kept: Back opens it at its end, as before.
     assert.match(thread, /const readingNow = \(\): Reading \| null => \{\s*const el = scroller;\s*if \(!el \|\| follow\.stuck/);
-    // The scroll the restore writes is the list's, never the reader's.
-    assert.match(thread, /follow\.noteTop\(scroller!\.scrollTop\);/);
+    // The scroll the restore writes is the list's, never the reader's: each write in `toReading` is told to the follow at
+    // once, and so are the walk's (the list's own, by `onAdjust`) and the hold's.
+    const restore = thread.slice(thread.indexOf("const toReading = async"), thread.indexOf("const piecesHold = "));
+    assert.equal(restore.match(/\.scrollTop = /g)?.length, 2, "the turn gone, and the turn there");
+    assert.equal(restore.match(/(\w+)\.scrollTop = r\.top;\s*follow\.noteTop\(\1\.scrollTop\);/g)?.length, 2);
+    assert.match(restore, /await walkTo\(i, r\.key, live, \(\) => r\.offset\)[\s\S]*holdAt\(at, \(\) => r\.offset\)/);
+    const walk = thread.slice(thread.indexOf("const walkTo = "), thread.indexOf("const readingNow = "));
+    assert.doesNotMatch(walk, /\.scrollTop = /);
+    assert.match(walk, /list\.bring\(/);
+    assert.match(thread, /onAdjust: follow\.noteTop,/);
+    const hold = thread.slice(thread.indexOf("const holdAt = "), thread.indexOf("const walkTo = "));
+    assert.equal(hold.match(/\.scrollTop = /g)?.length, 1);
+    assert.match(hold, /scroller\.scrollTop = was \+ off;[\s\S]*?break;\s*follow\.noteTop\(scroller\.scrollTop\);/);
   });
 
   test("#31183: the reading is for Back alone; leaving Expanded any other way drops it (Review 1 Minor 1)", () => {
