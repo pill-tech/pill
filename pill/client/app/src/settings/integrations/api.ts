@@ -814,30 +814,45 @@ export function usePlugins(): () => PluginRow[] {
 const ONLY_PLUGINS = "plugins";
 
 /**
- * The member's own plugins read alone, for what draws no built-in (an action line's icon): one read for the app's life,
- * asked again on a new line until one lands. Nothing once the catalog is shown: it says them too, and newer. A hub from
- * before answers in full, and its plugins are read from that.
+ * The member's own plugins read alone, for what draws no built-in (an action line's icon): one read for any number of
+ * them, and again on each new line (one still out may never be answered, and a plugin may have been added elsewhere
+ * meanwhile), the last answer shown until then. Nothing once the catalog is shown: it says them too, and newer. Another
+ * hub's are none of this one's: forgotten on a switch, and read on its line. A hub from before answers in full, and its
+ * plugins are read from that.
  */
 const pluginsState = shared(() => {
   const [alone, setAlone] = createSignal<PluginRow[] | null>(null, { ownedWrite: true });
   let wanted = false;
   let inFlight = false;
-  const load = (): void => {
-    wanted = true;
-    if (inFlight || untrack(() => alone() ?? catalogState().answer())) return;
+  // The newest read's number: what an older one answers, or one of another hub, is dropped.
+  let seq = 0;
+  const fetchNow = (): void => {
     inFlight = true;
+    const mine = ++seq;
     void ask<unknown>("integration.catalog", { only: ONLY_PLUGINS }).then((a) => {
+      if (mine !== seq) return;
       inFlight = false;
       if (a.ok) setAlone(readCatalogAnswer(a.output).plugins);
     });
   };
+  const load = (): void => {
+    wanted = true;
+    if (inFlight || untrack(() => alone() ?? catalogState().answer())) return;
+    fetchNow();
+  };
+  onHubSwitch(() => {
+    seq++;
+    inFlight = false;
+    setAlone(null);
+  });
   let lastLine: number | undefined;
   createEffect(
     () => link(),
     (line) => {
       const newLine = lastLine !== undefined && line !== lastLine;
       lastLine = line;
-      if (newLine && wanted) load();
+      // Past a read still out and past what is kept: both are of the line that went.
+      if (newLine && wanted && !untrack(() => catalogState().answer())) fetchNow();
     },
   );
   return { alone, load };

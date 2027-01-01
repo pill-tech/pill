@@ -841,7 +841,12 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   const integrations = integrationRows();
   const requests = createMemo(() => inboxRequests(integrations.requests(), where));
   // Read once a request is listed: an Inbox with none asks the hub for no manifest.
-  const catalog = createMemo(() => (requests().length ? useCatalog() : null));
+  createEffect(
+    () => requests().length > 0,
+    (some) => {
+      if (some) useCatalog();
+    },
+  );
   const machines = useMachines();
 
   // The list in view: the desktop's or the phone's, and a crossing of 600px swaps one for the other, so what
@@ -878,7 +883,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     approve: (keys) => {
       const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
       const answered = keys.map((k) => askAt().get(k)).filter((a) => a !== undefined);
-      if (granted.length) void answerRequests(granted, { catalog: () => catalog()?.() ?? [], rows: integrations, machines, projects: m.projects }, answered.length > 0);
+      if (granted.length) void answerRequests(granted, { catalog: () => useCatalog()(), rows: integrations, machines, projects: m.projects }, answered.length > 0);
       if (answered.length) void answerRows(answered);
       // Several taken together never leave the list, though only one of them is an ask (a yes to a proposed project goes
       // on into its setup: `answerRows`).

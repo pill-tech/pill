@@ -678,7 +678,7 @@ async function liveCatalog() {
   // Each read answered as the hub does: `only: "node_capabilities"` with that alone, else the whole catalog (`raw`: as given).
   globalThis.__wire.answers["integration.catalog"] = (args = {}) =>
     new Promise((ok, no) => out.push({ args, ok: (caps) => ok(args.only ? { only: args.only, node_capabilities: caps } : { entries: [], node_capabilities: caps }), raw: (v) => ok(v), no: () => no(new Error("the line dropped")) }));
-  const F = await load("settings/integrations/api", {
+  const [F, H] = await loadMany(["settings/integrations/api", "shell/hubSwitch"], {
     ...STUBS,
     "solid-js": `import { createEffect, createMemo, createSignal, untrack } from ${JSON.stringify(SOLID)};`,
     "../shared": `import { createRoot } from ${JSON.stringify(SOLID)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
@@ -692,13 +692,16 @@ async function liveCatalog() {
   const reads = () => globalThis.__wire.sent.filter((x) => x.name === "integration.catalog").length;
   const asked = () => globalThis.__wire.sent.filter((x) => x.name === "integration.catalog").map((x) => (x.args?.only ? "caps" : "full"));
   const up = (nodes) => setHealth({ places: Object.entries(nodes).map(([id, on]) => ({ kind: "node", id, up: on })) });
-  return { F, out, settle, reads, asked, bump: () => setLink((n) => n + 1), up };
+  return { F, out, settle, reads, asked, bump: () => setLink((n) => n + 1), up, hubSwitched: H.hubSwitched };
 }
 const caps = (online, sandboxes) => ({ nod_mac: { sandboxes_integrations: sandboxes, online, os: "macos", profiles_v2: true } });
 
-test("the plugins alone: one read, never the whole catalog, asked again on a new line until one lands", async () => {
+const sentOnly = () => globalThis.__wire.sent.filter((x) => x.name === "integration.catalog").map((x) => x.args?.only ?? "full");
+const pluginsOf = (...ids) => ({ only: "plugins", plugins: ids.map((id) => ({ id, name: id, state: "ok" })) });
+
+test("the plugins alone: one read, never the whole catalog, asked again on each new line until the catalog is shown", async () => {
   const c = await liveCatalog();
-  const sent = () => globalThis.__wire.sent.filter((x) => x.name === "integration.catalog").map((x) => x.args?.only ?? "full");
+  const sent = sentOnly;
   const mine = { id: "com.example.mine", name: "Mine", state: "ok" };
   const rows = c.F.usePluginsAlone();
   c.F.usePluginsAlone();
@@ -713,17 +716,77 @@ test("the plugins alone: one read, never the whole catalog, asked again on a new
   c.out[1].raw({ only: "plugins", plugins: [mine] });
   await c.settle();
   assert.deepEqual(rows().map((p) => p.id), [mine.id]);
-  c.bump();
   c.F.usePluginsAlone();
   await c.settle();
   assert.equal(sent().length, 2, "kept");
+  c.bump();
+  await c.settle();
+  assert.deepEqual(sent(), ["plugins", "plugins", "plugins"], "asked again on a new line: one may have been added meanwhile");
+  assert.deepEqual(rows().map((p) => p.id), [mine.id], "the last answer shown until then");
+  c.out[2].no();
+  await c.settle();
+  assert.deepEqual(rows().map((p) => p.id), [mine.id], "and after a read that failed");
   // The whole catalog, once a screen wants it, is asked in full all the same, and is newer.
   c.F.useCatalog();
   await c.settle();
-  assert.deepEqual(sent(), ["plugins", "plugins", "full"]);
-  c.out[2].raw({ entries: [], plugins: [mine, { ...mine, id: "com.example.next" }], node_capabilities: {} });
+  assert.deepEqual(sent(), ["plugins", "plugins", "plugins", "full"]);
+  c.out[3].raw({ entries: [], plugins: [mine, { ...mine, id: "com.example.next" }], node_capabilities: {} });
   await c.settle();
   assert.equal(rows().length, 2);
+  c.bump();
+  await c.settle();
+  assert.equal(sent().filter((only) => only === "plugins").length, 3, "the catalog says them from here");
+});
+
+test("the plugins alone: a read never answered holds no later line up, and its late answer is dropped", async () => {
+  const c = await liveCatalog();
+  const rows = c.F.usePluginsAlone();
+  await c.settle();
+  c.bump();
+  await c.settle();
+  assert.deepEqual(sentOnly(), ["plugins", "plugins"], "the first still out");
+  // The older one fails: the newer is still out, so a screen opened now asks nothing more.
+  c.bump();
+  await c.settle();
+  c.out[0].no();
+  await c.settle();
+  c.F.usePluginsAlone();
+  await c.settle();
+  assert.equal(sentOnly().length, 3);
+  c.out[2].raw(pluginsOf("com.example.new"));
+  await c.settle();
+  c.out[1].raw(pluginsOf("com.example.old"));
+  await c.settle();
+  assert.deepEqual(rows().map((p) => p.id), ["com.example.new"], "an older answer never replaces a newer one");
+});
+
+test("the plugins alone: another hub's are forgotten on a switch, one still on its way included, and read on its line", async () => {
+  const c = await liveCatalog();
+  const rows = c.F.usePluginsAlone();
+  await c.settle();
+  c.out[0].raw(pluginsOf("com.example.first"));
+  await c.settle();
+  c.bump();
+  await c.settle();
+  assert.equal(rows().length, 1);
+  c.hubSwitched();
+  await c.settle();
+  assert.deepEqual(rows(), [], "none of the last hub's");
+  c.out[1].raw(pluginsOf("com.example.first"));
+  await c.settle();
+  assert.deepEqual(rows(), [], "nor by an answer that was on its way");
+  c.bump();
+  await c.settle();
+  assert.equal(sentOnly().length, 3);
+  c.out[2].raw(pluginsOf("com.example.second"));
+  await c.settle();
+  assert.deepEqual(rows().map((p) => p.id), ["com.example.second"]);
+  // Said on a line already open: a screen that opens asks it.
+  c.hubSwitched();
+  await c.settle();
+  c.F.usePluginsAlone();
+  await c.settle();
+  assert.equal(sentOnly().length, 4);
 });
 
 test("the plugins alone, of a hub from before: its whole answer's are read, and nothing asked once the catalog is shown", async () => {
