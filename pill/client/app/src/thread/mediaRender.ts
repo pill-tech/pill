@@ -5,7 +5,7 @@
 // makes, a Deliverable or a Working asset. A render whose cost asks first waits in Pre-flight for Approve or Cancel;
 // a working asset is kept off the Deliverables menu until the agent promotes it (`deliverable_promote`).
 
-import type { TrayItem } from "./blocks";
+import type { StepsPast, TrayItem } from "./blocks";
 import { plainWords, toolFailureWords } from "../shell/refusals";
 import { bareToolId } from "./toolId";
 import { t } from "../i18n/t";
@@ -320,10 +320,16 @@ export function ledger(j: Pick<MediaRenderJob, "provider" | "cost_estimate" | "o
 const RAW_ID = /\b[a-z]{2,5}_[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
 /**
- * A web address, said as `a link` on a screen: a provider's output link is long and may be signed. Its code marks go
- * with it; a bracket, quote or full stop after it is the sentence's.
+ * An address of any scheme (`https://…`, `wss://…`, `s3://…`), said as `a link` on a screen: a provider's output link is
+ * long and may be signed. Its code marks go with it; a bracket, quote or full stop after it is the sentence's.
  */
-const LINKISH = /(`?)https?:\/\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
+const LINKISH = /(`?)[a-z][a-z0-9+.-]{0,31}:\/\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
+/**
+ * An address with no scheme that carries a query or a fragment of named values (`storage.googleapis.com/b/o?sig=…`,
+ * `bucket/out.png?token=…`), a link too: whatever the values are called, one may be its signature. A bare host
+ * (`api.replicate.com`) is not, and a path on a machine, or a word inside one, is PATHISH's.
+ */
+const QUERYISH = /(`?)(?<![\w.]|[/\\][^\s"'`(),;=]*)(?=[^\s"'`()<>?#,;=\\]*[./])[\w[][^\s"'`()<>?#,;=\\]*[?#][^\s=]*=(?:\S*[^\s)\].,;:!?"'`}>])?\1/gi;
 /** A path on a machine (`/Users/…`, `~/…`, `./…`, `C:\\…`), said as `a file` on a screen. */
 const PATHISH = /(^|[\s("'`=])((?:~|\.{1,2})?\/[^\s,;)"'`]+|[A-Za-z]:\\[^\s,;)"'`]+)/g;
 /** A provider's version hash (Replicate's 64 hex, a git sha): never said. */
@@ -335,6 +341,7 @@ const NAMEISH = /`[^`]*`|\b(?:media_renders?|deliverables?|integrations?)[._][a-
 export function scrubPaths(text: string | null | undefined): string {
   return String(text ?? "")
     .replace(LINKISH, "a link")
+    .replace(QUERYISH, "a link")
     .replace(PATHISH, "$1a file")
     .replace(HASHISH, "")
     .replace(/\s+/g, " ")
@@ -536,11 +543,13 @@ export function touchesRender(item: { kind: string; toolId?: string; text?: stri
 
 /**
  * How many of an action's render calls have settled: its own once it returned, and a Code Mode script's inner ones as
- * each returns (`settledWrites`, for renders), so a render's card turns while the script, or its turn, still runs.
+ * each returns (`settledWrites`, for renders), so a render's card turns while the script, or its turn, still runs. The
+ * line of a script's steps past its trace counts them all where the script called a render tool (`past`).
  */
-export function settledRenders(item: { kind: string; state?: string; toolId?: string; innerTools?: readonly string[]; innerCalls?: ReadonlyArray<{ toolId: string; ok?: boolean }> }): number {
+export function settledRenders(item: { kind: string; state?: string; toolId?: string; innerTools?: readonly string[]; innerCalls?: ReadonlyArray<{ toolId: string; ok?: boolean }>; past?: StepsPast }): number {
   if (item.kind !== "action") return 0;
   const isRender = (id: string) => RENDER_TOOL.test(bareToolId(id));
+  if (item.past) return item.past.tools.some(isRender) ? item.past.settled : 0;
   const calls = item.innerCalls?.filter((c) => isRender(c.toolId)) ?? [];
   if (!touchesRender(item) && !calls.length && !item.innerTools?.some(isRender)) return 0;
   return calls.filter((c) => c.ok !== undefined).length + (item.state !== "running" ? 1 : 0);

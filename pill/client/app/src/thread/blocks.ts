@@ -46,6 +46,16 @@ export function filesOf(kept: unknown, recovered: SentFile[]): SentFile[] {
   return out;
 }
 
+/**
+ * A script's steps past those its entry keeps, for what a thread reads again as its calls return (`settledWrites`,
+ * `settledRenders`). Which tool each was is not said, only every tool the script called (`tools`). A step is counted as
+ * it starts, so while the script runs all but the newest are taken as `settled`; its own return counts one more.
+ */
+export interface StepsPast {
+  tools: readonly string[];
+  settled: number;
+}
+
 export interface WorkItem {
   kind: "thought" | "action";
   text: string;
@@ -89,6 +99,8 @@ export interface WorkItem {
    * ("+8 more steps", nothing to open), or 0 for the pictures it showed.
    */
   more?: number;
+  /** On that counted line, where the script's entry names its tools: how far those steps have come. */
+  past?: StepsPast;
 }
 
 export { readIntegration };
@@ -1128,7 +1140,11 @@ function scriptSteps(item: WorkItem): WorkItem[] {
     out.push(pics);
   }
   // Counted, never dropped in silence. It runs while the script does: the newest steps are among these.
-  if (item.innerPast) out.push({ kind: "action", text: moreStepsWords(item.innerPast), state: running ? "running" : "done", key: `${item.key}~more`, at: item.at, end: item.end, category: "other", more: item.innerPast });
+  if (item.innerPast) {
+    const more: WorkItem = { kind: "action", text: moreStepsWords(item.innerPast), state: running ? "running" : "done", key: `${item.key}~more`, at: item.at, end: item.end, category: "other", more: item.innerPast };
+    if (item.innerTools?.length) more.past = { tools: item.innerTools, settled: running ? item.innerPast - 1 : item.innerPast + 1 };
+    out.push(more);
+  }
   if (failed && !saidFailed) out.push(own("err", "Ran code", "failed", "run"));
   return out;
 }

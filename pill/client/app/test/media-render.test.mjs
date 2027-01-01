@@ -125,6 +125,34 @@ describe("errors and refusals, said plainly", () => {
       ["thread.link timed out", "Provider error"],
       ["api.replicate.com timed out", "api.replicate.com timed out"],
     ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
+    // An address of another scheme, or of none with named values after it, is a link as well (#105025).
+    for (const [error, said] of [
+      ["storage.googleapis.com/b/o?sig=s3cr3t timed out", "A link timed out"],
+      ["storage.googleapis.com/b/o?sig=s3cr3t timed out after 30s", "Timed out · not retried"],
+      ["timeout fetching wss://rt.example.com/stream?sig=s3cr3t", "Timeout fetching a link"],
+      ["failed to fetch s3://s3cr3t/key.png", "Failed to fetch a link"],
+      ["failed to fetch `gs://s3cr3t/key.png`.", "Failed to fetch a link"],
+      ["Output not registered · s3://s3cr3t/key timed out", "Output not registered · a link timed out"],
+      ["clip 3 is at cdn.example.com/3.mp4?token=s3cr3t · Output not registered · no such file", "Clip 3 is at a link · Output not registered · no such file"],
+    ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
+    for (const [text, said] of [
+      ["GET (storage.googleapis.com/b/o?X-Goog-Signature=s3cr3t&x=a,b), then stopped", "GET (a link), then stopped"],
+      ["url=`cdn.example.com/a.png?token=s3cr3t`.", "url=a link."],
+      ["at localhost:9000/b/o?X-Amz-Signature=s3cr3t", "at a link"],
+      ["at 10.0.0.4:9000/b/o?sig=s3cr3t!", "at a link!"],
+      ["at [::1]:9000/b/o?sig=s3cr3t", "at a link"],
+      ["at sam:s3cr3t@example.com/b?sig=s3cr3t", "at a link"],
+      ["at bucket/out.png?sig=s3cr3t", "at a link"],
+      ["at example.com?sig=s3cr3t", "at a link"],
+      ["at example.com/cb#access_token=s3cr3t", "at a link"],
+      ["下载storage.googleapis.com/b/o?sig=s3cr3t 失败", "下载a link 失败"],
+      // A path on a machine is a file still, whatever follows it.
+      ["/srv/a.b/out.png?sig=s3cr3t gone", "a file gone"],
+      ["~/renders/my.out/a.png?sig=s3cr3t gone", "a file gone"],
+      ["C:\\renders\\a.png?sig=s3cr3t gone", "a file gone"],
+      // Nothing to hide: as it was.
+      ...["api.replicate.com", "localhost:9000 refused", "api.replicate.com/v1 timed out after 30s", "invalid --timeout=30 value", "Is it ready? width=4096", "ratio 16:9, seed=4.5", "Which one? a/b"].map((t) => [t, t]),
+    ]) assert.equal(M.scrubPaths(text), said, text);
     assert.equal(M.stateChip({ state: "failed" }).word, "Failed");
     // Pill's names taken out leave no doubled spaces, empty brackets or a dangling mid-dot.
     assert.equal(M.scrub("Output not registered · `file_path` ( `x` ) failed ·"), "Output not registered · failed");

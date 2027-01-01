@@ -46,6 +46,7 @@ async function loadTsx(rel) {
 const B = await load("thread/blocks", SYNC_FRAMES);
 const C = await load("thread/codeMode");
 const P = await load("thread/deliverablePlacement");
+const M = await load("thread/mediaRender");
 const E = await load("attach/entityIds");
 const R = await loadTsx("settings/integrations/AccessRequestCard");
 const L = await load("thread/actionLanguage");
@@ -784,6 +785,27 @@ test("a script past 32 steps counts the rest on one line, live and settled, and 
   assert.equal(B.moreStepsWords(1), "+1 more step");
   // None past, or a word that is no count: no such line.
   for (const inner_past of [undefined, 0, -3, 1.5, "8", null]) assert.equal(stepsIn(B.read([start(1), traced(2, reads(32), { inner_past }), end(3)])).length, 32, String(inner_past));
+});
+
+test("a script's writes and renders past 32 steps still move what the thread reads again, as each returns (#105025)", () => {
+  const sum = (settled, pieces) => stepsIn(B.read(pieces)).reduce((n, it) => n + settled(it), 0);
+  const at = (settled, tools, inner_past, state = "running") => sum(settled, [start(1), traced(2, reads(32), { inner_tools: ["read", ...tools], inner_past }, state)]);
+  for (const [settled, tool] of [[P.settledWrites, "deliverable_register"], [P.settledWrites, "deliverable_promote"], [M.settledRenders, "deliverable_promote"], [M.settledRenders, "media_render_start"], [M.settledRenders, "media_render_update"]]) {
+    const say = `${settled.name} ${tool}`;
+    // Step 33 on its way: nothing settled. Each later step says the one before it returned, the script's end the last.
+    assert.deepEqual([1, 2, 3].map((n) => at(settled, [tool], n)), [0, 1, 2], say);
+    for (const state of ["done", "failed"]) assert.ok(at(settled, [tool], 3, state) > at(settled, [tool], 3), `${say}: ${state}`);
+    // A script that never called one, or whose tools were not said: nothing to read again.
+    for (const state of ["running", "done"]) assert.equal(at(settled, [], 9, state), 0, `${say}: reads only`);
+    assert.equal(sum(settled, [start(1), traced(2, reads(32), { inner_past: 9 }, "running")]), 0, say);
+  }
+  // Counted on top of those its trace holds.
+  const calls = [...reads(31), { id: "p", toolId: "deliverable_promote", label: "Promoted a deliverable", ok: true }];
+  const both = [start(1), traced(2, calls, { inner_tools: ["read", "deliverable_promote"], inner_past: 3 }, "running")];
+  assert.deepEqual([sum(P.settledWrites, both), sum(M.settledRenders, both)], [3, 3]);
+  // The line draws as it did: no tool of its own, so nothing places a card by it.
+  const more = stepsIn(B.read(both)).at(-1);
+  assert.deepEqual([more.key, more.toolId, more.innerTools, P.writesDeliverable(more)], ["b2~more", undefined, undefined, false]);
 });
 
 test("a script past 32 steps that failed still says so, whatever its last kept call came to", () => {

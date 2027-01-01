@@ -4,7 +4,7 @@
 // left out of the flow until that turn comes, and is still a tap away in the thread's More.
 
 import type { DeliverableRecord, ThreadDeliverableRevision } from "../deliverables/types";
-import type { Block, Turn } from "./blocks";
+import type { Block, StepsPast, Turn } from "./blocks";
 import { bareToolId } from "./actionLanguage";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
@@ -83,9 +83,11 @@ export function writesDeliverable(item: { kind: string; toolId?: string; text?: 
 
 /**
  * How many of an action's deliverable writes have settled: its own, once it returned, and a running script's inner
- * writes as each returns. Counted by the thread to read its files again, so a card a script wrote stands at once.
+ * writes as each returns. Counted by the thread to read its files again, so a card a script wrote stands at once. The
+ * line of a script's steps past its trace counts them all where the script called a writing tool (`past`).
  */
-export function settledWrites(item: { kind: string; state?: string; toolId?: string; text?: string; innerTools?: readonly string[]; innerCalls?: ReadonlyArray<{ toolId: string; ok?: boolean }> }): number {
+export function settledWrites(item: { kind: string; state?: string; toolId?: string; text?: string; innerTools?: readonly string[]; innerCalls?: ReadonlyArray<{ toolId: string; ok?: boolean }>; past?: StepsPast }): number {
+  if (item.kind === "action" && item.past) return item.past.tools.some((id) => WRITE_TOOL.test(bareToolId(id))) ? item.past.settled : 0;
   if (!writesDeliverable(item)) return 0;
   const inner = item.innerCalls?.filter((c) => c.ok !== undefined && WRITE_TOOL.test(bareToolId(c.toolId))).length ?? 0;
   return inner + (item.state !== "running" ? 1 : 0);
