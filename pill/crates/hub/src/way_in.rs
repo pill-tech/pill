@@ -14280,6 +14280,7 @@ mod senders {
                         folder: None,
                         effort: None,
                         claim_item: None,
+                        worktree: None,
                         claim_lease_ms: None,
                         expected_holder_role: None,
                         sandbox_image: None,

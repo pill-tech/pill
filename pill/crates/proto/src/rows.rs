@@ -6807,6 +6807,14 @@ pub struct Thread {
     /// edits. None: the node gives it a folder of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// It works in `folder` itself though its role edits: whoever started it
+    /// named that folder as one already its own (`thread.create`'s
+    /// `worktree: false`), so its node makes it no worktree. Set as it is
+    /// created and never after; no fork of it nor thread it starts takes it.
+    /// Read as its node makes it; not heeded for one made in an Isolated VM
+    /// or a cloud sandbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shares_folder: bool,
     /// Its cloud sandbox is being made (`starting`), woken (`waking`) or
     /// given a newer `pill-node` (`updating`) for the turn running now,
     /// before that turn reaches it: said by the hub (`hub.sandbox_status`),

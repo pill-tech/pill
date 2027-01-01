@@ -65,6 +65,64 @@ fn a_thread_names_a_folder_only_within_a_tasks_bounds() {
     w.ok(w.member(), Command::ThreadCreate(in_folder("Elsewhere", Some("/Users/owner/code/other"))));
 }
 
+// --------------------------------------------- a folder already its own
+
+fn itself(title: &str, folder: Option<&str>) -> Command {
+    Command::ThreadCreate(ThreadCreate { worktree: Some(false), ..in_folder(title, folder) })
+}
+
+fn shares(w: &World, thread: &ThreadId) -> bool {
+    w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().shares_folder
+}
+
+/// Whoever starts a thread may say the folder it names is the thread's own
+/// already (`worktree: false`), and the record keeps that. Left out or
+/// `true`, a thread that edits gets a worktree as before, in the same
+/// folder too; and nothing the thread starts takes it.
+#[test]
+fn a_thread_works_in_the_folder_named_for_it_only_when_told_so() {
+    let mut w = World::new();
+    const WT: &str = "/Users/owner/code/site-wt-fix";
+    let site: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(in_folder("The site", Some("/Users/owner/code/site")))));
+    for by in [w.member(), World::agent(&site)] {
+        let own: ThreadId = made(&w.ok(by.clone(), itself("In its worktree", Some(WT))));
+        assert_eq!((folder_of(&w, &own).as_deref(), shares(&w, &own)), (Some(WT), true), "{by:?}");
+        for said in [None, Some(true)] {
+            let other: ThreadId = made(&w.ok(by.clone(), Command::ThreadCreate(ThreadCreate { worktree: said, ..in_folder("Beside it", Some(WT)) })));
+            assert_eq!((folder_of(&w, &other).as_deref(), shares(&w, &other)), (Some(WT), false), "{by:?} {said:?}");
+        }
+        // A helper that takes its folder from it still gets its own worktree.
+        let helper: ThreadId = made(&w.ok(World::agent(&own), Command::ThreadCreate(in_folder("A helper", None))));
+        assert_eq!((folder_of(&w, &helper).as_deref(), shares(&w, &helper)), (Some(WT), false), "{by:?}");
+    }
+}
+
+/// Never in a folder it was not named, nor in its starter's own, however
+/// that is written: two that edit would be in one folder.
+#[test]
+fn a_thread_never_works_in_its_starters_folder_itself() {
+    let mut w = World::new();
+    let site: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(in_folder("The site", Some("/Users/owner/code/site/")))));
+    let loose = w.thread(None, "No folder");
+    let before = w.store.all::<Thread>().unwrap().len();
+    for (by, folder) in [
+        (w.member(), None),
+        (World::agent(&loose), None),
+        (World::agent(&site), None),
+        (World::agent(&site), Some("/Users/owner/code/site/")),
+        (World::agent(&site), Some("/Users/owner/code/site")),
+        (World::agent(&site), Some("/Users/owner/code/./site")),
+    ] {
+        let refused = w.refused(by.clone(), itself("In it", folder));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("`worktree: false`")), "{by:?} {folder:?}: {refused:?}");
+    }
+    // The bounds on what a thread names hold as they do without it.
+    for path in ["/Users/owner/.ssh", "/etc", "/Users/owner"] {
+        w.refused(World::agent(&site), itself("Elsewhere", Some(path)));
+    }
+    assert_eq!(w.store.all::<Thread>().unwrap().len(), before, "a refused thread was made");
+}
+
 // ------------------------------------- a starter's folder and where it runs
 
 const MAC_REPO: &str = "/Volumes/External/pill";

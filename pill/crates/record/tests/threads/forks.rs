@@ -116,6 +116,20 @@ fn a_fork_keeps_its_sources_sandbox_template() {
     assert_eq!(row(&w, &fork_id).sandbox_image.as_deref(), Some("t3os"));
 }
 
+/// A fork of a thread that works in its folder itself gets a worktree of its
+/// own there: the two never edit one folder.
+#[test]
+fn a_fork_never_shares_its_sources_folder() {
+    let sent = Sent::default();
+    let mut w = world(&sent);
+    let create: Command = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "In its worktree", "folder": "/code/site-wt-fix", "worktree": false } })).unwrap();
+    let source: ThreadId = made(&w.ok(w.member(), create));
+    assert!(row(&w, &source).shares_folder);
+    let (fork_id, _) = forked(&mut w, fork(&source, Some(3), None));
+    let fork = row(&w, &fork_id);
+    assert_eq!((fork.folder.as_deref(), fork.shares_folder), (Some("/code/site-wt-fix"), false));
+}
+
 /// A fork is a thread of the member's in its source's project and role, on
 /// its model and harness, under its source as a fork: titled as the source,
 /// marked as a fork (the member's own title when one is given), active, and

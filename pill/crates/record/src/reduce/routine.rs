@@ -6520,6 +6520,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
                 // runs at `standard`.
                 speed: speed.clone(),
                 claim_item: None,
+                worktree: None,
                 claim_lease_ms: None,
                 expected_holder_role: None,
                 sandbox_image: None,

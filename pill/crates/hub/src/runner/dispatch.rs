@@ -4206,8 +4206,9 @@ impl Runner {
             // afresh, and what was said of that failure is let go with it.
             let id = create_frame_id(thread, row.turn.as_ref().map(ToString::to_string).as_deref(), &message.id);
             self.unmade.remove(thread);
-            // Readers share the folder it was started in; a thread that
-            // edits gets a worktree of its own made from it. A thread is
+            // Readers share the folder it was started in, as does one sent
+            // to work in that folder itself; any other thread that edits
+            // gets a worktree of its own made from it. A thread is
             // never made from an imported past session: those are Memory
             // only, searched and read.
             // In a cloud sandbox, a thread works in the sandbox's
@@ -4221,7 +4222,7 @@ impl Runner {
                 title,
                 harness,
                 model: runs.model.clone(),
-                worktree: !in_sandbox && folder.is_some() && !reads_only,
+                worktree: gets_worktree(in_sandbox, isolated.is_some(), folder.is_some(), reads_only, row.shares_folder),
                 folder,
                 ask_before,
                 // And its harness runs read-only on the node.
@@ -8177,6 +8178,18 @@ pub(super) fn made_in(in_sandbox: bool, moved: bool, folder: Option<&String>, wo
         return workspace();
     }
     folder.filter(|_| !moved).cloned()
+}
+
+/// Whether a thread made in a `folder` on a machine gets a git worktree of
+/// its own there: one that edits does, unless it was started to work in the
+/// folder itself ([`Thread::shares_folder`]). Not heeded for one made in an
+/// Isolated VM (`in_vm`): its node shares the folder a thread works in into
+/// the VM, and the person's own git would run what was written from in
+/// there (a checkout's hooks). Asked once, as the thread is made: one moved
+/// into a VM later keeps the folder it has, as a reader's does. None in a
+/// cloud sandbox, which has its own workspace.
+pub(super) fn gets_worktree(in_sandbox: bool, in_vm: bool, folder: bool, reads_only: bool, shares_folder: bool) -> bool {
+    !in_sandbox && folder && !reads_only && (in_vm || !shares_folder)
 }
 
 /// The threads whose own folders in a node's state (`<data>/threads/<id>`)

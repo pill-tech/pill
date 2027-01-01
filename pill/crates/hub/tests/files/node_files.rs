@@ -378,6 +378,7 @@ fn thread_create(project: Option<pill_proto::ProjectId>, title: &str) -> pill_pr
         folder: None,
         effort: None,
         claim_item: None,
+        worktree: None,
         claim_lease_ms: None,
         expected_holder_role: None,
         sandbox_image: None,

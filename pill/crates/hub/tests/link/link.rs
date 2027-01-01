@@ -2831,6 +2831,30 @@ async fn a_helpers_leave_says_whether_its_own_role_only_reads_now() {
     node.close().await;
 }
 
+/// A thread started to work in the folder named for it (`worktree: false`)
+/// is made there with no worktree, though it edits; one started in the same
+/// folder without saying so gets its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_told_its_folder_is_its_own_is_made_with_no_worktree() {
+    let scratch = Scratch::new("own-folder");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    for (more, worktree) in [(json!({ "worktree": false }), false), (json!({}), true), (json!({ "worktree": true }), true)] {
+        let mut args = json!({ "folder": "/work/site-wt-fix" });
+        args.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+        let thread = new_thread(&mut client, "Edits", args);
+        client.done("thread.send", json!({ "thread": thread, "text": "Fix it" }));
+        let tid = thread_id(&thread);
+        let create = node.until("the thread's making", |frame| create_of(frame).filter(|create| create.thread == tid)).await;
+        assert_eq!((create.worktree, create.reads_only, create.folder.as_deref()), (worktree, false, Some("/work/site-wt-fix")), "{more}: {create:?}");
+        node.applied(&create.id).await;
+    }
+    node.close().await;
+}
+
 /// A role that only reads: the node is told so when the thread is made, so
 /// it runs the thread's harness read-only, and the thread gets no worktree.
 /// Each turn says it too, so the role switched off read-only and back

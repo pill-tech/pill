@@ -461,6 +461,7 @@ fn open_setup(ctx: &mut Ctx, project: &ProjectId, setup: ThreadId, metadata: Opt
             effort: None,
             speed: None,
             claim_item: None,
+            worktree: None,
             claim_lease_ms: None,
             expected_holder_role: None,
             sandbox_image: None,

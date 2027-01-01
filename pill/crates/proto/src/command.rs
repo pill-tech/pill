@@ -3797,7 +3797,7 @@ pub struct ThreadCreate {
     pub ask: Option<AskId>,
     #[serde(default)]
     pub role: Option<RoleId>,
-    /// Its model, in place of its role's model, harness and fallbacks.
+    /// In place of its role's model, harness and fallbacks.
     ///
     /// The model for this thread, the member's or its starting thread's
     /// choice. Its role's model, harness and fallbacks then do not apply.
@@ -3813,8 +3813,8 @@ pub struct ThreadCreate {
     // OpenCode or Pi's source: `account`, `pill_router` or `api:<provider>` (kept out of the schema: tool budgets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// One its model offers. Default: its role's, else the Assistant's,
-    /// workspace's or model's own.
+    /// One its model offers. Default: its role's, Assistant's, workspace's or
+    /// model's own.
     ///
     /// The effort its turns ask of its model: one of the model's efforts,
     /// the thread's own. Left out, it has none of its own and each turn
@@ -3856,8 +3856,8 @@ pub struct ThreadCreate {
     pub parent: Option<ThreadParent>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub outcomes: Vec<OutcomeId>,
-    /// One line on what it does (1..=180 chars), registering it at once under
-    /// `title` (then 1..=80 chars).
+    /// What it does, in a line (max 180 chars): registers it at once, by
+    /// `title` (then max 80).
     ///
     /// Registers the new thread in the work registry at once, under its
     /// `title` (then 1..=80 characters): what it does, in 1..=180
@@ -3879,15 +3879,15 @@ pub struct ThreadCreate {
     /// `default`): its provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_image: Option<String>,
-    /// Files and folders it may read on any node (absolute or `~/...`, at
-    /// most 32). Default: its starter's.
+    /// Files or folders it may read on any node (absolute or `~/...`, max
+    /// 32). Default: its starter's.
     ///
     /// The files and folders its task needs (absolute, or under the home
     /// folder; at most 32): it may read them on any connected node through
     /// the hub. Left out, a thread a thread starts takes its starter's.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// Its folder (never a branch), within `paths`' bounds. Left out: its starter's on its starter's machine, else the sandbox's workspace or its own.
+    /// Never a branch; within `paths`' bounds. Left out: its starter's on its starter's machine, else the sandbox's workspace or its own.
     ///
     /// Left out, a thread takes the folder its starter was given, if any,
     /// when it runs on its starter's machine (directly or in that machine's
@@ -3899,11 +3899,23 @@ pub struct ThreadCreate {
     /// names only its own, and only for a thread that runs where it does;
     /// a contact's conversation names none. A folder named must be on the
     /// machine or sandbox the thread runs in, or its turn fails saying so.
-    /// One that edits gets its own git worktree of it; one whose role only
-    /// reads shares it.
+    /// One that edits gets its own git worktree of it, unless `worktree` is
+    /// false; one whose role only reads shares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Claims it, or refuses the create; give its task as `first_message`.
+    /// `false`: edits `folder` itself.
+    ///
+    /// For a folder set apart for the thread already (a worktree made for
+    /// it), or one it was sent only to look at. Needs `folder`, and one
+    /// other than its starter's own: a folder inherited is shared, and a
+    /// thread that edits there gets its own worktree always. It goes to no
+    /// fork of the thread and no thread it starts. Read as the thread is
+    /// made on a machine: one made in an Isolated VM gets its own worktree
+    /// whatever this says, and one in a cloud sandbox works in the
+    /// sandbox's workspace. Left out, or `true`: as `folder` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
+    /// Claims it, or refuses the create; its task: `first_message`.
     ///
     /// One whose `gate` is not empty is refused until its gate ask is
     /// approved or active standing approvals cover every gate on it.

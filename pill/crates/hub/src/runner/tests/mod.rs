@@ -335,6 +335,7 @@ fn hive_role_thread(w: &mut HiveWorld, title: &str, origin: pill_proto::ThreadOr
         folder: None,
         effort: None,
         claim_item: None,
+        worktree: None,
         claim_lease_ms: None,
         expected_holder_role: None,
         sandbox_image: None,
@@ -558,6 +559,7 @@ impl HiveWorld {
             folder: None,
             effort: None,
             claim_item: None,
+            worktree: None,
             claim_lease_ms: None,
             expected_holder_role: None,
             sandbox_image: None,
@@ -773,6 +775,7 @@ fn plain_thread(w: &mut HiveWorld, project: Option<pill_proto::ProjectId>, title
         folder: None,
         effort: None,
         claim_item: None,
+        worktree: None,
         claim_lease_ms: None,
         expected_holder_role: None,
         sandbox_image: None,
@@ -1162,5 +1165,26 @@ fn a_folder_names_the_threads_whose_own_folders_it_is_in() {
     }
     for folder in ["~/work/film", "/data/threads", "/data/threads/not-a-thread/tree", "/data/mythreads/thr_01JD0000000000000000000005"] {
         assert!(super::dispatch::folder_names_threads(folder).is_empty(), "{folder}");
+    }
+}
+
+/// Which threads get a git worktree of their own: those that edit in a
+/// folder on a machine, but for one started to work in the folder itself;
+/// and that never for one made in an Isolated VM.
+#[test]
+fn a_thread_that_edits_gets_a_worktree_unless_its_folder_is_its_own() {
+    use super::dispatch::gets_worktree;
+    for (in_sandbox, in_vm, folder, reads_only, shares_folder, gets) in [
+        (false, false, true, false, false, true),
+        (false, false, true, false, true, false),
+        (false, true, true, false, false, true),
+        (false, true, true, false, true, true),
+        (false, true, true, true, true, false),
+        (false, false, true, true, false, false),
+        (false, false, false, false, false, false),
+        (true, false, true, false, false, false),
+        (true, false, true, false, true, false),
+    ] {
+        assert_eq!(gets_worktree(in_sandbox, in_vm, folder, reads_only, shares_folder), gets, "sandbox {in_sandbox}, VM {in_vm}, folder {folder}, reads only {reads_only}, its own {shares_folder}");
     }
 }

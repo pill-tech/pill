@@ -307,6 +307,7 @@ pub fn new_thread(project: Option<&ProjectId>, title: &str) -> ThreadCreate {
         effort: None,
         speed: None,
         claim_item: None,
+        worktree: None,
         claim_lease_ms: None,
         expected_holder_role: None,
         sandbox_image: None,

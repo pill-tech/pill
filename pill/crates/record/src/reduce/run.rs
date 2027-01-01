@@ -456,6 +456,20 @@ fn create_thread_minted(
         }
         (None, None) => None,
     };
+    // No worktree of its own only in a folder named for it: one it takes
+    // from its starter, left out or named back, is its starter's (and an
+    // isolated starter may name no other, `own_folder_named`, so none it
+    // starts there edits the folder itself).
+    if a.worktree == Some(false) {
+        if a.folder.is_none() {
+            return invalid("`worktree: false` needs `folder`: the one the thread works in itself, already its own");
+        }
+        // By the same path however it is written (`/code/site/`).
+        let starters = caller.as_ref().and_then(Option::as_ref).and_then(|by| by.folder.as_deref());
+        if folder.as_deref().zip(starters).is_some_and(|(ours, theirs)| pill_proto::normal_path(ours) == pill_proto::normal_path(theirs)) {
+            return invalid("`worktree: false` is for a folder set apart for the new thread, and this one is its starter's own: name another, or leave `worktree` out and it gets a worktree of its own");
+        }
+    }
     for outcome in &a.outcomes {
         hub::works_on(ctx, outcome, "starting a thread on it")?;
     }
@@ -960,6 +974,7 @@ fn create_thread_minted(
         turn_unsaid: false,
         versions: Vec::new(),
         folder,
+        shares_folder: a.worktree == Some(false),
         waiting_on: None,
         node_paths: Vec::new(),
         granted_paths,
@@ -1425,6 +1440,7 @@ pub(crate) fn discussion_create(ctx: &mut Ctx, a: &DiscussionCreate) -> R<Output
             folder: None,
             effort: None,
             claim_item: None,
+            worktree: None,
             claim_lease_ms: None,
             expected_holder_role: None,
             sandbox_image: None,
@@ -8275,6 +8291,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_unsaid: false,
         versions: Vec::new(),
         folder: None,
+        shares_folder: false,
         waiting_on: None,
         node_paths: Vec::new(),
         granted_paths: parent.granted_paths.clone(),
@@ -12840,6 +12857,9 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         versions: Vec::new(),
         forked_from_seq: a.upto,
         folder: source.folder.clone(),
+        // Two conversations never edit one folder: a fork gets a worktree of
+        // its own, whatever its source works in.
+        shares_folder: false,
         waiting_on: None,
         node_paths: Vec::new(),
         granted_paths: source.granted_paths.clone(),

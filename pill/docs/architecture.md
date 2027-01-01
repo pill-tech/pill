@@ -594,6 +594,12 @@ worktree and its `pill/<thread>` branch when the thread is removed (an archived 
 them, since it can be brought back). A worktree whose folder went away while its branch stayed
 is made again on that branch.
 
+A thread that edits, started in a folder, gets a worktree of its own there; one whose role only
+reads shares the folder. `thread.create` with `worktree: false` has one that edits work in the
+folder itself. It is for a folder already set apart for that thread, so it must be named and is
+never its starter's. Forks and the threads it starts do not take it, and a thread made in an
+Isolated VM gets its own worktree all the same.
+
 Each place has a limit (`at once`) and a choice when full: queue (the work is held until the
 place has room), go to the next place, or queue for a set time and then go. A provider that queues on its own side reports its position through
 `Room`. A model has a limit too and uses the same queue.

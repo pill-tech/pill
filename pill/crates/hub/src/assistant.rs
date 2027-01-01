@@ -1207,6 +1207,7 @@ mod tests {
             turn_unsaid: false,
             versions: Vec::new(),
             folder: None,
+            shares_folder: false,
             waiting_on: None,
             node_paths: Vec::new(),
             granted_paths: Vec::new(),
