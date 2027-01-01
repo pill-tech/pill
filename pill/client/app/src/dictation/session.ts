@@ -88,6 +88,11 @@ export interface Deps {
   type(): string;
   recorder(stream: StreamLike, type: string): RecorderLike;
   /**
+   * A recorder that asks for no more than `type`, tried where `recorder`'s is refused as it starts; null (or a throw, or
+   * left out) where that one asked for no more either.
+   */
+  plainRecorder?(stream: StreamLike, type: string): RecorderLike | null;
+  /**
    * What was recorded, sent, with where it was spoken from as it stood when it started; the hub's answer. Once `signal`
    * is aborted (cancelled) nothing more of it goes.
    */
@@ -694,33 +699,51 @@ export function createSession(deps: Deps, view: View): Session {
       view.said({ owner: who, why: "This browser cannot record" });
       return;
     }
-    recorder = r;
-    let notice: string | undefined;
-    const mine = hear(r, type, at, got, () => {
-      if (my !== gen) return;
-      dropMeter();
-      close(stream);
-      stream = null;
-      rec = null;
-      void finish(my, mine.chunks.length ? recorderJob(mine.chunks, r.mimeType || type, at) : null, who, onText, onSetup, notice);
-    });
-    rec = mine;
-    const began = deps.now();
-    const keep = r.ondataavailable;
-    r.ondataavailable = (e) => {
-      keep?.(e);
-      if (my !== gen || r.state === "inactive" || deps.now() - began < RECORD_MOST_MS) return;
-      notice = stoppedAt(RECORD_MOST_MS / 1_000);
-      dropMeter();
-      r.stop();
+    /** `r` recording from now; false where it is refused as it starts: it never records, and nothing more is heard of it. */
+    const starts = (r: RecorderLike): boolean => {
+      recorder = r;
+      let notice: string | undefined;
+      const mine = hear(r, type, at, got, () => {
+        if (my !== gen) return;
+        dropMeter();
+        close(stream);
+        stream = null;
+        rec = null;
+        void finish(my, mine.chunks.length ? recorderJob(mine.chunks, r.mimeType || type, at) : null, who, onText, onSetup, notice);
+      });
+      rec = mine;
+      const began = deps.now();
+      const keep = r.ondataavailable;
+      r.ondataavailable = (e) => {
+        keep?.(e);
+        if (my !== gen || r.state === "inactive" || deps.now() - began < RECORD_MOST_MS) return;
+        notice = stoppedAt(RECORD_MOST_MS / 1_000);
+        dropMeter();
+        r.stop();
+      };
+      try {
+        r.start(250);
+        return true;
+      } catch {
+        mine.unbind();
+        return false;
+      }
     };
-    try {
-      r.start(250);
-    } catch {
-      // Refused as it starts: it never records. The recorder was made for this format, so what is left to refuse is
-      // most likely the microphone, gone since it was granted. Rarely it is Safari's encoder: WebKit's `start` throws
-      // too where it cannot create one (MediaRecorder.cpp), and that is told the same way.
-      mine.unbind();
+    /**
+     * One that asks for no more than the format, where more was refused only now. WebKit's `start` throws where it cannot
+     * make an encoder (MediaRecorder.cpp); a rate alone it passes over for its own (AudioSampleBufferConverter.mm).
+     */
+    const startsPlain = (): boolean => {
+      try {
+        const plain = deps.plainRecorder?.(got, type);
+        return !!plain && starts(plain);
+      } catch {
+        return false;
+      }
+    };
+    if (!starts(r) && !startsPlain()) {
+      // The browser takes this format, and no rate was asked for in the end: what is left to refuse is most likely the
+      // microphone, gone since it was granted.
       reset(my);
       view.said({ owner: who, why: "No microphone access" });
       return;

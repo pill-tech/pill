@@ -17,7 +17,7 @@ import type { JSX } from "@solidjs/web";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
 import { go, openThread, phone } from "../route";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { isSlowRelay, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
@@ -31,6 +31,7 @@ import { VoiceComposerBar } from "../dictation/VoiceComposerBar";
 import { useVoiceHost } from "../dictation/voiceHost";
 import { cancel as cancelDictation, detach as detachDictation, stopAndDetach } from "../dictation/record";
 import { WaveMark } from "../dictation/DictatedBadge";
+import { hubPipelinesUploads, relayFragment } from "../files/stream";
 import { readKept } from "../files/threadFile";
 import { decideLowBandwidth } from "../lowBandwidth";
 import { LocalImage } from "../md/LocalImage";
@@ -331,8 +332,10 @@ export function InAppChat(): JSX.Element {
         continue;
       }
       void uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name || t("assistant.file"), file.type || "application/octet-stream", {
-        // Relay pieces on a slow line alone: on any other it goes as it always has here.
-        relay: () => isSlowRelay() && mayCrossRelay(),
+        relay: mayCrossRelay,
+        binary: lineTakesBytes,
+        pipelined: hubPipelinesUploads,
+        fragment: relayFragment,
         slow: isSlowRelay,
       })
         .then((kept) => setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, id: kept.id, name: kept.name, media_type: kept.mime, up: false } : f))))

@@ -387,7 +387,9 @@ test("the app's other uploads say which way their line goes, as the composer's d
   const bridge = code(source("deliverables/hubBridge.ts"));
   const save = bridge.slice(bridge.indexOf("export function deliverableSaveSink"));
   for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /direct: directUpload\(\)/, /slow: isSlowRelay/]) assert.match(save, flag, `save: ${flag}`);
-  for (const path of ["thread/uploadSend.ts", "deliverables/notes/noteAttachRegistry.tsx", "chat/InAppChat.tsx"]) assert.match(code(source(path)), /slow: isSlowRelay/, path);
+  for (const path of ["thread/uploadSend.ts", "deliverables/notes/noteAttachRegistry.tsx", "chat/InAppChat.tsx"]) {
+    for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /fragment: relayFragment/, /slow: isSlowRelay/]) assert.match(code(source(path)), flag, `${path}: ${flag}`);
+  }
 });
 
 test("kept files an ask shows or downloads are read for the line they are on (readKept: relay, wide, binary)", () => {

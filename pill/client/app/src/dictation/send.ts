@@ -16,7 +16,7 @@
 // Pure: the hub, the browser's decoder and the line's bounds are handed in
 // (`record.ts` hands in the real ones), so tests drive it without a page.
 
-import { leBytes, sendInPieces, toInt16, NOT_CONNECTED, PIECE_MOST, RESTART_MS } from "./pcm";
+import { leBytes, lineLost, sendInPieces, toInt16, NOT_CONNECTED, PIECE_MOST, RESTART_MS } from "./pcm";
 import type { Heard, PieceHub, Recorded } from "./pcm";
 import { RATE, checkSize, mono, resample, toUpload } from "./wav";
 import type { Decode, Upload } from "./wav";
@@ -162,7 +162,8 @@ async function wavHere(blob: Blob, mime: string, decode: Decode | null): Promise
 
 /**
  * `part` sent whole where it fits a piece, else in pieces, and sent again from its start under a new id when the line
- * drops it: at most `SLOW_TRIES` times, each once the line is back (`takes`). What the hub answers is never asked twice.
+ * drops it (`lineLost`): at most `SLOW_TRIES` times, each once the line is back (`takes`). What the hub answers, a refusal
+ * too, is never asked twice: it is said at once.
  */
 async function sendUntilTaken(part: Blob, mime: string, deps: SendDeps, stopped: () => boolean): Promise<Heard> {
   const none: Heard = { ok: true, text: "" };
@@ -188,6 +189,7 @@ async function sendUntilTaken(part: Blob, mime: string, deps: SendDeps, stopped:
       return await sendInPieces(deps.hub, deps.id(), part.size, read, { recorded: fileOf(mime), pieceMost: SLOW_PIECE_MOST, stopped, ...(signal ? { signal } : {}) });
     } catch (err) {
       if (stopped()) return none;
+      if (!lineLost(err)) throw err;
       failed = err;
     }
   }

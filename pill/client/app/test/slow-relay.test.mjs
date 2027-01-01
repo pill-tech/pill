@@ -162,6 +162,30 @@ test("cancelled once a piece was dropped, nothing more of it goes; what the hub 
   assert.deepEqual([busy.log.ids.length, busy.log.decoded], [1, 0]);
 });
 
+test("only a lost line is tried again: what the hub refuses is said at once", async () => {
+  const sent = async (size, why) => {
+    const { log, deps } = dictationHub("recorded", { lowBandwidth: true });
+    let tries = 0;
+    const refuse = async () => (tries++, Promise.reject(new Error(why)));
+    if (size > S.SLOW_PIECE_MOST) deps.hub.chunk = refuse;
+    else deps.whole = refuse;
+    await assert.rejects(S.sendRecorded(new Blob([bytesOf(size)]), "audio/webm", deps), { message: why });
+    return [tries, log.paused.length];
+  };
+  const hub = (file) => readFileSync(new URL(`../../../crates/hub/src/${file}.rs`, import.meta.url), "utf8");
+  const word = (file, name) => hub(file).match(new RegExp(`const ${name}: &str = "([^"]+)"`))[1];
+  const engine = readFileSync(new URL("../../sync/src/engine.ts", import.meta.url), "utf8");
+  const refusals = [word("dictation_segments", "NO_ROOM"), "a recording is at most 4 hours", "`audio/x` is not audio the hub takes", "members only"];
+  // The engine's own words for a line, then the hub's as it stops, and of a recording begun on the line before.
+  const lost = ["the line dropped", "offline", "the hub is stopping", word("dictation", "NO_SUCH_STREAM")];
+  for (const said of lost.slice(0, 2)) assert.ok(engine.includes(`failed: "${said}"`), said);
+  assert.ok(hub("clients").includes(`"${lost[2]}"`));
+  for (const size of [20 * KiB, 180 * KiB]) {
+    for (const why of refusals) assert.deepEqual(await sent(size, why), [1, 0], `${size}: ${why}`);
+    for (const why of lost) assert.deepEqual(await sent(size, why), [S.SLOW_TRIES, S.SLOW_TRIES - 1], `${size}: ${why}`);
+  }
+});
+
 const WAV_BYTES = 44 + 5 * W.RATE * 2;
 
 test("a hub that has not said it has ffmpeg is sent a WAV made here, in small pieces, as nothing else would be read", async () => {
@@ -214,10 +238,10 @@ test("a piece is never larger than the hub takes, whatever is asked", async () =
 });
 
 /** `record.ts` as the app wires it, over a line that is `slow` or not to a hub with these `features` and `ffmpeg` or not: what a press starts. */
-async function press({ slow, features, takesRate = true, ffmpeg = true }) {
-  const seen = { asked: 0, recorders: [], captures: 0, begun: [], dictated: [] };
+async function press({ slow, features, takesRate = true, ffmpeg = true, refusesStart = () => false, captures = true, first = true }) {
+  const seen = { asked: 0, recorders: [], started: 0, closed: 0, captures: 0, begun: [], dictated: [], line: 1 };
   const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  put("navigator", { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+  put("navigator", { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => void seen.closed++ }] }) } });
   put("MediaRecorder", class {
     static isTypeSupported = (t) => t === "audio/webm;codecs=opus";
     state = "inactive";
@@ -225,8 +249,11 @@ async function press({ slow, features, takesRate = true, ffmpeg = true }) {
     constructor(_stream, options) {
       if (!takesRate && options && "audioBitsPerSecond" in options) throw new Error("NotSupportedError");
       seen.recorders.push(options);
+      this.options = options;
     }
     start() {
+      if (refusesStart(this.options)) throw new Error("NotSupportedError");
+      seen.started++;
       this.state = "recording";
     }
     stop() {
@@ -251,19 +278,20 @@ async function press({ slow, features, takesRate = true, ffmpeg = true }) {
     dictate: async (_b64, mime) => (seen.dictated.push(mime), { ok: true, text: "words" }),
   };
   globalThis.__slow = {
-    startCapture: async () => (seen.captures++, { meter: null, stop: async () => ({ ok: true, text: "streamed" }), cancel() {} }),
+    startCapture: async () => (captures ? (seen.captures++, { meter: null, stop: async () => ({ ok: true, text: "streamed" }), cancel() {} }) : null),
     sync: {
       status: () => ({ line: "open", features }),
       hubSaidFeatures: () => true,
       hubTakesRecordings: () => features.includes("dictation_chunked_audio"),
-      link: () => 1,
+      link: () => seen.line,
       mayCrossRelay: () => true,
       isSlowRelay: () => slow,
+      started: () => pill,
       the: () => pill,
     },
   };
   const R = await load("dictation/record", {
-    "../sync": "const { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, status, the } = globalThis.__slow.sync;",
+    "../sync": "const { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, started, status, the } = globalThis.__slow.sync;",
     "../files/stream": "const relayFragment = () => 0;",
     "./capture": 'const WORKLET = "w", startCapture = globalThis.__slow.startCapture;',
     "./meter": "const demoLevel = () => 0, openMeter = () => null;",
@@ -271,12 +299,14 @@ async function press({ slow, features, takesRate = true, ffmpeg = true }) {
   });
   const words = [];
   const again = async () => {
-    void R.toggle("mic", { transcription: { mode: "local", local_model: "m" } }, (w) => words.push(w), () => {});
+    void R.toggle("mic", ROW, (w) => words.push(w), () => {});
     for (let i = 0; i < 10; i++) await tick();
   };
-  await again();
+  if (first) await again();
   return { R, seen, words, again };
 }
+
+const ROW = { transcription: { mode: "local", local_model: "m" } };
 
 const NEW_HUB = ["dictation_chunked_audio"];
 
@@ -292,6 +322,58 @@ test("a mic pressed on a slow line records at 24 kb/s instead of streaming PCM, 
 test("a browser that refuses the rate records at its own", async () => {
   const { seen } = await press({ slow: true, features: NEW_HUB, takesRate: false });
   assert.deepEqual(seen.recorders, [{ mimeType: "audio/webm;codecs=opus" }]);
+});
+
+test("a rate refused only as the recorder starts: it records at the browser's own, and nothing is said of the microphone", async () => {
+  const { R, seen, words } = await press({ slow: true, features: NEW_HUB, refusesStart: (o) => "audioBitsPerSecond" in o });
+  assert.deepEqual(seen.recorders, [{ mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 24_000 }, { mimeType: "audio/webm;codecs=opus" }]);
+  assert.deepEqual([seen.started, seen.closed, R.phase(), R.said()], [1, 0, "recording", null], "on the same microphone, still open");
+  R.stop();
+  for (let i = 0; i < 20 && !words.length; i++) await tick();
+  assert.deepEqual([words, seen.begun, seen.closed], [["words"], ["audio/webm"], 1], "what it heard goes");
+});
+
+test("a start refused with no rate asked for is the microphone's, and is not tried again on a fast line", async () => {
+  for (const [slow, made] of [[true, 2], [false, 1]]) {
+    // On the fast line the browser's recorder is used where a capture cannot start.
+    const { R, seen } = await press({ slow, features: slow ? NEW_HUB : [], refusesStart: () => true, captures: false, first: false });
+    await R.toggle("mic", ROW, () => {}, () => {});
+    assert.deepEqual([seen.recorders.length, seen.started, seen.closed, R.phase(), R.said()?.why], [made, 0, 1, "idle", "No microphone access"], `slow ${slow}`);
+  }
+});
+
+test("a mic shown on a slow line asks the hub ahead: the first press records compact speech, however long the answer took", async () => {
+  let answer;
+  const { R, seen, again } = await press({ slow: true, features: NEW_HUB, ffmpeg: () => new Promise((r) => (answer = r)), first: false });
+  // Nothing to ask where no speech is written down, or where no WAV is made of it.
+  for (const row of [null, {}, { transcription: { mode: "off" } }, { transcription: { mode: "api", model: "m", base_url: "https://a" } }]) R.askAhead(row);
+  assert.equal(seen.asked, 0);
+  R.askAhead(ROW);
+  R.askAhead(ROW);
+  assert.equal(seen.asked, 1, "once a line, however many mics are shown");
+  await new Promise((r) => setTimeout(r, 1_100));
+  answer(true);
+  await tick();
+  await again();
+  assert.deepEqual([seen.asked, seen.captures, seen.recorders.length], [1, 0, 1]);
+  R.cancel();
+});
+
+test("a line that comes back and has not answered yet: what the hub said on the one before stands", async () => {
+  const said = [true];
+  const { R, seen, again } = await press({ slow: true, features: NEW_HUB, ffmpeg: () => said.shift() ?? new Promise(() => {}) });
+  R.cancel();
+  seen.line = 2;
+  await again();
+  await new Promise((r) => setTimeout(r, 1_100));
+  assert.deepEqual([seen.asked, seen.captures, seen.recorders.length], [2, 0, 2]);
+  R.cancel();
+});
+
+test("the mic's button asks ahead on a slow line alone, each time one opens", () => {
+  const button = readFileSync(new URL("../src/dictation/VoiceButton.tsx", import.meta.url), "utf8");
+  assert.match(button, /s\?\.line === "open" && s\.features && slowRelayOf\(s, lowBandwidthMode\(\)\) \? link\(\) : 0/);
+  assert.match(button, /if \(now\.line > 0\) askAhead\(now\.row\)/);
 });
 
 test("a fast line, and an older hub or one with no ffmpeg on a slow one, still stream what the mic hears", async () => {

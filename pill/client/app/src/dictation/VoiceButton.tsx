@@ -3,11 +3,11 @@
 import { Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { place } from "../route";
-import { link, useRow } from "../sync";
+import { link, lowBandwidthMode, slowRelayOf, status, useRow } from "../sync";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/voice";
 import { Ic } from "../ui";
-import { cancel, clearSaid, liveLevel, owner, phase, registerMic, said, setSetupHint, since, toggle } from "./record";
+import { askAhead, cancel, clearSaid, liveLevel, owner, phase, registerMic, said, setSetupHint, since, toggle } from "./record";
 import { escapeIsBars } from "./escape";
 import { appLocked } from "../shell/appLockState";
 import { consumeDictationStart, dictationWaiting, onShareHandoff } from "../platform/shareHandoff";
@@ -136,6 +136,17 @@ export function VoiceButton(props: {
   // Read once the hub's line has started: a mic drawn before it (a deliverable's page of its own) reads no row and
   // offers Settings, never a read of a line that is not there.
   const row = useRow("dictation", () => (link() > 0 ? "dictation" : null));
+  // The line open now where it is a slow one, 0 on any other: what a press needs to know of the hub is asked ahead of it.
+  const slowLine = createMemo(() => {
+    const s = status();
+    return s?.line === "open" && s.features && slowRelayOf(s, lowBandwidthMode()) ? link() : 0;
+  });
+  createEffect(
+    () => ({ line: slowLine(), row: row() }),
+    (now) => {
+      if (now.line > 0) askAhead(now.row);
+    },
+  );
   const mine = () => owner() === me;
   const on = () => mine() && phase() === "recording";
   const busy = () => mine() && (phase() === "working" || phase() === "starting");

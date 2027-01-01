@@ -257,6 +257,16 @@ export function hubFull(err: unknown): boolean {
   return said.includes("at once from one screen") || said.includes("as many streamed recordings");
 }
 
+/**
+ * Whether a recording failed only for its line: it dropped or was not there (the engine's own words, `engine.ts`
+ * `notAnswered`), the hub was stopping, or a piece came by a new line to a hub that held the recording on the one before
+ * (`dictation.rs` `NO_SUCH_STREAM`). Anything else is the hub's answer, the same however often it is asked.
+ */
+export function lineLost(err: unknown): boolean {
+  const said = err instanceof Error ? err.message : String(err);
+  return said === "offline" || said === NOT_CONNECTED || said === "the line dropped" || said === "the hub is stopping" || said === "no such recording is streaming on this line";
+}
+
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export interface PieceOptions {

@@ -20,7 +20,7 @@ import { relayFragment } from "../files/stream";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/voice";
 import type { Key } from "../i18n/types";
-import { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, status, the } from "../sync";
+import { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, started, status, the } from "../sync";
 import { WORKLET, startCapture } from "./capture";
 import type { AudioContextLike, CaptureDeps, WorkletNodeLike } from "./capture";
 import { DICTATION_STREAM_SECONDS_OLDER } from "../../../sync/src/dictation.js";
@@ -241,6 +241,9 @@ interface HubSaid {
 /** Asked once a line; a read that failed is asked again next time. `now`: what it said, once it has. */
 let saidAt: { pill: Pill; link: number; said: Promise<HubSaid | null>; now?: HubSaid | null } | null = null;
 
+/** Whether the hub said last that it converts them, on whichever of its lines: it stands while a new line has not answered. */
+let convertsLast: { pill: Pill; converts: boolean } | null = null;
+
 /** Null where none answered. */
 function hubStatus(): Promise<HubSaid | null> {
   let pill: Pill;
@@ -259,6 +262,7 @@ function hubStatus(): Promise<HubSaid | null> {
     saidAt = asked;
     void said.then((now) => {
       asked.now = now;
+      if (now) convertsLast = { pill, converts: now.converts };
       if (now === null && saidAt === asked) saidAt = null;
     });
   }
@@ -266,15 +270,26 @@ function hubStatus(): Promise<HubSaid | null> {
 }
 
 /**
- * Whether the hub makes a WAV of what a browser records, as it said within `most` ms: false where it did not say. What
- * `dictation_chunked_audio` takes, it may still have no `ffmpeg` to read.
+ * Whether the hub makes a WAV of what a browser records, as it said within `most` ms, else as it said last
+ * (`convertsLast`): false where it never did. What `dictation_chunked_audio` takes, it may still have no `ffmpeg` to read;
+ * one that has none any more is sent a WAV after all (`send.ts` `sendSlowly`).
  */
 async function converts(most: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), most)));
   const said = await Promise.race([hubStatus(), late]);
   clearTimeout(timer);
-  return said?.converts === true;
+  if (said) return said.converts;
+  return convertsLast?.pill === started() && convertsLast?.converts === true;
+}
+
+/**
+ * Asks the hub whether it converts a recording before any press, for a mic shown on a slow line (`VoiceButton`): its
+ * answer takes longer there than a press waits (`STATUS_WAIT_MS`), and with none the first recording would stream PCM the
+ * line cannot carry. Asked once a line, and only where it decides anything: as `row` has speech written down, from a WAV.
+ */
+export function askAhead(row: Row | null | undefined): void {
+  if (configured(row) && wantsWav(row) && hubTakesRecordings()) void hubStatus();
 }
 
 /** How the hub takes a recording: known from its welcome, or asked of an older one; `unknown` where neither came. */
@@ -349,6 +364,8 @@ const session = createSession(
     getStream: () => navigator.mediaDevices.getUserMedia({ audio: true }),
     type: () => pickType((t) => MediaRecorder.isTypeSupported(t)),
     recorder: (stream, type) => openRecorder(MediaRecorder, stream as MediaStream, type, isSlowRelay()) as unknown as RecorderLike,
+    // Only where a rate was asked for: one made with none, refused, would be again.
+    plainRecorder: (stream, type) => (isSlowRelay() ? (openRecorder(MediaRecorder, stream as MediaStream, type, false) as unknown as RecorderLike) : null),
     // Whole where it is short, else in pieces, however long and whatever the line (`send.ts`).
     send: async (chunks, type, ctx, signal) => {
       const recorded = type || "audio/webm";
