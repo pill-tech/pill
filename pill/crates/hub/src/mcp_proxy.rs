@@ -15565,6 +15565,7 @@ mod tests {
             "the access token is for another audience than https://mcp.example.com/: refused".to_owned(),
             "the access token is for another audience than https://mcp.example.com/ (it names `x answered 503`): refused".to_owned(),
             "the access token is for another audience than https://mcp.example.com/ (it names `a`, and a value that is not text): refused".to_owned(),
+            "the access token is for another audience than https://mcp.example.com/ (it names `a`, and its issuer as `x answered 503`): refused".to_owned(),
             format!("{at} answered 401"),
             format!("{at} answered 400"),
         ] {

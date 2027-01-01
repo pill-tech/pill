@@ -698,7 +698,8 @@ fn parse_https(url: &str) -> Result<HttpsUrl, String> {
             None => (authority.to_owned(), None),
         }
     };
-    if host.is_empty() {
+    // Only a bracketed host holds a `:`: `host:443:443` is no address.
+    if host.is_empty() || (!host.starts_with('[') && host.contains(':')) {
         return Err(bad());
     }
     let port = match port {
@@ -2265,7 +2266,8 @@ pub(crate) async fn revoke_sign_in<T: Transport>(transport: &T, tokens: &RemoteM
 /// it. Which UUID is the server's to check: it names the member's own site,
 /// which the hub never knew. So it too counts only in a token of the
 /// issuer's own, whose `iss` is `issuer` or, for these alone, the root of
-/// its origin ([`same_issuer_or_origin_root`]).
+/// its origin ([`same_issuer_or_origin_root`]). One refused for its `iss`
+/// says which it named, so that is told apart from an unlisted `aud`.
 ///
 /// No sibling host's audience counts here: [`verify_audience`] adds those.
 #[allow(clippy::too_many_arguments)]
@@ -2314,9 +2316,10 @@ fn verify_audience_or(access_token: &str, expected_resource: &str, issuer: &str,
     if issued_here {
         accepted.extend(resource_origin_audiences(expected_resource, token_audiences, allow_resource_origin));
     }
-    let uuid_prefixes = if iss.is_some_and(|iss| same_issuer_or_origin_root(iss, issuer)) { uuid_audience_prefixes(token_audiences, allow_uuid_audiences) } else { Vec::new() };
+    let uuid_prefixes = uuid_audience_prefixes(token_audiences, allow_uuid_audiences);
     let names_uuid = |aud: &str| uuid_prefixes.iter().any(|prefix| aud.strip_prefix(prefix).is_some_and(is_lowercase_uuid));
-    let names = |value: &Value| value.as_str().is_some_and(|aud| named.contains(&aud) || names_uuid(aud) || canonical_resource(aud).is_ok_and(|aud| accepted.contains(&aud)));
+    let uuid_issued_here = iss.is_some_and(|iss| same_issuer_or_origin_root(iss, issuer));
+    let names = |value: &Value| value.as_str().is_some_and(|aud| named.contains(&aud) || (uuid_issued_here && names_uuid(aud)) || canonical_resource(aud).is_ok_and(|aud| accepted.contains(&aud)));
     let ok = match audience {
         Value::String(_) => names(audience),
         Value::Array(items) => items.iter().all(Value::is_string) && items.iter().any(names),
@@ -2327,39 +2330,54 @@ fn verify_audience_or(access_token: &str, expected_resource: &str, issuer: &str,
     } else {
         // Ends `: refused`, whatever it names: a renewal's failure is told
         // apart by these words (`mcp_proxy`'s `Renewal::of_refresh`).
-        let named = named_for_error(audience).map(|named| format!(" (it names {named})")).unwrap_or_default();
+        let one = std::slice::from_ref(audience);
+        let lists_uuid = audience.as_array().map_or(one, Vec::as_slice).iter().filter_map(Value::as_str).any(names_uuid);
+        let issued_by = if lists_uuid && !uuid_issued_here { format!(", and {}", issuer_for_error(claims.get("iss"))) } else { String::new() };
+        let named = named_for_error(audience).map(|named| format!(" (it names {named}{issued_by})")).unwrap_or_default();
         Err(format!("the access token is for another audience than {expected}{named}: refused"))
     }
 }
 
-/// How many characters of a refused `aud` an error repeats, and how many of
-/// a list's entries.
+/// How many characters of a refused `aud` or `iss` an error repeats, and how
+/// many of a list's entries.
 const AUDIENCE_SHOWN: usize = 128;
 const AUDIENCES_SHOWN: usize = 3;
-/// What an `aud`, or an entry of one, that is no string is said as.
+/// What an `aud`, an entry of one, or an `iss` that is no string is said as.
 const NOT_TEXT: &str = "a value that is not text";
 
-/// A refused token's `aud` as its error may repeat it: each string in
-/// backticks, an address without its user, query and fragment ([`shown`]),
-/// printable ASCII alone (anything else, and a backtick, as `?`), cut at
-/// [`AUDIENCE_SHOWN`], the first [`AUDIENCES_SHOWN`] of a list. An entry that
-/// is no string refuses the whole list, whatever else it names, so it is said
-/// too, never its value.
+/// A claim's text as an error may repeat it: in backticks, an address without
+/// its user, query and fragment ([`shown`]), printable ASCII alone (anything
+/// else, and a backtick, as `?`), cut at [`AUDIENCE_SHOWN`].
+fn claim_for_error(text: &str) -> String {
+    let text = shown(text);
+    let mut said: String = text.chars().take(AUDIENCE_SHOWN).map(|c| if (c.is_ascii_graphic() && c != '`') || c == ' ' { c } else { '?' }).collect();
+    if text.chars().nth(AUDIENCE_SHOWN).is_some() {
+        said.push_str("...");
+    }
+    format!("`{said}`")
+}
+
+/// A refused token's `iss` as its error may repeat it ([`claim_for_error`]):
+/// never the value of one that is no string.
+fn issuer_for_error(iss: Option<&Value>) -> String {
+    match iss {
+        None | Some(Value::Null) => "no issuer".to_owned(),
+        Some(Value::String(iss)) => format!("its issuer as {}", claim_for_error(iss)),
+        Some(_) => format!("its issuer as {NOT_TEXT}"),
+    }
+}
+
+/// A refused token's `aud` as its error may repeat it: each string as
+/// [`claim_for_error`] says it, the first [`AUDIENCES_SHOWN`] of a list. An
+/// entry that is no string refuses the whole list, whatever else it names, so
+/// it is said too, never its value.
 fn named_for_error(audience: &Value) -> Option<String> {
     let entries = match audience {
         Value::Array(items) => items.as_slice(),
         one => std::slice::from_ref(one),
     };
     let mut strings = entries.iter().filter_map(Value::as_str);
-    let one = |aud: &str| {
-        let aud = shown(aud);
-        let mut said: String = aud.chars().take(AUDIENCE_SHOWN).map(|c| if (c.is_ascii_graphic() && c != '`') || c == ' ' { c } else { '?' }).collect();
-        if aud.chars().nth(AUDIENCE_SHOWN).is_some() {
-            said.push_str("...");
-        }
-        format!("`{said}`")
-    };
-    let said: Vec<String> = strings.by_ref().take(AUDIENCES_SHOWN).map(one).collect();
+    let said: Vec<String> = strings.by_ref().take(AUDIENCES_SHOWN).map(claim_for_error).collect();
     let more = if strings.next().is_some() { " and more" } else { "" };
     let named = format!("{}{more}", said.join(", "));
     match (named.is_empty(), entries.iter().all(Value::is_string)) {
@@ -7577,6 +7595,7 @@ mod tests {
             json!("https://auth.atlassian.com.evil.example.com"),
             json!("https://evil.example.com"),
             json!("https://auth.atlassian.com:8443"),
+            json!("https://auth.atlassian.com:443:443"),
             json!("https://auth.atlassian.com?x=1"),
             json!("https://auth.atlassian.com#x"),
             json!("https://u@auth.atlassian.com"),
@@ -7592,6 +7611,14 @@ mod tests {
         }
         // Never the other way: a path's token, where the root was discovered.
         assert!(!same_issuer_or_origin_root(ATLASSIAN_ISSUER, ATLASSIAN_ROOT));
+        // A port of the issuer's own is part of its origin.
+        let ported = "https://auth.atlassian.com:8443/path";
+        for iss in [ported, "https://auth.atlassian.com:8443", "https://auth.atlassian.com:8443/"] {
+            assert!(same_issuer_or_origin_root(iss, ported), "{iss}");
+        }
+        for iss in [ATLASSIAN_ROOT, "https://auth.atlassian.com:443", "https://auth.atlassian.com/path", "https://auth.atlassian.com:8444", "https://auth.atlassian.com:8443:8443", "https://auth.atlassian.com:443:8443"] {
+            assert!(!same_issuer_or_origin_root(iss, ported), "{iss}");
+        }
         // A discovered issuer that is not one matches nothing, itself included.
         for issuer in ["", "http://auth.atlassian.com", "auth.atlassian.com"] {
             assert!(verify_token_audience(&jwt(json!({ "aud": site("confluence"), "iss": issuer })), ATLASSIAN, issuer, &audiences, true, true, true, true).is_err(), "{issuer:?}");
@@ -7618,6 +7645,61 @@ mod tests {
         assert!(uuid_audience_prefixes(&mixed, false).is_empty());
         assert_eq!(named_audiences(&mixed, true), vec![ELEVEN_AUDIENCE]);
         assert!(issuer_audiences(ATLASSIAN_ISSUER, &mixed, true).is_empty());
+    }
+
+    /// A listed site in a token of an issuer that does not count is refused
+    /// naming that issuer, held to what an error may carry; any other refusal
+    /// says nothing of it. Either way it still reads as a refusal.
+    #[test]
+    fn a_listed_uuid_audience_refused_for_its_issuer_names_the_issuer() {
+        let audiences = atlassian_audiences("jira");
+        let refused = |claims: Value, allowed: bool| verify_token_audience(&jwt(claims), ATLASSIAN, ATLASSIAN_ISSUER, &audiences, true, true, true, allowed).unwrap_err();
+        let why = |iss: Value| refused(json!({ "aud": site("jira"), "iss": iss }), true);
+        let says = |issuer: &str| format!("the access token is for another audience than {ATLASSIAN} (it names `{}`, and {issuer}): refused", site("jira"));
+        for (iss, issuer) in [
+            (json!("https://api.atlassian.com/other"), "its issuer as `https://api.atlassian.com/other`"),
+            (json!("atlassian"), "its issuer as `atlassian`"),
+            (json!("https://u:hunter2@id.example.com/r?k=hunter2#hunter2"), "its issuer as `https://id.example.com/r`"),
+            (json!("a\n\u{1b}[31m`\u{202e}é b"), "its issuer as `a??[31m??? b`"),
+            (json!(""), "its issuer as ``"),
+            (json!(["hunter2"]), "its issuer as a value that is not text"),
+            (json!(7), "its issuer as a value that is not text"),
+            (json!(null), "no issuer"),
+        ] {
+            assert_eq!(why(iss.clone()), says(issuer), "{iss}");
+        }
+        assert_eq!(refused(json!({ "aud": site("jira") }), true), says("no issuer"));
+        assert_eq!(why(json!("x".repeat(5_000))), says(&format!("its issuer as `{}...`", "x".repeat(AUDIENCE_SHOWN))));
+
+        // Wherever in the list the site is, past those the error shows too.
+        let elsewhere = "https://evil.example.com";
+        let long = json!([ATLASSIAN_CLIENT, "b", "c", site("rovo")]);
+        assert!(refused(json!({ "aud": long, "iss": elsewhere }), true).ends_with("`c` and more, and its issuer as `https://evil.example.com`): refused"));
+        assert!(refused(json!({ "aud": [site("jira"), 7], "iss": elsewhere }), true).ends_with("and a value that is not text, and its issuer as `https://evil.example.com`): refused"));
+
+        // Not the issuer's doing: a site not listed, one that is no UUID, no
+        // leave, or a list refused for what else is in it.
+        for (claims, allowed) in [
+            (json!({ "aud": site("confluence"), "iss": elsewhere }), true),
+            (json!({ "aud": "ari:cloud:jira::site/x", "iss": elsewhere }), true),
+            (json!({ "aud": site("jira"), "iss": elsewhere }), false),
+            (json!({ "aud": [site("jira"), 7], "iss": ATLASSIAN_ROOT }), true),
+        ] {
+            let why = refused(claims.clone(), allowed);
+            assert!(!why.contains("issuer") && why.ends_with("): refused"), "{claims}: {why}");
+        }
+    }
+
+    /// Only a bracketed host holds a `:`: an address with two ports is none.
+    #[test]
+    fn an_address_with_two_ports_is_none() {
+        for bad in ["https://auth.atlassian.com:443:443", "https://auth.atlassian.com:443:443/path", "https://u@auth.atlassian.com:1:443", "https://::1", "https://::1:443/", "https://:443:443"] {
+            assert!(parse_https(bad).is_err(), "{bad}");
+            assert!(!same_origin(bad, bad), "{bad}");
+        }
+        for (good, origin) in [("https://auth.atlassian.com:443", ATLASSIAN_ROOT), ("https://u:p@auth.atlassian.com:8443/x:y", "https://auth.atlassian.com:8443"), ("https://[::1]", "https://[::1]"), ("https://[::1]:8443/", "https://[::1]:8443")] {
+            assert_eq!(parse_https(good).map(|parsed| parsed.origin()).as_deref(), Ok(origin), "{good}");
+        }
     }
 
     /// Atlassian's sign-in at its token endpoint: the site is taken at the

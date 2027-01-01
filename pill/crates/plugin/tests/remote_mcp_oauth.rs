@@ -1099,14 +1099,15 @@ fn a_uuid_token_audience_is_a_built_ins_alone() {
         manifest
     };
     let longest_scheme = format!("{}:x/{{uuid}}", "a".repeat(32));
-    let longest = format!("ari:{}/{{uuid}}", "a".repeat(117));
-    assert_eq!(longest.len(), 128);
+    let longest_name = format!("ari:{}/{{uuid}}", "a".repeat(87));
+    let longest = format!("{}:{}/{{uuid}}", "a".repeat(32), "a".repeat(87));
     for (audience, prefix) in [
         ("ari:cloud:rovo::site/{uuid}", "ari:cloud:rovo::site/"),
         ("ari:cloud:jira::site/{uuid}", "ari:cloud:jira::site/"),
         ("ari:cloud:confluence::site/{uuid}", "ari:cloud:confluence::site/"),
         ("urn:x-1:7/{uuid}", "urn:x-1:7/"),
         (longest_scheme.as_str(), longest_scheme.strip_suffix("{uuid}").unwrap()),
+        (longest_name.as_str(), longest_name.strip_suffix("{uuid}").unwrap()),
         (longest.as_str(), longest.strip_suffix("{uuid}").unwrap()),
     ] {
         assert_eq!(uuid_token_audience_prefix(audience), Some(prefix));
@@ -1117,7 +1118,7 @@ fn a_uuid_token_audience_is_a_built_ins_alone() {
     // Left out, `built_in` is false.
     refused(with_oauth(json!({ "token_audiences": ["ari:cloud:jira::site/{uuid}"] })), "has a placeholder");
     let scheme_too_long = format!("{}:x/{{uuid}}", "a".repeat(33));
-    let too_long = format!("ari:{}/{{uuid}}", "a".repeat(118));
+    let name_too_long = format!("ari:{}/{{uuid}}", "a".repeat(88));
     for (bad, words) in [
         ("https://example.com/{uuid}", "placeholder"),
         ("https://{uuid}", "placeholder"),
@@ -1149,7 +1150,7 @@ fn a_uuid_token_audience_is_a_built_ins_alone() {
         ("ari:cloud:Rovo::site/{uuid}", "placeholder"),
         ("ari:cloud:rové::site/{uuid}", "placeholder"),
         (scheme_too_long.as_str(), "placeholder"),
-        (too_long.as_str(), "placeholder"),
+        (name_too_long.as_str(), "placeholder"),
         ("ari:cloud:*::site/{uuid}", "pattern"),
         ("ari:cloud:rovo::site/*", "pattern"),
         ("ari:cloud:rovo::site/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9", "not an https://"),

@@ -46,9 +46,10 @@ offered. No scope of Jira, or of any other Atlassian app, is asked for.
 ## Token audience (seen 2026-12-31)
 
 Signed in to on 2026-12-31, the access token's `aud` did not name
-`https://mcp.atlassian.com/v2/mcp`. It named the registered client's own ID and then
-the site shared, by its cloudId, once for each product: `ari:cloud:rovo::site/<uuid>`,
-`ari:cloud:jira::site/<uuid>` and more. The hub refused it, as it does any audience not
+`https://mcp.atlassian.com/v2/mcp`. It named an ID that looks like the registered
+client's (the two were not compared), then the site shared, by its cloudId, for the two
+products seen, `ari:cloud:rovo::site/<uuid>` and `ari:cloud:jira::site/<uuid>`, and
+more the error did not show. The hub refused it, as it does any audience not
 listed, and its error shows only the first three.
 
 So `token_audiences` lists `ari:cloud:rovo::site/{uuid}` and
@@ -136,8 +137,9 @@ The server answers nothing before sign-in, and none has finished yet: the one on
 2026-12-31 stopped at the token's audience. The next should confirm the tool
 list and its `readOnlyHint` annotations, whether the token answer or the token itself
 carries `scope`, whether that `aud` also names `ari:cloud:confluence::site/<uuid>`
-(listed by the same form, not seen), which of the two issuers the token's `iss` names,
-that a Read-only sign-in is refused a write, that the loopback callback works where a hub has no
+(listed by the same form, not seen), which of the two issuers the token's `iss` names
+(any other is refused, and named in the error), that a Read-only
+sign-in is refused a write, that the loopback callback works where a hub has no
 `https://` address, and whether an organization with the default domain list accepts a
 hub's own `https://` callback.
 

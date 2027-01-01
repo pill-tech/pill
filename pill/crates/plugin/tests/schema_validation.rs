@@ -1297,8 +1297,10 @@ fn a_token_audience_is_an_https_address_a_name_or_one_for_any_uuid() {
         let why = rust_verdict(&own).unwrap().unwrap_err();
         assert!(why.contains("is not an https:// address"), "{name}: {why}");
     }
-    // So is one that stands for any UUID.
-    for audience in ["ari:cloud:rovo::site/{uuid}", "ari:cloud:jira::site/{uuid}", "ari:cloud:confluence::site/{uuid}", "urn:x/{uuid}"] {
+    // So is one that stands for any UUID, up to the longest scheme and name.
+    let for_uuid = |scheme: usize, name: usize| format!("{}:{}/{{uuid}}", "a".repeat(scheme), "a".repeat(name));
+    let (longest_name, longest) = (for_uuid(3, 87), for_uuid(32, 87));
+    for audience in ["ari:cloud:rovo::site/{uuid}", "ari:cloud:jira::site/{uuid}", "ari:cloud:confluence::site/{uuid}", "urn:x/{uuid}", longest_name.as_str(), longest.as_str()] {
         cases.valid("a built-in's audience for any UUID", built_in(), with(json!([audience])));
         let mut own = remote();
         with(json!([audience]))(&mut own);
@@ -1307,7 +1309,10 @@ fn a_token_audience_is_an_https_address_a_name_or_one_for_any_uuid() {
         assert!(why.contains("has a placeholder"), "{audience}: {why}");
     }
     let too_long = "a".repeat(129);
+    let (name_too_long, scheme_too_long) = (for_uuid(3, 88), for_uuid(33, 1));
     for (what, audience) in [
+        ("a name too long before the UUID", name_too_long.as_str()),
+        ("a scheme too long before the UUID", scheme_too_long.as_str()),
         ("an address for any UUID", "https://example.com/{uuid}"),
         ("a UUID alone", "{uuid}"),
         ("no name before the UUID", "ari:/{uuid}"),

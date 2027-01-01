@@ -3753,19 +3753,20 @@ pub fn is_named_token_audience(audience: &str) -> bool {
 
 /// What a `token_audiences` entry that stands for any UUID says before it,
 /// its `/` included (`ari:cloud:jira::site/` of
-/// `ari:cloud:jira::site/{uuid}`); `None` for any other entry. At most 128
-/// bytes: a scheme (2 to 32 of `a` to `z`, digits and `-`, the first a
-/// letter), a `:`, a name of the same characters and `:` that starts and
-/// ends with a letter or digit, then `/{uuid}` and no more. The name has no
-/// `/`, so an `https://` address is never one; nor is another placeholder or
-/// a pattern. Only a built-in may list one ([`IntegrationManifest::check`]).
+/// `ari:cloud:jira::site/{uuid}`); `None` for any other entry: a scheme (2
+/// to 32 of `a` to `z`, digits and `-`, the first a letter), a `:`, a name
+/// (1 to 87 of the same characters and `:`, the first and last a letter or
+/// digit), then `/{uuid}` and no more, as the schema's pattern has it. The
+/// name has no `/`, so an `https://` address is never one; nor is another
+/// placeholder or a pattern. Only a built-in may list one
+/// ([`IntegrationManifest::check`]).
 pub fn uuid_token_audience_prefix(audience: &str) -> Option<&str> {
-    let prefix = audience.strip_suffix("{uuid}").filter(|_| audience.len() <= 128)?;
+    let prefix = audience.strip_suffix("{uuid}")?;
     let (scheme, name) = prefix.strip_suffix('/')?.split_once(':')?;
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let scheme_ok = (2..=32).contains(&scheme.len()) && scheme.as_bytes()[0].is_ascii_lowercase() && scheme.bytes().all(|b| plain(b) || b == b'-');
     let ends_plain = name.bytes().next().is_some_and(plain) && name.bytes().next_back().is_some_and(plain);
-    (scheme_ok && ends_plain && name.bytes().all(|b| plain(b) || matches!(b, b':' | b'-'))).then_some(prefix)
+    (scheme_ok && name.len() <= 87 && ends_plain && name.bytes().all(|b| plain(b) || matches!(b, b':' | b'-'))).then_some(prefix)
 }
 
 /// Whether a `token_audiences` entry stands for any UUID
