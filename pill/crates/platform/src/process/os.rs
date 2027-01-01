@@ -1,11 +1,13 @@
 //! What is done to a process no [`ProcessTree`](super::ProcessTree) holds:
 //! one an earlier run of the node left behind, found by its mark. Asked or
-//! made to end, looked for, its group read.
+//! made to end, looked for, its group and its start read.
 //!
 //! A pid read from the process table may be another's by the time it is
 //! used; these act on what the caller found, and say nothing of whose it
 //! is. Within a tree the node started, use the tree instead: it signals
-//! only while its leader is unreaped, so never another's.
+//! only while its leader is unreaped, so never another's. Who holds only a
+//! number, perhaps of one reaped since, notes its [`start_time`] while it is
+//! sure of it, and asks [`now_anothers`] before it signals.
 //!
 //! - Unix: `kill`/`killpg` with `SIGTERM` or `SIGKILL`; process groups.
 //! - Windows: `TerminateProcess` for either signal (a process that is not
@@ -162,6 +164,59 @@ pub fn own_group() -> Option<u32> {
     }
 }
 
+/// When process `pid` started, as the system's process table says it: in
+/// ticks since boot on Linux, in microseconds since 1970 on macOS. With its
+/// number, what tells it from a later one given the same number. One that
+/// has ended and is not yet reaped still says; `None` once it is reaped, for
+/// one that cannot be read, and on every other system.
+pub fn start_time(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let pid = unix_pid(pid).ok()?;
+        start_in_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid = unix_pid(pid).ok()?;
+        // SAFETY: a zeroed `proc_bsdinfo` is a valid value to fill, and the
+        // call fills at most the size said. (Its `1`: one that has ended is
+        // told of too.)
+        let (info, whole) = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let len = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
+            (info, len == size)
+        };
+        whole.then(|| info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The start time in a `/proc/<pid>/stat`: field 22, counted from the third,
+/// as the name before it, in brackets, may hold anything, a character cut in
+/// two by its 15 bytes too.
+#[cfg(target_os = "linux")]
+fn start_in_stat(stat: &[u8]) -> Option<u64> {
+    let after = stat.iter().rposition(|byte| *byte == b')')? + 1;
+    std::str::from_utf8(&stat[after..]).ok()?.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Whether the number `pid` is another process's by now than the one that
+/// had it when `start` was read ([`start_time`]).
+///
+/// What to ask before signalling the group that one led. A number is not
+/// given out again while a process is left in the group it names: another
+/// process there means that group is gone, and one of that number is not it.
+/// No process there may still be a group whose leader alone was reaped, so
+/// that is `false`, as is a start never known.
+pub fn now_anothers(pid: u32, start: Option<u64>) -> bool {
+    matches!((start, start_time(pid)), (Some(then), Some(now)) if then != now)
+}
+
 /// Raises this process's limit on open files as far as the system allows
 /// (on macOS at most 10240, which it takes, however high the hard limit
 /// reads). `(before, after)`; `None` where there is no such limit to raise
@@ -302,6 +357,50 @@ mod tests {
         signal_group(group, Signal::Kill).unwrap();
         child.wait().unwrap();
         assert!(!group_exists(group));
+    }
+
+    /// A process's start time is read whatever its name holds: a bracket, or
+    /// half a character. No process has a pid of 0, or one past the OS's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_time_is_read_past_any_name() {
+        let me = std::process::id();
+        let whole = std::fs::read(format!("/proc/{me}/stat")).unwrap();
+        let after = whole.iter().rposition(|byte| *byte == b')').unwrap();
+        let named = |name: &[u8]| [format!("{me} (").as_bytes(), name, &whole[after..]].concat();
+        let start = start_time(me);
+        assert!(start.is_some());
+        for name in [&b"sleep"[..], b"a) S 1 (b", b"fourteen-chars\xc3", b"\xff\xfe"] {
+            assert_eq!(start_in_stat(&named(name)), start, "{name:?}");
+        }
+        assert_eq!(start_in_stat(b"1 (cut"), None);
+        assert_eq!((start_time(0), start_time(u32::MAX)), (None, None));
+    }
+
+    /// A process keeps its start until it is reaped. Its number is another's
+    /// only where one with another start has it: not once no one has, nor
+    /// where the start was never known.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_number_is_anothers_only_with_another_start() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let start = start_time(pid);
+        assert!(start.is_some());
+        assert!(!now_anothers(pid, start), "its own");
+        assert!(now_anothers(pid, start.map(|at| at + 1)), "another's");
+        assert!(!now_anothers(pid, None), "never known");
+        signal(pid, Signal::Kill).unwrap();
+        // Ended, and not yet reaped.
+        // SAFETY: waitid fills `info`, which it is given; WNOWAIT reaps nothing.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
+        }
+        assert_eq!(start_time(pid), start, "ended, not reaped");
+        child.wait().unwrap();
+        assert_eq!(start_time(pid), None, "reaped");
+        assert!(!now_anothers(pid, start), "no one's");
     }
 
     #[test]

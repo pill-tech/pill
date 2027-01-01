@@ -31,6 +31,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pill_platform::process::os;
 use pill_proto::rows::ConnectionBackend;
 use pill_proto::ProjectId;
 use pill_proto::wire::{ConnectionCheckFrame, ConnectionCheckOrder, ConnectionCheckOutcome, NodeFrame};
@@ -1154,31 +1155,39 @@ async fn probe(walls: &DataWalls, path: &Path, args: &[String], wait: Duration, 
 /// (its pid is its group's id), or none. The group is killed once at most:
 /// after [`Ends::fire`] the drop does nothing, so a group whose leader has
 /// been reaped and whose members were killed is never signalled again (its
-/// id may by then be another group's).
-pub(crate) struct Ends(Option<u32>);
+/// id may by then be another group's). Nor is it signalled the first time
+/// where that id is another process's by then ([`os::now_anothers`]): a
+/// leader reaped a while before the guard fires.
+pub(crate) struct Ends {
+    leader: Option<u32>,
+    /// When the leader started ([`os::start_time`]).
+    start: Option<u64>,
+}
 
 impl Ends {
     /// Guards the group `pid` leads (spawned with `process_group(0)`).
+    /// Made before the leader is waited for, while its id is still its own.
     /// Bound, never dropped at once: unbound, it kills the group there.
     #[must_use = "dropped at once, it kills the group there"]
     pub(crate) fn new(pid: Option<u32>) -> Self {
-        Self(pid)
+        Self { leader: pid, start: pid.and_then(os::start_time) }
     }
 
-    /// Kills the group now and disarms the guard.
+    /// Kills the group now, where its id is not another's, and disarms the
+    /// guard.
     pub(crate) fn fire(&mut self) {
-        kill_group(self.0.take());
+        kill_group(self.leader.take().filter(|leader| !os::now_anothers(*leader, self.start)));
     }
 
     /// The leader it guards (its group's id), while armed.
     pub(crate) fn pid(&self) -> Option<u32> {
-        self.0
+        self.leader
     }
 
     /// Disarms the guard without killing: the group is left running (a
     /// service started to stay).
     pub(crate) fn let_go(&mut self) {
-        self.0 = None;
+        self.leader = None;
     }
 }
 
@@ -1487,7 +1496,7 @@ mod tests {
         let mut ends = Ends::new(Some(child.id()));
         ends.fire();
         assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
-        assert_eq!(ends.0, None, "disarmed: dropped, it kills nothing");
+        assert_eq!(ends.pid(), None, "disarmed: dropped, it kills nothing");
         drop(ends);
         // Dropped unfired, it kills its group.
         let mut child = std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
@@ -1502,6 +1511,58 @@ mod tests {
         assert_eq!(child.try_wait().unwrap(), None, "a group let go runs on");
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// A group is not killed where its leader's id is by then that of a
+    /// process started at another time: that one is not ours. With its
+    /// leader only reaped, what it left in the group is still killed.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_group_guard_spares_a_number_given_out_again() {
+        use std::io::BufRead as _;
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+        /// Killed and reaped when dropped, a failed assertion included.
+        struct Held(std::process::Child);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut child = Held(std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap());
+        let pid = child.0.id();
+        // Fired, then dropped unfired: neither touches another's.
+        for fired in [true, false] {
+            let mut ends = Ends::new(Some(pid));
+            assert!(ends.start.is_some());
+            ends.start = ends.start.map(|at| at + 1);
+            if fired {
+                ends.fire();
+                assert_eq!(ends.pid(), None, "disarmed all the same");
+            }
+            drop(ends);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(child.0.try_wait().unwrap(), None, "another's, fired: {fired}");
+        }
+        Ends::new(Some(pid)).fire();
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGKILL), "its own");
+
+        // The helper holds the pipe open: its end is the pipe's.
+        let mut sh = Held(std::process::Command::new("sh").arg("-c").arg("sleep 60 & echo up; read -r _").process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        let mut ends = Ends::new(Some(sh.0.id()));
+        let mut out = std::io::BufReader::new(sh.0.stdout.take().unwrap());
+        let mut said = String::new();
+        out.read_line(&mut said).unwrap();
+        drop(sh.0.stdin.take());
+        sh.0.wait().unwrap();
+        assert_eq!(os::start_time(sh.0.id()), None, "reaped");
+        let before = std::time::Instant::now();
+        ends.fire();
+        said.clear();
+        assert_eq!(out.read_line(&mut said).unwrap(), 0);
+        assert!(before.elapsed() < Duration::from_secs(30), "what it left");
     }
 
     struct Scratch(PathBuf);

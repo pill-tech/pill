@@ -167,6 +167,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use pill_platform::process::os;
 use pill_proto::integrations_exec::{
     blocked_arg_prefix, blocked_arg_substring, blocked_unquoted_name, blocked_flag_value_substring, blocked_flag_value_suffix, dotted_flag, flag_value_off_hosts, interpreter_family, is_flag_word, passes_argparse_cluster_flag, passes_flag, passes_normalized_flag, starts_with_flag,
     BlockedFlagValueSubstringRule, FlagValueHostRule,
@@ -1330,56 +1331,28 @@ impl ExecOutput {
     }
 }
 
-#[cfg(unix)]
-extern "C" {
-    fn killpg(pgrp: i32, sig: i32) -> i32;
-}
-#[cfg(unix)]
-const SIGKILL: i32 = 9;
-
 /// A run's process group (`process_group(0)`): killed, every process in it,
 /// when this is dropped, as the hub's sandboxes are (`crates/hub/src/sandboxes.rs`).
 /// On Windows there is no group: only the program itself is killed.
-#[cfg_attr(windows, allow(dead_code))]
 struct Group {
-    id: Option<i32>,
-    /// When the process it is named after started ([`started`]).
+    id: Option<u32>,
+    /// When the process it is named after started ([`os::start_time`]).
     start: Option<u64>,
-}
-
-/// When process `pid` started, in ticks since the kernel did, as Linux
-/// tells it: with its number, what tells it from a later one given the same
-/// number. `None` once it is reaped, and where there is no `/proc`.
-fn started(pid: i32) -> Option<u64> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    // Its name, in brackets, may hold anything: what follows it is numbers.
-    String::from_utf8_lossy(&stat).rsplit_once(") ")?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
 impl Group {
     /// Taken before the child is waited for, while its number is still its
     /// own.
     fn of(pid: Option<u32>) -> Self {
-        let id = pid.and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0);
-        Self { id, start: id.and_then(started) }
+        Self { id: pid, start: pid.and_then(os::start_time) }
     }
 
+    /// Kills what is in it, once: nothing where its number is another's by
+    /// now ([`os::now_anothers`]).
     fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(group) = self.id.take() {
-            // A number is not given out again while a process is left in the
-            // group it names: another process there now means this group is
-            // gone, and the one of that number is not ours. None there may
-            // still be a group whose first process alone was reaped.
-            if matches!((self.start, started(group)), (Some(ours), Some(there)) if ours != there) {
-                return;
-            }
-            // SAFETY: killpg sends a signal and touches no memory; a group
-            // already gone answers ESRCH, which is ignored.
-            unsafe { killpg(group, SIGKILL) };
+        if let Some(group) = self.id.take().filter(|group| !os::now_anothers(*group, self.start)) {
+            // Best effort: there is nothing more to do where it fails.
+            let _ = os::signal_group(group, os::Signal::Kill);
         }
     }
 }
@@ -2052,7 +2025,7 @@ mod tests {
     /// A run's group is killed, but not one of its number whose first process
     /// started at another time: that one is not ours. Its own first process
     /// already reaped, what it left in the group is still killed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_group_is_killed_only_where_its_number_is_still_its_own() {
         use std::io::BufRead;
@@ -2071,14 +2044,14 @@ mod tests {
         let pid = child.0.id();
         let mut group = Group::of(Some(pid));
         assert!(group.start.is_some());
-        assert_eq!(group.start, started(pid as i32));
+        assert_eq!(group.start, os::start_time(pid));
         group.start = group.start.map(|at| at + 1);
         group.kill();
         drop(group);
         std::thread::sleep(Duration::from_millis(100));
         assert!(child.0.try_wait().unwrap().is_none(), "another's");
         Group::of(Some(pid)).kill();
-        assert_eq!(child.0.wait().unwrap().signal(), Some(SIGKILL), "its own");
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGKILL), "its own");
 
         // The helper holds the pipe open: its end is the pipe's.
         let mut sh = Held(std::process::Command::new("sh").arg("-c").arg("sleep 60 & echo up; read -r _").process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
@@ -2088,7 +2061,7 @@ mod tests {
         out.read_line(&mut said).unwrap();
         drop(sh.0.stdin.take());
         sh.0.wait().unwrap();
-        assert!(started(sh.0.id() as i32).is_none(), "reaped");
+        assert!(os::start_time(sh.0.id()).is_none(), "reaped");
         let before = std::time::Instant::now();
         group.kill();
         said.clear();

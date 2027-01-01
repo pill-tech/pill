@@ -337,45 +337,11 @@ fn ledger() -> std::sync::MutexGuard<'static, LedgerState> {
     LEDGER.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// When a process started, as the system's process table says it: in ticks
-/// since boot on Linux, in microseconds since 1970 on macOS. One that has
-/// ended and is not yet waited for still says.
+/// [`pill_platform::process::os::start_time`], for a pid as the ledger
+/// keeps it.
 #[cfg(unix)]
 pub(crate) fn start_time(pid: i32) -> Option<u64> {
-    if pid <= 0 {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        start_in_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: a zeroed `proc_bsdinfo` is a valid value to fill, and the
-        // call fills at most the size said. (Its `1`: one that has ended is
-        // told of too.)
-        let (info, whole) = unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            let len = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
-            (info, len == size)
-        };
-        whole.then(|| info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pid;
-        None
-    }
-}
-
-/// The start time in a `/proc/<pid>/stat`: field 22, counted from the third,
-/// as the name before it, in brackets, may hold anything, a character cut in
-/// two by its 15 bytes too.
-#[cfg(target_os = "linux")]
-fn start_in_stat(stat: &[u8]) -> Option<u64> {
-    let after = stat.iter().rposition(|byte| *byte == b')')? + 1;
-    std::str::from_utf8(&stat[after..]).ok()?.split_whitespace().nth(19)?.parse().ok()
+    u32::try_from(pid).ok().and_then(pill_platform::process::os::start_time)
 }
 
 /// This boot, as Linux names it; none elsewhere, or unreadable.
@@ -3369,24 +3335,6 @@ mod tests {
                 assert_eq!(scopes(), 0, "{case}: a scope is left with nothing in it");
             }
         }
-    }
-
-    /// A process's start time is read whatever its name holds: a bracket, or
-    /// half a character. No process has a pid of 0 or less.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_start_time_is_read_past_any_name() {
-        let me = std::process::id() as i32;
-        let whole = std::fs::read(format!("/proc/{me}/stat")).unwrap();
-        let after = whole.iter().rposition(|byte| *byte == b')').unwrap();
-        let named = |name: &[u8]| [format!("{me} (").as_bytes(), name, &whole[after..]].concat();
-        let start = start_time(me);
-        assert!(start.is_some());
-        for name in [&b"sleep"[..], b"a) S 1 (b", b"fourteen-chars\xc3", b"\xff\xfe"] {
-            assert_eq!(start_in_stat(&named(name)), start, "{name:?}");
-        }
-        assert_eq!(start_in_stat(b"1 (cut"), None);
-        assert_eq!((start_time(0), start_time(-1)), (None, None));
     }
 
     /// The ledgers of dead nodes, of an earlier boot, of this process before

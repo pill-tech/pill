@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use pill_platform::process::os;
 use pill_proto::link_tokens::{self, OpenKey};
 use pill_proto::reads::{SandboxList, SandboxesList};
 use pill_proto::{SandboxCapabilities, SandboxFields, SandboxKind, SandboxProvider, SandboxProviderId, SandboxResources};
@@ -954,23 +955,10 @@ pub(crate) fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
 
 /// A plugin's process group, killed when it is let go.
 // Killed on Unix; on Windows nothing is held to kill.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) struct Group {
-    id: Option<i32>,
-    /// When the process it is named after started ([`started`]).
+    id: Option<u32>,
+    /// When the process it is named after started ([`os::start_time`]).
     start: Option<u64>,
-}
-
-/// When process `pid` started, in ticks since the kernel did, as Linux
-/// tells it: with its number, what tells it from a later one given the same
-/// number. `None` once it is reaped, and where there is no `/proc`.
-fn started(pid: i32) -> Option<u64> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    // Its name, in brackets, may hold anything: what follows it is numbers.
-    String::from_utf8_lossy(&stat).rsplit_once(") ")?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
 impl Group {
@@ -978,23 +966,15 @@ impl Group {
     /// killed, every process in it, when this is dropped. Taken before the
     /// child is waited for, while its number is still its own.
     pub(crate) fn of(pid: Option<u32>) -> Group {
-        let id = pid.and_then(|pid| i32::try_from(pid).ok());
-        Group { id, start: id.and_then(started) }
+        Group { id: pid, start: pid.and_then(os::start_time) }
     }
 
+    /// Kills what is in it, once: nothing where its number is another's by
+    /// now ([`os::now_anothers`]).
     pub(crate) fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(group) = self.id.take() {
-            // A number is not given out again while a process is left in the
-            // group it names: another process there now means this group is
-            // gone, and the one of that number is not ours. None there may
-            // still be a group whose first process alone was reaped.
-            if matches!((self.start, started(group)), (Some(ours), Some(there)) if ours != there) {
-                return;
-            }
-            // SAFETY: killpg sends a signal and touches no memory; a group
-            // already gone answers ESRCH, which is ignored.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+        if let Some(group) = self.id.take().filter(|group| !os::now_anothers(*group, self.start)) {
+            // Best effort: there is nothing more to do where it fails.
+            let _ = os::signal_group(group, os::Signal::Kill);
         }
     }
 }
@@ -10948,6 +10928,12 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+    }
+
+    /// [`os::start_time`], for a pid as these tests and a job's note keep it.
+    #[cfg(target_os = "linux")]
+    fn started(pid: i32) -> Option<u64> {
+        u32::try_from(pid).ok().and_then(os::start_time)
     }
 
     #[cfg(unix)]
