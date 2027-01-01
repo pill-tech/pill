@@ -70,6 +70,9 @@ unset PILL_OFFLINE_TESTS_DIR
 
 # ------------------------------------------------------------------ ci.yml
 job() { awk -v want="  $1:" '/^  [A-Za-z0-9_-]+:$/ { on = ($0 == want) } on' "$ci"; }
+# Only a pull request's run is cancelled by a newer one: on main, where pushes
+# come faster than a run ends, none would ever finish.
+same "a newer run cancels a pull request's alone" '  cancel-in-progress: ${{ github.event_name == '"'pull_request'"' }}' "$(grep -E '^ *cancel-in-progress:' "$ci")"
 offline="$(job scripts-offline-tests)"
 line() { if grep -qxF -- "$3" <<<"$2"; then ok "$1"; else bad "$1: no line '$3'"; fi; }
 line "the shard is the matrix leg's own number" "$offline" '          SHARD_INDEX: ${{ strategy.job-index }}'
@@ -112,8 +115,15 @@ line "rust-workspace leaves pill-hub out of the one build" "$(job rust-workspace
 line "  ... rust-hub-integration runs its integration tests" "$(job rust-hub-integration)" '          sh scripts/boat-hub-tests.sh --tests'
 line "  ... rust-hub-unit its unit tests" "$(job rust-hub-unit)" '        run: sh scripts/boat-hub-tests.sh --lib'
 line "  ... on the one size that compiles them" "$(job rust-hub-unit)" '    runs-on: boat-xlarge'
-for name in rust-workspace rust-hub-integration; do
-  line "$name is held to the cargo jobs 16 GB takes" "$(job "$name")" '      CARGO_BUILD_JOBS: "3"'
+# A fork's basic one type-checks pill-hub and runs none of its tests.
+line "rust-workspace-basic leaves out the unit tests 16 GB cannot compile" "$(job rust-workspace-basic)" '        run: cargo nextest run --locked --profile boat --workspace --exclude pill-hub --exclude pill-plugin --lib'
+# pill-plugin's tests have cargo build pill-hub's library, one rustc of some
+# 10 GB: in a step of its own, with nothing compiled beside it.
+same "  ... and runs pill-plugin's one cargo job at a time" $'        env:\n          CARGO_BUILD_JOBS: "1"\n        run: cargo nextest run --locked --profile boat -p pill-plugin --lib' \
+  "$(job rust-workspace-basic | grep -A3 -F -- '- name: Library unit tests (pill-plugin)' | tail -n +2)"
+line "  ... and type-checks every crate" "$(job rust-workspace-basic)" '        run: cargo check --locked --workspace --all-targets'
+for held in rust-workspace=2 rust-hub-integration=3 rust-workspace-basic=3; do
+  line "${held%=*} is held to the cargo jobs 16 GB takes" "$(job "${held%=*}")" "      CARGO_BUILD_JOBS: \"${held#*=}\""
 done
 awk 'on && /^          / { print substr($0, 11); next } { on = 0 } /^        run: \|$/ { on = 1 }' <<<"$gate" >"$tmp/rust-gate.sh"
 rust_ends() { env USE_BASIC_CHECK="$1" FULL_RESULT="$2" HUB_UNIT_RESULT="$3" HUB_INTEGRATION_RESULT="$4" BASIC_RESULT="$5" bash "$tmp/rust-gate.sh"; }

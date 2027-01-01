@@ -26,7 +26,9 @@
 #   rust-workspace runs: in one job the two would take some two hours.
 # - rust-workspace-basic (hosted): a fork's or a bot's pull request, in its
 #   place: the whole workspace type-checked (every target), every crate's
-#   library unit tests under nextest, and pill/tear-hosts type-checked.
+#   library unit tests under nextest but pill-hub's (they do not compile in
+#   a hosted runner's 16 GB; pill-plugin's, which link its library, have a
+#   step of their own), and pill/tear-hosts type-checked.
 # - rust-workspace-gate, "Rust workspace": passes when those of the four
 #   that this run needs passed. The single check a ruleset requires, for
 #   every pull request alike.
@@ -95,14 +97,16 @@ on:
 permissions:
   contents: read
 
-# The latest run wins, on a pull request and on main alike: a new run for the
-# same ref (a push, one by hand, or an older run started again) cancels the
-# one before it, started or still waiting. On main the newest commit holds
-# every earlier one, so once its run completes it covers them. No tag, release
-# or schedule starts this workflow, so none is ever cancelled here.
+# One run at a time for a ref. On a pull request the latest wins: a new run
+# cancels the one before it. On main a run that has started is left to finish
+# (pushes come minutes apart and the Rust jobs take about an hour: cancelled
+# by each push, hardly one ever ended), and of those waiting behind it GitHub
+# keeps only the newest, whose commit holds every earlier one's. A run by hand
+# waits its turn the same way. No tag, release or schedule starts this
+# workflow.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Boat CI VMs set LC_ALL=en_US.UTF-8; GitHub's hosted Linux runners run
@@ -136,8 +140,9 @@ jobs:
     timeout-minutes: 120
     env:
       # pill-hub's library (pill-plugin's tests link it) is one rustc of some
-      # 9 GB: beside more than two others it does not fit in 16.
-      CARGO_BUILD_JOBS: "3"
+      # 10 GB: beside two others it was killed out of memory on 16. As
+      # boat-rust-env.sh holds a machine of that size to.
+      CARGO_BUILD_JOBS: "2"
     defaults:
       run:
         working-directory: pill
@@ -253,7 +258,7 @@ jobs:
     # rust-workspace's own condition.
     if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
     runs-on: boat-large
-    # Took 72 minutes on a sandbox of this size.
+    # Took about 60 minutes on a sandbox of this size.
     timeout-minutes: 120
     env:
       # As in rust-workspace. Kept by the script, and by the second hub that
@@ -289,16 +294,21 @@ jobs:
 
   # A fork's or a bot's pull request: the pill/ workspace checked on a
   # hosted runner, where such code may run. Every target type-checked, then
-  # every crate's library unit tests (the integration tests, the 10k-thread
-  # pill-record::sized among them, and the doc and gateway tests stay with
-  # rust-workspace once a person's change is on a branch of this
-  # repository).
+  # every crate's library unit tests but pill-hub's: the one rustc that
+  # compiles those needs more than the runner's 16 GB (see rust-hub-unit).
+  # They, the integration tests (the 10k-thread pill-record::sized among
+  # them) and the doc and gateway tests stay with the Boat jobs, once a
+  # person's change is on a branch of this repository.
   rust-workspace-basic:
     name: Rust workspace (fork/bot PR, basic)
     # Exactly the complement of rust-workspace's condition.
     if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.type == 'Bot') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      # What fits in 16 GB while pill-hub's library is not being compiled
+      # (its type-check is lighter); the step that compiles it says 1.
+      CARGO_BUILD_JOBS: "3"
     defaults:
       run:
         working-directory: pill
@@ -315,8 +325,14 @@ jobs:
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
       - name: Check (every target)
         run: cargo check --locked --workspace --all-targets
-      - name: Library unit tests
-        run: cargo nextest run --locked --profile boat --lib
+      - name: Library unit tests (every crate but pill-hub and pill-plugin)
+        run: cargo nextest run --locked --profile boat --workspace --exclude pill-hub --exclude pill-plugin --lib
+      # Cargo builds pill-hub's library for any test of pill-plugin's: one
+      # rustc of some 10 GB, so nothing is compiled beside it.
+      - name: Library unit tests (pill-plugin)
+        env:
+          CARGO_BUILD_JOBS: "1"
+        run: cargo nextest run --locked --profile boat -p pill-plugin --lib
       # What a release builds by itself (-p), checked by itself: a test build
       # gives every crate pill-workspace-hack's features, which would hide one
       # that a manifest forgot. One command each, or they would share theirs.
@@ -340,10 +356,11 @@ jobs:
   # The one required check for the pill/ workspace: whichever this run needs,
   # rust-workspace, rust-hub-unit and rust-hub-integration (Boat) or
   # rust-workspace-basic (a fork's or a bot's pull request), must have passed,
-  # and the other side must not have failed. USE_BASIC_CHECK is rust-workspace-basic's own condition. Every
-  # value reaches the script through env, never spliced into it. Keep
-  # `if: always()`: with `!cancelled()` a cancelled run would skip this job,
-  # and a skipped required check counts as passed.
+  # and the other side must not have failed. USE_BASIC_CHECK is
+  # rust-workspace-basic's own condition. Every value reaches the script
+  # through env, never spliced into it. Keep `if: always()`: with
+  # `!cancelled()` a cancelled run would skip this job, and a skipped required
+  # check counts as passed.
   rust-workspace-gate:
     name: Rust workspace
     needs: [rust-workspace, rust-hub-unit, rust-hub-integration, rust-workspace-basic]
