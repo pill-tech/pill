@@ -369,6 +369,8 @@ test("a contact's wiki: its full name said, the page it came from above it, and 
   assert.match(wiki, /const wikiTitle = \(\) => \(owner\(\) \? "Your wiki" : `\$\{contactName\(\)\}’s wiki`\);/);
   assert.doesNotMatch(wiki, /contactName\(\)\.split\(/);
   // The page it was opened from is kept while the wiki is walked (Review 2, n2): theirs by id, or yours by `you-<n>`.
+  // Looked for past every screen of this wiki on the stack, so a reload deep in it finds the page too (#54888 M1).
+  assert.match(wiki, /const p = beforeFlow\(\(at\) => at\.screen\.kind === "wiki" && at\.screen\.contact === id\);/);
   assert.match(wiki, /if \(p && sel !== null && \(sel === id \|\| \(owner\(\) && \/\^you-\\d\+\$\/\.test\(sel\)\)\)\) return \{ key: id, place: p \};\s*return prev\?\.key === id \? prev : null;/);
   assert.match(wiki, /const contactPage = \(\) => origin\(\)\?\.place \?\? contactPagePlace\(contactId\(\) \?\? "", owner\(\)\);/);
   // That page stands above the wiki (#31374 Review 1 P2-2): going up steps back over the contact's docs walked through at

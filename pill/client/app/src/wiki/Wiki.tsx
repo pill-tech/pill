@@ -38,7 +38,7 @@ import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
 import { Sheet } from "../kit/Sheet";
 import { WikiBody } from "./WikiBody";
-import { go, hashOf, phone, place, previousPlace } from "../route";
+import { beforeFlow, go, hashOf, phone, place } from "../route";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import { sayAbove } from "../shell/breadcrumbs";
 import { ScreenTrail } from "../shell/ScreenTrail";
@@ -997,18 +997,20 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   const contactName = () => (owner() ? t("wiki.w.you") : str(contactRow()?.name) || t("wiki.contact"));
   /**
    * The contact's page this wiki was opened from, kept while the wiki is walked (a doc, a link, a sub-wiki): theirs by
-   * id, or (yours) the channel's page it came from (`you-<n>`). Read from the tab's Back stack, which a reload keeps
-   * (`hydrate`, route.ts), so a doc opened straight from that page and reloaded still goes back to it. None for a wiki
-   * opened by its address (a new tab, a link from outside): the contact's own page then stands above it.
+   * id, or (yours) the channel's page it came from (`you-<n>`). Read from the tab's Back stack, past every screen of this
+   * wiki behind the one shown (`beforeFlow`): a reload keeps the stack (`hydrate`, route.ts), so a doc any number of
+   * screens into the wiki still goes back to that page. None for a wiki opened by its address (a new tab, a link from
+   * outside): the contact's own page then stands above it.
    */
   const origin = createMemo<{ key: string; place: Place } | null>((prev) => {
     const id = contactId();
     if (!id) return null;
-    const p = previousPlace();
+    const p = beforeFlow((at) => at.screen.kind === "wiki" && at.screen.contact === id);
     const sel = p?.screen.kind === "assistant" && p.screen.tab === "approved" ? (p.screen.sel ?? "") : null;
     if (p && sel !== null && (sel === id || (owner() && /^you-\d+$/.test(sel)))) return { key: id, place: p };
     return prev?.key === id ? prev : null;
-  });
+    // Equal while it is the same page: read anew on every move inside the wiki, and the trail is not said again for it.
+  }, { equals: (a, b) => a?.key === b?.key && (a && hashOf(a.place)) === (b && hashOf(b.place)) });
   const contactPage = () => origin()?.place ?? contactPagePlace(contactId() ?? "", owner());
   /** The bar's name for a contact's wiki: "Your wiki", "Mara Lind’s wiki", as a group's member rows name it. */
   const wikiTitle = () => (owner() ? t("wiki.yourWiki") : t("wiki.wikiOf", { name: contactName() }));

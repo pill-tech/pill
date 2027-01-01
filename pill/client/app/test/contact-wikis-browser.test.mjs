@@ -168,15 +168,30 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     assert.deepEqual(await app.run(TEXT("[data-sec=member-wikis] .awiki .anm")), ["Jordan Lee’s wiki"]);
 
     // Back from a doc deep in your wiki, opened from your second channel's page (`you-1`): to that page, never `you-0`
-    // (Review 2, n2). A reload keeps it (the tab's Back stack, #45371); opened by its address in a new tab, Back goes to
-    // your own page.
+    // (Review 2, n2). A reload keeps it (the tab's Back stack, #45371), on a doc opened straight from that page or through
+    // the wiki (#54888 M1); opened by its address in a new tab, Back goes to your own page.
+    const openPreferences = async () => {
+      const chev = '.wk .wk-nav .wk-sec:has(> .wk-shr a.wk-shl[href$="preferences%2F"]) > .wk-shr > button.wk-nc';
+      // Open already where the tab opened it before: kept on the device.
+      await app.until(`(() => { const b = document.querySelector(${J(chev)}); if (b?.getAttribute('aria-expanded') === 'false') b.click(); return b?.getAttribute('aria-expanded') === 'true'; })()`, 20_000);
+    };
+    /** From a doc straight to your page by its trail, drawn in the row or listed under "…"; the address it lands on. */
+    const upToYou = async () => {
+      const link = '.wk nav.u-cr .u-cr-it>a.u-cr-a[href^="#/assistant/approved/"]';
+      const row = `[...document.querySelectorAll('.u-cr-menu [role=menuitem]')].find((e) => e.textContent.trim() === 'You')`;
+      // The owner's row read: until then the trail names no "You".
+      await app.until(`document.querySelector(${J(link)})?.textContent.trim() === 'You' || !!${row} || (document.querySelector('.u-cr-menu') || document.querySelector('.wk nav.u-cr .u-cr-more')?.click(), false)`, 20_000);
+      await app.run(`(document.querySelector(${J(link)}) ?? ${row}).click()`);
+      await app.until(`location.hash.startsWith('#/assistant/approved/')`, 10_000);
+      return app.run(`location.hash`);
+    };
     cmd("assistant.contact.add_owner_line", { line: "iMessage", handle: "+1 415 555 0101" });
     await go({ project: null, screen: { kind: "assistant", tab: "approved", sel: "you-1" } });
     await app.until(`!!document.querySelector('.ads[data-sec=wiki] .awiki')`, 20_000);
     await clickWhenDrawn('.ads[data-sec=wiki] .awiki');
     await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)} && document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')?.getAttribute('href') === '#/assistant/approved/you-1'`, 20_000);
     // Preferences starts closed beside the top-level doc: its chevron opens it, then its row opens the doc.
-    await clickWhenDrawn('.wk .wk-nav .wk-sec:has(> .wk-shr a.wk-shl[href$="preferences%2F"]) > .wk-shr > button.wk-nc[aria-expanded=false]');
+    await openPreferences();
     await clickWhenDrawn('.wk .wk-nav a.wk-row[href$="preferences%2Ffood"]');
     await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 20_000);
     await clickWhenDrawn('.wk .wk-md a.wk-lnk');
@@ -194,6 +209,17 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     assert.equal(await app.run(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a').getAttribute('href')`), "#/assistant/approved/you-1", "reloaded: still the page it came from");
     await clickWhenDrawn('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a');
     await app.until(`location.hash === '#/assistant/approved/you-1'`, 10_000);
+    // Reloaded on a doc opened through the wiki, as a member opens one: the entry behind it is the wiki, and the page is
+    // the one behind that. Gone up to from the doc itself, never by way of the wiki, whose entry has the page right behind.
+    await clickWhenDrawn('.ads[data-sec=wiki] .awiki');
+    await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)} && !!document.querySelector('.wk .wk-nav .wk-sec')`, 20_000);
+    await openPreferences();
+    await clickWhenDrawn('.wk .wk-nav a.wk-row[href$="preferences%2Ffood"]');
+    await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 20_000);
+    await app.run(`(window.__before = true)`);
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && !window.__before && document.getElementById('wk-dt')?.textContent === 'Food'`, 30_000);
+    assert.equal(await upToYou(), "#/assistant/approved/you-1", "reloaded on a doc opened through the wiki: still the page it came from");
     // The same address in a new tab, which holds no stack: nothing it came from.
     await go({ project: null, screen: { kind: "wiki", contact: ids.owner, slug: "preferences/food" } });
     await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 20_000);

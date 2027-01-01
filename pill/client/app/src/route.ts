@@ -525,8 +525,8 @@ export function registerStructure(s: Structure): void {
  * them, and where the screen shown stands in it. Each entry the app writes carries its place in the stack in its
  * state (`pillIdx`, this load's `pillLoad`), so a Back or Forward the browser takes (its buttons, a phone's edge swipe,
  * Android's Back) lands the cursor where it is. A revisit is a new entry like any other: nothing steps silently back
- * through the history to an earlier copy of the same screen. A reload or an address opened from outside starts a stack
- * of one: its Back climbs to the screen above (`parentOf`).
+ * through the history to an earlier copy of the same screen. A reload keeps the stack (`hydrate`); an address opened
+ * from outside starts a stack of one: its Back climbs to the screen above (`parentOf`).
  */
 type NavState = { pillLoad: string; pillIdx: number; pillAt: string };
 /** This load's mark on its entries; a reload that takes the stack back (`hydrate`) takes the load's mark with it. */
@@ -756,7 +756,7 @@ export function nextPlace(): Place | null {
 /**
  * Whether the screen shown was opened by a jump across the app (`go(…, { via: "jump" })`: Search, a link in a thread or
  * a doc, an ask's card, a notice), not a pick in the sidebar or a step along a list. Kept on the session's entry, not in
- * the address: a reload or a Back past the start forgets it.
+ * the address: a reload keeps it with the stack (`hydrate`), a Back past the start forgets it.
  */
 export function currentEntryIsJump(): boolean {
   navTick();
@@ -811,8 +811,8 @@ function atPhoneRoot(): boolean {
 }
 /**
  * Back to the screen this one was opened from (the browser's own Back), or, with none behind it in this session (an
- * address opened from outside, a notification, a reload), up to `fallback` or the screen above (`parentOf`), written over
- * this screen's entry so the two never loop. False when there is neither, and on a phone's root.
+ * address opened from outside, a notification), up to `fallback` or the screen above (`parentOf`), written over this
+ * screen's entry so the two never loop. False when there is neither, and on a phone's root.
  */
 export function goBack(fallback?: Place | null): boolean {
   if (atPhoneRoot()) return false;
@@ -881,7 +881,8 @@ function ownedRun(owns: Owns): number {
 
 /**
  * The screen just before a flow's entries (`owns`, as `closeTo` walks them) in this session: where leaving the flow
- * goes, and what its Back says. Null when the flow starts the stack (opened from outside, a reload).
+ * goes, and what its Back says. Null when the flow starts the stack (opened from outside); a reload keeps
+ * what is behind it (`hydrate`).
  */
 export function beforeFlow(owns: Owns): Place | null {
   navTick();
@@ -936,7 +937,7 @@ export function taskRefPlace(project: string | null | undefined, itemId: string,
 
 /**
  * The screen above this one, for a Back with no screen behind it in this session (an address opened from outside, a
- * notification, a reload): a Settings page its area, an area the list of areas; an ask or a notice its Inbox, a
+ * notification): a Settings page its area, an area the list of areas; an ask or a notice its Inbox, a
  * project's Inbox the project; a routine its list; a thread's run or lineage the thread, a thread its project; a task
  * its outcome, an outcome its project (on a phone the Overview that lists it, where there is one); a board post its channel, a channel the board, the board its project; a wiki
  * page its folder, a folder the wiki above it, a project's wiki the project and a contact's the contact; a file
