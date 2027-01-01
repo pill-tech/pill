@@ -22,6 +22,8 @@ const worth = (token: string) => (WORD.test(token) ? 1000 : token === "\n" ? 20 
 const PAIRS_MOST = 2_000_000;
 /** Most stretches kept in so long a change: each more is one more edit for the engine to read the slide for. */
 const STRETCHES_MOST = 200;
+/** Most times words are looked for between others found so: past it, what lies between is changed whole. */
+const NESTED_MOST = 50;
 
 /** Tokens of one text still in another, as `[i, j]` in order. */
 type Pairs = [number, number][];
@@ -73,7 +75,7 @@ function landmarks(a: readonly string[], b: readonly string[]): Pairs {
 function shared(a: readonly string[], b: readonly string[]): Pairs {
   const out: Pairs = [];
   let left = PAIRS_MOST;
-  const between = (i: number, iEnd: number, j: number, jEnd: number): void => {
+  const between = (i: number, iEnd: number, j: number, jEnd: number, nested: number): void => {
     for (; i < iEnd && j < jEnd && a[i] === b[j]; i++, j++) out.push([i, j]);
     let same = 0;
     while (iEnd - same > i && jEnd - same > j && a[iEnd - 1 - same] === b[jEnd - 1 - same]) same++;
@@ -82,19 +84,19 @@ function shared(a: readonly string[], b: readonly string[]): Pairs {
     if (pairs <= left) {
       left -= pairs;
       for (const [x, y] of compared(was, now)) out.push([i + x, j + y]);
-    } else {
+    } else if (nested < NESTED_MOST) {
       const marks = landmarks(was, now);
       let [x, y] = [0, 0];
       for (const [nx, ny] of marks) {
-        between(i + x, i + nx, j + y, j + ny);
+        between(i + x, i + nx, j + y, j + ny, nested + 1);
         out.push([i + nx, j + ny]);
         [x, y] = [nx + 1, ny + 1];
       }
-      if (marks.length) between(i + x, iEnd - same, j + y, jEnd - same);
+      if (marks.length) between(i + x, iEnd - same, j + y, jEnd - same, nested + 1);
     }
     for (; same; same--) out.push([iEnd - same, jEnd - same]);
   };
-  between(0, a.length, 0, b.length);
+  between(0, a.length, 0, b.length, 0);
 
   // Spaces and points alone say nothing: a stretch with neither a word nor a line's end is part of the change.
   let told: Pairs[] = [];

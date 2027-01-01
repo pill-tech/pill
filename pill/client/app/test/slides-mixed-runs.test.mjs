@@ -528,6 +528,17 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
 describe("textCommitOps, with no engine", () => {
   const sel = { id: 7 };
   const range = (paragraph_index, start, end, expect_text, new_text) => ({ op: "pptx_replace_text_range", slide_index: 0, slide_id: 256, shape: sel, paragraph_index, start, end, expect_text, new_text });
+  /** A text as the box shows it once these edits are in. */
+  const wrote = (text, ops) => {
+    for (const op of ops) {
+      const lines = text.split("\n");
+      const at = (para, k) => lines.slice(0, para).reduce((sum, l) => sum + l.length + 1, k);
+      const [start, end] = [at(op.paragraph_index, op.start), at(op.end_paragraph_index ?? op.paragraph_index, op.end)];
+      assert.equal(text.slice(start, end), op.expect_text);
+      text = text.slice(0, start) + op.new_text + text.slice(end);
+    }
+    return text.replace(/\r\n?/g, "\n");
+  };
   test("a range for each change, the last first, in code points; a paragraph's own carriage return is left alone", () => {
     assert.deepEqual(D.textCommitOps(0, 256, sel, "a\nb", "a\nb"), []);
     assert.deepEqual(D.textCommitOps(0, 256, sel, "\u{1F680} go\nb", "\u{1F680} gone\nc"), [range(1, 0, 1, "b", "c"), range(0, 4, 4, "", "ne")]);
@@ -560,6 +571,18 @@ describe("textCommitOps, with no engine", () => {
     assert.deepEqual(few.map((op) => [op.expect_text, op.new_text]), [2500, 2000, 1500, 1000, 500, 0].map(() => ["w", "x"]));
     assert.equal(D.textCommitOps(0, 256, sel, words.join(" "), changed(5)).length, 201);
   });
+  test("a very long text whose words are found one inside the other, thousands deep, is changed with no stack overflow", () => {
+    // Each level has one word both texts hold once; the next level's is there twice until this one's splits them.
+    const nested = (w, levels) => Array.from({ length: levels }, (_, k) => `${w}${k} mark${k + 1} mark${k}`).join(" ");
+    for (const levels of [1000, 7000]) {
+      const [before, after] = [nested("a", levels), nested("b", levels)];
+      const ops = D.textCommitOps(0, 256, sel, before, after);
+      assert.equal(wrote(before, ops), after);
+      // The first levels' words are still told apart; what lies past the last one looked into is one change.
+      assert.deepEqual(ops.slice(-20).map((op) => [op.expect_text, op.new_text]), Array(20).fill(["a", "b"]));
+      assert.ok(ops.length <= 201, `${ops.length} edits`);
+    }
+  });
   test("a lone carriage return before a new line is written as a newline: one save settles it", () => {
     const to = (ops) => ops.map((op) => [op.paragraph_index, op.start, op.end_paragraph_index ?? op.paragraph_index, op.end, op.expect_text, op.new_text]);
     for (const [before, after, want] of [
@@ -579,16 +602,6 @@ describe("textCommitOps, with no engine", () => {
         for (const t of last) for (const c of letters) all.push(t + c);
       }
       return all;
-    };
-    const wrote = (text, ops) => {
-      for (const op of ops) {
-        const lines = text.split("\n");
-        const at = (para, k) => lines.slice(0, para).reduce((sum, l) => sum + l.length + 1, k);
-        const [start, end] = [at(op.paragraph_index, op.start), at(op.end_paragraph_index ?? op.paragraph_index, op.end)];
-        assert.equal(text.slice(start, end), op.expect_text);
-        text = text.slice(0, start) + op.new_text + text.slice(end);
-      }
-      return text.replace(/\r\n?/g, "\n");
     };
     for (const before of texts(["a", "\r", "\n"], 4))
       for (const after of texts(["a", "\n"], 4)) assert.equal(wrote(before, D.textCommitOps(0, 256, sel, before, after)), after, JSON.stringify([before, after]));

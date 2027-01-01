@@ -442,6 +442,42 @@ async fn a_kept_inline_patch_that_does_not_read_is_said_short_and_plain() {
     w.hub.stop().await;
 }
 
+/// A revision a thread commits by hand, by name or through `tool_run`, is
+/// refused where its inline patch holds an operation no thread is offered,
+/// which is named; nothing is written. One of offered ones alone goes in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_inline_patch_of_an_operation_it_is_not_offered_is_refused_by_name() {
+    let mut w = world("inline-patch-unoffered").await;
+    let writer = w.writer.clone();
+    let (plan, r1) = w.register("Plan.xlsx", XLSX, "/work/plan.xlsx", Some(&writer), workbook()).await;
+    let fine = set_b2(150.0, 100.0)[0].clone();
+    let commit = |patches: Value| {
+        let patch_json = json!({ "format": "pill-office-patch/1", "base_revision": r1, "patches": patches }).to_string();
+        json!({
+            "deliverable": plan, "state": "proposed", "parents": [r1],
+            "content_ref": { "kind": "inline_patch", "patch_json": patch_json },
+            "sha256": "a".repeat(64), "byte_size": 10, "summary": "By hand",
+        })
+    };
+    for patch in [
+        json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 5 } }),
+        json!({ "op": "pptx_replace_text_range", "slide_index": 0, "shape": { "id": 2 }, "paragraph_index": 0, "start": 0, "end": 0, "expect_text": "", "new_text": "x" }),
+    ] {
+        let args = commit(json!([fine, patch]));
+        let says = format!("the inline patch: patch 1's `op` `{}` is not offered: it is one of xlsx_set_cell, ", patch["op"].as_str().unwrap());
+        let by_name = w.call(&writer, "deliverable_commit_revision", args.clone()).await;
+        let through = w.call(&writer, "tool_run", json!({ "name": "deliverable_commit_revision", "args": args })).await;
+        for refused in [by_name.unwrap_err(), through.unwrap_err()] {
+            assert_eq!(refused["code"], "invalid_arguments", "{refused}");
+            assert!(refused["message"].as_str().is_some_and(|why| why.starts_with(&says)), "{refused}");
+        }
+        assert_eq!(w.deliverable(&plan).await.revision_count, 1, "nothing written");
+    }
+    w.call(&writer, "deliverable_commit_revision", commit(json!([fine]))).await.unwrap();
+    assert_eq!(w.deliverable(&plan).await.revision_count, 2);
+    w.hub.stop().await;
+}
+
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 /// A Word document whose first block reads `text`.

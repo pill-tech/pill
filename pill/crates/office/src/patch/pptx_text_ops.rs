@@ -198,35 +198,47 @@ fn says_look(e: &Element) -> bool {
 
 /// Whether an end mark was left by plain words ([`plain_mark`]), so the next
 /// ones are plain too: it says nothing at all (`<a:endParaRPr/>`), or its
-/// language alone in two tags with nothing between. Most blank lines say
-/// their language, in one tag, and nothing of how they look.
-fn says_plain(e: &Element) -> bool {
-    let two_tags = !e.self_closing && e.open_end == e.close_start;
-    e.elements().next().is_none() && !says_look(e) && (e.attrs.is_empty() || two_tags)
+/// language alone in two tags with nothing between and a space before the
+/// first one's `>`. Most blank lines say their language, in one tag, and
+/// nothing of how they look; so does a mark in two tags with no such space,
+/// which is what taking a link out of one leaves (`pptx_replace_text`, whose
+/// bytes must stay as they are: `Blank::AsFirst`).
+fn says_plain(e: &Element, src: &str) -> bool {
+    let spelled = if e.attrs.is_empty() {
+        e.self_closing
+    } else {
+        e.open_end == e.close_start && src[..e.open_end].ends_with(" >")
+    };
+    spelled && !says_look(e)
 }
 
 /// The end mark of a line whose plain words (`e`, their properties) are
-/// gone, as [`says_plain`] reads it. Any program reads the two tags as the
-/// one; written again by another, they are a blank line's as any other.
+/// gone, as [`says_plain`] reads it. Any program reads it as it does the one
+/// tag; written again by another, it is a blank line's as any other.
 fn plain_mark(e: &Element, src: &str) -> String {
     let close = e.open_end - if e.self_closing { 2 } else { 1 };
     let attrs = src[e.start + 1 + e.name.len()..close].trim_end();
     let name = e.qualify("endParaRPr");
     match attrs {
         "" => format!("<{name}/>"),
-        _ => format!("<{name}{attrs}></{name}>"),
+        _ => format!("<{name}{attrs} ></{name}>"),
     }
 }
 
 /// Text properties as another element ([`text_props_as`]), without their
 /// links. With nothing left inside it is one tag, so that what looks the
-/// same is written the same.
+/// same is written the same; but for an end mark that said a link alone,
+/// which in one would say its line is plain ([`says_plain`]).
 fn look_as(e: &Element, src: &str, local: &str) -> String {
     if e.self_closing || e.elements().any(|c| !LINKS.contains(&c.local_name())) {
         return text_props_as(e, src, local, &LINKS);
     }
-    let attrs = &src[e.start + 1 + e.name.len()..e.open_end - 1];
-    format!("<{}{attrs}/>", e.qualify(local))
+    let attrs = src[e.start + 1 + e.name.len()..e.open_end - 1].trim_end();
+    let name = e.qualify(local);
+    match (attrs, local) {
+        ("", "endParaRPr") => format!("<{name}></{name}>"),
+        _ => format!("<{name}{attrs}/>"),
+    }
 }
 
 /// The start tag of two lines joined: the first's, with the namespaces the
@@ -288,7 +300,7 @@ type Look<'a> = Option<&'a Element>;
 /// end mark with its language alone says nothing, as most blank lines', but
 /// for a mark plain words left ([`says_plain`]).
 /// None when the body says nothing at all.
-fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
+fn nearby<'a>(body: &[Line<'a>], src: &str, n: usize, left: usize) -> Option<Look<'a>> {
     let worded = |x: &&Piece<'a>| x.is_run() && !x.text.is_empty();
     let (before, after) = body[n].pieces.split_at(left);
     let beside = || before.iter().rev().chain(after);
@@ -300,7 +312,7 @@ fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
     let own = beside()
         .filter(says)
         .find_map(Piece::rpr)
-        .or_else(|| mark.filter(|m| says_look(m) || says_plain(m)));
+        .or_else(|| mark.filter(|m| says_look(m) || says_plain(m, src)));
     if let Some(own) = own {
         return Some(Some(own));
     }
@@ -479,7 +491,7 @@ impl Patcher {
                         (Some(run.rpr()), linked)
                     }
                     (None, Some(run)) => (Some(run.rpr()), 0),
-                    (None, None) => (nearby(&body, from.0, left), 0),
+                    (None, None) => (nearby(&body, src, from.0, left), 0),
                 }
             }
         };
@@ -568,7 +580,7 @@ impl Patcher {
             .iter()
             .flat_map(|l| &l.pieces)
             .any(|x| matches!(x.e.local_name(), "r" | "fld") && !x.text.is_empty());
-        let plain_words = |e: &Element| says_plain(e) || worded && !says_look(e);
+        let plain_words = |e: &Element| says_plain(e, src) || worded && !says_look(e);
 
         let mut out = String::new();
         for (k, line) in lines.iter().enumerate() {
@@ -602,7 +614,7 @@ impl Patcher {
                 _ => mark
                     .map(|e| match end {
                         true => e.outer(src).to_string(),
-                        false if says_plain(e) => plain_mark(e, src),
+                        false if says_plain(e, src) => plain_mark(e, src),
                         false => look_as(e, src, "endParaRPr"),
                     })
                     .unwrap_or_default(),

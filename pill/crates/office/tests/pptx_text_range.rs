@@ -260,52 +260,52 @@ fn a_plain_line_emptied_under_a_bold_one_stays_plain_and_keeps_its_language() {
     const LANG: &str = r#" lang="fr-FR" dirty="0""#;
     let bold = p(&r(B, "Head"));
     let quiet = format!("<a:rPr{LANG}/>");
-    let two_tags = format!("<a:endParaRPr{LANG}></a:endParaRPr>");
+    let left = format!("<a:endParaRPr{LANG} ></a:endParaRPr>");
     let under = |inside: &str| format!("{bold}{}", p(inside));
     for (line, emptied) in [
-        (r(&quiet, "x"), &two_tags),
+        (r(&quiet, "x"), &left),
         // Its own mark said as little, or the language was the mark's alone.
         (
             format!("{}{}", r(&quiet, "x"), end(" lang=\"en-US\"")),
-            &two_tags,
+            &left,
         ),
-        (format!("{}{}", r("", "x"), end(LANG)), &two_tags),
+        (format!("{}{}", r("", "x"), end(LANG)), &left),
         // A link's words: the link goes, what is under it was plain.
         (
             r(
                 &format!("<a:rPr{LANG}><a:hlinkClick r:id=\"rId9\"/></a:rPr>"),
                 "x",
             ),
-            &two_tags,
+            &left,
         ),
     ] {
         gives(&under(&line), (1, 0), (1, 1), "x", "", &under(emptied));
     }
     // The next words are plain, in its language; so are those of a line added there first.
     gives(
-        &under(&two_tags),
+        &under(&left),
         (1, 0),
         (1, 0),
         "",
         "y",
-        &under(&format!("{}{two_tags}", r(&quiet, "y"))),
+        &under(&format!("{}{left}", r(&quiet, "y"))),
     );
     gives(
-        &under(&two_tags),
+        &under(&left),
         (1, 0),
         (1, 0),
         "",
         "\n",
-        &format!("{}{}", under(&two_tags), p(&two_tags)),
+        &format!("{}{}", under(&left), p(&left)),
     );
     // Emptied again, the same mark: saves do not pile up.
     gives(
-        &under(&format!("{}{two_tags}", r(&quiet, "y"))),
+        &under(&format!("{}{left}", r(&quiet, "y"))),
         (1, 0),
         (1, 1),
         "y",
         "",
-        &under(&two_tags),
+        &under(&left),
     );
     // A blank line's own, in one tag, still says nothing: the heading's look.
     let blank = end(LANG);
@@ -326,6 +326,41 @@ fn a_plain_line_emptied_under_a_bold_one_stays_plain_and_keeps_its_language() {
         "",
         &p(&blank),
     );
+}
+
+/// A mark whose link is taken out is a blank line's as any other: written by
+/// `pptx_replace_text` in two tags (bytes kept proposals are held to), or by
+/// another program.
+#[test]
+fn a_blank_bold_line_whose_mark_lost_its_link_stays_bold() {
+    const LINK: &str = r#"<a:hlinkClick r:id="rId9"/>"#;
+    let bold = |text: &str| r(r#"<a:rPr lang="en-US" b="1"/>"#, text);
+    for lang in [r#" lang="en-US""#, ""] {
+        let linked = format!("<a:endParaRPr{lang}>{LINK}</a:endParaRPr>");
+        let dropped = format!("<a:endParaRPr{lang}></a:endParaRPr>");
+        let ops: Vec<OfficePatch> = serde_json::from_value(json!([{
+            "op": "pptx_replace_text", "slide_index": 0, "shape_index": 0,
+            "expect_text": "Plan", "new_text": "Plan\n",
+        }]))
+        .unwrap();
+        let body = p(&format!("{}{linked}", bold("Plan")));
+        let out = apply_patches(&deck(&body), &ops).unwrap().bytes;
+        let first = p(&format!("{}{dropped}", bold("Plan")));
+        assert_eq!(body_of(&out), format!("{first}{}", p(&dropped)));
+        let typed = apply(&out, (1, 0), (1, 0), "", "x").unwrap();
+        let want = format!("{first}{}", p(&format!("{}{dropped}", bold("x"))));
+        assert_eq!(body_of(&typed), want);
+
+        // A line added before one whose mark still has its link.
+        let under = |mark: &str| format!("{}{}", p(&bold("Plan")), p(mark));
+        let split = apply(&deck(&under(&linked)), (1, 0), (1, 0), "", "\n").unwrap();
+        let typed = apply(&split, (1, 0), (1, 0), "", "x").unwrap();
+        let said = body_of(&typed);
+        assert!(
+            said.starts_with(&format!("{}<a:p>{}", p(&bold("Plan")), bold("x"))),
+            "{said}"
+        );
+    }
 }
 
 #[test]
