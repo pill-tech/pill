@@ -25,6 +25,7 @@ import { nameGap } from "../i18n/join";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
 import { inTerminal } from "../kit/terminalRows";
+import { calmPane } from "./calmPane";
 import { sidebarOff } from "./SidebarResize";
 import { swipePeeking } from "./swipePeek";
 import { chromeSessions, chromeSummary, failedWord, pendingWord, popRows } from "../thread/liveSession";
@@ -217,12 +218,15 @@ const HEADS = [".thh", ".u-bar", ".pgh", ".mh", ".ab-bar", ".amh", ".akv-nav", "
  */
 const NOT_HEADS = ".sh, .sft, .lnp, .srp, [inert]:not(.th:has(> .dlp) > .thh)";
 
-/** The active screen's top header: drawn, in the window's upper half, the topmost (then the widest reaching right). */
+/**
+ * The active screen's top header: drawn, in the window's upper half, the topmost (then the widest reaching right). A new
+ * discussion's is where its pane is: the pill stands at the pane's top, wherever the title is (`calmPane`).
+ */
 export function activeHeader(): HTMLElement | null {
   let best: { el: HTMLElement; r: DOMRect } | null = null;
   for (const h of document.querySelectorAll<HTMLElement>(HEADS)) {
     if (h.closest(NOT_HEADS)) continue;
-    const r = h.getBoundingClientRect();
+    const r = (calmPane(h) ?? h).getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0 || r.top >= innerHeight / 2 || r.bottom <= 0) continue;
     const see = h.checkVisibility;
     if (see && !see.call(h, { visibilityProperty: true })) continue;

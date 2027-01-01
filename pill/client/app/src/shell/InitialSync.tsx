@@ -29,6 +29,7 @@ import { inTerminal } from "../kit/terminalRows";
 import { DisconnectOther } from "./DisconnectOther";
 import { otherKnown, otherNow } from "./OtherName";
 import { desktopMode } from "./workspace";
+import { calmPane } from "./calmPane";
 import { sidebarOff } from "./SidebarResize";
 import { hubUpdating } from "./Updating";
 import "./sync.css";
@@ -194,11 +195,10 @@ const HEADS = HEAD.split(", ")
   .join(", ");
 
 /**
- * The header a slot belongs to: the one it is in (the words), else the one just before it (the offline bar). A new
- * discussion's bar is its pane's own top row (new-start.css), so its anchor is the pane: its title stands in the middle,
- * or at the foot of a short window, and is no header to find it by.
+ * The header a slot belongs to: the one it is in (the words), else the one just before it (the offline bar). In a new
+ * discussion both stand at its pane's own top, so their anchor is the pane (`calmPane`).
  */
-const anchorOf = (el: HTMLElement): Element | null => el.closest(HEAD) ?? el.closest(".th.fresh[data-calm]") ?? el.previousElementSibling;
+const anchorOf = (el: HTMLElement): Element | null => calmPane(el) ?? el.closest(HEAD) ?? el.previousElementSibling;
 
 /**
  * Where `el` is drawn, when it is: on screen and in the window's upper half (a header, not a footer). A modal over it

@@ -1,7 +1,8 @@
 // New discussion as one composition in the middle of the pane (design/new-start.css): what must not break it, and what it
 // must give way to. A value shown once (a join command) is on screen while it is held, never a hidden stop for Tab; the
 // sync's words and the live sessions' pill stand at the pane's end corner and leave the title centred,
-// left to right and right to left; and a short window with chips on the draft keeps the title in the pane.
+// left to right and right to left, in a short window too, whose title is at its foot; and a short window with chips on
+// the draft keeps the title in the pane.
 // The real app on a hub: a desktop with a mouse and an iPad under a finger. `CALM_SHOTS=<folder>` keeps pictures.
 
 import { test } from "node:test";
@@ -142,6 +143,59 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
   });
 }
 
+// A short window (or an iPad's, its keyboard up) stands the title at the pane's foot: the sync's words and the sessions'
+// pill keep the pane's top corner, found by the pane and not by that title, as the window is made short and tall again.
+// A phone has no pill on this screen, and keeps its words.
+for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, false], ["short and narrow", 700, 900, 400, false], ["iPad, keys up", 1194, 834, 420, true], ["phone", 390, 844, 420, true]]) {
+  test(`${name}: New discussion keeps the sync's words and the sessions' pill in the pane's top corner`, { timeout: 180_000 }, async (t) => {
+    const phone = name === "phone";
+    const app = await openApp({ width, height: tall, hover: !finger, signal: t.signal });
+    try {
+      if (finger) {
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }] });
+      }
+      await app.until(`__pill.the().status.caughtUp`, 30_000);
+      const project = app.world.projects[0];
+      const thread = rows(app.hub, "thread").find((t) => t.project === project && t.state !== "archived").id;
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
+      await app.until(`${NEW} && ${CALM}`, 15_000);
+      if (!phone) await foldSidebar(app);
+      const at = () => app.run(`${frames}.then(() => {
+        const box = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
+        const th = document.querySelector('.app>.th.fresh');
+        const press = th.querySelector('.thh .scp-b'), r = press?.getBoundingClientRect();
+        const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+        return { high: innerHeight, pane: box(th), title: box(th.querySelector('.nt-who')), comp: box(th.querySelector('.cmp .comp')), words: box(th.querySelector('.thh>.sy-st:not([hidden])')), pill: box(th.querySelector('.thh .scp')), trail: box(th.querySelector('.thh>.u-cr')), pressed: !!hit && press.contains(hit) };
+      })`);
+      const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+      for (const [what, words, pill] of [["syncing", true, false], ["a session", false, true], ["both", true, true]]) {
+        await app.run(`window.__pill.showSync(${words ? J({ phase: "history", initial: false, rows: 6512, totalRows: 10175 }) : "null"}).then(() => true)`);
+        await app.run(pill ? `__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)` : `__pill.sessions.clear().then(() => true)`);
+        for (const high of [tall, height, tall]) {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, deviceScaleFactor: 0, mobile: phone });
+          await app.until(`innerHeight === ${high}`, 5_000);
+          await new Promise((r) => setTimeout(r, 1000));
+          const m = await at();
+          if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-${high}-${what.replace(" ", "-")}.png`));
+          const say = `${name} at ${high}, ${what} ${J(m)}`;
+          assert.deepEqual([!!m.words, !!m.pill], [words, pill && !phone], `what is said ${say}`);
+          for (const k of ["words", "pill"]) {
+            if (!m[k]) continue;
+            const end = m.pane.right - m[k].right;
+            assert.ok(end >= 8 && end <= 24 && m[k].top >= m.pane.top && m[k].bottom <= m.pane.top + 110, `the ${k} in the pane's top corner ${say}`);
+            for (const o of ["title", "comp", "trail"]) assert.ok(apart(m[k], m[o]), `the ${k} clear of the ${o} ${say}`);
+          }
+          assert.ok(apart(m.words, m.pill), `the words clear of the pill ${say}`);
+          if (m.pill) assert.ok(m.pressed, `the pill under the pointer ${say}`);
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
+
 // Offline, the bar is the pane's top row and a toast that stays stands under it: neither ever between the title and the
 // box, nor on them; and the composition stays where it stood.
 for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["laptop", 1280, 720, false], ["short", 1000, 480, false], ["iPad", 1194, 834, true], ["iPad upright", 834, 1194, true]]) {
@@ -166,13 +220,11 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
       })`);
       const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
       // The sidebar beside it; then folded, the sessions' pill in the pane's corner and the pane as wide as the window.
-      // A short window's title stands at its foot, where the pill takes no header (`activeHeader`).
-      const pill = height > 520;
       for (const folded of [false, true]) {
         if (folded) {
           await foldSidebar(app);
           await app.run(`__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)`);
-          if (pill) await app.until(`!!document.querySelector('.th.fresh>.thh .scp')`, 10_000);
+          await app.until(`!!document.querySelector('.th.fresh>.thh .scp')`, 10_000);
           await new Promise((r) => setTimeout(r, 400));
         }
         const on = await at();
@@ -208,7 +260,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
         await app.run(`__pill.showSync(null).then(() => true)`);
         await app.until(`!document.querySelector('.th.fresh>.sy-off:not([hidden])')`, 5_000);
         const back = await at();
-        assert.equal(!!m.pill, folded && pill, say);
+        assert.equal(!!m.pill, folded, say);
         for (const k of ["title", "comp", ...(m.pill ? ["pill"] : [])]) assert.ok(Math.abs(back[k].top - on[k].top) <= 1.5, `the ${k} back where it was ${J({ on, back })}`);
         assert.ok(apart(back.toast, back.comp) && apart(back.toast, back.title) && apart(back.toast, back.pill), `online too, the toast clear of the composition and the pill ${name} ${J(back)}`);
         await app.run(`(__pill.showUpdate(null), __pill.toasts.dismissAll().then(() => true))`);
