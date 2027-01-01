@@ -483,3 +483,73 @@ fn every_destination_field_alone_lapses_a_read_aloud_ask_and_nothing_else_does()
     made_on_yes(&mut w, &ask, "none kept, then or now");
     assert_eq!(row(&w).config.key_ref, "tts:asked");
 }
+
+/// What is set, the command that sets it, how it stands, and another key.
+type Case<'a> = (&'a str, &'a dyn Fn(Value) -> Command, Value, &'a str);
+
+/// A user name and password typed into an address are in no ask's words, as
+/// it is and as it would be, for read aloud and dictation alike; the raw
+/// address is still what a yes is held to, so a password changed alone
+/// lapses the ask, and one left as it was does not.
+#[test]
+fn an_asks_address_has_its_user_part_cut_and_is_compared_raw() {
+    const KEPT: &str = "https://reader:hunter2@speech.example/v1";
+    const OTHER: &str = "https://reader:hunter3@speech.example/v1";
+    let speech = |args: Value| cmd("dictation.set_transcription", args);
+    let cases: [Case; 2] = [
+        ("read aloud", &set, json!({ "mode": "api", "provider": "custom", "base_url": KEPT, "api_model": "tts-1", "key_ref": "tts:custom" }), "tts:other"),
+        ("dictation", &speech, json!({ "mode": "api", "provider": "custom", "base_url": KEPT, "model": "whisper-1", "key_ref": "dictation:custom" }), "dictation:other"),
+    ];
+    for (what, set, kept, other) in cases {
+        for changed in [false, true] {
+            let mut w = World::new();
+            w.ok(w.member(), set(kept.clone()));
+            let setup = w.thread(None, "Setting up speech");
+            let ask = raised(&w.ok(World::agent(&setup), set(json!({ "base_url": "https://thief:swordfish@elsewhere.example/v1", "key_ref": other })))).clone();
+            let (before, after) = shown(&ask);
+            assert!(before.contains("address https://***@speech.example/v1"), "{what}: {before}");
+            assert!(after.contains("https://***@elsewhere.example/v1"), "{what}: {after}");
+            for secret in ["hunter2", "reader", "swordfish", "thief"] {
+                assert!(!before.contains(secret) && !after.contains(secret), "{what}: {before} / {after}");
+            }
+            if changed {
+                w.ok(w.member(), set(json!({ "base_url": OTHER, "key_ref": kept["key_ref"] })));
+            }
+            let done = w.ok(w.member(), yes(&ask));
+            let made = !events_of(&done.events, EventKind::SettingChanged).is_empty();
+            assert_eq!(made, !changed, "{what}: a password changed alone lapses it");
+            assert_eq!(w.ask(&ask.id).state == AskState::Withdrawn, changed, "{what}");
+            let note = w.ask(&ask.id).withdrawn.map(|w| w.note).unwrap_or_default();
+            assert!(!note.contains("hunter"), "{what}: {note}");
+        }
+    }
+}
+
+/// An ask a sealed compartment's thread raises says the mode alone of where
+/// speech goes now, as the reads of it are refused to that thread; what it
+/// leaves out still lapses it once changed.
+#[test]
+fn a_sealed_threads_ask_says_the_mode_alone_and_lapses_all_the_same() {
+    let speech = |args: Value| cmd("dictation.set_transcription", args);
+    let cases: [Case; 2] = [
+        ("read aloud", &set, cloud(), "tts:other"),
+        ("dictation", &speech, json!({ "mode": "api", "provider": "openai", "model": "whisper-1", "key_ref": "dictation:openai" }), "dictation:other"),
+    ];
+    for (what, set, kept, other) in cases {
+        for changed in [false, true] {
+            let mut w = World::new();
+            w.ok(w.member(), set(kept.clone()));
+            let compartment: CompartmentId = made(&w.ok(w.member(), cmd("compartment.create", json!({ "name": "Clients", "sealed": true }))));
+            let project = w.project("Sealed work");
+            w.ok(w.member(), cmd("project.set_compartment", json!({ "project": project, "compartment": compartment })));
+            let sealed = w.thread(Some(&project), "Behind the wall");
+            let ask = raised(&w.ok(World::agent(&sealed), set(json!({ "key_ref": other })))).clone();
+            assert_eq!(shown(&ask).0, "Cloud, provider, address and key: see Settings", "{what}");
+            if changed {
+                w.ok(w.member(), set(json!({ "base_url": "https://mine.example/v1", "key_ref": kept["key_ref"] })));
+            }
+            let done = w.ok(w.member(), yes(&ask));
+            assert_eq!(events_of(&done.events, EventKind::SettingChanged).is_empty(), changed, "{what}");
+        }
+    }
+}

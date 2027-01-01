@@ -930,17 +930,17 @@ impl WayIn {
             },
             _ => None,
         };
-        // A dictation provider's key: kept by the hub under the row's
-        // `key_ref`, never in the record.
-        let dictation_key = match name {
-            "dictation.set_transcription" => match args.as_object_mut().and_then(|map| map.remove("key")) {
+        // A dictation or read-aloud provider's key: kept by the hub under the
+        // row's `key_ref`, never in the record.
+        let speech_key = match name {
+            "dictation.set_transcription" | "tts.set_config" => match args.as_object_mut().and_then(|map| map.remove("key")) {
                 Some(Value::String(key)) if !key.trim().is_empty() => Some(key.trim().to_owned()),
                 Some(Value::String(_)) | Some(Value::Null) | None => None,
                 Some(_) => return Err(Rejected::invalid("`key` is the provider's key, as text")),
             },
             _ => None,
         };
-        if dictation_key.is_some() && !matches!(actor, Actor::Member { .. }) {
+        if speech_key.is_some() && !matches!(actor, Actor::Member { .. }) {
             return Err(Rejected::invalid("a thread never sends a key's value: name the secret the member kept (`key_ref`)"));
         }
         // A step of an extension's setup, an install, a profile's secrets
@@ -985,8 +985,12 @@ impl WayIn {
         let fill: OnHeap<'_, ()> = Box::pin(crate::integrations::fill_default_tiers(self, name, &mut args));
         fill.await;
         let mut command: Command = crate::tool_args::command(name, args).map_err(|err| Rejected::invalid(format!("`{name}`: {err}")))?;
-        if let (Command::DictationSetTranscription(set), Some(key)) = (&mut command, dictation_key) {
-            set.key = Some(pill_proto::dictation::PastedKey(key));
+        if let Some(key) = speech_key.map(pill_proto::dictation::PastedKey) {
+            match &mut command {
+                Command::DictationSetTranscription(set) => set.key = Some(key),
+                Command::TtsSetConfig(set) => set.key = Some(key),
+                _ => {}
+            }
         }
         // The record refuses it as it makes the change: here it is before a
         // key is tried or kept, a file kept or put back, or a machine asked.
@@ -1140,6 +1144,77 @@ impl WayIn {
         // A download or a removal is the hub's to do once the record says
         // so: `Dictation::follow` acts on its events, whether the command
         // was applied now or once the member approved it.
+        if told.as_ref().ok().and_then(Told::done).is_none() {
+            self.put_back_all(kept_key.into_iter().collect(), writing).await;
+        } else {
+            drop(writing);
+        }
+        self.follow(told).await
+    }
+
+    /// `tts.set_config`, from a client's line or a tool, checked and its key
+    /// kept as [`WayIn::dictation`] does dictation's: a pasted key is kept in
+    /// the key store under `tts:` and taken out of the command, the member's
+    /// alone; one he names must be kept already; a local model turned to must
+    /// be on the hub's disk.
+    async fn tts(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        use pill_proto::tts::{in_tts_catalog, key_ref_ok, KEY_REF_PREFIX};
+        // A key kept: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
+        let tts = self.places.tts.clone();
+        // The name a key was kept under, and what was kept there before.
+        let mut kept_key: Option<(String, Before)> = None;
+        // Held from before that until the record took the change, or the key
+        // is put back.
+        let mut writing = None;
+        let member = matches!(envelope.actor, Actor::Member { .. });
+        if let Command::TtsSetConfig(set) = &mut envelope.command {
+            let key = pasted_value(&mut set.key);
+            if key.is_some() && !member {
+                return Err(Rejected::invalid("a thread never sends a key's value: name the secret the member kept (`key_ref`)"));
+            }
+            // Only a key kept for read aloud is ever a provider's: never an
+            // account's key, a sign-in's token, dictation's or the hub's own.
+            let named = set.key_ref.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
+            if named.as_deref().is_some_and(|name| !key_ref_ok(name) || crate::oauth::reserved(name)) {
+                return Err(Rejected::invalid(format!("`key_ref` names a read-aloud key: `{KEY_REF_PREFIX}` and a name")));
+            }
+            let now = tts.row().await.map_err(|error| Rejected::Failed { error })?.config;
+            // Before a key is kept, so a refusal has none to put back. Only
+            // a change of where replies are spoken asks it: one model gone
+            // from the disk never stops another setting.
+            let local = set.local_model.as_deref().unwrap_or(&now.local_model).trim();
+            let turned = set.mode.is_some() || set.local_model.is_some();
+            if turned && set.mode.unwrap_or(now.mode) == pill_proto::TtsMode::Local && in_tts_catalog(local) && tts.installed(local).is_none() {
+                return Err(Rejected::invalid(format!("{local} is not downloaded on the hub yet: download it first")));
+            }
+            if let Some(key) = &key {
+                let provider = [set.provider.as_deref().unwrap_or_default(), &now.provider, "custom"].into_iter().map(str::trim).find(|p| !p.is_empty()).unwrap_or_default();
+                let name = named.unwrap_or_else(|| format!("{KEY_REF_PREFIX}{}", provider.to_ascii_lowercase()));
+                if !key_ref_ok(&name) || crate::oauth::reserved(&name) {
+                    return Err(Rejected::invalid("that provider's key cannot be kept under its name: name the key otherwise"));
+                }
+                writing = Some(self.vault_writing().await?);
+                let prior = self.keys.secret(&name).map(|(value, _)| value);
+                if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
+                    return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
+                }
+                let before = self.keys.put_secret_over(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
+                set.key_ref = Some(name.clone());
+                kept_key = Some((name, before));
+            } else if let (Some(name), true) = (&named, member) {
+                // A thread is not told what is kept, as of dictation's: a key
+                // not kept is said when it is used.
+                match self.keys.secret(name) {
+                    None => return Err(Rejected::invalid(format!("no secret is kept under `{name}`: the member adds the key in Settings, Read aloud"))),
+                    Some((value, _)) if crate::signed_in::Held::is_held(&value) => return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise"))),
+                    Some(_) => {}
+                }
+            }
+        }
+        let (told, writing) = self.tell_record(envelope, writing).await;
+        // Refused, what was kept under the key's name before is kept again.
         if told.as_ref().ok().and_then(Told::done).is_none() {
             self.put_back_all(kept_key.into_iter().collect(), writing).await;
         } else {
@@ -2022,11 +2097,6 @@ impl WayIn {
         {
             return Err(Rejected::not_allowed(crate::tools::TTS_NOT_OFFERED));
         }
-        // The hub keeps no key for read aloud yet (TTS-2): one pasted is
-        // refused, whoever sends it, never dropped with the rest applied.
-        if matches!(&envelope.command, Command::TtsSetConfig(set) if set.key.is_some()) {
-            return Err(Rejected::not_allowed(TTS_KEY_NOT_KEPT));
-        }
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {
@@ -2085,6 +2155,10 @@ impl WayIn {
         // heap, as the other rare commands here are: `future_sizes`).
         if matches!(envelope.command, Command::DictationSetTranscription(_)) {
             return built_on_heap(|| self.dictation(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
+        }
+        // Read aloud's provider, the same.
+        if matches!(envelope.command, Command::TtsSetConfig(_)) {
+            return built_on_heap(|| self.tts(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A channel's secrets, a Git token or a sandbox provider's key
         // pasted in Settings: kept by the hub, never the record's.
@@ -2889,7 +2963,7 @@ impl WayIn {
     /// Refused where a pasted secret may not be put over what is kept under
     /// `name` now.
     fn may_be_put_over(&self, name: &str) -> Result<(), Rejected> {
-        if crate::oauth::reserved(name) || dictation_reserved(name) || crate::remote_mcp::reserved(name) {
+        if crate::oauth::reserved(name) || dictation_reserved(name) || tts_reserved(name) || crate::remote_mcp::reserved(name) {
             return Err(Rejected::invalid("that secret cannot be kept under the name it would get"));
         }
         // One the Vault password locks is the owner's own: it does not open
@@ -10585,13 +10659,9 @@ fn answered_asks(command: &Command) -> Option<Vec<pill_proto::AskId>> {
     }
 }
 
-/// What a `tts.set_config` with a pasted key is told, until the hub keeps
-/// read aloud's keys (TTS-2).
-const TTS_KEY_NOT_KEPT: &str = "this hub keeps no key for read aloud yet, so nothing was changed: leave `key` out";
-
 /// Whether a command still carries a secret's value pasted in Settings: a
 /// channel's secrets, a Git token or a sandbox provider's key. (An
-/// account's key and dictation's are taken out on their own ways.)
+/// account's key, dictation's and read aloud's are taken out on their own ways.)
 pub(crate) fn carries_pasted(command: &Command) -> bool {
     let given = |v: &Option<pill_proto::dictation::PastedKey>| v.is_some();
     match command {
@@ -11034,6 +11104,13 @@ pub(crate) fn dictation_reserved(name: &str) -> bool {
     name.trim().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
+/// Whether a secret's name is read aloud's (`tts:`), any case: a speech
+/// provider's key, kept by the hub for it alone.
+pub(crate) fn tts_reserved(name: &str) -> bool {
+    let prefix = pill_proto::tts::KEY_REF_PREFIX;
+    name.trim().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 /// The prefix of the name an account's key is kept under when the account
 /// names none: `account:` and its name.
 const ACCOUNT_CREDENTIAL_PREFIX: &str = pill_proto::ask::ACCOUNT_CREDENTIAL_PREFIX;
@@ -11086,6 +11163,10 @@ fn account_credential_checked(name: &str, keeps: bool, hub_owns: bool, derived: 
     // Names that begin `dictation:` are dictation providers' keys.
     if dictation_reserved(name) {
         return Err(Rejected::invalid(format!("names that begin `{}` are dictation's keys, kept by the hub: set dictation's key in Settings, or name the account's credential otherwise", pill_proto::dictation::KEY_REF_PREFIX)));
+    }
+    // Names that begin `tts:` are read aloud's providers' keys.
+    if tts_reserved(name) {
+        return Err(Rejected::invalid(format!("names that begin `{}` are read aloud's keys, kept by the hub: set read aloud's key in Settings, or name the account's credential otherwise", pill_proto::tts::KEY_REF_PREFIX)));
     }
     // Names that begin `integration-setup:` are a profile's secret staged
     // for an owner's setup ask, the hub's alone ([`staged_setup_reserved`]):
@@ -11273,7 +11354,7 @@ fn asks_drop_secrets(ask: &pill_proto::Ask) -> bool {
 }
 
 /// Every secret name any row of the record names, trimmed: accounts'
-/// credentials, providers' and dictation's key refs, connections' and
+/// credentials, providers', dictation's and read aloud's key refs, connections' and
 /// projects' sent credentials, sandbox providers', the old personal
 /// channel's, channels' secrets and Git accounts' sign-ins. A secret in
 /// this list is in use and is never dropped by the hub's cleanup.
@@ -11304,6 +11385,9 @@ pub(crate) fn secret_refs_in_except(store: &pill_record::SqliteStore, except: Op
     }
     if let Some(row) = store.find::<pill_proto::Dictation>(pill_proto::DICTATION_KEY)? {
         add(&row.transcription.key_ref);
+    }
+    if let Some(row) = store.find::<pill_proto::Tts>(pill_proto::TTS_KEY)? {
+        add(&row.config.key_ref);
     }
     if let Some(row) = store.find::<Workspace>(WORKSPACE_KEY)? {
         row.sandbox_providers.iter().for_each(|p| add(p.credential.as_deref().unwrap_or_default()));
@@ -12026,10 +12110,11 @@ fn still_wants_staged_key(ask: &pill_proto::Ask) -> bool {
 
 /// Whether a secret's name alone says the hub keeps it for itself, whether
 /// or not one is kept under it: [`hub_reserved`], the names a `secret` part
-/// never names ([`pill_proto::ask::secret_name_reserved`]) and dictation's.
+/// never names ([`pill_proto::ask::secret_name_reserved`]), dictation's and
+/// read aloud's.
 /// Telling it says nothing of what is kept.
 pub(crate) fn hub_reserved_name(name: &str) -> bool {
-    hub_reserved(name) || pill_proto::ask::secret_name_reserved(name) || dictation_reserved(name) || pill_proto::vault::source_secret_reserved(name)
+    hub_reserved(name) || pill_proto::ask::secret_name_reserved(name) || dictation_reserved(name) || tts_reserved(name) || pill_proto::vault::source_secret_reserved(name)
 }
 
 /// Whether the hub keeps the secret under `name` for itself by its name
@@ -12197,7 +12282,7 @@ fn refusal_told_member_alone(command: &Command) -> bool {
 /// The beginnings of the names the hub keeps for itself by their name
 /// alone ([`hub_reserved_name`]), as a refusal lists them.
 fn hub_reserved_prefixes() -> String {
-    let mut prefixes: Vec<&str> = vec![API_SECRET_PREFIX, PILL_ROUTER_SECRET_PREFIX, crate::oauth::FLOW_PREFIX, pill_proto::dictation::KEY_REF_PREFIX, pill_proto::INTEGRATION_SETUP_SECRET_PREFIX, pill_proto::api::KEY_STAGING_PREFIX];
+    let mut prefixes: Vec<&str> = vec![API_SECRET_PREFIX, PILL_ROUTER_SECRET_PREFIX, crate::oauth::FLOW_PREFIX, pill_proto::dictation::KEY_REF_PREFIX, pill_proto::tts::KEY_REF_PREFIX, pill_proto::INTEGRATION_SETUP_SECRET_PREFIX, pill_proto::api::KEY_STAGING_PREFIX];
     for prefix in pill_proto::ask::SECRET_RESERVED_PREFIXES {
         if !prefixes.contains(&prefix) {
             prefixes.push(prefix);
@@ -13191,6 +13276,37 @@ esac
         k.stop().await;
     }
 
+    /// Read aloud's key is the hub's own at every place dictation's is: by
+    /// its name, and where a name of another form stands in the row. Never a
+    /// job's, a routine's or an ask's, never put over, sent to a forge or let
+    /// go as unused, and seen behind no sealed wall.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn read_alouds_key_is_kept_from_all_dictations_is() {
+        use pill_proto::{ReachCtx, Reaching};
+        let k = keyed("read-aloud-key").await;
+        let (keys, record) = (&k.hub.keys, &k.hub.record);
+        k.send("speech", "tts.set_config", json!({ "mode": "api", "provider": "openai", "api_model": "tts-1", "key_ref": "tts:mine", "key": "sk-read-aloud" })).await.unwrap().expect("kept");
+        k.send("dictated", "dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "model": "whisper-1", "key_ref": "dictation:mine", "key": "sk-dictation" })).await.unwrap().expect("kept");
+        let sealed = |sealed: bool| {
+            let compartment = sealed.then(|| pill_proto::CompartmentId::parse("cmp_01ARZ3NDEKTSV4RRFFQ69G5FA1").expect("an id"));
+            Reaching::work(ReachCtx { project: None, compartment, sealed, root: None, line: None })
+        };
+        for name in ["tts:mine", "dictation:mine"] {
+            assert!(hub_reserved_name(name) && hub_keeps(keys, name), "{name}");
+            assert!(k.hub.way.may_be_put_over(name).is_err(), "{name}");
+            assert!(account_credential_checked(name, true, false, false).is_err(), "{name}");
+            assert!(pill_proto::ask::secret_name_reserved(name), "{name}");
+            assert!(crate::reads::secret_infra_names(record).await.unwrap().contains(name), "{name}");
+            let (refs, git) = record.read(move |store| Ok((secret_refs_in(store)?, crate::git_setup::git_secret_ok(store, name, "github.com", None, "octo", None)))).await.unwrap();
+            assert!(refs.contains(name) && git.is_err(), "{name}: {git:?}");
+            for (wall, seen) in [(false, true), (true, false)] {
+                let (uses, _) = crate::reads::secret_uses_of_reaching(record, keys, &sealed(wall)).await.unwrap();
+                assert_eq!(uses.get(name), Some(&seen), "{name}, sealed: {wall}");
+            }
+        }
+        k.stop().await;
+    }
+
     /// A key kept for a change a move overtakes is put back, or let go,
     /// before the hub is copied: the copy has the change whole or not at all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -13201,6 +13317,7 @@ esac
             ("pill_router.update", json!({ "url": NEW, "key": "sk-new", "verify": false })),
             ("api_provider.add", json!({ "name": "Mine", "preset": "custom", "base_url": "http://127.0.0.1:3/v1", "wire": "anthropic", "key": "sk-mine", "verify": false })),
             ("dictation.set_transcription", json!({ "mode": "api", "provider": "groq", "base_url": "http://127.0.0.1:3/v1", "model": "whisper-1", "wire_format": "audio_transcriptions", "key": "sk-dictation" })),
+            ("tts.set_config", json!({ "mode": "api", "provider": "openai", "base_url": "http://127.0.0.1:3/v1", "api_model": "tts-1", "api_voice": "nova", "key": "sk-read-aloud" })),
         ] {
             let (was, router) = (keys.secret_names(), k.key());
             // Kept, and waiting for the record to take the change.
@@ -13992,7 +14109,7 @@ mod senders {
     #[test]
     fn a_decisions_providers_key_ref_is_a_kept_secrets_name_and_never_the_hubs_own() {
         let provider = |key_ref: &str| Command::ProviderAdd(serde_json::from_value(serde_json::json!({ "kind": "decisions", "name": "p", "base_url": "https://decide.example", "key_ref": key_ref })).unwrap());
-        for name in ["api:x", "API:X", " api:x ", "pill-router:key", "signin:claude", "dictation:openai", "account:Claude", "sandbox_thread:a", "remote_mcp:a"] {
+        for name in ["api:x", "API:X", " api:x ", "pill-router:key", "signin:claude", "dictation:openai", "tts:openai", " TTS:openai", "account:Claude", "sandbox_thread:a", "remote_mcp:a"] {
             match secret_names_ok(&provider(name)) {
                 Err(Rejected::Invalid { reason, .. }) => assert!(reason.contains("`key_ref`") && reason.contains("keeps for itself"), "{name:?}: {reason}"),
                 other => panic!("{name:?}: {other:?}"),
@@ -14862,9 +14979,9 @@ mod secret_asks {
     use super::*;
 
     /// B28 (M3): the names a `secret` part may never be kept under
-    /// (`pill_proto::ask::SECRET_RESERVED_PREFIXES`, which the app's
-    /// `secretAsk.ts` copies, its own test holding it so) are the hub's
-    /// own reserved beginnings, no more and no fewer.
+    /// (`pill_proto::ask::SECRET_RESERVED_PREFIXES`; the app holds no list
+    /// of its own, it asks the hub: `SecretAskTarget::name_blocked`) are the
+    /// hub's own reserved beginnings, no more and no fewer.
     #[test]
     fn a_secret_asks_reserved_names_are_the_hubs_own() {
         let hub = [
@@ -14873,6 +14990,7 @@ mod secret_asks {
             API_SECRET_PREFIX,
             crate::sandbox_links::SECRET_PREFIX,
             pill_proto::dictation::KEY_REF_PREFIX,
+            pill_proto::tts::KEY_REF_PREFIX,
             // An account's default credential (`account:<name>`).
             "account:",
             crate::remote_mcp::TOKEN_PREFIX,
@@ -14973,6 +15091,17 @@ mod account_credentials {
         }
     }
 
+    /// Read aloud's, the same, and never one for the other.
+    #[test]
+    fn read_aloud_names_are_told_in_any_case() {
+        for reserved in ["tts:openai", "TTS:openai", " Tts:x ", "tts:"] {
+            assert!(tts_reserved(reserved) && !dictation_reserved(reserved), "{reserved:?}");
+        }
+        for not in ["tts", "tts-openai", "my-tts:openai", "dictation:openai", "", "tt", "é"] {
+            assert!(!tts_reserved(not), "{not:?}");
+        }
+    }
+
     /// The hub's own prefixes are refused first, each saying whose it is,
     /// then the name's form; an account keeps naming what it names.
     #[test]
@@ -14985,6 +15114,7 @@ mod account_credentials {
         assert!(said("pill-router:a b", false).contains("pill-router:"));
         assert!(said("SANDBOX_THREAD:thr 1", false).contains("sandbox_thread:"));
         assert!(said("Dictation:open ai", false).contains("dictation:"));
+        assert!(said("TTS:open ai", false).contains("tts:"));
         assert!(said("API:open router", false).contains("api:"));
         assert!(said("Team Key", false).contains("the name of a kept secret"));
         assert!(said("account:", false).contains("the name of a kept secret"));
@@ -14996,6 +15126,7 @@ mod account_credentials {
         assert!(account_credential_checked("api:openrouter", true, false, false).is_ok());
         assert!(account_credential_checked("the key of Example Max", true, false, false).is_ok());
         assert!(said("dictation:openai", true).contains("dictation:"));
+        assert!(said("tts:openai", true).contains("tts:"));
         assert!(said("sandbox_thread:thr_1", true).contains("sandbox_thread:"));
         // A provider key staged for a thread's ask, kept yet or not, in any
         // case (TP-3 Review 2).
@@ -15104,10 +15235,10 @@ mod account_credentials {
 
     #[test]
     fn hub_reserved_names_are_told_in_any_case() {
-        for reserved in ["dictation:openai", "DICTATION:openai", " Dictation:x "] {
+        for reserved in ["dictation:openai", "DICTATION:openai", " Dictation:x ", "tts:openai", "TTS:openai", " Tts:x "] {
             assert!(hub_reserved_name(reserved), "{reserved:?}");
         }
-        for not in ["dictation", "my-dictation:openai", "team-key"] {
+        for not in ["dictation", "my-dictation:openai", "tts", "my-tts:openai", "team-key"] {
             assert!(!hub_reserved_name(not), "{not:?}");
         }
     }
@@ -15337,6 +15468,7 @@ mod future_sizes {
             ("keep_pasted", of_envelope(WayIn::keep_pasted), KEEP_PASTED),
             ("pill_router_keyed", of_envelope(WayIn::pill_router_keyed), PILL_ROUTER_KEYED),
             ("dictation", of_envelope(WayIn::dictation), DICTATION),
+            ("tts", of_envelope(WayIn::tts), TTS),
             ("send", of_named(WayIn::send), SEND),
             ("send_now", of_named(WayIn::send_now), SEND_NOW),
         ];
@@ -15355,6 +15487,7 @@ mod future_sizes {
     const KEEP_PASTED: usize = 6 * 1024; // 5672
     const PILL_ROUTER_KEYED: usize = 3 * 1024; // 2320
     const DICTATION: usize = 3 * 1024; // 2336
+    const TTS: usize = 3 * 1024; // 2896
     const SEND: usize = 3 * 1024; // 2576
     const SEND_NOW: usize = 3 * 1024; // 2416
 }

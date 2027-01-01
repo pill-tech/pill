@@ -284,7 +284,7 @@ struct RunnerView {
 }
 
 /// What it was waited on for gave: `Ok` once the runner is in place.
-async fn runner_waited(mut done: tokio::sync::watch::Receiver<Option<Result<(), String>>>) -> Result<(), String> {
+pub(crate) async fn runner_waited(mut done: tokio::sync::watch::Receiver<Option<Result<(), String>>>) -> Result<(), String> {
     match done.wait_for(Option::is_some).await {
         Ok(said) => said.clone().unwrap_or_else(|| Err("stopped".into())),
         Err(_) => Err("stopped".into()),
@@ -1611,49 +1611,10 @@ impl Dictation {
         if let Some(file) = model.files.iter().find(|file| !file_name_ok(&file.name)) {
             return Err(format!("`{}` is not a file name", file.name));
         }
-        // Every file to its own `.partial` first, each checked; none is put
-        // in place until all are, so a failure keeps nothing.
-        let partials: Vec<PathBuf> = model.files.iter().map(|file| dir.join(format!("{}.{generation}.partial", file.name))).collect();
-        let drop_all = || {
-            for partial in &partials {
-                let _ = std::fs::remove_file(partial);
-            }
-        };
-        let mut received = 0u64;
-        let mut files = Vec::new();
-        for (file, partial) in model.files.iter().zip(&partials) {
-            let got = fetch_to(&client, &file.url, partial, file.bytes, stop, |n| self.progress(&model.id, generation, received + n)).await;
-            let (sum, size) = match got {
-                Ok(done) => done,
-                Err(why) => {
-                    drop_all();
-                    return Err(why);
-                }
-            };
-            if size != file.bytes || !sum.eq_ignore_ascii_case(&file.sha256) {
-                drop_all();
-                return Err(format!("{} did not match its pinned checksum ({size} bytes, sha256 {sum}); nothing was kept", file.name));
-            }
-            received += size;
-            self.progress(&model.id, generation, received);
-            files.push(InstalledFile { name: file.name.clone(), sha256: sum, bytes: size });
-        }
-        if stop.load(Ordering::Relaxed) {
-            drop_all();
-            return Err("stopped".into());
-        }
-        for (file, partial) in model.files.iter().zip(&partials) {
-            let target = dir.join(&file.name);
-            if let Err(err) = std::fs::rename(partial, &target) {
-                drop_all();
-                return Err(format!("{}: {err}", target.display()));
-            }
-        }
+        let wanted: Vec<FileWanted<'_>> = model.files.iter().map(|file| FileWanted { name: &file.name, url: &file.url, sha256: &file.sha256, bytes: file.bytes, unpack: None }).collect();
+        let files = fetch_files(&client, &dir, &wanted, generation, stop, |n| self.progress(&model.id, generation, n)).await?;
         let installed = Installed { id: model.id.clone(), runtime: model.runtime, files, installed_at: crate::now_ms() };
-        let manifest = dir.join("model.json");
-        let staging = dir.join("model.json.partial");
-        std::fs::write(&staging, serde_json::to_vec_pretty(&installed).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
-        std::fs::rename(&staging, &manifest).map_err(|err| err.to_string())?;
+        write_manifest(&dir, &installed)?;
         Ok(())
     }
 
@@ -2608,7 +2569,7 @@ fn short(text: &str) -> String {
 }
 
 /// A duration in whole milliseconds.
-fn ms(d: Duration) -> u64 {
+pub(crate) fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -2871,7 +2832,8 @@ fn cleanup_fit(harness: &str, model: &str, on: &CleanupSetting<'_>) -> Result<()
     Ok(())
 }
 
-fn file_name_ok(name: &str) -> bool {
+/// Whether a model's file may be named `name` in its folder.
+pub(crate) fn file_name_ok(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']) && name != "model.json"
 }
 
@@ -3069,7 +3031,7 @@ async fn send(client: &Https, request: hyper::Request<Full<Bytes>>, within: Dura
     .map_err(|_| format!("{} did not answer within {} s", url.split('?').next().unwrap_or_default(), within.as_secs()))?
 }
 
-fn said_in(body: &[u8]) -> String {
+pub(crate) fn said_in(body: &[u8]) -> String {
     let value: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!(String::from_utf8_lossy(body)));
     let text = value
         .pointer("/error/message")
@@ -3079,6 +3041,84 @@ fn said_in(body: &[u8]) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| value.to_string());
     short(&text)
+}
+
+/// A file of a model, as [`fetch_files`] is asked for it: dictation's or
+/// read aloud's ([`crate::tts`]).
+pub(crate) struct FileWanted<'a> {
+    /// Its name in the model's folder ([`file_name_ok`]).
+    pub name: &'a str,
+    pub url: &'a str,
+    /// The SHA-256 and size of what is fetched.
+    pub sha256: &'a str,
+    pub bytes: u64,
+    /// Taken out of the archive fetched, rather than kept as fetched.
+    pub unpack: Option<&'a pill_proto::tts::TtsUnpack>,
+}
+
+/// A model's files fetched into `dir`, each to its own `.partial` first
+/// (`generation`: the download's own number in its name) and checked; none
+/// is put in place until all are, so a failure keeps nothing. `progress` is
+/// told the bytes received in all.
+pub(crate) async fn fetch_files(client: &Https, dir: &Path, wanted: &[FileWanted<'_>], generation: u64, stop: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<Vec<InstalledFile>, String> {
+    let partials: Vec<PathBuf> = wanted.iter().map(|file| dir.join(format!("{}.{generation}.partial", file.name))).collect();
+    let archive = |file: &FileWanted<'_>| dir.join(format!("{}.{generation}.archive.partial", file.name));
+    let done = fetch_partials(client, dir, wanted, &partials, &archive, stop, &mut progress).await.and_then(|files| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        for (file, partial) in wanted.iter().zip(&partials) {
+            let target = dir.join(file.name);
+            std::fs::rename(partial, &target).map_err(|err| format!("{}: {err}", target.display()))?;
+        }
+        Ok(files)
+    });
+    if done.is_err() {
+        for partial in partials.iter().cloned().chain(wanted.iter().filter(|file| file.unpack.is_some()).map(archive)) {
+            let _ = std::fs::remove_file(partial);
+        }
+    }
+    done
+}
+
+/// Each file fetched to its `.partial` and checked, for [`fetch_files`].
+async fn fetch_partials(client: &Https, dir: &Path, wanted: &[FileWanted<'_>], partials: &[PathBuf], archive: &impl Fn(&FileWanted<'_>) -> PathBuf, stop: &AtomicBool, progress: &mut impl FnMut(u64)) -> Result<Vec<InstalledFile>, String> {
+    let unmatched = |name: &str, size: u64, sum: &str| format!("{name} did not match its pinned checksum ({size} bytes, sha256 {sum}); nothing was kept");
+    let mut received = 0u64;
+    let mut files = Vec::new();
+    for (file, partial) in wanted.iter().zip(partials) {
+        let fetched = if file.unpack.is_some() { archive(file) } else { partial.clone() };
+        let (sum, size) = fetch_to(client, file.url, &fetched, file.bytes, stop, |n| progress(received + n)).await?;
+        if size != file.bytes || !sum.eq_ignore_ascii_case(file.sha256) {
+            return Err(unmatched(file.name, size, &sum));
+        }
+        received += size;
+        progress(received);
+        let Some(unpack) = file.unpack else {
+            files.push(InstalledFile { name: file.name.to_owned(), sha256: sum, bytes: size });
+            continue;
+        };
+        // The archive is the one pinned: only the member named is taken out
+        // of it, a plain file, and checked against its own pin.
+        let to = partial.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let (from, into, format, member) = (fetched.clone(), dir.to_path_buf(), unpack.format, vec![(unpack.path.clone(), to)]);
+        let taken = tokio::task::spawn_blocking(move || runners::extract(&from, format, "", &member, &into)).await.map_err(|err| err.to_string())??;
+        let _ = std::fs::remove_file(&fetched);
+        let taken = taken.into_iter().next().ok_or_else(|| format!("{} is not in its archive", file.name))?;
+        if taken.bytes != unpack.bytes || !taken.sha256.eq_ignore_ascii_case(&unpack.sha256) {
+            return Err(unmatched(file.name, taken.bytes, &taken.sha256));
+        }
+        files.push(InstalledFile { name: file.name.to_owned(), sha256: taken.sha256, bytes: taken.bytes });
+    }
+    Ok(files)
+}
+
+/// What a model's folder says of it once every file is in place, in its
+/// `model.json`: written whole, then renamed there.
+pub(crate) fn write_manifest(dir: &Path, installed: &impl serde::Serialize) -> Result<(), String> {
+    let staging = dir.join("model.json.partial");
+    std::fs::write(&staging, serde_json::to_vec_pretty(installed).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
+    std::fs::rename(&staging, dir.join("model.json")).map_err(|err| err.to_string())
 }
 
 /// A file fetched into `partial`, redirects followed: its SHA-256 and size.

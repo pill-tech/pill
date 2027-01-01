@@ -450,12 +450,16 @@ pub fn tts_local_catalog() -> Vec<TtsLocalModel> {
                 file("date-zh.fst", format!("{KOKORO}/date-zh.fst"), "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718", 59_154),
                 file("number-zh.fst", format!("{KOKORO}/number-zh.fst"), "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd", 64_482),
                 file("phone-zh.fst", format!("{KOKORO}/phone-zh.fst"), "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7", 88_630),
+                // Its publisher builds this one again under the same address
+                // (`export-kokoro-english-tn.yaml`, `overwrite: true`), last on
+                // 2026-12-31: a new build fails its pin, and Kokoro with it,
+                // until it is pinned anew.
                 TtsModelFile {
                     name: "english_tn.fst".into(),
                     url: format!("{SHERPA_TTS}/english-tn.tar.bz2"),
-                    sha256: "d8155f6f4ce83840b740061691594beff9d2d6513e254c727022152457b8d3d0".into(),
-                    bytes: 359_717,
-                    unpack: Some(TtsUnpack { format: ArchiveFormat::TarBz2, path: "english-tn/english_tn.fst".into(), sha256: "ef6e6729b44ef95701a568bb06712a9ff75aba298ee24817945fe7b9805dec25".into(), bytes: 5_605_218 }),
+                    sha256: "edbe4f8168ac3831020fccfb6b450590ffd1c2125e3e91db8aa9fab91e73644c".into(),
+                    bytes: 360_722,
+                    unpack: Some(TtsUnpack { format: ArchiveFormat::TarBz2, path: "english-tn/english_tn.fst".into(), sha256: "513ffe21b20b9a572c2fcb8f81abd5bd9ae0a8e28fbd30454db652f8272f8216".into(), bytes: 5_605_218 }),
                 },
             ],
         },
@@ -665,7 +669,8 @@ pub struct TtsCatalogItem {
     /// How the runner it needs stands. Left out when there is one.
     #[serde(default, skip_serializing_if = "RunnerState::is_available")]
     pub runner: RunnerState,
-    /// Why the hub's install of its runner failed.
+    /// Why the hub's install of its runner failed, or why its machine cannot
+    /// run it (`missing`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_error: Option<String>,
 }
@@ -722,6 +727,10 @@ fn text_most() -> usize {
 
 // ---------------------------------------------------------- commands
 
+/// The arguments of `tts.status`: none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatusRead {}
+
 /// `tts.set_config`. Each field given replaces the one kept.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetTtsConfig {
@@ -756,8 +765,7 @@ pub struct SetTtsConfig {
     /// The provider's key, as the member pasted it in Settings. The hub
     /// takes it out before the command is applied and keeps it in its key
     /// store under `key_ref`: it is never written (not serialized), not in
-    /// the schema (no tool sends it) and not shown by `Debug`. Until the hub
-    /// keeps read aloud's keys (TTS-2), it refuses a command with one.
+    /// the schema (no tool sends it) and not shown by `Debug`.
     #[serde(default, skip_serializing)]
     #[schemars(skip)]
     pub key: Option<PastedKey>,

@@ -2053,6 +2053,7 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         // Never a secret's value: a key is named, and said to be kept or not.
         "dictation.status" => built_on_heap(|| answer_dictation_status(record, with, actor, name, args)),
         "dictation.vocab" => built_on_heap(|| answer_dictation_vocab(record, with, actor, name, args)),
+        "tts.status" => built_on_heap(|| answer_tts_status(record, with, actor, name, args)),
         // A step of an extension's setup from the owner's screen: the
         // owner's alone, held there (`crate::integrations::client_extension_pair`).
         "integration.extension_pair" => built_on_heap(|| answer_integration_extension_pair(with, actor, args)),
@@ -2894,12 +2895,33 @@ async fn answer_signature_status(record: &Record, with: &crate::registry::ReadWi
 }
 
 /// `dictation.status`, for [`read_here`]: the member's own prompt, never
-/// across a sealed wall.
+/// across a sealed wall. A name or password in the provider's address is the
+/// member's alone to read.
 async fn answer_dictation_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     let _: pill_proto::dictation::StatusRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
     let places = with.places.ok_or("dictation is read on the hub")?;
-    let status = places.dictation.status().await?;
+    let mut status = places.dictation.status().await?;
+    if !matches!(actor, Actor::Member { .. }) {
+        status.transcription.base_url = pill_proto::userinfo::redact_address(&status.transcription.base_url);
+    }
+    serde_json::to_value(status).map_err(|err| err.to_string())
+}
+
+/// `tts.status`, for [`read_here`]: on a hub that offers read aloud of its
+/// own, never across a sealed wall. A name or password in the provider's
+/// address is the member's alone to read.
+async fn answer_tts_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    let _: pill_proto::tts::StatusRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
+    let places = with.places.ok_or("read aloud is read on the hub")?;
+    if !with.way.is_some_and(|way| way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE)) {
+        return Err(crate::tools::TTS_NOT_OFFERED.into());
+    }
+    let mut status = places.tts.status().await?;
+    if !matches!(actor, Actor::Member { .. }) {
+        status.config.base_url = pill_proto::userinfo::redact_address(&status.config.base_url);
+    }
     serde_json::to_value(status).map_err(|err| err.to_string())
 }
 

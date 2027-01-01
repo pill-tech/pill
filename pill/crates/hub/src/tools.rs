@@ -3773,7 +3773,7 @@ pub const SPOTLIGHT_NOT_OFFERED: &str = "this hub does not offer a Mac's Spotlig
 /// that offers it (`pill_proto::tts::HUB_TTS_FEATURE`): on any other they
 /// are in no list ([`Catalog::without_hub_tts`]), and refused with
 /// [`TTS_NOT_OFFERED`] however a thread sends them (`WayIn::apply`).
-pub const TTS_TOOLS: &[&str] = &["tts_set_config", "tts_local_model_download", "tts_local_model_remove"];
+pub const TTS_TOOLS: &[&str] = &["tts_set_config", "tts_local_model_download", "tts_local_model_remove", "tts_status"];
 
 /// Why a thread is refused them on a hub that does not offer them.
 pub const TTS_NOT_OFFERED: &str = "this hub does not offer hub-served Read aloud";
@@ -13885,6 +13885,7 @@ pub(crate) mod tests {
                 "models_search",
                 "dictation_status",
                 "dictation_vocab",
+                "tts_status",
                 "project_check_in_state",
                 "channel_location",
                 "integration_profile_secrets_status",

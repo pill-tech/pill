@@ -184,7 +184,8 @@ pub trait Rows: Send + Sync + 'static {
     /// line's own task and in the order asked, never waiting its turn among
     /// the line's reads: a terminal's typing, resize and unsubscribe
     /// ([`Wanted::TerminalInput`], [`Wanted::TerminalResize`],
-    /// [`Wanted::TerminalUnsubscribe`]). None when it is not one of those
+    /// [`Wanted::TerminalUnsubscribe`]), a text read aloud called off
+    /// ([`Wanted::TtsCancel`]). None when it is not one of those
     /// (or the hub answers none of them): asked as any other.
     fn ask_now(&self, line: u64, member: &MemberId, req: u64, wanted: &Wanted) -> Option<Result<pill_proto::client::FeedFrame, String>> {
         let _ = (line, member, req, wanted);
@@ -198,6 +199,14 @@ pub trait Rows: Send + Sync + 'static {
     /// after it is never undone by it. Nothing by default.
     fn arrived(&self, line: u64, member: &MemberId, req: u64, wanted: &Wanted) {
         let _ = (line, member, req, wanted);
+    }
+
+    /// The answer to a text to read aloud ([`Wanted::TtsSpeak`]) asked on
+    /// line `line` under `req` is queued on that line, or (`sent` false) the
+    /// line ended first: what the hub pushes of it from here on comes after
+    /// its answer. Nothing by default.
+    fn answered(&self, line: u64, req: u64, sent: bool) {
+        let _ = (line, req, sent);
     }
 
     /// The client's line `line` has closed, every read of it ended: what

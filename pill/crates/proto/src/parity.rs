@@ -231,9 +231,6 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Wanted, "dictation_chunk", ClientTransport, DICTATION_PCM, &[]),
     entry(Surface::Wanted, "dictation_end", ClientTransport, DICTATION_PCM, &[]),
     entry(Surface::Wanted, "dictation_abort", ClientTransport, DICTATION_PCM, &[]),
-    // Until the hub speaks (Wave TTS-2) it answers this to nobody; then it is
-    // a read, an agent's `tts_status` as `dictation_status` is.
-    entry(Surface::Wanted, "tts_status", ClientTransport, "how read aloud stands, for the member's own Settings: no hub answers it yet, and an agent changes read aloud with its settings", &["tts_set_config"]),
     entry(Surface::Wanted, "tts_speak", ClientTransport, READ_ALOUD, &[]),
     entry(Surface::Wanted, "tts_cancel", ClientTransport, READ_ALOUD, &[]),
     entry(Surface::Wanted, "integration_session_frames", ClientTransport, "a metered session's last live frames, held in the hub's memory for the member's screen alone: a thread looks at its session through the integration itself", &["integration_exec"]),
@@ -495,7 +492,7 @@ pub const WANTED_REACH: &[(&str, Reach)] = &[
     ("dictation_chunk", Reach::Kernel),
     ("dictation_end", Reach::Kernel),
     ("dictation_abort", Reach::Kernel),
-    ("tts_status", Reach::Kernel),
+    ("tts_status", Reach::Tool("tts_status")),
     ("tts_speak", Reach::Kernel),
     ("tts_cancel", Reach::Kernel),
     ("harness_sign_in", Reach::Tool("harness_sign_in")),
@@ -574,7 +571,7 @@ pub const ROW_KIND_REACH: &[(RowKind, Reach)] = &[
     (RowKind::BoardGrant, Reach::Tool("board_grants_explain")),
     (RowKind::BoardSchema, Reach::Tool("board_schema_register")),
     (RowKind::Dictation, Reach::Tools(&["dictation_status", "dictation_vocab"])),
-    (RowKind::Tts, Reach::Tool("tts_set_config")),
+    (RowKind::Tts, Reach::Tool("tts_status")),
     (RowKind::WikiPage, Reach::Tools(&["wiki_read", "wiki_index"])),
     (RowKind::WikiRevision, Reach::Tool("wiki_history")),
     (RowKind::WikiReviewSchedule, Reach::Tool("wiki_review_schedule_set")),
@@ -689,12 +686,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 139 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
-        // unrecorded commands, 36 app reads, 21 `Wanted` frames, 15 client
+        // 138 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
+        // unrecorded commands, 36 app reads, 20 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 139, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 138, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

@@ -1599,6 +1599,9 @@ mod ceilings {
     // writer 244. Measured beside `node_diagnostics`
     // (job_01MB6F5Q4AJ5EG8Z3RTAAH704C): 240,431 / 247,280 B, each ceiling the
     // next 500 B; the Hive's, home's and owner's are in the Hive's note.
+    // `tts_status` (Hub-Served TTS-2) is every Hive's, a project's too
+    // (which `dictation_status` is not), home's and the owner's: no worker
+    // or writer has it, so neither moves.
     pub const WORKER_BYTES: usize = 240_500;
     pub const WRITER_TOOLS: usize = 244;
     pub const WRITER_BYTES: usize = 247_500;
@@ -1691,8 +1694,9 @@ mod ceilings {
     // 553_111 / 628_377 B, each ceiling to the next 500 B:
     // 559_000 -> 560_500, 552_000 -> 553_500, 627_000 -> 628_500.
     // Hub-Served TTS-1 (+3, see home's note): Hive 544.
-    pub const HIVE_TOOLS: usize = 544;
-    pub const HIVE_BYTES: usize = 564_000;
+    // Hub-Served TTS-2 (`tts_status`, +1, see home's note): Hive 545.
+    pub const HIVE_TOOLS: usize = 545;
+    pub const HIVE_BYTES: usize = 564_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1892,10 +1896,14 @@ mod ceilings {
     // owner's 52 B of room; `job_01MB7T78HN12MFXT9B1RZQW7BR`): Hive 563,941 B
     // and home 556,870 B, within theirs, owner 632,136 B, to the next 500 B:
     // 632_000 -> 632_500.
-    pub const HOME_TOOLS: usize = 541;
-    pub const HOME_BYTES: usize = 557_000;
-    pub const OWNER_TOOLS: usize = 622;
-    pub const OWNER_BYTES: usize = 632_500;
+    // Hub-Served TTS-2 (`tts_status`, +1 read, deferred, never core, 367 B as
+    // sent): home 542, owner 623. Over `wiki_split`'s figures above: Hive
+    // 564,308 B, home 557,237 B, owner 632,503 B, so each ceiling is the next
+    // 500 B.
+    pub const HOME_TOOLS: usize = 542;
+    pub const HOME_BYTES: usize = 557_500;
+    pub const OWNER_TOOLS: usize = 623;
+    pub const OWNER_BYTES: usize = 633_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

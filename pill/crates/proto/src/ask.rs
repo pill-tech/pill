@@ -1101,7 +1101,7 @@ pub const SECRET_WHAT_MOST: usize = BRIEF_LINE_MOST;
 /// The beginnings of the names the hub keeps its own secrets under, or an
 /// account's key it tried itself: a `secret` part never names one, so an
 /// ask never puts a value over them (any case).
-pub const SECRET_RESERVED_PREFIXES: [&str; 8] = ["signin:", "pill-router:", "api:", "sandbox_thread:", "dictation:", ACCOUNT_CREDENTIAL_PREFIX, "remote_mcp:", LEASE_SECRET_PREFIX];
+pub const SECRET_RESERVED_PREFIXES: [&str; 9] = ["signin:", "pill-router:", "api:", "sandbox_thread:", "dictation:", crate::tts::KEY_REF_PREFIX, ACCOUNT_CREDENTIAL_PREFIX, "remote_mcp:", LEASE_SECRET_PREFIX];
 
 /// The beginning of the name a job's leased variable is recorded under in
 /// its `secrets` (`lease:<lease_id>`, NI-W4): the hub's own word, set from a

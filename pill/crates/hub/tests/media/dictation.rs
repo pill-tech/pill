@@ -50,13 +50,13 @@ impl Seen {
 }
 
 pub struct Answer {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    wait: Duration,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub wait: Duration,
 }
 
-fn json_answer(status: u16, value: Value) -> Answer {
+pub fn json_answer(status: u16, value: Value) -> Answer {
     Answer { status, headers: vec![("content-type".into(), "application/json".into())], body: value.to_string().into_bytes(), wait: Duration::ZERO }
 }
 
@@ -68,7 +68,7 @@ pub struct Standin {
 }
 
 impl Standin {
-    fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Standin {
+    pub fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Standin {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
@@ -82,10 +82,10 @@ impl Standin {
         });
         Standin { addr, seen }
     }
-    fn url(&self) -> String {
+    pub fn url(&self) -> String {
         format!("http://{}", self.addr)
     }
-    fn seen(&self, path: &str) -> Vec<Seen> {
+    pub fn seen(&self, path: &str) -> Vec<Seen> {
         self.seen.lock().unwrap().iter().filter(|seen| seen.path.starts_with(path)).cloned().collect()
     }
 }
@@ -159,6 +159,8 @@ fn offline_dictation() {
         std::fs::write(dir.join("runners.json"), b"[]").unwrap();
         std::env::set_var(pill_hub::dictation::CATALOG_ENV, dir.join("catalog.json"));
         std::env::set_var(pill_hub::dictation_runners::RUNNERS_ENV, dir.join("runners.json"));
+        // Nor does its read aloud.
+        std::env::set_var(pill_hub::tts_runners::RUNNERS_ENV, dir.join("runners.json"));
     });
 }
 
@@ -198,7 +200,7 @@ const KEY: &str = "sk-dictation-0123456789";
 
 // ---------------------------------------------------------- downloads
 
-fn sha(bytes: &[u8]) -> String {
+pub fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1681,7 +1683,7 @@ echo "Real time factor (RTF): 0.391 / 7.435 = 0.053" >&2
 
 /// A tar entry written as given, its name never checked.
 #[cfg(unix)]
-fn raw_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, kind: tar::EntryType, link: Option<&str>, mode: u32, data: &[u8]) {
+pub fn raw_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, kind: tar::EntryType, link: Option<&str>, mode: u32, data: &[u8]) {
     let mut header = tar::Header::new_gnu();
     let gnu = header.as_gnu_mut().unwrap();
     gnu.name[..name.len()].copy_from_slice(name.as_bytes());

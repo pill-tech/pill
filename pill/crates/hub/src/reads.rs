@@ -9847,7 +9847,7 @@ pub(crate) fn last_line_told(me: &Thread, row: &Value, said_at: Option<pill_prot
 /// Git account's sign-in, a channel's secrets), a project's (the
 /// credentials sent with its work, seen by who sees the project), and the
 /// workspace's own (a provider's key, a sandbox provider's credential, the
-/// member's own chat channel's key, dictation's key), seen only outside
+/// member's own chat channel's key, dictation's and read aloud's), seen only outside
 /// every sealed compartment. A secret no row names is the workspace's too.
 /// So a name a sealed compartment's rows alone hold is never told to a
 /// thread outside it.
@@ -9956,8 +9956,8 @@ pub(crate) async fn own_secrets_asked_before(record: &Record, keys: &crate::keys
 
 /// The names of the secrets the hub itself signs in with, as the record's
 /// rows name them: an account's, a connection's, a Git account's, a
-/// channel's, a decisions or sandbox provider's, dictation's and an MCP
-/// server's. The Vault password never locks one (VP-1), so what runs day
+/// channel's, a decisions or sandbox provider's, dictation's, read aloud's
+/// and an MCP server's. The Vault password never locks one (VP-1), so what runs day
 /// and night runs on; a project's `sent.credentials` are its threads' to
 /// use, not the hub's, and are left out.
 pub(crate) async fn secret_infra_names(record: &Record) -> Result<HashSet<String>, String> {
@@ -10000,6 +10000,9 @@ pub(crate) async fn secret_infra_names(record: &Record) -> Result<HashSet<String
             if let Some(dictation) = store.find::<pill_proto::Dictation>(pill_proto::DICTATION_KEY)? {
                 named(&dictation.transcription.key_ref);
             }
+            if let Some(tts) = store.find::<pill_proto::Tts>(pill_proto::TTS_KEY)? {
+                named(&tts.config.key_ref);
+            }
             Ok(names)
         })
         .await
@@ -10024,7 +10027,7 @@ async fn secret_uses_by(
     workspaces: bool,
     home: bool,
 ) -> Result<HashMap<String, bool>, String> {
-    let (accounts, connections, git, channels, projects, providers, workspace, dictation, asked, sealed) = record
+    let (accounts, connections, git, channels, projects, providers, workspace, dictation, tts, asked, sealed) = record
         .read(|store| {
             // The secrets the member kept answering a `secret` part (B28),
             // read from those parts alone, and the compartments sealed.
@@ -10039,6 +10042,7 @@ async fn secret_uses_by(
                 store.all::<pill_proto::Provider>()?,
                 store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?,
                 store.find::<pill_proto::Dictation>(pill_proto::DICTATION_KEY)?,
+                store.find::<pill_proto::Tts>(pill_proto::TTS_KEY)?,
                 asked,
                 sealed,
             ))
@@ -10092,6 +10096,9 @@ async fn secret_uses_by(
     }
     if let Some(dictation) = &dictation {
         named(&dictation.transcription.key_ref, workspaces);
+    }
+    if let Some(tts) = &tts {
+        named(&tts.config.key_ref, workspaces);
     }
     // A new secret a `secret` part kept is its owner's (Track 3, R1: kept
     // with the secret in `keys.db`, so taking the answer back never leaves
@@ -11282,7 +11289,7 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", "tts.status", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
         }
@@ -11296,7 +11303,7 @@ mod held_from_threads {
         // F3): refused across a sealed wall by its handler, tried here, or
         // answered of what the caller itself may see, as said of each. One it
         // gains later fails until its handler was read and it is said here.
-        const REFUSED_SEALED: [&str; 7] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "pill_router.probe"];
+        const REFUSED_SEALED: [&str; 8] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "pill_router.probe", "tts.status"];
         const HELD_TO_ITS_SIGHT: [(&str, &str); 12] = [
             ("channel.in_app_feed", "the member's, or his assistant thread's alone"),
             ("hub.reset_plan", "the accounts its work reaches (`reach::reaching`)"),

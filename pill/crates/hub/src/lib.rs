@@ -84,6 +84,10 @@ pub mod dictation_resident;
 pub mod dictation_runners;
 pub mod dictation_segments;
 pub use pill_dictation_worker as dictation_worker;
+// Replies read aloud by the hub: voice models it runs, and cloud providers.
+pub mod tts;
+pub mod tts_audio;
+pub mod tts_runners;
 pub mod discussion_refresh;
 pub mod derived_assets;
 pub mod file_downloads;
@@ -846,6 +850,7 @@ impl Hub {
         }
         if !shadow {
             tasks.push(places.dictation.clone().follow().await);
+            tasks.push(places.tts.clone().follow().await);
         }
         // The product features this hub offers, worked out once: what its
         // welcome says and what its tools ask (`WayIn::offers_feature`).
@@ -1446,6 +1451,7 @@ impl Hub {
         nodes.set_lines(way.lines.clone());
         way.lines.set_nodes(&nodes);
         files.terminals().set_lines(way.lines.clone());
+        places.tts.set_lines(way.lines.clone());
         files.set_way(Arc::downgrade(&way));
         // Before any machine is on its line: what removed profiles left on those
         // that were away is known again.
@@ -4785,6 +4791,7 @@ mod let_go_tests {
             ("agent_nodes", of(&hub.places.agent_nodes)),
             ("sandboxes", of(&hub.places.sandboxes)),
             ("dictation", of(&hub.places.dictation)),
+            ("tts", of(&hub.places.tts)),
             ("past", of(hub.way.past.get().unwrap())),
             ("setup", of(hub.way.setup.get().unwrap())),
             ("decider", of(hub.way.decider.get().unwrap())),

@@ -1007,7 +1007,7 @@ impl Drop for Group {
 
 /// Reads a stream to its end, keeping at most `most` bytes; true when there
 /// was more.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(from: Option<R>, most: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(from: Option<R>, most: usize) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut over = false;

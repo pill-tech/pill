@@ -267,6 +267,7 @@ const READS_OPEN: &[&str] = &[
     "skill.get_file",
     "thread.find", "thread.member_messages", "thread.queued_list",
     "threads.index", "threads.search",
+    "tts.status",
     "usage.dashboard", "usage.settings", "usage.thread",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
     "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",

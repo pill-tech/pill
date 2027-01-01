@@ -534,8 +534,13 @@ export type Get =
   /** How read aloud stands on the hub: settings, local models and their downloads, presets. */
   | { t: "get"; req: number; what: "tts_status" }
   /**
-   * Speak `text` with the hub's local model or cloud provider. Answered by `tts_started` (or `tts_error`), then
-   * `tts_chunk`s to this line alone and `tts_end` or `tts_error`. A new session of this line ends the one before.
+   * Speak `text` with the hub's local model or cloud provider. Answered by `tts_started` (or `tts_error` with its
+   * `req`), then `tts_chunk`s to this line alone and `tts_end` or `tts_error`: none of them before its `tts_started`.
+   * A new session of this line ends the one before, as `tts_cancel` does: at once, with no `tts_end` or `tts_error` of
+   * it. So does one under the id of the one before, which it replaces: what comes under that id before the new one's
+   * `tts_started` (told by its `req`) is the old one's. One ended before it was answered is answered by a `tts_error`
+   * with its `req`. An ask refused for its own id, text or pace ends nothing; one the hub's settings refuse has ended
+   * the one before already.
    */
   | { t: "get"; req: number; what: "tts_speak"; rate?: number; session_id: string; text: string; voice?: string }
   /** A spoken session called off at once. Answered by an empty `got`. */

@@ -1286,12 +1286,22 @@ pub enum Wanted {
     /// and `rate` ([`crate::tts::TTS_RATE_LEAST`] to
     /// [`crate::tts::TTS_RATE_MOST`]) replace the row's for this once.
     /// `session_id` is the client's ([`crate::tts::session_id_ok`]), kept
-    /// for this connection alone: another connection never reaches it, and
-    /// a new session of the same connection ends the one before. Answered
-    /// by [`FeedFrame::TtsStarted`] (or [`FeedFrame::TtsError`]), then the
-    /// audio comes as [`FeedFrame::TtsChunk`]s to this connection only, and
-    /// [`FeedFrame::TtsEnd`] or [`FeedFrame::TtsError`] closes it. The text
-    /// is never kept nor logged.
+    /// for this connection alone: another connection never reaches it.
+    /// Answered by [`FeedFrame::TtsStarted`] (or [`FeedFrame::TtsError`]
+    /// with its `req`), then the audio comes as [`FeedFrame::TtsChunk`]s to
+    /// this connection only, and [`FeedFrame::TtsEnd`] or
+    /// [`FeedFrame::TtsError`] closes it: none of them before its
+    /// `TtsStarted`. The text is never kept nor logged.
+    ///
+    /// A new session of the same connection ends the one before, as
+    /// [`Wanted::TtsCancel`] does: at once, in the order asked, and with no
+    /// word of it (no `TtsEnd`, no `TtsError`). So does one asked for under
+    /// the id of the one before, which it replaces: what comes under that
+    /// id before the new one's `TtsStarted` (told by its `req`) is the old
+    /// one's, and all after it the new one's. One ended before it was
+    /// answered is answered by a `TtsError` with its `req`. An ask refused
+    /// for what it says itself (its id, its text, its pace) ends nothing;
+    /// one the hub's settings refuse has ended the one before already.
     TtsSpeak {
         // `rate` is written first: a `get`'s fields go in one order for
         // every `what` (`client/sync/src/frames.ts`), where `rate` comes

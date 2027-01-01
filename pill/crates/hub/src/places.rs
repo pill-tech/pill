@@ -68,6 +68,8 @@ pub struct Places {
     pub(crate) nodes: OnceLock<crate::nodes::Nodes>,
     /// Dictation: the models on the hub's disk, and transcribing.
     pub dictation: Arc<crate::dictation::Dictation>,
+    /// Read aloud: the voice models on the hub's disk, and speaking.
+    pub tts: Arc<crate::tts::Tts>,
     /// The rollout of updates, once the hub runs one.
     pub fleet: OnceLock<Arc<crate::fleet::Fleet>>,
     /// The hub's Ed25519 key at the pill.link relay, kept sealed in keys.db.
@@ -176,7 +178,8 @@ impl Places {
         let (demoted, _) = watch::channel(false);
         let sandboxes = Arc::new(crate::sandboxes::Sandboxes::new(keys.clone()));
         let trusted = crate::gateway::trusted_of(config.gateway_settings.as_deref());
-        let dictation = crate::dictation::Dictation::new(config.data.clone(), keys.clone(), record.clone(), trusted);
+        let dictation = crate::dictation::Dictation::new(config.data.clone(), keys.clone(), record.clone(), trusted.clone());
+        let tts = crate::tts::Tts::new(config.data.clone(), keys.clone(), record.clone(), trusted);
         // Made once, on this machine; no network is touched.
         let relay_identity = match crate::relay::load_identity(&keys, &config.data) {
             Ok(identity) => Some(Arc::new(identity)),
@@ -199,6 +202,7 @@ impl Places {
             sandboxes,
             nodes: OnceLock::new(),
             dictation,
+            tts,
             fleet: OnceLock::new(),
             relay_identity,
             relay: OnceLock::new(),

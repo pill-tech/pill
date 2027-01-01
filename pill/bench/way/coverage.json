@@ -4660,7 +4660,13 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Read-aloud settings only take effect once the hub speaks (Wave TTS-2) and a client plays the audio; until then no scenario can tell a right setting from a wrong one."
+      "exempt": "Offered only by a hub told `hub_tts` by name, hidden until its page in Settings ships: the bench's hub lists no thread a tool of it."
+    },
+    "tts_status": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Offered only by a hub told `hub_tts` by name, hidden until its page in Settings ships: the bench's hub lists no thread a tool of it."
     },
     "usage_dashboard": {
       "kind": "read",

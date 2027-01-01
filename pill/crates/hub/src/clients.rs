@@ -113,6 +113,15 @@ impl RecordRows {
         crate::desktop_control::laid_over(&self.places, self.way.lines.current(self.transcripts.current(row)))
     }
 
+    /// Refused where the hub does not offer read aloud of its own.
+    fn offers_tts(&self) -> Result<(), String> {
+        if self.way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE) {
+            Ok(())
+        } else {
+            Err(crate::tools::TTS_NOT_OFFERED.into())
+        }
+    }
+
     /// Refused with `why` unless `member` is the workspace's owner, not
     /// revoked.
     async fn owner_only(&self, member: &pill_proto::MemberId, why: &str) -> Result<(), String> {
@@ -471,6 +480,11 @@ impl Rows for RecordRows {
                     let status = self.places.dictation.status().await?;
                     Ok(FeedFrame::DictationStatus(pill_proto::client::DictationStatusGot { req, status }))
                 }
+                // How read aloud stands, where the hub offers its own.
+                Wanted::TtsStatus => {
+                    self.offers_tts()?;
+                    Ok(FeedFrame::TtsStatus(pill_proto::client::TtsStatusGot { req, status: self.places.tts.status().await? }))
+                }
                 // A harness's own account on the owner's machines: the
                 // owner's alone, how it stands too (it names the account),
                 // passed through and kept nowhere.
@@ -571,6 +585,11 @@ impl Rows for RecordRows {
                 self.places.dictation.streams().abort(line, &id);
                 got(self.record.revision())
             }),
+            // A text read aloud, on this line alone.
+            Wanted::TtsSpeak { rate, session_id, text, voice } => Box::pin(async move {
+                self.offers_tts()?;
+                self.places.tts.speak(crate::tts::Speak { line, req, session_id, text, voice, rate }).await
+            }),
             // A standalone terminal on one of the member's machines or
             // sandboxes ([`crate::terminals`]): a shell there is the
             // owner's alone.
@@ -622,16 +641,33 @@ impl Rows for RecordRows {
 
     fn ask_now(&self, line: u64, member: &pill_proto::MemberId, req: u64, wanted: &pill_proto::client::Wanted) -> Option<Result<pill_proto::client::FeedFrame, String>> {
         let _ = member;
+        // Called off as it is asked, never behind the line's other reads.
+        if let pill_proto::client::Wanted::TtsCancel { session_id } = wanted {
+            return Some(self.offers_tts().map(|()| {
+                self.places.tts.cancel(line, session_id);
+                pill_proto::client::FeedFrame::Got(pill_proto::client::Got { req, rev: self.record.revision(), rows: Vec::new() })
+            }));
+        }
         self.files.terminals().now(line, req, wanted)
     }
 
     fn arrived(&self, line: u64, member: &pill_proto::MemberId, req: u64, wanted: &pill_proto::client::Wanted) {
         let _ = member;
+        if let pill_proto::client::Wanted::TtsSpeak { session_id, text, rate, .. } = wanted {
+            if self.offers_tts().is_ok() {
+                self.places.tts.arrived(line, req, session_id, text, *rate);
+            }
+        }
         self.files.terminals().arrived(line, req, wanted);
+    }
+
+    fn answered(&self, line: u64, req: u64, sent: bool) {
+        self.places.tts.answered(line, req, sent);
     }
 
     fn line_closed(&self, line: u64) {
         self.places.dictation.streams().line_closed(line);
+        self.places.tts.line_closed(line);
         self.files.terminals().line_closed(line);
     }
 

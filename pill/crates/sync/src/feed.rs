@@ -3704,10 +3704,11 @@ async fn handle(
             if from_copy(inner, conn, &get, tasks) {
                 return true;
             }
-            // A terminal's typing, resize and unsubscribe: answered here, in
-            // the order they came, never waiting their turn among the
-            // line's reads (keys typed fast would be refused, or reordered).
-            if matches!(get.what, Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. }) {
+            // A terminal's typing, resize and unsubscribe, and a text read
+            // aloud called off: answered here, in the order they came, never
+            // waiting their turn among the line's reads (keys typed fast
+            // would be refused, or reordered).
+            if matches!(get.what, Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. } | Wanted::TtsCancel { .. }) {
                 if let Some(answer) = inner.needs.rows.ask_now(conn.id, &conn.member, get.req, &get.what) {
                     let frame = answer.unwrap_or_else(|reason| FeedFrame::Failed(Failed { req: get.req, thread: None, reason }));
                     conn.push_kept(inner.frame(&frame));
@@ -3739,8 +3740,13 @@ async fn handle(
                     bytes: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE),
                     files: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE) && conn.has_feature(pill_proto::client::BINARY_FILES_FEATURE),
                 };
+                // Its audio is pushed beside this answer: none before it.
+                let spoken = matches!(get.what, Wanted::TtsSpeak { .. }).then_some(get.req);
                 let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary, conn.slow_packing()).await;
-                conn.push_wait(bytes).await;
+                let sent = conn.push_wait(bytes).await;
+                if let Some(req) = spoken {
+                    inner.needs.rows.answered(conn.id, req, sent);
+                }
                 drop(leave);
                 drop(queued);
             });

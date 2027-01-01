@@ -2399,6 +2399,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
     client.done("api_provider.add", json!({ "name": "Router", "preset": "custom", "base_url": "https://two.example.com/v1", "wire": "anthropic", "verify": false, "secret_ref": "DEPLOY_KEY" }));
     client.done("pill_router.connect", json!({ "url": "http://127.0.0.1:9", "verify": false, "secret_ref": "DEPLOY_KEY" }));
     client.done("dictation.set_transcription", json!({ "mode": "api", "provider": "custom", "base_url": "https://three.example.com/v1", "model": "whisper-1", "key": "synthetic-speech-0123", "key_ref": "dictation:custom" }));
+    client.done("tts.set_config", json!({ "mode": "api", "provider": "custom", "base_url": "https://four.example.com/v1", "api_model": "tts-1", "api_voice": "alloy", "key": "synthetic-voice-0123", "key_ref": "tts:custom" }));
     let reader = client.created("connection.make", json!({ "name": "Mail", "reader": "blob:reader-1", "runs_on": { "on": "node", "node": own }, "credential": "DEPLOY_KEY" }));
     let given = client.created("routine.create", routine("Given one", manual.clone(), does("true", true)));
     let plain = client.created("routine.create", routine("Given none", manual.clone(), does("true", false)));

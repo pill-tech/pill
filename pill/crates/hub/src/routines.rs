@@ -4583,7 +4583,7 @@ mod tests {
         keys.put_secret("walled-token", "walled-value-0123456789", 1).unwrap();
         let reached: (HashMap<String, bool>, bool) = ([("walled-token".to_owned(), false)].into_iter().collect(), true);
         let one = |name: &str| secret_env(&keys, &reached, &[], &[("K".to_owned(), name.to_owned())].into_iter().collect(), None);
-        for name in ["sandbox:boat.dev", "channel:old-line:token", "git:github.com:octo", "mcp/srv_1/api-key", "claude-max", "api:openrouter", "signin:claude", "dictation:openai"] {
+        for name in ["sandbox:boat.dev", "channel:old-line:token", "git:github.com:octo", "mcp/srv_1/api-key", "claude-max", "api:openrouter", "signin:claude", "dictation:openai", "tts:openai"] {
             let why = one(name).unwrap_err();
             assert!(why.contains(&format!("`{name}` is a secret the hub keeps for itself")), "{name}: {why}");
         }

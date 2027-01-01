@@ -54,11 +54,16 @@ struct RecordInner {
     /// a subscribe as it arrived and as it was answered, and each ask taken
     /// at once.
     terminal_log: Mutex<Vec<String>>,
+    /// What is done as a text read aloud is told answered: its line, its
+    /// ask, and whether the answer was queued.
+    on_answered: Mutex<Option<OnAnswered>>,
     /// How often what changed among the deliverables was asked for.
     deliverables_reads: AtomicU64,
     /// Whether those reads fail.
     deliverables_fail: std::sync::atomic::AtomicBool,
 }
+
+type OnAnswered = Box<dyn Fn(u64, u64, bool) + Send + Sync>;
 
 /// The real record behind the traits the feed names.
 #[derive(Clone)]
@@ -88,6 +93,11 @@ impl Record {
     /// Makes those reads fail, or answer again.
     pub fn deliverables_fail(&self, fail: bool) {
         self.inner.deliverables_fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// Does this as a text read aloud is told answered.
+    pub fn on_answered(&self, told: impl Fn(u64, u64, bool) + Send + Sync + 'static) {
+        *self.inner.on_answered.lock().unwrap() = Some(Box::new(told));
     }
 
     /// Makes each of the hub's reads take `delay`.
@@ -123,6 +133,7 @@ impl Record {
                 asks_take: Mutex::new(Duration::ZERO),
                 page_auth: Mutex::new(std::collections::BTreeMap::new()),
                 terminal_log: Mutex::new(Vec::new()),
+                on_answered: Mutex::new(None),
                 deliverables_reads: AtomicU64::new(0),
                 deliverables_fail: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -517,9 +528,16 @@ impl Rows for Record {
                     };
                     Ok(FeedFrame::TerminalSubscribed(pill_proto::terminal::TerminalSubscribed { req, session }))
                 }
+                Wanted::TtsSpeak { session_id, .. } => Ok(FeedFrame::TtsStarted(pill_proto::client::TtsStarted { req, session_id })),
                 _ => Err("this hub does not answer that".into()),
             }
         })
+    }
+
+    fn answered(&self, line: u64, req: u64, sent: bool) {
+        if let Some(told) = &*self.inner.on_answered.lock().unwrap() {
+            told(line, req, sent);
+        }
     }
 
     fn arrived(&self, line: u64, member: &MemberId, req: u64, wanted: &pill_proto::client::Wanted) {

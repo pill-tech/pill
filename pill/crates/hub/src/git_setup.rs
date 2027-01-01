@@ -203,7 +203,7 @@ pub const GIT_SECRET_PREFIX: &str = "git:";
 
 /// Whether the secret named `secret_ref` may be sent to `host` to check
 /// the account `login`: it is a Git secret (its name starts `git:`, or a
-/// Git account already uses it), no account, provider, dictation, sandbox,
+/// Git account already uses it), no account, provider, dictation, read aloud, sandbox,
 /// connection or project's sent credentials names it, it is not one of the
 /// hub's own, and a Git account that already uses it (other than `except`,
 /// the one being changed) is this one, on this host and reached at the
@@ -212,7 +212,7 @@ pub const GIT_SECRET_PREFIX: &str = "git:";
 pub(crate) fn git_secret_ok(store: &pill_record::SqliteStore, secret_ref: &str, host: &str, base_url: Option<&str>, login: &str, except: Option<&pill_proto::GitAccountId>) -> Result<(), String> {
     let name = secret_ref.trim();
     let refused = || Err(format!("`{name}` is not a Git secret: keep the forge's token under a name that starts `{GIT_SECRET_PREFIX}`"));
-    if crate::oauth::reserved(name) || name.starts_with(pill_proto::dictation::KEY_REF_PREFIX) {
+    if crate::oauth::reserved(name) || crate::way_in::dictation_reserved(name) || crate::way_in::tts_reserved(name) {
         return refused();
     }
     let named = |other: &str| other.trim() == name;
@@ -221,6 +221,7 @@ pub(crate) fn git_secret_ok(store: &pill_record::SqliteStore, secret_ref: &str, 
         || store.all::<pill_proto::Connection>().map_err(|err| err.to_string())?.iter().any(|row| row.credential.as_deref().is_some_and(named))
         || store.all::<pill_proto::Project>().map_err(|err| err.to_string())?.iter().any(|row| row.settings.sent.credentials.iter().any(|c| named(c)))
         || store.find::<pill_proto::Dictation>(pill_proto::DICTATION_KEY).map_err(|err| err.to_string())?.is_some_and(|row| named(&row.transcription.key_ref))
+        || store.find::<pill_proto::Tts>(pill_proto::TTS_KEY).map_err(|err| err.to_string())?.is_some_and(|row| named(&row.config.key_ref))
         || store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).map_err(|err| err.to_string())?.is_some_and(|row| row.sandbox_providers.iter().any(|p| p.credential.as_deref().is_some_and(named)));
     if used_otherwise {
         return refused();

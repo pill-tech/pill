@@ -208,9 +208,9 @@ pub fn installed_runner_version(data: &Path, runtime: LocalRuntime) -> Option<(P
 }
 
 /// The manifest in `dir`, if the runner there is whole: for this runtime
-/// (none: `ffmpeg`'s) and platform, every file it names there at its size,
+/// (none: `ffmpeg`'s or a read-aloud runner's) and platform, every file it names there at its size,
 /// a plain file.
-fn whole_manifest(dir: &Path, runtime: Option<LocalRuntime>) -> Option<RunnerManifest> {
+pub(crate) fn whole_manifest(dir: &Path, runtime: Option<LocalRuntime>) -> Option<RunnerManifest> {
     let manifest: RunnerManifest = serde_json::from_slice(&std::fs::read(dir.join(MANIFEST)).ok()?).ok()?;
     let (os, arch) = platform();
     if manifest.runtime != runtime || manifest.os != os || manifest.arch != arch || !runner_path_ok(&manifest.binary) {
@@ -313,27 +313,28 @@ pub fn executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// What an install reads of a pin: a runner's, a resident library's or
-/// `ffmpeg`'s, alike.
-struct Pin<'a> {
-    /// The runtime it runs models of; none for `ffmpeg`.
-    runtime: Option<LocalRuntime>,
+/// What an install reads of a pin: a runner's, a resident library's,
+/// `ffmpeg`'s or a read-aloud runner's ([`crate::tts_runners`]), alike.
+pub(crate) struct Pin<'a> {
+    /// The dictation runtime it runs models of; none for `ffmpeg` and a
+    /// read-aloud runner.
+    pub(crate) runtime: Option<LocalRuntime>,
     /// How its failures name it: `the parakeet_onnx runner`, `ffmpeg`.
-    label: String,
-    version: &'a str,
-    os: &'a str,
-    arch: &'a str,
-    url: &'a str,
-    sha256: &'a str,
-    bytes: u64,
-    format: ArchiveFormat,
-    root: &'a str,
-    binary: &'a str,
+    pub(crate) label: String,
+    pub(crate) version: &'a str,
+    pub(crate) os: &'a str,
+    pub(crate) arch: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) sha256: &'a str,
+    pub(crate) bytes: u64,
+    pub(crate) format: ArchiveFormat,
+    pub(crate) root: &'a str,
+    pub(crate) binary: &'a str,
     // Read to make them executable, which Windows needs not.
     #[cfg_attr(windows, allow(dead_code))]
-    extra_binaries: &'a [String],
+    pub(crate) extra_binaries: &'a [String],
     /// `(where it is, where it is kept)`, the program (or library) first.
-    files: Vec<(&'a str, &'a str)>,
+    pub(crate) files: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> Pin<'a> {
@@ -385,7 +386,7 @@ pub fn ffmpeg_pin_ok(pin: &FfmpegArchive) -> Result<(), String> {
     pin_view_ok(&Pin::of_ffmpeg(pin))
 }
 
-fn pin_view_ok(pin: &Pin<'_>) -> Result<(), String> {
+pub(crate) fn pin_view_ok(pin: &Pin<'_>) -> Result<(), String> {
     if !(pin.root.is_empty() || runner_path_ok(pin.root)) {
         return Err(format!("`{}` is not a folder a runner may be in", pin.root));
     }
@@ -408,7 +409,7 @@ fn pin_view_ok(pin: &Pin<'_>) -> Result<(), String> {
 }
 
 /// How an installed runner is checked before it is kept.
-enum Check<'a> {
+pub(crate) enum Check<'a> {
     /// The runner starts on this machine ([`starts`]).
     Starts,
     /// The library loads in the worker ([`check_lib`]), run by this program.
@@ -419,7 +420,7 @@ enum Check<'a> {
 /// renamed into place with its manifest. Its path. On any failure, or
 /// `stop`, nothing of it is left.
 pub async fn install(client: &Https, data: &Path, pin: &RunnerArchive, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
-    install_as(client, data, &Pin::of_runner(pin), pin.runtime.key(), Check::Starts, generation, stop, progress).await
+    install_as(client, &runners_dir(data), &Pin::of_runner(pin), pin.runtime.key(), Check::Starts, generation, stop, progress).await
 }
 
 /// Installs `ffmpeg` (and `ffprobe` beside it) as [`install`] installs a
@@ -429,24 +430,24 @@ pub async fn install(client: &Https, data: &Path, pin: &RunnerArchive, generatio
 /// into place with its manifest. Its path. On any failure, or `stop`,
 /// nothing of it is left.
 pub async fn install_ffmpeg(client: &Https, data: &Path, pin: &FfmpegArchive, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
-    install_as(client, data, &Pin::of_ffmpeg(pin), FFMPEG_KEY, Check::Starts, generation, stop, progress).await
+    install_as(client, &runners_dir(data), &Pin::of_ffmpeg(pin), FFMPEG_KEY, Check::Starts, generation, stop, progress).await
 }
 
 /// Installs Parakeet's resident library as [`install`] installs a runner,
 /// into [`resident_dir`], checked by loading it in `worker`'s
 /// `dictation-worker --check-lib` before it is kept. The C library's path.
 pub async fn install_resident(client: &Https, data: &Path, pin: &RunnerArchive, worker: &Path, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
-    install_as(client, data, &Pin::of_runner(pin), RESIDENT_KEY, Check::Lib(worker), generation, stop, progress).await
+    install_as(client, &runners_dir(data), &Pin::of_runner(pin), RESIDENT_KEY, Check::Lib(worker), generation, stop, progress).await
 }
 
+/// Installs what `pin` names into `dir`'s folder `key`, as [`install`] says.
 #[allow(clippy::too_many_arguments)]
-async fn install_as(client: &Https, data: &Path, pin: &Pin<'_>, key: &str, check: Check<'_>, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
+pub(crate) async fn install_as(client: &Https, dir: &Path, pin: &Pin<'_>, key: &str, check: Check<'_>, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
     pin_view_ok(pin)?;
-    let dir = runners_dir(data);
-    std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let partial = dir.join(format!("{key}.{generation}.partial"));
     let staging = dir.join(format!(".{key}.{generation}.staging"));
-    let done = install_into(client, data, pin, key, &check, &partial, &staging, generation, stop, progress).await;
+    let done = install_into(client, dir, pin, key, &check, &partial, &staging, generation, stop, progress).await;
     let _ = std::fs::remove_file(&partial);
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -455,7 +456,7 @@ async fn install_as(client: &Https, data: &Path, pin: &Pin<'_>, key: &str, check
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn install_into(client: &Https, data: &Path, pin: &Pin<'_>, key: &str, check: &Check<'_>, partial: &Path, staging: &Path, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
+async fn install_into(client: &Https, dir: &Path, pin: &Pin<'_>, key: &str, check: &Check<'_>, partial: &Path, staging: &Path, generation: u64, stop: &AtomicBool, progress: impl FnMut(u64)) -> Result<PathBuf, String> {
     let (sum, size) = crate::dictation::fetch_to(client, pin.url, partial, pin.bytes, stop, progress).await?;
     // Checked before the archive is ever opened: nothing of an archive
     // that is not the one pinned is read, whatever its format.
@@ -508,8 +509,8 @@ async fn install_into(client: &Https, data: &Path, pin: &Pin<'_>, key: &str, che
     if stop.load(Ordering::Relaxed) {
         return Err("stopped".into());
     }
-    let target = runners_dir(data).join(key);
-    let aside = runners_dir(data).join(format!(".{key}.{generation}.old"));
+    let target = dir.join(key);
+    let aside = dir.join(format!(".{key}.{generation}.old"));
     if std::fs::symlink_metadata(&target).is_ok() {
         std::fs::rename(&target, &aside).map_err(|err| format!("{}: {err}", target.display()))?;
     }
@@ -902,7 +903,7 @@ pub const LIBRARY_PATH_ENV: &str = "PATH";
 /// sockets), each `w-<n>.pid`'s `whisper-server`, if it still runs, is
 /// ended (`SIGTERM`), and its pid file and socket removed.
 pub fn sweep(data: &Path) {
-    sweep_installs(data);
+    sweep_installs(&runners_dir(data));
     // No `whisper-server` socket is made on Windows.
     #[cfg(unix)]
     {
@@ -1063,9 +1064,8 @@ pub fn process_name(pid: i32) -> Option<String> {
 
 /// What an install stopped or cut short left (an archive's `.partial`, a
 /// `.staging` or `.old` folder): removed. Whole runners are kept.
-fn sweep_installs(data: &Path) {
-    let dir = runners_dir(data);
-    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+pub(crate) fn sweep_installs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let left = name.ends_with(".partial") || (name.starts_with('.') && (name.ends_with(".staging") || name.ends_with(".old")));

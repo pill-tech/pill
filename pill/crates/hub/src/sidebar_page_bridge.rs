@@ -463,6 +463,7 @@ pub const BLOCKED_READS: &[&str] = &[
     "sidebar_page.guide",
     "thread",
     "threads",
+    "tts",
     "usage",
     // A mounted View's typed data: the host's alone (`APP_ONLY_READS`).
     "view_contract",

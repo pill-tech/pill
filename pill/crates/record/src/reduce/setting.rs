@@ -7315,8 +7315,8 @@ fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, Str
                 Some(_) => continue,
                 None => (true, "a role".to_owned(), ROLE_ANEW),
             },
-            Command::DictationSetTranscription(_) if dictation_drifted(ctx, &ask.parts[*at].spec)? => (false, "dictation's settings".to_owned(), DICTATION_ANEW),
-            Command::TtsSetConfig(_) if tts_drifted(ctx, &ask.parts[*at].spec)? => (false, "read aloud's settings".to_owned(), TTS_ANEW),
+            Command::DictationSetTranscription(_) if dictation_drifted(ctx, ask.created_rev, &ask.parts[*at].spec)? => (false, "dictation's settings".to_owned(), DICTATION_ANEW),
+            Command::TtsSetConfig(_) if tts_drifted(ctx, ask.created_rev, &ask.parts[*at].spec)? => (false, "read aloud's settings".to_owned(), TTS_ANEW),
             _ => continue,
         };
         let how = if gone { "was removed" } else { "changed" };
@@ -7507,7 +7507,7 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     // bundle weighed whole first (`prechecked`), an earlier part's change
     // is not read as one since.
     if let (Command::DictationSetTranscription(_), false) = (&command, prechecked) {
-        if dictation_drifted(ctx, &ask.parts[at].spec)? {
+        if dictation_drifted(ctx, ask.created_rev, &ask.parts[at].spec)? {
             return dictation_lapsed(ctx, ask, at);
         }
     }
@@ -7515,7 +7515,7 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     // `plain::tts_before`): a yes to a key alone never binds it to a
     // provider or address the ask did not show.
     if let (Command::TtsSetConfig(_), false) = (&command, prechecked) {
-        if tts_drifted(ctx, &ask.parts[at].spec)? {
+        if tts_drifted(ctx, ask.created_rev, &ask.parts[at].spec)? {
             return tts_lapsed(ctx, ask, at);
         }
     }
@@ -8086,11 +8086,52 @@ fn source_add_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command)
 /// drifted; where speech goes changed since (its mode, local model,
 /// provider, address or kept key) has. A part that is not a change, with
 /// no `before` to read against, is taken as drifted: never made unread.
-fn dictation_drifted(ctx: &Ctx, spec: &PartSpec) -> R<bool> {
+///
+/// The words cut the user part of the address, and say a sealed
+/// compartment's thread its mode alone, so where speech goes is read raw
+/// too, as it was when the ask was raised (`asked`:
+/// [`destination_moved`]): a password changed in the address has drifted.
+fn dictation_drifted(ctx: &Ctx, asked: Revision, spec: &PartSpec) -> R<bool> {
     let PartSpec::Change { before, .. } = spec else {
         return Ok(true);
     };
-    Ok(super::plain::dictation_before(ctx)? != *before)
+    if *before != super::plain::dictation_before(ctx, false)? && *before != super::plain::dictation_before(ctx, true)? {
+        return Ok(true);
+    }
+    let row = RowRef::new(RowKind::Dictation, DICTATION_KEY);
+    let now = ctx.get::<pill_proto::Dictation>(DICTATION_KEY)?.unwrap_or_default().transcription;
+    destination_moved(ctx, &row, EventKind::DictationTranscriptionSet, asked, &now)
+}
+
+/// The fields of dictation's and read aloud's settings that say where words
+/// go and with which key, as their rows and events both hold them.
+const DESTINATION_FIELDS: [&str; 5] = ["mode", "local_model", "provider", "base_url", "key_ref"];
+
+/// Whether where dictation or read aloud goes (`row`, its settings `now`) is
+/// not what it was at revision `asked`, compared raw: each field of
+/// [`DESTINATION_FIELDS`] against the newest `set` event up to then, which
+/// holds the settings whole. None of them (never set by then, or so long
+/// ago its history was let go of) is read as the default's where it was set
+/// since, which fails closed, and as unmoved where it was not. The raw
+/// address is the record's alone: no ask, note or message says it.
+fn destination_moved<T: serde::Serialize + Default>(ctx: &Ctx, row: &RowRef, set: EventKind, asked: Revision, now: &T) -> R<bool> {
+    let newest = |cond: &str| -> R<Option<serde_json::Value>> {
+        let detail: Option<String> = ctx
+            .conn
+            .prepare_cached(&format!("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? AND rev {cond} ? ORDER BY seq DESC LIMIT 1"))?
+            .query_row(rusqlite::params![row.kind.as_str(), row.id, set.as_str(), asked.0 as i64], |r| r.get(0))
+            .optional()?;
+        Ok(detail.map(|text| serde_json::from_str(&text).unwrap_or_default()))
+    };
+    let was = match newest("<=")? {
+        Some(was) => was,
+        None if newest(">")?.is_some() => json!(T::default()),
+        None => return Ok(false),
+    };
+    let now = json!(now);
+    // An empty field is left out of a row and said empty by an event.
+    let held = |settings: &serde_json::Value, field: &str| settings[field].as_str().unwrap_or_default().to_owned();
+    Ok(DESTINATION_FIELDS.iter().any(|field| held(&was, field) != held(&now, field)))
 }
 
 /// Dictation's change whose yes came after dictation changed: not made,
@@ -8106,12 +8147,16 @@ fn dictation_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
 /// when asked (`plain::tts_before`), read as [`dictation_drifted`] reads
 /// dictation: its mode, local model, provider, address or kept key changed
 /// since has drifted, a voice, a cloud model or a format has not, and a
-/// part that is not a change is taken as drifted.
-fn tts_drifted(ctx: &Ctx, spec: &PartSpec) -> R<bool> {
+/// part that is not a change is taken as drifted. Read raw too, the same.
+fn tts_drifted(ctx: &Ctx, asked: Revision, spec: &PartSpec) -> R<bool> {
     let PartSpec::Change { before, .. } = spec else {
         return Ok(true);
     };
-    Ok(super::plain::tts_before(ctx)? != *before)
+    if *before != super::plain::tts_before(ctx, false)? && *before != super::plain::tts_before(ctx, true)? {
+        return Ok(true);
+    }
+    let now = ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config;
+    destination_moved(ctx, &RowRef::new(RowKind::Tts, TTS_KEY), EventKind::TtsConfigSet, asked, &now)
 }
 
 /// Read aloud's change whose yes came after read aloud changed: not made,
@@ -10400,8 +10445,8 @@ mod tests {
         let member = Actor::Member { member: owner };
         let spec: PartSpec = serde_json::from_value(json!({ "kind": "approve" })).unwrap();
         assert!(!matches!(spec, PartSpec::Change { .. }));
-        assert!(store.read_as(member.clone(), 1, |ctx| dictation_drifted(ctx, &spec)).unwrap());
-        assert!(store.read_as(member, 1, |ctx| tts_drifted(ctx, &spec)).unwrap(), "read aloud's, the same");
+        assert!(store.read_as(member.clone(), 1, |ctx| dictation_drifted(ctx, Revision::ZERO, &spec)).unwrap());
+        assert!(store.read_as(member, 1, |ctx| tts_drifted(ctx, Revision::ZERO, &spec)).unwrap(), "read aloud's, the same");
     }
 
     /// A machine refused as one not there, as [`asked_as`] says it.

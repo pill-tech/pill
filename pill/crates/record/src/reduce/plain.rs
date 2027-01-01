@@ -525,6 +525,14 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
                     continue;
                 }
             }
+            // Where dictation or read aloud would be reached: a user name or
+            // password in the address cut, as in what is kept now.
+            if let ("dictation.set_transcription" | "tts.set_config", "base_url", Some(address)) = (name, key.as_str(), value.as_str()) {
+                if !address.trim().is_empty() {
+                    said.push((label_in(name, key), pill_proto::userinfo::redact_address(address.trim())));
+                    continue;
+                }
+            }
             // A sandbox provider's ceilings on one heavy job, cleared said as
             // its default, never left out.
             if name == "sandbox_provider.update" {
@@ -1293,9 +1301,11 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
         C::WorkspaceRename(_) => ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.name).unwrap_or_default(),
         // Where dictation sends speech now, and with which key: a change of
         // its key alone still shows the provider and address it would go to.
-        C::DictationSetTranscription(_) => dictation_before(ctx)?,
+        // Raised from a sealed compartment, whose threads are refused
+        // `dictation_status`, its mode alone.
+        C::DictationSetTranscription(_) => dictation_before(ctx, sealed_asker(ctx)?)?,
         // Where read aloud sends the words it speaks now, the same.
-        C::TtsSetConfig(_) => tts_before(ctx)?,
+        C::TtsSetConfig(_) => tts_before(ctx, sealed_asker(ctx)?)?,
         // Where an account is reached now, and with which key: a change of
         // its key alone still shows the address it would be sent to. Said
         // only to a thread the account's reach covers (or the member): one
@@ -1483,6 +1493,18 @@ fn sandbox_provider_words(row: &SandboxProvider, to_thread: bool, with_key: bool
     words.join(", ")
 }
 
+/// Whether who raises the ask is a thread with a side in a sealed
+/// compartment: the ask is its to read, so it says no more of dictation and
+/// read aloud than their reads tell it (`dictation_status` and `tts_status`
+/// are refused it).
+fn sealed_asker(ctx: &Ctx) -> R<bool> {
+    Ok(sight_of(ctx)?.is_some_and(|sight| sight.reaching.sealed()))
+}
+
+/// What a sealed compartment's ask says in place of where dictation or read
+/// aloud goes now: the member reads it in Settings.
+const DESTINATION_UNSAID: &str = "provider, address and key: see Settings";
+
 /// Dictation's transcription as it is now, in words (`transcription_words`),
 /// read as the dictation reducer reads it: with no dictation kept, its
 /// default ("Off"), as a row made later by a cleanup or vocabulary change
@@ -1491,9 +1513,12 @@ fn sandbox_provider_words(row: &SandboxProvider, to_thread: bool, with_key: bool
 /// (`setting::apply_answered`, `setting::bundle_lapse`), so a change to
 /// where speech goes since lapses the ask instead of overwriting what the
 /// member never read, and a row made by cleanup or vocabulary does not.
-/// One source, so the two never drift apart.
-pub(crate) fn dictation_before(ctx: &Ctx) -> R<String> {
-    Ok(transcription_words(&ctx.get::<Dictation>(DICTATION_KEY)?.unwrap_or_default().transcription))
+/// One source, so the two never drift apart. What the words leave out (a
+/// user part cut from the address; for `sealed`, all but the mode) is read
+/// raw from the history (`setting::destination_moved`).
+pub(crate) fn dictation_before(ctx: &Ctx, sealed: bool) -> R<String> {
+    let t = ctx.get::<Dictation>(DICTATION_KEY)?.unwrap_or_default().transcription;
+    Ok(transcription_words(&t, sealed))
 }
 
 /// Read aloud as it is now, in words (`tts_words`), read as its reducer
@@ -1502,8 +1527,8 @@ pub(crate) fn dictation_before(ctx: &Ctx) -> R<String> {
 /// it is read against when answered (`setting::apply_answered`,
 /// `setting::bundle_lapse`), as [`dictation_before`] is: one source, so a
 /// key is never bound to a provider or address the member did not read.
-pub(crate) fn tts_before(ctx: &Ctx) -> R<String> {
-    Ok(tts_words(&ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config))
+pub(crate) fn tts_before(ctx: &Ctx, sealed: bool) -> R<String> {
+    Ok(tts_words(&ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config, sealed))
 }
 
 /// An account's format, address and key, in words, each where set: the
@@ -1522,37 +1547,42 @@ fn account_words(row: &Account) -> String {
 
 /// Dictation's transcription as it is, in words: its mode (a local model
 /// named; a cloud provider "Cloud", as Voice says it), then its provider,
-/// address and kept key where set.
-fn transcription_words(t: &DictationTranscription) -> String {
+/// address and kept key where set (`sealed`: none of them,
+/// [`DESTINATION_UNSAID`]).
+fn transcription_words(t: &DictationTranscription, sealed: bool) -> String {
     let mode = match t.mode {
         DictationMode::Off => "Off".to_owned(),
         DictationMode::Local if !t.local_model.trim().is_empty() => format!("Local ({})", local_model_words(t.local_model.trim())),
         DictationMode::Local => "Local".to_owned(),
         DictationMode::Api => "Cloud".to_owned(),
     };
-    destination_words(mode, &t.provider, &t.base_url, &t.key_ref)
+    destination_words(mode, &t.provider, &t.base_url, &t.key_ref, sealed)
 }
 
 /// Read aloud as it is, in words: where replies are spoken (a local model
-/// named), then its provider, address and kept key where set.
-fn tts_words(t: &TtsConfig) -> String {
+/// named), then its provider, address and kept key where set (`sealed`: none
+/// of them, [`DESTINATION_UNSAID`]).
+fn tts_words(t: &TtsConfig, sealed: bool) -> String {
     let mode = tts_mode_words(t.mode);
     let mode = match t.local_model.trim() {
         model if t.mode == TtsMode::Local && !model.is_empty() => format!("{mode} ({})", tts_model_words(model)),
         _ => mode.to_owned(),
     };
-    destination_words(mode, &t.provider, &t.base_url, &t.key_ref)
+    destination_words(mode, &t.provider, &t.base_url, &t.key_ref, sealed)
 }
 
 /// A mode, then the provider, address and kept key it goes to, each where
-/// set.
-fn destination_words(mode: String, provider: &str, address: &str, key: &str) -> String {
+/// set: the user part of the address (a name, token or password) cut, as an
+/// account's is ([`account_words`]). `sealed`: that they are in Settings, and
+/// nothing of them.
+fn destination_words(mode: String, provider: &str, address: &str, key: &str, sealed: bool) -> String {
+    let address = pill_proto::userinfo::redact_address(address.trim());
+    let set = [("provider", provider.trim()), ("address", address.as_str()), ("kept key", key.trim())];
     let mut words = vec![mode];
-    for (label, value) in [("provider", provider), ("address", address), ("kept key", key)] {
-        let value = value.trim();
-        if !value.is_empty() {
-            words.push(format!("{label} {value}"));
-        }
+    words.extend(set.iter().filter(|(_, value)| !value.is_empty()).map(|(label, value)| format!("{label} {value}")));
+    if sealed && words.len() > 1 {
+        words.truncate(1);
+        words.push(DESTINATION_UNSAID.to_owned());
     }
     words.join(", ")
 }

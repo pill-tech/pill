@@ -438,10 +438,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // it in order with the same `outcome.reorder`. Unsaid, the sidebar lists
     // the outcomes and a project's Overview is as it was.
     redpill("project_overview_v2", "A project's Overview redesigned: what waits and works now in one band, and every outcome in priority order, put in order there"),
-    // Its tools and a thread's commands wait on it while the hub's engine
-    // (TTS-2) and its page in Settings (TTS-3) are made: unsaid, no thread is
-    // offered or may send one, and replies are read aloud in the device's own
-    // voice as before.
+    // Its tools, a thread's commands and the hub's own speaking wait on it
+    // while its page in Settings (TTS-3) is made: unsaid, no thread is offered
+    // or may send one, the hub speaks nothing, and replies are read aloud in
+    // the device's own voice as before.
     hidden("hub_tts", "Hub-served Read aloud: local downloadable voice models and cloud TTS APIs"),
 ];
 

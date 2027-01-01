@@ -375,6 +375,12 @@ test("every secret refusal says what happened and what becomes of the value", ()
   assert.ok(r.keep && !r.block && !r.missing && !r.replace && !r.unpick);
   // One the hub keeps for itself blocks the name for this part.
   assert.equal(at("`signin:x` is a secret the hub keeps for itself: it is never handed to an ask").block, true);
+  // Read aloud's keys as dictation's: the hub says which names are its own, and the app holds no list of them.
+  for (const name of ["dictation:openai", "tts:openai"]) {
+    r = at(`\`${name}\` is a secret the hub keeps for itself: it is never handed to an ask`, null, { ...ctx, name });
+    assert.ok(r.block && !r.keep && r.words.startsWith(`Your hub keeps ${name} for itself`), name);
+  }
+  for (const file of ["asks/SecretPart.tsx", "asks/secretNames.ts", "asks/refusal.ts"]) assert.doesNotMatch(src(file), /["'`](dictation|tts):/, `${file} names no reserved prefix`);
   assert.equal(at("connection lost").words, "Not sent: no connection to the hub. Try again.");
   assert.equal(at("connection lost").keep, true);
   assert.equal(at("a secret is at most 64 KiB").words, W.SAY.tooBig);

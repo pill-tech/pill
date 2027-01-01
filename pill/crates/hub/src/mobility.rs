@@ -246,10 +246,13 @@ fn left_out(rel: &Path, dir: bool, any_case: bool) -> bool {
     // Recordings still coming in, or being written down, are never
     // carried: speech, and nothing the hub there could go on with.
     let dictation = under == Path::new("dictation") && (name == "runners" || name == "streams");
+    // Read aloud's runners, the same (`Tts::follow`): its voice models are
+    // carried, each file's sum checked where it is taken.
+    let tts = under == Path::new("tts") && name == "runners";
     // A folder a sender named `homes` is theirs: only the hub's own
     // harness homes stay.
     let homes = name == "homes" && !byte_for_byte(under);
-    (under.as_os_str().is_empty() && SKIPPED_DIRS.contains(&name)) || homes || transient || dictation
+    (under.as_os_str().is_empty() && SKIPPED_DIRS.contains(&name)) || homes || transient || dictation || tts
 }
 
 /// Whether a path an older hub's manifest names is left behind, neither
@@ -1710,20 +1713,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The dictation runners the hub installed stay on its machine: the
-    /// models travel, and the hub there installs its own platform's runner.
+    /// The dictation and read-aloud runners the hub installed stay on its
+    /// machine: the models travel, and the hub there installs its own
+    /// platform's runner.
     #[test]
     fn a_snapshot_carries_dictation_models_but_not_the_runners() {
         let dir = std::env::temp_dir().join(format!("pill-snap-runners-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (from, to) = (dir.join("hub"), dir.join("snap"));
-        for (path, body) in [("dictation/models/m/model.json", "{}"), ("dictation/runners/parakeet_onnx/bin/sherpa-onnx-offline", "#!"), ("dictation/runners/parakeet_onnx/runner.json", "{}"), ("dictation/streams/ab12/speech.wav", "RIFF")] {
+        for (path, body) in [("dictation/models/m/model.json", "{}"), ("dictation/runners/parakeet_onnx/bin/sherpa-onnx-offline", "#!"), ("dictation/runners/parakeet_onnx/runner.json", "{}"), ("dictation/streams/ab12/speech.wav", "RIFF"), ("tts/models/m/model.json", "{}"), ("tts/models/m/a.onnx.2.partial", "half"), ("tts/runners/phonon_ptts/ptts", "#!")] {
             std::fs::create_dir_all(from.join(path).parent().unwrap()).unwrap();
             std::fs::write(from.join(path), body).unwrap();
         }
         let (files, _) = make_snapshot(&from, &dir.join(".snap-staging"), &to, "a new machine", "e2").unwrap();
-        assert_eq!(files, 1);
-        assert!(to.join("dictation/models/m/model.json").exists());
+        assert_eq!(files, 2);
+        assert!(to.join("dictation/models/m/model.json").exists() && to.join("tts/models/m/model.json").exists());
+        assert!(!to.join("tts/runners").exists());
         assert!(!to.join("dictation/runners").exists());
         assert!(!to.join("dictation/streams").exists(), "speech still being taken is never carried");
         let _ = std::fs::remove_dir_all(&dir);
