@@ -1235,10 +1235,16 @@ fn put_aside(at: &std::path::Path) -> Result<(), String> {
     let mut n = 1;
     let aside = loop {
         let aside = named(n);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&aside) {
+        let make = || std::fs::OpenOptions::new().write(true).create_new(true).open(&aside);
+        // A name another just let go of may be refused for a moment.
+        #[cfg(windows)]
+        let made = mode_links::patiently(make);
+        #[cfg(not(windows))]
+        let made = make();
+        match made {
             Ok(_) => break aside,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(err) => return Err(failed(err)),
+            Err(err) => return Err(format!("{}: {err}", aside.display())),
         }
     };
     #[cfg(windows)]
@@ -1479,7 +1485,7 @@ fn link_antigravity_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &
     }
     let acp = root.join(ANTIGRAVITY_ACP);
     own_dir(&acp)?;
-    let known = |name: String| as_known(name, [ANTIGRAVITY_TOKEN, "settings.json"].into_iter().chain(ANTIGRAVITY_SESSIONS), cfg!(windows));
+    let known = |name: String| as_known(name, [ANTIGRAVITY_TOKEN, "settings.json"].into_iter().chain(ANTIGRAVITY_SESSIONS), ANY_CASE);
     let linked = |name: &str| !name.starts_with('.') && name != "settings.json" && (mode == RunAuth::Account || name != ANTIGRAVITY_TOKEN);
     let mut wanted: std::collections::BTreeSet<String> = ANTIGRAVITY_SESSIONS.iter().map(|name| (*name).to_owned()).collect();
     if mode == RunAuth::Account {
@@ -1628,7 +1634,7 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
         private_dir(&home.join(name))?;
     }
     let known: Vec<&str> = CODEX_SIGN_IN.into_iter().chain([CODEX_TMP, CODEX_PICTURES]).chain(own.iter().map(String::as_str)).chain(made.iter().map(String::as_str)).collect();
-    let known = |name: String| as_known(name, known.iter().copied(), cfg!(windows));
+    let known = |name: String| as_known(name, known.iter().copied(), ANY_CASE);
     let mut wanted: std::collections::BTreeSet<String> = names_in(home)?.into_iter().map(known).filter(|name| !apart(name.as_str()) && !sign_in(name.as_str())).collect();
     wanted.extend(made.iter().cloned());
     if mode == RunAuth::Account {
@@ -1741,7 +1747,7 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
     }
 
     // Beside Muse's folder, everything of the shared one's.
-    let known = |name: String| as_known(name, ["muse", "git"], cfg!(windows));
+    let known = |name: String| as_known(name, ["muse", "git"], ANY_CASE);
     let beside = |name: &String| !name.starts_with('.') && name != "muse";
     let mut wanted: std::collections::BTreeSet<String> = names_in(&shared_config)?.into_iter().map(known).filter(beside).collect();
     for name in names_in(&config)?.into_iter().map(known).filter(beside) {
@@ -1766,7 +1772,7 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
     // In it, everything of the shared one's but its settings; its sign-in on
     // its own account alone.
     let known: Vec<&str> = MUSE_SIGN_IN.into_iter().chain(own.iter().map(String::as_str)).chain(made.iter().map(String::as_str)).collect();
-    let known = |name: String| as_known(name, known.iter().copied(), cfg!(windows));
+    let known = |name: String| as_known(name, known.iter().copied(), ANY_CASE);
     let mut wanted: std::collections::BTreeSet<String> = names_in(&shared_muse)?.into_iter().map(known).filter(|name| !apart(name) && !sign_in(name)).collect();
     wanted.extend(made.iter().cloned());
     if mode == RunAuth::Account {
@@ -1883,9 +1889,10 @@ fn adopt_lock(at: &std::path::Path, there: &std::path::Path) -> Result<bool, Str
 /// shared home's. Whether it is gone: not where another run holds it, which
 /// Windows does not let be taken away: that run's until one finds it let go.
 fn let_go_lock(at: &std::path::Path) -> Result<bool, String> {
-    match remove_entry(at) {
-        Err(_) if cfg!(windows) => Ok(false),
-        removed => removed.map(|()| true),
+    match removed(at) {
+        #[cfg(windows)]
+        Err(err) if mode_links::in_use(&err) => Ok(false),
+        removed => removed.map(|()| true).map_err(|err| format!("{}: {err}", at.display())),
     }
 }
 
@@ -2003,9 +2010,14 @@ fn is_real(at: &std::path::Path) -> Result<bool, String> {
     }
 }
 
+/// Whether a file is opened by its name in any letters: on Windows, and on a
+/// Mac as its disk comes. On a Mac's disk that tells them apart, a sign-in in
+/// other letters is held back as the one known is, and nothing else changes.
+pub(crate) const ANY_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 /// `name`, read from a folder, in the letters it is known by where it is one
-/// of `known` in others (`any_case`: Windows, where both open one file), so
-/// what is held of a sign-in is held of it however it was written.
+/// of `known` in others (`any_case`: [`ANY_CASE`], where both open one file),
+/// so what is held of a sign-in is held of it however it was written.
 fn as_known<'a>(name: String, known: impl IntoIterator<Item = &'a str>, any_case: bool) -> String {
     if !any_case {
         return name;
@@ -2034,6 +2046,11 @@ fn names_in(dir: &std::path::Path) -> Result<Vec<String>, String> {
 /// On Windows a link to a folder is itself removed as a folder is: the link
 /// alone, never what it leads to (`remove_dir`, nothing in it looked at).
 pub(crate) fn remove_entry(at: &std::path::Path) -> Result<(), String> {
+    removed(at).map_err(|err| format!("{}: {err}", at.display()))
+}
+
+/// [`remove_entry`], the failure as the system says it.
+fn removed(at: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let to_folder = {
         use std::os::windows::fs::MetadataExt;
@@ -2045,13 +2062,12 @@ pub(crate) fn remove_entry(at: &std::path::Path) -> Result<(), String> {
     let to_folder = false;
     let remove = || if to_folder { std::fs::remove_dir(at) } else { std::fs::remove_file(at) };
     #[cfg(windows)]
-    let removed = mode_links::patiently(remove);
+    let done = mode_links::patiently(remove);
     #[cfg(not(windows))]
-    let removed = remove();
-    match removed {
-        Ok(()) => Ok(()),
+    let done = remove();
+    match done {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("{}: {err}", at.display())),
+        done => done,
     }
 }
 
@@ -3373,7 +3389,7 @@ mod tests {
         let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
         let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, mode, &paths).unwrap();
         assert!(!env.contains_key("KEY") && !env.contains_key("ADDRESS"), "{env:?}");
-        assert!(env["SIGNED_IN"].ends_with("/homes/p/own"));
+        assert!(Path::new(&env["SIGNED_IN"]).ends_with("homes/p/own"));
         write_files(&settings, Some(("p", mode)), &paths).unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "own = true\n");
         // Back through the gateway.
@@ -3505,23 +3521,25 @@ mod tests {
     fn a_run_is_told_its_home_inside_the_node_and_home_moves_only_off_macos() {
         let mut settings = table();
         let paths = paths(Path::new("/x"));
+        // On Windows, on the drive the test runs on.
+        let node = std::path::absolute("/x/node").unwrap();
         settings.harnesses[0].home = Some(HarnessHome {
             env: BTreeMap::from([("P_HOME".into(), "{home}/.p".into()), ("P_DATA".into(), "{data}".into()), ("KEY".into(), "home wins".into())]),
             dirs: vec![],
             replace_home: true,
         });
         let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
-        assert_eq!(env["P_HOME"], "/x/node/homes/p/.p");
-        assert_eq!(env["P_DATA"], "/x/node");
+        assert_eq!(Path::new(&env["P_HOME"]), &*node.join("homes/p/.p"));
+        assert_eq!(Path::new(&env["P_DATA"]), node);
         assert_eq!(env["KEY"], "home wins", "the home's variables are set last");
         if cfg!(target_os = "macos") {
             assert!(!env.contains_key("HOME"), "the Keychain is found through the person's own HOME");
         } else {
-            assert_eq!(env["HOME"], "/x/node/homes/p");
+            assert_eq!(Path::new(&env["HOME"]), node.join("homes/p"));
         }
         // What a sign-in runs with: the home's variables alone, no token.
         let signin = home_env(&settings.harnesses[0], &paths).unwrap();
-        assert_eq!(signin.get("P_HOME").map(String::as_str), Some("/x/node/homes/p/.p"));
+        assert_eq!(signin.get("P_HOME").map(Path::new), Some(&*node.join("homes/p/.p")));
         assert!(!signin.contains_key("ADDRESS") && !signin.contains_key("MODEL"));
         // A harness's name that would reach out of the homes.
         settings.harnesses[0].harness = "../evil".into();
@@ -3550,7 +3568,7 @@ mod tests {
         settings.harnesses[0].files.push(SettingsFile { path: "{home}/deep/config".into(), body: "base = \"{address}\"\nmodel = \"{model}\"\nat = \"{home}\"\n".into() });
         check(&settings).unwrap();
         assert_eq!(write_files(&settings, None, &paths).unwrap(), 1);
-        let home = dir.join("node/homes/p");
+        let home = dir.join("node").join("homes").join("p");
         assert_eq!(std::fs::read_to_string(home.join("deep/config")).unwrap(), format!("base = \"http://hub:1\"\nmodel = \"big\"\nat = \"{}\"\n", home.display()));
         assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 0);
         assert_eq!(write_files(&settings, Some(("another", RunAuth::Api)), &paths).unwrap(), 0);
@@ -3570,7 +3588,7 @@ mod tests {
         settings.harnesses[0].files.push(SettingsFile { path: "{home}/config".into(), body: "model = \"{model}\"\nat = \"{home}\"\n".into() });
         check(&settings).expect("a {token} written as it is is no token");
         assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 2);
-        let home = dir.join("node/homes/p");
+        let home = dir.join("node").join("homes").join("p");
         assert_eq!(std::fs::read_to_string(home.join("ext/pill.ts")).unwrap(), source, "nothing filled, the mark not written");
         assert_eq!(std::fs::read_to_string(home.join("config")).unwrap(), format!("model = \"big\"\nat = \"{}\"\n", home.display()));
         assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 0, "and it reads right after");
@@ -3806,7 +3824,7 @@ mod tests {
             assert!(!env.contains_key(name), "{name} on its own account: {env:?}");
         }
         assert_eq!(env.get("OPENCODE_DISABLE_AUTOUPDATE").map(String::as_str), Some("1"));
-        assert!(env["XDG_DATA_HOME"].ends_with("/homes/opencode/xdg/data"));
+        assert!(Path::new(&env["XDG_DATA_HOME"]).ends_with("homes/opencode/xdg/data"));
         // On its own account with no gateway at all (a sandbox's tunnel down): runs.
         let bare = Settings { address: None, ..settings.clone() };
         assert!(env_for(&bare, &opencode, None, None, mode, &paths).is_ok());
@@ -4823,7 +4841,7 @@ mod tests {
             assert_eq!(env[tier], "router/gemini-pro-high", "{tier}");
         }
         assert!(!env.contains_key("GEMINI_API_KEY") && !env.contains_key("GOOGLE_GEMINI_BASE_URL"), "no Gemini API key route: {env:?}");
-        assert!(env["GEMINI_HOME"].ends_with("/homes/antigravity/.modes/api/.gemini"), "{}", env["GEMINI_HOME"]);
+        assert!(Path::new(&env["GEMINI_HOME"]).ends_with("homes/antigravity/.modes/api/.gemini"), "{}", env["GEMINI_HOME"]);
         // A model the provider's list lacks goes first; none sent: the run's alone.
         let env = env_with_models(&settings, &agy, Some("tok"), Some("gemini-3.7-flash"), &served, RunAuth::Api, &paths).unwrap();
         assert_eq!(env["AGY_LLM_GATEWAY_MODELS"], "gemini-3.7-flash,router/gemini-flash-high,router/gemini-pro-high");
@@ -4839,7 +4857,7 @@ mod tests {
         for name in gateway {
             assert!(!env.contains_key(name), "{name} on the account: {env:?}");
         }
-        assert!(env["GEMINI_HOME"].ends_with("/homes/antigravity/.modes/account/.gemini"), "{}", env["GEMINI_HOME"]);
+        assert!(Path::new(&env["GEMINI_HOME"]).ends_with("homes/antigravity/.modes/account/.gemini"), "{}", env["GEMINI_HOME"]);
         write_files(&settings, Some(("antigravity", mode)), &paths).unwrap();
         assert_eq!(auth_type(RunAuth::Account), "oauth-personal");
         assert_eq!(auth_type(RunAuth::Api), "gateway", "the other mode's is left as it is");
@@ -5119,7 +5137,7 @@ mod tests {
         assert_eq!(env["PILL_API_MODELS"], "shared,lyber-large");
         assert_eq!((env["PILL_TOOLS_AT"].as_str(), env["PILL_TOOLS_KEY"].as_str()), ("127.0.0.1:4711", "tk_thread"));
         assert_eq!((env["PI_OFFLINE"].as_str(), env["PI_TELEMETRY"].as_str()), ("1", "0"));
-        assert!(env["PI_CODING_AGENT_DIR"].ends_with("/homes/pi/agent"), "{env:?}");
+        assert!(Path::new(&env["PI_CODING_AGENT_DIR"]).ends_with("homes/pi/agent"), "{env:?}");
         // The engine picks the model by provider and id: the extension's provider.
         assert_eq!(model_in_run(&pi, Some("lyber-large")).as_deref(), Some("pill/lyber-large"));
         // A run with no thread of its own: no tool server for it, so empty
@@ -5292,9 +5310,9 @@ mod tests {
         assert!(!std::fs::read_to_string(config_at(RunAuth::Api)).unwrap().contains("seat-key-0xC0DE"), "no key in a file");
         assert!(!home.join("config.toml").exists(), "nothing of a mode's settings in its shared home");
         let env = env_for(&settings, &security, Some("seat-key-0xC0DE"), Some("gpt-6-sol"), RunAuth::Api, &paths).unwrap();
-        assert!(env["CODEX_HOME"].ends_with("/homes/codex-security/.modes/api"), "{}", env["CODEX_HOME"]);
-        assert!(env["CODEX_SECURITY_STATE_DIR"].ends_with("/homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
-        assert!(env["CODEX_SQLITE_HOME"].ends_with("/homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
+        assert!(Path::new(&env["CODEX_HOME"]).ends_with("homes/codex-security/.modes/api"), "{}", env["CODEX_HOME"]);
+        assert!(Path::new(&env["CODEX_SECURITY_STATE_DIR"]).ends_with("homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
+        assert!(Path::new(&env["CODEX_SQLITE_HOME"]).ends_with("homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
         assert!(std::fs::symlink_metadata(home.join(".modes/api/state")).is_ok_and(|meta| meta.file_type().is_symlink()), "the workbench's state is shared");
         assert_eq!(env["PILL_MODEL_KEY"], "seat-key-0xC0DE");
         for (key, value) in [("OTEL_SDK_DISABLED", "1"), ("DO_NOT_TRACK", "1"), ("CODEX_SECURITY_TELEMETRY", "0")] {
@@ -5314,9 +5332,9 @@ mod tests {
         assert_eq!(on_account["forced_login_method"].as_str(), Some("chatgpt"));
         let env = env_for(&settings, &security, None, Some("gpt-6-sol"), mode, &paths).unwrap();
         assert!(!env.contains_key("PILL_MODEL_KEY"));
-        assert!(env["CODEX_HOME"].ends_with("/homes/codex-security/.modes/account"), "{}", env["CODEX_HOME"]);
-        assert!(env["CODEX_SECURITY_STATE_DIR"].ends_with("/homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
-        assert!(env["CODEX_SQLITE_HOME"].ends_with("/homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
+        assert!(Path::new(&env["CODEX_HOME"]).ends_with("homes/codex-security/.modes/account"), "{}", env["CODEX_HOME"]);
+        assert!(Path::new(&env["CODEX_SECURITY_STATE_DIR"]).ends_with("homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
+        assert!(Path::new(&env["CODEX_SQLITE_HOME"]).ends_with("homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
         assert_eq!(config(RunAuth::Api)["model_provider"].as_str(), Some("pill"), "the gateway's own kept");
         assert!(!reaches_gateway(&security, mode));
         let _ = std::fs::remove_dir_all(dir);
@@ -5350,7 +5368,7 @@ mod tests {
         assert!(config.get("model").is_none(), "the model is the run's, not the file's");
         let env = env_for(&settings, &codex, Some("tok"), None, RunAuth::Api, &paths).unwrap();
         assert_eq!(env["PILL_MODEL_KEY"], "tok");
-        assert!(env["CODEX_HOME"].ends_with("/homes/codex/.modes/api"), "{}", env["CODEX_HOME"]);
+        assert!(Path::new(&env["CODEX_HOME"]).ends_with("homes/codex/.modes/api"), "{}", env["CODEX_HOME"]);
         assert_eq!(model_for(&codex, None), None);
         assert_eq!(model_for(&codex, Some("gpt-x")).as_deref(), Some("gpt-x"));
         // On its own account, the same.
@@ -6166,6 +6184,34 @@ mod tests {
         assert!(link_to(&link, target).unwrap());
         assert!(link_to(&link, target).unwrap(), "the same link again");
         assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A lock another run holds is that run's; any other reason it cannot be
+    /// taken away is said, on Windows as elsewhere.
+    #[test]
+    fn a_lock_is_left_only_where_another_run_holds_it() {
+        let dir = scratch("let-go-lock");
+        let lock = dir.join("auth.lock");
+        assert_eq!(let_go_lock(&lock), Ok(true), "nothing there");
+        std::fs::write(&lock, "").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ | FILE_SHARE_WRITE, and not FILE_SHARE_DELETE.
+            let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&lock).unwrap();
+            assert_eq!(let_go_lock(&lock), Ok(false));
+            drop(held);
+            // ERROR_INVALID_NAME.
+            assert!(let_go_lock(&dir.join("auth|lock")).is_err());
+        }
+        assert_eq!(let_go_lock(&lock), Ok(true));
+        assert!(!lock.exists());
+        #[cfg(not(windows))]
+        {
+            std::fs::create_dir(&lock).unwrap();
+            assert!(let_go_lock(&lock).is_err());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -2271,8 +2271,8 @@ fn sweep_copies(paths: &Paths, copied: Copied, harnesses: &[String], which: Swee
             };
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            // Windows opens one file by a name in any letters.
-            let name = &if cfg!(windows) { name.to_ascii_lowercase() } else { name.to_owned() };
+            // Windows, and a Mac, open one file by a name in any letters.
+            let name = &if crate::settings::ANY_CASE { name.to_ascii_lowercase() } else { name.to_owned() };
             let copy = name == token || (name.starts_with(&format!("{token}.")) && name.ends_with(".tmp"));
             // A link to it a node stopped part way left beside its place.
             #[cfg(any(windows, test))]
@@ -10383,6 +10383,8 @@ mod copies_tests {
         let (_dir, paths) = scratch();
         let settings = Settings::default();
         let (grant, at, _) = any_grant(&paths, harness, "tok-1");
+        // As these errors spell it: with one separator throughout on Windows.
+        let at: PathBuf = at.components().collect();
         let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
         let refused = || {
             let sleep = fence_sandbox_sleep(&paths, &settings).outcome;

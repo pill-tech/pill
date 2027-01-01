@@ -7,6 +7,8 @@
 //!   right but to write where it is made. A junction names its target in
 //!   full, so a home moved elsewhere has its junctions made again at the
 //!   next run.
+//!   A shared folder that is itself a link (moved to another drive, say) is
+//!   never linked on: each mode then has a folder of its own, warned of once.
 //! - **A file** is linked with a hard link ([`link_file`]): a second name of
 //!   the same file, so what is written in place through either name is in
 //!   both.
@@ -55,6 +57,12 @@ const NOTES: &str = super::LINK_NOTES;
 /// The files that hold a sign-in.
 const SIGN_INS: [&str; 2] = [super::CODEX_SIGN_IN[0], super::ANTIGRAVITY_TOKEN];
 
+/// Whether `one` and `other` name one file of a folder: Windows opens it by
+/// its name in any letters.
+fn same_name(one: &str, other: &str) -> bool {
+    one == other || (cfg!(windows) && one.eq_ignore_ascii_case(other))
+}
+
 /// Windows' `ERROR_UNTRUSTED_MOUNT_POINT`: this process may not follow a
 /// junction an ordinary person made.
 const UNTRUSTED: i32 = 448;
@@ -98,9 +106,8 @@ fn take_away(at: &Path) -> Result<(), String> {
 }
 
 /// [`take_away`] for a link the node made beside its place, where a run goes
-/// on whatever comes of it: another program that has the file open, by any
-/// of its names, may keep it from being taken away for now. The next link,
-/// take-back or sweep does.
+/// on whatever comes of it: another program that has it open may keep it from
+/// being taken away for now. The next link, take-back or sweep does.
 fn tidy(beside: &Path) {
     if let Err(why) = take_away(beside) {
         tracing::warn!("a link made on the way could not be taken away yet: {why}");
@@ -110,6 +117,12 @@ fn tidy(beside: &Path) {
 /// The file at `at` itself: none where there is nothing, or a link.
 fn identity(at: &Path) -> Result<Option<FileIdentity>, String> {
     if_there(FileIdentity::of_path_unless_link(at)).map(Option::flatten).map_err(said(at))
+}
+
+/// Whether a folder itself, no link to one, is at `at`.
+fn is_folder(at: &Path) -> Result<bool, String> {
+    let meta = if_there(std::fs::symlink_metadata(at)).map_err(said(at))?;
+    Ok(meta.is_some_and(|meta| meta.is_dir() && !sealed_root::is_link(&meta)))
 }
 
 // ------------------------------------------------------------------ notes
@@ -133,7 +146,8 @@ type Notes = BTreeMap<String, Vec<String>>;
 /// the next note written would lose it for good. Ones that say nothing (not
 /// written by the node: it writes them whole) are begun again, and every
 /// sign-in in `dir` goes with them: which of them was taken back can no
-/// longer be told, and the shared one is linked again.
+/// longer be told, and the shared one is linked again. A folder of a
+/// sign-in's name is none, and is left.
 fn known(dir: &Path) -> Result<Notes, String> {
     let file = dir.join(NOTES);
     let Some(text) = if_there(patiently(|| std::fs::read(&file))).map_err(said(&file))? else { return Ok(Notes::new()) };
@@ -143,8 +157,11 @@ fn known(dir: &Path) -> Result<Notes, String> {
     tracing::warn!(at = %file.display(), "the notes of a mode's home's links say nothing: begun again, its sign-ins linked again");
     for name in SIGN_INS {
         let at = dir.join(name);
-        take_away(&beside(&at)?)?;
-        if identity(&at)?.is_some() {
+        let beside = beside(&at)?;
+        if !is_folder(&beside)? {
+            take_away(&beside)?;
+        }
+        if !is_folder(&at)? && identity(&at)?.is_some() {
             take_away(&at)?;
         }
     }
@@ -155,10 +172,13 @@ fn known(dir: &Path) -> Result<Notes, String> {
 /// Notes `ids`, and no other, as the files linked at `at`.
 fn note(at: &Path, ids: &[FileIdentity]) -> Result<(), String> {
     let (dir, name) = split(at)?;
-    let mut notes = known(dir)?;
-    let ids: Vec<String> = ids.iter().copied().map(noted_as).collect();
-    let before = if ids.is_empty() { notes.remove(&name).unwrap_or_default() } else { notes.insert(name, ids.clone()).unwrap_or_default() };
-    if before == ids {
+    let before = known(dir)?;
+    let mut notes = before.clone();
+    notes.retain(|noted, _| !same_name(noted, &name));
+    if !ids.is_empty() {
+        notes.insert(name, ids.iter().copied().map(noted_as).collect());
+    }
+    if notes == before {
         return Ok(());
     }
     let (file, new) = (dir.join(NOTES), dir.join(format!("{NOTES}.new")));
@@ -207,13 +227,14 @@ fn look(at: &Path, shared: &Path) -> Result<Here, String> {
     if identity(shared)? == Some(here) {
         return Ok(Here::Shared);
     }
-    if !notes.get(&name).is_some_and(|noted| noted.contains(&noted_as(here))) {
+    let noted = noted_as(here);
+    if !notes.iter().any(|(of, ids)| same_name(of, &name) && ids.contains(&noted)) {
         return Ok(Here::Own);
     }
     // An old link to a sign-in is never the harness's, whatever its time: a
     // process that still had it open may have renewed an account the member
     // has left since.
-    if SIGN_INS.contains(&name.as_str()) {
+    if SIGN_INS.iter().any(|sign_in| same_name(sign_in, &name)) {
         return Ok(Here::Old(here));
     }
     // Any other file written in place since the shared one was replaced (by
@@ -911,6 +932,41 @@ mod tests {
         assert!(homes.same());
     }
 
+    /// A folder where a sign-in goes holds none: it is left, and the notes are
+    /// begun again all the same.
+    #[test]
+    fn notes_that_say_nothing_are_begun_again_past_a_folder_of_a_sign_ins_name() {
+        let homes = homes(Some("shared"));
+        let token = homes.at.with_file_name(super::super::ANTIGRAVITY_TOKEN);
+        for folder in [&homes.at, &beside(&homes.at).unwrap()] {
+            std::fs::create_dir_all(folder.join("x")).unwrap();
+        }
+        std::fs::write(&token, "taken back").unwrap();
+        std::fs::write(homes.at.with_file_name(NOTES), "{ not json").unwrap();
+        assert!(is_own(&homes.at, &homes.shared).unwrap(), "the folder is not the node's");
+        assert!(homes.at.join("x").is_dir());
+        assert!(!token.exists(), "the sign-in beside it goes");
+        assert!(!homes.at.with_file_name(NOTES).exists());
+    }
+
+    /// One file by its name in any letters: known for the node's link, and for
+    /// a sign-in, whichever it was noted under.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_is_known_by_its_name_in_any_letters() {
+        let homes = Homes::linked("lease 1");
+        let other = homes.at.with_file_name("AUTH.json");
+        replace(&homes.shared, "lease 2", 3600);
+        std::fs::write(&other, "renewed in place").unwrap();
+        let old = identity(&homes.at).unwrap().unwrap();
+        assert_eq!(look(&other, &homes.shared).unwrap(), Here::Old(old), "a sign-in, whatever its time");
+        assert!(link_file(&other, &homes.shared).unwrap());
+        assert!(homes.same());
+        assert_eq!(known(homes.at.parent().unwrap()).unwrap().len(), 1, "one note for one file");
+        withdraw(&homes.at, &homes.shared).unwrap();
+        assert!(homes.names().is_empty() && known(homes.at.parent().unwrap()).unwrap().is_empty());
+    }
+
     /// Stopped anywhere while a link is pointed again, the file at its name
     /// is noted as the node's: taken away with the shared one.
     #[test]
@@ -953,21 +1009,67 @@ mod tests {
         assert!(!homes.at.exists());
     }
 
-    /// A program that has the shared file open and lets nobody delete it
-    /// (the rule is the file's, by any name) refuses no run.
+    /// `at` open as a program has it that lets nobody delete it: on a drive
+    /// of this machine that holds the name it was opened by, and no other name
+    /// of the file.
+    #[cfg(windows)]
+    fn held(at: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, and not FILE_SHARE_DELETE.
+        std::fs::OpenOptions::new().read(true).share_mode(3).open(at).unwrap()
+    }
+
+    /// The shared file held open refuses no run, whether its link is the first,
+    /// there already or an old one, and no take-back.
     #[cfg(windows)]
     #[test]
-    fn a_shared_file_held_open_is_linked_all_the_same() {
-        use std::os::windows::fs::OpenOptionsExt;
+    fn a_shared_file_held_open_is_linked_and_taken_back_all_the_same() {
         let homes = homes(Some("held"));
-        // FILE_SHARE_READ | FILE_SHARE_WRITE, and not FILE_SHARE_DELETE.
-        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&homes.shared).unwrap();
-        for run in 1..=3 {
-            assert!(link_file(&homes.at, &homes.shared).unwrap(), "run {run}");
-            assert!(homes.same(), "run {run}");
+        for body in ["held", "held too"] {
+            replace(&homes.shared, body, 60);
+            let open = held(&homes.shared);
+            for run in 1..=3 {
+                assert!(link_file(&homes.at, &homes.shared).unwrap(), "{body}, run {run}");
+                assert!(homes.same(), "{body}, run {run}");
+            }
+            assert_eq!(homes.names(), ["auth.json"]);
+            drop(open);
         }
-        assert!(withdraw(&homes.at, &homes.shared).is_err(), "a take-back says what it could not do");
-        drop(held);
+        let _open = held(&homes.shared);
+        withdraw(&homes.at, &homes.shared).unwrap();
+        assert!(homes.names().is_empty(), "{:?}", homes.names());
+    }
+
+    /// The link made on the way held open refuses no run: it is left, and goes
+    /// with the next link once it is let go. A take-back says it is still there.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_made_on_the_way_held_open_refuses_no_run() {
+        let homes = homes(Some("held"));
+        let beside = beside(&homes.at).unwrap();
+        std::fs::hard_link(&homes.shared, &beside).unwrap();
+        let open = held(&beside);
+        for run in 1..=2 {
+            assert!(link_file(&homes.at, &homes.shared).unwrap(), "run {run}");
+            assert!(homes.same() && beside.exists(), "run {run}");
+        }
+        assert!(withdraw(&homes.at, &homes.shared).is_err(), "a name of it is left");
+        assert!(!homes.at.exists() && beside.exists());
+        drop(open);
+        assert!(link_file(&homes.at, &homes.shared).unwrap());
+        assert_eq!(homes.names(), ["auth.json"]);
+    }
+
+    /// A harness that has its own name of the sign-in open keeps it from being
+    /// taken back for now: said, never passed over.
+    #[cfg(windows)]
+    #[test]
+    fn a_take_back_of_a_link_held_open_is_refused_until_it_is_let_go() {
+        let homes = Homes::linked("lease");
+        let open = held(&homes.at);
+        assert!(withdraw(&homes.at, &homes.shared).is_err());
+        assert!(homes.same());
+        drop(open);
         withdraw(&homes.at, &homes.shared).unwrap();
         assert!(homes.names().is_empty(), "{:?}", homes.names());
     }
