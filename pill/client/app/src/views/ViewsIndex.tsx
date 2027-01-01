@@ -33,6 +33,7 @@ import { NewViewSheet, Starters } from "./NewViewSheet";
 import { announce } from "../shell/Announcer";
 import { deleteView, hideView, pinView, reorderView, unpinDeliverable } from "./commands";
 import type { Done } from "./commands";
+import { followMoves } from "./followMoves";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { openCustomize } from "./openCustomize";
@@ -113,18 +114,22 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       .map((g) => ({ ...g, rows: g.rows.filter((v) => viewMatches(v, typedNow(), kindNow())) }))
       .filter((g) => g.rows.length),
   );
-  const order = () => pinnedIn(rows(), props.project).map((v) => v.id);
-  const moved = async (v: ViewRow, step: ReturnType<typeof stepOf>, focusBack = false) => {
+  const order = createMemo(() => pinnedIn(rows(), props.project).map((v) => v.id));
+  // By a key or by its menu (whose button has the focus back as it closes): either way the row holds the focus as it goes.
+  const follow = followMoves(order, (id) => document.querySelector<HTMLElement>(`.vw-index [data-row="${CSS.escape(id)}"]`));
+  const moved = async (v: ViewRow, step: ReturnType<typeof stepOf>) => {
     if (!step) return;
+    const over = follow(v.id);
     const done = await reorderView(step);
-    if (!done.ok) return void toast(done.why);
-    announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(order().indexOf(v.id) + 1), total: String(order().length) }));
-    if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.vw-index [data-row="${CSS.escape(v.id)}"]`)?.focus());
+    if (!done.ok) return over(), void toast(done.why);
+    const at = order().indexOf(v.id);
+    if (at >= 0) announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
+    requestAnimationFrame(over);
   };
   const onKey = (e: KeyboardEvent, v: ViewRow) => {
     if (!e.altKey || v.status !== "pinned" || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
-    void moved(v, stepOf(order(), v.id, e.key === "ArrowUp" ? -1 : 1), true);
+    void moved(v, stepOf(order(), v.id, e.key === "ArrowUp" ? -1 : 1));
   };
   /** Whether a row off the sidebar may be pinned now: a Wiki doc only once known live. */
   const canPin = (v: ViewRow) => v.status !== "pinned" && !(isWikiPin(v) && wikiDocBlocksPin(docs(), v.wiki_page));

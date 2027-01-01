@@ -14,19 +14,19 @@
 // The same drag off the rows is a reference, as a thread's or an outcome's is (`viewDrag.ts`): dropped on a composer, a
 // comment, a project or Home it is attached there, never moved.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { hasFeature } from "../features";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
-import { ensureFieldVisible, scrollPane } from "../shell/scrollWithin";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
 import { canCustomize, iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
+import { followMoves } from "./followMoves";
 import { nameDir } from "../hive/nameDir";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 import { carriesOurs, pointerRefDrag, readRef } from "../attach/drag";
@@ -53,42 +53,17 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
   // A drag under way: the row lifted, and where it would land.
   const [lifted, setLifted] = createSignal<string | null>(null);
   const [landing, setLanding] = createSignal<{ id: string; side: "before" | "after" } | null>(null);
-  const rowOf = (id: string) => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(id)}"]`);
-  // The row a key is moving. Its element is moved with its focus (`moveBefore`), and Chrome then centres one that lands
-  // out of sight by itself: the column is put back where it stood just before, in the same turn, and `moved` scrolls it
-  // only as far as the row needs.
-  let going: { id: string } | null = null;
-  createEffect(
-    () => {
-      order();
-      const row = going && rowOf(going.id);
-      const pane = row ? scrollPane(row) : null;
-      return pane && { pane, top: pane.scrollTop };
-    },
-    (was) => {
-      if (was && was.pane.scrollTop !== was.top) was.pane.scrollTop = was.top;
-    },
-  );
-  const moved = async (step: { page: string; before?: string; after?: string } | null, v: ViewRow, focusBack: boolean) => {
+  const follow = followMoves(order, (id) => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(id)}"]`));
+  const moved = async (step: { page: string; before?: string; after?: string } | null, v: ViewRow, byKey: boolean) => {
     if (!step) return;
-    const mine = focusBack ? (going = { id: v.id }) : null;
-    // A later key's move has its own.
-    const arrived = () => {
-      if (mine && going === mine) going = null;
-    };
+    const over = byKey ? follow(v.id) : null;
     const done = await reorderView(step);
-    if (!done.ok) return arrived(), void toast(done.why);
+    if (!done.ok) return over?.(), void toast(done.why);
+    // Another project's sidebar by now: its order says nothing of this row.
     const at = order().indexOf(v.id);
-    announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
-    if (!focusBack) return;
-    requestAnimationFrame(() => {
-      arrived();
-      const row = rowOf(v.id);
-      if (!row) return;
-      row.focus({ preventScroll: true });
-      // Moved past the column's edge, it is brought just inside it (the column alone scrolls); in sight, nothing moves.
-      ensureFieldVisible(row, { margin: 0 });
-    });
+    if (at >= 0) announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
+    // A move not drawn ahead of the hub is drawn just after its answer.
+    if (over) requestAnimationFrame(over);
   };
 
   const onKey = (e: KeyboardEvent, v: ViewRow) => {

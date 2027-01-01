@@ -163,11 +163,13 @@ export function ensureFieldVisible(el: Element, opts: FieldVisibleOptions = {}):
   const bar = el.closest?.(".akb");
   const barBox = bar?.getBoundingClientRect();
   let at = barBox && barBox.height + 2 * margin <= bottom - top ? barBox : el.getBoundingClientRect();
-  // A foot pinned over the lower half of what can be seen (not one the field is in) takes its height off it.
+  // A foot pinned over the lower half of what can be seen (not one the field is in) takes its height off it: one over
+  // this pane, never one beside it (an ask's answer bar in the main pane, for a row of the sidebar).
   const half = (top + bottom) / 2;
   for (const f of document.querySelectorAll(PINNED_FOOT)) {
     if (f.contains(el) || (bar && f === bar) || f.closest?.("[data-parked]")) continue;
     const r = f.getBoundingClientRect();
+    if (r.right <= box.left || r.left >= box.right) continue;
     if (r.height > 0 && r.top > half && r.top < bottom && r.bottom > top) bottom = r.top;
   }
   // A field at fault shows with its sentence under it, when both fit in what is left (on a phone on its side, the field alone).

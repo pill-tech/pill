@@ -1452,6 +1452,32 @@ test("ensureFieldVisible: above the keyboard and a pinned foot, 16px clear; a fi
   assert.equal(pane.scrollTop, 520 - (508 - 16), "the bar's foot 16px above the keys");
 });
 
+test("ensureFieldVisible: a foot pinned beside the pane, not over it, takes nothing off what can be seen", async () => {
+  const { ensureFieldVisible } = await load("shell/scrollWithin");
+  const rect = (left, right, top, height) => ({ top, bottom: top + height, height, left, right, width: right - left });
+  // The sidebar's column, 280px wide, the main pane to its right (or, right to left, to its left).
+  for (const [side, col, main] of [["right", [0, 280], [280, 1280]], ["left", [1000, 1280], [0, 1000]]]) {
+    const pane = { scrollTop: 0, scrollHeight: 2000, clientHeight: 480, clientTop: 0, matches: () => false, parentElement: null };
+    pane.getBoundingClientRect = () => rect(...col, 0, 480);
+    pane.scrollTo = ({ top }) => (pane.scrollTop = top);
+    globalThis.getComputedStyle = (el) => ({ overflowY: el === pane ? "auto" : "visible" });
+    let foot = main;
+    globalThis.document = { querySelectorAll: () => [{ contains: () => false, getBoundingClientRect: () => rect(...foot, 320, 160) }] };
+    const row = (top) => ({ parentElement: pane, getBoundingClientRect: () => rect(...col, top - pane.scrollTop, 32) });
+    // In sight, level with the main pane's answer bar: nothing moves.
+    assert.equal(ensureFieldVisible(row(440), { margin: 0 }), false, `the main pane on the ${side}`);
+    assert.equal(pane.scrollTop, 0);
+    // Past the column's own foot: as far as that foot, never the bar's top.
+    assert.equal(ensureFieldVisible(row(470), { margin: 0 }), true);
+    assert.equal(pane.scrollTop, 470 + 32 - 480);
+    // One over any of the pane still counts.
+    pane.scrollTop = 0;
+    foot = [140, 1140];
+    assert.equal(ensureFieldVisible(row(440), { margin: 0 }), true);
+    assert.equal(pane.scrollTop, 440 + 32 - 320);
+  }
+});
+
 test("ensureFieldVisible: a field at fault shows with its sentence, clear of the pinned foot; on its side, the field alone", async () => {
   const { ensureFieldVisible } = await load("shell/scrollWithin");
   const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 390, width: 390 });

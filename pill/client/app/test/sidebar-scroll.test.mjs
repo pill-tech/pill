@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
 import { cmd, demoAtRest, loadMorePages, openApp, rows } from "./browser.mjs";
+import { hubPid } from "./hub-pid.mjs";
 import { viewHtml } from "./views-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -631,6 +632,19 @@ const VIEW_ROWS = ".col li.vw-li:not(.vw-all) > button.vw-row[data-view]";
 const VIEW_IDS = `[...document.querySelectorAll(${JSON.stringify(VIEW_ROWS)})].map((b) => b.dataset.view)`;
 /** A sidebar's pinned rows as the hub ranks them. */
 const pinnedOn = (app, project) => rows(app.hub, "sidebar_page").filter((v) => (v.project ?? null) === project && v.status === "pinned").sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map((v) => v.id);
+/**
+ * The hub has the pinned Views in `want`'s order (`from` the first of them). A move is drawn ahead of its answer, so it is
+ * waited for, and to the last of them: a walk passes through its final order on the way.
+ */
+const hubHas = async (app, project, want, what, from = 0) => {
+  let waiting, have;
+  for (const end = Date.now() + 30_000; ; await sleep(100)) {
+    waiting = await app.run("__pill.the().status.waiting");
+    have = pinnedOn(app, project).slice(from, from + want.length);
+    if ((waiting === 0 && have.join() === want.join()) || Date.now() >= end) break;
+  }
+  assert.deepEqual({ waiting, have }, { waiting: 0, have: want }, what);
+};
 /** `n` Views pinned on a project's sidebar, or on Home's (null). */
 const pinViews = (app, project, n, name) => {
   for (let i = 1; i <= n; i++) cmd(app.hub, "sidebar_page.upsert", { ...(project ? { project } : { home: true }), slug: `scroll-view-${i}`, title: `${name} ${i}`, icon: "layout-dashboard", html: viewHtml(`${name} ${i}`, [["Row", String(i)]]) });
@@ -761,7 +775,7 @@ for (const [name, width, height, finger] of [
       await app.run(`document.querySelector(${J(`${VIEW_ROWS}[data-view="${eighth}"]`)}).focus()`);
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
       await app.until(`(() => { const now = ${VIEW_IDS}; return now[6] === ${J(eighth)} && now[7] === ${J(seventh)} && document.activeElement?.dataset.view === ${J(eighth)}; })()`, 15_000);
-      assert.deepEqual(pinnedOn(app, null).slice(6, 8), [eighth, seventh], "the hub has it so too");
+      await hubHas(app, null, [eighth, seventh], "the hub has it so too", 6);
       // The last one dragged above the sixth: by a finger held on it, or by the mouse's own drag.
       const before = pinnedOn(app, null);
       const [moving, over] = [before.at(-1), before[5]];
@@ -795,7 +809,7 @@ for (const [name, width, height, finger] of [
       }
       const want = before.filter((id) => id !== moving).toSpliced(5, 0, moving);
       await app.until(`${VIEW_IDS}.join() === ${J(want.join())}`, 15_000).catch(async () => assert.fail(`the last row was not put sixth: ${J({ before, now: await app.run(VIEW_IDS), want })}`));
-      assert.deepEqual(pinnedOn(app, null), want, "the hub has it so too");
+      await hubHas(app, null, want, "the hub has it so too");
       assert.ok(!(await app.run("location.hash")).includes("/view/"), "the drag opened no View");
     } finally {
       await app.close();
@@ -803,62 +817,169 @@ for (const [name, width, height, finger] of [
   });
 }
 
-// More pinned Views than a short window's column shows: one put in order by Alt+Arrow keeps the focus and stays in sight,
-// past the column's foot and back past its top. The column alone scrolls, by no more than it takes to show the row, and
-// not at all for a step that stays in sight (#23868).
-test("desktop (1280x480): a View moved by Alt+Arrow past the column's foot, then past its top, stays in the column with the focus", { timeout: 240_000 }, async (t) => {
-  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
-  try {
-    await app.run(HELPERS);
-    await demoAtRest(app);
-    const project = app.world.projects[0];
-    pinViews(app, project, 18, "Keyboard view");
-    const pinned = pinnedOn(app, project);
-    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
-    await app.until(`${VIEW_IDS}.join() === ${J(pinned.join())} && __s.col().clientHeight > 0`, 30_000);
-    const id = pinned[0];
-    const ROW = `document.querySelector(${J(`${VIEW_ROWS}[data-view="${id}"]`)})`;
-    const over = await app.run(`(() => { const all = [...document.querySelectorAll(${J(VIEW_ROWS)})]; return all.at(-1).getBoundingClientRect().bottom - all[0].getBoundingClientRect().top - __s.col().clientHeight; })()`);
-    assert.ok(over > 0, `the pinned rows are taller than the column: ${over}`);
-    await app.run(`(__s.scroll(0), ${ROW}.focus({ preventScroll: true }), true)`);
-    // Where the row is against the column's own edges, how far the column is scrolled, and whatever else moved.
-    const look = () => app.run(`(() => {
-      const c = __s.col(), b = c.getBoundingClientRect(), r = ${ROW}.getBoundingClientRect(), top = b.top + c.clientTop;
-      const outer = [document.scrollingElement.scrollTop];
-      for (let p = c.parentElement; p; p = p.parentElement) outer.push(p.scrollTop);
-      return { focused: document.activeElement === ${ROW}, above: top - r.top, below: r.bottom - (top + c.clientHeight), height: r.height, scroll: c.scrollTop, outer: Math.max(...outer) };
-    })()`);
-    const step = async (key, code, at) => {
-      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, modifiers: 1 });
-      await app.until(`${VIEW_IDS}[${at}] === ${J(id)} && document.activeElement === ${ROW}`, 15_000);
+// More pinned Views than a short window shows, in the sidebar and in All views: one put in order by Alt+Arrow or its menu
+// keeps the focus and stays in sight, past its pane's foot and back past its top. The pane alone scrolls, by no more than
+// it takes to show the row, and not at all for a step that stays in sight (#23868). All of it as the move is drawn, so the
+// same with the hub paused (as with the line down); and where the browser has no `moveBefore` (WebKit), too.
+const LISTS = {
+  sidebar: { pane: "__s.col()", row: VIEW_ROWS, key: "data-view", ids: VIEW_IDS, screen: "none" },
+  "All views": { pane: "document.querySelector('.vw-index .u-body')", row: ".vw-index .vw-group:first-child .vw-open[data-row]", key: "data-row", ids: "[...document.querySelectorAll('.vw-index .vw-group:first-child .vw-open[data-row]')].map((b) => b.dataset.row)", screen: "views" },
+};
+
+/** A list of `LISTS` open on a project with 18 Views and more pinned, taller than its pane, scrolled to its top. */
+async function longList(app, name, { moveBefore = true } = {}) {
+  const list = LISTS[name];
+  if (!moveBefore) {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete Element.prototype.moveBefore;" });
+    await app.send("Page.reload", {});
+    await sleep(500);
+    await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+    assert.equal(await app.run("'moveBefore' in Element.prototype"), false);
+  }
+  await app.run(HELPERS);
+  await demoAtRest(app);
+  const project = app.world.projects[0];
+  pinViews(app, project, 18, "Keyboard view");
+  const pinned = pinnedOn(app, project);
+  await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: ${J(list.screen)} } })`);
+  await app.until(`${list.ids}.join() === ${J(pinned.join())} && ${list.pane}.clientHeight > 0`, 30_000);
+  const over = await app.run(`(() => { const all = [...document.querySelectorAll(${J(list.row)})]; return all.at(-1).getBoundingClientRect().bottom - all[0].getBoundingClientRect().top - ${list.pane}.clientHeight; })()`);
+  assert.ok(over > 0, `the pinned rows are taller than the pane: ${over}`);
+  const row = (id) => `document.querySelector(${J(`${list.row}[${list.key}="${id}"]`)})`;
+  // Where the row is against the pane's own edges, how far the pane is scrolled, and whatever else moved.
+  const look = (id) => app.run(`(() => {
+    const c = ${list.pane}, b = c.getBoundingClientRect(), e = ${row(id)}, r = e.getBoundingClientRect(), top = b.top + c.clientTop;
+    const outer = [document.scrollingElement.scrollTop];
+    for (let p = c.parentElement; p; p = p.parentElement) outer.push(p.scrollTop);
+    return { focused: document.activeElement === e, above: top - r.top, below: r.bottom - (top + c.clientHeight), height: r.height, scroll: c.scrollTop, outer: Math.max(...outer) };
+  })()`);
+  const press = async (key) => {
+    for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: key === "ArrowUp" ? 38 : 40, modifiers: 1 });
+  };
+  return { ...list, project, pinned, row, look, press };
+}
+
+/** The list's first View taken to its last place by Alt+Down, a step at a time, and back to the first by Alt+Up. */
+async function walk(app, l) {
+  const id = l.pinned[0];
+  await app.run(`(${l.pane}.scrollTop = 0, ${l.row(id)}.focus({ preventScroll: true }), true)`);
+  const all = l.pinned.map((_, i) => i);
+  for (const [key, places] of [["ArrowDown", all.slice(1)], ["ArrowUp", all.slice(0, -1).reverse()]]) {
+    let was = await l.look(id);
+    let [scrolled, still] = [0, 0];
+    for (const at of places) {
+      await l.press(key);
+      await app.until(`${l.ids}[${at}] === ${J(id)}`, 15_000);
       await app.run("__s.frame()");
-    };
-    for (const [key, code, places] of [
-      ["ArrowDown", 40, pinned.map((_, i) => i).slice(1)],
-      ["ArrowUp", 38, pinned.map((_, i) => i).slice(0, -1).reverse()],
-    ]) {
-      let was = await look();
-      let [scrolled, still] = [0, 0];
-      for (const at of places) {
-        await step(key, code, at);
-        const now = await look();
-        const what = `${key} to ${at + 1}: ${J({ was, now })}`;
-        assert.ok(now.focused, `the focus kept, ${what}`);
-        assert.ok(now.above <= 1 && now.below <= 1, `the row inside the column, ${what}`);
-        assert.equal(now.outer, 0, `nothing round the column scrolled, ${what}`);
-        const moved = now.scroll - was.scroll;
-        if (Math.abs(moved) <= 1) still++;
-        else {
-          scrolled++;
-          assert.equal(moved > 0, key === "ArrowDown", `scrolled the way it went, ${what}`);
-          assert.ok(Math.abs(key === "ArrowDown" ? now.below : now.above) <= 1, `just far enough, at the nearest edge, ${what}`);
-        }
-        was = now;
+      const now = await l.look(id);
+      const what = `${key} to ${at + 1}: ${J({ was, now })}`;
+      assert.ok(now.focused, `the focus kept, ${what}`);
+      assert.ok(now.above <= 1 && now.below <= 1, `the row inside its pane, ${what}`);
+      assert.equal(now.outer, 0, `nothing round the pane scrolled, ${what}`);
+      const moved = now.scroll - was.scroll;
+      if (Math.abs(moved) <= 1) still++;
+      else {
+        scrolled++;
+        assert.equal(moved > 0, key === "ArrowDown", `scrolled the way it went, ${what}`);
+        assert.ok(Math.abs(key === "ArrowDown" ? now.below : now.above) <= 1, `just far enough, at the nearest edge, ${what}`);
       }
-      assert.ok(scrolled > 0 && still > 0, `${key}: some steps went past the edge and some did not: ${J({ scrolled, still })}`);
+      was = now;
     }
-    assert.deepEqual(pinnedOn(app, project), pinned, "down to the last place and back to the first");
+    assert.ok(scrolled > 0 && still > 0, `${key}: some steps went past the edge and some did not: ${J({ scrolled, still })}`);
+  }
+}
+
+for (const name of Object.keys(LISTS)) {
+  test(`desktop (1280x480), ${name}: a View moved by Alt+Arrow past the foot, then past the top, stays in sight with the focus`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+    try {
+      const l = await longList(app, name);
+      await walk(app, l);
+      await hubHas(app, l.project, l.pinned, "down to the last place and back to the first");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const moveBefore of [true, false]) {
+  test(`desktop (1280x480)${moveBefore ? "" : ", no moveBefore"}: with the hub paused, a View moved by Alt+Arrow stays in sight with the focus; the hub's answer takes the focus from nowhere else`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+    let paused = 0;
+    try {
+      const l = await longList(app, "sidebar", { moveBefore });
+      const [id, next] = l.pinned;
+      process.kill((paused = hubPid(app.hub)), "SIGSTOP");
+      await walk(app, l);
+      // One more step, then on to another row before the hub has said anything.
+      await l.press("ArrowDown");
+      await app.until(`${l.ids}[1] === ${J(id)}`, 15_000);
+      await app.run(`(${l.row(next)}.focus({ preventScroll: true }), true)`);
+      process.kill(paused, "SIGCONT");
+      paused = 0;
+      await hubHas(app, l.project, [next, id, ...l.pinned.slice(2)], "the hub has every move");
+      await sleep(1_000);
+      assert.equal(await app.run(`document.activeElement === ${l.row(next)}`), true, "the focus where the person put it");
+    } finally {
+      if (paused) process.kill(paused, "SIGCONT");
+      await app.close();
+    }
+  });
+}
+
+test("desktop (1280x480): with the hub paused, another project opened as a View moves opens at its own top, and the first comes back where it was", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+  let paused = 0;
+  try {
+    const l = await longList(app, "sidebar");
+    const [a, b] = app.world.projects;
+    pinViews(app, b, 18, "Other view");
+    const theirs = pinnedOn(app, b);
+    const id = l.pinned.at(-1);
+    // The row at the column's foot, more of the column (its discussions) under it.
+    const left = await app.run(`(${l.row(id)}.focus({ preventScroll: true }), __s.scroll(Math.ceil(${l.row(id)}.getBoundingClientRect().bottom - __s.col().getBoundingClientRect().top - __s.col().clientTop - __s.col().clientHeight)))`);
+    assert.ok(left > 0 && (await l.look(id)).below <= 1, `scrolled to the row: ${left}`);
+    await sleep(200);
+    process.kill((paused = hubPid(app.hub)), "SIGSTOP");
+    // The key and the switch in one turn: the move is drawn, if at all, with the other project's rows.
+    await app.run(`(${l.row(id)}.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true })), __pill.go({ project: ${J(b)}, screen: { kind: "none" } }), true)`);
+    await app.until(`${VIEW_IDS}.join() === ${J(theirs.join())}`, 15_000);
+    assert.ok(await app.run("__s.col().scrollHeight - __s.col().clientHeight") > 100, "the other project's column scrolls too");
+    // Watched past the time its place is held for (`RESTORE_FOR_MS`).
+    await app.run(`__s.watch(${J(VIEW_ROWS)})`);
+    await sleep(1_500);
+    assert.deepEqual((await app.run("__s.done()")).tops.filter((x) => x > 1), [], "the other project's column at its top");
+    // Back, the move still unanswered: the first project's own order, with the row in its new place.
+    await app.run(`__pill.go({ project: ${J(a)}, screen: { kind: "none" } })`);
+    await app.until(`${VIEW_IDS}.at(-2) === ${J(id)}`, 15_000);
+    await sleep(300);
+    const now = await l.look(id);
+    assert.ok(Math.abs(now.scroll - left) <= 1 && now.above <= 1 && now.below <= 1, `back where it was left, at ${left}: ${J(now)}`);
   } finally {
+    if (paused) process.kill(paused, "SIGCONT");
+    await app.close();
+  }
+});
+
+test("desktop (1280x480), All views: a View sent to the top by its menu, the hub paused, is brought just into sight with the focus on its menu's button", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+  let paused = 0;
+  try {
+    const l = await longList(app, "All views");
+    const id = l.pinned.at(-1);
+    const button = `${l.row(id)}.closest('li').querySelector('.vw-le [aria-haspopup]')`;
+    process.kill((paused = hubPid(app.hub)), "SIGSTOP");
+    await app.run(`(${l.pane}.scrollTop = ${l.pane}.scrollHeight, ${button}.focus({ preventScroll: true }), ${button}.click(), true)`);
+    const item = `[...document.querySelectorAll('[role=menu] [role=menuitem]')].find((b) => b.textContent.trim() === 'Move to top')`;
+    await app.until(`!!${item}`, 10_000);
+    await app.run(`(${item}.click(), true)`);
+    await app.until(`${l.ids}[0] === ${J(id)} && document.activeElement === ${button}`, 15_000);
+    await sleep(400);
+    const now = await l.look(id);
+    assert.ok(Math.abs(now.above) <= 1 && now.outer === 0, `at the pane's top, by no more than it takes: ${J(now)}`);
+    assert.equal(await app.run(`document.activeElement === ${button}`), true, "the focus on its menu's button");
+  } finally {
+    if (paused) process.kill(paused, "SIGCONT");
     await app.close();
   }
 });
