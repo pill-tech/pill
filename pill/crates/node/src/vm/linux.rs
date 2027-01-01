@@ -1611,22 +1611,45 @@ pub(crate) mod tests {
         read_pids(&held(instance).unwrap().unwrap(), name).unwrap().unwrap()
     }
 
+    /// The lease [`unreadable`] holds, given up as this is dropped. Asked for, not left to the
+    /// file's closing: a child another test is starting has a copy of the file until it execs,
+    /// and the lease would last as long.
+    #[cfg(target_os = "linux")]
+    pub(in crate::vm) struct Unreadable(std::fs::File);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::fd::AsRawFd;
+            // SAFETY: fcntl(2) of a file held open.
+            unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        }
+    }
+
     /// Has the file at `path` refuse whoever opens it without waiting, root too, until what
     /// this gives is dropped (or for lease-break-time, 45 s): a disk's error may do the
     /// same. `None` where the file system knows no leases.
     #[cfg(target_os = "linux")]
-    pub(in crate::vm) fn unreadable(path: &Path) -> Option<std::fs::File> {
+    pub(in crate::vm) fn unreadable(path: &Path) -> Option<Unreadable> {
         use std::os::fd::AsRawFd;
         /// `F_SETSIG` (asm-generic/fcntl.h).
         const SETSIG: libc::c_int = 10;
         let file = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
-        // SAFETY: fcntl(2) of a file held open. Who opens it sends a signal that is ignored
-        // unless asked for, not the one that ends a process.
-        let held = unsafe { libc::fcntl(file.as_raw_fd(), SETSIG, libc::SIGURG) == 0 && libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) == 0 };
-        if !held {
-            eprintln!("SKIPPED: no lease on a file here ({})", std::io::Error::last_os_error());
+        let began = std::time::Instant::now();
+        loop {
+            // SAFETY: fcntl(2) of a file held open. Who opens it sends a signal that is ignored
+            // unless asked for, not the one that ends a process.
+            if unsafe { libc::fcntl(file.as_raw_fd(), SETSIG, libc::SIGURG) == 0 && libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) == 0 } {
+                return Some(Unreadable(file));
+            }
+            let err = std::io::Error::last_os_error();
+            // Open elsewhere: a child being started may have a copy of what wrote it, for a moment.
+            if err.kind() != std::io::ErrorKind::WouldBlock || began.elapsed() > std::time::Duration::from_secs(2) {
+                eprintln!("SKIPPED: no lease on a file here ({err})");
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        held.then_some(file)
     }
 
     /// A pidfile that is there and cannot be read just now is kept, and counts as a process
@@ -1651,6 +1674,8 @@ pub(crate) mod tests {
             };
             let refused = (reap_older(&dir), as_it_boots());
             let ran_on = runs.try_wait().unwrap().is_none();
+            // As a child being started has it: it reads again all the same.
+            let _copy = held.0.try_clone().unwrap();
             drop(held);
             let stopped = (pids_in(&dir, name), reap_older(&dir), as_it_boots());
             let _ = runs.kill();

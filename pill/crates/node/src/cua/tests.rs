@@ -149,22 +149,24 @@ elif args and args[0] == "mcp":
             if os.path.exists(os.path.join(log, "refuse-" + name)):
                 os.remove(os.path.join(log, "refuse-" + name))
                 return refused(i, "Previous call still stopping.")
-            with open(os.path.join(log, "ran.log"), "a") as f:
-                f.write(name + "\n")
-            if agent:
-                running.add(i)
             # A `slow-<tool>` file: that tool takes until it is gone, every
             # other call refused meanwhile.
-            if has("slow-" + name):
-                if agent:
-                    hung["id"] = i
+            slow, hangs = has("slow-" + name), has("hang-" + name)
+            # Before `ran.log` says it runs: a test may cancel it at once then,
+            # and a call cancelled before it is marked would hang for good.
+            if agent:
+                running.add(i)
+            if hangs or (slow and agent):
+                hung["id"] = i
+            with open(os.path.join(log, "ran.log"), "a") as f:
+                f.write(name + "\n")
+            if slow:
                 while has("slow-" + name):
                     time.sleep(0.01)
                 hung.clear()
                 if i in dropped:
                     return
-            if os.path.exists(os.path.join(log, "hang-" + name)):
-                hung["id"] = i
+            if hangs:
                 os.remove(os.path.join(log, "hang-" + name))
                 return
             # A `says-<tool>` file has the next call of that tool answered with
@@ -3055,13 +3057,11 @@ fn followed(runtime: &CuaRuntime) -> (Option<(u32, u32)>, Option<String>) {
 
 /// Waits until the stand-in has run `tool` `times`.
 async fn ran(mock: &Mock, tool: &str, times: usize) {
-    for _ in 0..400 {
-        if mock.ran(tool) >= times {
-            break;
-        }
+    let began = std::time::Instant::now();
+    while mock.ran(tool) < times && began.elapsed() < Duration::from_secs(20) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(mock.ran(tool), times, "{tool}");
+    assert_eq!(mock.ran(tool), times, "{tool}, after {:?}: the stand-in was given {:?}", began.elapsed(), mock.calls());
 }
 
 /// A call of thread 1's under way.
@@ -3349,18 +3349,12 @@ async fn an_app_is_named_only_once_the_agent_is_in_it() {
     for (tool, arguments) in [("apps", json!({ "launch": "Mail" })), ("browser", json!({ "app": "Google Chrome" }))] {
         std::fs::write(mock.dir.join(format!("log/hang-{tool}")), "").unwrap();
         std::fs::write(mock.dir.join("log/unwinds"), "0").unwrap();
-        let ran = mock.ran(tool);
+        let before = mock.ran(tool);
         let running = {
             let runtime = runtime.clone();
             tokio::spawn(async move { runtime.call(&thread(1), call(tool, arguments)).await })
         };
-        for _ in 0..200 {
-            if mock.ran(tool) > ran {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert_eq!(mock.ran(tool), ran + 1);
+        ran(&mock, tool, before + 1).await;
         assert_eq!(named(&runtime).as_deref(), Some("Notes"), "{tool}: the picture is still Notes'");
         running.abort();
         let _ = running.await;
