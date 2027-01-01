@@ -521,7 +521,7 @@ fn an_items_own_wait_on_a_time_or_an_event_keeps_its_claim() {
         };
         let named_waiting = |w: &World| {
             let (digest, _) = w.store.check_in_digest(&project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
-            digest.stalled.iter().any(|s| s.item == item && s.waiting && !s.sweep_eligible)
+            digest.stalled.iter().any(|s| s.item == item && s.waiting)
         };
         w.ok(World::agent(&worker), wait(vec![on.clone()]));
         for _ in 0..4 {

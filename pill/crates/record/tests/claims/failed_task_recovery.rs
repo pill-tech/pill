@@ -12,7 +12,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInRetention, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, DIGEST_HEAD, EVENT_COALESCE_MS, TOLD};
+use pill_record::{CheckInRetention, RecordStore, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, DIGEST_HEAD, EVENT_COALESCE_MS, TOLD};
 
 const OVERLOADED: &str = "the provider answered 529: overloaded";
 
@@ -899,7 +899,7 @@ fn a_batch_hold_in_the_ledger_alone_hands_nothing_on() {
         }
         let hive = w.hive(&l.project);
         let held = w.ok(World::agent(&hive), serde_json::from_value(serde_json::json!({ "name": "item.batch", "args": args })).unwrap());
-        let said = events_of(&held, EventKind::ItemHeld);
+        let said = events_of(&held.events, EventKind::ItemHeld);
         assert_eq!(said.len(), 1, "the premise: {what}");
         assert_eq!(said[0].detail["ledger_hold"].as_bool() == Some(true), what.starts_with("in the ledger") && !what.ends_with("role"), "{what}: {:?}", said[0].detail);
         assert!(!needs_recovery(&w, &l.project, &l.item), "{what}: held");
