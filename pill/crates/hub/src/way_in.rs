@@ -7783,7 +7783,7 @@ impl WayIn {
     ///
     /// `device`: the one he answered from, where his own answer is finished
     /// as it is told. His setting is then applied as sent from it, so a
-    /// device let in by it, or by a link it made, says so
+    /// device let in by a pairing link it made says so
     /// (`Device::paired_by`). None for the local key's answer, his
     /// assistant's, and one finished as the hub starts.
     async fn finish_one(&self, member: &pill_proto::MemberId, device: Option<&DeviceId>, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
@@ -16811,8 +16811,8 @@ mod thread_pair_polls {
 mod answered_from_a_device {
     //! A yes the member gives from a paired device, to a setting a thread
     //! asked for: it is applied as sent from that device (`finish_one`), so a
-    //! device let in by it says so (`Device::paired_by`) and the notice of
-    //! that device's key replaced stays out of its reach.
+    //! device let in by a pairing link it made says so (`Device::paired_by`)
+    //! and the notice of that device's key replaced stays out of its reach.
     use pill_proto::{Ask, Device, Enrollment, Notice, NoticeId, Output, DEVICE_KEY_NOTICE, NEW_DEVICE_NOTICE};
 
     use super::*;
@@ -16985,19 +16985,31 @@ mod answered_from_a_device {
         p.over().await;
     }
 
-    /// A waiting screen let in by a yes to a thread's ask is the answering
-    /// device's, whichever made the link.
+    /// No yes in an ask lets a waiting screen in: a thread that is not the
+    /// assistant's is refused before one is raised. It is the member's own
+    /// say, and the device he says it from let the screen in, whichever made
+    /// the link; said with the local key, the one that made it did.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_screen_let_in_by_a_yes_is_the_answering_devices() {
+    async fn a_waiting_screen_is_the_devices_that_let_it_in_and_no_asks() {
         let p = Paired::new("approve").await;
         let link = p.link(Shown::Device(p.desk.clone()), "ask.answer").await;
         assert_eq!(link.by_device.as_ref(), Some(&p.desk));
         let request = p.waits(&link, "The tablet").await;
-        let (ask, part) = p.asked("device.approve_pairing", json!({ "request": request })).await;
-        p.his(Shown::Device(p.phone.clone()), "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })).await.unwrap();
+        let approve = |request: &pill_proto::PairingId| json!({ "request": request });
+        let refused = p.send(Actor::Thread { thread: p.thread.clone() }, Shown::Unsaid, command("device.approve_pairing", approve(&request))).await.unwrap_err();
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("the owner's own assistant thread's")), "{refused:?}");
+
+        p.his(Shown::Device(p.phone.clone()), "device.approve_pairing", approve(&request)).await.unwrap();
         let tablet = p.let_in("The tablet").await;
         assert_eq!(tablet.paired_by.as_ref(), Some(&p.phone));
         p.held_from(&tablet.id).await;
+
+        let link = p.link(Shown::Device(p.phone.clone()), "ask.answer").await;
+        let request = p.waits(&link, "Let in with the local key").await;
+        p.his(Shown::LocalKey, "device.approve_pairing", approve(&request)).await.unwrap();
+        let other = p.let_in("Let in with the local key").await;
+        assert_eq!(other.paired_by.as_ref(), Some(&p.phone), "the local key is no device: the link's maker");
+        p.held_from(&other.id).await;
         p.over().await;
     }
 

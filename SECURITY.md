@@ -1901,11 +1901,12 @@ notice away, or nobody could. And any device of yours can sign your others out, 
 leaves no other device to hold the notice for.
 
 Which device let another in is the one that said yes to it. For a pairing link made on one device and approved on
-another, that is the one that approved it. Where the yes came from no device (your assistant's, or one the hub finishes
-only after it starts again), it is the one the link was made on. A link made by a yes in an ask is made on the device
-the yes came from. These count as let in by none, so they can put the notice away as your other devices can: a device
-paired with the hub's local key, on the hub's machine; one let in by your assistant from a link that names no device,
-such as one made before Pill kept this; and any device paired before then.
+another, that is the one that approved it. Where the yes came from no device (your assistant's, or one given with the
+hub's local key), it is the one the link was made on. A yes in an ask can make a link, and the link is then made on the
+device the yes came from; it never lets in a screen that waits. These count as let in by none, so they can put the
+notice away as your other devices can: a device paired with the hub's local key alone, on the hub's machine; one let
+in with that key or by your assistant from a link that names no device, such as one made before Pill kept this; and
+any device paired before then.
 
 The hub owes that notice from the moment it takes the new key: both are written to `keys.db` in one step. If the
 notice cannot be put in your Inbox then, or the hub stops first, the hub tries again each minute and when it next
