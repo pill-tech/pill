@@ -9,8 +9,10 @@
 // Focus read live threads alone, so there it is Home's. The hub keeps the row, and some of its readers still go by it:
 // - One the member removed: Inbox History alone reads its project (`filed_in`, inbox_history.rs, crates/hub), so what a
 //   project was told stays in that project's History.
-// - A hidden check-in the hub has swept: Inbox History, a chip's card and what a message says of the notice all read its
-//   project, for a reader who may see what it left (`swept_project_of`, crates/hub; `of_swept`, `reduce/attach.rs`).
+// - A hidden check-in the hub has swept: Inbox History, a chip's card, what a message says of the notice and `record.rows`
+//   read for a project (`About::project_of`, reads.rs, crates/hub) all read its project, for a reader who may see what it
+//   left (`swept_project_of`, crates/hub; `of_swept`, `reduce/attach.rs`). Where a chip opens goes by it too, once the hub
+//   has resolved the notice (`openEntity`, `attach/entities.ts`).
 
 import { createEffect, createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
