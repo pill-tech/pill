@@ -70,7 +70,9 @@ const CONSULTS: &[&str] = &[
 /// from the first; `resume-fail`: `resume` fails with `unavailable`;
 /// `resume-paused`: `resume` fails with `provider_paused`, as Home
 /// Sandbox paused by its operator says;
-/// `resume-wait`: the seconds `resume` takes; `max-running`: `resume`
+/// `resume-wait`: the seconds `resume` takes (every `resume` that has read
+/// it is noted in `resume-calls`); `resume-gate`: each `resume` waits while
+/// it is there; `max-running`: `resume`
 /// fails while that many of its sandboxes run, with `capacity_exhausted`
 /// (or the code `full-code` holds), or with `full-untyped` beside it as an
 /// HTTP 503 with no code (as `offbox-server` says `max concurrent VMs`);
@@ -149,7 +151,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1
     exit $rc
   fi
   case "$*" in *sandbox-secret*) cat > "$root/$id/secret"; echo "$id" >> "$here/execs" ;; *"pwd -P"*) cat > /dev/null; [ -f "$here/workspace-at" ] && cat "$here/workspace-at" ;; *) cat > /dev/null ;; esac ;;
-resume) shift; id="$1"; sleep "$(cat "$here/resume-wait" 2>/dev/null || echo 0.3)"; echo "$id" >> "$here/resumes"
+resume) shift; id="$1"; secs=$(cat "$here/resume-wait" 2>/dev/null || echo 0.3); echo "$id" >> "$here/resume-calls"; sleep "$secs"; while [ -f "$here/resume-gate" ]; do sleep 0.05; done; echo "$id" >> "$here/resumes"
   if [ -f "$here/resume-paused" ]; then echo '{"error":{"code":"provider_paused","message":"home-sandboxd is paused by operator"}}'; exit 1; fi
   if [ -f "$here/resume-fail" ]; then echo '{"error":{"code":"unavailable","message":"cannot wake it now"}}'; exit 1; fi
   if [ -f "$here/max-running" ]; then most=$(cat "$here/max-running"); up=$(cat "$root"/*/state 2>/dev/null | grep -cx running)
@@ -2456,18 +2458,30 @@ async fn asleep_after_a_turn(m: &mut Many, title: &str) -> ThreadId {
 /// sandbox's wake.
 async fn waiting_for_the_wake(m: &mut Many, thread: &ThreadId) -> String {
     wait_for("the turn to wait for the wake", || m.member.thread(thread.as_str()).0["sandbox_status"] == "waking").await;
-    assert_eq!(m.hub.sandbox_links.binding(thread).unwrap().state, BindingState::Waking);
+    // Said a little before its binding is marked.
+    wait_for("the wake to start", || m.hub.sandbox_links.binding(thread).is_some_and(|b| b.state == BindingState::Waking)).await;
     assert!(m.hub.transcripts.view(thread).unwrap().runner().is_some(), "its sandbox's link is kept while it sleeps");
     let (row, _) = m.member.thread(thread.as_str());
     assert_eq!(row["state"], "running", "{row}");
     row["turn"].as_str().expect("its turn").to_owned()
 }
 
-/// [`asleep_after_a_turn`], sent `text` while a wake takes `resume_wait`
-/// seconds, and the turn that waits for it ([`waiting_for_the_wake`]).
-async fn asleep_then_sent(m: &mut Many, title: &str, text: &str, resume_wait: &str) -> (ThreadId, String) {
+/// A wake that lasts until [`let_it_wake`], however long the test takes.
+fn hold_the_wake(m: &Many) {
+    std::fs::write(m.provs[0].here.join("resume-gate"), "").unwrap();
+}
+
+/// Ends what [`hold_the_wake`] holds.
+fn let_it_wake(m: &Many) {
+    std::fs::remove_file(m.provs[0].here.join("resume-gate")).unwrap();
+}
+
+/// [`asleep_after_a_turn`], sent `text` while its wake is held
+/// ([`hold_the_wake`]), and the turn that waits for it
+/// ([`waiting_for_the_wake`]).
+async fn asleep_then_sent(m: &mut Many, title: &str, text: &str) -> (ThreadId, String) {
     let thread = asleep_after_a_turn(m, title).await;
-    std::fs::write(m.provs[0].here.join("resume-wait"), resume_wait).unwrap();
+    hold_the_wake(m);
     m.member.done("thread.send", json!({ "thread": thread, "text": text }));
     let turn = waiting_for_the_wake(m, &thread).await;
     (thread, turn)
@@ -2486,7 +2500,7 @@ async fn hands_no_turn(conn: &mut Conn) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_while_its_sandbox_wakes_ends_the_turn_and_it_never_runs() {
     let mut m = setup_many("sandbox-stop-waking", &[("Mock Cloud", CLOUD)]).await;
-    let (thread, turn) = asleep_then_sent(&mut m, "Stopped mid-wake", "Second", "3").await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped mid-wake", "Second").await;
     m.member.done("thread.interrupt", json!({ "thread": thread }));
     wait_for("the turn to end", || state_of(&mut m.member, &thread) != "running").await;
     assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Waking, "ended without waiting for the wake");
@@ -2497,6 +2511,7 @@ async fn a_stop_while_its_sandbox_wakes_ends_the_turn_and_it_never_runs() {
     assert!(kept_on_disk(&m, &thread).is_empty(), "no stop is kept for a turn that is over");
 
     // Woken all the same: nothing is handed on its link.
+    let_it_wake(&m);
     let mut conn = m.provs[0].sandboxd.next().await;
     hands_no_turn(&mut conn).await;
     assert_ne!(state_of(&mut m.member, &thread), "running");
@@ -2514,7 +2529,7 @@ async fn a_stop_while_its_sandbox_wakes_ends_the_turn_and_it_never_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_while_its_sandbox_wakes_leaves_the_message_behind_it_to_run() {
     let mut m = setup_many("sandbox-stop-waking-queued", &[("Mock Cloud", CLOUD)]).await;
-    let (thread, turn) = asleep_then_sent(&mut m, "Stopped with one behind", "Second", "3").await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped with one behind", "Second").await;
     m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
     m.member.done("thread.interrupt", json!({ "thread": thread }));
     wait_for("the stopped turn to end", || m.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
@@ -2522,6 +2537,7 @@ async fn a_stop_while_its_sandbox_wakes_leaves_the_message_behind_it_to_run() {
     assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
     assert!(!row["queued"].to_string().contains("Second"), "{row}");
 
+    let_it_wake(&m);
     let mut conn = m.provs[0].sandboxd.next().await;
     let (next, last) = conn.run_turn(&thread, "Ran third.").await;
     assert_eq!(next.message.text, "Third", "the stopped message never runs, nor is it folded into the next");
@@ -2537,7 +2553,7 @@ async fn a_stop_while_its_sandbox_wakes_leaves_the_message_behind_it_to_run() {
 async fn a_stop_while_its_sandbox_wakes_keeps_a_notice_of_the_hubs_until_the_member_acts() {
     let mut m = setup_many("sandbox-stop-waking-notice", &[("Mock Cloud", CLOUD)]).await;
     let thread = asleep_after_a_turn(&mut m, "Stopped with a notice").await;
-    std::fs::write(m.provs[0].here.join("resume-wait"), "3").unwrap();
+    hold_the_wake(&m);
     m.member.done("wake.set", json!({ "target": { "kind": "thread", "thread": thread }, "due_at": m.clock.now() + 100 }));
     m.clock.advance(1_000);
     let turn = waiting_for_the_wake(&mut m, &thread).await;
@@ -2551,6 +2567,7 @@ async fn a_stop_while_its_sandbox_wakes_keeps_a_notice_of_the_hubs_until_the_mem
     assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
     assert_eq!(row["queued"][0]["id"], notice.as_str(), "never lost: {row}");
 
+    let_it_wake(&m);
     let mut conn = m.provs[0].sandboxd.next().await;
     hands_no_turn(&mut conn).await;
     assert_eq!(m.member.thread(thread.as_str()).0["queued"][0]["id"], notice.as_str(), "still held");
@@ -2572,9 +2589,12 @@ async fn a_stop_kept_across_a_restart_ends_a_turn_still_waiting_for_its_sandbox(
     // The first hub's wake outlives it here, where both run in one process:
     // it never lands within the test, so the sandbox's only link is the
     // second hub's. That one wakes it quickly.
-    let (thread, turn) = asleep_then_sent(&mut m, "Stopped as the hub restarts", "Second", "60").await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    std::fs::write(m.provs[0].here.join("resume-wait"), "0.3").unwrap();
+    let here = m.provs[0].here.clone();
+    std::fs::write(here.join("resume-wait"), "60").unwrap();
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped as the hub restarts", "Second").await;
+    wait_for("the first hub's wake to take its time", || lines(&here.join("resume-calls")).len() == 1).await;
+    std::fs::write(here.join("resume-wait"), "0.3").unwrap();
+    let_it_wake(&m);
     let orders = rusqlite::Connection::open(m.config.transcripts_path()).unwrap();
     orders
         .execute(
