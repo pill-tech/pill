@@ -191,7 +191,7 @@ in `prebuild`.
 ## Prebuilt binaries: what phase 2 has to settle
 
 The scanner refuses every `.wasm` it finds. In this repository it stops at 11 files. Eight are in folders the app is not built
-from, which the recipe removes. Three are not:
+from, which the recipe removes. Three are not (sizes at tag `v1.0.4`; the two modules change with each rebuild):
 
 | File | Bytes | Built from |
 |---|---|---|
@@ -199,35 +199,53 @@ from, which the recipe removes. Three are not:
 | `pill/client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm` | 17,032,696 | `pill/crates/pdf-wasm` and Darkline, by its `scripts/sync-client-wasm.sh` |
 | `pill/crates/pdf-wasm/assets/standard-fonts.bin` | 264,801 | fourteen PDFium fonts, packed by `pill/crates/pdf-wasm/scripts/pack-assets.py`; data, not code |
 
-The app ships more, from npm, seen in the assets of a built foss APK (`d4cac3a`). None of these packages holds the source of its
-module. In that APK the four `.wasm` files also have a `.br` copy beside them.
+The app ships more, from npm, seen in the assets of our signed foss APK 1.0.4 (version code 10004900, SHA-256
+`7a341785a272750a231e750ea190aeef1aac27decfd323b9c211c50029e6fa2a`). Each npm module in it is the same bytes as the one in its
+package. Only `@pierre/patches` holds the source of its module (`dist/patch.wat`, joined into one file). Every file below also has
+a `.br` copy beside it.
 
 | In `assets/public/assets/` | Bytes | From | License | Used for |
 |---|---|---|---|---|
-| `pill_pdf_wasm_bg-*.wasm` | 14,101,938 | this repository | MIT | editing and comparing PDFs |
-| `f_office_wasm_bg-*.wasm` | 10,563,752 | `@f-office/core` 0.9.1 | MIT | laying out Word files as pages |
-| `pill_office_wasm_bg-*.wasm` | 3,232,234 | this repository | MIT | editing Office files |
+| `pill_pdf_wasm_bg-*.wasm` | 17,032,696 | this repository | MIT | editing and comparing PDFs |
+| `f_office_wasm_bg-*.wasm` | 12,029,226 | `@f-office/core` 0.14.0 | MIT | laying out Word files as pages |
 | `wasm_bg-*.wasm` | 2,546,925 | `@ironcalc/wasm-xlsx` 0.9.1 | MIT or Apache-2.0 | spreadsheet formulas |
-| `libheif-bundle-*.js` (two) | about 2,031,000 each | `libheif-js` 1.23.7 | LGPL-3.0 | HEIC photos |
-| `highlights-*.js` (two) | 438,725 and 481,346 | `@pierre/highlights` 0.5.1 and 0.4.0 | Apache-2.0 | code colors |
-| `html-*.js` | 97,739 | `@pierre/words` 0.1.1 | Apache-2.0 | Markdown |
+| `pill_office_wasm_bg-*.wasm` | 2,242,240 | this repository | MIT | editing Office files |
+| `libheif-bundle-*.js` (two) | 2,031,158 and 2,030,701 | `libheif-js` 1.23.7 | LGPL-3.0 | HEIC photos |
+| `dist-V1uX8nHZ.js` | 577,546 | `@pierre/patches` 0.0.1, in `@pierre/diffs` 1.7.3 | Apache-2.0 | comparing text in diffs |
+| `dist-DBqgD2v-.js` | 572,399 | `@pierre/highlights` 0.7.0 | Apache-2.0 | code colors |
+| `wasm-Qg7ALq3X.js` | 212,004 | `@shikijs/engine-oniguruma` 4.6.0, through `@pierre/diffs` | MIT | nothing: see below |
+| `html-yatL0RYY.js` | 128,949 | `@pierre/words` 0.3.0 | Apache-2.0 | Markdown |
 
-- The last three hold their module as text inside a script. The scanner goes by file name and will not see them, so the merge
-  request has to name them.
-- `@p10node/office-engine` has no WebAssembly that we found; its worker is one prebuilt script of 2.1 MB. `pdfjs-dist` and
+- The scripts, from `libheif-bundle-*.js` down, hold their module as base64 text, and Oniguruma's is gzipped first. The scanner
+  goes by file name and will not see them, so the merge request has to name them. The last four are named in full because other
+  files begin the same way; the part after the dash changes with the content.
+- Oniguruma belongs to the Shiki highlighter that `@pierre/diffs` can use instead of `@pierre/highlights`. The app always asks for
+  `highlights` (`codeOptions` in `pill/client/app/src/md/pierre.ts`), so it ships this module and never loads it.
+- `@p10node/office-engine` has no WebAssembly that we found; its worker is one prebuilt script of 2.2 MB. `pdfjs-dist` and
   `three` have `.wasm` files in their packages that the app does not ship.
-- `@pierre/highlights` and `@pierre/words` name no source repository in their packages. It is
-  [`pierrecomputer/pierre`](https://github.com/pierrecomputer/pierre) (Apache-2.0): `packages/highlights` and
-  `packages/words`, written as WebAssembly text and built with `packages/wat-tools` (wabt, which `wat2wasm` is part of, and
-  Binaryen). Which commits our pinned
-  versions were built from is not worked out yet.
-- Licenses are covered already: `libheif-js` (LGPL-3.0, section 4) and the `@pierre/*` packages (Apache-2.0) in
+- `@pierre/highlights`, `@pierre/patches` and `@pierre/words` name no source repository in their packages. It is
+  [`pierrecomputer/pierre`](https://github.com/pierrecomputer/pierre) (Apache-2.0), in `packages/` under the same names.
+  They are written as WebAssembly text and built with `packages/wat-tools` (wabt, which `wat2wasm` is part of, and Binaryen).
+  Built from these commits, all three modules came out the same bytes as in the APK:
+
+  | Package | Commit |
+  |---|---|
+  | `@pierre/highlights` 0.7.0 | `993f0b4a46795e9ea5c4604ae202ca9dcfb14f09` (tag `highlights-v0.7.0`) |
+  | `@pierre/patches` 0.0.1 | `9dcc41400d7c101cffeb6b6fae5bdf250d087ab6` (no tag) |
+  | `@pierre/words` 0.3.0 | `4100176d8a3fe58f7c8e5fddf27dde64dc688ea1` (tag `words-v0.3.0`) |
+
+  Use the Node.js and Bun versions in that repository's `.prototools`. `@pierre/words` takes its Unicode tables from the Node.js
+  that builds it: 24.11.0 (Unicode 16) gives the same bytes, 26.15.1 (Unicode 17) does not.
+- The licenses of `libheif-js` (LGPL-3.0, section 4) and the `@pierre/*` packages (Apache-2.0) are covered already, in
   `THIRD_PARTY_NOTICES.md`, `NOTICE` and `pill/docs/licenses.md`; the first two and the license texts are in the app itself,
-  in its web client's `licenses/`.
+  in its web client's `licenses/`. Still missing are the texts of other npm packages, Shiki's among them, and of the Rust crates
+  inside the WebAssembly: "Still to do", item 2, in [`licenses.md`](../../docs/licenses.md).
 
 For each module there are two ways: build it from its source in the recipe, or leave its feature out of a foss web build. PDF
 and Office editing, formulas, page layout and HEIC are each loaded only when used, so they can be left out one at a time. Code
-colors and Markdown are part of every thread, so those two have to be built from source. Nothing is decided.
+colors and Markdown are part of every thread, so those two have to be built from source. Oniguruma's can be left out at no loss.
+Where `@pierre/patches` cannot load, `@pierre/diffs` uses `diff` (jsdiff), plain JavaScript, by its code; we have not tried a build
+without it. Nothing is decided.
 
 ## Same source, same file
 
