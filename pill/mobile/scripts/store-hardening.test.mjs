@@ -1555,7 +1555,7 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   }
   const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const call of ["available", "register", "unregister"]) assert.match(plugin, new RegExp(`\\bFlavorPush\\.${call}\\b`), call);
-  assert.match(plugin, /\bFlavorReview\.request\(activity\)/);
+  assert.match(plugin, /\bFlavorReview\.request\(activity, \{ inFront \}\)/);
 });
 
 test("an Android build carries no dependency list and no Git commit", () => {

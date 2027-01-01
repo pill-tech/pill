@@ -9,8 +9,10 @@ import android.app.Activity
  */
 internal interface ReviewBridge {
     /**
-     * Asks the store for its sheet over `activity`, on the main thread. `done` runs once: true when the store took the
-     * request and its flow is over, false when there is no store, no activity, or it failed. Never throws.
+     * Asks the store for its sheet over `activity`, on the main thread. `inFront` says whether the activity is in front
+     * now: read before the store is asked and again before its sheet is opened, as the member may leave in between. `done`
+     * runs once: true when the store took the request and its flow is over, false when there is no store, no activity in
+     * front, or it failed. Never throws.
      */
-    fun request(activity: Activity?, done: (requested: Boolean) -> Unit)
+    fun request(activity: Activity?, inFront: () -> Boolean, done: (requested: Boolean) -> Unit)
 }
