@@ -78,7 +78,7 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // A job is answered by its own frames, under its id.
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
         // A branch handoff's order is answered by its own frame, under its id.
-        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => None,
+        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitBundleDiscard(_) | HubFrame::GitCheckpointBranches(_) => None,
         // An update is answered by its own frames (`UpdateState`), and so
         // is its cancel.
         HubFrame::Update(_) | HubFrame::UpdateCancel(_) => None,
@@ -137,7 +137,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => None,
         HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::OauthCaptureDeliver(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
-        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => None,
+        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitBundleDiscard(_) | HubFrame::GitCheckpointBranches(_) => None,
         HubFrame::Harness(_)
         | HubFrame::VmStop(_)
         | HubFrame::Cua(_)
@@ -394,6 +394,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::GitBundleCheckBase(_) => "GitBundleCheckBase",
         HubFrame::GitBundleStagePiece(_) => "GitBundleStagePiece",
         HubFrame::GitBundleApply(_) => "GitBundleApply",
+        HubFrame::GitBundleDiscard(_) => "GitBundleDiscard",
         HubFrame::GitCheckpointBranches(_) => "GitCheckpointBranches",
         HubFrame::PageActionRun(_) => "PageActionRun",
         HubFrame::SkillBlobPiece(_) => "SkillBlobPiece",
@@ -1329,7 +1330,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) | HubFrame::SignIn(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::OauthCaptureDeliver(_) => Ok(()),
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => Ok(()),
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => Ok(()),
-        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => Ok(()),
+        HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitBundleDiscard(_) | HubFrame::GitCheckpointBranches(_) => Ok(()),
         HubFrame::RoutineWatchSync(_) | HubFrame::RoutineScriptRun(_) | HubFrame::RoutineScriptCancel(_) | HubFrame::PageActionRun(_) => Ok(()),
         HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) | HubFrame::Update(_) | HubFrame::UpdateCancel(_) | HubFrame::Grant(_) | HubFrame::AskHarness(_) | HubFrame::CancelAsk(_) | HubFrame::CloseAskSession(_) | HubFrame::WarmHarness(_) => Ok(()),
         HubFrame::ToolCatalog(_) => Ok(()),

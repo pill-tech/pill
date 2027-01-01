@@ -223,6 +223,23 @@ pub struct Git {
     /// in the hub's cache would fail every clean-up and ref deletion after.
     #[cfg_attr(not(unix), allow(dead_code))]
     ends_gently: bool,
+    /// Asked before a bridge is split ([`Git::with_split_room`]).
+    split_room: Option<SplitRoom>,
+}
+
+/// Given the bytes a bridge split into several packs may take on disk: room
+/// for them, held until the packs are written (what it gives back is dropped
+/// then), or why there is none.
+#[derive(Clone)]
+struct SplitRoom(Arc<AskRoom>);
+
+/// What [`Git::with_split_room`] is given.
+pub type AskRoom = dyn Fn(u64) -> Result<Box<dyn std::any::Any>, String> + Send + Sync;
+
+impl std::fmt::Debug for SplitRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SplitRoom")
+    }
 }
 
 /// Set on every run in a [`Joined`] repository: nothing of anyone's run,
@@ -738,8 +755,10 @@ pub struct BaseCheck {
     /// `refs/remotes/origin/*` tips, what `git_fetch` landed under
     /// `refs/pill/handoffs/`, and where its HEAD meets origin's), at most
     /// [`KNOWN_COMMITS_MOST`]: with all their history in a full one, down to
-    /// its boundary in a shallow one. What a bridge for it is measured from
-    /// when its HEAD is its own.
+    /// its boundary in a shallow one. What a bridge for it is measured from,
+    /// for a full one when its HEAD is its own. None from a shallow one that
+    /// leaves a boundary commit unsaid or lacks a commit between them and its
+    /// boundary, or whose node is from before it said them.
     pub known_commits: Vec<String>,
     /// The prerequisites asked of it ([`Git::check_prerequisites`]) it does
     /// not hold as connected commits; empty when none were asked or none
@@ -1765,7 +1784,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false, split_room: None }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1813,6 +1832,13 @@ impl Git {
     /// finish too before a flow that makes one is given a cancel.
     pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Git {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Asks `room` before it splits a bridge into several packs: refused as
+    /// `room` says, with nothing written.
+    pub fn with_split_room(mut self, room: Arc<AskRoom>) -> Git {
+        self.split_room = Some(SplitRoom(room));
         self
     }
 
@@ -2878,7 +2904,8 @@ impl Git {
         // `.git/shallow` without its objects is bridged again, never
         // counted on. Each is a few git runs: no more are asked than are
         // said, and a boundary file of stray lines is read only so far.
-        let roots: Vec<String> = self.shallow_roots(&repo.root)?.into_iter().take(SHALLOW_LINES_MOST).filter(|sha| self.has_connected_commit(&repo.root, sha)).take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).collect();
+        let boundary = unique(&self.shallow_roots(&repo.root)?);
+        let roots: Vec<String> = boundary.iter().take(SHALLOW_LINES_MOST).filter(|sha| self.has_connected_commit(&repo.root, sha)).take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).cloned().collect();
         let head_commit = self.resolve(&repo.root, "HEAD");
         let has_base = self.has_connected_commit(&repo.root, base_commit);
         let missing_prerequisites = wanted.into_iter().filter(|sha| if sha == base_commit { !has_base } else { !self.has_connected_commit(&repo.root, sha) }).collect();
@@ -2887,15 +2914,17 @@ impl Git {
         // nothing.
         let empty_repo = !repo.is_shallow && head_commit.is_none() && self.is_empty_repo(&repo.root)?;
         let is_shallow = repo.is_shallow || empty_repo;
-        let mut known_commits = if empty_repo { Vec::new() } else { self.known_commits(&repo.root, head_commit.as_deref())? };
-        if is_shallow {
-            // As its boundary commits are: a ref left on a commit it cannot
-            // walk is never counted on.
-            known_commits.retain(|sha| self.has_connected_commit(&repo.root, sha));
-        }
         Ok(BaseCheck {
             has_base,
-            known_commits,
+            // With a boundary commit left unsaid, the hub would take what lies
+            // under it for held: then nothing above the boundary is said.
+            known_commits: if empty_repo || (is_shallow && roots.len() < boundary.len()) {
+                Vec::new()
+            } else if is_shallow {
+                self.known_above_boundary(&repo.root, head_commit.as_deref())
+            } else {
+                self.known_commits(&repo.root, head_commit.as_deref())?
+            },
             missing_prerequisites,
             head_commit,
             is_shallow,
@@ -2913,6 +2942,24 @@ impl Git {
         self.has_commit(dir, sha)
             && self.git(dir, &["cat-file", "-e", &format!("{sha}^{{tree}}")]).is_ok_and(|ran| ran.ok)
             && self.git(dir, &["rev-list", "-n", "2", sha]).is_ok_and(|ran| ran.ok && ran.stderr.trim().is_empty())
+    }
+
+    /// [`Git::known_commits`] of a shallow checkout, as the hub leaves what
+    /// they reach out of what it sends: a ref left on a commit it cannot walk
+    /// is passed over, as such a boundary commit is, and none is said unless
+    /// every commit from the others down to its boundary is there.
+    fn known_above_boundary(&self, root: &Path, head: Option<&str>) -> Vec<String> {
+        let mut known = self.known_commits(root, head).unwrap_or_default();
+        known.retain(|sha| self.has_connected_commit(root, sha));
+        if known.is_empty() {
+            return known;
+        }
+        let walk: Vec<&str> = ["rev-list", "--count"].into_iter().chain(known.iter().map(String::as_str)).collect();
+        if self.git(root, &walk).is_ok_and(|ran| ran.ok && ran.stderr.trim().is_empty()) {
+            known
+        } else {
+            Vec::new()
+        }
     }
 
     /// The commits a checkout shares with origin, at most
@@ -5326,6 +5373,10 @@ impl Git {
         if let Some(disk) = disk.filter(|disk| *disk > limits.max_total_bytes.saturating_mul(2)) {
             return Err(format!("the bridge would be \u{2248}{} MiB, past the {total_most} MiB the hub sends", disk.div_ceil(1 << 20)));
         }
+        let _room = match &self.split_room {
+            Some(SplitRoom(room)) => Some(room(disk.unwrap_or(limits.max_total_bytes).max(limits.max_pack_bytes))?),
+            None => None,
+        };
         let absolute = |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
         private_dir(packs_dir)?;
         let dir = absolute(packs_dir)?.join("split");
@@ -5526,11 +5577,13 @@ impl Git {
 
     /// Whether what the cache knows of `receiver` is all origin could tell it,
     /// so that a bridge cut from it past its [`BridgeLimits`] would be past
-    /// them after a sync too: each boundary commit of a shallow one, and of
-    /// either every commit it shares with origin (the cache behind on one may
-    /// carry what that one would leave out).
+    /// them after a sync too: each boundary commit of a shallow one, every
+    /// commit it shares with origin, and its HEAD (the cache behind on one
+    /// may carry what that one would leave out). A HEAD of its own, which
+    /// origin never had, reads as one the cache is behind on: only origin
+    /// could tell the two apart.
     pub fn cache_knows_all_of(&self, cache: &Path, receiver: &BaseCheck) -> bool {
-        self.cache_knows_receiver(cache, receiver) && receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
+        self.cache_knows_receiver(cache, receiver) && receiver.head_commit.iter().chain(receiver.known_commits.iter().take(KNOWN_COMMITS_MOST)).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
     }
 
     /// Whether a bridge for `receiver` can still be cut from what the hub's

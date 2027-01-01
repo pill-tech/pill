@@ -315,6 +315,45 @@ fn nodes_are_let_in_only_after_every_part_before_healthy() {
     drop(hub);
 }
 
+/// What a hub that stopped midway leaves in `data` of a transfer: a key's
+/// folder just made, and a file from hours ago.
+fn leave_a_transfer(data: &Path) -> [PathBuf; 2] {
+    let (key, old) = (data.join("git-handoffs/cache/prj_a/.pill-askpass-left/key"), data.join("git-handoffs/tmp/fetch-left"));
+    for file in [&key, &old] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 60 * 60)).unwrap();
+    [key, old]
+}
+
+/// What a hub that stopped left of a transfer, however new, is gone well
+/// before the parts of a start in which one may begin; what a transfer makes
+/// from then on is never taken for it.
+#[test]
+fn what_the_last_hub_left_of_a_transfer_goes_before_one_may_begin() {
+    let _one = one_at_a_time();
+    let scratch = Scratch::new("startup-gate-left");
+    let data = scratch.dir.join("hub");
+    init(&data);
+    let left = leave_a_transfer(&data);
+    let (path, asked) = fake_tailscale(&scratch.dir);
+    let (status, said) = status_pipe();
+    let hub = run_hub(&data, free_port(), status, &scratch.dir.join("hub.log"), &[("PATH", path), ("PILL_HUB_CLIENTS", "127.0.0.1:0".into())]);
+
+    // Held in `places`: the feed is up, so a screen may have asked for one.
+    wait("the hub to ask tailscale", SOON, || asked.exists().then_some(()));
+    assert!(!left.iter().any(|file| file.exists()), "gone by then");
+    let begun = data.join("git-handoffs/cache/prj_a/.pill-askpass-begun/key");
+    std::fs::create_dir_all(begun.parent().unwrap()).unwrap();
+    std::fs::write(&begun, "x").unwrap();
+    assert!(!said.has("healthy"), "looked while it was held");
+    wait("the hub to say it is healthy", SOON, || said.has("healthy").then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(begun.exists(), "one begun meanwhile keeps its key");
+    drop(hub);
+}
+
 /// Finding Tailscale past its bound (300 ms here, 30 s shipped) never holds
 /// the start: said in the log, and the hub is healthy while the ask that
 /// holds it is still going.
@@ -986,6 +1025,9 @@ async fn a_hub_left_by_a_move_turns_nodes_away_from_the_moment_their_port_is_bou
     let (data, port, address): (PathBuf, u16, String) = (old.data.clone(), old.port, old.address());
     assert!(!port_open(port), "the old hub let its port go");
 
+    // What it left of a transfer is the copy's to keep as it is.
+    let left = leave_a_transfer(&data);
+
     // The node dials before the copy runs, and again the moment it can.
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let answered: Arc<Mutex<Vec<Result<(), String>>>> = Arc::default();
@@ -1033,5 +1075,6 @@ async fn a_hub_left_by_a_move_turns_nodes_away_from_the_moment_their_port_is_bou
         assert!(why.contains("hub_moved"), "every line is closed as the hub moved, from the first: {answers:?}");
     }
     assert!(log_of(&log).contains("this hub moved to"), "{}", log_of(&log));
+    assert!(left.iter().all(|file| file.exists()), "a copy the hub left sweeps nothing");
     drop(hub);
 }

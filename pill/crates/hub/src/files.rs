@@ -152,6 +152,10 @@ impl From<IntegrationCallError> for Unanswered {
     }
 }
 
+/// The most files staged on a node away it is told to remove once it is back
+/// ([`Files::discard_staged`]): any past it go once they waited too long.
+const STAGED_OWED_MOST: usize = 1024;
+
 /// How long a node has to answer before the client is told it did not.
 const ANSWER: Duration = Duration::from_secs(20);
 /// How long a password manager's pull or write-back on a node is waited on
@@ -449,6 +453,13 @@ pub struct Files {
     /// Whether each node said it takes a bridge of several packs
     /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]).
     git_bridge_multipack: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node said it removes what is staged on it for a fetch
+    /// given up ([`pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE`]).
+    git_bundle_discard: Mutex<HashMap<NodeId, bool>>,
+    /// Each node told, since this hub started, to remove all an earlier one
+    /// left staged on it, and what it is still to be told of: fetches given
+    /// up while it was away ([`Files::discard_staged`]).
+    staged_owed: Mutex<HashMap<NodeId, Vec<String>>>,
     /// Which nodes said they check a stdio MCP server's sign-in themselves
     /// ([`pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE`]).
     integration_mcp_probe: Mutex<HashMap<NodeId, bool>>,
@@ -698,6 +709,8 @@ impl Files {
             git_fetch_refs: Mutex::new(HashMap::new()),
             git_checkpoint_branches: Mutex::new(HashMap::new()),
             git_bridge_multipack: Mutex::new(HashMap::new()),
+            git_bundle_discard: Mutex::new(HashMap::new()),
+            staged_owed: Mutex::new(HashMap::new()),
             integration_mcp_probe: Mutex::new(HashMap::new()),
             integration_mcp_json_probe: Mutex::new(HashMap::new()),
             integration_custom_plugins: Mutex::new(HashMap::new()),
@@ -1302,6 +1315,8 @@ impl Files {
         self.git_checkpoint_branches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), checkpoint_branches);
         let bridge_multipack = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE);
         self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), bridge_multipack);
+        let discards = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE);
+        self.git_bundle_discard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), discards);
         let mcp_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE);
         self.integration_mcp_probe.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), mcp_probes);
         let mcp_json_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_JSON_PROBE_FEATURE);
@@ -1385,6 +1400,16 @@ impl Files {
     /// never named again, and one that dials again says it all again in its
     /// hello. Its jobs' word (`job_env`) is the jobs' own to let go.
     pub fn forget_node(&self, node: &NodeId) {
+        self.forget_node_away(node);
+        self.staged_owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
+    }
+
+    /// [`Files::forget_node`] of a sandbox's link that may yet dial back,
+    /// under the same id: that it was told to remove what an earlier hub left
+    /// staged, and what it is still to be told of, are this hub's own to
+    /// remember. Told of everything again, it would remove what fetches
+    /// still under way staged before its line dropped.
+    pub(crate) fn forget_node_away(&self, node: &NodeId) {
         self.terminals.node_down(node);
         self.drop_noted(node);
         self.forget_agent_managed(node);
@@ -1434,6 +1459,7 @@ impl Files {
         drop_from(&self.git_fetch_refs, node);
         drop_from(&self.git_checkpoint_branches, node);
         drop_from(&self.git_bridge_multipack, node);
+        drop_from(&self.git_bundle_discard, node);
         drop_from(&self.integration_mcp_probe, node);
         drop_from(&self.integration_mcp_json_probe, node);
         drop_from(&self.integration_custom_plugins, node);
@@ -1520,6 +1546,8 @@ impl Files {
             || has(&self.git_fetch_refs, node)
             || has(&self.git_checkpoint_branches, node)
             || has(&self.git_bridge_multipack, node)
+            || has(&self.git_bundle_discard, node)
+            || has(&self.staged_owed, node)
             || has(&self.integration_owner_step_stream, node)
             || has(&self.integration_owner_step_input, node)
             || has(&self.integration_exec_stdin, node)
@@ -4473,6 +4501,62 @@ impl Files {
     /// [`pill_proto::wire::GIT_HANDOFF_BRIDGE_MOST`].
     pub fn takes_git_bridge_multipack(&self, node: &NodeId) -> bool {
         self.takes_git_handoff(node) && self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` said, at its last welcome, that it removes what is
+    /// staged on it for a fetch given up
+    /// ([`pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE`]), connected now or
+    /// not.
+    fn discards_staged(&self, node: &NodeId) -> bool {
+        self.git_bundle_discard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Has `node` remove the files staged on it under `tokens`, for a fetch
+    /// given up before it was told to take them: now, or once it is back
+    /// ([`Files::discard_left_staged`]). Never waited for. A node that does
+    /// not take it removes them once they waited too long.
+    pub(crate) fn discard_staged(&self, node: &NodeId, tokens: Vec<String>) {
+        // Held until they are sent or owed: a node back in between finds them
+        // one way or the other.
+        self.discard_or_owe(&mut self.staged_owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner), node, tokens);
+    }
+
+    /// What [`Files::discard_staged`] does, `owed` in hand.
+    fn discard_or_owe(&self, owed: &mut HashMap<NodeId, Vec<String>>, node: &NodeId, tokens: Vec<String>) {
+        if tokens.is_empty() {
+            return;
+        }
+        let order = HubFrame::GitBundleDiscard(pill_proto::wire::GitBundleDiscard { tokens: tokens.clone(), all: false });
+        if self.discards_staged(node) && self.outbox.send(node, &order) {
+            return;
+        }
+        // Kept only for one told of everything once, whatever is noted of it
+        // while it is away: one not told yet is told that instead, and one
+        // that does not take it is never told.
+        if let Some(owed) = owed.get_mut(node) {
+            let room = STAGED_OWED_MOST.saturating_sub(owed.len());
+            owed.extend(tokens.into_iter().take(room));
+        }
+    }
+
+    /// `node` is connected and let in, its features noted: it is told, the
+    /// first time since this hub started, to remove all that is staged on it
+    /// (whatever the hub before this one was sending or reading ended with
+    /// it), and after that what was given up while it was away. Never called
+    /// for one turned away: it may be another hub's by now.
+    pub(crate) fn discard_left_staged(&self, node: &NodeId) {
+        if !self.discards_staged(node) {
+            return;
+        }
+        let mut owed = self.staged_owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match owed.get_mut(node).map(std::mem::take) {
+            Some(tokens) => self.discard_or_owe(&mut owed, node, tokens),
+            None => {
+                if self.outbox.send(node, &HubFrame::GitBundleDiscard(pill_proto::wire::GitBundleDiscard { tokens: Vec::new(), all: true })) {
+                    owed.insert(node.clone(), Vec::new());
+                }
+            }
+        }
     }
 
     /// The name a node goes by, for what is said to a thread.
@@ -8637,7 +8721,7 @@ mod waiting_tests {
     /// let go with the node.
     #[test]
     fn a_nodes_git_fetch_refs_is_taken_beside_handoffs_and_let_go_with_it() {
-        use pill_proto::wire::{GIT_BRIDGE_MULTIPACK_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
+        use pill_proto::wire::{GIT_BRIDGE_MULTIPACK_FEATURE, GIT_BUNDLE_DISCARD_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
         let dir = std::env::temp_dir().join(format!("pill-files-fetch-refs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -8672,6 +8756,12 @@ mod waiting_tests {
         assert!(!files.takes_git_bridge_multipack(&node), "never without handoffs");
         files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_BRIDGE_MULTIPACK_FEATURE]), false);
         assert!(files.takes_git_bridge_multipack(&node));
+        // And `git_bundle_discard`.
+        assert!(!files.discards_staged(&node), "a node from before it");
+        files.note_features(&node, &said(&[GIT_BUNDLE_DISCARD_FEATURE]), false);
+        assert!(!files.discards_staged(&node), "never without handoffs");
+        files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_BUNDLE_DISCARD_FEATURE]), false);
+        assert!(files.discards_staged(&node));
         files.forget_node(&node);
         assert!(!files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
@@ -12050,6 +12140,54 @@ mod node_restarted_tests {
         let out = tokio::time::timeout(Duration::from_secs(5), sent.recv()).await.expect("sent").expect("its line stands");
         let Out::Frame(text) = out else { panic!("a frame") };
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// What was staged on a node is discarded: all an earlier hub left, as it
+    /// first connects to this one; then each fetch's given up, at once or as
+    /// it is back. One that does not take it is sent nothing.
+    #[tokio::test]
+    async fn a_node_is_told_what_staged_on_it_will_never_be_used() {
+        use pill_proto::wire::{GitBundleDiscard, GIT_BUNDLE_DISCARD_FEATURE, GIT_HANDOFF_FEATURE};
+        let rig = Rig::new("discard");
+        let says = |features: &[&str]| rig.files.note_features(&rig.node, &features.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(), false);
+        let comes = |conn: u64| {
+            let sent = rig.dials(conn);
+            rig.files.discard_left_staged(&rig.node);
+            sent
+        };
+        let named = |tokens: &[&str]| HubFrame::GitBundleDiscard(GitBundleDiscard { tokens: tokens.iter().map(|t| (*t).to_owned()).collect(), all: false });
+        let give_up = |token: &str| rig.files.discard_staged(&rig.node, vec![token.to_owned()]);
+
+        says(&[GIT_HANDOFF_FEATURE]);
+        let mut sent = comes(1);
+        give_up("gh-old");
+        assert!(sent.try_recv().is_err(), "a node from before it");
+
+        // Updated: told of everything there, once.
+        says(&[GIT_HANDOFF_FEATURE, GIT_BUNDLE_DISCARD_FEATURE]);
+        let mut sent = comes(2);
+        assert_eq!(next(&mut sent).await, HubFrame::GitBundleDiscard(GitBundleDiscard { tokens: vec![], all: true }));
+        give_up("gh-a");
+        assert_eq!(next(&mut sent).await, named(&["gh-a"]));
+        assert!(rig.outbox.take(&rig.node, 2));
+        give_up("gh-b");
+        give_up("gh-c");
+        let mut sent = comes(3);
+        assert_eq!(next(&mut sent).await, named(&["gh-b", "gh-c"]));
+        let mut sent = comes(4);
+        assert!(sent.try_recv().is_err(), "nothing more to say");
+
+        // A sandbox's link away, all else its hello said let go of: owed all
+        // the same, and never told of everything again.
+        assert!(rig.outbox.take(&rig.node, 4));
+        rig.files.forget_node_away(&rig.node);
+        give_up("gh-d");
+        says(&[GIT_HANDOFF_FEATURE, GIT_BUNDLE_DISCARD_FEATURE]);
+        let mut sent = comes(5);
+        assert_eq!(next(&mut sent).await, named(&["gh-d"]));
+        assert!(sent.try_recv().is_err());
+        rig.files.forget_node(&rig.node);
+        assert!(!rig.files.holds(&rig.node));
     }
 
     async fn ended(asked: tokio::task::JoinHandle<Result<NodeFrame, String>>) -> Result<NodeFrame, String> {

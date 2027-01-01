@@ -358,6 +358,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     GIT_FETCH_REFS_FEATURE,
     GIT_CHECKPOINT_BRANCHES_FEATURE,
     GIT_BRIDGE_MULTIPACK_FEATURE,
+    GIT_BUNDLE_DISCARD_FEATURE,
     CROSS_HARNESS_HANDOFF_FEATURE,
     DRAINING_SLOTS_FEATURE,
     crate::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE,
@@ -2765,6 +2766,9 @@ pub enum HubFrame {
     GitBundleStagePiece(GitBundleStagePiece),
     /// A verified handoff fetched into a thread's repository.
     GitBundleApply(GitBundleApply),
+    /// What was staged for a fetch the hub gave up on, removed. Never
+    /// answered. Only to a node that says [`GIT_BUNDLE_DISCARD_FEATURE`].
+    GitBundleDiscard(GitBundleDiscard),
     /// Which local branches and detached worktrees of a thread's repository
     /// hold commits its origin lacks, for a cloud sandbox's checkpoint;
     /// answered by [`NodeFrame::GitCheckpointBranchesResult`] under its id.
@@ -8670,6 +8674,11 @@ pub const GIT_CHECKPOINT_OMITTED_MOST: usize = 256;
 /// alone, and the hub says to update it for more.
 pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
 
+/// `git_bundle_discard`: the node removes what was staged on it for a fetch
+/// the hub gave up on ([`HubFrame::GitBundleDiscard`]). One without it is
+/// sent none, and keeps that until it has waited too long.
+pub const GIT_BUNDLE_DISCARD_FEATURE: &str = "git_bundle_discard";
+
 /// The largest handoff bundle: 1 GiB (1024 MiB), so a commit of large
 /// binaries that no pack makes smaller is still carried. It moves in pieces
 /// of at most [`ATTACHMENT_PIECE_MOST`], as a small one does; a node from
@@ -8845,10 +8854,14 @@ pub struct GitBundleBaseChecked {
     /// [`GIT_HANDOFF_SHALLOW_ROOTS_MOST`].
     #[serde(default)]
     pub shallow_roots: Vec<String>,
-    /// For a full checkout: commits it holds with all their history that
-    /// origin has too (its `refs/remotes/origin/*` tips, where its HEAD
-    /// meets origin's), at most [`GIT_HANDOFF_KNOWN_COMMITS_MOST`]. A bridge
-    /// for it is thinned against one of them, never made shallow.
+    /// Commits it holds with all their history (a shallow checkout, all down
+    /// to `shallow_roots`) that origin has too (its `refs/remotes/origin/*`
+    /// tips, where its HEAD meets origin's), at most
+    /// [`GIT_HANDOFF_KNOWN_COMMITS_MOST`]. A bridge for a full one is thinned
+    /// against them, never made shallow; one for a shallow one leaves out
+    /// what they reach above its boundary. None from a shallow one that
+    /// leaves a boundary commit unsaid or lacks a commit between them and its
+    /// boundary, or whose node is from before it said them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_commits: Vec<String>,
     /// Commits from `GitBundleCheckBase::prerequisites` not held as connected
@@ -8904,6 +8917,21 @@ pub struct GitBundleStaged {
     pub received: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Remove what is staged on the node and will never be used: a fetch given
+/// up before its [`GitBundleApply`] was sent. A token the node holds nothing
+/// under is passed over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitBundleDiscard {
+    /// Each as [`GitBundleStaged::token`] said it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<String>,
+    /// Everything staged before this came, either way (bundles the hub was
+    /// to read too): said once to each node by a hub that just started, as
+    /// whatever the one before it was sending or reading ended with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 /// A file sent with [`GitBundleApply`]: inline (base64) or staged before
@@ -9346,6 +9374,8 @@ mod git_handoff_wire_tests {
                 expected_commit: "d".repeat(40),
                 checkout: false,
             }),
+            HubFrame::GitBundleDiscard(GitBundleDiscard { tokens: vec!["t".into(), "u".into()], all: false }),
+            HubFrame::GitBundleDiscard(GitBundleDiscard { tokens: vec![], all: true }),
         ];
         for order in orders {
             let text = serde_json::to_string(&order).unwrap();
@@ -9375,6 +9405,9 @@ mod git_handoff_wire_tests {
         }
         // A peer from before reads them as frames it passes over.
         assert_eq!(serde_json::from_str::<HubFrame>(r#"{"frame":"git_bundle_frobnicate","id":"x"}"#).unwrap(), HubFrame::Unknown);
+        // A discard that names nothing discards nothing.
+        assert_eq!(serde_json::from_str::<HubFrame>(r#"{"frame":"git_bundle_discard"}"#).unwrap(), HubFrame::GitBundleDiscard(GitBundleDiscard::default()));
+        assert!(WIRE_FEATURES.contains(&GIT_BUNDLE_DISCARD_FEATURE) && known_features().contains(&GIT_BUNDLE_DISCARD_FEATURE));
         // Prerequisites are left out when there are none, and a frame from
         // before them reads as naming none and checking none.
         let mut plain = serde_json::to_value(HubFrame::GitBundleCheckBase(GitBundleCheckBase { id: "g3".into(), thread: ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), folder: None, base_commit: "a".repeat(40), prerequisites: vec![] })).unwrap();

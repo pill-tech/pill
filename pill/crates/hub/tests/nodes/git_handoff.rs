@@ -51,7 +51,7 @@ use base64::Engine as _;
 use common::*;
 use pill_git_handoff::{unique_name, ApplyRequest, BridgeFiles, BridgePackFile, ExportRequest, Git};
 use pill_proto::wire::{
-    Carries, ForgeFrame, GitBundleApplied, GitBundleBaseChecked, GitBundleExported, GitBundlePiece, GitBundleStaged, GitPayload, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE,
+    Carries, ForgeFrame, GitBundleApplied, GitBundleBaseChecked, GitBundleExported, GitBundlePiece, GitBundleStaged, GitPayload, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, GIT_BUNDLE_DISCARD_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE,
     GIT_HANDOFF_INLINE_MOST,
 };
 use pill_proto::ThreadId;
@@ -552,6 +552,30 @@ async fn launch_on(scratch: &Scratch, features: &[&str]) -> (HubProcess, Client,
     let stand = node_saying(&hub, "the laptop", features).await;
     let (project, _) = client.project_with("Launch", json!({ "harness": "claude-code" }));
     (hub, client, stand, project)
+}
+
+/// A hub that starts has each machine that takes it remove whatever the hub
+/// before it left staged there, once: never again as the machine dials back,
+/// when a fetch of this hub's may be under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_just_started_has_a_machine_remove_what_the_last_one_left_staged() {
+    let scratch = Scratch::new("git-handoff-left-staged");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let (id, key) = hub.pair("the laptop");
+    let features = ["thread_entry", GIT_HANDOFF_FEATURE, GIT_BUNDLE_DISCARD_FEATURE];
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let Greeted::Welcomed(mut stand, _) = StandIn::hello_carrying(&hub.address(), &id, &key, None, false, &features, None, Carries::default()).await else { panic!("welcomed") };
+        let mut discards = 0;
+        while let Ok(frame) = stand.next(Duration::from_secs(2)).await {
+            if let HubFrame::GitBundleDiscard(order) = frame {
+                assert!(order.all && order.tokens.is_empty(), "{order:?}");
+                discards += 1;
+            }
+        }
+        told.push(discards);
+    }
+    assert_eq!(told, [1, 0]);
 }
 
 /// A push that passed the gate is next told it has no such handoff: no

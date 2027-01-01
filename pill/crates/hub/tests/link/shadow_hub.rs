@@ -43,6 +43,18 @@ fn package(dir: &Path) -> PathBuf {
     to
 }
 
+/// What a hub that stopped midway leaves in `data` of a transfer: a key's
+/// folder just made, and a file from hours ago.
+fn leave_a_transfer(data: &Path) -> [PathBuf; 2] {
+    let (key, old) = (data.join("git-handoffs/cache/prj_a/.pill-askpass-left/key"), data.join("git-handoffs/tmp/fetch-left"));
+    for file in [&key, &old] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 60 * 60)).unwrap();
+    [key, old]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shadow_hub_opens_the_record_and_starts_no_channel_routine_relay_listener_or_sweep() {
     let scratch = Scratch::new("shadow-hub");
@@ -106,6 +118,8 @@ async fn a_shadow_hub_opens_the_record_and_starts_no_channel_routine_relay_liste
     }
 
     leave_retired();
+    // As the live hub's are while a transfer of its own is under way.
+    let transfer = leave_a_transfer(&data);
 
     // The shadow, on the same folder.
     let mut config = Config::at(&data);
@@ -130,6 +144,6 @@ async fn a_shadow_hub_opens_the_record_and_starts_no_channel_routine_relay_liste
         assert!(!data.join(file).exists(), "{file}: a shadow listens for nothing");
     }
     assert!(!shadow.config.socket.exists(), "a shadow takes no commands on a socket");
-    assert!(retired.exists(), "a shadow changes no file of the folder");
+    assert!(retired.exists() && transfer.iter().all(|file| file.exists()), "a shadow changes no file of the folder");
     shadow.stop().await;
 }

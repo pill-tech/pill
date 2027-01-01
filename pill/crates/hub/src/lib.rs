@@ -1275,6 +1275,14 @@ impl Hub {
         // And a sandbox's folder is asked of through them before it sleeps
         // or is let go, so its unpublished commits are kept on the hub.
         sandbox_links.set_files(files.clone());
+        // What a stopped hub left of its branch transfers (a key's folder, a
+        // bridge's packs) goes, however new, before a sandbox is reached, a
+        // job reattached to, a turn run or a screen let in: any of them may
+        // start a transfer, which this would take for one of those. Never on
+        // a copy a move left, nor a shadow, whose files are never changed.
+        if !shadow && !record.is_demoted() {
+            upkeep::handoffs_left_cleared(config.data.clone()).await;
+        }
         // The jobs a stopped hub left: a sandbox job whose command it
         // started reattached to in its sandbox and going on, every other one
         // failed, and the sandboxes they made and no job runs in destroyed.
@@ -1943,8 +1951,13 @@ impl Hub {
             tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), fleet.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
         }
         // Branch handoffs kept past their 14 days, and what a transfer left
-        // on the way, swept.
-        tasks.push(upkeep::handoffs_sweeping(config.data.clone(), clock.clone()));
+        // on the way, swept: here alone, never from a copy's or the live
+        // hub's folder.
+        if runs_here {
+            let sweeping = upkeep::handoffs_sweeping(config.data.clone(), clock.clone());
+            stop_on_demotion.push(sweeping.abort_handle());
+            tasks.push(sweeping);
+        }
 
         // The channel plugins: their host over the record's channels, and
         // the one address their webhooks are posted to.

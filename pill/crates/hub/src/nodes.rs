@@ -4446,6 +4446,8 @@ impl Inner {
                 // A sandbox's terminals as a machine's: its viewers hear it
                 // is back.
                 self.files.terminals().node_up(&link, &hello.features);
+                // And what staged on it will never be used, as a node's.
+                self.files.discard_left_staged(&link);
             }
             present
         };
@@ -5399,12 +5401,15 @@ impl Inner {
 
     /// A node's welcome let in: whose it was noted to be with its line is
     /// what a later one turned away puts back. Not once another connection
-    /// has taken its place, whose own welcome says it.
+    /// has taken its place, whose own welcome says it. Only now is it told
+    /// what staged on it will never be used
+    /// ([`crate::files::Files::discard_left_staged`]).
     fn let_in(&self, node: &NodeId, conn: u64) {
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.outbox.connection(node) != Some(conn) {
             return;
         }
+        self.files.discard_left_staged(node);
         let mark = self.files.managed_mark(node);
         let mut let_in = self.managed_let_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match mark {
@@ -5444,7 +5449,8 @@ impl Inner {
     /// since, the machines and MCP servers it used let go of it, the runner
     /// hears it is down, and what is kept of it by its id goes: its gate on
     /// reads, whether it takes the hub's skills, and what its files noted of
-    /// it, whose it is too ([`crate::files::Files::forget_node`]). A link is
+    /// it, whose it is too ([`crate::files::Files::forget_node`]; but for
+    /// what it is still to remove, while its sandbox is the hub's). A link is
     /// named anew for every sandbox, so each one ever served would leave its
     /// entries behind otherwise. One that dialled back at once has said all
     /// of it anew in its hello, and keeps it.
@@ -5485,7 +5491,12 @@ impl Inner {
         self.note_hub_skills(link, &[]);
         self.settings.note_spotlight(link, false);
         self.oauth_capture_gone(link);
-        self.files.forget_node(link);
+        // One still the hub's may dial back under the same id.
+        if bound {
+            self.files.forget_node_away(link);
+        } else {
+            self.files.forget_node(link);
+        }
         if self.links_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link) {
             let _ = self.runner.send(Msg::NodeDown { node: link.clone(), at: now });
         }
@@ -10851,6 +10862,79 @@ mod silent_cut_tests {
         assert_eq!(said_up_down(&mut world, &node), (0, 0), "never said up last");
         listening.abort();
         world.end().await;
+    }
+
+    /// What `id` was told to remove of what is staged on it, up to now.
+    async fn discards_heard<S>(world: &World, id: &NodeId, socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Vec<serde_json::Value>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        frames_heard(world, id, socket).await.into_iter().filter(|frame| frame["frame"] == "git_bundle_discard").collect()
+    }
+
+    /// A sandbox's link is told once to remove all an earlier hub left staged
+    /// on it: never again as it dials back, when what is staged there is of
+    /// fetches still under way, but then of those given up while it was away.
+    /// Let go for good, nothing of that is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_link_that_dials_back_is_told_only_of_what_was_given_up_meanwhile() {
+        let world = World::start("link-discards").await;
+        let inner = world.nodes.inner.clone();
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(1);
+        inner.outbox.register_sandbox(&link, ids.id(1), "sb".into(), ids.id(1));
+        let says = [pill_proto::wire::GIT_HANDOFF_FEATURE, pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE];
+        let (mut sandbox, mut serving) = sandbox_saying(&world, &link, &says).await;
+        assert_eq!(discards_heard(&world, &link, &mut sandbox).await, [serde_json::json!({ "frame": "git_bundle_discard", "all": true })]);
+        for given_up in [None, Some("gh-a"), Some("gh-b")] {
+            drop(sandbox);
+            over(serving).await;
+            inner.files.discard_staged(&link, given_up.iter().map(|token| (*token).to_owned()).collect());
+            (sandbox, serving) = sandbox_saying(&world, &link, &says).await;
+            let told: Vec<_> = given_up.iter().map(|token| serde_json::json!({ "frame": "git_bundle_discard", "tokens": [token] })).collect();
+            assert_eq!(discards_heard(&world, &link, &mut sandbox).await, told);
+        }
+        drop(sandbox);
+        over(serving).await;
+        assert!(inner.files.holds(&link), "it may dial back yet");
+        world.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+        assert!(!inner.files.holds(&link), "let go for good");
+        world.end().await;
+    }
+
+    /// A node turned away once its line was put, revoked or as the hub moved,
+    /// is never told to remove what is staged on it, which may be another
+    /// hub's by then; and nothing is kept of its having been.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_turned_away_is_never_told_to_remove_what_is_staged_on_it() {
+        for moved in [false, true] {
+            let world = World::start(&format!("discard-turned-away-{moved}")).await;
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+            let (reached, go) = inner.outbox.pause_at(BEFORE_PUT);
+            let says = [pill_proto::wire::GIT_HANDOFF_FEATURE, pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE];
+            let mut socket = dial_saying(address, &node, "0.1.0", &says, false).await;
+            paused(&reached).await;
+            if moved {
+                world.nodes.hub_moved();
+            } else {
+                super::door_tests::revoke(&world.hub.record, &world.owner, &node).await;
+            }
+            go.notify_one();
+            let mut told = Vec::new();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), socket.next()).await.expect("its line ends") {
+                    Some(Ok(Message::Text(text))) => told.push(serde_json::from_str::<serde_json::Value>(&text).unwrap()["frame"].as_str().unwrap().to_owned()),
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+            assert!(told.iter().any(|frame| frame == "welcome") && !told.iter().any(|frame| frame == "git_bundle_discard"), "moved {moved}: {told:?}");
+            until_open(&world, 0).await;
+            assert!(!inner.files.holds(&node), "moved {moved}");
+            listening.abort();
+            world.end().await;
+        }
     }
 
     /// A sandbox's link that dials back before its old connection's end is

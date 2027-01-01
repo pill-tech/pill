@@ -27,10 +27,13 @@
 //! bundled as a publish is: nothing in the repository is written for it.
 //!
 //! Bundles and pieces wait in `<data>/git-handoffs/` (this user's alone),
-//! each removed once used, and any left behind (a hub that went away
-//! mid-way) after [`STAGED_TTL`].
+//! each removed once used. What a fetch the hub gave up on left is removed
+//! as the hub says so ([`pill_proto::wire::GitBundleDiscard`]: that fetch's
+//! own, or, from a hub that just started, all there was), and anything still
+//! left behind after [`STAGED_TTL`]. All that is staged at once is held to
+//! [`STAGED_BYTES_MOST`] and [`STAGED_FILES_MOST`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -40,7 +43,7 @@ use base64::Engine as _;
 use pill_git_confine::Folder;
 use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, BridgePackFile, ExportRequest, Git};
 use pill_proto::wire::{
-    GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
+    GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleDiscard, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
     check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST,
 };
 use pill_proto::ThreadId;
@@ -56,6 +59,17 @@ pub const MAX_LOCAL_ORIGIN_HOPS: usize = 4;
 /// or a piece of it last read, [`read_piece`]): a bridge's first pack waits
 /// for all the others, up to 1 GiB over a slow link.
 pub const STAGED_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// The most bytes staged at once for every fetch on this node together: two
+/// of the largest (a whole bridge of 1 GiB and a bundle of 1 GiB beside it)
+/// and 2 GiB for more.
+pub const STAGED_BYTES_MOST: u64 = 6 << 30;
+/// The most files staged at once.
+pub const STAGED_FILES_MOST: usize = 256;
+
+/// How much older than a discard of everything a file must be to go with it:
+/// a file's time may read a little behind the clock.
+const DISCARD_SLACK: Duration = Duration::from_secs(1);
 
 /// How often an order sweeps what was staged, at most: a large bundle comes
 /// in a thousand orders or more, a piece each.
@@ -76,14 +90,28 @@ fn sweep_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
 
 /// Whether a frame is a handoff's: taken by [`take`].
 pub fn is_order(frame: &HubFrame) -> bool {
-    matches!(frame, HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_))
+    matches!(frame, HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitBundleDiscard(_) | HubFrame::GitCheckpointBranches(_))
 }
 
-/// Does a handoff's order off the line, answered by its own frame.
+/// Does a handoff's order off the line, answered by its own frame (a discard
+/// by none).
 pub fn take(node: &Arc<Node>, frame: HubFrame) {
+    if let HubFrame::GitBundleDiscard(order) = frame {
+        // As it came: what is staged after it is never taken for what was
+        // there before.
+        let (dir, came) = (staging_dir(node), SystemTime::now());
+        drop(tokio::task::spawn_blocking(move || discard(&dir, &order, came)));
+        return;
+    }
+    // From here, before a discard that comes after it is looked at.
+    let pinned = match &frame {
+        HubFrame::GitBundleApply(order) => Some(Pinned::by(&staging_dir(node), order)),
+        _ => None,
+    };
     let node = node.clone();
     tokio::spawn(async move {
         let answer = answer(&node, frame).await;
+        drop(pinned);
         if let Some(answer) = answer {
             node.link.send(answer);
         }
@@ -976,6 +1004,71 @@ pub fn check_target(git: &Git, target: &FetchTarget, base_commit: &str, prerequi
     Ok(pill_git_handoff::BaseCheck { has_base: false, head_commit: None, is_shallow: true, shallow_roots: Vec::new(), known_commits: Vec::new(), missing_prerequisites: wanted, origin_url: None, root_dir: path.to_string_lossy().into_owned() })
 }
 
+/// The staged files applies under way read, and how many do: an apply
+/// outlives the hub that asked for it, and removes them itself as it ends.
+static PINNED: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+/// Keeps what was staged for an apply from [`discard`] until this goes.
+struct Pinned(Vec<PathBuf>);
+
+impl Pinned {
+    fn by(dir: &Path, order: &GitBundleApply) -> Pinned {
+        let paths = staged_for(dir, order);
+        let mut pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in &paths {
+            *pinned.entry(path.clone()).or_default() += 1;
+        }
+        Pinned(paths)
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        let mut pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in &self.0 {
+            if let Some(by) = pinned.get_mut(path) {
+                *by -= 1;
+                if *by == 0 {
+                    pinned.remove(path);
+                }
+            }
+        }
+    }
+}
+
+/// Removes what `order`, which came at `came`, says will never be used, but
+/// what an apply under way still reads.
+pub fn discard(dir: &Path, order: &GitBundleDiscard, came: SystemTime) {
+    let remove = |path: &Path| {
+        // Held over the removal: an apply that comes now finds the file gone,
+        // or has it kept.
+        let pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !pinned.contains_key(path) {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    for path in order.tokens.iter().filter_map(|token| staged(dir, token, "in").ok()) {
+        remove(&path);
+    }
+    if !order.all {
+        return;
+    }
+    let before = came.checked_sub(DISCARD_SLACK).unwrap_or(came);
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let ours = ["in-", "out-"].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix));
+        if ours && entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at <= before) {
+            remove(&entry.path());
+        }
+    }
+}
+
+/// The bytes and files staged in `dir` for fetches now.
+fn staged_now(dir: &Path) -> (u64, usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return (0, 0) };
+    entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("in-")).fold((0, 0), |(bytes, files), entry| (bytes.saturating_add(entry.metadata().map_or(0, |meta| meta.len())), files + 1))
+}
+
 /// The most a staged file of `kind` may hold.
 fn stage_most(kind: GitStageKind) -> u64 {
     match kind {
@@ -986,11 +1079,21 @@ fn stage_most(kind: GitStageKind) -> u64 {
 
 /// Appends one piece to a staged file, at the offset it left off.
 pub fn stage_in(dir: &Path, order: &GitBundleStagePiece) -> Result<GitBundleStaged, String> {
+    stage_within(dir, order, STAGED_BYTES_MOST, STAGED_FILES_MOST)
+}
+
+/// [`stage_in`], with all that is staged in `dir` held to `bytes_most` and
+/// `files_most`.
+fn stage_within(dir: &Path, order: &GitBundleStagePiece, bytes_most: u64, files_most: usize) -> Result<GitBundleStaged, String> {
+    /// Held from the count to the write: pieces that come at once never
+    /// pass the most between them.
+    static STAGING: Mutex<()> = Mutex::new(());
     let bytes = base64::engine::general_purpose::STANDARD.decode(order.base64.trim()).map_err(|_| "a piece's bytes are base64".to_owned())?;
     if bytes.len() as u64 > ATTACHMENT_PIECE_MOST {
         return Err(format!("a piece holds at most {} bytes", ATTACHMENT_PIECE_MOST));
     }
     pill_git_handoff::private_dir(dir)?;
+    let _staging = STAGING.lock().unwrap_or_else(PoisonError::into_inner);
     let (token, path) = match &order.token {
         Some(token) => (token.clone(), staged(dir, token, "in")?),
         None => {
@@ -1010,6 +1113,14 @@ pub fn stage_in(dir: &Path, order: &GitBundleStagePiece) -> Result<GitBundleStag
     if have + bytes.len() as u64 > stage_most(order.kind) {
         let _ = std::fs::remove_file(&path);
         return Err(format!("a staged file holds at most {} MiB", stage_most(order.kind) >> 20));
+    }
+    let (all, files) = staged_now(dir);
+    if all.saturating_add(bytes.len() as u64) > bytes_most || (order.token.is_none() && files >= files_most) {
+        // The fetch ends here: what it staged in this file is no use.
+        if order.token.is_some() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Err(format!("this machine holds {} MiB in {files} files for fetches under way, and keeps at most {} MiB in {files_most}: fetch again once they are done", all.div_ceil(1 << 20), bytes_most >> 20));
     }
     let mut open = std::fs::OpenOptions::new();
     open.append(true).create(order.token.is_none());
@@ -1128,14 +1239,17 @@ fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, l
     done
 }
 
+/// Every file staged for `order`, there or not.
+fn staged_for(dir: &Path, order: &GitBundleApply) -> Vec<PathBuf> {
+    let packs = order.bridge.iter().flat_map(|bridge| std::iter::once(&bridge.pack).chain(&bridge.extra_packs));
+    std::iter::once(&order.bundle).chain(packs).filter_map(|payload| staged(dir, payload.token.as_deref()?, "in").ok()).collect()
+}
+
 /// Removes every file staged for `order`, whether or not it got as far as
 /// opening it.
 fn drop_staged(dir: &Path, order: &GitBundleApply) {
-    let packs = order.bridge.iter().flat_map(|bridge| std::iter::once(&bridge.pack).chain(&bridge.extra_packs));
-    for token in std::iter::once(&order.bundle).chain(packs).filter_map(|payload| payload.token.as_deref()) {
-        if let Ok(path) = staged(dir, token, "in") {
-            let _ = std::fs::remove_file(path);
-        }
+    for path in staged_for(dir, order) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1511,6 +1625,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What is staged for every fetch together is held to a most, in bytes and
+    /// in files; the piece past it ends its own fetch's file, no other's.
+    #[test]
+    fn all_that_is_staged_at_once_is_held_to_a_most() {
+        let dir = tmp("stage-all");
+        let piece = |token: Option<&str>, offset: u64, n: usize| GitBundleStagePiece {
+            id: "s".into(),
+            thread: thread(),
+            kind: GitStageKind::BridgePack,
+            token: token.map(str::to_owned),
+            offset,
+            base64: base64::engine::general_purpose::STANDARD.encode(vec![7u8; n]),
+        };
+        let staged_files = || std::fs::read_dir(&dir).unwrap().count();
+        let first = stage_within(&dir, &piece(None, 0, 600), 1000, 8).unwrap().token.unwrap();
+        let second = stage_within(&dir, &piece(None, 0, 300), 1000, 8).unwrap().token.unwrap();
+        let why = stage_within(&dir, &piece(Some(&second), 300, 101), 1000, 8).unwrap_err();
+        assert!(why.contains("fetch again"), "{why}");
+        assert_eq!(staged_files(), 1, "the one refused is not kept");
+        // To the last byte, and the first goes on.
+        assert_eq!(stage_within(&dir, &piece(Some(&first), 600, 400), 1000, 8).unwrap().received, 1000);
+        assert!(stage_within(&dir, &piece(None, 0, 1), 1000, 8).is_err());
+        assert_eq!(staged_files(), 1, "nothing made for a first piece refused");
+        // In files: a new one is refused, one begun is not.
+        assert!(stage_within(&dir, &piece(None, 0, 1), 1 << 20, 1).unwrap_err().contains("in 1 files"));
+        assert_eq!(stage_within(&dir, &piece(Some(&first), 1000, 1), 1 << 20, 1).unwrap().received, 1001);
+        // What the hub is to read is not counted.
+        std::fs::write(staged(&dir, &unique_name("gh-"), "out").unwrap(), vec![0u8; 4096]).unwrap();
+        assert_eq!(staged_now(&dir), (1001, 1));
+        // Two of the largest fetches fit at once, with room for more.
+        const { assert!(STAGED_BYTES_MOST > 2 * (pill_proto::wire::GIT_HANDOFF_BRIDGE_TOTAL_MOST + GIT_HANDOFF_BUNDLE_MOST)) };
+        const { assert!(STAGED_FILES_MOST >= 2 * (GIT_HANDOFF_BRIDGE_PACKS_MOST + 1)) };
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A discard removes what it names and nothing else; one of everything,
+    /// what was staged either way before it came, never what came after.
+    #[test]
+    fn a_discard_removes_what_it_names_or_all_that_came_before_it() {
+        let dir = tmp("discard");
+        let now = SystemTime::now();
+        let file = |kind: &str, age: Duration| {
+            let token = unique_name("gh-");
+            let path = staged(&dir, &token, kind).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(now - age).unwrap();
+            (token, path)
+        };
+        let minute = Duration::from_secs(60);
+        let (given_up, gone) = file("in", minute);
+        let (_, kept) = file("in", minute);
+        let outside = dir.join("inline-x");
+        std::fs::write(&outside, "x").unwrap();
+        discard(&dir, &GitBundleDiscard { tokens: vec![given_up, unique_name("gh-"), "../inline-x".into()], all: false }, now);
+        assert!(!gone.exists() && kept.exists() && outside.exists());
+        discard(&dir, &GitBundleDiscard::default(), now);
+        assert!(kept.exists(), "one that names nothing removes nothing");
+        let (_, unread) = file("out", minute);
+        let (_, after) = file("in", Duration::ZERO);
+        discard(&dir, &GitBundleDiscard { tokens: vec![], all: true }, now);
+        assert!(!kept.exists() && !unread.exists() && after.exists() && outside.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A bridge of several staged packs is installed whole, in order; one
     /// refused, for a pack changed on the way or more packs than a bridge
     /// has, touches no repository. Nothing staged is kept either way.
@@ -1594,8 +1772,27 @@ mod tests {
         drop_staged(&dir, &many);
         assert_eq!((kept(), untouched()), (0, true));
 
-        let applied = apply_to(&dir, &own, &empty, true, &order()).unwrap();
+        // A hub that starts anew while it is under way has everything staged
+        // before removed: never what it reads, nor by name.
+        let (under_way, beside) = (order(), stage(&out));
+        let all = |dir: &Path, tokens: Vec<String>| discard(dir, &GitBundleDiscard { tokens, all: true }, SystemTime::now() + Duration::from_secs(60));
+        let pinned = Pinned::by(&dir, &under_way);
+        let again = Pinned::by(&dir, &under_way);
+        drop(again);
+        let git = git().within(&own);
+        let applied = apply_with(&git, &dir, true, &under_way, || {
+            all(&dir, under_way.bundle.token.iter().cloned().collect());
+            assert!(!staged(&dir, &beside, "in").unwrap().exists(), "one no fetch reads goes");
+            assert_eq!(kept(), 1 + plan.packs.len());
+            land(&git, &own, &empty, false)
+        })
+        .unwrap();
         assert_eq!((applied.bridged, applied.commit.as_str(), kept()), (true, c1.as_str(), 0));
+        drop(pinned);
+        let over = order();
+        drop(Pinned::by(&dir, &over));
+        all(&dir, vec![]);
+        assert_eq!(kept(), 0, "kept no longer than it is under way");
         let repo = own.join("empty");
         sh(&repo, &["fsck", "--full", "--no-progress"]);
         assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{b0}..{c1}")]), "b");

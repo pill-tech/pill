@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pill_proto::wire::{GitBundlePiece, GitBundleStaged};
 
@@ -573,8 +573,10 @@ async fn more_than_a_mebibyte_is_read_and_sent_in_pieces_of_at_most_one() {
     read_pieces(|order| node.answer(order), "gh-token", body.len() as u64, &out).await.unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), body);
     assert_eq!(node.asked.load(Ordering::Relaxed), 3);
-    // Sent back in pieces, staged in order, with its digest.
-    let payload = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &out).await.unwrap();
+    // Sent back in pieces, staged in order, with the digest it is known by.
+    let (digest, mut tokens) = (sha256_file(&out).unwrap(), Vec::new());
+    let payload = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &out, &digest, &mut tokens).await.unwrap();
+    assert_eq!(tokens, ["gh-token"], "named once, as soon as it was said");
     assert_eq!(*node.staged.lock().unwrap(), body);
     assert_eq!((payload.base64.as_deref(), payload.token.as_deref()), (None, Some("gh-token")));
     assert_eq!(payload.sha256, sha256_file(&out).unwrap());
@@ -582,7 +584,8 @@ async fn more_than_a_mebibyte_is_read_and_sent_in_pieces_of_at_most_one() {
     let small = tmp.0.join("small.bundle");
     std::fs::write(&small, b"tiny").unwrap();
     let before = node.asked.load(Ordering::Relaxed);
-    let inline = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &small).await.unwrap();
+    let inline = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &small, &digest, &mut tokens).await.unwrap();
+    assert_eq!(tokens.len(), 1, "nothing staged for it");
     assert_eq!(inline.base64.as_deref(), Some("dGlueQ=="));
     assert_eq!(node.asked.load(Ordering::Relaxed), before);
     // A bundle that changes size while read is refused.
@@ -6675,7 +6678,6 @@ const REFUSED_NOTES: [&str; 6] = [
 #[tokio::test(start_paused = true)]
 async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away() {
     use crate::keys::{Kek, Keys};
-    use std::sync::atomic::AtomicBool;
     let tmp = Tmp::new();
     let keys = Arc::new(Keys::open_with_key(&tmp.0.join("keys.db"), &tmp.0.join("local.key"), Kek::random().unwrap()).unwrap());
     let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -10238,19 +10240,302 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     assert!(sent().is_empty() && engine.staged.lock().unwrap().is_empty(), "nothing sent");
     assert_eq!(left(), 0);
 
+    // S1 and S2, which each took above, are not sent again.
     let got = git_fetch_with(&flow(&ta, true, 4), &json!({}), false, true).await.unwrap();
     // M0, M1 and M2 alone: S1 and S2 came with its first fetch, and are not sent again.
     assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got["bridged_packs"].as_u64()), (Some(tip.as_str()), Some(3), Some(3)), "{got}");
     assert!(got.get("warning").is_none(), "{got}");
     assert_eq!(sh(&a, &["merge-base", "HEAD", "refs/remotes/origin/main"]), b0);
     let got = fetch_with(&flow(&tb, true, 5), &json!({ "handoff": "gho_late" })).await.unwrap();
-    assert_eq!((got["commit"].as_str(), got["bridged_packs"].as_u64()), (Some(late.as_str()), Some(4)), "{got}");
+    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got["bridged_packs"].as_u64()), (Some(late.as_str()), Some(4), Some(4)), "M0 to M3: {got}");
     assert_eq!(sh(&b, &["merge-base", "HEAD", &late]), b0);
     assert_eq!(sent(), [3, 4]);
     for repo in [&a, &b] {
         sh(repo, &["fsck", "--full", "--no-progress"]);
     }
     assert_eq!(left(), 0);
+}
+
+/// An [`EngineNode`] that stops answering at its `left`th piece staged from
+/// now (`hangs`: it never says so), and removes what it is told to discard.
+struct CutShortNode<'n> {
+    node: &'n EngineNode,
+    left: AtomicUsize,
+    hangs: bool,
+    hung: tokio::sync::Notify,
+    discarded: Mutex<Vec<String>>,
+}
+
+impl NodeLink for CutShortNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        if matches!(order, HubFrame::GitBundleStagePiece(_)) && self.left.fetch_sub(1, Ordering::Relaxed) == 1 {
+            return Box::pin(async move {
+                if self.hangs {
+                    self.hung.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Err("the machine did not answer in time".to_owned())
+            });
+        }
+        self.node.ask(order)
+    }
+
+    fn discard(&self, tokens: Vec<String>) {
+        let mut staged = self.node.staged.lock().unwrap();
+        for token in &tokens {
+            assert!(staged.remove(token).is_some(), "only what was staged, each once");
+        }
+        self.discarded.lock().unwrap().extend(tokens);
+    }
+}
+
+/// A fetch that ends before the machine is told to take what was staged for
+/// it (refused midway, or its caller gone) has the machine remove it all;
+/// one that lands discards nothing.
+#[tokio::test]
+async fn what_a_fetch_given_up_on_staged_is_discarded() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    bridge_split_at(&file_url(&bare), 1 << 20);
+    for n in 0..4usize {
+        std::fs::write(dev.join(format!("clip{n}.bin")), &noise((n + 1) * (700 << 10))[n * (700 << 10)..]).unwrap();
+        sh(&dev, &["add", "."]);
+        sh(&dev, &["commit", "-q", "-m", &format!("M{n}")]);
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let tip = sh(&dev, &["rev-parse", "HEAD"]);
+
+    let thread = thread_n(67);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let cut_short = |left: usize, hangs: bool| CutShortNode { node: &engine, left: AtomicUsize::new(left), hangs, hung: tokio::sync::Notify::new(), discarded: Mutex::default() };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let args = json!({});
+    let left = || std::fs::read_dir(store.scratch().unwrap()).unwrap().count();
+
+    // Three packs, then the commit itself: failed at the last of the four,
+    // and at the first, which staged nothing.
+    for (at, staged) in [(4, 3), (2, 1), (1, 0)] {
+        let node = cut_short(at, false);
+        let why = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &args, false, true).await.unwrap_err();
+        assert!(why.contains("did not answer"), "{why}");
+        assert_eq!(node.discarded.lock().unwrap().len(), staged, "failed at piece {at}");
+        assert!(engine.staged.lock().unwrap().is_empty());
+        assert_eq!(left(), 0);
+    }
+    // Its caller gone while a piece was on its way.
+    let node = cut_short(3, true);
+    {
+        let flow = project_flow(&store, &project, &origin, &node, &thread, false, 1);
+        tokio::select! {
+            done = git_fetch_with(&flow, &args, false, true) => panic!("it ended: {done:?}"),
+            () = node.hung.notified() => {}
+        }
+    }
+    assert_eq!(node.discarded.lock().unwrap().len(), 2);
+    assert!(engine.staged.lock().unwrap().is_empty());
+    // And one that lands.
+    let node = cut_short(usize::MAX, false);
+    let got = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &args, false, true).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["bridged_packs"].as_u64()), (Some(tip.as_str()), Some(3)), "{got}");
+    assert!(node.discarded.lock().unwrap().is_empty() && engine.staged.lock().unwrap().is_empty());
+
+    // No room on the hub to split one in: refused saying so, each time, with
+    // nothing sent or left.
+    let b = tmp.0.join("work/b");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &file_url(&bare), b.to_str().unwrap()]);
+    std::fs::write(dev.join("big.bin"), noise(3 << 20)).unwrap();
+    sh(&dev, &["add", "."]);
+    sh(&dev, &["commit", "-q", "-m", "big"]);
+    commit(&dev, "after.txt", "after\n", "after");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), b)]), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store { room: ScratchRoom::of(2 << 20, Duration::ZERO), ..Store::open(&tmp.0.join("small-hub")).unwrap() });
+    for _ in 0..2 {
+        let why = git_fetch_with(&project_flow(&store, &project, &origin, &engine, &thread, false, 1), &args, false, true).await.unwrap_err();
+        assert!(why.starts_with(NO_SCRATCH_ROOM) && why.contains("fetch again in a few minutes"), "{why}");
+        assert!(engine.staged.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0);
+    }
+}
+
+/// Room for a bridge being split is what the hub's copies leave of the most
+/// they may take, and what others being split asked for; one waits for it,
+/// for a while.
+#[test]
+fn bridges_being_split_are_held_to_what_the_hubs_copies_leave() {
+    let (tmp, on) = (Tmp::new(), AtomicBool::new(false));
+    let dir = tmp.0.join("tmp");
+    std::fs::create_dir_all(dir.join("bridge-packs-x/split")).unwrap();
+    std::fs::write(dir.join("fetch-x"), vec![0u8; 300]).unwrap();
+    std::fs::write(dir.join("bridge-packs-x/split/p-1.pack"), vec![0u8; 300]).unwrap();
+    assert_eq!(bytes_in(&dir), 600);
+    let room = ScratchRoom::of(1000, Duration::ZERO);
+    let held = room.take(&dir, 300, &on).unwrap();
+    assert!(room.take(&dir, 101, &on).err().unwrap().starts_with(NO_SCRATCH_ROOM));
+    drop(room.take(&dir, 100, &on).unwrap());
+    drop(held);
+    drop(room.take(&dir, 400, &on).unwrap());
+    // One that may take more than there ever is has all of it, alone.
+    assert!(room.take(&dir, 5000, &on).is_err());
+    std::fs::remove_dir_all(dir.join("bridge-packs-x")).unwrap();
+    std::fs::remove_file(dir.join("fetch-x")).unwrap();
+    drop(room.take(&dir, 5000, &on).unwrap());
+
+    // Waited for: another split done, or a file gone.
+    let room = ScratchRoom::of(1000, Duration::from_secs(30));
+    std::fs::write(dir.join("fetch-y"), vec![0u8; 500]).unwrap();
+    let held = room.take(&dir, 500, &on).unwrap();
+    let waits = {
+        let (room, dir) = (room.clone(), dir.clone());
+        std::thread::spawn(move || room.take(&dir, 1000, &AtomicBool::new(false)).map(drop))
+    };
+    drop(held);
+    std::fs::remove_file(dir.join("fetch-y")).unwrap();
+    waits.join().unwrap().unwrap();
+}
+
+/// A fetch given up while its bridge waits for room is over at once: nothing
+/// is written for it, and nothing is left. Work that goes on past whoever
+/// asked for it keeps its lock and its folder until it ends.
+#[tokio::test]
+async fn a_bridge_given_up_ends_its_wait_and_keeps_its_lock_until_its_work_is_over() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    bridge_split_at(&file_url(&bare), 1 << 20);
+    for n in 0..4usize {
+        std::fs::write(dev.join(format!("clip{n}.bin")), &noise((n + 1) * (700 << 10))[n * (700 << 10)..]).unwrap();
+        sh(&dev, &["add", "."]);
+        sh(&dev, &["commit", "-q", "-m", &format!("M{n}")]);
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let thread = thread_n(69);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a)]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let room = ScratchRoom::of(2 << 20, Duration::from_secs(600));
+    let store = Arc::new(Store { room: room.clone(), ..Store::open(&tmp.0.join("hub")).unwrap() });
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let lock = cache_lock(&store.cache_path(project.as_str(), &file_url(&bare)));
+    {
+        let (flow, args) = (project_flow(&store, &project, &origin, &engine, &thread, false, 1), json!({}));
+        tokio::select! {
+            done = git_fetch_with(&flow, &args, false, true) => panic!("it ended: {done:?}"),
+            // Looked at before the fetch is given up, which lets it go.
+            () = async {
+                room.waits.notified().await;
+                assert!(lock.try_lock().is_err(), "held while it waits");
+            } => {}
+        }
+    }
+    drop(tokio::time::timeout(Duration::from_secs(20), lock.lock()).await.expect("its wait is over with it"));
+    assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0);
+    // One look: a second while the first is held would wait for ever.
+    let (bytes, done) = {
+        let asked = room.asked();
+        (asked.bytes, asked.done)
+    };
+    assert_eq!((bytes, done), (0, 0));
+
+    let packs = tmp.0.join("packs");
+    let (go, told) = std::sync::mpsc::channel::<()>();
+    let work = {
+        let packs = packs.clone();
+        move || {
+            told.recv().unwrap();
+            std::fs::create_dir_all(packs.join("split")).map_err(|e| e.to_string())
+        }
+    };
+    let held = (RemovedDir(packs.clone()), lock.clone().lock_owned().await);
+    assert!(tokio::time::timeout(Duration::from_millis(50), blocking_with(held, work)).await.is_err(), "given up midway");
+    assert!(lock.try_lock().is_err(), "its work goes on");
+    go.send(()).unwrap();
+    drop(tokio::time::timeout(Duration::from_secs(20), lock.lock()).await.expect("let go as its work ends"));
+    assert!(!packs.exists(), "what it wrote goes with it");
+}
+
+/// Nor does a fetch given up while its commit is brought from origin: the
+/// cache stays locked until git is done in it, and the bundle git made goes
+/// with the work, with no one left to send it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fetch_given_up_keeps_its_lock_until_origin_has_answered_and_leaves_no_bundle() {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let tmp = Tmp::new();
+    let (bare, _, a, _) = lease_world(&tmp);
+    let thread = thread_n(70);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a)]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let cache = store.cache_path(project.as_str(), &file_url(&bare));
+    let lock = cache_lock(&cache);
+    // Origin answers nothing while its HEAD is a pipe no one has written to.
+    let (head, real, pipe) = (bare.join("HEAD"), tmp.0.join("HEAD.real"), tmp.0.join("HEAD.pipe"));
+    std::fs::rename(&head, &real).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
+    let mut origin_reads = {
+        let (flow, args) = (project_flow(&store, &project, &origin, &engine, &thread, false, 1), json!({ "branch": "main" }));
+        let asked = async {
+            loop {
+                // Opened only once git reads the other end.
+                match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&head) {
+                    Ok(pipe) => break pipe,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        };
+        tokio::select! {
+            done = git_fetch_with(&flow, &args, false, true) => panic!("it ended: {done:?}"),
+            asked = tokio::time::timeout(Duration::from_secs(20), asked) => asked.expect("origin is asked"),
+        }
+    };
+    assert!(lock.try_lock().is_err(), "git is still at work in the cache");
+    // Origin answers after all: git goes on to its end.
+    std::fs::rename(&head, &pipe).unwrap();
+    std::fs::copy(&real, &head).unwrap();
+    origin_reads.write_all(&std::fs::read(&real).unwrap()).unwrap();
+    drop(origin_reads);
+    drop(tokio::time::timeout(Duration::from_secs(20), lock.lock()).await.expect("let go as its work ends"));
+    let main = sh(&bare, &["rev-parse", "refs/heads/main"]);
+    assert_eq!(sh(&cache, &["cat-file", "-t", &main]), "commit", "its work went on to the end");
+    assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0, "its bundle went with it");
+    assert!(engine.staged.lock().unwrap().is_empty());
+}
+
+/// What a hub that stopped midway left goes as the next one starts, however
+/// new it is, before that one takes any call: a key's folder above all. The
+/// caches and the kept bundles stay.
+#[test]
+fn what_the_last_hub_left_on_the_way_goes_as_the_hub_starts() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let cache = store.cache_path("prj_a", "https://github.com/o/r");
+    let beside = cache.parent().unwrap().to_path_buf();
+    let scratch = store.scratch().unwrap();
+    let left = [beside.join(".pill-askpass-x"), beside.join(format!("{JOINED_PREFIX}x")), scratch.join("bridge-packs-x")];
+    for dir in left.iter().chain([&cache]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("key"), "k").unwrap();
+    }
+    let (file, bundle) = (scratch.join("fetch-x"), store.bundle_path("prj_a", "gho_1"));
+    std::fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+    for file in [&file, &bundle] {
+        std::fs::write(file, "x").unwrap();
+    }
+    // On an hour's round it is too new to go.
+    store.sweep(1).unwrap();
+    assert!(left.iter().all(|dir| dir.exists()) && file.exists());
+    clear_left_at_start(&tmp.0);
+    assert!(!left.iter().any(|dir| dir.exists()) && !file.exists());
+    assert!(cache.join("key").exists() && bundle.exists());
 }
 
 /// One commit past what a machine from before takes staged is fetched by one

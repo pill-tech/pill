@@ -504,6 +504,15 @@ pub fn renewing(feed: std::sync::Arc<crate::gateway::Feed>, clock: std::sync::Ar
     })
 }
 
+/// Removes what a hub that stopped left of its transfers, and is done with it
+/// before it returns: called before anything here can ask for one
+/// ([`crate::git_handoff::clear_left_at_start`]).
+pub async fn handoffs_left_cleared(data: std::path::PathBuf) {
+    if let Err(err) = tokio::task::spawn_blocking(move || crate::git_handoff::clear_left_at_start(&data)).await {
+        eprintln!("pill-hub: what an earlier start left of its transfers was not removed: {err}");
+    }
+}
+
 /// Sweeps the hub's kept branch handoffs ([`crate::git_handoff`]) every
 /// hour: each past its 14 days goes, with its bundle, and anything a
 /// transfer left on the way.

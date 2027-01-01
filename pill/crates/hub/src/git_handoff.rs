@@ -176,6 +176,15 @@ const _: () = assert!(GIT_HANDOFF_BUNDLE_MOST <= STORE_BUDGET_BYTES);
 /// node keeps what it is sent (its `STAGED_TTL`), for the packs of a bridge
 /// still on their way.
 const STALE: Duration = Duration::from_secs(2 * 60 * 60);
+/// The most the hub's own copies of what it sends and reads take on disk
+/// together ([`ScratchRoom`]): no bridge is split into several packs past it.
+/// Two of the largest bridges (each asks for up to twice what it carries),
+/// with two of the largest bundles being published beside them.
+const SCRATCH_MOST: u64 = 6 << 30;
+const _: () = assert!(SCRATCH_MOST >= 2 * (2 * GIT_HANDOFF_BRIDGE_TOTAL_MOST + GIT_HANDOFF_BUNDLE_MOST));
+/// How long a bridge about to be split waits for that room: its
+/// repository's cache is held meanwhile.
+const SCRATCH_WAIT: Duration = Duration::from_secs(60);
 /// How often kept handoffs are swept.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a machine may take to bundle, check or fetch a handoff.
@@ -333,6 +342,7 @@ pub struct Filter {
 pub struct Store {
     db: Mutex<Connection>,
     root: PathBuf,
+    room: Arc<ScratchRoom>,
 }
 
 const SCHEMA: &str = "
@@ -438,7 +448,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(data.join(DB_FILE), std::fs::Permissions::from_mode(0o600));
         }
-        Ok(Store { db: Mutex::new(db), root })
+        Ok(Store { db: Mutex::new(db), root, room: ScratchRoom::of(SCRATCH_MOST, SCRATCH_WAIT) })
     }
 
     /// The store of the hub whose folder is `data`: one per folder, kept.
@@ -808,6 +818,13 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// Room among the hub's own copies for a bridge split into several packs
+    /// ([`Git::with_split_room`]), waited for until `wanted` goes.
+    fn split_room(&self, wanted: &Wanted) -> Result<Arc<pill_git_handoff::AskRoom>, String> {
+        let (room, dir, over) = (self.room.clone(), self.scratch()?, wanted.over.clone());
+        Ok(Arc::new(move |bytes| room.take(&dir, bytes, &over).map(|taken| Box::new(taken) as Box<dyn std::any::Any>)))
+    }
+
     /// Takes out every handoff past its time, and its bundle, then holds
     /// what is left to [`STORE_BUDGET_BYTES`]: how many went.
     pub fn sweep(&self, now: i64) -> Result<usize, String> {
@@ -821,31 +838,159 @@ impl Store {
             let _ = std::fs::remove_file(self.bundle_path(project, id));
         }
         self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
-        // What was left on the way (a hub that stopped mid-transfer), and
-        // any askpass folder a git run the hub never saw end left behind
-        // (with a key in it), or repository handoffs were joined in.
-        let old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE);
-        if let Ok(entries) = std::fs::read_dir(self.root.join("tmp")) {
-            for entry in entries.flatten().filter(|entry| old(entry)) {
-                // A folder: a bridge's packs.
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    remove_packs_dir(&entry.path());
-                } else {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        if let Ok(projects) = std::fs::read_dir(self.root.join("cache")) {
-            for project in projects.flatten() {
-                let Ok(entries) = std::fs::read_dir(project.path()) else { continue };
-                for entry in entries.flatten().filter(|entry| [".pill-askpass-", JOINED_PREFIX].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix)) && old(entry)) {
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
-            }
-        }
+        clear_left(&self.root, Some(STALE));
         let evicted = self.enforce_budget("", now, STORE_BUDGET_BYTES)?;
         Ok(gone.len() + evicted)
     }
+}
+
+/// Removes what was left on the way under `root` (a hub that stopped
+/// mid-transfer), and any askpass folder a git run the hub never saw end left
+/// behind (with a key in it), or repository handoffs were joined in: each
+/// older than `age`, or every one.
+fn clear_left(root: &Path, age: Option<Duration>) {
+    let old = |entry: &std::fs::DirEntry| age.is_none_or(|most| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > most));
+    if let Ok(entries) = std::fs::read_dir(root.join("tmp")) {
+        for entry in entries.flatten().filter(|entry| old(entry)) {
+            // A folder: a bridge's packs.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                remove_packs_dir(&entry.path());
+            } else {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    if let Ok(projects) = std::fs::read_dir(root.join("cache")) {
+        for project in projects.flatten() {
+            let Ok(entries) = std::fs::read_dir(project.path()) else { continue };
+            for entry in entries.flatten().filter(|entry| [".pill-askpass-", JOINED_PREFIX].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix)) && old(entry)) {
+                // Packs may lie in a joined one.
+                remove_packs_dir(&entry.path());
+            }
+        }
+    }
+}
+
+/// Removes all that a hub which stopped left on the way in `data`, whatever
+/// its age. Only as the hub starts, before anything can ask it for a
+/// transfer: one under way would lose its key, its packs or its repository.
+pub fn clear_left_at_start(data: &Path) {
+    clear_left(&data.join("git-handoffs"), None);
+}
+
+/// Holds the hub's own copies to a most on disk ([`SCRATCH_MOST`]): what is
+/// there, and what bridges being split now may still write.
+struct ScratchRoom {
+    most: u64,
+    wait: Duration,
+    asked: Mutex<Asked>,
+    freed: std::sync::Condvar,
+    /// Told each time one starts to wait.
+    #[cfg(test)]
+    waits: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Asked {
+    /// Bytes asked for by bridges being split now.
+    bytes: u64,
+    /// How many were split so far: what each wrote is on disk from then on.
+    done: u64,
+}
+
+/// Why a bridge found no room in [`ScratchRoom`]: a sync would bring none.
+const NO_SCRATCH_ROOM: &str = "the hub has no room just now for a bridge of several packs";
+
+impl ScratchRoom {
+    fn of(most: u64, wait: Duration) -> Arc<ScratchRoom> {
+        Arc::new(ScratchRoom { most, wait, asked: Mutex::default(), freed: std::sync::Condvar::new(), #[cfg(test)] waits: tokio::sync::Notify::new() })
+    }
+
+    /// `bytes` more in `dir`, until what this gives back is dropped (what was
+    /// written is then counted as it lies there). Waits for other fetches to
+    /// end when they leave too little, but no longer once it is `over`.
+    fn take(self: &Arc<Self>, dir: &Path, bytes: u64, over: &AtomicBool) -> Result<ScratchTaken, String> {
+        let until = Instant::now() + self.wait;
+        let bytes = bytes.min(self.most);
+        loop {
+            if over.load(Ordering::Acquire) {
+                return Err(format!("{NO_SCRATCH_ROOM}, and the fetch it was for was given up"));
+            }
+            // Looked at with nothing held: others ask, and give back,
+            // meanwhile. One that was done since may have written what was
+            // not seen, no longer counted as asked for: looked at again.
+            let done = self.asked().done;
+            let there = bytes_in(dir);
+            let mut asked = self.asked();
+            let seen = asked.done == done;
+            if seen && there.saturating_add(asked.bytes).saturating_add(bytes) <= self.most {
+                asked.bytes += bytes;
+                return Ok(ScratchTaken { room: self.clone(), bytes });
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!("{NO_SCRATCH_ROOM} ({} MiB), beside what it is sending to other threads: fetch again in a few minutes", bytes.div_ceil(1 << 20)));
+            }
+            // Looked at again now and then: a fetch that ends frees what it
+            // kept on disk without a word.
+            if seen {
+                #[cfg(test)]
+                self.waits.notify_one();
+                drop(self.freed.wait_timeout(asked, left.min(Duration::from_millis(250))).unwrap_or_else(std::sync::PoisonError::into_inner));
+            }
+        }
+    }
+
+    fn asked(&self) -> std::sync::MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Held by whoever waits for a bridge: once it goes, the bridge waits for no
+/// room any more ([`ScratchRoom::take`]).
+struct Wanted {
+    room: Arc<ScratchRoom>,
+    over: Arc<AtomicBool>,
+}
+
+impl Wanted {
+    fn of(room: &Arc<ScratchRoom>) -> Wanted {
+        Wanted { room: room.clone(), over: Arc::default() }
+    }
+}
+
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Release);
+        self.room.freed.notify_all();
+    }
+}
+
+/// Room [`ScratchRoom::take`] gave.
+struct ScratchTaken {
+    room: Arc<ScratchRoom>,
+    bytes: u64,
+}
+
+impl Drop for ScratchTaken {
+    fn drop(&mut self) {
+        {
+            let mut asked = self.room.asked();
+            asked.bytes -= self.bytes;
+            asked.done += 1;
+        }
+        self.room.freed.notify_all();
+    }
+}
+
+/// What the files under `dir` take, no link followed.
+fn bytes_in(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+        .map(|(path, meta)| if meta.is_dir() { bytes_in(&path) } else { meta.len() })
+        .fold(0, u64::saturating_add)
 }
 
 /// A handoff another is stacked on ([`Store::stack_under`]), and its bundle.
@@ -2977,43 +3122,76 @@ where
 }
 
 /// A file sent to a node for [`GitBundleApply`]: inline when small, else
-/// staged there in pieces of at most 1 MiB.
-pub async fn send_file<F, Fut>(mut ask: F, thread: &ThreadId, kind: GitStageKind, path: &Path) -> Result<GitPayload, String>
+/// staged there in pieces of at most 1 MiB, its token put in `staged` as soon
+/// as the node says it. `sha256` is what the hub knows the file by: never
+/// worked out again here, as the node refuses a file that is not it before
+/// it touches the repository. Read off the runtime's own threads.
+pub async fn send_file<F, Fut>(mut ask: F, thread: &ThreadId, kind: GitStageKind, path: &Path, sha256: &str, staged: &mut Vec<String>) -> Result<GitPayload, String>
 where
     F: FnMut(HubFrame) -> Fut,
     Fut: Future<Output = Result<NodeFrame, String>>,
 {
-    use std::io::Read;
-    let hashed = path.to_path_buf();
-    let sha256 = blocking(move || sha256_file(&hashed)).await?;
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    let b64 = base64::engine::general_purpose::STANDARD;
+    // The next `most` bytes of `file`, as they are sent, and how many.
+    let next = |mut file: std::fs::File, most: u64| {
+        blocking(move || {
+            use std::io::Read;
+            let mut bytes = Vec::with_capacity(most as usize);
+            (&mut file).take(most).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Ok((file, base64::engine::general_purpose::STANDARD.encode(&bytes), bytes.len() as u64))
+        })
+    };
+    let at = path.to_path_buf();
+    let (mut file, size) = blocking(move || {
+        let file = std::fs::File::open(&at).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        Ok((file, size))
+    })
+    .await?;
+    let sha256 = sha256.to_owned();
     if size <= GIT_HANDOFF_INLINE_MOST {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        return Ok(GitPayload { base64: Some(b64.encode(bytes)), token: None, sha256 });
+        let (_, text, _) = next(file, size).await?;
+        return Ok(GitPayload { base64: Some(text), token: None, sha256 });
     }
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut token: Option<String> = None;
     let mut offset = 0u64;
-    let mut buf = vec![0u8; ATTACHMENT_PIECE_MOST as usize];
     while offset < size {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        let (back, text, n) = next(file, ATTACHMENT_PIECE_MOST.min(size - offset)).await?;
+        file = back;
         if n == 0 {
-            break;
+            return Err("the file changed on the hub while it was sent: fetch again".into());
         }
-        let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: b64.encode(&buf[..n]) });
+        let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: text });
         let answer = ask(order).await?;
-        let NodeFrame::GitBundleStaged(staged) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
-        if let Some(why) = staged.error {
+        let NodeFrame::GitBundleStaged(answer) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+        if let Some(why) = answer.error {
             return Err(why);
         }
-        offset += n as u64;
-        if staged.received != offset {
+        if token.is_none() {
+            staged.extend(answer.token.clone());
+        }
+        offset += n;
+        if answer.received != offset {
             return Err("the machine staged a different amount than was sent".into());
         }
-        token = staged.token;
+        token = answer.token;
     }
     Ok(GitPayload { base64: None, token, sha256 })
+}
+
+/// What a fetch staged on a machine so far. Dropped while it still names any
+/// (the fetch failed, or its caller gave up on it), the machine is told to
+/// remove them ([`NodeLink::discard`]).
+struct Staged<'n> {
+    node: &'n dyn NodeLink,
+    tokens: Vec<String>,
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if !self.tokens.is_empty() {
+            self.node.discard(std::mem::take(&mut self.tokens));
+        }
+    }
 }
 
 fn hub_git() -> Git {
@@ -3087,6 +3265,13 @@ fn cache_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tokio::task::spawn_blocking(work).await.map_err(|e| format!("the hub's git did not finish: {e}"))?
+}
+
+/// [`blocking`], `held` until the work is over and given back with what it
+/// made: whoever waits may be gone long before, and a lock or a folder the
+/// work uses must not go with them.
+async fn blocking_with<T: Send + 'static, H: Send + 'static>(held: H, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<(T, H), String> {
+    blocking(move || work().map(|made| (made, held))).await
 }
 
 /// One of a project's own repositories, as the hub reaches it: where, with
@@ -3291,6 +3476,12 @@ pub(crate) async fn origin_asked(keys: &crate::keys::Keys, forges: Option<&crate
 /// through [`crate::files::Files`]; in tests, a stand-in.
 pub(crate) trait NodeLink: Send + Sync {
     fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>>;
+
+    /// Has the machine remove what is staged on it under `tokens`, which
+    /// will never be used: never waited for.
+    fn discard(&self, tokens: Vec<String>) {
+        let _ = tokens;
+    }
 }
 
 /// How the hub reaches the `origin` a handoff came from: in the hub,
@@ -3370,6 +3561,10 @@ struct WayNode {
 impl NodeLink for WayNode {
     fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
         Box::pin(ask(&self.files, &self.node, order))
+    }
+
+    fn discard(&self, tokens: Vec<String>) {
+        self.files.discard_staged(&self.node, tokens);
     }
 }
 
@@ -4485,6 +4680,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         None
     };
     let (mut bridged_commits, mut bridged_packs) = (0usize, 0usize);
+    let mut staged = Staged { node: flow.node, tokens: Vec::new() };
     let mut warning = None;
     let mut unjoined_beside = None;
     let mut unshallow_partial = false;
@@ -4521,24 +4717,25 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         let bridge_most = limits.max_commits;
         // Each boundary commit once, as the bridge reads them.
         let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
-        let (plan, warned) = {
+        let ((plan, warned), _packs) = {
             // The cache is held while it is fetched and the pack cut, never
-            // while the pack goes to a machine.
-            let lock = cache_lock(&cache);
-            let _held = lock.lock().await;
-            let (base, out, packs_dir, git) = (base_commit.to_owned(), pack.0.clone(), packs.0.clone(), git_for(&remote.url));
+            // while the pack goes to a machine. Both it and the packs' folder
+            // are the work's until it is over, should this be given up first.
+            let held = cache_lock(&cache).lock_owned().await;
+            let wanted_still = Wanted::of(&flow.store.room);
+            let (base, out, packs_dir, git) = (base_commit.to_owned(), pack.0.clone(), packs.0.clone(), git_for(&remote.url).with_split_room(flow.store.split_room(&wanted_still)?));
             let (tip, landing) = (commit.to_owned(), target.to_owned());
             let (store, handoff, now) = (flow.store.clone(), handoff.cloned(), flow.now);
-            blocking(move || {
+            let (made, (pack, packs, held)) = blocking_with((pack, packs, held), move || {
                 if needs_unshallow {
                     return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, unshallow_limits(&remote.url, multipack), &out, &packs_dir, allowed, note.as_deref()).map(|plan| (plan, None));
                 }
                 let cut_from = |git: &Git, at: &Path, missing: &[String]| git.build_bridge_for_with_limits(at, missing, Some(&base), &receiver, limits, &out, &packs_dir);
                 let cut = |missing: &[String]| cut_from(&git, &cache, missing);
                 // A bridge past what is sent, where no sync would make it
-                // less: said now, never cut again nor hidden behind origin's
-                // own failure.
-                let stands = |git: &Git, at: &Path, why: &str| is_past_bridge_bytes(why) && git.cache_knows_all_of(at, &receiver);
+                // less, or one the hub has no room for: said now, never cut
+                // again nor hidden behind origin's own failure.
+                let stands = |git: &Git, at: &Path, why: &str| why.starts_with(NO_SCRATCH_ROOM) || (is_past_bridge_bytes(why) && git.cache_knows_all_of(at, &receiver));
                 let wanted = missing.clone().unwrap_or_else(|| needs.clone());
                 let joined = |look_into: bool| match &handoff {
                     Some(handoff) => stack_joined(&store, &git, &cache, handoff, &wanted, now, look_into),
@@ -4632,7 +4829,11 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 if !git.cache_can_build_bridge_for(at, &missing, Some(&base), &receiver) {
                     return refused(failed);
                 }
-                let Ok(plan) = cut_from(git, at, &missing) else { return refused(failed) };
+                let plan = match cut_from(git, at, &missing) {
+                    Ok(plan) => plan,
+                    Err(why) if why.starts_with(NO_SCRATCH_ROOM) => return Err(why),
+                    Err(_) => return refused(failed),
+                };
                 let why = if cli_offline { no_key_reason(note.as_deref()) } else { failed.clone() };
                 let mut warned = Unreached { why, said: vec!["the history this checkout lacked was bridged from the hub's cache of origin, which may be behind it".to_owned()] };
                 // The receiver's own boundary the cache never held: its
@@ -4646,7 +4847,9 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             })
             .await
             .map_err(|why| if !multipack && is_past_bridge_bytes(&why) { format!("{why}; {}", update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20))) } else { why })
-            .map_err(|why| if for_origin_fetch { of_fetched_commit(&why) } else { why })?
+            .map_err(|why| if for_origin_fetch { of_fetched_commit(&why) } else { why })?;
+            drop(held);
+            (made, (pack, packs))
         };
         warning = warned;
         match plan {
@@ -4658,11 +4861,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
                 let mut sent = Vec::new();
                 for made in &plan.packs {
-                    let payload = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &made.path).await?;
-                    if payload.sha256 != made.sha256 {
-                        return Err("the bridge changed on the hub while it was sent: fetch again".into());
-                    }
-                    sent.push(payload);
+                    sent.push(send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &made.path, &made.sha256, &mut staged.tokens).await?);
                 }
                 let mut sent = sent.into_iter();
                 let first = sent.next().ok_or("the hub cut a bridge of no pack")?;
@@ -4671,11 +4870,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             None => None,
         }
     };
-    let mut payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle).await?;
-    if payload.sha256 != sha256 {
-        return Err("the bundle changed on the hub while it was sent: fetch again".into());
-    }
-    payload.sha256 = sha256.to_owned();
+    let payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle, sha256, &mut staged.tokens).await?;
     let order = HubFrame::GitBundleApply(GitBundleApply {
         id: new_id("apply"),
         thread: flow.thread.clone(),
@@ -4687,6 +4882,9 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         expected_commit: commit.to_owned(),
         checkout,
     });
+    // The machine's from here on: it removes them itself however the fetch
+    // ends there, and may still be at it once the hub waits no longer.
+    staged.tokens.clear();
     let answer = flow.ask(order).await?;
     let NodeFrame::GitBundleApplied(applied) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
     if let Some(why) = applied.error {
@@ -6008,11 +6206,12 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     let origin_target = named_target.as_deref().filter(|target| needs_git_fetch_refs(target)).map(str::to_owned);
     let multipack = flow.takes_bridge_multipack;
     // (`remote_ref`: none for a commit named by its id.)
-    let (remote_ref, commit, base, sha256, needs, stale, bundle_stage) = {
-        let lock = cache_lock(&cache);
-        let _held = lock.lock().await;
+    let ((remote_ref, commit, base, sha256, needs, stale, bundle_stage), bundle) = {
+        // Both the cache and the bundle are the work's until it is over,
+        // should this be given up first.
+        let held = cache_lock(&cache).lock_owned().await;
         let (cache, out, carried, git) = (cache.clone(), bundle.0.clone(), carried.clone(), git_for(&remote.url));
-        blocking(move || {
+        let (made, (bundle, held)) = blocking_with((bundle, held), move || {
             // A branch (never a tag or a commit) origin cannot give just
             // now, its CLI away or origin failing for a while: served from
             // what the hub's cache last held of it, where the cache may
@@ -6068,7 +6267,9 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
             let needs = prerequisites_of(&out)?;
             Ok((remote_ref, commit, base, sha256, needs, stale, bundle_stage))
         })
-        .await?
+        .await?;
+        drop(held);
+        (made, bundle)
     };
     let target = match named_target {
         Some(target) => target,

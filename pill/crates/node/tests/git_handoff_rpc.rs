@@ -17,8 +17,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use common::*;
 use pill_proto::wire::{
-    AskBefore, CreateThread, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranches, GitPayload, GitStageKind, HubFrame, NodeFrame, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BUNDLE_MOST,
-    GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_PREREQUISITES_MOST,
+    AskBefore, CreateThread, GitBundleApply, GitBundleCheckBase, GitBundleDiscard, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranches, GitPayload, GitStageKind, HubFrame, NodeFrame, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BUNDLE_MOST,
+    GIT_BUNDLE_DISCARD_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_PREREQUISITES_MOST,
 };
 use pill_proto::ThreadId;
 use sha2::Digest as _;
@@ -243,6 +243,29 @@ async fn a_branch_travels_between_two_threads_in_pieces_through_the_node() {
         }
     }
     assert_eq!(git(&dst, &["rev-parse", "HEAD"]), b0, "a reader's checkout is left as it was");
+
+    // Staged, then given up by the hub: gone, with no answer.
+    assert!(hub.seen(|seen| seen.hellos[0].features.iter().any(|f| f == GIT_BUNDLE_DISCARD_FEATURE)));
+    let first = |id: &str| HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: id.into(), thread: b.clone(), kind: GitStageKind::Bundle, token: None, offset: 0, base64: "YWJj".into() });
+    let NodeFrame::GitBundleStaged(given_up) = ask(&hub, "given-up", first("given-up")).await else { panic!() };
+    let NodeFrame::GitBundleStaged(kept) = ask(&hub, "kept", first("kept")).await else { panic!() };
+    assert!(hub.send(&HubFrame::GitBundleDiscard(GitBundleDiscard { tokens: vec![given_up.token.clone().unwrap()], all: false })));
+    let mut offset = 3;
+    for n in 0.. {
+        let id = format!("after-discard-{n}");
+        let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: id.clone(), thread: b.clone(), kind: GitStageKind::Bundle, token: given_up.token.clone(), offset, base64: "YWJj".into() });
+        let NodeFrame::GitBundleStaged(piece) = ask(&hub, &id, order).await else { panic!() };
+        if let Some(why) = piece.error {
+            assert!(why.contains("gone"), "{why}");
+            break;
+        }
+        offset = piece.received;
+        assert!(n < 200, "never discarded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: "kept-on".into(), thread: b.clone(), kind: GitStageKind::Bundle, token: kept.token, offset: 3, base64: "YWJj".into() });
+    let NodeFrame::GitBundleStaged(kept) = ask(&hub, "kept-on", order).await else { panic!() };
+    assert_eq!((kept.received, kept.error), (6, None), "another's is left alone");
 
     // A folder outside the thread's own, and names that could be options.
     let NodeFrame::GitBundleExported(outside) = ask(&hub, "exp-out", export("exp-out", Some("../dst"), None)).await else { panic!() };
