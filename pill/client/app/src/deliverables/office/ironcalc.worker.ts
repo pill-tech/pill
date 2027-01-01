@@ -1,7 +1,8 @@
 // IronCalc in a Web Worker of its own, to calculate formula results only: a plain ES module worker, single-threaded
 // WebAssembly with unshared memory (no `SharedArrayBuffer`, no COOP/COEP). Its `.wasm` is a file of the build, fetched
 // from this origin when the worker first calculates (nothing of it is in the page's first chunk; the build serves a
-// brotli copy beside it), never from elsewhere. The workbook is read with `Model.fromXlsx`; nothing here writes one.
+// brotli copy beside it), never from elsewhere. The workbook is read with `Model.fromXlsx`, from a copy with what
+// IronCalc needs put in where the file leaves it out (`ironcalcCompat.ts`); nothing here writes one.
 //
 // Requests are `{ id, type: "recalc", req }`, `{ type: "warm" }` (start IronCalc now, no answer),
 // `{ type: "commit", written, key, dropped }` and `{ type: "dispose" }`;
@@ -12,6 +13,7 @@
 import init, { Model } from "@ironcalc/wasm-xlsx";
 import wasmUrl from "@ironcalc/wasm-xlsx/wasm_bg.wasm?url";
 import { CalcCore, type CalcModel, type RecalcRequest } from "./ironcalcBridge";
+import { compatibleReader } from "./ironcalcCompat";
 
 interface Scope {
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -39,17 +41,22 @@ function timeZone(): string {
   }
 }
 
-const load = (bytes: Uint8Array): CalcModel => {
+const isTrap = (e: unknown) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || e instanceof RangeError;
+
+const open = (bytes: Uint8Array): CalcModel => {
+  const read = (zone: string) => Model.fromXlsx(bytes, "Workbook", "en", zone, "en") as unknown as CalcModel;
+  const zone = timeZone();
   try {
-    return Model.fromXlsx(bytes, "Workbook", "en", timeZone(), "en") as unknown as CalcModel;
-  } catch {
-    return Model.fromXlsx(bytes, "Workbook", "en", "UTC", "en") as unknown as CalcModel;
+    return read(zone);
+  } catch (e) {
+    // A time zone IronCalc does not know: read in UTC. After a trap the instance is unusable, so nothing is tried on it.
+    if (isTrap(e) || zone === "UTC") throw e;
+    return read("UTC");
   }
 };
 
-const core = new CalcCore(load);
-
-const isTrap = (e: unknown) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || e instanceof RangeError;
+const reader = compatibleReader(open);
+const core = new CalcCore(reader.load);
 
 scope.onmessage = (event) => {
   const msg = event.data as { id?: unknown; type?: unknown; req?: RecalcRequest; written?: unknown; key?: unknown; dropped?: unknown };
@@ -80,9 +87,9 @@ scope.onmessage = (event) => {
   }
   const req = msg.req;
   start()
-    .then(() => {
+    .then(async () => {
       scope.postMessage({ id, started: true });
-      scope.postMessage({ id, ok: true, result: core.recalc(req) });
+      scope.postMessage({ id, ok: true, result: await reader.run(() => core.recalc(req)) });
     })
     .catch((e: unknown) => {
       if (isTrap(e)) {
