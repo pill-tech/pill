@@ -28,8 +28,8 @@ The same app as `play` with no Firebase or Google Play services code, so no push
 ## Versions
 
 A release tag `mobile-vX.Y.Z` gives the name and code (`scripts/android-version.sh`), and `X.Y.Z` is
-`X * 10000000 + Y * 100000 + Z * 1000 + 900`. The codes already in stores are small (Google Play has 2), and no store goes back
-to a lower one: from the first build that uses a tag's code, every later one must too.
+`X * 10000000 + Y * 100000 + Z * 1000 + 900`. Google Play and our own repository both have such codes already (1.0.2 is 10002900 in
+each), and no store goes back to a lower one, so every later build needs its tag's code too.
 
 Each release needs `fastlane/metadata/android/en-US/changelogs/<version code>.txt`, at most 500 characters. Another language can have
 its own in its folder; where it has none, F-Droid shows the `en-US` one.
@@ -151,8 +151,9 @@ for page in / /repo /repo/ /repo/entry.jar; do
 done
 ```
 
-If the page or its QR code changed, scan the code twice, with the camera and with F-Droid, and tap **Add to F-Droid** on a phone that
-has it.
+If the page's template, the repository's address or key, or the code that draws the QR code (`pill/client/app/src/qr.ts`) changed,
+scan the code twice, with the camera and with F-Droid, and tap **Add to F-Droid** on a phone that has it. A new version alone
+changes the page, but not the QR code.
 
 ## F-Droid's build machine
 
@@ -223,8 +224,12 @@ F-Droid's own image. Our two modules are known not to come out the same on diffe
 1. Decide on each module above.
 2. Put the SHA-256 of `pill-foss-release` in `AllowedAPKSigningKeys` in `dev.pill.app.yml`, in lower case and without colons. The key
    is already registered with Google (gate `F-04`) and in `pill.link/.well-known/assetlinks.json`.
-3. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
+3. Check the license notices once the modules are decided. The app carries them in `licenses/` and shows them offline, under Settings,
+   General, About, Open Source Licenses. A module built another way or left out may change them: edit the originals, then run
+   `node pill/scripts/client-licenses.mjs`. The texts of some npm packages and of the Rust crates in the WebAssembly are still
+   missing ("Still to do" in `pill/docs/licenses.md`).
+4. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
    Publish that release as **not the latest** (`gh release create --latest=false`): the Linux downloads in `README.md` go to
    `releases/latest`. `.github/workflows/deploy-app-pages.yml` starts on every published release and skips a `mobile-v` one;
    run by hand, it still refuses its tag, as `mirror.yml`, which is only ever run by hand, does.
-4. Run the recipe with `fdroid build` on F-Droid's image. It has only been read so far, never run.
+5. Run the recipe with `fdroid build` on F-Droid's image. It has only been read so far, never run.
