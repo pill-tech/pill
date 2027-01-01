@@ -484,8 +484,9 @@ impl Api {
     /// with no key of this client's, the file read as it goes. Answers the
     /// SHA-256 of what was sent, in lowercase hex. The address is a secret,
     /// hidden in every error. Never followed elsewhere (a redirect is a
-    /// refusal), and `https://` but for a loopback address, as
-    /// [`check_base`] has it.
+    /// refusal), and `https://`, but for a loopback address given by an API
+    /// that is at one itself ([`check_base`]): no other may have a file put to
+    /// a service of this machine in the clear.
     ///
     /// On a runtime and a connection of its own: a slow disk here holds up
     /// none of a daemon's other requests.
@@ -495,6 +496,10 @@ impl Api {
         self.go_on()?;
         check_base(url).map_err(|_| refused("the address given for the file is not an https:// one".into()))?;
         let uri: Uri = url.parse().map_err(|_| refused("the address given for the file cannot be read".into()))?;
+        let clear = |uri: &Uri| uri.scheme_str() == Some("http");
+        if clear(&uri) && !self.base.parse::<Uri>().is_ok_and(|base| clear(&base)) {
+            return Err(refused("the address given for the file is not an https:// one".into()));
+        }
         let within = self.ticket.answer_left().map_or(within, |left| within.min(left));
         let moved = Arc::new(Mutex::new(Moved { hash: Sha256::new(), at: Instant::now() }));
         let path = uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_default();
@@ -1044,6 +1049,11 @@ mod tests {
         let file = Scratch::new("address", 10);
         let api = client(&mock);
         let put = |url: &str| api.put_file(url, file.sent(&|| true), SOON).unwrap_err();
+        // A service of this machine, named by an API that is not on it.
+        let far = Api::new(&ACME, "https://api.example.com", Auth::Bearer(KEY.into()), "a").unwrap();
+        let asked = mock.seen().len();
+        assert!(matches!(far.put_file(&format!("{}/put", mock.url), file.sent(&|| true), SOON), Err(ApiError::Refused { .. })));
+        assert_eq!(mock.seen().len(), asked);
         let err = put(&format!("{}/up?sig=sig_0123456789", mock.url));
         assert_eq!((err.status(), err.code()), (Some(403), "denied"));
         assert!(!err.to_string().contains("sig_0123456789") && !err.to_string().contains(KEY), "{err}");
