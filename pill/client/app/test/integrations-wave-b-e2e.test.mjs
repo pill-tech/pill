@@ -606,8 +606,13 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     assert.match(String(gone.refused ?? ""), /is away/, "the machine was away");
     await until(() => !ybConn(app.hub) && !ybProfiles(app.hub).length, 10_000);
     assert.equal(ybProfiles(app.hub).length, 0, "removed all the same (left: true)");
-    const said = await until(() => app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-t')].map((t) => t.textContent).join(' | ')`), 5_000);
-    assert.match(String(said), /not connected/, `an honest toast: ${said}`);
+    // Each toast's title and, under it, its second line, where what stayed behind is said (`doneToast`). Chrome's and
+    // Edge's may still be up, so it waits for this one's.
+    const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].map((i) => [...i.querySelectorAll('.u-toast-t, .u-toast-s')].map((x) => x.textContent.trim()).join(': ')).join(' | ')`);
+    const honest = /Your Browser disconnected: [^|]*not connected/;
+    let said = "";
+    await until(async () => honest.test((said = await toasts())), 5_000);
+    assert.match(said, honest, `an honest toast: ${said}`);
   } finally {
     await app.close();
   }
