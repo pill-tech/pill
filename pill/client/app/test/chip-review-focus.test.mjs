@@ -282,8 +282,8 @@ test("with a finger: Done on a chip's picture, and a pasted text's Cancel, never
 
 /**
  * Says of every focus the words take from here on whether it came within a press. A click's own dispatch ends with the
- * window's last listener; what its listeners queued as microtasks runs before the next task, so a message posted there
- * closes the press after both.
+ * window's last listener; what its listeners queued as microtasks runs before the next task or frame, so whichever of
+ * the two comes first closes the press after both (a frame asked for here runs before any the app asks for later).
  */
 const watchPress = `(() => {
   window.__took = [];
@@ -292,7 +292,7 @@ const watchPress = `(() => {
   let inPress = false;
   const over = new MessageChannel();
   over.port1.onmessage = () => (inPress = false);
-  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) window.addEventListener(type, () => { inPress = true; over.port2.postMessage(0); }, true);
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) window.addEventListener(type, () => { inPress = true; over.port2.postMessage(0); requestAnimationFrame(() => (inPress = false)); }, true);
   document.addEventListener('focusin', (e) => { if (e.target === ${FIELD}) window.__took.push(inPress ? 'in the press' : 'after it'); }, true);
   return true;
 })()`;
