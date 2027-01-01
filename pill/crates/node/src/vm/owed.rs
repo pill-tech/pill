@@ -51,6 +51,24 @@ impl Kept {
     fn last(&self) -> u64 {
         self.vms.values().map(|vm| vm.nth).max().unwrap_or(0)
     }
+
+    /// VM `id` of thread `key` is to go, and is the latest of the thread's. One that was to go
+    /// already is where it was among them: no more is kept of it than was, and it is no less
+    /// `followed`.
+    fn add(&mut self, id: &str, key: &str, keep: bool, followed: bool) {
+        let nth = self.last() + 1;
+        if !self.vms.contains_key(id) {
+            self.vms.values_mut().filter(|vm| vm.key == key).for_each(|vm| vm.followed = true);
+        }
+        let vm = self.vms.entry(id.to_owned()).or_insert_with(|| OwedVm { key: key.to_owned(), keep, nth, followed });
+        vm.keep &= keep;
+        vm.followed |= followed;
+    }
+
+    /// Thread `key` was given VM `by` after every other of its that is to go.
+    fn follow(&mut self, key: &str, by: &str) {
+        self.vms.iter_mut().filter(|(id, vm)| vm.key == key && *id != by).for_each(|(_, vm)| vm.followed = true);
+    }
 }
 
 /// Why the file says nothing.
@@ -77,7 +95,10 @@ struct Now {
     unread: bool,
     /// While it is `unread`: the threads of which nothing is kept that the file may owe.
     none_of: BTreeSet<String>,
-    /// How often the sessions in a VM's folder would not be taken out, by its id.
+    /// While it is `unread`: the last VM each thread was given since, by the thread's id.
+    followed: BTreeMap<String, String>,
+    /// How often the sessions in a VM's folder would not be taken out, by its id, and how often
+    /// a removed thread was held back by what did not read, by the thread's.
     failed: BTreeMap<String, u32>,
 }
 
@@ -140,9 +161,16 @@ impl Owed {
         };
         let said = kept.clone();
         kept.vms.values_mut().filter(|vm| now.none_of.contains(&vm.key)).for_each(|vm| vm.keep = false);
-        let last = kept.last();
+        for (key, by) in std::mem::take(&mut now.followed) {
+            kept.follow(&key, &by);
+        }
+        // As each would have been added had the file read then, in that order.
         let since = std::mem::take(&mut now.kept);
-        kept.vms.extend(since.vms.into_iter().map(|(id, vm)| (id, OwedVm { nth: last + vm.nth, ..vm })));
+        let mut vms: Vec<_> = since.vms.into_iter().collect();
+        vms.sort_by_key(|(_, vm)| vm.nth);
+        for (id, vm) in vms {
+            kept.add(&id, &vm.key, vm.keep, vm.followed);
+        }
         kept.threads.extend(since.threads);
         now.on_disk = fit && kept == said;
         now.kept = kept;
@@ -151,11 +179,27 @@ impl Owed {
         Ok(())
     }
 
-    /// Reads the file where it could not be read as the node started.
+    /// Reads the file where it could not be read as the node started, and writes what it does
+    /// not say: what was owed meanwhile, or could not be written then.
     pub fn look_again(&self) {
         let mut now = self.now();
-        if now.unread && self.read_again(&mut now).is_ok() {
+        if now.unread {
+            if self.read_again(&mut now).is_err() {
+                return;
+            }
             tracing::info!("what is to go of Isolated VMs whose disk was away reads again");
+        }
+        if !now.on_disk && now.kept != Kept::default() {
+            let written = self.write(&now.kept);
+            Self::was_written(&mut now, written);
+        }
+    }
+
+    /// Whether the file says what is owed now.
+    fn was_written(now: &mut Now, written: std::io::Result<()>) {
+        now.on_disk = written.is_ok();
+        if let Err(err) = written {
+            tracing::warn!(error = %err, "what is still to go of an Isolated VM could not be kept: should the node start again before it goes, it stays there");
         }
     }
 
@@ -166,14 +210,12 @@ impl Owed {
         let read = self.read_again(&mut now);
         let before = now.kept.clone();
         change(&mut now);
-        if (now.on_disk || now.unread) && now.kept == before {
+        // (What is there and is none of a node's making stays while there is nothing to say.)
+        if now.kept == before && (now.on_disk || now.unread || now.kept == Kept::default()) {
             return;
         }
         let written = read.and_then(|()| self.write(&now.kept));
-        now.on_disk = written.is_ok();
-        if let Err(err) = written {
-            tracing::warn!(error = %err, "what is still to go of an Isolated VM could not be kept: should the node start again before it goes, it stays there");
-        }
+        Self::was_written(&mut now, written);
     }
 
     /// Something is owed no more. It is still where that could not be written: a later start
@@ -211,14 +253,7 @@ impl Owed {
     /// thread's harness sessions taken out first, unless it was said before that none are.
     /// Of the VMs of one thread, the last one stopped is the latest: it had no other then.
     pub fn owe_vm(&self, id: &str, key: &str, keep: bool) {
-        self.owe(|now| {
-            let nth = now.kept.last() + 1;
-            if !now.kept.vms.contains_key(id) {
-                now.kept.vms.values_mut().filter(|vm| vm.key == key).for_each(|vm| vm.followed = true);
-            }
-            let vm = now.kept.vms.entry(id.to_owned()).or_insert_with(|| OwedVm { key: key.to_owned(), keep, nth, followed: false });
-            vm.keep &= keep;
-        });
+        self.owe(|now| now.kept.add(id, key, keep, false));
     }
 
     /// Nothing thread `key` ran in the VMs that are to go is kept.
@@ -231,9 +266,15 @@ impl Owed {
         });
     }
 
-    /// Thread `key` was given a VM after those of its that are to go.
-    pub fn followed(&self, key: &str) {
-        self.owe(|now| now.kept.vms.values_mut().filter(|vm| vm.key == key).for_each(|vm| vm.followed = true));
+    /// Thread `key` was given VM `by`, or has it still, after those of its that are to go.
+    /// (Where the file could not be read, `by` may be one it names, and is its thread's again.)
+    pub fn followed(&self, key: &str, by: &str) {
+        self.owe(|now| {
+            if now.unread {
+                now.followed.insert(key.to_owned(), by.to_owned());
+            }
+            now.kept.follow(key, by);
+        });
     }
 
     /// The sessions in VM `id` were taken out, or are given up.
@@ -246,8 +287,8 @@ impl Owed {
         });
     }
 
-    /// The sessions in VM `id` would not be taken out: how often that was so, in this run of
-    /// the node.
+    /// The sessions in VM `id` would not be taken out, or removed thread `id` is held back by
+    /// what does not read: how often that was so, in this run of the node.
     pub fn failed(&self, id: &str) -> u32 {
         let mut now = self.now();
         let failed = now.failed.entry(id.to_owned()).or_default();
@@ -309,7 +350,9 @@ impl Owed {
     pub fn settle_thread(&self, key: &str) -> std::io::Result<()> {
         self.settle(|kept| {
             kept.threads.remove(key);
-        })
+        })?;
+        self.now().failed.remove(key);
+        Ok(())
     }
 }
 
@@ -449,6 +492,68 @@ mod tests {
             assert_eq!((keeps("vm-a"), keeps("vm-b"), keeps("vm-0")), (false, true, true));
             assert_eq!((owed.vms_of("thr_b"), owed.threads()), (vec!["vm-0".to_owned(), "vm-b".to_owned()], vec!["thr_gone".to_owned()]));
         }
+    }
+
+    /// What is owed while the file does not read is as if it had been said of what the file
+    /// says: of a VM in both no more is kept than either says, and it is where it was among
+    /// its thread's; those before a later one are followed, and so are those of a thread that
+    /// has another VM by now, but not that one. All of it is on disk once the file reads,
+    /// though nothing more is owed.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_owed_while_the_file_does_not_read_is_added_as_it_would_have_been() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = Data::new();
+        let owed = Owed::load(&data.0);
+        for (id, key, keep) in [("vm-1", "thr_a", true), ("vm-2", "thr_a", false), ("vm-3", "thr_a", true), ("vm-b", "thr_b", true), ("vm-c", "thr_c", true)] {
+            owed.owe_vm(id, key, keep);
+        }
+        let at = data.0.join(FILE);
+        let readable = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        readable(0o000);
+        if std::fs::read(&at).is_ok() {
+            eprintln!("not looked at: root reads it all the same");
+            return;
+        }
+        let owed = Owed::load(&data.0);
+        // (Not in the order of their names.)
+        owed.owe_vm("vm-9", "thr_a", true);
+        owed.owe_vm("vm-2", "thr_a", true);
+        owed.owe_vm("vm-3", "thr_a", false);
+        owed.owe_vm("vm-4", "thr_a", true);
+        owed.followed("thr_b", "vm-new");
+        owed.followed("thr_c", "vm-c");
+        owed.look_again();
+        assert!(owed.vm("vm-1").is_none(), "the premise");
+        readable(0o600);
+        owed.look_again();
+        for owed in [&owed, &Owed::load(&data.0)] {
+            let said = |id: &str| owed.vm(id).map(|vm| (vm.keep, vm.followed)).unwrap();
+            assert_eq!(owed.vms_of("thr_a"), ["vm-4", "vm-9", "vm-3", "vm-2", "vm-1"]);
+            assert_eq!(["vm-1", "vm-2", "vm-3", "vm-9", "vm-4"].map(said), [(true, true), (false, true), (false, true), (true, true), (true, false)]);
+            assert_eq!(["vm-b", "vm-c"].map(said), [(true, true), (true, false)]);
+        }
+    }
+
+    /// What could not be written is, the next time it is looked at, though nothing changed
+    /// since. What does not read, where nothing is owed, stays as it is.
+    #[test]
+    fn what_could_not_be_written_is_as_it_is_looked_at_again() {
+        let data = Data::new();
+        let owed = Owed::load(&data.0);
+        let part = data.0.join(FILE).with_extension("json.part");
+        std::fs::create_dir_all(part.join("in the way")).unwrap();
+        owed.owe_thread("thr_a");
+        owed.look_again();
+        assert!(!data.0.join(FILE).exists(), "the premise");
+        std::fs::remove_dir_all(&part).unwrap();
+        owed.look_again();
+        assert_eq!(Owed::load(&data.0).threads(), ["thr_a"]);
+        std::fs::write(data.0.join(FILE), "{").unwrap();
+        let owed = Owed::load(&data.0);
+        owed.followed("thr_a", "vm-a");
+        owed.look_again();
+        assert_eq!(std::fs::read(data.0.join(FILE)).unwrap(), b"{");
     }
 
     /// Something else in its place is neither followed nor waited on, and the next change

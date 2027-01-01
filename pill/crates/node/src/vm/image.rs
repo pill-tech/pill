@@ -175,8 +175,11 @@ pub fn images_dir(data: &Path) -> PathBuf {
     data.join("vm").join("images")
 }
 
+/// The folder in `<data>/vm/` of the VMs' own folders.
+pub(super) const INSTANCES: &str = "instances";
+
 pub fn instances_dir(data: &Path) -> PathBuf {
-    data.join("vm").join("instances")
+    data.join("vm").join(INSTANCES)
 }
 
 /// The folder in `<data>/vm/` of what each VM is.

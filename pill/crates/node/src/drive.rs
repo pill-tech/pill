@@ -3955,7 +3955,9 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
                 anyhow::bail!("{why}");
             }
             vm_stopped(&node.shared.vm, key, &mut stopped).await?;
-            let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
+            // Off Tokio: it writes to the disk, and waits for who lets a removed thread out.
+            let (keeping, thread) = (node.clone(), row.thread.clone());
+            let settled = tokio::task::spawn_blocking(move || keeping.shared.vm.keep_in(thread.as_str())).await?.map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
                 settle_in_vm(node, &row, crate::checkpoints::LEFT_TO_VM_WAIT, |chat| node.engine.has_process(chat)).await?;
             }
@@ -5923,9 +5925,19 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     let row = node.store().thread(&order.thread)?;
     if row.is_some() {
         end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }, !order.remove).await?;
-    } else if order.remove && node.shared.vm.stop_for_good(order.thread.as_str()).await? {
+    } else if order.remove {
         // (Its row may have gone without it, where the node ended meanwhile.)
-        tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped");
+        match node.shared.vm.stop_for_good(order.thread.as_str()).await {
+            Ok(true) => tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped"),
+            Ok(false) => {}
+            // It did stop, and is the thread's no more: its folder goes later
+            // ([`crate::vm::VmManager::removed`]). All else of the thread's goes now, for the
+            // hub asks once.
+            Err(err) if node.shared.vm.id_for(order.thread.as_str()).is_none() => {
+                tracing::warn!(thread = %order.thread, error = %format!("{err:#}"), "the VM of a thread that is no more was stopped; its folder is removed later");
+            }
+            Err(err) => return Err(err),
+        }
     }
     // Removed: its file checkpoints go first, while its folder (or the
     // repository its worktree is of) is there to name them.
@@ -11098,6 +11110,35 @@ mod tests {
         archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: thread.clone(), remove: true }).await.unwrap();
         assert!(node.shared.vm.id_for(thread.as_str()).is_none() && !crate::vm::image::instances_dir(&place.data()).join("vm-1").exists());
         assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty() && !place.data().join("vm-owed.json").exists());
+        node.engine.shutdown().await;
+    }
+
+    /// So it is though the VM's folder would not go: that goes later, and what else there is of
+    /// the thread does not wait for it, for the hub asks once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_thread_with_no_row_is_removed_though_its_vms_folder_would_not_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = crate::node::test_node::Place::new("removed-no-row-left");
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        place.vm_left_for(&thread, "vm-1");
+        let node = place.node().await;
+        assert!(node.store().thread(&thread).unwrap().is_none() && node.shared.vm.id_for(thread.as_str()).is_some(), "the premise");
+        let meta = crate::vm::image::meta_dir(&place.data());
+        let writable = |mode| std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(mode)).unwrap();
+        writable(0o500);
+        if std::fs::write(meta.join("probe"), "").is_ok() {
+            eprintln!("not looked at: root removes it all the same");
+            node.engine.shutdown().await;
+            return;
+        }
+        archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: thread.clone(), remove: true }).await.unwrap();
+        assert!(node.shared.vm.id_for(thread.as_str()).is_none() && crate::vm::image::meta_path(&place.data(), "vm-1").exists(), "the premise");
+        assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty(), "it was let out");
+        writable(0o700);
+        node.shared.vm.remove_leftovers();
+        assert!(!crate::vm::image::instances_dir(&place.data()).join("vm-1").exists() && !crate::vm::image::meta_path(&place.data(), "vm-1").exists());
+        assert!(!place.data().join("vm-owed.json").exists());
         node.engine.shutdown().await;
     }
 
