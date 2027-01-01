@@ -3112,26 +3112,53 @@ fn take_dir(threads: &Path, dir: &Path, bytes: u64, mode: SweepMode, still: impl
 }
 
 /// What the node itself makes in a thread's own folder, and makes again
-/// when it is gone: its own files (`.pill`), the thread's skills
-/// (`.pill-skills`, `.pill-hub-skills.json`) and the harnesses' homes made
-/// for it (`.pill-overlays`, but for the sessions' brains in it:
-/// [`has_overlay_brains`]).
-const RECREATABLE: [&str; 4] = [".pill", crate::harness_tools::HUB_SKILLS_OWN, crate::harness_tools::HUB_RECORD, crate::harness_tools::HUB_OVERLAYS];
+/// when it is gone: the thread's skills (`.pill-skills`,
+/// `.pill-hub-skills.json`) and the harnesses' homes made for it
+/// (`.pill-overlays`, but for the sessions' brains in it:
+/// [`has_overlay_brains`]). Its `.pill` is looked in ([`nodes_pill`]).
+const RECREATABLE: [&str; 3] = [crate::harness_tools::HUB_SKILLS_OWN, crate::harness_tools::HUB_RECORD, crate::harness_tools::HUB_OVERLAYS];
 
 /// Whether a thread's own folder holds nothing but what the node makes
-/// again ([`RECREATABLE`]) and no session's brain: one that cannot be read
-/// is taken as holding more. Anything else in it (a `.env`, a `.github/`,
-/// the member's files) keeps it.
+/// again ([`RECREATABLE`], [`nodes_pill`]) and no session's brain: one that
+/// cannot be read is taken as holding more. Anything else in it (a `.env`, a
+/// `.github/`, a note in `.pill`, the member's files) keeps it.
 fn recreatable_only(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
     for entry in entries {
         let Ok(entry) = entry else { return false };
         let name = entry.file_name();
-        if !RECREATABLE.iter().any(|kept| name == *kept) {
+        let nodes = if name == ".pill" { nodes_pill(dir) } else { RECREATABLE.iter().any(|kept| name == *kept) };
+        if !nodes {
             return false;
         }
     }
     !has_overlay_brains(dir)
+}
+
+/// Whether the `.pill` in a thread's own folder `dir`
+/// (`<data>/threads/<thread>`) is a folder holding nothing but what the
+/// node put there: the copy of a past session the thread goes on from
+/// ([`crate::sessions::placed_for`]), as in a worktree's; the copies of the
+/// hub's files its turns named ([`crate::staging::only_staged`]); and what a
+/// pack from before left ([`pack_file`]). Anything else, by whatever name,
+/// is the member's.
+fn nodes_pill(dir: &Path) -> bool {
+    let (Some(thread), Some(data)) = (dir.file_name().and_then(|name| name.to_str()), dir.ancestors().nth(2)) else { return false };
+    let pill = dir.join(".pill");
+    if !pill.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let staged = dir.join(crate::staging::STAGED_DIR);
+    let Ok(mut entries) = std::fs::read_dir(&pill) else { return false };
+    entries.all(|entry| {
+        let Ok(entry) = entry else { return false };
+        let at = entry.path();
+        if at == staged {
+            return crate::staging::only_staged(&at);
+        }
+        let pack = || pack_file(&entry.file_name().to_string_lossy()).is_some() && entry.file_type().is_ok_and(|kind| kind.is_file());
+        pack() || crate::sessions::placed_for(data, thread, &at)
+    })
 }
 
 /// Whether the harness's home made in a thread's own folder holds any

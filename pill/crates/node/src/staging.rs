@@ -1208,6 +1208,25 @@ fn look_in(dir: &Path, now: SystemTime, part_stale: Duration, swept: &mut Swept)
     Some(owned)
 }
 
+/// Whether `root` ([`staged_root`]) holds nothing but what staging wrote
+/// there, which the hub keeps and a turn that names it copies again: only
+/// folders named as an attachment id, each with staging's own alone
+/// ([`look_in`]). Anything else there, a `.part` still being written, a link
+/// and a folder that cannot be read: no. Nothing is removed.
+pub(crate) fn only_staged(root: &Path) -> bool {
+    if real_root(root).is_err() {
+        return false;
+    }
+    let Ok(mut entries) = std::fs::read_dir(root) else { return false };
+    entries.all(|entry| {
+        let Ok(entry) = entry else { return false };
+        let named = entry.file_name().to_str().is_some_and(|name| pill_proto::AttachmentId::parse(name).is_ok_and(|id| id.as_str() == name));
+        named
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && look_in(&entry.path(), SystemTime::now(), Duration::MAX, &mut Swept::default()).is_some_and(|owned| !owned.others)
+    })
+}
+
 /// Removes staging's own in a file's folder, then the folder when nothing
 /// else is left in it. Whether any copy was removed.
 fn remove_owned(dir: &Path, owned: &Owned) -> bool {

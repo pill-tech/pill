@@ -1156,16 +1156,27 @@ const REBUILDABLE_DIRS: [&str; 20] = [
     "target", "node_modules", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".vite", ".parcel-cache", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".build", "coverage",
 ];
 
+/// Whether the folder `name`, in `parent`, in `above`, is a skill, whatever
+/// it is named: `build` or `coverage` straight in a harness's folder of
+/// skills (`.claude/skills`, or that of any other dot folder) is one the
+/// member wrote, not a build's. Only a name a skill may have: a
+/// `node_modules` or a `__pycache__` there is what it always is.
+fn is_skill(above: Option<&str>, parent: Option<&str>, name: &str) -> bool {
+    parent == Some("skills") && above.is_some_and(|above| above.starts_with('.')) && !name.contains(['.', '_'])
+}
+
 /// Whether an ignored path git lists (`status --ignored=matching`, a
 /// folder with its `/`) is one a build makes again: in or of a folder of
-/// [`REBUILDABLE_DIRS`], a `.DS_Store`, or a `*.pyc`.
+/// [`REBUILDABLE_DIRS`] that is no skill ([`is_skill`]), a `.DS_Store`, or
+/// a `*.pyc`.
 pub(crate) fn rebuildable_ignored(path: &str) -> bool {
     let trimmed = path.trim_end_matches('/');
     let parts: Vec<&str> = trimmed.split('/').filter(|part| !part.is_empty()).collect();
     let Some(last) = parts.last() else { return false };
     let folder = path.ends_with('/');
     let dirs = if folder { &parts[..] } else { &parts[..parts.len() - 1] };
-    dirs.iter().any(|part| REBUILDABLE_DIRS.contains(part)) || *last == ".DS_Store" || (!folder && last.ends_with(".pyc"))
+    let up = |at: usize, by: usize| at.checked_sub(by).map(|at| dirs[at]);
+    dirs.iter().enumerate().any(|(at, part)| REBUILDABLE_DIRS.contains(part) && !is_skill(up(at, 2), up(at, 1), part)) || *last == ".DS_Store" || (!folder && last.ends_with(".pyc"))
 }
 
 /// How far into a folder git ignores whole [`nodes_own`] looks.
@@ -1199,8 +1210,9 @@ impl<'a> NodesPlaced<'a> {
 /// a folder ignored whole (`.claude/`) is looked through. Anything else in
 /// one (`.claude/settings.local.json`, a note in `.pill`), a folder that
 /// only looks like the node's (a skill of its copied by hand, mark and all;
-/// a `.pill` further in), and any other link (a `.env` linked from
-/// elsewhere), is the member's.
+/// a `.pill` further in), a skill of the member's named as a build's folder
+/// ([`is_skill`]), and any other link (a `.env` linked from elsewhere), is
+/// the member's.
 fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
     let Ok(meta) = at.symlink_metadata() else { return false };
     if let Some(placed) = placed {
@@ -1218,7 +1230,8 @@ fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
     if !meta.is_dir() {
         return rebuildable_ignored(name);
     }
-    if REBUILDABLE_DIRS.contains(&name) {
+    let up = |by: usize| at.ancestors().nth(by).and_then(Path::file_name).and_then(|name| name.to_str());
+    if REBUILDABLE_DIRS.contains(&name) && !is_skill(up(2), up(1), name) {
         return true;
     }
     depth < NODES_OWN_DEPTH && std::fs::read_dir(at).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| nodes_own(&entry.path(), placed, depth + 1))))
@@ -1774,6 +1787,18 @@ mod tests {
         for path in ["target/", "web/node_modules/", "app/.next/", "src/__pycache__/", "target/debug/app", "pkg/mod.pyc", ".DS_Store", "docs/.DS_Store", ".venv/", "coverage/"] {
             assert!(rebuildable_ignored(path), "{path}");
         }
+        // A skill named as a build's folder is not one; what a build leaves
+        // in a skill, beside the skills or in a folder only named so, is.
+        for name in ["build", "dist", "target", "coverage", "venv"] {
+            for skills in [".claude/skills", ".agents/skills", "web/.gemini/skills", ".some-harness/skills"] {
+                for path in [format!("{skills}/{name}/"), format!("{skills}/{name}/SKILL.md")] {
+                    assert!(!rebuildable_ignored(&path), "{path}");
+                }
+            }
+        }
+        for path in [".claude/skills/kit/dist/", ".claude/skills/build/node_modules/", ".claude/skills/node_modules/", ".claude/skills/__pycache__/", ".claude/build/", "skills/build/", "src/skills/dist/", "dist/.claude/skills/build/"] {
+            assert!(rebuildable_ignored(path), "{path}");
+        }
         for path in [".env", ".env.local", "data/local.sqlite3", "secrets/", "notes.md", "my-target/", "build.log.pyc/", "", "/"] {
             assert!(!rebuildable_ignored(path), "{path}");
         }
@@ -1798,6 +1823,11 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "x").unwrap();
         };
+        // The member's, from before any skill is put there.
+        for skill in ["wiki", "copied-kit"] {
+            put(data.join("older").join(skill).join(".env"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
         // (Read again each time, as a sweep does.)
         let own = |path: &str| nodes_own(&tree.join(path), NodesPlaced::of(&tree).as_ref(), 0);
         let laid = lay_hub_skill(&data, "thr_a", &tree, ".claude/skills", "wiki");
@@ -1859,9 +1889,32 @@ mod tests {
             std::fs::remove_file(skill.join(".env")).unwrap();
             put(skill.join("__pycache__/run.cpython-313.pyc"));
             assert!(own(name), "{name}: what a tool leaves is no one's");
+            // A folder older than the skill moved in: its files keep their
+            // times, and only its own time changed tells.
+            std::fs::rename(data.join("older").join(skill.file_name().unwrap()), skill.join("moved")).unwrap();
+            assert!(!own(name), "{name}: a folder moved in");
+            // Then a tool left something in it, which sets both its times:
+            // told where the disk says when the skill's folder was made.
+            put(skill.join("moved/__pycache__/run.cpython-313.pyc"));
+            if skill.metadata().unwrap().created().is_ok() {
+                assert!(!own(name), "{name}: a folder moved in, then used");
+            }
+            std::fs::remove_dir_all(skill.join("moved")).unwrap();
+            assert!(own(name), "{name}: as it was");
             std::fs::write(skill.join("SKILL.md"), "mine now").unwrap();
             assert!(!own(name), "{name}: changed");
         }
+
+        // The member's own skill, named as a build's folder; one of the
+        // hub's of that name is the node's still.
+        std::fs::remove_dir_all(tree.join(".claude")).unwrap();
+        lay_hub_skill(&data, "thr_a", &tree, ".claude/skills", "dist");
+        assert!(own(".claude/skills/dist") && own(".claude"));
+        put(tree.join(".claude/skills/build/SKILL.md"));
+        assert!(!own(".claude/skills/build") && !own(".claude"));
+        std::fs::remove_dir_all(tree.join(".claude/skills/build")).unwrap();
+        put(tree.join(".claude/build/out.js"));
+        assert!(own(".claude"), "a build's folder anywhere else");
 
         // `.pill`: what the node placed alone, and only the worktree's own.
         put(tree.join(".pill/notes.md"));

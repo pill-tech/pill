@@ -1328,7 +1328,13 @@ pub(crate) fn placed_for(data: &Path, thread: &str, placed: &Path) -> bool {
     let (Some(name), Ok(meta)) = (placed.file_name(), placed.symlink_metadata()) else { return false };
     let copy = data.join("sessions").join(thread).join(name);
     // (Where the system does not say which file one is, by what is in it.)
-    copy.is_file() && is_copy(&copy, placed, &meta) && (cfg!(unix) || std::fs::read(&copy).ok() == std::fs::read(placed).ok())
+    copy.is_file() && is_copy(&copy, placed, &meta) && (cfg!(unix) || same_bytes(&copy, placed))
+}
+
+/// Whether both files were read, and hold the same: one that cannot be read
+/// is never the same as another, nor as one that cannot either.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 #[cfg(unix)]
@@ -4893,6 +4899,22 @@ mod tests {
         sessions.failed("s", "b");
         assert_eq!(sessions.retry.lock().unwrap()[&("s".to_owned(), "b".to_owned())].tries, 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two files that cannot be read are not the same file.
+    #[test]
+    fn files_are_the_same_only_when_both_are_read() {
+        let dir = std::env::temp_dir().join(format!("pill-same-bytes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, other, none) = (dir.join("a"), dir.join("b"), dir.join("other"), dir.join("none"));
+        for (at, text) in [(&a, "one"), (&b, "one"), (&other, "two")] {
+            std::fs::write(at, text).unwrap();
+        }
+        assert!(same_bytes(&a, &b));
+        for (left, right) in [(&a, &other), (&a, &none), (&none, &a), (&none, &none), (&dir, &dir)] {
+            assert!(!same_bytes(left, right), "{} {}", left.display(), right.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

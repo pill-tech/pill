@@ -970,8 +970,21 @@ fn skill_in(held: &Dir, name: &str) -> PathBuf {
 
 /// A folder the node copied a skill into, as the file system knows it: its
 /// device and inode. A folder copied, moved in or checked out in its place
-/// is another.
+/// is another. One recorded is compared with [`same_copy`]; but a skill's
+/// own folder, as the member named it ([`Pinned`]), whole.
 type CopyId = [u64; 2];
+
+/// Whether the folder that is `now` where the node made one is the one it
+/// recorded. On Unix by its inode alone: the device number is the system's
+/// for as long as the volume is mounted, and another after a restart (seen
+/// on macOS for the internal disk and external ones alike), and a record
+/// outlives those. Only for a folder found at the very path its record
+/// names, in a folder of the node's own, whose mark is asked for too: a
+/// folder anywhere else has to be compared whole. Windows' volume serial
+/// stays as it is, so there both are compared.
+fn same_copy(recorded: &CopyId, now: &CopyId) -> bool {
+    if cfg!(unix) { recorded[1] == now[1] } else { recorded == now }
+}
 
 fn read_record(data: &Path) -> Record {
     std::fs::read_to_string(data.join(RECORD)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
@@ -1820,7 +1833,7 @@ fn our_copy(dir: &Dir, name: &OsStr, ours: &[&Path], recorded: Option<&CopyId>) 
     let mark = read_mark(&copy).filter(|mark| marks_ours(&mark.from, name, ours))?;
     let id = at::fstat(&copy).ok()?.id;
     let ours = match recorded {
-        Some(recorded) => *recorded == id,
+        Some(recorded) => same_copy(recorded, &id),
         None => !mark.current,
     };
     ours.then(|| OurCopy { changed: changed_in(&copy, &mark) })
@@ -2916,7 +2929,7 @@ pub fn put_project_skills(
             let Ok(now) = at::stat(&skills, &name) else { continue };
             // Something else in the place of a copy recorded: forgotten.
             if let Some(key) = key
-                && recorded.get(key).is_some_and(|id| now.kind != at::Kind::Dir || *id != now.id)
+                && recorded.get(key).is_some_and(|id| now.kind != at::Kind::Dir || !same_copy(id, &now.id))
             {
                 recorded.remove(key);
             }
@@ -2988,7 +3001,7 @@ pub fn put_project_skills(
             let now = at::stat(skills, name_os);
             // Something else in the place of a copy recorded, or nothing: forgotten.
             let gone = match &now {
-                Ok(now) => recorded.get(name).is_some_and(|id| now.kind != at::Kind::Dir || *id != now.id),
+                Ok(now) => recorded.get(name).is_some_and(|id| now.kind != at::Kind::Dir || !same_copy(id, &now.id)),
                 Err(err) => err.kind() == std::io::ErrorKind::NotFound,
             };
             if gone {
@@ -5561,7 +5574,7 @@ impl NodesSkills {
     fn laid_out(&self, dir: &Path, held: &Dir, name: &OsStr) -> bool {
         let Some(recorded) = recorded_at(&self.hub, dir, name) else { return false };
         let Ok(copy) = at::open_dir(held, name) else { return false };
-        if hub_mark(held, name).is_none() || !at::fstat(&copy).is_ok_and(|now| now.id == *recorded) {
+        if hub_mark(held, name).is_none() || !at::fstat(&copy).is_ok_and(|now| same_copy(recorded, &now.id)) {
             return false;
         }
         // Its mark is the last thing written in it ([`lay_out_hub_skill`]).
@@ -5588,13 +5601,23 @@ fn recorded_at<'a>(record: &'a BTreeMap<String, BTreeMap<String, CopyId>>, dir: 
     record.get(dir.to_string_lossy().as_ref())?.get(name.to_str()?)
 }
 
-/// Whether the folder held open as `copy` holds only files last changed no
-/// later than `since` (the system's own time, set by every write and never
-/// set back) and folders of them, what tools leave aside
-/// ([`left_by_tools`]). A link or anything else in it, which the node never
-/// puts there, one changed since, and one that cannot be looked through
-/// whole: no.
+/// Whether the folder held open as `copy` holds only what the node put in
+/// it by `since`, what tools leave aside ([`left_by_tools`]): files last
+/// changed no later (the system's own time, set by every write and never
+/// set back), and folders of them. A link or anything else in it, which the
+/// node never puts there, one changed since, and one that cannot be looked
+/// through whole: no.
+///
+/// Nor one with a folder moved in, whose files keep the times they had:
+/// - moving a folder changes its own time changed and not its time
+///   modified, where a tool that leaves something in it sets both;
+/// - a tool may have done that since in one moved in, too: but a file
+///   changed last before `copy` was there was never written in it. (Where
+///   the disk keeps no time of making, only the first tells.)
 fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
+    let made = copy.try_clone().and_then(|copy| std::fs::File::from(copy).metadata()).and_then(|copy| copy.created()).ok();
+    let written_here = |changed: std::time::SystemTime| changed <= since && made.is_none_or(|made| made <= changed);
+    let moved_in = |folder: &at::Stat| folder.changed.is_none_or(|changed| changed > since && folder.modified.is_none_or(|modified| modified <= since));
     let mut seen = 0usize;
     let mut folders = vec![PathBuf::new()];
     while let Some(relative) = folders.pop() {
@@ -5609,8 +5632,8 @@ fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
                 continue;
             }
             match now.kind {
-                at::Kind::File if now.changed.is_some_and(|changed| changed <= since) => {}
-                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH => folders.push(relative.join(&name)),
+                at::Kind::File if now.changed.is_some_and(written_here) => {}
+                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !moved_in(&now) => folders.push(relative.join(&name)),
                 _ => return false,
             }
         }
@@ -5722,7 +5745,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             }
             let Some(id) = mine.get(key).copied() else { continue };
             let now = at::stat(&held, name);
-            if !now.as_ref().is_ok_and(|now| now.kind == at::Kind::Dir && now.id == id) {
+            if !now.as_ref().is_ok_and(|now| now.kind == at::Kind::Dir && same_copy(&id, &now.id)) {
                 // Something else in its place: the member's.
                 mine.remove(key);
                 continue;
@@ -10243,6 +10266,54 @@ pub(crate) mod tests {
         let at = folder.join(".agents/skills").join(name);
         assert_eq!(copied_here(&at), copied);
         at
+    }
+
+    /// A volume's device number is another after a restart (macOS). What the
+    /// node put in a working folder before is its own still: known to the
+    /// sweep, updated and taken away. Another folder in its place is not,
+    /// whatever its device.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_node_put_there_is_its_own_after_the_volume_is_numbered_anew() {
+        let dir = scratch("renumbered");
+        let data = dir.join("data");
+        let paths = Paths::with_home(&data, data.join("home"));
+        let folder = thread_folder(&paths, "thr_n");
+        let own = thread_own(&paths, "thr_n");
+        // The records as they were kept under another number, or of another folder.
+        let as_if = |device: u64, inode: u64| {
+            let ids = |names: &mut BTreeMap<String, CopyId>| names.values_mut().for_each(|id| *id = [id[0] + device, id[1].wrapping_add(inode)]);
+            let mut hub = hub_record_in(&own);
+            hub.values_mut().for_each(ids);
+            keep_hub_record(&paths, "thr_n", &hub);
+            let mut record = read_record(&data);
+            record.copies.values_mut().for_each(ids);
+            keep_record(&data, &record);
+        };
+        let held = |at: &Path| NodesSkills::of(&data, "thr_n").holds(at);
+        let hub = lay_hub_skill(&data, "thr_n", &folder, ".claude/skills", "wiki");
+        let copy = put_project_skill(&data, "thr_n", &folder, "kit", true);
+        assert!(held(&hub) && held(&copy));
+        as_if(3, 0);
+        assert_eq!(hub_record_in(&own).values().next().unwrap()["wiki"], [id_of(&hub)[0] + 3, id_of(&hub)[1]], "or this proves nothing");
+        assert!(held(&hub) && held(&copy), "numbered anew");
+        as_if(0, 1);
+        assert!(!held(&hub) && !held(&copy), "another folder");
+        as_if(0, u64::MAX);
+        assert!(held(&hub) && held(&copy));
+
+        // The next turn's: a newer one in its place, and none given, taken away.
+        let claude = PathBuf::from(".claude/skills");
+        let next = [hub_skill(&data.join("made-for-tests"), "wiki", "v2")];
+        let laid = put_hub_skills(&layout(&next, &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap();
+        assert_eq!((laid.slugs, laid.changed), (vec!["wiki".to_owned()], true), "updated, not taken for the member's");
+        as_if(5, 0);
+        assert!(put_hub_skills(&layout(&[], &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap().changed && !hub.exists());
+        let harness = harness_ag_project();
+        let none = Settings { harnesses: vec![harness.clone()], ..Default::default() };
+        put_project_skills(&none, &harness, &folder, &["thr_n"], Some(&project(PRJ_A)), &paths, None).unwrap();
+        assert!(!copy.exists(), "no longer given: taken away");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every shipped harness's folder of a project's skills is one a link

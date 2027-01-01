@@ -1581,6 +1581,9 @@ fn links_are_never_followed_out_of_the_store() {
 
 // --- threads' own folders ----------------------------------------------------
 
+/// A copy of a file of the hub's, where staging puts one in a thread's own folder.
+const STAGED: &str = ".pill/attachments/att_01ARZ3NDEKTSV4RRFFQ69G5FAV/photo.png";
+
 /// Archived threads' own folders with files in them taken after a week.
 fn weekly() -> Config {
     Config { thread_dir_keep: 7 * DAY, ..config() }
@@ -1602,7 +1605,7 @@ fn archived_folders_with_files_are_kept_unless_a_keep_is_set() {
         PathBuf::from(row.folder)
     };
     let (old, month, ten, week) = (archived(&fake, &mut ids, 390, "report.pdf"), archived(&fake, &mut ids, 31, "out.txt"), archived(&fake, &mut ids, 10, "out.txt"), archived(&fake, &mut ids, 5, "out.txt"));
-    let (empty, lately) = (archived(&fake, &mut ids, 2, ".pill/x"), archived(&fake, &mut ids, 0, ".pill/x"));
+    let (empty, lately) = (archived(&fake, &mut ids, 2, STAGED), archived(&fake, &mut ids, 0, STAGED));
     let now = SystemTime::now();
     let dry = sweep_with_mode(&fake, &Config::default(), now, SweepMode::DryRun);
     let swept = sweep(&fake, &Config::default(), now);
@@ -1619,6 +1622,88 @@ fn archived_folders_with_files_are_kept_unless_a_keep_is_set() {
     // Or by the environment.
     assert_eq!(sweep(&fake, &Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "72")])), now).thread_dirs, 1);
     assert!(!week.exists());
+}
+
+/// A thread's own `.pill` is what the node makes again only while it holds
+/// what the node put there: the session it placed, the hub's files it
+/// copied, a pack from before. Anything else in it keeps the folder, of an
+/// archived thread and of an idle open one; a keep the member set still
+/// takes it.
+#[cfg(unix)]
+#[test]
+fn a_note_in_a_threads_own_pill_folder_keeps_it() {
+    let fake = Fake::new("own-pill");
+    let mut ids = IdGen::new();
+    let put = |row: &ThreadRow, files: &[&str]| {
+        for file in files {
+            write(&Path::new(&row.folder).join(file), 10);
+        }
+    };
+    let session = |row: &ThreadRow| {
+        let copy = fake.data.join("sessions").join(row.thread.as_str()).join("session.jsonl");
+        write(&copy, 10);
+        std::fs::create_dir_all(Path::new(&row.folder).join(".pill")).unwrap();
+        std::fs::hard_link(&copy, Path::new(&row.folder).join(".pill/session.jsonl")).unwrap();
+        copy
+    };
+    let beside = STAGED.replace("photo.png", "notes.md");
+    let list = STAGED.replace("photo.png", crate::staging::STAGED_LIST);
+    let mut rows = Vec::new();
+    let mut thread = |files: &[&str]| {
+        let row = fake.thread(&mut ids, "claude-code");
+        std::fs::create_dir_all(Path::new(&row.folder).join(".pill")).unwrap();
+        put(&row, files);
+        rows.push(row.clone());
+        row
+    };
+    let nodes = [thread(&[]), thread(&[]), thread(&[STAGED]), thread(&[STAGED, ".pill/sandbox-job_A.tgz", ".pill/sandbox-job_A.tgz.list"])];
+    let copies = [session(&nodes[1]), session(&nodes[3])];
+    let members = [
+        thread(&[".pill/notes.md"]),
+        thread(&[".pill/notes.md"]),
+        thread(&[".pill/x/y"]),
+        // Only named as the session placed is.
+        thread(&[".pill/session.jsonl"]),
+        thread(&[".pill/attachments/notes.md"]),
+        thread(&[".pill/attachments/drafts/notes.md"]),
+        thread(&[STAGED, &beside]),
+        thread(&[".pill/sandbox-job_A.tgz/notes.md"]),
+        thread(&[]),
+    ];
+    session(&members[1]);
+    std::fs::write(Path::new(&members[6].folder).join(&list), "photo.png\n").unwrap();
+    let linked = Path::new(&members[8].folder).join(".pill");
+    std::fs::remove_dir(&linked).unwrap();
+    write(&fake.data.join("elsewhere").join(STAGED), 10);
+    std::os::unix::fs::symlink(fake.data.join("elsewhere/.pill"), &linked).unwrap();
+    for row in &nodes {
+        assert!(recreatable_only(Path::new(&row.folder)), "{}", row.folder);
+    }
+    for (at, row) in members.iter().enumerate() {
+        assert!(!recreatable_only(Path::new(&row.folder)), "{at}: {}", row.folder);
+    }
+
+    // Each open and idle for two months, then archived for as long.
+    for row in &rows {
+        age_tree(Path::new(&row.folder), SystemTime::now() - 60 * DAY);
+        fake.store.touch_active(&row.thread, ms_ago(60 * DAY)).unwrap();
+    }
+    // (The link keeps the time it was made, so the sweeps run past the longest
+    // wait from then: what keeps its folder is what it is, not its age.)
+    let now = later(15 * DAY);
+    let dry = sweep_with_mode(&fake, &config(), now, SweepMode::DryRun);
+    assert_eq!((dry.thread_dirs, dry.errors), (4, 0), "{dry:?}");
+    for row in rows.iter().filter(|row| nodes[..2].iter().chain(&members).any(|one| one.thread == row.thread)) {
+        fake.store.mark_archived(&row.thread, ms_ago(60 * DAY)).unwrap();
+    }
+    let swept = sweep(&fake, &config(), now);
+    assert_eq!((swept.thread_dirs, swept.errors), (4, 0), "{swept:?}");
+    assert!(nodes.iter().all(|row| !Path::new(&row.folder).exists()) && copies.iter().all(|copy| copy.is_file()), "the node's own copy of a session stays");
+    assert!(members.iter().all(|row| Path::new(&row.folder).exists()));
+    assert!(Path::new(&members[0].folder).join(".pill/notes.md").is_file() && Path::new(&members[6].folder).join(&beside).is_file());
+    // The keep the member set goes by is theirs to set.
+    assert_eq!(sweep(&fake, &weekly(), now).thread_dirs, members.len());
+    assert!(fake.data.join("elsewhere").join(STAGED).is_file(), "a link is never followed");
 }
 
 #[test]
@@ -1638,7 +1723,7 @@ fn archived_and_orphaned_thread_folders_go_and_others_stay() {
     write(&Path::new(&lately.folder).join("out.txt"), 100);
     fake.store.mark_archived(&lately.thread, at(5)).unwrap();
     let dots = fake.thread(&mut ids, "claude-code");
-    write(&Path::new(&dots.folder).join(".pill/staged/x"), 7);
+    write(&Path::new(&dots.folder).join(STAGED), 7);
     fake.store.mark_archived(&dots.thread, at(2)).unwrap();
     // Archived with a repository at any depth, or followed: stays.
     let repo = fake.thread(&mut ids, "claude-code");
@@ -1736,7 +1821,7 @@ fn a_removed_thread_leaves_nothing_of_its_own() {
     let shared = antigravity_session(&fake, S2, 10);
     // Another session's files beside it are never touched.
     let (unrelated, _) = claude_session(&fake, "-p", S3);
-    write(&Path::new(&row.folder).join(".pill/x"), 10);
+    write(&Path::new(&row.folder).join(STAGED), 10);
     journal(&fake, &row.chat, 3);
     fake.must_exist_at_flush = vec![file.clone()];
     let swept = remove_thread(&fake, &row.thread, Some(&row), true);
@@ -3301,7 +3386,7 @@ fn rows_with_large_lists_and_an_effort_keep_every_rule_of_removal_and_the_sweep(
     assert!(kept.contains(S1) && kept.contains(S4), "its own last session of each harness");
     let (file, dir) = claude_session(&fake, "-p", S1);
     let resumed = antigravity_session(&fake, S2, 10);
-    write(&Path::new(&row.folder).join(".pill/x"), 10);
+    write(&Path::new(&row.folder).join(STAGED), 10);
     journal(&fake, &row.chat, 3);
     let swept = remove_thread(&fake, &row.thread, Some(&row), true);
     assert_eq!((swept.sessions, swept.thread_dirs, swept.journals, swept.errors), (1, 1, 1, 0));
@@ -4950,24 +5035,24 @@ fn an_idle_open_threads_folder_goes_only_with_nothing_but_what_the_node_makes_ag
         age_tree(Path::new(&row.folder), now - idle);
         row
     };
-    let dots = open(&fake, &mut ids, 20 * DAY, &[".pill/staged/x", ".pill-skills/.claude/skills/a/SKILL.md", ".pill-hub-skills.json", ".pill-overlays/gemini-home/settings.json"]);
+    let dots = open(&fake, &mut ids, 20 * DAY, &[STAGED, ".pill-skills/.claude/skills/a/SKILL.md", ".pill-hub-skills.json", ".pill-overlays/gemini-home/settings.json"]);
     // Dot entries the node never makes: the member's.
     let env_file = open(&fake, &mut ids, 60 * DAY, &[".env"]);
-    let github = open(&fake, &mut ids, 60 * DAY, &[".pill/x", ".github/workflows/ci.yml"]);
+    let github = open(&fake, &mut ids, 60 * DAY, &[STAGED, ".github/workflows/ci.yml"]);
     let cache = open(&fake, &mut ids, 60 * DAY, &[".cache/x"]);
-    let mine = open(&fake, &mut ids, 60 * DAY, &[".pill/x", "notes.md"]);
-    let deep = open(&fake, &mut ids, 60 * DAY, &[".pill/x", "work/report.pdf"]);
+    let mine = open(&fake, &mut ids, 60 * DAY, &[STAGED, "notes.md"]);
+    let deep = open(&fake, &mut ids, 60 * DAY, &[STAGED, "work/report.pdf"]);
     let repo = open(&fake, &mut ids, 60 * DAY, &[".clone/.git/HEAD"]);
-    let lately = open(&fake, &mut ids, 10 * DAY, &[".pill/x"]);
-    let followed = open(&fake, &mut ids, 20 * DAY, &[".pill/x"]);
+    let lately = open(&fake, &mut ids, 10 * DAY, &[STAGED]);
+    let followed = open(&fake, &mut ids, 20 * DAY, &[STAGED]);
     fake.followed.insert(followed.thread.clone());
-    let busy = open(&fake, &mut ids, 20 * DAY, &[".pill/x"]);
+    let busy = open(&fake, &mut ids, 20 * DAY, &[STAGED]);
     fake.busy.insert(busy.chat.clone());
-    let draining = open(&fake, &mut ids, 20 * DAY, &[".pill/x"]);
+    let draining = open(&fake, &mut ids, 20 * DAY, &[STAGED]);
     slot(&fake, &draining.thread, "drain-1", &uuid::Uuid::new_v4().to_string(), "draining");
     // Idle in the store, but written in lately.
-    let written = open(&fake, &mut ids, 20 * DAY, &[".pill/x"]);
-    write(&Path::new(&written.folder).join(".pill/new"), 10);
+    let written = open(&fake, &mut ids, 20 * DAY, &[STAGED]);
+    write(&Path::new(&written.folder).join(".pill-skills/new"), 10);
     // A sign-in renewed just now, linked into a harness's home of an idle
     // thread's as Windows links it, and noted: no use of the thread's. What
     // its harness wrote there itself is.
@@ -5065,7 +5150,7 @@ fn a_dry_run_takes_nothing_and_says_what_the_sweep_takes() {
     fake.store.mark_archived(&archived.thread, at(9)).unwrap();
     let dots = fake.thread(&mut ids, "claude-code");
     fake.store.touch_active(&dots.thread, at(20)).unwrap();
-    write(&Path::new(&dots.folder).join(".pill/x"), 7);
+    write(&Path::new(&dots.folder).join(STAGED), 7);
     // A pack left behind, and a harness's log.
     write(&fake.data.join(format!("sandbox-packs/{}/sandbox-job_A.tgz", resumer.thread)), 40);
     write(&fake.data.join("homes/antigravity/.gemini/antigravity-cli/log/acp-server-1-2.log"), 60);
@@ -5143,7 +5228,7 @@ fn pill_node_gc_sweeps_a_stopped_nodes_folder_and_asks_a_running_one() {
     let archived = |fake: &Fake, ids: &mut IdGen| {
         // Nothing but what the node makes again: goes by default.
         let row = fake.thread(ids, "claude-code");
-        write(&Path::new(&row.folder).join(".pill/x"), 100);
+        write(&Path::new(&row.folder).join(STAGED), 100);
         fake.store.mark_archived(&row.thread, at(9)).unwrap();
         age_tree(Path::new(&row.folder), SystemTime::now() - 9 * DAY);
         row
@@ -5375,7 +5460,7 @@ fn a_stopped_node_is_swept_by_the_settings_it_last_ran_with() {
     fake.store.mark_archived(&archived.thread, ms_ago(9 * DAY)).unwrap();
     let idle_open = fake.thread(&mut ids, "claude-code");
     fake.store.touch_active(&idle_open.thread, ms_ago(60 * DAY)).unwrap();
-    write(&Path::new(&idle_open.folder).join(".pill/x"), 10);
+    write(&Path::new(&idle_open.folder).join(STAGED), 10);
     for dir in [&archived.folder, &idle_open.folder] {
         age_tree(Path::new(dir), now - 60 * DAY);
     }
