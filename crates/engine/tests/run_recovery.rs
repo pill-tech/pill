@@ -5372,6 +5372,7 @@ impl zeron_engine::registry::RunEnvironment for ToolServers {
             env: Default::default(),
             url: None,
             headers: Default::default(),
+            supports_parallel_tool_calls: false,
         }));
         Ok(())
     }
@@ -6634,6 +6635,7 @@ impl zeron_engine::registry::RunEnvironment for HostOmits {
             env: Default::default(),
             url: None,
             headers: Default::default(),
+            supports_parallel_tool_calls: false,
         }));
         Ok(zeron_engine::registry::PreparedRun { omitted_mcp: omitted.iter().map(|name| (*name).to_owned()).collect(), ..Default::default() })
     }

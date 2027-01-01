@@ -21470,6 +21470,7 @@ mod tests {
                     env: Default::default(),
                     url: None,
                     headers: Default::default(),
+                    supports_parallel_tool_calls: false,
                 });
                 Ok(())
             }

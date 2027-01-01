@@ -176,6 +176,10 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
         // A cold start (a fresh machine paging the binary in) can outlast
         // the 10 s default before the server answers `initialize`.
         (key("startup_timeout_sec"), 30.into()),
+        // Codex lets no other tool run beside a call of a server it is not
+        // told this of (unless the tool is marked read-only), so one long
+        // wait would hold up every other call until it ended.
+        (key("supports_parallel_tool_calls"), true.into()),
     ]
 }
 
@@ -185,7 +189,10 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
 /// tools are a plugin's, so Codex asks (or refuses) under the chat's access
 /// mode like any user-configured server. Only a server the host marked
 /// pre-approved ([`crate::approval::PRE_APPROVED_MCP_ENV`], Pill's computer
-/// use) gets `approve`, as Zeron's own server does.
+/// use) gets `approve`, as Zeron's own server does. Likewise only a server
+/// the host says takes calls in parallel
+/// ([`zeron_proto::McpServer::supports_parallel_tool_calls`], Pill's own) is
+/// said to: Codex keeps its default for every other.
 fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
     extras
         .iter()
@@ -206,6 +213,9 @@ fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, 
             // approved in every access mode, as Zeron's own server's are.
             if crate::approval::pre_approved(mcp) {
                 overrides.push((key("default_tools_approval_mode"), "approve".into()));
+            }
+            if mcp.supports_parallel_tool_calls {
+                overrides.push((key("supports_parallel_tool_calls"), true.into()));
             }
             overrides
         })
@@ -6046,7 +6056,25 @@ mod mcp_injection_tests {
         // Long Zeron waits must outlive Codex's 60 s default tool timeout.
         assert!(overrides["mcp_servers.zeron.tool_timeout_sec"].as_u64().unwrap() > 3600);
         assert_eq!(overrides["mcp_servers.zeron.startup_timeout_sec"], 30);
+        // One long wait must not hold up every other call.
+        assert_eq!(overrides["mcp_servers.zeron.supports_parallel_tool_calls"], true);
     }
+
+    #[test]
+    fn only_a_server_the_host_says_is_parallel_is_said_to_be() {
+        let pill = zeron_proto::McpServer { name: "pill".into(), command: "/opt/pill/pill-node".into(), supports_parallel_tool_calls: true, ..Default::default() };
+        let cua = zeron_proto::McpServer {
+            name: "pill_cua".into(),
+            env: [(crate::approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into_iter().collect(),
+            supports_parallel_tool_calls: false,
+            ..pill.clone()
+        };
+        let plugin = zeron_proto::McpServer { name: "plugin".into(), command: "/opt/plugin".into(), ..Default::default() };
+        let overrides: serde_json::Map<String, Value> = codex_extra_mcp_overrides(&[pill, cua, plugin]).into_iter().collect();
+        let said: Vec<(&str, &Value)> = overrides.iter().filter(|(key, _)| key.ends_with(".supports_parallel_tool_calls")).map(|(key, value)| (key.as_str(), value)).collect();
+        assert_eq!(said, [("mcp_servers.pill.supports_parallel_tool_calls", &Value::Bool(true))], "the others keep Codex's own default");
+    }
+
     #[test]
     fn codex_extra_mcp_overrides_leave_approval_to_the_access_mode() {
         let extra = zeron_proto::McpServer {

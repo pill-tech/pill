@@ -808,8 +808,18 @@ impl Tools {
         format!("127.0.0.1:{}", self.port)
     }
 
-    /// The tool server a run of `thread` is given.
+    /// The tool server a run of `thread` is given. Its calls are answered
+    /// side by side, so a harness that would otherwise run them one at a
+    /// time (Codex) is told it need not: a `job_start` with `wait_ms`
+    /// would hold up every other call until it ended.
     pub fn server_for(&self, store: &Store, thread: &ThreadId) -> Option<ToolServer> {
+        Some(ToolServer { supports_parallel_tool_calls: true, ..self.relay_for(store, thread)? })
+    }
+
+    /// The relay each of the node's servers is started as, named [`SERVER`]
+    /// and saying nothing of calls in parallel: that is [`Self::server_for`]'s
+    /// alone to say.
+    fn relay_for(&self, store: &Store, thread: &ThreadId) -> Option<ToolServer> {
         let command = std::env::current_exe().ok()?.to_string_lossy().into_owned();
         let key = store.tools_key(thread).ok()?;
         let env = [(ADDRESS_VAR.to_owned(), self.address()), (KEY_VAR.to_owned(), key)].into();
@@ -820,7 +830,7 @@ impl Tools {
     /// same relay as [`Self::server_for`], marked for computer use, so its
     /// calls too are known to be the thread's by its key.
     pub fn cua_server_for(&self, store: &Store, thread: &ThreadId) -> Option<ToolServer> {
-        let mut server = self.server_for(store, thread)?;
+        let mut server = self.relay_for(store, thread)?;
         server.name = pill_proto::cua::CUA_SERVER.to_owned();
         server.env.insert(SERVER_VAR.to_owned(), crate::cua::RELAY_SERVER.to_owned());
         // Pill's own tools: approved in every access mode, as `mcp__pill`'s
@@ -835,7 +845,7 @@ impl Tools {
     /// known to be the thread's by its key. No address, command or secret
     /// of the server's: the node reaches it ([`crate::mcp_proxy`]).
     pub fn mcp_server_for(&self, store: &Store, thread: &ThreadId, server: &pill_proto::ResolvedMcpServer) -> Option<ToolServer> {
-        let mut relay = self.server_for(store, thread)?;
+        let mut relay = self.relay_for(store, thread)?;
         relay.name = server.name.clone();
         relay.env.insert(SERVER_VAR.to_owned(), pill_proto::mcp_relay_server(&server.id));
         Some(relay)
@@ -2768,6 +2778,12 @@ mod tests {
         assert_eq!(cua.env[SERVER_VAR], crate::cua::RELAY_SERVER);
         assert_eq!(cua.env[zeron_harness::approval::PRE_APPROVED_MCP_ENV], "1");
         assert!(!pill.env.contains_key(SERVER_VAR) && !pill.env.contains_key(zeron_harness::approval::PRE_APPROVED_MCP_ENV));
+        // Only the hub's tools are said to take calls in parallel: not the
+        // desktop's, nor a hub MCP server's, which Pill did not write.
+        let given = pill_proto::ResolvedMcpServer { id: "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), name: "docs".into(), local: false, integration: None, safety_notes: Vec::new() };
+        let docs = tools.mcp_server_for(&store, &thread, &given).expect("a hub MCP server's relay");
+        assert_eq!(docs.name, "docs");
+        assert_eq!((pill.supports_parallel_tool_calls, cua.supports_parallel_tool_calls, docs.supports_parallel_tool_calls), (true, false, false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -821,6 +821,14 @@ pub struct McpServer {
     /// as `env` is.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// Whether every tool of this server may be called while another of its
+    /// calls is still running. A driver whose CLI runs a server's calls one
+    /// at a time unless told otherwise passes it on (Codex's
+    /// `mcp_servers.<name>.supports_parallel_tool_calls`). Only the host sets
+    /// it, and only for a server it knows to be safe; `false` leaves the CLI
+    /// its own default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_parallel_tool_calls: bool,
 }
 
 /// Hand-written like [`RunRequest`]'s, so a `{:?}` (of a server, or of a
@@ -838,6 +846,7 @@ impl std::fmt::Debug for McpServer {
             env,
             url,
             headers,
+            supports_parallel_tool_calls,
         } = self;
         f.debug_struct("McpServer")
             .field("name", name)
@@ -846,6 +855,7 @@ impl std::fmt::Debug for McpServer {
             .field("env", &env.keys().collect::<Vec<_>>())
             .field("url", &url.as_deref().map(redacted_url))
             .field("headers", &headers.keys().collect::<Vec<_>>())
+            .field("supports_parallel_tool_calls", supports_parallel_tool_calls)
             .finish()
     }
 }
@@ -4996,6 +5006,22 @@ mod tests {
         assert!(http.is_http() && http.command.is_empty());
         assert_eq!(serde_json::from_value::<McpServer>(serde_json::to_value(&http).unwrap()).unwrap(), http);
         assert!(!McpServer { url: Some("  ".into()), ..McpServer::default() }.is_http());
+    }
+
+    /// A server takes one call at a time unless its host says otherwise:
+    /// JSON without the mark reads as `false`, `false` is never written, and
+    /// `true` round-trips.
+    #[test]
+    fn mcp_server_parallel_tool_calls_are_off_unless_said() {
+        assert!(!McpServer::default().supports_parallel_tool_calls);
+        let plain: McpServer = serde_json::from_str(r#"{"name":"pill","command":"pill-node"}"#).unwrap();
+        assert!(!plain.supports_parallel_tool_calls);
+        assert!(serde_json::to_value(&plain).unwrap().get("supportsParallelToolCalls").is_none());
+        let parallel = McpServer { supports_parallel_tool_calls: true, ..plain };
+        let json = serde_json::to_value(&parallel).unwrap();
+        assert_eq!(json["supportsParallelToolCalls"], true);
+        assert_eq!(serde_json::from_value::<McpServer>(json).unwrap(), parallel);
+        assert!(format!("{parallel:?}").contains("supports_parallel_tool_calls: true"));
     }
 
     /// An MCP server's `env` carries the host's tool key and endpoint: Debug

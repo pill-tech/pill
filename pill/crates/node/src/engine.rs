@@ -112,7 +112,9 @@ pub fn reasoning_of(effort: Option<&str>) -> Option<zeron_proto::ReasoningLevel>
 /// ([`crate::harness_tools::global_tool_servers`]). What it reads from
 /// `tool-servers.json` is a command, as it always was (`command` required,
 /// `url` and `headers` never read), so no server reached over HTTP comes
-/// from a file, for any harness (HC-2A Review 1 P2-1).
+/// from a file, for any harness (HC-2A Review 1 P2-1). Nor is
+/// `supports_parallel_tool_calls` read: only the node's own `pill` has it
+/// ([`crate::tools::Tools::server_for`]).
 #[derive(Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ToolServer {
     pub name: String,
@@ -125,6 +127,9 @@ pub struct ToolServer {
     pub url: Option<String>,
     #[serde(default, skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// As [`zeron_proto::McpServer::supports_parallel_tool_calls`].
+    #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_parallel_tool_calls: bool,
 }
 
 /// `env` (a relay's `PILL_TOOLS_KEY`) and `headers` (a bearer token) show
@@ -133,7 +138,7 @@ pub struct ToolServer {
 /// field fails to compile until it is listed here.
 impl std::fmt::Debug for ToolServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ToolServer { name, command, args, env, url, headers } = self;
+        let ToolServer { name, command, args, env, url, headers, supports_parallel_tool_calls } = self;
         f.debug_struct("ToolServer")
             .field("name", name)
             .field("command", command)
@@ -141,6 +146,7 @@ impl std::fmt::Debug for ToolServer {
             .field("env", &env.keys().collect::<Vec<_>>())
             .field("url", &url.as_deref().map(zeron_proto::redacted_url))
             .field("headers", &headers.keys().collect::<Vec<_>>())
+            .field("supports_parallel_tool_calls", supports_parallel_tool_calls)
             .finish()
     }
 }
@@ -153,7 +159,7 @@ impl From<crate::tools::HttpToolServer> for ToolServer {
     fn from(server: crate::tools::HttpToolServer) -> ToolServer {
         let crate::tools::HttpToolServer { name, url, headers, pre_approved } = server;
         let env = if pre_approved { [(zeron_harness::approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into() } else { BTreeMap::new() };
-        ToolServer { name, command: String::new(), args: Vec::new(), env, url: Some(url), headers }
+        ToolServer { name, command: String::new(), args: Vec::new(), env, url: Some(url), headers, supports_parallel_tool_calls: false }
     }
 }
 
@@ -1942,9 +1948,12 @@ impl Hooked {
         }
         // Only the node marks a server's tools approved in every access
         // mode, and only its own computer use: a plugin's server, or any
-        // other, never carries the mark, whatever it was given.
+        // other, never carries the mark, whatever it was given. So too with
+        // calls in parallel, which only the node's own server is known to
+        // take safely.
         for server in &mut request.extra_mcp {
             server.env.remove(zeron_harness::approval::PRE_APPROVED_MCP_ENV);
+            server.supports_parallel_tool_calls = false;
         }
         // A run that may only read is never given computer use: the
         // desktop can write files and drive any app.
@@ -1965,7 +1974,8 @@ impl Hooked {
             // A server reached over HTTP sends only its own headers: never
             // one the node keeps secret, whatever a setting names.
             let headers = server.headers.into_iter().filter(|(name, _)| !crate::node::SECRET_VARS.iter().any(|secret| secret.eq_ignore_ascii_case(name))).collect();
-            zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env, url: server.url, headers }
+            let supports_parallel_tool_calls = server.supports_parallel_tool_calls && server.name == crate::tools::SERVER;
+            zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env, url: server.url, headers, supports_parallel_tool_calls }
         }));
         // Every server the harness starts is told from what its turns start,
         // and a launcher passes that on to the server it starts: a Stop
@@ -3157,6 +3167,34 @@ print('accepted', flush=True)";
                 assert!(!format!("{:?}", request.extra_mcp).contains("tk_p2_1"));
             }
         }
+    }
+
+    /// Only the node's own `pill` is said to take calls in parallel: a file's
+    /// server cannot say it of itself, nor one already in the request, nor
+    /// another the node carries, computer use included.
+    #[tokio::test]
+    async fn only_the_nodes_own_server_takes_calls_in_parallel() {
+        let read: Vec<ToolServer> = serde_json::from_str(r#"[{"name":"pill","command":"docs-mcp","supports_parallel_tool_calls":true,"supportsParallelToolCalls":true}]"#).unwrap();
+        assert!(!read[0].supports_parallel_tool_calls, "never read from a file: {:?}", read[0]);
+
+        struct Thread;
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let server = |name: &str, parallel: bool| ToolServer { name: name.into(), command: "pill-node".into(), supports_parallel_tool_calls: parallel, ..Default::default() };
+                Ok(RunExtras { tool_servers: vec![server(crate::tools::SERVER, true), server(pill_proto::cua::CUA_SERVER, true), server("docs", true), server("plain", false)], ..RunExtras::default() })
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Thread))));
+        let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+            "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null,
+            "extraMcp": [{ "name": "plugin", "command": "p", "supportsParallelToolCalls": true }],
+        }))
+        .unwrap();
+        assert!(request.extra_mcp[0].supports_parallel_tool_calls, "the request came in saying it");
+        registry.prepare_run(zeron_engine::HarnessId::Codex, Some("chat-1"), &mut request).await.unwrap();
+        let said: Vec<(&str, bool)> = request.extra_mcp.iter().map(|s| (s.name.as_str(), s.supports_parallel_tool_calls)).collect();
+        assert_eq!(said, [("plugin", false), (crate::tools::SERVER, true), (pill_proto::cua::CUA_SERVER, false), ("docs", false), ("plain", false)]);
     }
 
     /// No thread's run ever starts the engine's own tool server ("zeron"),

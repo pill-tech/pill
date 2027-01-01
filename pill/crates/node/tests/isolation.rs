@@ -1106,7 +1106,7 @@ fn the_nodes_mcp_servers_reach_claude_code_by_its_run_alone_and_never_in_an_isol
         request.extra_mcp = extras
             .tool_servers
             .into_iter()
-            .map(|server| zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env: server.env, url: server.url, headers: server.headers })
+            .map(|server| zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env: server.env, url: server.url, headers: server.headers, supports_parallel_tool_calls: server.supports_parallel_tool_calls })
             .collect();
         // Looked at as the launcher would be given it, which starts it in the VM.
         let launcher = request.env.remove("CLAUDE_CODE_EXECUTABLE");
