@@ -3137,12 +3137,24 @@ mod tests {
         }
         let dir = repo();
         let real = find("git", &[]).unwrap();
-        let slow = dir.0.join(".git").join("slow-git");
         // Opening the repository is quick; writing a tree never answers.
-        crate::test_files::write_executable(
-            &slow,
+        #[cfg(unix)]
+        let (slow, says) = (
+            dir.0.join(".git").join("slow-git"),
             format!("#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = write-tree ] && exec sleep 30; done\nexec '{}' \"$@\"\n", real.display()),
         );
+        #[cfg(unix)]
+        crate::test_files::write_executable(&slow, says);
+        // Windows runs a batch file where Unix runs a script. What waits is
+        // its child, and outlives it: from a folder the test does not remove.
+        #[cfg(windows)]
+        let slow = dir.0.join(".git").join("slow-git.cmd");
+        #[cfg(windows)]
+        std::fs::write(
+            &slow,
+            format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"write-tree\" goto slow\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:slow\r\ncd /d \"%SystemRoot%\"\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 31 127.0.0.1 >nul 2>nul\r\n", real.display()),
+        )
+        .unwrap();
         let started = Instant::now();
         let taken = take_with(slow, &dir.0, "thr_slow", 1, Phase::Pre, None, Duration::from_millis(1500)).await;
         assert_eq!(taken, Taken::TimedOut);
