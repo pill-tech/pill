@@ -497,6 +497,41 @@ test("on a phone: the first sync's screen with 44px targets, then one hairline u
       );
     }
 
+    step("a long name in a page's bar: cut 12px before the words, by the one rule every page has (sync.css); as much on the Inbox");
+    const long = "Collect overnight signups by channel, region and plan";
+    // Its own target: a workspace's routine turns only in a thread outside every project.
+    cmd(app.hub, "thread.create", { title: "Overnight signups", harness: "claude-code" });
+    const target = rows(app.hub, "thread").find((r) => r.title === "Overnight signups")?.id;
+    assert.ok(target, "a thread for the routine to turn in");
+    const made = cmd(app.hub, "routine.create", { scope: { kind: "workspace" }, name: long, when: { kind: "manual" }, does: { kind: "turn", text: "Go.", to: { kind: "thread", thread: target } } });
+    const routine = rows(app.hub, "routine").find((r) => r.name === long)?.id;
+    assert.ok(routine, `a routine with a long name: ${JSON.stringify(made)}`);
+    for (const dir of ["ltr", "rtl"]) {
+      await app.run(`(document.documentElement.dir = ${JSON.stringify(dir)}, true)`);
+      for (const [where, screen, cut] of [["A routine", { kind: "runs", id: routine }, true], ["Files", { kind: "files" }, false], ["Settings", { kind: "settings-page" }, false], ["Inbox", { kind: "needs" }, false]]) {
+        await show(app, null);
+        await app.run(`__pill.go({ project: null, screen: ${JSON.stringify(screen)} })`);
+        if (cut) await app.until(`[...document.querySelectorAll('.scr.app .u-bar-t')].some((e) => e.checkVisibility() && e.textContent.trim() === ${JSON.stringify(long)})`, 10_000);
+        await show(app, { phase: "history", initial: false, rows: 3460, totalRows: 10175 });
+        await app.until(`[...document.querySelectorAll('.scr.app .u-bar-tools > .sy-st')].some((e) => e.checkVisibility() && e.getClientRects().length > 0)`, 8_000);
+        await sleep(300);
+        const m = await app.run(`(() => {
+          const words = [...document.querySelectorAll('.scr.app .u-bar-tools > .sy-st')].find((e) => e.checkVisibility() && e.getClientRects().length > 0);
+          const bar = words.closest('.u-bar'), name = bar.querySelector('.u-bar-t'), who = bar.querySelector('.u-bar-who');
+          const [w, n, b] = [words, name, who].map((e) => e.getBoundingClientRect());
+          const rtl = getComputedStyle(bar).direction === 'rtl';
+          const before = (r) => Math.round((rtl ? r.left - w.right : w.left - r.right) * 10) / 10;
+          return { rtl, room: before(b), name: before(n), cut: name.scrollWidth > name.clientWidth, whole: words.scrollWidth <= words.clientWidth, wide: document.documentElement.scrollWidth <= innerWidth };
+        })()`);
+        const said = `${dir}, ${where}: ${JSON.stringify(m)}`;
+        assert.equal(m.rtl, dir === "rtl", said);
+        assert.ok(Math.abs(m.room - 12) <= 0.5 && m.name >= 11.5, `the name 12px before the words: ${said}`);
+        assert.ok(m.whole && m.wide, `the words whole, nothing past the phone: ${said}`);
+        if (cut) assert.ok(m.cut && m.name <= 12.5, `a long name, cut where its room ends: ${said}`);
+      }
+    }
+    await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+
     step("Search on the phone, laid over Home and over a kit page: its own head says it, never the screen under it");
     for (const [where, screen] of [["Search over Home", { kind: "none" }], ["Search over the Inbox", { kind: "needs" }]]) {
       await show(app, null);

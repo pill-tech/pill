@@ -99,13 +99,15 @@ const drag = async (from, to, touch = false) => {
 };
 
 /**
- * A phone's bar with the line down, on a View in the sidebar and on a hidden one: the crumbs drawn, each with what is seen
- * of it. The hub is held still, so the word there is the app's own.
+ * A phone's bar with the line down, on a View in the sidebar, on one with a longer name and on a hidden one: the crumbs
+ * drawn, each with what is seen of it, and the room round the name. The hub is held still, so the word there is the app's own.
  */
 async function barsReconnecting() {
   await size(390, 844, true);
+  const { title } = row("odd-settings");
   cmd(app.hub, "sidebar_page.archive", { page: row("weekly-digest").id });
   await open("weekly-digest");
+  await open("odd-settings");
   await open("release-tracker");
   const read = () => app.run(`({
     word: document.querySelector(".vw-screen .u-bar .sy-st:not([hidden])")?.textContent.trim() ?? null,
@@ -114,15 +116,24 @@ async function barsReconnecting() {
       const name = e.querySelector(".u-cr-l");
       return { says: (name ?? e.querySelector(".u-cr-g")).textContent.trim(), named: (name ?? e.querySelector(".u-cr-g")).getBoundingClientRect().width > 8, tile: e.matches("[data-root]") };
     }),
+    ...(() => {
+      const edges = (sel) => [...document.querySelectorAll(".vw-screen .u-bar " + sel)].at(-1)?.getBoundingClientRect();
+      const [chevron, name, who, word] = [".u-cr-c", ".u-bar-t", ".u-bar-who", ".sy-st:not([hidden])"].map(edges);
+      const title = document.querySelector(".vw-screen .u-bar-t");
+      return { before: name.left - chevron.right, after: word ? word.left - Math.max(name.right, who.right) : null, cut: title.scrollWidth > title.clientWidth };
+    })(),
   })`);
   const pid = hubPid(app.hub);
   process.kill(pid, "SIGSTOP");
   try {
     await app.until("!!document.querySelector('.vw-screen .u-bar .sy-st:not([hidden])')", 90_000);
     const shown = await read();
+    await go({ kind: "view", slug: "odd-settings" });
+    await held("the longer name's bar", async () => (await text(".vw-screen .u-bar"))?.includes(title) && (await read()).word !== null);
+    const long = await read();
     await go({ kind: "view", slug: "weekly-digest" });
     await held("the hidden View's bar", async () => (await text(".vw-screen .u-bar"))?.includes("Weekly digest") && (await read()).word !== null);
-    return { shown, hidden: await read() };
+    return { shown, long, hidden: await read() };
   } finally {
     process.kill(pid, "SIGCONT");
     await app.until("__pill.the().status.line === 'open' && __pill.the().status.caughtUp === true", 60_000);
@@ -603,8 +614,11 @@ describe("a hub that offers it", () => {
   });
 
   test("a phone's bar with the line down: the project by its tile beside Customize, and a hidden View's crumbs all named", { timeout: 200_000 }, async () => {
-    const { shown, hidden } = await barsReconnecting();
+    const { shown, long, hidden } = await barsReconnecting();
     assert.equal(shown.button, true);
+    // A name as long as `Release readiness` is whole beside the word; a longer one is cut, and never lies over the trail.
+    assert.deepEqual([shown.cut, long.cut, long.button], [false, true, true], J({ shown, long }));
+    for (const bar of [shown, long]) assert.ok(bar.before >= 3.5 && bar.after >= 11.5, `4px after the chevron, 12 before the word: ${J({ shown, long })}`);
     assert.deepEqual(shown.crumbs, [{ says: "Cobalt", named: false, tile: true }]);
     assert.ok(hidden.crumbs.length > 1 && hidden.crumbs.every((c) => c.named || c.tile), J(hidden));
     assert.ok(hidden.crumbs.some((c) => c.says === "Views" && c.named), J(hidden));

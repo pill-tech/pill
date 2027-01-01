@@ -693,7 +693,3 @@ html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-tools {
   flex: none;
   margin-inline-start: auto;
 }
-/* The sync's words: 8px after the pill, on the bar's own line. */
-html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar:has(> .u-bar-tools > .sy-st:not([hidden])) > .u-bar-who {
-  padding-inline-end: 8px;
-}

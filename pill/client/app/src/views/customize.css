@@ -20,10 +20,6 @@
 html[data-u-at="phone"] .vw-screen .vwc-btn {
   margin-inline-start: 8px;
 }
-/* The line's own word (`Reconnecting`) stands before it there, and is as clear of that way. */
-html[data-u-at="phone"] .vw-screen .u-bar-tools > .sy-st:has(~ .vwc-btn) {
-  margin-inline-start: 8px;
-}
 .vw-screen .vwc-btn[aria-expanded="true"] {
   background-color: var(--u-step);
 }
@@ -49,8 +45,10 @@ html[data-u-at="phone"] .vw-screen .vwc-btn.is-icon {
   background-clip: padding-box;
 }
 /* A phone's bar with the line's word and Customize in it: the project by its tile alone, its name still read out, so the View keeps
-   its own. Only a crumb with a tile (`data-root`), and only beside the button: every other View's bar is as it was. */
-html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr {
+   its own. Only a crumb with a tile (`data-root`), and only beside the button: every other View's bar is as it was. The trail is
+   then at its least, and a longer name is cut: squeezed further, it would lie under the name. */
+html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) > .u-cr {
+  flex: none;
   min-width: 0;
 }
 html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr-it[data-root] {
@@ -64,8 +62,9 @@ html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .
   overflow: hidden;
   clip-path: inset(50%);
 }
+/* 4px after the word, as on a wider bar: its icon has room of its own inside its box, and the name has the rest. */
 html[data-u-at="phone"] .vw-screen .sy-st:not([hidden]) ~ .vwc-btn {
-  margin-inline-start: 0;
+  margin-inline-start: -4px;
 }
 
 /* ── Beside the View ─────────────────────────────────────────────────────────────────────────────────────────── */

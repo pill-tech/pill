@@ -31,6 +31,10 @@
 /* In a kit page's bar: inside its tools, a calm gap before their buttons; with none after it, on the gutter. */
 .u-bar-tools>.sy-st{max-width:none;margin-inline:0 4px}
 html[data-u-at="phone"] .u-bar-tools>.sy-st{margin-inline-end:8px}
+/* A phone's bar has no gap of its own, and a long name runs right up to its tools: the words, with no box round them as a
+   tool has, stand off it by the room a tool's icon has inside its own. One rule for every page, never a screen's own. Not
+   the Terminal's, whose name keeps 8px either side itself (terminal.css). */
+html[data-u-at="phone"] .u-bar-tools:not(.tm-tools)>.sy-st{margin-inline-start:12px}
 .u-bar-tools>.sy-st:last-child{margin-inline-end:0}
 html[data-u-at="phone"] .u-bar-tools>.sy-st:last-child{margin-inline-end:var(--u-gutter,16px)}
 /* A thread's head and an older page's head: before their buttons; last, on the phone's 16px gutter (their 6px end padding, then 10). */

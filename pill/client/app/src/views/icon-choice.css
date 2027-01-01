@@ -727,11 +727,6 @@ html[data-u-at="phone"] .vw-screen .u-bar-end > .vw-switch {
   margin-inline: -8px;
   background: none;
 }
-/* Its glyph's box ends 4px before the bar's tools: the sync's words, which have no box round them as a tool has, stand
-   off it by the room a tool's icon has inside its own. */
-html[data-u-at="phone"] .vw-screen .u-bar-tools > .sy-st {
-  margin-inline-start: 12px;
-}
 /* The groups stand in a box of their own, so the phone's edge to edge list is said here too. */
 html[data-u-at="phone"] .vw-index .vw-groups .vw-ledger {
   margin-inline: calc(var(--u-gutter) * -1);

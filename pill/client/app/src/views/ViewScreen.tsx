@@ -1012,7 +1012,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       }
     >
       <div class="vw-stage" data-layout={v().layout} data-state={state()}>
-        {/* A phone's bar has no room beside its centred name: only a refresh that failed earns a line there. */}
+        {/* A phone's bar has no room after its trail and name: only a refresh that failed earns a line there. */}
         <Show when={viewsV2() && phone() && dataNow(data.sets())?.state === "failed"}>
           <div class="vw-dataline">
             <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />

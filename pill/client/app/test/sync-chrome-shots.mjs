@@ -5,7 +5,7 @@
 // does not open is still named, and each picture's facts (the hairline, the words, the bar, against the header) are
 // written beside it.
 //
-//   CHROME=… MODE=dark|light DEVICES=phone,tablet,desktop SLICE=0:8 IMG=1 node test/sync-chrome-shots.mjs <folder>
+//   CHROME=… [SET=delta|names] MODE=dark|light DEVICES=phone,tablet,desktop SLICE=0:8 IMG=1 node test/sync-chrome-shots.mjs <folder>
 //
 // Writes <screen>-<state>-<device>-<mode>.png and manifest.json. IMG=1 also prints each as a 1x JPEG on a line of its
 // own (`IMG:<name>.jpg:<sha12>:<base64>`), so it can be carried off a sandbox that is thrown away in its job's output.
@@ -172,7 +172,27 @@ try {
     { screen: "search-over-home", device: PHONE, state: SYNCING, open: search(HOME) },
     { screen: "search-over-inbox", device: PHONE, state: SYNCING, open: search({ kind: "needs" }) },
   ];
-  const LIST = process.env.SET === "delta" ? DELTA : SHOTS;
+  // SET=names: a phone's page bars as it syncs, the words beside a name too long for the bar (a routine's) and
+  // beside short ones; a tablet's and a desktop's, which keep their own gap. (A View's: view-customize-shots.mjs --part line.)
+  const namesSet = async () => {
+    const name = "Collect overnight signups by channel, region and plan";
+    // Its own target: a workspace's routine turns only in a thread outside every project.
+    cmd(app.hub, "thread.create", { title: "Overnight signups", harness: "claude-code" });
+    const target = rows(app.hub, "thread").find((r) => r.title === "Overnight signups")?.id;
+    cmd(app.hub, "routine.create", { scope: { kind: "workspace" }, name, when: { kind: "manual" }, does: { kind: "turn", text: "Go.", to: { kind: "thread", thread: target } } });
+    const routine = rows(app.hub, "routine").find((r) => r.name === name)?.id;
+    const shots = [
+      ["routine-long", routine ? { kind: "runs", id: routine } : null],
+      ["inbox", { kind: "needs" }],
+      ["settings", { kind: "settings-page" }],
+      ["files", { kind: "files" }],
+    ];
+    return [PHONE, TABLET, DESKTOP].flatMap((device) =>
+      // (A wide frame's sidebar says the sync itself: folded, the bar does.)
+      shots.map(([screen, to]) => ({ screen, device, state: SYNCING, open: to ? at(to, ".u-bar, .mh", device !== PHONE) : missing(screen) })),
+    );
+  };
+  const LIST = process.env.SET === "names" ? await namesSet() : process.env.SET === "delta" ? DELTA : SHOTS;
 
   for (const mode of MODES) {
     let device = null;
