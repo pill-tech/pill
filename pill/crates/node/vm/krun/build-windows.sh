@@ -37,10 +37,11 @@
 # host deleted or replaced is ESTALE, so the guest looks its name up again),
 # 0008 (a share's free space is asked through its own handles: the confined VMM
 # may not open the volume's root), 0009 (a file the host resized in place is
-# ESTALE to an open, once, so no read of it is cut short) and 0010 (the guest
+# ESTALE to an open, once, so no read of it is cut short), 0010 (the guest
 # deletes and replaces files it holds open, from libkrun's pull request 1068,
-# and a file the host renamed is ESTALE to an open by its old name). 0003 to
-# 0010 are those in patches/windows/. 0001 is what v2.0.0's
+# and a file the host renamed is ESTALE to an open by its old name) and 0011
+# (the memory a guest writes as it boots is mapped at once, not a page at a
+# time). 0003 to 0011 are those in patches/windows/. 0001 is what v2.0.0's
 # krun_fs_device_set_cache_timeouts does (pill-vm-krun calls it).
 # patches/0009-vsock-host-end-is-told-at-once.patch and
 # patches/0010-virtio-fs-macos-append-to-the-end.patch are libkrun 1.19's
@@ -66,7 +67,7 @@ XWIN_SDK_VERSION=10.0.26100
 TARGET=x86_64-pc-windows-msvc
 # Windows-only patches live in patches/windows/: libkrun.sh applies every
 # patches/*.patch to Linux and macOS's libkrun 1.19.
-PATCHES=(0002-virtio-fs-names-stay-in-the-share.patch windows/0003-virtio-fs-windows-names.patch windows/0004-vcpu-error-logged.patch windows/0005-epoll-delete-waits-for-the-waiter.patch windows/0006-virtio-fs-fixed-owner.patch windows/0007-virtio-fs-gone-is-stale.patch windows/0008-virtio-fs-statfs-by-handle.patch windows/0009-virtio-fs-resized-is-stale.patch windows/0010-virtio-fs-posix-delete.patch)
+PATCHES=(0002-virtio-fs-names-stay-in-the-share.patch windows/0003-virtio-fs-windows-names.patch windows/0004-vcpu-error-logged.patch windows/0005-epoll-delete-waits-for-the-waiter.patch windows/0006-virtio-fs-fixed-owner.patch windows/0007-virtio-fs-gone-is-stale.patch windows/0008-virtio-fs-statfs-by-handle.patch windows/0009-virtio-fs-resized-is-stale.patch windows/0010-virtio-fs-posix-delete.patch windows/0011-boot-memory-is-mapped-at-once.patch)
 FEATURES=blk,net,ffi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -209,7 +210,7 @@ cat > "$out/NOTICE-libkrun" <<NOTICE
 libkrun $LIBKRUN_VERSION (https://github.com/libkrun/libkrun, commit $LIBKRUN_COMMIT)
 Copyright the libkrun authors (see AUTHORS in its source).
 Licensed under the Apache License, Version 2.0 (LICENSE-libkrun).
-Modified by pill: patches 0002 and windows/0003 to windows/0010 in pill/crates/node/vm/krun/patches (a guest's names stay inside the folders it was given, and name one entry as Windows reads them; a vCPU's error is logged; no thread waits on a handle another closed; a share may have one fixed owner; an inode whose file is gone is stale; a share's free space is asked through its own handles; an inode whose file was resized or renamed is stale to an open; a guest deletes and replaces files it holds open).
+Modified by pill: patches 0002 and windows/0003 to windows/0011 in pill/crates/node/vm/krun/patches (a guest's names stay inside the folders it was given, and name one entry as Windows reads them; a vCPU's error is logged; no thread waits on a handle another closed; a share may have one fixed owner; an inode whose file is gone is stale; a share's free space is asked through its own handles; an inode whose file was resized or renamed is stale to an open; a guest deletes and replaces files it holds open; the memory a guest writes as it boots is mapped at once).
 Built by pill with: cargo xwin build --release --target $TARGET -p libkrun --no-default-features --features $FEATURES (+crt-static)
 Source: $LIBKRUN_URL (sha256 $LIBKRUN_SHA256)
 NOTICE

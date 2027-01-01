@@ -1,0 +1,224 @@
+Pill patch 0011 for libkrun v2.0.0 (Windows only; build-windows.sh): the
+memory a guest writes as it boots is mapped before it starts.
+
+The hypervisor maps guest memory one 4 KiB page at a time, as the guest first
+touches each, and every page is an exit to Windows. A kernel writes its page
+array (1/64 of the guest's memory) before anything else, so its boot took
+longer the more memory the VM had. WHvAdviseGpaRange maps a range in one call:
+the range the kernel is loaded in and the top of guest memory, where the page
+array goes. A guest with memory past 4 GiB also clears a 64 MiB buffer for
+devices that cannot reach there (swiotlb) at the top of the memory below, so
+that is mapped too. Windows before 10 20H2 has no such call, and the guest
+boots there as it did.
+
+diff --git a/src/libkrun/src/vmm/windows/vstate.rs b/src/libkrun/src/vmm/windows/vstate.rs
+index 36fe765..377942a 100644
+--- a/src/libkrun/src/vmm/windows/vstate.rs
++++ b/src/libkrun/src/vmm/windows/vstate.rs
+@@ -96,6 +96,39 @@ impl Display for Error {
+ 
+ pub type Result<T> = result::Result<T, Error>;
+ 
++/// The guest memory (start, bytes) a Linux guest writes as it boots, whatever
++/// it runs: where its kernel is loaded, and the top of its memory, where the
++/// kernel puts its page array (64 bytes for each 4 KiB page) and what else it
++/// takes before its allocator is up. A guest with memory past 4 GiB also
++/// clears a 64 MiB buffer for devices that cannot reach there (swiotlb), at the
++/// top of the memory below.
++fn boot_ranges(regions: &[(u64, u64)]) -> Vec<(u64, u64)> {
++    const LOW: u64 = 64 << 20;
++    const TOP: u64 = 32 << 20;
++    const SWIOTLB: u64 = 64 << 20;
++    // The firmware's region is the one that ends at 4 GiB.
++    let ram = || regions.iter().filter(|(start, len)| start + len != 1 << 32);
++    let (Some(&(low, low_len)), Some(&(high, high_len))) = (ram().min(), ram().max()) else {
++        return Vec::new();
++    };
++    let total: u64 = ram().map(|(_, len)| len).sum();
++    let top = (total / 64 + TOP).min(high_len);
++    // What is mapped at the top of the first region, and what is left of it.
++    let (below, left) = if low == high {
++        (0, low_len - top)
++    } else {
++        let below = SWIOTLB.min(low_len);
++        (below, low_len - below)
++    };
++    let mut ranges = vec![
++        (low, LOW.min(left)),
++        (low + low_len - below, below),
++        (high + high_len - top, top),
++    ];
++    ranges.retain(|(_, len)| *len > 0);
++    ranges
++}
++
+ pub struct Vm {
+     whp_vm: Arc<WhpVm>,
+ }
+@@ -127,6 +160,11 @@ impl Vm {
+             };
+             map_result.map_err(Error::SetUserMemoryRegion)?;
+         }
++        let regions: Vec<(u64, u64)> = guest_mem
++            .iter()
++            .map(|region| (region.start_addr().raw_value(), region.len()))
++            .collect();
++        self.whp_vm.populate(&boot_ranges(&regions));
+         Ok(())
+     }
+ 
+@@ -627,3 +665,43 @@ enum VcpuEmulation {
+     Handled,
+     Stopped,
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const MIB: u64 = 1 << 20;
++    const FIRMWARE: (u64, u64) = (0xffff_0000, 0x1_0000);
++
++    #[test]
++    fn the_kernel_and_the_top_of_memory_are_populated() {
++        assert_eq!(
++            boot_ranges(&[(0, 2048 * MIB), FIRMWARE]),
++            [(0, 64 * MIB), (1984 * MIB, 64 * MIB)]
++        );
++        // Past the gap under 4 GiB, the top is the last region's, and the
++        // guest's swiotlb is at the top of the first.
++        assert_eq!(
++            boot_ranges(&[(0, 3328 * MIB), FIRMWARE, (4096 * MIB, 768 * MIB)]),
++            [
++                (0, 64 * MIB),
++                (3264 * MIB, 64 * MIB),
++                (4768 * MIB, 96 * MIB)
++            ]
++        );
++        assert_eq!(
++            boot_ranges(&[(0, 3328 * MIB), FIRMWARE, (4096 * MIB, MIB)]),
++            [(0, 64 * MIB), (3264 * MIB, 64 * MIB), (4096 * MIB, MIB)]
++        );
++    }
++
++    #[test]
++    fn populated_ranges_stay_in_a_small_guests_memory() {
++        assert_eq!(boot_ranges(&[(0, 16 * MIB)]), [(0, 16 * MIB)]);
++        assert_eq!(
++            boot_ranges(&[(0, 64 * MIB)]),
++            [(0, 31 * MIB), (31 * MIB, 33 * MIB)]
++        );
++        assert!(boot_ranges(&[]).is_empty());
++    }
++}
+diff --git a/src/whp/Cargo.toml b/src/whp/Cargo.toml
+index daed341..4591722 100644
+--- a/src/whp/Cargo.toml
++++ b/src/whp/Cargo.toml
+@@ -14,5 +14,6 @@ log = "0.4.0"
+ windows-sys = { version = "0.61.2", features = [
+     "Win32_Foundation",
+     "Win32_System_Hypervisor",
++    "Win32_System_LibraryLoader",
+     "Win32_System_Performance",
+ ] }
+diff --git a/src/whp/src/lib.rs b/src/whp/src/lib.rs
+index 29e6291..dd2ca01 100644
+--- a/src/whp/src/lib.rs
++++ b/src/whp/src/lib.rs
+@@ -11,19 +11,21 @@ use std::sync::Arc;
+ use log::{debug, error};
+ use windows_sys::Win32::Foundation::S_OK;
+ use windows_sys::Win32::System::Hypervisor::{
+-    WHV_CAPABILITY, WHV_EMULATOR_CALLBACKS, WHV_EMULATOR_STATUS, WHV_MEMORY_ACCESS_CONTEXT,
+-    WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY, WHV_PARTITION_PROPERTY_CODE,
+-    WHV_PROCESSOR_FEATURES_BANKS, WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT,
++    WHV_ADVISE_GPA_RANGE_CODE, WHV_CAPABILITY, WHV_EMULATOR_CALLBACKS, WHV_EMULATOR_STATUS,
++    WHV_MEMORY_ACCESS_CONTEXT, WHV_MEMORY_RANGE_ENTRY, WHV_PARTITION_HANDLE,
++    WHV_PARTITION_PROPERTY, WHV_PARTITION_PROPERTY_CODE, WHV_PROCESSOR_FEATURES_BANKS,
++    WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT,
+     WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, WHV_VP_EXIT_CONTEXT, WHV_X64_CPUID_RESULT,
+-    WHV_X64_IO_PORT_ACCESS_CONTEXT, WHvCancelRunVirtualProcessor,
++    WHV_X64_IO_PORT_ACCESS_CONTEXT, WHvAdviseGpaRangeCodePopulate, WHvCancelRunVirtualProcessor,
+     WHvCapabilityCodeHypervisorPresent, WHvCapabilityCodeProcessorFeaturesBanks,
+     WHvCapabilityCodeSyntheticProcessorFeaturesBanks, WHvCreatePartition,
+     WHvCreateVirtualProcessor, WHvDeletePartition, WHvDeleteVirtualProcessor,
+     WHvEmulatorCreateEmulator, WHvEmulatorDestroyEmulator, WHvEmulatorTryIoEmulation,
+     WHvEmulatorTryMmioEmulation, WHvGetCapability, WHvGetVirtualProcessorRegisters, WHvMapGpaRange,
+     WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite,
+-    WHvPartitionPropertyCodeCpuidResultList, WHvPartitionPropertyCodeLocalApicEmulationMode,
+-    WHvPartitionPropertyCodeProcessorCount, WHvPartitionPropertyCodeProcessorFeaturesBanks,
++    WHvMemoryAccessWrite, WHvPartitionPropertyCodeCpuidResultList,
++    WHvPartitionPropertyCodeLocalApicEmulationMode, WHvPartitionPropertyCodeProcessorCount,
++    WHvPartitionPropertyCodeProcessorFeaturesBanks,
+     WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, WHvRequestInterrupt,
+     WHvRunVirtualProcessor, WHvRunVpExitReasonCanceled, WHvRunVpExitReasonInvalidVpRegisterValue,
+     WHvRunVpExitReasonMemoryAccess, WHvRunVpExitReasonUnrecoverableException,
+@@ -34,6 +36,7 @@ use windows_sys::Win32::System::Hypervisor::{
+     WHvX64RegisterDeliverabilityNotifications, WHvX64RegisterRax, WHvX64RegisterRbx,
+     WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRip,
+ };
++use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+ use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+ 
+ #[derive(Debug)]
+@@ -574,6 +577,59 @@ impl WhpVm {
+         }
+     }
+ 
++    /// Has the hypervisor map `ranges` (guest address, bytes) at once, each
++    /// page present before the guest's first write to it. They must be mapped
++    /// already. False where this Windows cannot (before Windows 10 20H2) or
++    /// would not: the guest then faults each page in as it always did.
++    pub fn populate(&self, ranges: &[(u64, u64)]) -> bool {
++        type AdviseGpaRange = unsafe extern "system" fn(
++            WHV_PARTITION_HANDLE,
++            *const WHV_MEMORY_RANGE_ENTRY,
++            u32,
++            WHV_ADVISE_GPA_RANGE_CODE,
++            *const c_void,
++            u32,
++        ) -> i32;
++        // Looked up, not imported: a DLL that imports it does not load where
++        // it is missing.
++        // SAFETY: both names end in NUL, and the DLL stays loaded, as this one imports it.
++        let advise = unsafe {
++            GetProcAddress(
++                GetModuleHandleA(c"WinHvPlatform.dll".as_ptr().cast()),
++                c"WHvAdviseGpaRange".as_ptr().cast(),
++            )
++        };
++        let Some(advise) = advise else {
++            return false;
++        };
++        // SAFETY: this is the function's documented signature.
++        let advise: AdviseGpaRange = unsafe { mem::transmute(advise) };
++        let entries: Vec<WHV_MEMORY_RANGE_ENTRY> = ranges
++            .iter()
++            .map(|&(start, len)| WHV_MEMORY_RANGE_ENTRY {
++                GuestAddress: start,
++                SizeInBytes: len,
++            })
++            .collect();
++        // WHV_ADVISE_GPA_RANGE_POPULATE: no flags, then the access to be ready for.
++        let how = [0u32, WHvMemoryAccessWrite as u32];
++        // SAFETY: both buffers are as long as said and outlive the call.
++        let hr = unsafe {
++            advise(
++                self.handle,
++                entries.as_ptr(),
++                entries.len() as u32,
++                WHvAdviseGpaRangeCodePopulate,
++                how.as_ptr().cast(),
++                mem::size_of_val(&how) as u32,
++            )
++        };
++        if hr != S_OK {
++            debug!("WHvAdviseGpaRange failed: HRESULT 0x{hr:08x}");
++        }
++        hr == S_OK
++    }
++
+     /// Injects an interrupt into a virtual processor's local APIC.
+     /// http://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/funcs/whvrequestinterrupt
+     pub fn request_interrupt(&self, req: &InterruptRequest) -> Result<(), Error> {
