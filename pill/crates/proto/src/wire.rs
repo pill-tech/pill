@@ -363,6 +363,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     GIT_CHECKPOINT_BRANCHES_FEATURE,
     GIT_BRIDGE_MULTIPACK_FEATURE,
     GIT_BUNDLE_DISCARD_FEATURE,
+    GIT_ORDER_REPLAY_FEATURE,
     CROSS_HARNESS_HANDOFF_FEATURE,
     DRAINING_SLOTS_FEATURE,
     crate::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE,
@@ -8708,6 +8709,14 @@ pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
 /// sent none, and keeps that until it has waited too long.
 pub const GIT_BUNDLE_DISCARD_FEATURE: &str = "git_bundle_discard";
 
+/// `git_order_replay`: the node does a handoff's order (`GitBundle*`,
+/// [`HubFrame::GitCheckpointBranches`]) once by its id, and answers one it
+/// hears again with what it answered before. So the hub sends those not yet
+/// answered again as the node is back on a new connection: the order, or its
+/// answer, may have been lost with the line before. A node without it is sent
+/// again only those that change nothing there.
+pub const GIT_ORDER_REPLAY_FEATURE: &str = "git_order_replay";
+
 /// The largest handoff bundle: 1 GiB (1024 MiB), so a commit of large
 /// binaries that no pack makes smaller is still carried. It moves in pieces
 /// of at most [`ATTACHMENT_PIECE_MOST`], as a small one does; a node from
@@ -9437,6 +9446,7 @@ mod git_handoff_wire_tests {
         // A discard that names nothing discards nothing.
         assert_eq!(serde_json::from_str::<HubFrame>(r#"{"frame":"git_bundle_discard"}"#).unwrap(), HubFrame::GitBundleDiscard(GitBundleDiscard::default()));
         assert!(WIRE_FEATURES.contains(&GIT_BUNDLE_DISCARD_FEATURE) && known_features().contains(&GIT_BUNDLE_DISCARD_FEATURE));
+        assert!(WIRE_FEATURES.contains(&GIT_ORDER_REPLAY_FEATURE) && known_features().contains(&GIT_ORDER_REPLAY_FEATURE));
         // Prerequisites are left out when there are none, and a frame from
         // before them reads as naming none and checking none.
         let mut plain = serde_json::to_value(HubFrame::GitBundleCheckBase(GitBundleCheckBase { id: "g3".into(), thread: ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), folder: None, base_commit: "a".repeat(40), prerequisites: vec![] })).unwrap();

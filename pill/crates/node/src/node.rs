@@ -2444,6 +2444,8 @@ pub struct Node {
     pub harness_update_slots: crate::harness_updates::Slots,
     /// Standalone terminals opened through the hub ([`crate::terminals`]).
     pub terminals: crate::terminals::Terminals,
+    /// Branch handoffs' orders, done once each ([`crate::git_handoff::Orders`]).
+    pub git_orders: crate::git_handoff::Orders,
 }
 
 impl Node {
@@ -2457,7 +2459,7 @@ impl Node {
         // host proof is made for the owner's screen on this machine.
         crate::integrations::start(&shared.config.data);
         let skill_cache = crate::skill_sync::Cache::new(shared.config.data.join(crate::skill_sync::SKILL_CACHE));
-        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: tokio::sync::Mutex::new(None), carries_greeted: std::sync::Mutex::new(None), versions_known: std::sync::Mutex::default(), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default() }
+        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: tokio::sync::Mutex::new(None), carries_greeted: std::sync::Mutex::new(None), versions_known: std::sync::Mutex::default(), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default(), git_orders: crate::git_handoff::Orders::default() }
     }
 
     /// From now on the node is stopping, for the reason given: no new order

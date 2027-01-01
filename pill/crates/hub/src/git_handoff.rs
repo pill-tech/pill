@@ -199,6 +199,25 @@ const SCRATCH_WAIT: Duration = Duration::from_secs(60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a machine may take to bundle, check or fetch a handoff.
 const NODE_WAIT: Duration = Duration::from_secs(300);
+/// The most a call that asks a machine (a publish, a fetch) takes in all,
+/// under the 630 s a node waits for its answer (its `GIT_HANDOFF_WAIT` and
+/// grace): the hub always answers first, saying how far it came and whether
+/// it is safe to call again, never leaving the node to guess.
+const FLOW_WAIT: Duration = Duration::from_secs(570);
+/// The largest file sent to a machine within the order that uses it: past
+/// it, in pieces sized to its line ([`next_piece`]). Under
+/// [`GIT_HANDOFF_INLINE_MOST`], which a node takes: an order holds up
+/// whatever comes after it on the line until it is through.
+const SEND_INLINE_MOST: u64 = 128 << 10;
+const _: () = assert!(SEND_INLINE_MOST <= GIT_HANDOFF_INLINE_MOST);
+/// The first piece of a file sent to a machine, and the smallest any is cut
+/// to; the largest is [`ATTACHMENT_PIECE_MOST`].
+const SEND_PIECE_FIRST: u64 = 128 << 10;
+const SEND_PIECE_LEAST: u64 = 64 << 10;
+/// A piece answered within the first is followed by one twice its size, one
+/// that took longer than the second by one of half.
+const SEND_PIECE_QUICK: Duration = Duration::from_secs(1);
+const SEND_PIECE_SLOW: Duration = Duration::from_secs(2);
 /// How long a machine may take to say whose checkout a folder is
 /// ([`checkout_repo`]): a guess that only saves naming `repo`, so a machine
 /// that does not answer never holds up the refusal that asks for it.
@@ -3174,8 +3193,24 @@ where
     blocking(move || file.sync_all().map_err(|e| e.to_string())).await
 }
 
+/// How large the next piece of a file sent to a machine is at most, one of
+/// at most `most` having been answered after `took`: what its line carries
+/// in a second or two. A tool's answer has to wait for the piece on the line
+/// ahead of it, so one that takes a slow line half a minute would have the
+/// call given up as unanswered.
+fn next_piece(most: u64, took: Duration) -> u64 {
+    if took < SEND_PIECE_QUICK {
+        (most * 2).min(ATTACHMENT_PIECE_MOST)
+    } else if took > SEND_PIECE_SLOW {
+        (most / 2).max(SEND_PIECE_LEAST)
+    } else {
+        most
+    }
+}
+
 /// A file sent to a node for [`GitBundleApply`]: inline when small, else
-/// staged there in pieces of at most 1 MiB, its token put in `staged` as soon
+/// staged there in pieces of at most 1 MiB, each sized to how quickly the one
+/// before was answered ([`next_piece`]), its token put in `staged` as soon
 /// as the node says it. `sha256` is what the hub knows the file by: never
 /// worked out again here, as the node refuses a file that is not it before
 /// it touches the repository. Read off the runtime's own threads.
@@ -3201,20 +3236,23 @@ where
     })
     .await?;
     let sha256 = sha256.to_owned();
-    if size <= GIT_HANDOFF_INLINE_MOST {
+    if size <= SEND_INLINE_MOST {
         let (_, text, _) = next(file, size).await?;
         return Ok(GitPayload { base64: Some(text), token: None, sha256 });
     }
     let mut token: Option<String> = None;
     let mut offset = 0u64;
+    let mut most = SEND_PIECE_FIRST;
     while offset < size {
-        let (back, text, n) = next(file, ATTACHMENT_PIECE_MOST.min(size - offset)).await?;
+        let (back, text, n) = next(file, most.min(size - offset)).await?;
         file = back;
         if n == 0 {
             return Err("the file changed on the hub while it was sent: fetch again".into());
         }
         let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: text });
+        let sent = tokio::time::Instant::now();
         let answer = ask(order).await?;
+        most = next_piece(most, sent.elapsed());
         let NodeFrame::GitBundleStaged(answer) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
         if let Some(why) = answer.error {
             return Err(why);
@@ -3611,10 +3649,22 @@ impl Flow<'_> {
 struct WayNode {
     files: Arc<crate::files::Files>,
     node: NodeId,
+    /// Set once it is sent the order that lands a fetch: from then on it may
+    /// land, whatever becomes of the answer.
+    landing: AtomicBool,
+}
+
+impl WayNode {
+    fn new(files: Arc<crate::files::Files>, node: NodeId) -> WayNode {
+        WayNode { files, node, landing: AtomicBool::new(false) }
+    }
 }
 
 impl NodeLink for WayNode {
     fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        if matches!(order, HubFrame::GitBundleApply(_)) {
+            self.landing.store(true, Ordering::Release);
+        }
         Box::pin(ask(&self.files, &self.node, order))
     }
 
@@ -3695,7 +3745,35 @@ pub(crate) fn runs_on_machine(tool: &str) -> bool {
 pub(crate) const VM_HANDS_OVER_NOTHING: &str =
     "a thread in an isolated VM publishes and fetches no branch through its machine: git would run outside the VM. Ask your project's Hive (or the member) to hand the branch over";
 
+/// A call that asks a machine, answered within [`FLOW_WAIT`] of `began`. One
+/// its machine left unanswered, or that took too long, says whether anything
+/// may have landed and that it can be called again ([`unfinished`]). Given
+/// up here, what it staged is discarded ([`Staged`]), and a git run on the
+/// hub goes on to its end with the cache it holds ([`blocking_with`]), so
+/// the next call finds what it fetched.
+async fn machine_flow(tool: &str, began: tokio::time::Instant, landing: Option<&AtomicBool>, flow: impl Future<Output = Result<Value, String>>) -> Result<Value, String> {
+    let landing = || landing.is_some_and(|landing| landing.load(Ordering::Acquire));
+    match tokio::time::timeout_at(began + FLOW_WAIT, flow).await {
+        Ok(Err(why)) if why == crate::files::MACHINE_WENT_AWAY || why == crate::files::MACHINE_DID_NOT_ANSWER => Err(unfinished(tool, &why, landing())),
+        Ok(done) => done,
+        // A publish is kept by the hub in the end: that may be under way.
+        Err(_) => Err(unfinished(tool, &format!("not done within {} s, the machine's line or origin being slow", FLOW_WAIT.as_secs()), tool == PUBLISH || landing())),
+    }
+}
+
+/// Why `tool` ended unfinished, and what to do: `may_have`, what it was for
+/// may have been done all the same.
+fn unfinished(tool: &str, why: &str, may_have: bool) -> String {
+    match (tool, may_have) {
+        (PUBLISH, true) => format!("{why}: the branch may have been published all the same (branch_list says); it is safe to publish again"),
+        (PUBLISH, false) => format!("{why}: nothing was published, and it is safe to publish again"),
+        (_, true) => format!("{why}: the machine was told to land the commit and may have, so look at the ref it lands on; it is safe to call again"),
+        (_, false) => format!("{why}: nothing was landed, and it is safe to call again"),
+    }
+}
+
 async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result<Value, String> {
+    let began = tokio::time::Instant::now();
     let who = caller(way, thread, reads_lineage(tool)).await?;
     // A push's branch is checked before anything is asked of a machine or
     // the forge, and before the store is opened.
@@ -3749,8 +3827,9 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         let (node, files) = node_of(way, thread).await?;
         takes_refs = files.takes_git_fetch_refs(&node);
         takes_bridge_multipack = files.takes_git_bridge_multipack(&node);
-        Some(WayNode { files, node })
+        Some(WayNode::new(files, node))
     };
+    let landing = link.as_ref().map(|link| &link.landing);
     let store = store_of(way)?;
     let remotes = WayRemotes { way, project: who.project.clone(), thread: thread.clone(), write: tool == PUSH };
     let mut flow = Flow {
@@ -3771,14 +3850,14 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     match tool {
         PUBLISH => {
             let id = format!("gho_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
-            publish_with(&flow, args, id).await
+            machine_flow(tool, began, landing, publish_with(&flow, args, id)).await
         }
-        FETCH => fetch_with(&flow, args).await,
+        FETCH => machine_flow(tool, began, landing, fetch_with(&flow, args)).await,
         REMOTE_REFS => {
             let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
             remote_refs_with(&flow, args, &id).await
         }
-        GIT_FETCH => git_fetch_with(&flow, args, who.reads_only, takes_refs).await,
+        GIT_FETCH => machine_flow(tool, began, landing, git_fetch_with(&flow, args, who.reads_only, takes_refs)).await,
         GIT_TAG => tag_with(&flow, args).await,
         DELETE => {
             let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
@@ -4265,7 +4344,7 @@ async fn checkpoint_release(node: &dyn NodeLink, at: &Checkpoint<'_>, token: &st
 /// Checkpoints one folder of `node`'s thread ([`Checkpoint`]): never
 /// fails, never waits past its deadline.
 pub async fn checkpoint_folder(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>) -> CheckpointOutcome {
-    let link = WayNode { files: files.clone(), node: node.clone() };
+    let link = WayNode::new(files.clone(), node.clone());
     checkpoint_with(&link, at).await
 }
 
@@ -4298,7 +4377,7 @@ pub struct CheckpointListing {
 /// [`pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE`]: none where there
 /// is no repository. Nothing is bundled for it.
 pub async fn checkpoint_branches(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>) -> Result<Option<CheckpointListing>, String> {
-    checkpoint_branches_with(&WayNode { files: files.clone(), node: node.clone() }, at).await
+    checkpoint_branches_with(&WayNode::new(files.clone(), node.clone()), at).await
 }
 
 /// [`checkpoint_branches`] over any link to the machine.
@@ -4340,7 +4419,7 @@ pub(crate) async fn checkpoint_branches_with(node: &dyn NodeLink, at: &Checkpoin
 /// asked of the machine, else bundled there and kept as
 /// [`checkpoint_folder`] keeps the one checked out.
 pub async fn checkpoint_branch(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>, repo: &str, listed: &GitCheckpointBranch) -> CheckpointOutcome {
-    checkpoint_branch_with(&WayNode { files: files.clone(), node: node.clone() }, at, repo, listed).await
+    checkpoint_branch_with(&WayNode::new(files.clone(), node.clone()), at, repo, listed).await
 }
 
 /// The live handoff the thread already has of the branch a machine

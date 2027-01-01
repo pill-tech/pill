@@ -156,10 +156,11 @@ const LONG_POLL_GRACE: Duration = Duration::from_secs(30);
 const HARNESS_CEILING_MARGIN: Duration = Duration::from_secs(5);
 /// The hub's limit on each git command it runs for a git handoff or origin
 /// call (the hub's `git_handoff::HUB_GIT_WAIT`, said again here as the node
-/// does not depend on the hub). The hub sets no deadline on the whole call:
-/// one that runs several git commands may take longer still. Waiting this
-/// plus [`LONG_POLL_GRACE`] is a practical bound that covers any single git
-/// step, not a guarantee the hub answers first.
+/// does not depend on the hub). The hub answers a `branch_publish`,
+/// `branch_fetch` or `git_fetch` sooner than this, done or not (its
+/// `git_handoff::FLOW_WAIT`), saying what became of it: with
+/// [`LONG_POLL_GRACE`] on top, only a hub that is not heard at all, or one
+/// from before that, leaves the node to give up first.
 const GIT_HANDOFF_WAIT: Duration = Duration::from_secs(600);
 /// How long the hub may take over a `git_remote_refs`, one listing it
 /// bounds as a whole: a CLI's token waited on, then origin asked, a stalled
@@ -2323,6 +2324,8 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         ("job_start", CallKind::Command) if !attempt.keyed => {
             format!("{head}: the job may still have started. Check `record_rows` (`collection: \"jobs\"`, or `\"asks\"` if it waits on an approval, `thread` set to this thread's id) before retrying")
         }
+        // Renewing never shortens a lease.
+        ("item_renew", CallKind::Command) => format!("{head}: the claim may have been renewed all the same, and renewing it again is safe"),
         (_, CallKind::Command) if attempt.keyed => format!("{head}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
         // An upload that went out may have landed: where to look for it
         // before sending it again.
@@ -3649,6 +3652,12 @@ mod tests {
         let wait = Duration::from_millis(DEFAULT_WAIT_MS);
         let command = late("board_post", wait, LinkPhase::Connected, 1, CallKind::Command, Attempt { transmitted: true, ..Attempt::default() });
         assert_eq!(command, "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1): the change may still be made. Check before retrying");
+        // A renewal made twice is as one: no check is asked for.
+        assert_eq!(kind("item_renew", json!({})), CallKind::Command);
+        for keyed in [false, true] {
+            let renewal = late("item_renew", wait, LinkPhase::Connected, 1, CallKind::Command, Attempt { transmitted: true, keyed, ..Attempt::default() });
+            assert_eq!(renewal, "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1): the claim may have been renewed all the same, and renewing it again is safe");
+        }
         let runs = late("consult_model", wait, LinkPhase::Connected, 1, CallKind::MayRun, Attempt { transmitted: true, ..Attempt::default() });
         assert_eq!(runs, "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1): the call may still be running. Check before retrying");
         assert_eq!(late("wiki_read", wait, LinkPhase::Connected, 1, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1)");

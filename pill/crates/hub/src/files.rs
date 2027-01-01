@@ -287,8 +287,32 @@ struct Waiter {
     /// Whether it is let go as that connection ends
     /// ([`Files::ask_on_connection`]), or waits on through a reconnect.
     bound: bool,
+    /// Sent again should its node be back before it is answered
+    /// ([`Files::resend_unanswered`]).
+    again: Option<Again>,
     /// Where its answer goes.
     to: oneshot::Sender<NodeFrame>,
+}
+
+/// An order that may be sent again under its id: a handoff's alone.
+struct Again {
+    /// As it was sent.
+    text: String,
+    /// Whether it changes nothing on its node, and so may be done twice.
+    only_reads: bool,
+}
+
+impl Again {
+    /// What is kept of `order`, sent as `text`, to send it again.
+    fn of(order: &HubFrame, text: &str) -> Option<Again> {
+        let only_reads = match order {
+            HubFrame::GitBundleCheckBase(_) | HubFrame::GitCheckpointBranches(_) => true,
+            HubFrame::GitBundleReadPiece(piece) => !piece.release,
+            HubFrame::GitBundleExport(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) => false,
+            _ => return None,
+        };
+        Some(Again { text: text.to_owned(), only_reads })
+    }
 }
 
 pub struct Files {
@@ -459,6 +483,12 @@ pub struct Files {
     /// Whether each node said it removes what is staged on it for a fetch
     /// given up ([`pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE`]).
     git_bundle_discard: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node said it does a handoff's order once by its id, sent
+    /// again or not ([`pill_proto::wire::GIT_ORDER_REPLAY_FEATURE`]).
+    git_order_replay: Mutex<HashMap<NodeId, bool>>,
+    /// The process each sandbox's link last said it is
+    /// ([`pill_proto::wire::Hello::boot_id`]), kept while it may dial back.
+    link_boots: Mutex<HashMap<NodeId, String>>,
     /// Each node told, since this hub started, to remove all an earlier one
     /// left staged on it, and what it is still to be told of: fetches given
     /// up while it was away ([`Files::discard_staged`]).
@@ -713,6 +743,8 @@ impl Files {
             git_checkpoint_branches: Mutex::new(HashMap::new()),
             git_bridge_multipack: Mutex::new(HashMap::new()),
             git_bundle_discard: Mutex::new(HashMap::new()),
+            git_order_replay: Mutex::new(HashMap::new()),
+            link_boots: Mutex::new(HashMap::new()),
             staged_owed: Mutex::new(HashMap::new()),
             integration_mcp_probe: Mutex::new(HashMap::new()),
             integration_mcp_json_probe: Mutex::new(HashMap::new()),
@@ -1320,6 +1352,8 @@ impl Files {
         self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), bridge_multipack);
         let discards = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_BUNDLE_DISCARD_FEATURE);
         self.git_bundle_discard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), discards);
+        let replays = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_ORDER_REPLAY_FEATURE);
+        self.git_order_replay.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), replays);
         let mcp_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE);
         self.integration_mcp_probe.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), mcp_probes);
         let mcp_json_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_JSON_PROBE_FEATURE);
@@ -1405,12 +1439,13 @@ impl Files {
     pub fn forget_node(&self, node: &NodeId) {
         self.forget_node_away(node);
         self.staged_owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
+        self.link_boots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
     }
 
     /// [`Files::forget_node`] of a sandbox's link that may yet dial back,
     /// under the same id: that it was told to remove what an earlier hub left
-    /// staged, and what it is still to be told of, are this hub's own to
-    /// remember. Told of everything again, it would remove what fetches
+    /// staged, what it is still to be told of, and which process it was, are
+    /// this hub's own to remember. Told of everything again, it would remove what fetches
     /// still under way staged before its line dropped.
     pub(crate) fn forget_node_away(&self, node: &NodeId) {
         self.terminals.node_down(node);
@@ -1463,6 +1498,7 @@ impl Files {
         drop_from(&self.git_checkpoint_branches, node);
         drop_from(&self.git_bridge_multipack, node);
         drop_from(&self.git_bundle_discard, node);
+        drop_from(&self.git_order_replay, node);
         drop_from(&self.integration_mcp_probe, node);
         drop_from(&self.integration_mcp_json_probe, node);
         drop_from(&self.integration_custom_plugins, node);
@@ -1550,6 +1586,8 @@ impl Files {
             || has(&self.git_checkpoint_branches, node)
             || has(&self.git_bridge_multipack, node)
             || has(&self.git_bundle_discard, node)
+            || has(&self.git_order_replay, node)
+            || has(&self.link_boots, node)
             || has(&self.staged_owed, node)
             || has(&self.integration_owner_step_stream, node)
             || has(&self.integration_owner_step_input, node)
@@ -2046,6 +2084,43 @@ impl Files {
     pub fn node_restarted(&self, node: &NodeId, conn: u64) {
         self.give_up_waiters(node, |waiter| waiter.sent_on < conn);
         self.searching.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), (sent_on, _)| at != node || *sent_on >= conn);
+    }
+
+    /// The process `link` says it is now, kept, and nothing where it says
+    /// none; the one it said before.
+    pub(crate) fn link_booted(&self, link: &NodeId, boot_id: Option<String>) -> Option<String> {
+        let mut boots = self.link_boots.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match boot_id {
+            Some(boot_id) => boots.insert(link.clone(), boot_id),
+            None => boots.remove(link),
+        }
+    }
+
+    /// `node` is back on `conn`, as the process it was (one that is another
+    /// was let go of first, [`Files::node_restarted`]): a handoff's orders
+    /// sent before `conn` and not answered yet are sent again on it under
+    /// their ids. The line that ended may have taken them, or their answers,
+    /// with it, and whoever waits would wait in vain. To a node that does not
+    /// do each once ([`pill_proto::wire::GIT_ORDER_REPLAY_FEATURE`]), only
+    /// those that change nothing there.
+    pub(crate) fn resend_unanswered(&self, node: &NodeId, conn: u64) {
+        let replays = self.git_order_replay.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
+        let lost: Vec<String> = self
+            .waiting()
+            .iter_mut()
+            .filter(|((at, _), waiter)| at == node && waiter.sent_on < conn)
+            .filter_map(|(_, waiter)| {
+                let text = waiter.again.as_ref().filter(|again| replays || again.only_reads)?.text.clone();
+                waiter.sent_on = conn;
+                Some(text)
+            })
+            .collect();
+        for text in lost {
+            // Gone again already: sent once more on the next.
+            if !self.outbox.send_text_on(node, conn, text) {
+                return;
+            }
+        }
     }
 
     /// Lets go of `node`'s waiters that are `gone`, unanswered.
@@ -4385,15 +4460,17 @@ impl Files {
         // ([`Files::connection_ended`]), any other should its node be back as
         // another process ([`Files::node_restarted`]).
         let conn = self.outbox.connection(node).ok_or(AskEnded::NotSent)?;
+        // Written out first: a large one holds up no wipe.
+        let text = serde_json::to_string(order).map_err(|_| AskEnded::NotSent)?;
+        // Never one a wipe may hold back, nor one let go with its connection.
+        let again = if on_connection || past.is_some() { None } else { Again::of(order, &text) };
         // Queued once it waits: an end between the two is never missed.
         let send = || {
-            // Written out first: a large one holds up no wipe.
-            let text = serde_json::to_string(order).map_err(|_| AskEnded::NotSent)?;
             // Held until it is queued: no wipe's turn is taken between.
             let _wiping = past.map(|past| self.still_past(past).ok_or(AskEnded::HeldBack)).transpose()?;
             self.outbox.send_text_on(node, conn, text).then_some(()).ok_or(AskEnded::NotSent)
         };
-        self.ask_sent(node, id, wait, (conn, on_connection), send).await
+        self.ask_sent(node, id, wait, (conn, on_connection), again, send).await
     }
 
     /// Sends a fill on the machine's present connection, and only where the
@@ -4403,7 +4480,7 @@ impl Files {
     async fn ask_fill(&self, node: &NodeId, id: String, order: HubFrame, takes: impl FnOnce(Speaks) -> Result<(), NotSent>) -> Result<NodeFrame, FillUnanswered> {
         let (conn, speaks) = self.outbox.link(node).ok_or(FillUnanswered::NotSent(NotSent::Away))?;
         takes(speaks).map_err(FillUnanswered::NotSent)?;
-        self.ask_sent(node, id, ANSWER, (conn, false), || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
+        self.ask_sent(node, id, ANSWER, (conn, false), None, || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
             AskEnded::NotSent | AskEnded::HeldBack => FillUnanswered::NotSent(NotSent::Away),
             AskEnded::WentAway => FillUnanswered::NoAnswer(MACHINE_WENT_AWAY),
             AskEnded::NoAnswer => FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER),
@@ -4413,8 +4490,9 @@ impl Files {
     /// Waits for the answer to what `send` queues for `node` under `id` on
     /// connection `sent_on`, let go as that ends where it is `bound` to it.
     /// `send` is called once, with the answer already waited for, and says why
-    /// it queued nothing.
-    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, (sent_on, bound): (u64, bool), send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
+    /// it queued nothing. `again`: what sends it again once its node is back
+    /// ([`Files::resend_unanswered`]).
+    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, (sent_on, bound): (u64, bool), again: Option<Again>, send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
         /// Takes the order off the waiting list when the ask ends.
         struct Waiting<'a> {
             files: &'a Files,
@@ -4427,9 +4505,14 @@ impl Files {
         }
         let (to, answer) = oneshot::channel();
         let key = (node.clone(), id);
-        self.waiting().insert(key.clone(), Waiter { sent_on, bound, to });
-        let _waiting = Waiting { files: self, key };
-        send()?;
+        self.waiting().insert(key.clone(), Waiter { sent_on, bound, again, to });
+        let waiting = Waiting { files: self, key };
+        if let Err(ended) = send() {
+            // Its node came back in between, and it was sent there.
+            if !self.waiting().get(&waiting.key).is_some_and(|waiter| waiter.sent_on != sent_on) {
+                return Err(ended);
+            }
+        }
         match tokio::time::timeout(wait, answer).await {
             Ok(Ok(frame)) => Ok(frame),
             Ok(Err(_)) => Err(AskEnded::WentAway),
@@ -8907,6 +8990,17 @@ mod waiting_tests {
         assert!(!files.discards_staged(&node), "never without handoffs");
         files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_BUNDLE_DISCARD_FEATURE]), false);
         assert!(files.discards_staged(&node));
+        // And `git_order_replay`.
+        let replays = || files.git_order_replay.lock().unwrap().get(&node).copied();
+        assert_eq!(replays(), Some(false), "a node from before it");
+        files.note_features(&node, &said(&[pill_proto::wire::GIT_ORDER_REPLAY_FEATURE]), false);
+        assert_eq!(replays(), Some(false), "never without handoffs");
+        files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, pill_proto::wire::GIT_ORDER_REPLAY_FEATURE]), false);
+        assert_eq!(replays(), Some(true));
+        // And the process a sandbox's link was, kept while it may be back.
+        assert_eq!(files.link_booted(&node, Some("a".into())), None);
+        files.forget_node_away(&node);
+        assert_eq!(files.link_booted(&node, Some("b".into())), Some("a".into()));
         files.forget_node(&node);
         assert!(!files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
@@ -12333,6 +12427,65 @@ mod node_restarted_tests {
         assert!(sent.try_recv().is_err());
         rig.files.forget_node(&rig.node);
         assert!(!rig.files.holds(&rig.node));
+    }
+
+    /// A handoff's order its node's line took with it is sent again, the
+    /// same, as the node is back: once on each connection, until answered. A
+    /// node that may do it twice is sent again only what changes nothing;
+    /// no other order ever is.
+    #[tokio::test]
+    async fn a_handoffs_order_lost_with_its_line_is_sent_again() {
+        use pill_proto::wire::{GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitStageKind, GIT_HANDOFF_FEATURE, GIT_ORDER_REPLAY_FEATURE};
+        let stage = || HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: "stage".into(), thread: pill_proto::ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), kind: GitStageKind::Bundle, token: None, offset: 0, base64: "YWJj".into() });
+        let read = |id: &str, release: bool| HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: id.into(), token: "gh-a".into(), offset: 0, length: 1, release });
+        for replays in [true, false] {
+            let rig = Rig::new(&format!("resend-{replays}"));
+            let says: Vec<String> = [GIT_HANDOFF_FEATURE, GIT_ORDER_REPLAY_FEATURE][..if replays { 2 } else { 1 }].iter().map(|f| (*f).to_owned()).collect();
+            rig.files.note_features(&rig.node, &says, false);
+            let mut sent = rig.dials(1);
+            let mut waiting = Vec::new();
+            for (id, order) in [("stage", stage()), ("read", read("read", false)), ("release", read("release", true))] {
+                let (files, node, asked) = (rig.files.clone(), rig.node.clone(), order.clone());
+                waiting.push((id, tokio::spawn(async move { files.ask_within(&node, id.into(), asked, Duration::from_secs(60)).await })));
+                assert_eq!(next(&mut sent).await, order);
+            }
+            let file = rig.asks("file", false, &mut sent).await;
+            let expected = if replays { vec!["read", "release", "stage"] } else { vec!["read"] };
+            for conn in [2, 3] {
+                let mut sent = rig.dials(conn);
+                rig.files.resend_unanswered(&rig.node, conn);
+                rig.files.resend_unanswered(&rig.node, conn);
+                let mut again = Vec::new();
+                for _ in &expected {
+                    again.push(next(&mut sent).await);
+                }
+                assert!(sent.try_recv().is_err(), "replays {replays}: nothing more, nor twice");
+                let mut ids: Vec<String> = Vec::new();
+                for frame in again {
+                    match &frame {
+                        HubFrame::GitBundleStagePiece(o) => {
+                            assert_eq!(frame, stage(), "the same order");
+                            ids.push(o.id.clone());
+                        }
+                        HubFrame::GitBundleReadPiece(o) => ids.push(o.id.clone()),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                ids.sort();
+                assert_eq!(ids, expected, "replays {replays}");
+            }
+            // Answered, it is sent no more.
+            for (id, asked) in waiting {
+                rig.files.answered(&rig.node, NodeFrame::GitBundleStaged(GitBundleStaged { id: id.into(), token: None, received: 0, error: None }));
+                assert!(ended(asked).await.is_ok(), "{id}");
+            }
+            let mut sent = rig.dials(4);
+            rig.files.resend_unanswered(&rig.node, 4);
+            assert!(sent.try_recv().is_err());
+            rig.answers("file");
+            assert!(ended(file).await.is_ok());
+            assert!(rig.files.waiting().is_empty());
+        }
     }
 
     async fn ended(asked: tokio::task::JoinHandle<Result<NodeFrame, String>>) -> Result<NodeFrame, String> {

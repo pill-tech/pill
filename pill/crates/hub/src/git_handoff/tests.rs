@@ -10698,8 +10698,76 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     assert_eq!(left(), 0);
 }
 
-/// An [`EngineNode`] that stops answering at its `left`th piece staged from
-/// now (`hangs`: it never says so), and removes what it is told to discard.
+/// The pieces a file of `size` is sent in, each answered as a line of
+/// `rate` bytes a second would carry it.
+async fn pieces_at(size: usize, rate: u64) -> Vec<u64> {
+    let tmp = Tmp::new();
+    let (path, body) = (tmp.0.join("sent.bundle"), noise(size));
+    std::fs::write(&path, &body).unwrap();
+    let node = FakeNode { export: Vec::new(), staged: Mutex::new(Vec::new()), asked: AtomicUsize::new(0), lie_size: false };
+    let sizes = Mutex::new(Vec::new());
+    let (node, sizes_of) = (&node, &sizes);
+    let ask = |order: HubFrame| async move {
+        let before = node.staged.lock().unwrap().len();
+        let answer = node.answer(order).await;
+        let n = (node.staged.lock().unwrap().len() - before) as u64;
+        sizes_of.lock().unwrap().push(n);
+        tokio::time::sleep(Duration::from_millis(n * 1000 / rate)).await;
+        answer
+    };
+    send_file(ask, &thread_n(1), GitStageKind::Bundle, &path, "digest", &mut Vec::new()).await.unwrap();
+    assert_eq!(*node.staged.lock().unwrap(), body);
+    let sizes = sizes.lock().unwrap().clone();
+    sizes
+}
+
+/// A file is sent in pieces a line carries in a second or two: a tool's
+/// answer behind one on a slow line is never held up as long as its caller
+/// waits (30 s), and a quick line is soon sent whole mebibytes.
+#[tokio::test(start_paused = true)]
+async fn a_file_is_sent_in_pieces_sized_to_its_line() {
+    const K: u64 = 1 << 10;
+    assert_eq!(pieces_at(320 << 10, 50_000).await, [128 * K, 64 * K, 64 * K, 64 * K], "a slow line");
+    assert_eq!(pieces_at(4 << 20, 50_000_000).await, [128 * K, 256 * K, 512 * K, 1024 * K, 1024 * K, 1024 * K, 128 * K], "a quick one");
+    assert_eq!(next_piece(SEND_PIECE_LEAST, Duration::from_secs(60)), SEND_PIECE_LEAST);
+    assert_eq!(next_piece(SEND_PIECE_FIRST, Duration::from_millis(1500)), SEND_PIECE_FIRST, "as it should be");
+}
+
+/// A call whose machine never answers is answered by the hub before its node
+/// gives up on the hub (630 s), and says what became of it and that it can
+/// be called again; so does one whose machine went away. Any other failure,
+/// and what is done, is said as it is.
+#[tokio::test(start_paused = true)]
+async fn a_call_its_machine_leaves_unanswered_is_answered_in_time_saying_what_became_of_it() {
+    let never = || std::future::pending::<Result<Value, String>>();
+    let (sent, unsent) = (AtomicBool::new(true), AtomicBool::new(false));
+    for (tool, landing, says) in [
+        (FETCH, &unsent, "nothing was landed, and it is safe to call again"),
+        (FETCH, &sent, "may have, so look at the ref it lands on; it is safe to call again"),
+        (GIT_FETCH, &unsent, "nothing was landed, and it is safe to call again"),
+        (PUBLISH, &unsent, "may have been published all the same (branch_list says); it is safe to publish again"),
+    ] {
+        let began = tokio::time::Instant::now();
+        // What came before it (its caller looked up) counts too.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let why = machine_flow(tool, began, Some(landing), never()).await.unwrap_err();
+        assert!(why.starts_with("not done within 570 s") && why.ends_with(says), "{tool}: {why}");
+        assert_eq!(began.elapsed().as_secs(), 570, "{tool}");
+    }
+    let now = tokio::time::Instant::now();
+    for why in [crate::files::MACHINE_WENT_AWAY, crate::files::MACHINE_DID_NOT_ANSWER] {
+        let ended = |tool: &'static str, landing| machine_flow(tool, now, Some(landing), std::future::ready(Err(why.to_owned())));
+        assert_eq!(ended(FETCH, &unsent).await.unwrap_err(), format!("{why}: nothing was landed, and it is safe to call again"));
+        assert!(ended(GIT_FETCH, &sent).await.unwrap_err().contains("look at the ref it lands on"));
+        assert_eq!(ended(PUBLISH, &unsent).await.unwrap_err(), format!("{why}: nothing was published, and it is safe to publish again"));
+    }
+    assert_eq!(machine_flow(FETCH, now, None, std::future::ready(Err("no such handoff".into()))).await, Err("no such handoff".into()));
+    assert_eq!(machine_flow(FETCH, now, None, std::future::ready(Ok(json!({ "commit": "c" })))).await, Ok(json!({ "commit": "c" })));
+}
+
+/// An [`EngineNode`] that stops answering at the first piece of the `left`th
+/// file staged from now (`hangs`: it never says so), and removes what it is
+/// told to discard.
 struct CutShortNode<'n> {
     node: &'n EngineNode,
     left: AtomicUsize,
@@ -10710,7 +10778,7 @@ struct CutShortNode<'n> {
 
 impl NodeLink for CutShortNode<'_> {
     fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
-        if matches!(order, HubFrame::GitBundleStagePiece(_)) && self.left.fetch_sub(1, Ordering::Relaxed) == 1 {
+        if matches!(&order, HubFrame::GitBundleStagePiece(piece) if piece.token.is_none()) && self.left.fetch_sub(1, Ordering::Relaxed) == 1 {
             return Box::pin(async move {
                 if self.hangs {
                     self.hung.notify_one();
@@ -10764,7 +10832,7 @@ async fn what_a_fetch_given_up_on_staged_is_discarded() {
         let node = cut_short(at, false);
         let why = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &args, false, true).await.unwrap_err();
         assert!(why.contains("did not answer"), "{why}");
-        assert_eq!(node.discarded.lock().unwrap().len(), staged, "failed at piece {at}");
+        assert_eq!(node.discarded.lock().unwrap().len(), staged, "failed at file {at}");
         assert!(engine.staged.lock().unwrap().is_empty());
         assert_eq!(left(), 0);
     }

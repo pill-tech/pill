@@ -33,7 +33,7 @@
 //! left behind after [`STAGED_TTL`]. All that is staged at once is held to
 //! [`STAGED_BYTES_MOST`] and [`STAGED_FILES_MOST`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -88,13 +88,86 @@ fn sweep_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
     due
 }
 
+/// How long an answer is kept to be said again: longer than the hub waits for
+/// one.
+const ANSWER_KEPT: Duration = Duration::from_secs(10 * 60);
+/// The most answers kept, and the most bytes of them written out.
+const ANSWERS_MOST: usize = 1024;
+const ANSWER_BYTES_MOST: usize = 16 << 20;
+
+/// The handoffs' orders this node took, by id: each done once, and one heard
+/// again (the hub sends those it has no answer to again on a new connection,
+/// [`pill_proto::wire::GIT_ORDER_REPLAY_FEATURE`]) answered as before.
+#[derive(Default)]
+pub struct Orders(Mutex<Taken>);
+
+#[derive(Default)]
+struct Taken {
+    /// Each order's answer; none while it is being done.
+    by_id: HashMap<String, Option<NodeFrame>>,
+    /// Those answered, oldest first: when, and how large.
+    answered: VecDeque<(Instant, String, usize)>,
+    bytes: usize,
+}
+
+/// What to do with an order as it comes ([`Orders::take`]).
+#[derive(Debug, PartialEq)]
+enum Heard {
+    /// Do it, and say so ([`Orders::answered`]).
+    New,
+    /// It is being done: its answer comes.
+    Running,
+    /// It was done: this was its answer.
+    Before(Box<NodeFrame>),
+}
+
+impl Orders {
+    fn take(&self, id: &str, now: Instant) -> Heard {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.let_go(now);
+        match taken.by_id.get(id) {
+            Some(Some(answer)) => Heard::Before(Box::new(answer.clone())),
+            Some(None) => Heard::Running,
+            None => {
+                taken.by_id.insert(id.to_owned(), None);
+                Heard::New
+            }
+        }
+    }
+
+    fn answered(&self, id: &str, answer: &NodeFrame, now: Instant) {
+        let size = serde_json::to_string(answer).map_or(0, |text| text.len());
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.by_id.insert(id.to_owned(), Some(answer.clone()));
+        taken.answered.push_back((now, id.to_owned(), size));
+        taken.bytes += size;
+        taken.let_go(now);
+    }
+}
+
+impl Taken {
+    /// Lets go of the oldest answers past what is kept; never of an order
+    /// still being done.
+    fn let_go(&mut self, now: Instant) {
+        while let Some((at, _, _)) = self.answered.front() {
+            if self.answered.len() <= ANSWERS_MOST && self.bytes <= ANSWER_BYTES_MOST && now.saturating_duration_since(*at) < ANSWER_KEPT {
+                return;
+            }
+            if let Some((_, id, size)) = self.answered.pop_front() {
+                self.by_id.remove(&id);
+                self.bytes -= size;
+            }
+        }
+    }
+}
+
 /// Whether a frame is a handoff's: taken by [`take`].
 pub fn is_order(frame: &HubFrame) -> bool {
     matches!(frame, HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitBundleDiscard(_) | HubFrame::GitCheckpointBranches(_))
 }
 
 /// Does a handoff's order off the line, answered by its own frame (a discard
-/// by none).
+/// by none): once by its id, heard again or not ([`Orders`]).
 pub fn take(node: &Arc<Node>, frame: HubFrame) {
     if let HubFrame::GitBundleDiscard(order) = frame {
         // As it came: what is staged after it is never taken for what was
@@ -102,6 +175,19 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) {
         let (dir, came) = (staging_dir(node), SystemTime::now());
         drop(tokio::task::spawn_blocking(move || discard(&dir, &order, came)));
         return;
+    }
+    // A piece read and left there is read again as well as said again, and
+    // not worth keeping.
+    let once = match &frame {
+        HubFrame::GitBundleReadPiece(order) if !order.release => None,
+        _ => order_id(&frame),
+    };
+    if let Some(id) = &once {
+        match node.git_orders.take(id, Instant::now()) {
+            Heard::New => {}
+            Heard::Running => return,
+            Heard::Before(answer) => return node.link.send(*answer),
+        }
     }
     // From here, before a discard that comes after it is looked at.
     let pinned = match &frame {
@@ -113,6 +199,9 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) {
         let answer = answer(&node, frame).await;
         drop(pinned);
         if let Some(answer) = answer {
+            if let Some(id) = &once {
+                node.git_orders.answered(id, &answer, Instant::now());
+            }
             node.link.send(answer);
         }
     });
@@ -1278,6 +1367,38 @@ mod tests {
 
     fn thread() -> ThreadId {
         ThreadId::parse("thr_01JD0000000000000000000009").unwrap()
+    }
+
+    /// An order is done once by its id: heard again while it is done, it is
+    /// passed over; after, its answer is said again, as long as it is kept.
+    #[test]
+    fn an_order_heard_again_is_answered_as_before_and_never_done_twice() {
+        let answer = |n: u64, pad: usize| NodeFrame::GitBundleStaged(GitBundleStaged { id: "o".into(), token: Some("t".repeat(pad)), received: n, error: None });
+        let (orders, start) = (Orders::default(), Instant::now());
+        assert_eq!(orders.take("a", start), Heard::New);
+        assert_eq!(orders.take("a", start), Heard::Running);
+        orders.answered("a", &answer(1, 1), start);
+        assert_eq!(orders.take("a", start), Heard::Before(Box::new(answer(1, 1))));
+        assert_eq!(orders.take("b", start), Heard::New);
+        // Let go in time; never one still being done.
+        let later = start + ANSWER_KEPT;
+        assert_eq!(orders.take("a", later), Heard::New);
+        assert_eq!(orders.take("b", later), Heard::Running);
+        // And past what is kept, the oldest first.
+        for n in 0..=ANSWERS_MOST {
+            let id = format!("n{n}");
+            assert_eq!(orders.take(&id, later), Heard::New);
+            orders.answered(&id, &answer(0, 1), later);
+        }
+        assert_eq!(orders.take("n1", later), Heard::Before(Box::new(answer(0, 1))));
+        assert_eq!(orders.take("n0", later), Heard::New);
+        for id in ["big", "bigger"] {
+            assert_eq!(orders.take(id, later), Heard::New);
+            orders.answered(id, &answer(0, ANSWER_BYTES_MOST / 2), later);
+        }
+        assert_eq!(orders.take("big", later), Heard::New);
+        assert!(matches!(orders.take("bigger", later), Heard::Before(_)));
+        assert!(orders.0.lock().unwrap().bytes <= ANSWER_BYTES_MOST);
     }
 
     #[test]

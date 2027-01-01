@@ -2845,6 +2845,18 @@ pub(crate) fn expand_tools(text: String, catalogs: bool, sent: &Mutex<Catalogs>)
     out
 }
 
+/// Whether a frame is a branch handoff's order (`git_bundle_*`): up to a
+/// mebibyte of a bundle, base64ed, or one that must keep its place among
+/// those. The tag is the first field serde writes.
+fn is_bulk(text: &str) -> bool {
+    text.starts_with(r#"{"frame":"git_bundle_"#)
+}
+
+/// How many bulk frames ([`is_bulk`]) a writer holds back at most while
+/// others pass them: past it, it takes nothing more off its queue until one
+/// has gone, so a node that takes nothing still fills its queue and is cut.
+const HELD_BULK_MOST: usize = 64;
+
 /// How a node's line is pinged by its writer ([`write_out_within`]).
 #[derive(Clone, Default)]
 struct Pings {
@@ -2891,16 +2903,27 @@ async fn wrote<E>(who: &NodeId, write: impl std::future::Future<Output = Result<
 /// batch: a batch takes all the queue holds (up to the outbox's bound,
 /// files' pieces among it), which a slow line that is alive may take longer
 /// than that to carry.
+///
+/// A branch handoff's frames ([`is_bulk`]) give way to every other: they go
+/// one at a time, in their own order, each after whatever else is ready by
+/// then. A tool's answer queued behind several of them on a slow line would
+/// otherwise reach the node after its caller stopped waiting, as if the hub
+/// had never answered. One goes each time round, so they are never starved,
+/// and all of them go before the line is closed.
 #[allow(clippy::too_many_arguments)]
 async fn write_out_within(who: NodeId, mut sink: Sink, mut rx: mpsc::Receiver<Out>, acks: Acks, catalogs: bool, sent: SentCatalogs, pings: Pings, progress: StreamProgress, write_timeout: Duration) {
     let progress = &progress;
+    let mut held: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     loop {
         let mut closing = None;
-        let out = tokio::select! {
-            out = rx.recv() => match out {
-                Some(out) => Some(out),
-                None => return,
-            },
+        let mut ended = false;
+        let mut out = tokio::select! {
+            out = rx.recv(), if held.len() < HELD_BULK_MOST => {
+                ended = out.is_none();
+                out
+            }
+            // One held back is ready to go: whatever else is, goes first.
+            () = std::future::ready(()), if !held.is_empty() => None,
             () = acks.woken() => None,
             // A question whether the node is still there, its line silent:
             // anything the node says counts.
@@ -2925,44 +2948,48 @@ async fn write_out_within(who: NodeId, mut sink: Sink, mut rx: mpsc::Receiver<Ou
                 return;
             }
         }
-        let Some(out) = out else {
-            if !wrote(&who, sink.flush(), progress, write_timeout).await {
-                return;
-            }
-            continue;
-        };
-        match out {
-            Out::Frame(text) => {
-                for text in expand_tools(text, catalogs, &sent) {
-                    if !wrote(&who, sink.feed(Message::Text(text)), progress, write_timeout).await {
-                        return;
-                    }
-                }
-                while let Ok(more) = rx.try_recv() {
-                    match more {
-                        Out::Frame(text) => {
-                            for text in expand_tools(text, catalogs, &sent) {
-                                if !wrote(&who, sink.feed(Message::Text(text)), progress, write_timeout).await {
-                                    return;
-                                }
-                            }
-                        }
-                        Out::Flush => {}
-                        Out::Close(why) => {
-                            closing = Some(why);
-                            break;
+        loop {
+            match out.take() {
+                Some(Out::Frame(text)) if is_bulk(&text) => held.push_back(text),
+                Some(Out::Frame(text)) => {
+                    for text in expand_tools(text, catalogs, &sent) {
+                        if !wrote(&who, sink.feed(Message::Text(text)), progress, write_timeout).await {
+                            return;
                         }
                     }
                 }
+                Some(Out::Flush) | None => {}
+                Some(Out::Close(why)) => {
+                    closing = Some(why);
+                    break;
+                }
             }
-            Out::Flush => {}
-            Out::Close(why) => closing = Some(why),
+            if held.len() >= HELD_BULK_MOST {
+                break;
+            }
+            match rx.try_recv() {
+                Ok(more) => out = Some(more),
+                Err(_) => break,
+            }
         }
         if !wrote(&who, sink.flush(), progress, write_timeout).await {
             return;
         }
+        // One, then whatever else came meanwhile; all of them before the end.
+        let last = ended || closing.is_some();
+        while let Some(text) = held.pop_front() {
+            if !wrote(&who, sink.send(Message::Text(text)), progress, write_timeout).await {
+                return;
+            }
+            if !last {
+                break;
+            }
+        }
         if let Some(why) = closing {
             close(&mut sink, &why).await;
+            return;
+        }
+        if ended {
             return;
         }
     }
@@ -3957,6 +3984,8 @@ impl Inner {
                 if restarted {
                     self.files.node_restarted(&node, conn);
                 }
+                // And what the line before may have lost is sent again.
+                self.files.resend_unanswered(&node, conn);
                 // Its terminals' viewers hear it is back, outside the nodes'
                 // lock.
                 if let Some(features) = &terminal_features {
@@ -4458,6 +4487,13 @@ impl Inner {
                 self.files.terminals().node_up(&link, &hello.features);
                 // And what staged on it will never be used, as a node's.
                 self.files.discard_left_staged(&link);
+                // What was asked of a process before is let go, and what the
+                // line before may have lost sent again, as a node's.
+                let before = self.files.link_booted(&link, hello.boot_id.clone());
+                if is_another_process(before.as_deref(), &hello) {
+                    self.files.node_restarted(&link, conn);
+                }
+                self.files.resend_unanswered(&link, conn);
             }
             present
         };
@@ -7963,6 +7999,67 @@ mod reading_ahead {
         let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
     }
 
+    /// The writer of a line whose node reads as `node_end` is read, its
+    /// queue holding `queued` as it starts.
+    async fn writing(queued: Vec<Out>, pipe: usize) -> (mpsc::Sender<Out>, tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>, tokio::task::JoinHandle<()>) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (hub_end, node_end) = tokio::io::duplex(pipe);
+        let (hub_end, progress) = Tracked::new(hub_end);
+        let hub: Socket = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(hub_end) as Box<dyn Line>, Role::Server, None).await;
+        let node = tokio_tungstenite::WebSocketStream::from_raw_socket(node_end, Role::Client, None).await;
+        let (sink, _) = hub.split();
+        let (tx, rx) = mpsc::channel::<Out>(256);
+        for out in queued {
+            tx.try_send(out).unwrap();
+        }
+        let writer = tokio::spawn(write_out_within(pill_proto::IdGen::new().id(1), sink, rx, Acks::default(), false, SentCatalogs::default(), Pings::default(), progress, Duration::from_secs(30)));
+        (tx, node, writer)
+    }
+
+    /// The `n` of the next frame its node reads; none once it is closed.
+    async fn next_n(node: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) -> Option<u64> {
+        match tokio::time::timeout(Duration::from_secs(10), node.next()).await.expect("heard in time") {
+            Some(Ok(Message::Text(text))) => Some(serde_json::from_str::<serde_json::Value>(&text).unwrap()["n"].as_u64().unwrap()),
+            _ => None,
+        }
+    }
+
+    /// The handoff incident of 2027-01-01: a tool's answer queued behind a
+    /// fetch's frames on a slow line goes after the one on the line at most,
+    /// never after them all; they keep their own order, go on while answers
+    /// keep coming, and all go before the line is closed.
+    #[tokio::test]
+    async fn a_tools_answer_never_waits_behind_a_handoffs_frames() {
+        assert!(is_bulk(&serde_json::to_string(&HubFrame::GitBundleDiscard(pill_proto::wire::GitBundleDiscard::default())).unwrap()), "as the hub writes it");
+        let small = |n: u64| Out::Frame(format!(r#"{{"frame":"tool_result","n":{n}}}"#));
+        let bulk = |n: u64| Out::Frame(format!(r#"{{"frame":"git_bundle_stage_piece","n":{n},"pad":"{}"}}"#, "a".repeat(1 << 16)));
+        // A pipe far smaller than a piece: the writer waits on its node's reads.
+        let (tx, mut node, writer) = writing(vec![bulk(1), bulk(2), bulk(3), small(100), bulk(4)], 1024).await;
+        assert_eq!(next_n(&mut node).await, Some(100), "queued behind three of them");
+        // More come as the first of them is on the line.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tx.send(small(101)).await.unwrap();
+        assert_eq!(next_n(&mut node).await, Some(1));
+        assert_eq!(next_n(&mut node).await, Some(101), "after the one on the line alone");
+        for n in 2..=4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tx.send(small(100 + n)).await.unwrap();
+            assert_eq!((next_n(&mut node).await, next_n(&mut node).await), (Some(n), Some(100 + n)), "one each time round, never starved");
+        }
+        // Closed: all there is goes first, more of it than is held at once.
+        let most = HELD_BULK_MOST as u64 + 20;
+        for n in 0..most {
+            tx.send(Out::Frame(format!(r#"{{"frame":"git_bundle_stage_piece","n":{n}}}"#))).await.unwrap();
+        }
+        tx.send(Out::Close("done".into())).await.unwrap();
+        for n in 0..most {
+            assert_eq!(next_n(&mut node).await, Some(n));
+        }
+        assert_eq!(next_n(&mut node).await, None, "closed after them");
+        drop(node);
+        tokio::time::timeout(Duration::from_secs(10), writer).await.expect("its writer ends").unwrap();
+    }
+
     /// What is read ahead is bounded in bytes as in frames.
     #[test]
     fn read_ahead_is_bounded_in_bytes() {
@@ -8719,6 +8816,95 @@ mod silent_cut_tests {
             assert!(newer.await.unwrap().is_ok(), "case {n}");
         }
         listening.abort();
+        world.end().await;
+    }
+
+    /// A handoff's order that went out on a line that then dropped is sent
+    /// again as its node dials back, a machine or a cloud sandbox's link: the
+    /// fetch goes on, never waiting five minutes for an answer that cannot
+    /// come. One that comes back as another process has it let go at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_handoffs_order_lost_with_its_line_reaches_the_node_as_it_dials_back() {
+        use pill_proto::wire::{GitBundleStagePiece, GitBundleStaged, GitStageKind, GIT_HANDOFF_FEATURE, GIT_ORDER_REPLAY_FEATURE};
+        async fn staged_on<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> HubFrame
+        where
+            S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        {
+            loop {
+                let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await.expect("sent in time").expect("open").expect("read");
+                let Message::Text(text) = message else { continue };
+                if text.contains("git_bundle_stage_piece") {
+                    return serde_json::from_str(&text).unwrap();
+                }
+            }
+        }
+        let says = [GIT_HANDOFF_FEATURE, GIT_ORDER_REPLAY_FEATURE];
+        let world = World::start("order-replay").await;
+        let inner = world.nodes.inner.clone();
+        let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: "stage-1".into(), thread: ThreadId::parse("thr_01M7RXAANZ2SN60W5G9YW12PZC").unwrap(), kind: GitStageKind::Bundle, token: None, offset: 0, base64: "YWJj".into() });
+        let asks = |to: &NodeId| {
+            let (files, to, order) = (inner.files.clone(), to.clone(), order.clone());
+            tokio::spawn(async move { files.ask_within(&to, "stage-1".into(), order, Duration::from_secs(300)).await })
+        };
+        let answer = |from: &NodeId| inner.files.answered(from, NodeFrame::GitBundleStaged(GitBundleStaged { id: "stage-1".into(), token: Some("gh-a".into()), received: 3, error: None }));
+        let soon = |asked: tokio::task::JoinHandle<Result<NodeFrame, String>>| async move { tokio::time::timeout(Duration::from_secs(5), asked).await.expect("heard at once").unwrap() };
+
+        // A machine.
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let node = world.node.clone();
+        let dials = |boot: &'static str, welcomes: u64| {
+            let (node, inner) = (node.clone(), inner.clone());
+            async move {
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                said["boot_id"] = boot.into();
+                said["features"] = serde_json::json!(says);
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                let until = Instant::now() + Duration::from_secs(10);
+                while inner.now.lock().unwrap().get(&node).map_or(0, |now| now.welcomes) < welcomes {
+                    assert!(Instant::now() < until, "never shown connected");
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                socket
+            }
+        };
+        let mut first = dials("a", 1).await;
+        let asked = asks(&node);
+        assert_eq!(staged_on(&mut first).await, order);
+        drop(first);
+        let mut second = dials("a", 2).await;
+        assert_eq!(staged_on(&mut second).await, order, "the same order, under its id");
+        answer(&node);
+        assert!(matches!(soon(asked).await, Ok(NodeFrame::GitBundleStaged(_))));
+        let asked = asks(&node);
+        staged_on(&mut second).await;
+        drop(second);
+        let _third = dials("b", 3).await;
+        assert_eq!(soon(asked).await.err().as_deref(), Some(crate::files::MACHINE_WENT_AWAY), "another process");
+        listening.abort();
+
+        // A cloud sandbox's link, still the hub's while it is away.
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(2);
+        inner.outbox.register_sandbox(&link, ids.id(1), "sb".into(), ids.id(1));
+        let (mut sandbox, serving) = sandbox_saying(&world, &link, &says).await;
+        let asked = asks(&link);
+        assert_eq!(staged_on(&mut sandbox).await, order);
+        drop(sandbox);
+        over(serving).await;
+        let (mut sandbox, serving) = sandbox_saying(&world, &link, &says).await;
+        assert_eq!(staged_on(&mut sandbox).await, order);
+        answer(&link);
+        assert!(matches!(soon(asked).await, Ok(NodeFrame::GitBundleStaged(_))));
+        let asked = asks(&link);
+        staged_on(&mut sandbox).await;
+        drop(sandbox);
+        over(serving).await;
+        inner.files.link_booted(&link, Some("another".into()));
+        let (sandbox, serving) = sandbox_saying(&world, &link, &says).await;
+        assert_eq!(soon(asked).await.err().as_deref(), Some(crate::files::MACHINE_WENT_AWAY), "another process");
+        drop(sandbox);
+        over(serving).await;
         world.end().await;
     }
 
@@ -11071,7 +11257,8 @@ mod silent_cut_tests {
     }
 
     /// The kinds of the frames `id` was sent up to now: read off its end of
-    /// the line up to a burst frame sent it here.
+    /// the line up to a burst frame sent it here, and one of a handoff's,
+    /// which others pass ([`is_bulk`]).
     async fn kinds_heard<S>(world: &World, id: &NodeId, socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Vec<String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -11084,17 +11271,21 @@ mod silent_cut_tests {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        const LAST_OF_BULK: &str = "git_bundle_last_heard";
         assert!(world.nodes.outbox().send_text(id, burst(0)), "connected");
-        let mut frames = Vec::new();
-        loop {
+        assert!(world.nodes.outbox().send_text(id, format!(r#"{{"frame":"{LAST_OF_BULK}"}}"#)), "connected");
+        let (mut frames, mut left) = (Vec::new(), 2);
+        while left > 0 {
             let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await.expect("heard in time").expect("open").expect("read");
             let Message::Text(text) = message else { continue };
             let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if frame["frame"] == "burst" {
-                return frames;
+            if frame["frame"] == "burst" || frame["frame"] == LAST_OF_BULK {
+                left -= 1;
+            } else {
+                frames.push(frame);
             }
-            frames.push(frame);
         }
+        frames
     }
 
     /// Fills `id`'s queue until it is cut for falling behind: its end of the
