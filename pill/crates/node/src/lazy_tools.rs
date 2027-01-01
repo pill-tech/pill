@@ -82,9 +82,10 @@ const PI_EAGER_SKIP: [&str; 2] = ["thread_create", "item_file"];
 /// The tools a Pi thread is given as its own (`PI_MCP_EAGER_TOOLS`), in
 /// [`pi_rank`]'s order for the thread's [`tier`] (`in_project`: its turn
 /// names a project): in a project Pi's own first
-/// (`pill_proto::command::PI_FIRST_REACHED`), then as a lazy harness's
-/// opening picks them ([`note`]): the tools that tier reaches for first,
-/// then the core lists, smallest first within each. Never `tool_find` or
+/// (`pill_proto::command::PI_FIRST_REACHED`), then as [`rank`] has them: the
+/// tools that tier reaches for first, then the core lists, smallest first
+/// within each. What [`note_rank`] adds to that for an opening (a check-in's
+/// own first tools, the spare room's) is not Pi's. Never `tool_find` or
 /// `tool_run` ([`PI_HUB_META`]), nor `thread_create` or `item_file`
 /// ([`PI_EAGER_SKIP`]). A tool [`rank`]ed none, or over
 /// [`PI_EAGER_PER_TOOL_MAX`], is skipped; so is one that would pass what is

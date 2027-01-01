@@ -1452,8 +1452,16 @@ impl SandboxProvider {
         self.linux_shape(asked, &name)
     }
 
+    /// Whether its GPU sandboxes come in their GPU type's own size
+    /// ([`integrated_gpu_fixed_size`]).
+    fn gpu_fixed_size(&self) -> bool {
+        self.kind == SandboxKind::Integrated && integrated_gpu_fixed_size(&self.plugin)
+    }
+
     /// [`Self::check_job_request`]'s sizes, numbers and GPU, for a sandbox
-    /// that runs Linux (an Android one does).
+    /// that runs Linux (an Android one does). A GPU sandbox that comes in
+    /// its GPU type's own size is never asked one nor held to the Linux
+    /// ceilings: Allow GPUs and Max GPU are what hold it.
     fn linux_shape(&self, asked: &crate::sandbox_jobs::JobSandbox, name: &str) -> Result<JobShape, String> {
         let res = self.effective_resources();
         let mut shape = JobShape::default();
@@ -1463,6 +1471,10 @@ impl SandboxProvider {
         // none: never a size of its own. Case aside: a plugin may read it so.
         let image_size = || res.sizes.iter().find(|s| asked.image() != crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && s.name.eq_ignore_ascii_case(asked.image())).map(|s| s.name.as_str());
         let named = asked.size.as_deref().map(str::trim).or_else(image_size);
+        let own_size = asked.gpu.is_some() && self.gpu_fixed_size();
+        if own_size && (named.is_some() || asked.vcpu.is_some() || asked.ram_gb.is_some()) {
+            return Err(format!("{name}'s GPU sandboxes come in their GPU type's own size: with `gpu`, leave out `size`, `vcpu`, `ram_gb` and an `image` that names a size"));
+        }
         // A size (by `size`, or by `image`) and numbers both: the plugin
         // takes one or the other, never both.
         if named.is_some() && (asked.vcpu.is_some() || asked.ram_gb.is_some()) {
@@ -1520,7 +1532,7 @@ impl SandboxProvider {
         }
         // Asked for nothing and its default is past a smaller ceiling the
         // member set: made at that size, never past it.
-        if named.is_none() && asked.vcpu.is_none() && asked.ram_gb.is_none() {
+        if !own_size && named.is_none() && asked.vcpu.is_none() && asked.ram_gb.is_none() {
             // Its default is its numbers, else its size named `default`.
             let named_default = res.size("default");
             let mut base = (res.default_vcpu.or(named_default.map(|d| d.vcpu)), res.default_ram_gb.or(named_default.map(|d| d.ram_gb)));
@@ -2819,6 +2831,13 @@ pub fn integrated_sets_ttl(id: &str) -> bool {
 /// and Blaxel are sized by name alone.
 pub fn integrated_takes_numbers(id: &str) -> bool {
     matches!(id, "instabox.sh" | "daytona.io" | "e2b.dev" | "modal.com" | "morph.so")
+}
+
+/// Whether an integrated provider's GPU sandboxes come in their GPU type's
+/// own size, its `create` taking no size, vCPUs or RAM beside the GPU:
+/// instabox.sh. Modal takes them together.
+pub fn integrated_gpu_fixed_size(id: &str) -> bool {
+    matches!(id, "instabox.sh")
 }
 
 /// An integrated provider's sizes and GPUs as its plugin says them
@@ -4490,6 +4509,59 @@ mod tests {
                 assert_eq!(insta.check_job_request(&job(None, Some(gpu))).is_ok(), at <= most, "{gpu} under {max_gpu}");
             }
         }
+    }
+
+    /// InstaBox's GPU sandboxes come in their GPU type's own size: none is
+    /// ever asked beside the GPU, not even the member's smaller Max job
+    /// size, and one a job names is refused, never dropped.
+    #[test]
+    fn an_instabox_gpu_job_takes_its_gpus_own_size() {
+        let capped = |plugin: &str, max_size: Option<&str>, max_vcpu: Option<u32>, max_ram_gb: Option<u32>| {
+            let mut p = integrated(plugin, true);
+            p.sizing = SandboxJobSizing { max_size: max_size.map(str::to_owned), max_vcpu, max_ram_gb, allow_gpu: true, ..Default::default() };
+            p
+        };
+        let ceilings = [(None, None, None), (Some("small"), None, None), (None, Some(1), None), (None, None, Some(2)), (None, Some(1), Some(2)), (Some("small"), Some(1), Some(2))];
+        let gpu = || job(None, Some("l4"));
+        let sizes = [
+            job(Some("small"), Some("L4")),
+            job(Some("default"), Some("L4")),
+            crate::sandbox_jobs::JobSandbox { vcpu: Some(2), ..gpu() },
+            crate::sandbox_jobs::JobSandbox { ram_gb: Some(4), ..gpu() },
+            crate::sandbox_jobs::JobSandbox { vcpu: Some(4), ram_gb: Some(8), ..gpu() },
+            crate::sandbox_jobs::JobSandbox { image: Some("large".into()), ..gpu() },
+            crate::sandbox_jobs::JobSandbox { image: Some("XLarge".into()), ..gpu() },
+        ];
+        for (size, vcpu, ram) in ceilings {
+            let mut insta = capped("instabox.sh", size, vcpu, ram);
+            assert_eq!(insta.check_job_request(&gpu()), Ok(JobShape { gpu: Some("L4".into()), ..JobShape::default() }), "{size:?} {vcpu:?} {ram:?}");
+            let on_default = crate::sandbox_jobs::JobSandbox { image: Some("default".into()), ..gpu() };
+            assert_eq!(insta.check_job_request(&on_default), insta.check_job_request(&gpu()), "`default` is the base, never a size");
+            for asked in &sizes {
+                let why = insta.check_job_request(asked).unwrap_err();
+                assert!(why.contains("GPU type's own size") && why.contains("leave out `size`"), "{asked:?}: {why}");
+            }
+            // Allow GPUs and Max GPU hold it under any ceiling.
+            insta.sizing.max_gpu = Some("RTX4090".into());
+            assert!(insta.check_job_request(&gpu()).unwrap_err().contains("up to RTX4090"));
+            insta.sizing.allow_gpu = false;
+            assert!(insta.check_job_request(&gpu()).unwrap_err().contains("turn on Allow GPUs"));
+        }
+        // A job with no GPU is held to its Max job size as before.
+        assert_eq!(capped("instabox.sh", Some("small"), None, None).check_job_request(&job(None, None)), as_size("small"));
+
+        // Modal takes a size with a GPU, and is held to its ceilings with one.
+        let on_l4 = |shape: JobShape| Ok(JobShape { gpu: Some("L4".into()), ..shape });
+        let open = capped("modal.com", Some("xlarge"), None, None);
+        assert_eq!(open.check_job_request(&job(Some("large"), Some("L4"))), on_l4(JobShape { size: Some("large".into()), ..JobShape::default() }));
+        let numbers = crate::sandbox_jobs::JobSandbox { vcpu: Some(3), ram_gb: Some(5), ..gpu() };
+        assert_eq!(open.check_job_request(&numbers), on_l4(JobShape { vcpu: Some(3), ram_gb: Some(5), ..JobShape::default() }));
+        let small = capped("modal.com", Some("small"), None, None);
+        assert_eq!(small.check_job_request(&gpu()), on_l4(JobShape { size: Some("small".into()), ..JobShape::default() }));
+        assert!(small.check_job_request(&job(Some("large"), Some("L4"))).unwrap_err().contains("max job size is small"));
+        assert_eq!(capped("modal.com", None, Some(1), None).check_job_request(&gpu()), on_l4(JobShape { vcpu: Some(1), ..JobShape::default() }));
+        // Nor is a custom plugin held to InstaBox's rule for taking its name.
+        assert!(!SandboxProvider { kind: SandboxKind::Custom, ..integrated("instabox.sh", true) }.gpu_fixed_size());
     }
 
     /// Keys are held to what each plugin takes: JSON only where there are

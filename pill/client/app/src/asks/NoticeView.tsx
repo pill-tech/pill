@@ -80,6 +80,8 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
+import { NewDeviceCard, NewDeviceNote, useNewDevice } from "./NewDeviceCard";
+import { SignOutNewDevice, useDismissBlock } from "./SignOutNewDevice";
 import { linkName, noticeAsk, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
@@ -87,6 +89,7 @@ import "./ask-view.css";
 import "./askFoot";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
 import "./ask-expand.css";
 import "./ask-stage.css";
 
@@ -701,6 +704,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * (`here`).
    */
   const replies = () => !past() && !!fromThread();
+  /** The device the hub's notice says signed in, drawn as its card in place of the notice's words; null for any other notice. */
+  const newDevice = useNewDevice(notice);
+  /** The hub's notice of a new device, where it is not this device's to dismiss: no Dismiss, and why under its card. */
+  const dismissal = useDismissBlock();
+  const kept = () => (!past() && dismissal.known() ? dismissal.block(notice()) : null);
   /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
   const actions = (here: boolean, line = false) => (
     <>
@@ -735,9 +743,12 @@ export function NoticeView(props: { id: string }): JSX.Element {
         </Show>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
-          <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
-            {t("asks.w.dismiss")}
-          </button>
+          <Show when={!kept()}>
+            <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
+              {t("asks.w.dismiss")}
+            </button>
+          </Show>
+          <SignOutNewDevice notice={notice()} class="btn akn-out" onDone={toInbox} />
         </Show>
         {/* About a file, so never on a plain notice. Its place is kept while the files its row says it has are still read or
             their read failed, not to be pressed: Start would have no file to name, and do nothing. */}
@@ -910,13 +921,21 @@ export function NoticeView(props: { id: string }): JSX.Element {
               </header>
               {/* What it says and what it brings: one under the other, or, expanded, beside each other (ask-stage.css). */}
               <div class="akn-b">
-              <Show when={parts().body}>
-                {(body) => (
-                  <div class="akn-words">
-                    <Words text={body()} id={`akn-${props.id}-w`} class="akm" hubImages project={str(n().project) || undefined} noteTo={picturesNoteTo()} />
-                  </div>
-                )}
+              <Show
+                when={newDevice()}
+                fallback={
+                  <Show when={parts().body}>
+                    {(body) => (
+                      <div class="akn-words">
+                        <Words text={body()} id={`akn-${props.id}-w`} class="akm" hubImages project={str(n().project) || undefined} noteTo={picturesNoteTo()} />
+                      </div>
+                    )}
+                  </Show>
+                }
+              >
+                {(d) => <NewDeviceCard notice={n()} device={d()} on="page" />}
               </Show>
+              <NewDeviceNote notice={n()} device={newDevice()} block={kept()} past={past()} />
               <Show when={links().length > 0}>
                 <section class="akn-links" aria-label={t("asks.not.links")}>
                   <For each={links()}>{(l) => <LinkCard block={l} />}</For>

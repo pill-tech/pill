@@ -897,7 +897,8 @@ mod tests {
         assert_eq!(w.auth.proved(&proof, &nonce).unwrap(), Some(w.device.clone()), "its own is as it was");
 
         // Its own key said again is no news; another in its place is, once.
-        let notices = || async { w.auth.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap() };
+        let of_a_key = |notice: &pill_proto::Notice| !notice.key.as_deref().is_some_and(|key| key.starts_with(pill_proto::NEW_DEVICE_NOTICE));
+        let notices = || async { w.auth.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap().into_iter().filter(of_a_key).collect::<Vec<_>>() };
         w.auth.keep_key(device, &own.add()).await;
         assert_eq!(notices().await.len(), 0);
         assert!(w.auth.keep_key(device, &theirs.add()).await.key.is_some());

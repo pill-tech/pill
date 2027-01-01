@@ -62,7 +62,9 @@ class El {
     if (this.isConnected && !this.closest("[inert]")) page.activeElement = this;
   }
 }
-const page = { getSelection: () => null };
+const heard = {};
+const page = { getSelection: () => null, addEventListener: (type, fn) => (heard[type] = fn) };
+globalThis.Element = El;
 page.body = new El("body");
 page.activeElement = page.body;
 globalThis.document = page;
@@ -82,11 +84,20 @@ globalThis.MutationObserver = class {
 };
 const F = await load("thread/besideFocus");
 
+/** A press as Safari has it: the button is clicked, and the focus goes to the page (or stays where `leaves` says). */
+const press = (el, leaves = page.body) => {
+  heard.pointerdown({ type: "pointerdown", target: el });
+  page.activeElement = leaves;
+  heard.click({ type: "click", target: el });
+};
+const key = (el) => heard.keydown({ type: "keydown", target: el });
+
 let pane, msgs, chip, foot, queued, head, row, words, box;
 beforeEach(() => {
   for (const k of [...page.body.kids]) k.remove();
   touch = false;
   page.activeElement = page.body;
+  key(page.body);
   pane = new El("th pane");
   msgs = new El("msgs");
   chip = new El("ech", { tag: "button" });
@@ -253,5 +264,81 @@ describe("back to what opened it", () => {
     park.setAttribute("inert", "");
     close(gone);
     assert.equal(page.activeElement, chip);
+  });
+});
+
+describe("a press that focuses no button (Safari)", () => {
+  test("closed, the focus is on the button pressed; its row gone, on its line", () => {
+    const icon = new El("ic");
+    chip.append(icon);
+    press(icon);
+    close(open());
+    assert.equal(page.activeElement, chip);
+    press(row);
+    const gone = open();
+    row.remove();
+    close(gone);
+    assert.equal(page.activeElement, head);
+  });
+  test("the focus left on a part round the button, or in words a finger could not go back to: the button still", () => {
+    press(chip, msgs);
+    close(open());
+    assert.equal(page.activeElement, chip);
+    touch = true;
+    press(chip, words);
+    close(open());
+    assert.equal(page.activeElement, chip);
+    touch = false;
+    press(chip, words);
+    close(open());
+    assert.equal(page.activeElement, words, "a desktop's words have their focus back");
+  });
+  test("what has the focus is what opened it, whatever was pressed before", () => {
+    press(chip);
+    head.focus();
+    assert.equal(F.openerNow().spot.el, head);
+  });
+  test("from a menu or a sheet the button opened: that button", () => {
+    const menu = new El("menu"), item = new El("mi", { tag: "button" });
+    menu.setAttribute("role", "menu");
+    page.body.append(menu.append(item));
+    press(chip);
+    key(item);
+    press(item);
+    menu.remove();
+    close(open());
+    assert.equal(page.activeElement, chip);
+  });
+  test("only the last thing done: a press elsewhere, a key, a control of the file, and it is no opener; nor one gone or out of sight", () => {
+    for (const [then, why] of [[() => press(msgs), "the words pressed"], [() => key(page.body), "a key"]]) {
+      press(chip);
+      then();
+      assert.equal(F.openerNow(), null, why);
+    }
+    press(chip);
+    const gone = open();
+    press(box.kids[0]);
+    assert.equal(F.openerNow(), null, "the file's own");
+    close(gone);
+    press(chip);
+    pane.setAttribute("data-parked", "");
+    assert.equal(F.openerNow(), null, "out of sight");
+    pane.removeAttribute("data-parked");
+    chip.remove();
+    assert.equal(F.openerNow(), null, "gone");
+  });
+});
+
+describe("closed while the pane is out of sight", () => {
+  test("a later file opened with nothing focused never closes onto what opened the first", () => {
+    chip.focus();
+    const gone = open();
+    pane.setAttribute("data-parked", "");
+    close(gone);
+    F.dropOpener(pane);
+    pane.removeAttribute("data-parked");
+    page.activeElement = page.body;
+    close(open());
+    assert.equal(page.activeElement, page.body);
   });
 });

@@ -51,11 +51,21 @@ export function holdToMaxLen(el: HTMLInputElement | HTMLTextAreaElement, f: Limi
   /** The field before the edit under way: before all of an input method's words, not each of its steps. */
   let was = { value: el.value, start: 0, end: 0 };
   let composing = false;
-  const keep = () => void (was = { value: el.value, start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 });
+  /** The drop under way takes its words from this same field. */
+  let moved = false;
+  const keep = () => {
+    was = { value: el.value, start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 };
+    moved = false;
+  };
   // Cut before it goes in, so the field's own undo still works (setting `value` empties it).
   el.addEventListener("beforeinput", (e) => {
-    if (!(e instanceof InputEvent) || e.isComposing || composing) return;
-    keep();
+    // An input method's own step, by its name too, should `isComposing` not say so.
+    if (!(e instanceof InputEvent) || e.isComposing || e.inputType.includes("Composition")) return;
+    // Any other edit: no words are being composed. Chromium and WebKit send no `compositionend` when `value` is set among them.
+    composing = false;
+    // A drop's is kept at its `drop`: words dragged within the field have left it by now.
+    if (e.inputType !== "insertFromDrop") keep();
+    if (e.inputType === "deleteByDrag") moved = true;
     // Enter in a box of several lines has no `data`.
     const words = e.inputType === "insertLineBreak" && el instanceof HTMLTextAreaElement ? "\n" : e.inputType === "insertText" || e.inputType === "insertFromPaste" ? e.data : null;
     if (!e.cancelable || words == null) return;
@@ -72,7 +82,7 @@ export function holdToMaxLen(el: HTMLInputElement | HTMLTextAreaElement, f: Limi
     const had = count(was.value, f);
     // Over, but no longer than it was: letters deleted, or an input method's words taken back.
     if (count(now, f) <= Math.max(most, had)) return false;
-    if (had > most) {
+    if (had > most || moved) {
       el.value = was.value;
       el.setSelectionRange(was.start, was.end);
       return true;
@@ -83,6 +93,7 @@ export function holdToMaxLen(el: HTMLInputElement | HTMLTextAreaElement, f: Limi
     el.setSelectionRange(kept.length, kept.length);
     return true;
   };
+  el.addEventListener("drop", keep);
   el.addEventListener("compositionstart", () => {
     keep();
     composing = true;

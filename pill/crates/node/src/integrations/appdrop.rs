@@ -17,7 +17,7 @@
 //!   checked by its `package.json`; never a copy on the `PATH`.
 //! - **The node's own driver.** `appdrop-driver.mjs` ([`DRIVER_SOURCE`]) is
 //!   written read-only to the node's runtime folder as Uber's guard is
-//!   ([`super::uber_guard::materialize_source`]) and run as
+//!   ([`super::uber_guard::materialize_source_off_tokio`]) and run as
 //!   `node <driver>`, with an environment of the node's own (no
 //!   `APPDROP_*`), in a private folder removed when it ends.
 //! - **The token on stdin alone.** The one-time upload token goes to the
@@ -231,7 +231,7 @@ pub(crate) fn scrub_token(text: &str, token: Option<&str>) -> String {
 /// folder of its own with the node's own environment: its `result`, or
 /// why not. `token` is scrubbed from anything said back.
 async fn run_driver(runner: &Runner, request: Value, token: Option<&str>, timeout: Duration) -> Result<Value, String> {
-    let driver = super::uber_guard::materialize_source(&runner.data, &driver_name(), DRIVER_SOURCE, "AppDrop's driver")?;
+    let driver = super::uber_guard::materialize_source_off_tokio(&runner.data, &driver_name(), DRIVER_SOURCE, "AppDrop's driver").await?;
     let node = super::on_path(&runner.path, "node").ok_or("Node.js is not on this machine's PATH: AppDrop's driver needs it")?;
     let root = runner.data.join(super::DIR);
     super::private_dir(&root)?;
@@ -649,6 +649,18 @@ export async function gitBranch() { return null; }
         let request = json!({ "op": "inspect", "package_dir": package_dir(&runner).unwrap(), "path": build.path, "max_bytes": APPDROP_MAX_BYTES, "expect_dev": build.dev.to_string(), "expect_ino": (build.ino + 1).to_string() });
         let refused = run_driver(&runner, request, None, Duration::from_millis(INSPECT_MS)).await.unwrap_err();
         assert!(refused.contains("changed since it was checked"), "{refused}");
+    }
+
+    /// The driver's file is tried again before a run is refused for it, off
+    /// Tokio: another first run may have it open (Windows).
+    #[tokio::test]
+    async fn a_driver_that_cannot_be_written_is_tried_again_off_tokio() {
+        let data = scratch("retry");
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::new(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
+        std::fs::create_dir_all(runner.data.join(super::super::DIR).join(super::super::uber_guard::RUNTIME).join(driver_name())).unwrap();
+        let refused = super::super::uber_guard::retried_off_tokio(run_driver(&runner, json!({}), None, Duration::from_secs(5))).await.unwrap_err();
+        assert!(refused.starts_with("AppDrop's driver could not be written"), "{refused}");
+        let _ = std::fs::remove_dir_all(data);
     }
 
     /// The driver itself, run as the node runs it, when Node.js is here:

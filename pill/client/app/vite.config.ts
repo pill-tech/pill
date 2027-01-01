@@ -11,7 +11,7 @@ import type { Plugin } from "vite";
 import MagicString from "magic-string";
 import { licenseIndex } from "./tools/license-index.mjs";
 import { pillAppearance } from "./tools/postcss-appearance.mjs";
-import { cascade, cascadeInDev, codeSplitting, quietSync } from "./chunks.ts";
+import { cascade, cascadeInDev, chunkFileNames, codeSplitting, quietSync } from "./chunks.ts";
 
 /** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
 export type Stamp = { commit: string | null; dirty: boolean | null };
@@ -304,7 +304,7 @@ export default defineConfig({
   css: { postcss: { plugins: [pillAppearance()] } },
   // A capsule's pictures (craft/art) are fetched when one is drawn, never carried by everyone in the script.
   // Its files, scripts and stylesheets both, are chunks.ts's to say.
-  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined), rolldownOptions: { output: { codeSplitting } } },
+  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined), rolldownOptions: { output: { chunkFileNames, codeSplitting } } },
   // The dev server may read the sync package and the docs it serves as downloads (the sandbox plugin spec, `?raw`).
   server: { host: "127.0.0.1", fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL("../sync", import.meta.url)), fileURLToPath(new URL("../../docs", import.meta.url))] } },
 });

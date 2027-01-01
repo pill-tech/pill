@@ -139,6 +139,9 @@ class El {
   hasAttribute(a) {
     return a in this.attrs;
   }
+  getAttribute(a) {
+    return this.attrs[a] ?? null;
+  }
   matches(sel) {
     return sel.split(",").some((one) => {
       const s = one.trim();
@@ -263,6 +266,53 @@ describe("which screen takes ⌘F (ownsFindKey)", () => {
       assert.equal(k.ownsFindKey(file, words), false);
       file.attrs["data-find-active"] = "false";
       assert.equal(k.findKeyOwner(frame, w.doc), w.thread, "a file that cannot be searched takes nothing");
+    } finally {
+      globalThis.Element = was;
+    }
+  });
+  /** A thread with a file beside it (`mode` "beside") or over it, in a split pane where `split` says which. */
+  const withFile = (mode, split = null) => {
+    const file = new El({ class: "dlv", "data-find-host": "" });
+    const thread = new El({ class: "th", "data-find-host": "", ...(split ?? {}) }, [new El({ class: "msgs" }), new El({ class: "dlp", "data-mode": mode }, [new El({ class: "dlv-host-slot" }, [file])])]);
+    return { thread, file };
+  };
+  const pageOf = (...screens) => {
+    const link = new El({ class: "sb-link" });
+    const body = new El({ class: "body" }, [new El({ class: "sb" }, [link]), ...screens]);
+    return { link, body, doc: new Doc(new El({ class: "html" }, [body])) };
+  };
+  test("the focus nowhere with a file over its thread: the file; beside it, the thread; one that cannot be searched leaves the key to the browser", () => {
+    globalThis.Element = El;
+    try {
+      for (const mode of ["over", "expanded", "beside"]) {
+        const { thread, file } = withFile(mode);
+        const w = pageOf(thread);
+        for (const at of [w.body, w.link, null]) {
+          assert.equal(k.findKeyOwner(at, w.doc), mode === "beside" ? thread : file, mode);
+          assert.equal(k.ownsFindKey(thread, at), mode === "beside", mode);
+        }
+        file.attrs["data-find-active"] = "false";
+        assert.equal(k.findKeyOwner(w.body, w.doc), mode === "beside" ? thread : null, `${mode}: not searchable`);
+      }
+    } finally {
+      globalThis.Element = was;
+    }
+  });
+  test("two threads side by side, the focus nowhere: the pane the member is in, never the other's file", () => {
+    globalThis.Element = El;
+    try {
+      const idle = { "data-split-role": "primary", "data-find-active": "false" };
+      const active = { "data-split-role": "secondary", "data-split-active": "" };
+      const left = withFile("over", idle);
+      const right = new El({ class: "th", "data-find-host": "", ...active });
+      let w = pageOf(left.thread, right);
+      assert.equal(k.findKeyOwner(w.body, w.doc), right, "the other pane's file is over its own thread alone");
+      const here = withFile("over", active);
+      w = pageOf(new El({ class: "th", "data-find-host": "", ...idle }), here.thread);
+      assert.equal(k.findKeyOwner(w.link, w.doc), here.file);
+      const other = withFile("over", idle);
+      w = pageOf(other.thread, new El({ class: "sp-pick-slot", ...active }));
+      assert.equal(k.findKeyOwner(w.body, w.doc), null, "the picker has nothing to find in");
     } finally {
       globalThis.Element = was;
     }

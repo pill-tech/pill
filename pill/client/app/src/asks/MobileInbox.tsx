@@ -55,6 +55,8 @@ import { pickSays, rowWho, unnamedWho } from "./rowChoices";
 import "./inbox-rows.css";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
+import { newDeviceLine, useNewDevice } from "./NewDeviceCard";
+import { useNotDismissable } from "./SignOutNewDevice";
 import { answerWord, answeringRequests, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
 import { connectionOf, profilesOf, integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
 import { namedEntry, profileShown } from "../settings/integrations/catalog";
@@ -178,9 +180,11 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
     dropNotices([id], "dismissed", focusBack);
     if (had) requestAnimationFrame(() => (near ? document.querySelector<HTMLElement>(`.mbi [data-notice-id="${CSS.escape(near)}"] > .mbi-face`) : heading())?.focus({ preventScroll: true }));
   };
+  const notDismissable = useNotDismissable();
+  const clearable = () => props.notices.filter((n) => !notDismissable(n));
   const clearAll = () => {
     dropNotices(
-      props.notices.map((n) => str(n.id)),
+      clearable().map((n) => str(n.id)),
       "cleared",
       focusBack,
     );
@@ -241,7 +245,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
               {t("asks.queue.quick")}
             </Btn>
           </Show>
-          <Show when={tab() === "notices" && props.notices.length > 0}>
+          <Show when={tab() === "notices" && clearable().length > 0}>
             <Btn kind="quiet" class="mbi-clear" onClick={clearAll}>
               {t("asks.clearAll")}
             </Btn>
@@ -647,11 +651,12 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: (proj
   const k = "notices";
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
+  const notDismissable = useNotDismissable();
   return (
     <section class="gp mbi-g" data-group={k} aria-label={t("asks.notices")}>
       <ul class="mbi-l" data-reflow="">
         <For each={shown()} keyed={(n) => str(n.id)}>
-          {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={props.onDismiss} onRead={props.onRead} />}
+          {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={notDismissable(n()) ? undefined : props.onDismiss} onRead={props.onRead} />}
         </For>
       </ul>
       <Show when={fold().hidden > 0}>
@@ -676,7 +681,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: (proj
  * files or links (the first file's name, else the first link's, then short tokens: `+2 more`, `3 links`). A notice that
  * delivers files opens Notice Focus; any other (links alone too) opens its sheet.
  */
-function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; /** Not given: not this device's to dismiss (`useNotDismissable`). */ onDismiss?: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const n = () => props.notice;
   const id = () => str(n().id);
   const from = useNoticeFrom(n, () => props.project, () => props.showProject, true);
@@ -689,7 +694,12 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   // The notice's own title alone: one with no words (links only) is "Open notice", never "Open notice: Notice".
   const noticeTitleWords = () => parts().title;
   // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // A new device's notice says its device there, in place of the sentence about it.
+  const device = useNewDevice(n);
+  const att = createMemo(() => {
+    const d = device();
+    return d ? newDeviceLine(d) : noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" });
+  });
   const focus = () => go(inboxPlace(isHomeScope(props.where) ? props.where : props.project || null, { notice: id() }));
   const open = () => (hasPins() ? focus() : props.onRead(id()));
   return (
@@ -704,9 +714,13 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
         <span class="mbi-at num" id={`mbi-a-${id()}`}>
           <bdi>{shortAgo(Number(n().at ?? 0) || null)}</bdi>
         </span>
-        <button type="button" class="mbi-dx" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
-          <Ic i="i-x" class="ic s" />
-        </button>
+        <Show when={props.onDismiss}>
+          {(dismiss) => (
+            <button type="button" class="mbi-dx" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => dismiss()(id())}>
+              <Ic i="i-x" class="ic s" />
+            </button>
+          )}
+        </Show>
       </div>
       <button type="button" class="mbi-face" data-notice={id()} aria-describedby={`mbi-w-${id()} mbi-a-${id()}`} onClick={open}>
         <span class="mbi-t">
@@ -715,7 +729,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
             <span class="sr">{t("asks.newSr")}</span>
           </Show>
         </span>
-        <Show when={parts().preview}>
+        <Show when={!device() && parts().preview}>
           <span class="mbi-3 mbi-pv">
             <bdi>{parts().preview}</bdi>
           </span>
@@ -723,8 +737,9 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
       </button>
       <Show when={att()}>
         {(a) => (
-          // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice.
-          <button type="button" class="mbi-att" aria-label={pin() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
+          // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice; a new
+          // device its sheet too, named by the device and what its line says of it, as a larger screen's row reads.
+          <button type="button" class="mbi-att" data-device={device() ? "" : undefined} aria-label={device() ? t("asks.openWhat", { name: [a().name, a().meta].filter(Boolean).join(t("asks.listComma")) }) : pin() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
             <Ic i={a().icon} class="ic s mbi-att-i" />
             <span class="mbi-att-n">{a().name}</span>
             <Show when={a().meta}>
@@ -732,7 +747,10 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
                 <bdi>{a().meta}</bdi>
               </span>
             </Show>
-            <Ic i="i-chev" class="ic s mbi-att-c" />
+            {/* A new device's opens what the row's own words do, never a page of its own: no arrow. */}
+            <Show when={!device()}>
+              <Ic i="i-chev" class="ic s mbi-att-c" />
+            </Show>
           </button>
         )}
       </Show>

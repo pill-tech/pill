@@ -6,7 +6,9 @@
 // - A second file in the first's place closes onto what opened the first; so does one opened over the lineage, which
 //   steps aside for it and comes back.
 //
-// - Ctrl+F finds in the file over the pane as it opens and once its words are pressed; beside it, in the one the focus is in.
+// - Ctrl+F finds in the file over the pane as it opens and once its words are pressed, and with nothing focused; beside
+//   it, in the one the focus is in, else the thread.
+// - A press that focuses no button (Safari's) still closes onto that button.
 //
 // From a queued message on a phone: composer-short-room-browser.test.mjs. The rules with no page: beside-focus.test.mjs.
 
@@ -178,6 +180,9 @@ test("Ctrl+F: over the pane it finds in the file, as it opens and once its words
   assert.equal((await seen()).at, "in", "Find put away, the focus is in the file still");
   await pressWords();
   await find({ file: true, thread: false }, "its words pressed");
+  await app.run(`(document.activeElement.blur(), true)`);
+  assert.equal((await seen()).at, "none");
+  await find({ file: true, thread: false }, "nothing focused: never the thread's bar behind it");
   await pressX();
   await on(DESKTOP);
   await file("search.txt");
@@ -186,7 +191,24 @@ test("Ctrl+F: over the pane it finds in the file, as it opens and once its words
   await find({ file: false, thread: true }, "beside it, from the thread");
   await app.run(`(${DLP}.querySelector('.dlv-close').focus(), true)`);
   await find({ file: true, thread: false }, "beside it, from the file");
+  await app.run(`(document.activeElement.blur(), true)`);
+  await find({ file: false, thread: true }, "beside it, nothing focused");
   await pressX();
+});
+
+test("a press that focuses no button, as Safari's: the file closes onto the button pressed", async () => {
+  for (const device of [{ ...PORTRAIT, touch: false }, DESKTOP]) {
+    await on(device);
+    // A button in the thread that opens a file; the press itself moves the focus to the page, as Safari has it.
+    const at = await app.run(`(() => { document.querySelector('.t-open')?.remove(); const b = document.createElement('button'); b.className = 't-open'; b.textContent = 'Open'; b.style.cssText = 'position:absolute;left:40%;top:40%;z-index:9;width:80px;height:44px'; b.addEventListener('mousedown', (e) => (e.preventDefault(), document.activeElement?.blur())); b.addEventListener('click', () => void __pill.split.beside(${J(T)}, 'tapped.txt', 'Words')); ${TH}.querySelector(':scope>.msgs').append(b); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await app.until(`!!${DLP}?.querySelector('.dlv-close')`, 15_000);
+    await sleep(400);
+    assert.equal((await seen()).mode, device === DESKTOP ? "beside" : "over");
+    await pressX();
+    assert.equal((await seen()).at, "t-open", `${device.width}`);
+    await app.run(`(document.querySelector('.t-open').remove(), true)`);
+  }
 });
 
 test("the thread opened again with its file still beside it: a desktop's message box and page keep the focus", async () => {

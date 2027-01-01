@@ -182,10 +182,11 @@ pub const DEVICE_ONLY: &str = "a device is already paired with this hub, so this
 /// Folders a thread's own call asks for (`thread.allow_paths`, or
 /// `sidebar_page.allow_paths` for a View) are asked of the member first,
 /// whatever set its turn off, so only the key's own command is refused them
-/// here.
+/// here. So with a notice that is the member's alone, which no thread puts
+/// away at all ([`hides_from_him`]).
 pub(crate) fn held_to_a_device(ctx: &Ctx, command: &Command) -> R<()> {
     let by_the_key = match command {
-        Command::ThreadAllowPaths(_) | Command::SidebarPageAllowPaths(_) => ctx.local_key,
+        Command::ThreadAllowPaths(_) | Command::SidebarPageAllowPaths(_) | Command::NoticeDismiss(_) | Command::NoticeWithdraw(_) | Command::NoticePost(_) => ctx.local_key,
         _ => by_local_key(ctx)?,
     };
     if !by_the_key || !for_a_device(ctx.conn, command)? {
@@ -202,11 +203,33 @@ pub(crate) fn held_to_a_device(ctx: &Ctx, command: &Command) -> R<()> {
 /// Whether `command` is a paired device's to send, never the local key's
 /// alone while one is paired: it would let another speak as the owner
 /// ([`speaks_for_him`]), or widen what may be reached, or run, or be read in
-/// his name ([`widens`]). The hub's socket asks the same before it keeps a
+/// his name ([`widens`]), or put away what the hub tells him of just that
+/// ([`hides_from_him`]). The hub's socket asks the same before it keeps a
 /// pasted secret or asks a machine anything
 /// (`SqliteStore::asks_for_a_device`).
 pub(crate) fn for_a_device(conn: &Connection, command: &Command) -> R<bool> {
-    Ok(speaks_for_him(conn, command)? || widens(conn, command)?)
+    Ok(speaks_for_him(conn, command)? || widens(conn, command)? || hides_from_him(conn, command)?)
+}
+
+/// Whether `command` puts away a notice that is the member's alone
+/// ([`pill_proto::notice_members_alone`]): a device signed in, the Vault
+/// password changed, or a payment he denied not cancelled. Any program that
+/// reads the local key could otherwise pair a device by a link and dismiss
+/// the word of it. Every other notice is let by, and one that is not there is
+/// refused where it is looked for.
+fn hides_from_him(conn: &Connection, command: &Command) -> R<bool> {
+    let notices = match command {
+        Command::NoticeDismiss(a) => std::slice::from_ref(&a.notice),
+        Command::NoticeWithdraw(a) => std::slice::from_ref(&a.notice),
+        Command::NoticePost(a) => a.supersedes.as_slice(),
+        _ => return Ok(false),
+    };
+    for notice in notices {
+        if ctx::get::<Notice>(conn, notice.as_str())?.is_some_and(|row| pill_proto::notice_members_alone(&row.from, row.key.as_deref())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Every command [`held_to_a_device`] may refuse the hub's local key, and
@@ -269,6 +292,9 @@ pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
     ("node.set_folder_access", LocalKeyHold::DeviceOnly),
     ("node.set_mcp_servers", LocalKeyHold::DeviceOnly),
     ("node.set_skills", LocalKeyHold::DeviceOnly),
+    ("notice.dismiss", LocalKeyHold::DeviceOnly),
+    ("notice.post", LocalKeyHold::DeviceOnly),
+    ("notice.withdraw", LocalKeyHold::DeviceOnly),
     ("page.sign_off", LocalKeyHold::DeviceOnly),
     ("pill_router.connect", LocalKeyHold::DeviceOnly),
     ("pill_router.disconnect", LocalKeyHold::DeviceOnly),

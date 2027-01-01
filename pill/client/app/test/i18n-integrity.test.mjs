@@ -204,7 +204,11 @@ test("built: each Chinese is one chunk, and one of the integrations' names, off 
   const boot = new Set(bootGraph(dist).js.map((f) => f.file));
   const html = readFileSync(join(dist, "index.html"), "utf8");
   for (const [l, words] of [["zh-CN", ZH["zh-CN"].settings["language.unchanged"]], ["zh-TW", ZH["zh-TW"].settings["language.unchanged"]]]) {
-    const own = assets.filter((f) => f.startsWith(`i18n-${l}-`));
+    const named = assets.filter((f) => f.startsWith(`i18n-${l}-`));
+    // A file of one line in front of either, by the same name (`chunkFileNames`, chunks.ts): it holds none of the words.
+    const front = named.filter((f) => /^export\{[^{}]*\}from"\.\/i18n-zh-[\w-]+\.js";?\s*$/.test(readFileSync(join(dist, "assets", f), "utf8")));
+    for (const f of front) assert.ok(!boot.has(`assets/${f}`) && !html.includes(f), `${f} is on the first load`);
+    const own = named.filter((f) => !front.includes(f));
     const chunk = own.filter((f) => !f.startsWith(`i18n-${l}-integrations-`));
     // Those of the built-in integrations, read with their catalog alone (settings/integrations/integrationSaid.ts).
     const names = own.filter((f) => !chunk.includes(f));

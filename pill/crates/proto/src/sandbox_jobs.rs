@@ -254,7 +254,7 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Its id (`sbx_…`) or name (`boat.dev`). Default: heavy-job provider.
+    /// Its `sbx_` id or name (`boat.dev`). Default: heavy-job one.
     ///
     /// The workspace's own, in its order of preference.
     // A name too (`hub::tools::sandbox_provider_named` makes it the id
@@ -274,15 +274,21 @@ pub struct JobSandbox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<String>>")]
     pub providers: Option<Vec<SandboxProviderId>>,
-    /// A running sandbox's id; else a new one.
+    /// A running one's id; else new.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// Folder on the thread's machine to upload, not a path in the
-    /// sandbox. Omits `.git` (`PILL_JOB_GIT_HEAD` set). Never with `upload: false`.
+    /// Sent from the thread's machine (cloud: persistent, not `/tmp`), not a path in
+    /// the sandbox. Omits `.git` (`PILL_JOB_GIT_HEAD` set). Never with `upload: false`.
     ///
     /// Absolute or under `~`. Left out: the thread's own.
+    ///
+    /// From a thread in a cloud sandbox, a folder in `/tmp`, `/var/tmp`,
+    /// `/dev/shm`, `/run`, `/var/run` or `/var/cache` is refused
+    /// ([`crate::node_files::CLOUD_SANDBOX_EPHEMERAL`]): a sleep and cold
+    /// resume, as while it waits for its turn to upload, wipes them. Stage
+    /// it in the thread's workspace (`/workspace`).
     ///
     /// It is not where the command runs in the sandbox: it is packed on the
     /// thread's machine, sent, and unpacked into the sandbox's work folder,
@@ -299,15 +305,15 @@ pub struct JobSandbox {
     /// tracks: stderr counts them, naming up to 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// False: upload nothing; leave out `folder`.
+    /// False: nothing sent; leave out `folder`.
     ///
     /// Left out, the folder is sent before the command runs.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub upload: bool,
-    /// Base image; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
+    /// Base; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Keep it after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
+    /// Keep it after. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
     ///
     /// Its id is in the output.
     /// Run in again with `sandbox`; previewed with `sandbox_preview` and
@@ -319,7 +325,7 @@ pub struct JobSandbox {
     /// bills) until someone destroys it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep: bool,
-    /// False: no background snapshots; a stop may erase it.
+    /// False: none in background; a stop may erase it.
     ///
     /// For a kept sandbox whose containers a snapshot must never pause.
     /// Only as a sandbox is made: never with a running `sandbox`. Left out:
@@ -329,10 +335,10 @@ pub struct JobSandbox {
     /// so a job still moves on to any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
-    /// Seconds it may run (default 3600, max 21600).
+    /// Seconds (default 3600, max 21600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u32>,
-    /// False: never move providers when full.
+    /// False: never move when full.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub overflow: bool,
     /// Warm base to boot.
@@ -340,7 +346,7 @@ pub struct JobSandbox {
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`.
+    /// Seconds a new one lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`.
     ///
     /// At least `timeout_s`, and the most a pull takes beside it when it
     /// brings files back.
@@ -349,19 +355,21 @@ pub struct JobSandbox {
     /// unasked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_s: Option<u32>,
-    /// Files to bring back on exit 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
+    /// Brought back on exit 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`). Past 384 MiB compressed: `keep`, split `paths`.
     ///
-    /// The job fails if they cannot be.
+    /// The job fails if they cannot be: past [`SANDBOX_ARCHIVE_MOST`] packed,
+    /// nothing comes back, and a sandbox not kept is destroyed with its
+    /// files. Kept, later jobs in it (`sandbox`) each pull some of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<JobPull>,
-    /// Named size, within the max job size.
+    /// Named, within max job size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_gb: Option<u32>,
-    /// GPU type, where allowed.
+    /// Type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
     /// False if more than the folder matters.
@@ -455,12 +463,13 @@ pub const NO_ANDROID_PROVIDER: &str = "no heavy-job sandbox provider has Android
 // doc comment: its field `pull` says what a model reads of it.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobPull {
-    /// 1-32 paths in the work folder.
+    /// 1-32 in the work folder; past 384 MiB: `keep`, split.
     ///
-    /// Never absolute, `~` or `..`.
+    /// Never absolute, `~` or `..`. The most is all of one job's together
+    /// ([`SANDBOX_ARCHIVE_MOST`]): past it, keep the sandbox and have
+    /// later jobs in it pull the rest.
     pub paths: Vec<String>,
-    /// Where they land; else `folder` or the thread's. Outside own/working
-    /// folder: asked.
+    /// Where; else `folder` or the thread's. Outside own/working folder: asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
@@ -3288,12 +3297,37 @@ mod tests {
         }
     }
 
+    /// What a model reads of `pull` and of its `paths` (each first paragraph
+    /// alone, whole) says the most a pull brings back,
+    /// [`SANDBOX_ARCHIVE_MOST`], and what to do past it: `keep` the
+    /// sandbox and split `paths`, so a long job's files are not lost with it.
+    #[test]
+    fn a_pull_says_the_most_it_brings_back_and_what_to_do_past_it() {
+        let first = |schema: serde_json::Value, field: &str| {
+            let text = schema["properties"][field]["description"].as_str().unwrap_or_else(|| panic!("`{field}` has a description"));
+            let para: Vec<&str> = text.trim().lines().take_while(|line| !line.trim().is_empty()).collect();
+            para.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let most = format!("{} MiB", SANDBOX_ARCHIVE_MOST / (1024 * 1024));
+        let pull = first(serde_json::to_value(schemars::schema_for!(JobSandbox)).unwrap(), "pull");
+        let paths = first(serde_json::to_value(schemars::schema_for!(JobPull)).unwrap(), "paths");
+        for (field, text) in [("pull", &pull), ("paths", &paths)] {
+            assert!(text.chars().count() <= 160 && !text.contains('…'), "{field}: {} chars: {text}", text.chars().count());
+            for said in [most.as_str(), "split", "`keep`"] {
+                assert!(text.contains(said), "{field}: {said:?} in {text:?}");
+            }
+        }
+        assert!(pull.contains("compressed: `keep`, split `paths`"), "{pull}");
+        assert!(paths.contains(&format!("1-{PULL_PATHS_MOST} in the work folder")), "{paths}");
+    }
+
     /// B128: what a model reads of `folder` and `upload` (each field's
     /// first paragraph, held to 160 characters by the hub's tool schemas)
     /// says whole that `folder` is a folder on the thread's machine to
     /// upload, not a path in the sandbox, and that it never goes with
     /// `upload: false`; the refusal says so too, and never reads as asking
-    /// for `upload: false`.
+    /// for `upload: false`. It says too that a thread in a cloud sandbox
+    /// sends one that lasts, never one in `/tmp`.
     #[test]
     fn folder_reads_as_a_local_folder_to_upload_never_with_upload_false() {
         let schema = serde_json::to_value(schemars::schema_for!(JobSandbox)).unwrap();
@@ -3303,10 +3337,12 @@ mod tests {
             para.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
         };
         let folder = first("folder");
-        assert!(folder.chars().count() <= 160, "{} chars: {folder}", folder.chars().count());
+        assert!(folder.chars().count() <= 160 && !folder.contains('…'), "{} chars: {folder}", folder.chars().count());
         for said in ["thread's machine", "upload", "not a path in the sandbox", "Never with `upload: false`"] {
             assert!(folder.contains(said), "{said:?} in {folder:?}");
         }
+        // A cloud sandbox thread's `/tmp` is refused, so it says so first.
+        assert!(folder.contains("cloud: persistent, not `/tmp`") && crate::node_files::cloud_sandbox_ephemeral_path("/tmp/x"), "{folder}");
         // It is where a caller names a repository, so it says itself that no
         // `.git` goes with it, and what says where the files came from.
         assert!(folder.contains("Omits `.git`") && folder.contains(&format!("`{JOB_GIT_HEAD_VAR}`")), "{folder}");

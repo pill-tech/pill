@@ -17,6 +17,53 @@ use crate::xml::{escape_attr, Splice};
 /// longer matches (what [`crate::Refusal`] reports as `stale_hash`).
 pub(crate) const STALE: &str = "stale target:";
 
+/// The most characters a reason quotes of one text. Two such quotes and the
+/// words around them stay within the 256 the hub says of a refusal
+/// (`clipped_plain`), so neither pushes the other out.
+const QUOTED_CHARS: usize = 64;
+
+/// How much of `text` a reason says: all of it (`None`), or up to the byte
+/// where [`QUOTED_CHARS`] are spent, each character counted as long as its
+/// escape.
+fn quoted_end(text: &str) -> Option<usize> {
+    let mut left = QUOTED_CHARS;
+    text.char_indices().find_map(|(at, c)| {
+        // `{:?}` leaves a string's `'` as it is.
+        let len = if c == '\'' { 1 } else { c.escape_debug().len() };
+        match left.checked_sub(len) {
+            Some(after) => {
+                left = after;
+                None
+            }
+            None => Some(at),
+        }
+    })
+}
+
+/// A text of the document's or the caller's as a reason quotes it: written
+/// by `{:?}` as a string is, but no more than [`QUOTED_CHARS`] characters of
+/// it, with a `…` before the closing quote where there was more.
+pub(crate) struct Quoted<'a>(pub(crate) &'a str);
+
+impl std::fmt::Debug for Quoted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(end) = quoted_end(self.0) else {
+            return write!(f, "{:?}", self.0);
+        };
+        let said = format!("{:?}", &self.0[..end]);
+        write!(f, "{}…\"", &said[..said.len() - 1])
+    }
+}
+
+/// `text` said without quotes (a formula, a list of ids), cut as
+/// [`Quoted`] cuts it.
+pub(crate) fn clipped(text: &str) -> String {
+    match quoted_end(text) {
+        Some(end) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 pub(crate) fn sha256_str(s: &str) -> String {
     sha256_hex(s.as_bytes())
 }
@@ -613,5 +660,41 @@ mod tests {
     fn colors() {
         assert_eq!(color(0, "c", "#ff00aa").unwrap(), "FF00AA");
         assert!(color(0, "c", "red").is_err());
+    }
+
+    #[test]
+    fn a_quote_is_whole_when_short_and_cut_when_long() {
+        for short in [
+            "",
+            "it's \"so\"\n",
+            "é🙂\u{2028}",
+            &"x".repeat(QUOTED_CHARS),
+        ] {
+            assert_eq!(format!("{:?}", Quoted(short)), format!("{short:?}"));
+            assert_eq!(clipped(short), short);
+        }
+        let x = "x".repeat(QUOTED_CHARS);
+        assert_eq!(
+            format!("{:?}", Quoted(&"x".repeat(100_000))),
+            format!("\"{x}…\"")
+        );
+        assert_eq!(clipped(&"x".repeat(100_000)), format!("{x}…"));
+        // An escape counts as long as it is written, and is never split.
+        for (c, escape) in [
+            ("\n", "\\n"),
+            ("\"", "\\\""),
+            ("\\", "\\\\"),
+            ("\u{1b}", "\\u{1b}"),
+            ("\u{2028}", "\\u{2028}"),
+        ] {
+            assert_eq!(
+                format!("{:?}", Quoted(&c.repeat(1_000))),
+                format!("\"{}…\"", escape.repeat(QUOTED_CHARS / escape.len()))
+            );
+        }
+        assert_eq!(
+            format!("{:?}", Quoted(&"🙂".repeat(1_000))),
+            format!("\"{}…\"", "🙂".repeat(QUOTED_CHARS))
+        );
     }
 }

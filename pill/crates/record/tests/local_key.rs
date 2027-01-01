@@ -443,6 +443,24 @@ fn a_batch_of_yeses_from_the_assistant_leaves_a_device() {
     assert_eq!(devices(&w), 1);
 }
 
+/// A yes keeps no word of the device it was given from, which may be the new
+/// one's own: the hub's notice of a device signed out on it stays, saying so.
+#[test]
+fn a_device_signed_out_on_a_yes_leaves_its_notice() {
+    let (mut w, _, work, _) = desk();
+    let tablet = a_device(&mut w, "A tablet", 0x5e);
+    let yes = yes_to(&w.ok(World::agent(&work), command("device.revoke", json!({ "device": tablet }))));
+    as_him(&mut w, &Shown::Device(tablet.clone()), command("ask.answer", yes.clone()));
+    // As the hub finishes it (`WayIn::finish_one`), where the answer did not.
+    let id = format!("setting-approved:{}:{}", yes["ask"].as_str().unwrap(), yes["part"].as_str().unwrap());
+    let m = w.member();
+    w.store.apply(&Envelope::new(id, m, command("device.revoke", json!({ "device": tablet }))), w.now).unwrap();
+    assert_eq!(devices(&w), 1);
+    let key = format!("{NEW_DEVICE_NOTICE}{tablet}");
+    let notice = w.store.all::<Notice>().unwrap().into_iter().find(|notice| notice.key.as_deref() == Some(key.as_str())).unwrap();
+    assert!(!notice.past && notice.text.ends_with("It has since been signed out."), "{notice:?}");
+}
+
 #[test]
 fn the_last_device_is_revoked_by_a_device_that_has_its_access_and_no_other() {
     let (mut w, _, _, phone) = desk();
@@ -1561,6 +1579,8 @@ struct Wide {
     /// The items those two park, and a Git account.
     parked: [ItemId; 2],
     git: GitAccountId,
+    /// The hub's notice that the Vault password was changed.
+    told: NoticeId,
     phone: Shown,
 }
 
@@ -1650,8 +1670,9 @@ fn wide_in(mut w: World, paired: bool) -> Wide {
     let window = Window { name: "week".into(), kind: WindowKind::Week, used: 0.97, resets_at: Some(w.now + 60 * MINUTE), read_at: Some(w.now), error: None, allowance: None };
     w.hub(Command::HubAccountRead(AccountRead { account: KEYED.into(), plan: Some("team".into()), windows: Some(vec![window]), saved_resets: Some(vec![week]), back: false })).unwrap();
     w.ok(m.clone(), command("api_provider.add", json!({ "name": "Router", "preset": "custom", "base_url": "https://two.example.com/v1", "wire": "anthropic", "verify": false, "credential": "router-key" })));
+    let told = made(&w.ok(Actor::Hub, command("notice.post", json!({ "text": "The Vault password was turned off in the app", "key": "vault-password:off:3:1900000000000" }))));
     let phone = if paired { Shown::Device(a_device(&mut w, "A phone", 0x5d)) } else { Shown::Unsaid };
-    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, cloud, cloud_profile, skill, role, page_doc, his_go, in_time, parked: [held[0].clone(), held[1].clone()], git, phone }
+    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, cloud, cloud_profile, skill, role, page_doc, his_go, in_time, parked: [held[0].clone(), held[1].clone()], git, told, phone }
 }
 
 const KEYED: &str = "the team key";
@@ -1681,8 +1702,8 @@ fn router(url: &str, more: serde_json::Value) -> Command {
 /// What a command would do, made for the workspace as it is.
 type Widens = fn(&Wide) -> Command;
 
-/// All that widens what is reached, read or run, or leaves words where the
-/// owner's own are taken from.
+/// All that widens what is reached, read or run, leaves words where the
+/// owner's own are taken from, or hides from him that it was.
 fn widenings() -> Vec<(&'static str, Widens)> {
     vec![
         ("a project's public links", |on| command("card.set_public_links", json!({ "project": on.project, "allow": true }))),
@@ -1795,6 +1816,10 @@ fn widenings() -> Vec<(&'static str, Widens)> {
         ("a hold that waits for his go", |on| command("hold.release", json!({ "hold": on.his_go }))),
         ("a saved reset spent", |_| command("account.spend_reset", json!({ "account": KEYED, "clears": "week" }))),
         ("a desktop driven from other machines", |on| command("node.cua_configure", json!({ "node": on.other, "enabled": true, "remote_enabled": true }))),
+        // The hub's word to him of what a program could do with that key.
+        ("a notice that is his alone, dismissed", |on| command("notice.dismiss", json!({ "notice": on.told }))),
+        ("a notice that is his alone, withdrawn", |on| command("notice.withdraw", json!({ "notice": on.told, "note": "Old" }))),
+        ("a notice that is his alone, superseded", |on| command("notice.post", json!({ "text": "All is well.", "supersedes": [on.told] }))),
     ]
 }
 

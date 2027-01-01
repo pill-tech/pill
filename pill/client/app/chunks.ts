@@ -264,6 +264,7 @@ export const AFTER: readonly string[] = [
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",
   "asks/mobile-inbox.css",
+  "asks/new-device.css",
   "asks/review-queue.css",
   "assistant/setup/setup.css",
   "deliverables/archive/archive.css",
@@ -391,6 +392,16 @@ const SYNC_MODULE = /[\\/]client[\\/]sync[\\/]src[\\/](?!worker\.ts$)[^?]+\.ts$/
  */
 export function quietSync(): Plugin {
   return { name: "pill-quiet-sync", apply: "build", transform: { filter: { id: SYNC_MODULE }, handler: () => ({ moduleSideEffects: false }) } };
+}
+
+/**
+ * `build.rolldownOptions.output.chunkFileNames`. What `import()` asks for of a group is often a file of one line in front
+ * of it, named after its module (`zh-CN-<hash>.js` before `i18n-zh-CN-<hash>.js`), and a browser names that one when either
+ * does not load. So the one in front of a Chinese has its group's name too, which `catalogFailed` knows it by.
+ */
+export function chunkFileNames(chunk: { facadeModuleId?: string | null }): string {
+  const said = /[\\/](?:(i18n)[\\/]catalogs|settings[\\/]integrations[\\/]said)[\\/](zh-CN|zh-TW)(?:[\\/]index)?\.ts$/.exec(chunk.facadeModuleId ?? "");
+  return `assets/${said ? `i18n-${said[2]}${said[1] ? "" : "-integrations"}` : "[name]"}-[hash].js`;
 }
 
 /** `build.rolldownOptions.output.codeSplitting`: the sheets' runs, then the scripts' groups, each ahead of those below it. */

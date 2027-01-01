@@ -227,8 +227,8 @@ describe("every surface reads every file and the links (source)", () => {
       assert.match(src, /props\.onRead\(id\(\)\)/);
     }
     assert.ok(!phone.includes("·") && !phone.includes("\\u00b7"), "the phone's row joins with commas, never a mid-dot");
-    // The phone's line names what it opens: the file, else (links alone, opening the sheet) the notice.
-    assert.match(phone, /aria-label=\{pin\(\) \? `Open \$\{a\(\)\.name\}` : noticeTitleWords\(\) \? `Open notice: \$\{noticeTitleWords\(\)\}` : "Open notice"\}/);
+    // The phone's line names what it opens: the file or the new device, else (links alone, opening the sheet) the notice.
+    assert.match(phone, /aria-label=\{device\(\) \? `Open \$\{\[a\(\)\.name, a\(\)\.meta\]\.filter\(Boolean\)\.join\(", "\)\}` : pin\(\) \? `Open \$\{a\(\)\.name\}` : noticeTitleWords\(\) \? `Open notice: \$\{noticeTitleWords\(\)\}` : "Open notice"\}/);
     // The notice's own title alone (#38740 m1): a notice with no words (links only) is "Open notice", never
     // "Open notice: Notice" (`noticeLead`'s fallback stays the row's title and Dismiss's).
     assert.match(phone, /const noticeTitleWords = \(\) => parts\(\)\.title;/);

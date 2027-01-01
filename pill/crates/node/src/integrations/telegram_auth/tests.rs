@@ -387,6 +387,16 @@ async fn a_removed_profiles_sign_in_ends_and_keeps_nothing() {
     assert_eq!(refused.unwrap_err(), PROFILE_REMOVED);
 }
 
+/// The driver's file is tried again before a sign-in is refused for it, off
+/// Tokio: another first run may have it open (Windows).
+#[tokio::test]
+async fn a_driver_that_cannot_be_written_is_tried_again_off_tokio() {
+    let bed = Bed::new("retry", &json!({}));
+    std::fs::create_dir_all(bed.runner.data.join(super::super::DIR).join(super::super::uber_guard::RUNTIME).join(super::driver_name())).unwrap();
+    let refused = super::super::uber_guard::retried_off_tokio(bed.try_start(&run("with-app", TelegramAuthMode::Qr))).await.unwrap_err();
+    assert!(refused.starts_with("Telegram's sign-in could not be written"), "{refused}");
+}
+
 /// However the driver ends, its group is signalled before its leader is
 /// reaped and never after: what it left behind goes with it, and the guard
 /// holds no id the system may have given to another group by then.

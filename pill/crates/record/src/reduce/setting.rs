@@ -4356,6 +4356,17 @@ fn role_rows_seen_in(ctx: &Ctx, row: &Thread, mine: &Reaching, picks_up: Option<
     Ok(())
 }
 
+/// What a sealed side hands an open project would cross its wall unseen:
+/// the ask says only that something is handed over, never what, and the
+/// member's yes makes the project open work. So a new project asked from one
+/// takes no metadata.
+fn new_project_hands_over(mine: &Reaching, a: &ProjectCreate) -> R<()> {
+    if mine.sealed() && super::project::metadata_ok(a.metadata.as_ref())?.is_some() {
+        return invalid("a new project asked from a sealed side takes no metadata: the member's yes makes it open work");
+    }
+    Ok(())
+}
+
 /// A setting a thread proposes, checked as the member's yes would check
 /// its own fields before it is asked: a project's new name, a rule's
 /// text, a playbook's name, a new role whole (its name, model, harness,
@@ -4378,12 +4389,9 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             super::named(&a.name, "a project's name")?;
             super::project::icon_ok(a.icon.as_ref())?;
             super::project::description_ok(a.description.as_deref())?;
-            // What a sealed side hands an open project would cross its wall
-            // unseen: the ask shows fields in plain words, cut for reading,
-            // and the member's yes makes the project open work.
-            if mine.sealed() && super::project::metadata_ok(a.metadata.as_ref())?.is_some() {
-                return invalid("a new project asked from a sealed side takes no metadata: the member's yes makes it open work");
-            }
+            // Keep in step with `asked_rows_seen`, which makes this check
+            // again, as the thread, on the member's yes.
+            new_project_hands_over(mine, a)?;
             // What its Hive and workhorse run on is the member's: his
             // direct word names it, from open work only.
             if (a.hive.is_some() || a.workhorse.is_some()) && !(directed && !mine.sealed()) {
@@ -7807,10 +7815,10 @@ fn asked_again(ctx: &mut Ctx, thread: ThreadId, command: &Command) -> R<()> {
 /// makes too), and those `guard` does not make itself: the thread it names,
 /// the project it is about (read from the rows it names as well,
 /// `project_in`), the resource it names by its id (`reach_target_of`), the
-/// rows a role's change or a new role names (`role_rows_seen_in`), and a
-/// new connection's reach (`routine::reach_seen`), and a contact's wiki a
-/// page's change, move or pin names (`wiki::scope_to_write`,
-/// `wiki::scope_to_read`). Each of those checks
+/// rows a role's change or a new role names (`role_rows_seen_in`), a new
+/// connection's reach (`routine::reach_seen`), what a new project is handed
+/// (`new_project_hands_over`), and a contact's wiki a page's change, move or
+/// pin names (`wiki::scope_to_write`, `wiki::scope_to_read`). Each of those checks
 /// says to keep in step with this one where it is made at raise time. One
 /// not there and one the thread does not see, across a sealed wall either
 /// way, are refused alike, as that row not being there. Run on the
@@ -7898,6 +7906,9 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     match command {
         Command::RoleUpdate(a) => role_rows_seen(ctx, row, &mine, a),
         Command::RoleCreate(a) => role_rows_seen_in(ctx, row, &mine, Some(&a.picks_up), Some(&a.may_use)),
+        // Asked in the open, the thread sealed off since: what it hands the
+        // project crosses no wall raised meanwhile.
+        Command::ProjectCreate(a) => new_project_hands_over(&mine, a),
         // A new connection's reach, checked where it is worked out
         // (`routine::make_reach`), not by `guard` nor `by_thread`: the ask
         // always keeps the reach it was worked out to.

@@ -9,7 +9,7 @@ use crate::xml::{escape_attr, Document, Element, Splice};
 use super::docx_ops::table_cell;
 use super::docx_ops::{check_range, field_depth_before, pieces, run_content, w_prefix};
 use super::docx_track_ops::{check_author, check_date, Ids};
-use super::util::{is_rtl_text, prefix_for};
+use super::util::{clipped, is_rtl_text, prefix_for, Quoted};
 use super::{check_text, invalid, precondition, t_element, unsupported, PatchError, Patcher};
 
 const W14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
@@ -644,8 +644,9 @@ impl Patcher {
             return Err(precondition(
                 i,
                 format!(
-                    "comment {id:?} has replies ({}): give cascade: true to delete them too",
-                    replies.join(", ")
+                    "comment {:?} has replies ({}): give cascade: true to delete them too",
+                    Quoted(id),
+                    clipped(&replies.join(", "))
                 ),
             ));
         }

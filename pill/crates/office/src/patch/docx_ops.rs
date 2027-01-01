@@ -8,7 +8,7 @@ use crate::docx;
 use crate::xml::{escape_attr, Document, Element, Splice};
 
 use super::docx_track_ops::Tracking;
-use super::util::{self, check_hash, rebuild_children, sha256_str};
+use super::util::{self, check_hash, rebuild_children, sha256_str, Quoted};
 use super::{
     check_text, invalid, precondition, t_element, unsupported, Alignment, ListNumbering,
     PatchError, Patcher, RunFormat,
@@ -508,7 +508,11 @@ impl Patcher {
             if have.as_deref() != Some(want) {
                 return Err(precondition(
                     i,
-                    format!("block {k} has paragraph id {have:?}, expected {want:?}"),
+                    format!(
+                        "block {k} has paragraph id {:?}, expected {:?}",
+                        have.as_deref().map(Quoted),
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -633,7 +637,11 @@ impl Patcher {
             if have != want {
                 return Err(precondition(
                     i,
-                    format!("block {k} reads {have:?} at {s}..{e}, expected {want:?}"),
+                    format!(
+                        "block {k} reads {:?} at {s}..{e}, expected {:?}",
+                        Quoted(&have),
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -950,7 +958,11 @@ impl Patcher {
             if have != want {
                 return Err(precondition(
                     i,
-                    format!("block {k} reads {have:?}, expected {want:?}"),
+                    format!(
+                        "block {k} reads {:?}, expected {:?}",
+                        Quoted(&have),
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -1035,7 +1047,11 @@ impl Patcher {
             if current != want {
                 return Err(precondition(
                     i,
-                    format!("cell {row}/{col} reads {current:?}, expected {want:?}"),
+                    format!(
+                        "cell {row}/{col} reads {:?}, expected {:?}",
+                        Quoted(&current),
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -1358,7 +1374,11 @@ pub(super) fn check_range(
     if have != expect_text {
         return Err(precondition(
             i,
-            format!("{what} reads {have:?} at {start}..{end}, expected {expect_text:?}"),
+            format!(
+                "{what} reads {:?} at {start}..{end}, expected {:?}",
+                Quoted(&have),
+                Quoted(expect_text)
+            ),
         ));
     }
     Ok(total)
@@ -1870,9 +1890,10 @@ pub(crate) fn check_url(i: usize, url: &str) -> Result<(), PatchError> {
         .find_map(|s| lower.strip_prefix(s))
         .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
     match host {
-        Some(h) if h.is_empty() || h.starts_with('@') || h.contains('\\') => {
-            Err(invalid(i, format!("the link address {url:?} has no host")))
-        }
+        Some(h) if h.is_empty() || h.starts_with('@') || h.contains('\\') => Err(invalid(
+            i,
+            format!("the link address {:?} has no host", Quoted(url)),
+        )),
         Some(_) => Ok(()),
         None => match lower.strip_prefix("mailto:") {
             Some(rest) if !rest.is_empty() => Ok(()),
@@ -1953,7 +1974,11 @@ impl Patcher {
         if have != expect_text {
             return Err(precondition(
                 i,
-                format!("block {k} reads {have:?} at {start}..{end}, expected {expect_text:?}"),
+                format!(
+                    "block {k} reads {:?} at {start}..{end}, expected {:?}",
+                    Quoted(&have),
+                    Quoted(expect_text)
+                ),
             ));
         }
         let (a, b) = affected_range(&ps, start, end)
@@ -2064,7 +2089,11 @@ impl Patcher {
             if have != want {
                 return Err(precondition(
                     i,
-                    format!("block {k} reads {have:?} at {start}..{end}, expected {want:?}"),
+                    format!(
+                        "block {k} reads {:?} at {start}..{end}, expected {:?}",
+                        Quoted(&have),
+                        Quoted(want)
+                    ),
                 ));
             }
         }

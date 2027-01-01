@@ -10,6 +10,7 @@ mod common;
 mod fleet;
 mod fleet_auto_update;
 mod folders;
+mod new_device;
 mod node_places;
 mod one_off_placement;
 mod own_workspace_paths;

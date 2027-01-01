@@ -13,7 +13,7 @@ use crate::xml::{escape_attr, Document, Element, Splice};
 
 use super::docx_ops::{field_depth_before, removal_hazard};
 use super::pptx_ops::MAX_COORD;
-use super::util::{self, check_hash, prefix_for};
+use super::util::{self, check_hash, prefix_for, Quoted};
 use super::{check_text, invalid, precondition, unsupported, PatchError, Patcher};
 
 /// The most decoded image bytes taken (10 MiB).
@@ -596,7 +596,11 @@ impl Patcher {
             if part_key(want) != part {
                 return Err(precondition(
                     i,
-                    format!("picture {n} of block {k} shows {part:?}, expected {want:?}"),
+                    format!(
+                        "picture {n} of block {k} shows {:?}, expected {:?}",
+                        Quoted(part),
+                        Quoted(want)
+                    ),
                 ));
             }
         }

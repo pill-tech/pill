@@ -66,6 +66,8 @@ import type { InboxTab } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
 import { noticeAttachLine, noticeLinks, noticePrimaryLink } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
+import { newDeviceLine, useNewDevice } from "./NewDeviceCard";
+import { useNotDismissable } from "./SignOutNewDevice";
 import { useNoticeProject } from "./noticeProject";
 import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } from "../settings/integrations/AccessRequestCard";
 import { MobileInbox } from "./MobileInbox";
@@ -491,7 +493,7 @@ export { NOTICE_NOT_DISMISSED, dismissNotice } from "./noticeDismiss";
  * alone too) whole in its sheet (`NoticeDetailSheet`, with its links, Open thread and Dismiss). Who sent it and when stand on the asks' own columns; Dismiss
  * stands where a tick does.
  */
-function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; cursor: boolean; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; cursor: boolean; /** Not given: not this device's to dismiss (`useNotDismissable`). */ onDismiss?: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const m = useModel();
   const n = () => props.notice;
   const id = () => str(n().id);
@@ -511,7 +513,12 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   // Whether it delivers files, known from its row before they are read: opened at once, it never opens without them.
   const hasPins = () => !!pin() || pinsComing(n());
   // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // A new device's notice says its device there, in place of the sentence about it.
+  const device = useNewDevice(n);
+  const att = createMemo(() => {
+    const d = device();
+    return d ? newDeviceLine(d) : noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" });
+  });
   // With the reading pane, every notice opens beside the list, in the Inbox shown; else one with files on its own
   // screen and any other in its sheet.
   // Beside the list, over whatever was open there (`switchesBeside`): closing it and then Back leaves the Inbox.
@@ -531,14 +538,14 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
               <span class="sr">{t("asks.newSr")}</span>
             </Show>
           </span>
-          <Show when={parts().preview}>
+          <Show when={!device() && parts().preview}>
             <span class="akno-pv">
               <bdi>{parts().preview}</bdi>
             </span>
           </Show>
           <Show when={att()}>
             {(a) => (
-              <span class="akno-att">
+              <span class="akno-att" data-device={device() ? "" : undefined}>
                 <Ic i={a().icon} class="ic s akno-att-i" />
                 <span class="akno-att-n">{a().name}</span>
                 <Show when={a().meta}>
@@ -546,7 +553,10 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
                     <bdi>{a().meta}</bdi>
                   </span>
                 </Show>
-                <Ic i="i-chev" class="ic s akno-att-c" />
+                {/* A file opens on its own; the device is only what the row itself opens, so no arrow of its own. */}
+                <Show when={!device()}>
+                  <Ic i="i-chev" class="ic s akno-att-c" />
+                </Show>
               </span>
             )}
           </Show>
@@ -560,9 +570,13 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
           <bdi>{ago(Number(n().at ?? 0) || null)}</bdi>
         </span>
       </button>
-      <button type="button" class="u-ib ib akno-x" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
-        <Ic i="i-x" class="ic s" />
-      </button>
+      <Show when={props.onDismiss}>
+        {(dismiss) => (
+          <button type="button" class="u-ib ib akno-x" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => dismiss()(id())}>
+            <Ic i="i-x" class="ic s" />
+          </button>
+        )}
+      </Show>
     </li>
   );
 }
@@ -609,9 +623,11 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
   const dismiss = (id: string) => dismissNoticeRow(props.notices, id);
+  const notDismissable = useNotDismissable();
+  const clearable = () => props.notices.filter((n) => !notDismissable(n));
   const clear = () => {
     dropNotices(
-      props.notices.map((n) => str(n.id)),
+      clearable().map((n) => str(n.id)),
       "cleared",
       noticeFocusBack,
     );
@@ -629,15 +645,17 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
             </span>
           </button>
         </h2>
-        <button type="button" class="btn akno-ca" onClick={clear}>
-          {t("asks.clearAll")}
-        </button>
+        <Show when={clearable().length > 0}>
+          <button type="button" class="btn akno-ca" onClick={clear}>
+            {t("asks.clearAll")}
+          </button>
+        </Show>
       </div>
       <Show when={isOpen()}>
         <div id="g-notices">
           <ul class="al akrl akno-l" data-reflow="">
             <For each={shown()} keyed={(n) => str(n.id)}>
-              {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={dismiss} onRead={props.onRead} />}
+              {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={notDismissable(n()) ? undefined : dismiss} onRead={props.onRead} />}
             </For>
           </ul>
           <Show when={fold().hidden > 0}>
@@ -931,6 +949,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   /** Whether a row is drawn now: not folded away with its group, nor behind its "Show more". */
   const drawnNow = (id: string) => shownNotices().includes(id) || openGroups().some((g) => g.asks.slice(0, foldOf(g.asks.length, shownWhole(where, g.k), SHOWN, LEAST).shown).some((a) => str(a.id) === id));
   const isNotice = (id: string) => notices().some((n) => str(n.id) === id);
+  const notDismissable = useNotDismissable();
   // The keyboard put on the list a frame on, as it is drawn by then. A busy machine's frame comes late, over half a
   // second at times: with an ask or a notice opened meanwhile the keyboard is that one's (its title, its Snooze menu, a
   // field being written in), and never taken back to the list.
@@ -974,6 +993,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   };
   /** The one open beside the list whose row was last brought into sight. */
   let inSight: string | null = null;
+  /** The one open beside the list that no group held a row of as it opened: its address can be up before the rows load. */
+  let awaited: string | null = null;
   // Its row unfolded into sight only while the list stands beside it: narrower, the open one takes the list's place
   // and its groups keep their folds (an ask opened by Undo or the command bar never unfolds one for good). Read a
   // frame on, once the frame has said whether the list stands beside it (`App.tsx`, `setInboxBeside`).
@@ -987,6 +1008,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       // A notice's row the same: one stepped to with J may be folded away under "Show more".
       const ids = untrack(notices).map((n) => str(n.id));
       const i = ids.indexOf(at);
+      awaited = g || i >= 0 ? null : at;
       if (i >= 0) setFold(where, "notices", false);
       if (i >= foldOf(ids.length, untrack(() => shownWhole(where, "notices")), SHOWN, LEAST).shown) showWhole(where, "notices");
       // A frame further: a fold just opened has its rows by then, and the list its narrower width.
@@ -996,7 +1018,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const screen = untrack(place).screen;
     if (screen.kind !== "needs") return;
     if (!at) {
-      inSight = null;
+      inSight = awaited = null;
       if (was && stoodThen) backToNotice(was, stoodThen);
       else if (was) backToRow(untrack(saysClear));
       return;
@@ -1004,13 +1026,21 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     stoodThen = screen.notice ? [...document.querySelectorAll<HTMLElement>(".main.akn li.akno")].map((l) => l.dataset.noticeId!) : null;
     showOpen(at);
   });
+  // Its row listed late, its group is unfolded then: once, so a group the member folds after that stays folded.
+  const openListed = createMemo(() => {
+    const at = openBeside();
+    return at && (order().includes(at) || isNotice(at)) ? at : null;
+  });
+  createEffect(openListed, (at) => {
+    if (at && at === awaited) showOpen(at);
+  });
   // Back in sight (the window wide again) with another open than the one it was left on, stepped to meanwhile: that one's
   // row. The same one still open, the list stays where it was scrolled.
   createEffect(
     () => !!props.away,
     (away) => {
       const at = untrack(openBeside);
-      if (!away && at && at !== inSight) showOpen(at);
+      if (!away && at && (at !== inSight || at === awaited)) showOpen(at);
     },
     { defer: true },
   );
@@ -1103,6 +1133,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       } else if (k === "e" && picked && !e.repeat && isNotice(picked)) {
         // A notice is dismissed, with Undo, and the cursor steps on.
         e.preventDefault();
+        if (notDismissable(notices().find((n) => str(n.id) === picked))) return;
         const i = ids.indexOf(picked);
         const next = ids[i + 1] ?? ids[i - 1] ?? null;
         dismissNoticeRow(notices(), picked);

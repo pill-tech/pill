@@ -49,6 +49,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use docx_comment_ops::{Place, Said};
 use docx_track_ops::{Chosen, Tracking};
+use util::{clipped, Quoted};
 
 use crate::a1::{CellRef, RangeRef};
 use crate::docx;
@@ -3036,9 +3037,12 @@ impl Patcher {
                     } else if cur.is_empty() {
                         "no formula".to_string()
                     } else {
-                        format!("={cur}")
+                        format!("={}", clipped(cur))
                     };
-                    return Err(precondition(i, format!("{at} has {shown}, expected ={f}")));
+                    return Err(precondition(
+                        i,
+                        format!("{at} has {shown}, expected ={}", clipped(f)),
+                    ));
                 }
             }
         }
@@ -3640,7 +3644,11 @@ impl Patcher {
             if have.as_deref() != Some(want) {
                 return Err(precondition(
                     i,
-                    format!("block {block_index} has paragraph id {have:?}, expected {want:?}"),
+                    format!(
+                        "block {block_index} has paragraph id {:?}, expected {:?}",
+                        have.as_deref().map(Quoted),
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -3715,7 +3723,11 @@ impl Patcher {
         if current != expect {
             return Err(precondition(
                 i,
-                format!("block {block_index} reads {current:?}, expected {expect:?}"),
+                format!(
+                    "block {block_index} reads {:?}, expected {:?}",
+                    Quoted(&current),
+                    Quoted(expect)
+                ),
             ));
         }
         let src = &doc.src;
@@ -3818,7 +3830,11 @@ impl Patcher {
         if current != expect {
             return Err(precondition(
                 i,
-                format!("shape {shape_index} reads {current:?}, expected {expect:?}"),
+                format!(
+                    "shape {shape_index} reads {:?}, expected {:?}",
+                    Quoted(&current),
+                    Quoted(expect)
+                ),
             ));
         }
         let edit = text_body_edit(i, &doc, tx, new_text)?;
@@ -3845,7 +3861,11 @@ impl Patcher {
                 if current != want {
                     return Err(precondition(
                         i,
-                        format!("notes read {current:?}, expected {want:?}"),
+                        format!(
+                            "notes read {:?}, expected {:?}",
+                            Quoted(&current),
+                            Quoted(want)
+                        ),
                     ));
                 }
             }
@@ -3877,7 +3897,10 @@ impl Patcher {
             if !want.is_empty() {
                 return Err(precondition(
                     i,
-                    format!("slide {slide_index} has no notes, expected {want:?}"),
+                    format!(
+                        "slide {slide_index} has no notes, expected {:?}",
+                        Quoted(want)
+                    ),
                 ));
             }
         }
@@ -4312,9 +4335,9 @@ fn describe(v: &CellValue) -> String {
     match v {
         CellValue::Empty => "nothing".into(),
         CellValue::Number(n) => format_number(*n),
-        CellValue::Text(t) => format!("{t:?}"),
+        CellValue::Text(t) => format!("{:?}", Quoted(t)),
         CellValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-        CellValue::Error(e) => e.clone(),
+        CellValue::Error(e) => clipped(e),
     }
 }
 

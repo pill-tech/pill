@@ -164,21 +164,24 @@ struct StopsInner {
     /// Each turn frame's id, its thread and its count when it arrived,
     /// oldest first.
     stamps: std::collections::VecDeque<(String, ThreadId, u64)>,
+    /// How many of `stamps` each thread has, so whether a thread's count is
+    /// waited on is read without walking every stamp.
+    stamped: HashMap<ThreadId, usize>,
 }
 
 impl StopsInner {
     /// `thread`'s count, made if it has none; every other thread's that
     /// nothing watches or waits on goes.
     fn sender(&mut self, thread: &ThreadId) -> watch::Sender<u64> {
-        let stamps = &self.stamps;
-        self.threads.retain(|of, sender| of == thread || sender.receiver_count() > 0 || stamps.iter().any(|(_, stamped, _)| stamped == of));
+        let stamped = &self.stamped;
+        self.threads.retain(|of, sender| of == thread || sender.receiver_count() > 0 || stamped.contains_key(of));
         self.threads.entry(thread.clone()).or_insert_with(|| watch::channel(0).0).clone()
     }
 
     /// Lets `thread`'s count go if nothing watches it and no turn frame of
     /// it waits to be watched.
     fn let_go(&mut self, thread: &ThreadId) {
-        let waited_on = self.stamps.iter().any(|(_, stamped, _)| stamped == thread);
+        let waited_on = self.stamped.contains_key(thread);
         if !waited_on && self.threads.get(thread).is_some_and(|sender| sender.receiver_count() == 0) {
             self.threads.remove(thread);
         }
@@ -188,7 +191,32 @@ impl StopsInner {
     /// count it was stamped with.
     fn unstamp(&mut self, id: &str) -> Option<(ThreadId, u64)> {
         let at = self.stamps.iter().position(|(stamped, _, _)| stamped == id)?;
-        self.stamps.remove(at).map(|(_, thread, since)| (thread, since))
+        let (_, thread, since) = self.stamps.remove(at)?;
+        self.uncount(&thread);
+        Some((thread, since))
+    }
+
+    /// Turn frame `id` of `thread` stamped with its count `since`, newest.
+    fn push_stamp(&mut self, id: &str, thread: &ThreadId, since: u64) {
+        self.stamps.push_back((id.to_owned(), thread.clone(), since));
+        *self.stamped.entry(thread.clone()).or_default() += 1;
+    }
+
+    /// The oldest stamp taken out: its thread.
+    fn pop_oldest(&mut self) -> Option<ThreadId> {
+        let (_, thread, _) = self.stamps.pop_front()?;
+        self.uncount(&thread);
+        Some(thread)
+    }
+
+    /// One stamp fewer of `thread`'s.
+    fn uncount(&mut self, thread: &ThreadId) {
+        if let Some(count) = self.stamped.get_mut(thread) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.stamped.remove(thread);
+            }
+        }
     }
 }
 
@@ -241,12 +269,12 @@ impl Stops {
         // count go, and the count read below must be the one kept, never
         // one let go a moment after it was read.
         if inner.stamps.len() >= STOPS_REMEMBERED
-            && let Some((_, oldest, _)) = inner.stamps.pop_front()
+            && let Some(oldest) = inner.pop_oldest()
         {
             inner.let_go(&oldest);
         }
         let now = *inner.sender(thread).borrow();
-        inner.stamps.push_back((id.to_owned(), thread.clone(), now));
+        inner.push_stamp(id, thread, now);
     }
 
     /// What tells the start of turn frame `id` its thread was stopped after
@@ -280,6 +308,7 @@ impl Stops {
     #[cfg(test)]
     fn kept(&self) -> (usize, usize) {
         let inner = self.inner();
+        assert_eq!(inner.stamped.values().sum::<usize>(), inner.stamps.len(), "each thread's stamps counted as they are kept");
         (inner.threads.len(), inner.stamps.len())
     }
 

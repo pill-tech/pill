@@ -3,7 +3,7 @@
 // pane is inert and the focus is in the file; once it goes, the focus is back on what opened the first of them, or on the
 // foot line that stood for it. Beside the pane the thread is the reader's as much as the file is: nothing is taken there.
 
-import { focusLost, focusSpot, giveFocusBack, type FocusSpot } from "../shell/focusBack";
+import { focusLost, focusSpot, giveFocusBack, raisesKeyboard, type FocusSpot } from "../shell/focusBack";
 import { pageFocus } from "./parked";
 
 /** What a file was opened from. `line`: the foot's own line over it (Queued, the background group), should its row go. */
@@ -23,16 +23,42 @@ const WORDS = ".cmp [contenteditable='true'], .cmp textarea";
 // frame and draws it again as it comes back. Both close onto what opened the first.
 const openers = new WeakMap<Element, Opener>();
 
-/** What has the focus now, as what a file opens from: none where nothing has, or where it is in the file before this one. */
+// The button last pressed, should a press leave the focus elsewhere: Safari focuses no button it is pressed on (as
+// settings/Overlay.tsx has it). Only while it is the last thing done: any other press or key lets go of it, but for one
+// in a menu or a sheet, which that button opened, on the way to the file.
+let pressed: HTMLElement | null = null;
+const OPENED = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog, [data-slot="popover-content"]';
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  const on = (e: Event) => {
+    const at = e.target instanceof Element ? e.target : null;
+    if (at?.closest(OPENED)) return;
+    const by = e.type === "click" ? at?.closest<HTMLElement>("button, [role=button], a[href]") : null;
+    pressed = by && !by.closest(".dlp") ? by : null;
+  };
+  for (const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, on, true);
+}
+
+/**
+ * What a file opens from: what has the focus, or the button just pressed where the press left the focus on nothing, on
+ * a part round it, or in words it could not go back to without raising the software keyboard. None where there is
+ * neither, or the focus is in the file before this one.
+ */
 export function openerNow(): Opener | null {
-  const at = pageFocus() as HTMLElement | null;
-  if (!at || at === document.body || at.closest(".dlp, [inert]")) return null;
-  return { spot: focusSpot(at)!, line: LINES.find(([section]) => at.closest(section))?.[1] ?? null };
+  const on = pageFocus() as HTMLElement | null;
+  const at = on && on !== document.body && !on.closest(".dlp, [inert]") ? on : null;
+  const by = usable(pressed) && (!at || at.contains(pressed) || raisesKeyboard(at)) ? pressed : at;
+  if (!by) return null;
+  return { spot: focusSpot(by)!, line: LINES.find(([section]) => by.closest(section))?.[1] ?? null };
 }
 
 /** Keeps `at` for the file now in `pane`: the first one's stands, unless this one was pressed in the thread beside it. */
 export function keepOpener(pane: Element, at: Opener | null): void {
   if (at && (!openers.has(pane) || pane.contains(at.spot.el))) openers.set(pane, at);
+}
+
+/** Lets go of what was kept for `pane`: its file was closed while the pane was out of sight, so nothing goes back to it. */
+export function dropOpener(pane: Element): void {
+  openers.delete(pane);
 }
 
 const usable = (el: HTMLElement | null): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0 && !el.closest("[inert], [data-parked]");

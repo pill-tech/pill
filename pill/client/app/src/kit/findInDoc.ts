@@ -2,6 +2,8 @@
 // (⌘F on a Mac, an iPad or an iPhone; Ctrl+F elsewhere), which of the screens shown takes it, and the count and step
 // every Find bar reads alike. Pure but for the DOM it is handed, so it is tested with no page.
 
+import { paneOwnsKey } from "../thread/paneScope";
+
 type KeyLike = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 /** This device is a Mac (or an iPad or iPhone with a keyboard): its Find is ⌘F, and Ctrl+F stays the field's own key. */
@@ -37,7 +39,13 @@ export function isActiveFindHost(el: Element | null | undefined): el is HTMLElem
   return true;
 }
 
-/** The screen ⌘F belongs to now: the one the focus is in, else the topmost over the rest, else the first shown. */
+/** The file over the thread at `host` (upright on a tablet, a phone, Expanded in place): the thread behind it is inert. */
+const coveredBy = (host: Element): Element | null => [...host.children].find((e) => e.matches(FILE_FRAME) && ["over", "expanded"].includes((e as HTMLElement).dataset.mode ?? "")) ?? null;
+
+/**
+ * The screen ⌘F belongs to now: the one the focus is in, else the topmost over the rest, else the first shown in the
+ * split pane the member is in (or in no pane), a file over its thread standing for it.
+ */
 export function findKeyOwner(target: EventTarget | null | undefined, doc: Document | null = typeof document !== "undefined" ? document : null): HTMLElement | null {
   if (!doc) return null;
   const t = typeof Element !== "undefined" && target instanceof Element ? target : null;
@@ -55,7 +63,12 @@ export function findKeyOwner(target: EventTarget | null | undefined, doc: Docume
   // Nothing focused there: what stands over the rest (a dialog, a file's overlay) first, the last drawn on top.
   const over = hosts.filter((h) => !!h.closest(OVER));
   if (over.length) return over[over.length - 1]!;
-  return hosts[0]!;
+  const first = hosts.find((h) => paneOwnsKey(h, { target: t }));
+  const file = first && coveredBy(first);
+  if (!file) return first ?? null;
+  // A file that cannot be searched leaves the key to the browser: the thread's own bar would open behind it.
+  const host = file.querySelector(FIND_HOST);
+  return isActiveFindHost(host) ? host : null;
 }
 
 /**

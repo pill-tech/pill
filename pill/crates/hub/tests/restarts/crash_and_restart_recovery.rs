@@ -2512,3 +2512,84 @@ async fn a_thread_moved_away_and_back_is_not_held_for_a_machine_already_back() {
     assert!(turn.message.text.contains(WAKE), "the line runs: {}", turn.message.text);
     node.close().await;
 }
+
+/// Step 3 Minor #3: a member's stop of a turn whose files are still
+/// copying is taken by its node (its order done), and the hub restarts
+/// before the start's own answer comes: stopped before it began. Only the
+/// stop kept on disk with the thread says a member asked for it
+/// (`ThreadView::user_stopped_turn`), and that is enough: the start
+/// settles as the member's stop (its message leaves the queue and never
+/// runs, no notice says it could not start), never as one the hub's own
+/// stop cut short, whose message would run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_stop_taken_before_a_hub_restart_settles_the_stopped_start_after_it() {
+    let scratch = Scratch::new("recovery-stopped-start-across-restart");
+    // The hub's own watches left out of the way: only the start's answer
+    // settles the turn here.
+    let quiet = [("PILL_HUB_NODE_AWAY_MS", "60000"), ("PILL_HUB_NO_NODE_MS", "60000"), ("PILL_HUB_GHOST_TURN_MS", "60000")];
+    let mut hub = HubProcess::start(&scratch.dir, &env_with(&quiet));
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let mut node = node_of(&hub, &node_id, &key, None).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    // Handed, never answered: its files still copy.
+    let start = turn_for(&mut node, &tid).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = node
+        .until("the stop", |frame| match frame {
+            HubFrame::Interrupt(order) if order.thread == tid => Some(order.id.clone()),
+            _ => None,
+        })
+        .await;
+    // The stop taken (its order done), then the hub restarts before the
+    // node says how the start ended. Away before the hub's look at the
+    // stopped turn could end it.
+    node.applied(&stop).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    node.close().await;
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+
+    // The same process back on a new line, still copying: it answers the
+    // start as stopped before it began, the stop's order being done.
+    let mut node = node_of(&hub, &node_id, &key, None).await;
+    let until = Instant::now() + Duration::from_secs(3);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match node.next(left).await {
+            Ok(HubFrame::StartTurn(turn)) if turn.id == start.id => break,
+            Ok(HubFrame::StartTurn(turn)) if turn.thread == tid => panic!("a turn was sent where none may go: {} ({})", turn.message.text, turn.id),
+            Ok(HubFrame::Interrupt(order)) if order.id == stop => panic!("the stop was kept as an order across the restart: only the stop on disk may say so"),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    node.send(&NodeFrame::Applied(pill_proto::wire::Applied {
+        id: start.id.clone(),
+        ok: false,
+        error: Some(pill_proto::wire::STOPPED_BEFORE_BEGAN.into()),
+        stopped: true,
+        rotated: false,
+    }))
+    .await;
+    let row = wait("the stopped turn's end", WITHIN, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running" && row["last_turn"].is_object()).then_some(row)
+    });
+    assert_eq!(row["last_turn"]["how"], "interrupted", "ended as the member stopped it: {row}");
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "the stopped message left the queue: {row}");
+    // Never run again, as a start the hub's own stop cut short would be.
+    no_turn_for(&mut node, &tid, Duration::from_secs(3)).await;
+    let (row, _) = client.thread(&thread);
+    assert_ne!(row["state"], "running", "{row}");
+    let notices = client.get("rows", json!({ "kind": "notice" }));
+    let refused = notices.as_array().unwrap().iter().filter(|n| n["row"]["text"].as_str().is_some_and(|t| t.contains("could not start"))).count();
+    assert_eq!(refused, 0, "no notice says it could not start: {notices}");
+    node.close().await;
+}

@@ -152,6 +152,24 @@ pub(crate) fn tried<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T,
     step()
 }
 
+/// [`materialize_source`] for a task: tried as [`tried`] does, off Tokio, so
+/// neither the disk nor the pause between two tries holds a worker.
+pub(crate) async fn materialize_source_off_tokio(data: &Path, name: &str, source: &'static str, what: &'static str) -> Result<PathBuf, String> {
+    let (data, name) = (data.to_owned(), name.to_owned());
+    let file = data.join(super::DIR).join(RUNTIME).join(&name);
+    tried_off_tokio(&file, what, move || materialize_source(&data, &name, source, what)).await
+}
+
+/// [`tried`] on a thread of its own ([`crate::fs_probe`]), waited for at most
+/// [`super::PREPARE_WAIT`]. `file` is what `step` makes: two at once for the
+/// same one take turns.
+async fn tried_off_tokio<T: Send + 'static>(file: &Path, what: &str, step: impl FnMut() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    match crate::fs_probe::probe_bounded_async(file, super::PREPARE_WAIT, move || tried(step)).await {
+        Ok(made) => made,
+        Err(failed) => Err(format!("{what} could not be written: {}", super::prepare_failed(&failed, super::PREPARE_WAIT))),
+    }
+}
+
 /// Whether `file` is `source` as shipped: a regular file (not a link),
 /// this user's, written by no one, holding exactly those bytes.
 pub(crate) fn kept_as_shipped(file: &Path, source: &str) -> bool {
@@ -236,9 +254,66 @@ fn file_url(path: &Path) -> Result<String, String> {
     Ok(url)
 }
 
+/// What `step` gives, checked to have failed a file's every try
+/// ([`tried`]) and to have left this task's only worker free meanwhile. For a
+/// `#[tokio::test]` on one thread.
+#[cfg(test)]
+pub(crate) async fn retried_off_tokio<T>(step: impl std::future::Future<Output = T>) -> T {
+    let started = std::time::Instant::now();
+    let mut turns = 0;
+    tokio::pin!(step);
+    let given = loop {
+        tokio::select! {
+            biased;
+            given = &mut step => break given,
+            () = tokio::time::sleep(Duration::from_millis(1)) => turns += 1,
+        }
+    };
+    assert!(started.elapsed() >= AGAIN * 3, "given up after {:?}: not tried again", started.elapsed());
+    assert!(turns > 0, "the worker was held while it was tried again");
+    given
+}
+
 #[cfg(test)]
 mod tried_tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-tried-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_task_tries_a_step_again_and_holds_no_worker_as_it_waits() {
+        let dir = scratch("task");
+        let after = |failures: u32| {
+            let (file, mut tries) = (dir.join("file"), 0);
+            let step = move || {
+                tries += 1;
+                if tries > failures { Ok(tries) } else { Err(format!("in use {tries}")) }
+            };
+            async move { tried_off_tokio(&file, "x", step).await }
+        };
+        assert_eq!(after(0).await, Ok(1));
+        assert_eq!(retried_off_tokio(after(3)).await, Ok(4));
+        assert_eq!(retried_off_tokio(after(9)).await, Err("in use 4".to_owned()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn first_runs_at_once_each_get_the_file_as_shipped() {
+        let data = scratch("at-once");
+        let made = futures::future::join_all((0..8).map(|_| materialize_source_off_tokio(&data, "driver.mjs", GUARD_SOURCE, "x"))).await;
+        let file = data.join(super::super::DIR).join(RUNTIME).join("driver.mjs");
+        assert!(made.iter().all(|made| made.as_ref() == Ok(&file)), "{made:?}");
+        assert!(kept_as_shipped(&file, GUARD_SOURCE));
+        // One that can never be made is refused, saying what it was.
+        std::fs::create_dir(file.with_file_name("folder.mjs")).unwrap();
+        let refused = retried_off_tokio(materialize_source_off_tokio(&data, "folder.mjs", GUARD_SOURCE, "The driver")).await.unwrap_err();
+        assert!(refused.starts_with("The driver could not be written"), "{refused}");
+        let _ = std::fs::remove_dir_all(data);
+    }
 
     #[test]
     fn a_step_that_fails_for_a_moment_is_tried_again_after_a_pause_and_no_more_than_that() {

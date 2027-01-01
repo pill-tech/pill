@@ -250,3 +250,8 @@ textarea.u-input.nc-input {
   color: var(--u-text-2);
   font: var(--u-t-small);
 }
+/* A question asked from the sheet (`SignOutNewDevice`) stands inside it, where the wide window's 720px would be its own
+   too: it keeps the kit's 480px, so it reads as a question over the notice, never a second sheet cut across the first. */
+html:not([data-u-at="phone"]) .u-sheet.mbi-sheet .u-confirm.u-sheet-in {
+  width: min(480px, calc(100% - 32px));
+}

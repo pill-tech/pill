@@ -1602,7 +1602,9 @@ fn worktree_cleared(node: &Node, row: &crate::store::ThreadRow) -> bool {
 /// Whether `folder` is inside a git working tree, as
 /// `git rev-parse --is-inside-work-tree` says: false for a folder that is
 /// there but in no checkout (or inside a `.git` folder); an error for a
-/// folder that is not there, or git failing for any other reason.
+/// folder that is not there, one whose `.git` file leads to a repository that
+/// is not there or cannot be read (refused before git is run,
+/// [`pill_git_confine::hold`]), or git failing for any other reason.
 pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
     if !folder.is_dir() {
         return Err(format!("{} is not a folder on this machine", folder.display()));
@@ -2008,6 +2010,80 @@ mod tests {
         assert!(refused.contains("is not a folder on this machine"), "{refused}");
         assert!(not_a_repository("fatal: not a git repository (or any of the parent directories): .git"));
         assert!(!not_a_repository("fatal: detected dubious ownership in repository"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `.git` file that leads to a repository not there (its volume not
+    /// mounted, say), or to one that cannot be read, is an error, never "in no
+    /// checkout": a rewind would leave the files as they are and not say so, and
+    /// a removed thread's checkpoints there would be taken for gone. It is told
+    /// before git is run, so whichever words git has for it (2.56 has others) are
+    /// not what is read. Git's own are, of a folder that only looks like one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_git_file_whose_repository_is_not_there_is_an_error() {
+        use crate::checkpoints::{Opened, Repo};
+        use std::os::unix::fs::PermissionsExt;
+        let Some(git) = find("git", &[]) else { return };
+        let root = std::env::temp_dir().join(format!("pill-git-file-{}", uuid::Uuid::new_v4()));
+        let told = async |at: &Path, name: &str| {
+            let why = in_checkout(at).await.expect_err(name);
+            assert!(!why.contains("fatal:"), "{name}: git was run: {why}");
+            assert!(matches!(Repo::probe(at).await, Opened::Failed(_)), "{name}");
+            why
+        };
+        let tree = |name: &str, led: &Path| {
+            let at = root.join(name);
+            std::fs::create_dir_all(at.join("sub")).unwrap();
+            std::fs::write(at.join(".git"), format!("gitdir: {}\n", led.display())).unwrap();
+            at
+        };
+        let gone = tree("gone", &root.join("nowhere/.git/worktrees/gone"));
+        for at in [gone.clone(), gone.join("sub"), tree("relative", Path::new("../nowhere/repo"))] {
+            let why = told(&at, "gone").await;
+            assert!(why.contains("nowhere") && why.contains("No such file"), "{why}");
+        }
+
+        // Git is asked of these, and says there is none.
+        let (inside, _, _) = run(&git, &["rev-parse".to_owned()], Some(&root)).await.unwrap();
+        let (empty, stray) = (root.join("empty"), root.join("stray"));
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(stray.join("HEAD"), "no repository's\n").unwrap();
+        for at in [empty, stray] {
+            assert!(!surely_no_repository(&at), "{}", at.display());
+            if !inside {
+                assert_eq!(in_checkout(&at).await, Ok(false), "{}", at.display());
+                assert!(matches!(Repo::probe(&at).await, Opened::NotGit), "{}", at.display());
+            }
+        }
+
+        let real = root.join("volume/repo");
+        std::fs::create_dir_all(&real).unwrap();
+        let (ok, _, err) = run(&git, &["init".to_owned(), "-q".to_owned(), "--bare".to_owned()], Some(&real)).await.unwrap();
+        assert!(ok, "{err}");
+        for name in ["the file", "the repository", "the folder it is in"] {
+            let at = tree(name, &real);
+            let shut = match name {
+                "the file" => at.join(".git"),
+                "the repository" => real.clone(),
+                _ => root.join("volume"),
+            };
+            let was = shut.metadata().unwrap().permissions();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // (Root may read any.)
+            let any = if name == "the file" { std::fs::read(&shut).is_ok() } else { shut.join(".").read_dir().is_ok() };
+            if any {
+                eprintln!("SKIPPED: this user may read any file ({name})");
+            } else {
+                let why = told(&at, name).await;
+                // (Linux opens a folder this user may not look into, and finds
+                // no repository in it: the error names it, not why.)
+                let named = name == "the repository" && why.contains("not a git repository: ") && why.contains("volume/repo");
+                assert!(named || why.contains("Permission denied"), "{name}: {why}");
+            }
+            std::fs::set_permissions(&shut, was).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

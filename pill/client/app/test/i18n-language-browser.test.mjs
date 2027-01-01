@@ -14,7 +14,8 @@ const SELECT = `${ROW}.querySelector('select')`;
 const general = (app) => app.run(`(location.hash = '#/settings/general', true)`).then(() => app.until(`${NAMES}.length > 3`, 30_000));
 const choose = (app, value) => app.run(`(() => { const s = ${SELECT}; s.focus(); s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
 const lang = `document.documentElement.lang`;
-const chunks = `performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-\\w+)-/.exec(e.name)?.[1]).filter(Boolean).sort()`;
+// Each language once: its words' file may have one of a line in front of it, by the same name (`chunkFileNames`, chunks.ts).
+const chunks = `[...new Set(performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-\\w+)-/.exec(e.name)?.[1]).filter(Boolean))].sort()`;
 const kept = (app) => rows(app.hub, "member")[0].ui_prefs?.locale ?? null;
 async function hubHas(app, want) {
   for (let i = 0; i < 80; i++) {
@@ -135,6 +136,8 @@ test("a hub that offers it: chosen, drawn in place, kept, and spoken from the ne
       await app.send("Network.setBlockedURLs", { urls: ["*i18n-zh-CN-*"] });
       await app.run("(window.__old = true, location.reload(), true)").catch(() => {});
       await app.until(`!window.__old && typeof __pill !== 'undefined' && !!${ROW}`, 30_000);
+      // Words that do not come never load the page again (`catalogFailed`): this one is marked, and is still here at the end.
+      await app.run("(window.__same = true)");
       cmd(app.hub, "member.set_ui_prefs", { locale: "zh-CN" });
       // The page is in English and the row says so, with none of the list chosen: English is then a change like any other.
       const missing = `localStorage.getItem('pill.locale.synced') === 'zh-CN' && ${SELECT}.value === '' && ${ROW}.querySelector('.sel-v').textContent.trim() === 'English'`;
@@ -151,6 +154,7 @@ test("a hub that offers it: chosen, drawn in place, kept, and spoken from the ne
       await choose(app, "zh-CN");
       await app.until(`${lang} === 'zh-Hans' && ${SELECT}.value === 'zh-CN'`, 10_000);
       assert.equal(kept(app), "zh-CN");
+      assert.deepEqual(await app.run("[window.__same === true, sessionStorage.getItem('pill.chunk-reload')]"), [true, null], "the page was not loaded again");
     });
   } finally {
     await app.close();

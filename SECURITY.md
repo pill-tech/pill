@@ -1650,6 +1650,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   - a routine whose watcher, script or gate is given secrets: making one, or changing any of the three
     (`routine.create`, `routine.update`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
+- putting away a notice that is yours alone to dismiss (`notice.dismiss`, `notice.withdraw`, or `notice.post` in its
+  place): that a new device signed in, that the Vault password was changed, or that a payment you denied was not
+  cancelled, or is not known to be. Any other notice is not held;
 - revoking the last paired device (`device.revoke`), which would open all of the above again.
 
 Those kept to the hub's own machine are refused altogether when the hub runs no node there.
@@ -1686,8 +1689,13 @@ What still protects you:
 
 - The device it pairs is listed with the others in Settings. The link, the approval, any change to the connection
   and any device revoked are in the workspace's history (`pill-hub get events`), marked `"local_key": true` when
-  they were done with the local key while a device was paired. Nothing notifies you of them. Revoke a device you
-  do not know from one you do. If it revoked yours first, `pill-hub reset-devices` (below) signs every device out.
+  they were done with the local key while a device was paired.
+- You are told of every device you pair after your first by a notice in your Inbox, with a button to sign it out. Such
+  a program cannot put that notice away with the local key, from the device it paired, or from one it paired after
+  that, nor by signing the device out again, while a device you paired earlier is signed in (below). Your phones are
+  sent a notification too, but only as your notification settings say, and the local key can change those. Nothing
+  notifies you of a link made, a change to the connection or a device revoked. Revoke a device you do not know from
+  one you do. If it revoked yours first, `pill-hub reset-devices` (below) signs every device out.
 - Where other people use the same machine, run the hub as a user of its own:
   `sudo bash install.sh --hub --service-user <name>`. Programs of other users cannot open the socket or read
   `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
@@ -1767,6 +1775,21 @@ do without a device" above.
 
 A hub with no paired device takes everything in the list, so a first launch and `install.sh --hub` pair the
 first one with no extra step.
+
+You are told of every device you pair after your first by a notice in your Inbox, with a button to sign it out. While
+a device you paired before the new one is signed in, only such a device can put that notice away: not the new
+device, nor any paired after it. The hub's local key cannot while any device is paired, no agent ever can, and
+neither can another member. With every earlier device of yours signed out, any of yours still signed in can dismiss it.
+
+Signing the new device out from one you paired earlier puts its notice away. Signed out any other way (from itself,
+from a device paired after it, with the local key, by an agent on your word, or by a yes in an ask, which does not
+record the device it was given from), its notice stays in your Inbox and is changed to say the device has since been
+signed out. The same devices as before can dismiss it. `pill-hub reset-devices` (below) signs out every device still
+signed in and puts their notices away. A reviewer link's screens on a review hub are not told of.
+
+A notification on your phones goes with the notice, but it is not held the same way. It follows your notification
+settings: Inbox notices turned off, quiet hours, or another device in use at the time keep it back, and the local key
+can change those settings. The notice in the Inbox is there whatever they say.
 
 **All devices lost.** Pair a new one from the hub's machine, then revoke the lost ones from it. Or sign them
 all out at once: stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every

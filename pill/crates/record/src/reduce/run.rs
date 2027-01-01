@@ -9911,8 +9911,8 @@ fn in_queue(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
 /// What a hidden check-in holds that is read by its own id: any open ask of
 /// its own (an answer must reach it) or put to it to answer (`for_hive`: an
 /// agent's question it was told of and has not answered), an item it holds,
-/// a board watch or a live schedule, a pending wake, or a job of its own
-/// still queued or running.
+/// a board watch or a live schedule, a pending wake, or a job of its own or
+/// whose end wakes it, still queued or running.
 ///
 /// A job of its own: one it started (`job_start`) just before its turn
 /// ended. Archived then, the hub would stop it before its sandbox is made
@@ -9921,10 +9921,14 @@ fn in_queue(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
 /// end comes back to it as a turn of its own, which archives it once that
 /// ends clean; one whose end wakes nothing (`notify_on_end: false`) is
 /// archived by the sweep once idle past its grace (`check_ins::sweep`).
-/// Read by the job's own thread, along its index (`schema::JOB_THREAD_AT`):
-/// a job it started on another thread is that thread's, which keeps it
-/// running; archived meanwhile, this one is never told of its end (the hub
-/// tells no archived thread), so that end then wakes nobody.
+///
+/// A job whose end wakes it (`Job::notify_thread`): one it started on
+/// another thread, which keeps the job running but is not told of its end.
+/// Archived meanwhile, this one would not be either (the hub tells no
+/// archived thread), and that end would wake nobody. Started there with
+/// `notify_on_end: false`, the job names no thread to wake and does not hold
+/// this one. Both are read among the live jobs alone, along their index
+/// (`schema::JOB_ACTIVE`, `check_in_ops::live_job_of_thread_sql`).
 pub(crate) fn check_in_holds_own(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     let id = || [Sql::Text(thread.to_string())];
     Ok(ctx.count(RowKind::Ask, "thread = ? AND state = 'open'", &id())? > 0
@@ -9933,12 +9937,14 @@ pub(crate) fn check_in_holds_own(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
         || ctx.count(RowKind::BoardWatch, "thread = ?", &id())? > 0
         || ctx.count(RowKind::BoardSchedule, "by = ? AND state = 'live'", &id())? > 0
         || ctx.count(RowKind::Wake, "target_kind = 'thread' AND target_id = ? AND state = 'pending'", &id())? > 0
-        || ctx.count(RowKind::Job, OPEN_JOBS_OF_A_THREAD, &id())? > 0)
+        || ctx.count(RowKind::Job, &crate::check_in_ops::live_job_of_thread_sql(), &id())? > 0)
 }
 
-/// [`check_in_holds_own`]'s read of a thread's jobs still queued or
-/// running, the thread bound to `?`: along the index on a job's thread
-/// (`schema::JOB_THREAD_AT`), never every job.
+/// `store::SqliteStore::active_jobs_of`'s read of a thread's own jobs still
+/// queued or running, the thread bound to `?`: along the index on a job's
+/// thread (`schema::JOB_THREAD_AT`), never every job. Never one started on
+/// another thread whose end wakes it
+/// (`check_in_ops::live_job_of_thread_sql` reads both).
 pub(crate) const OPEN_JOBS_OF_A_THREAD: &str = "json_extract(body, '$.thread') = ? AND json_extract(body, '$.state') IN ('queued', 'running')";
 
 /// Whether the thread put a question to a peer that is not answered yet.

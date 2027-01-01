@@ -16,7 +16,12 @@
 //! Parking and timed holds stay the Hive's inside the worker's own
 //! project too: a worker sets no wake on a parked item, and cancels none on
 //! a parked or time-held one (only a wake firing ends either, so a
-//! cancelled one would leave the work put for good). Nor does it link a
+//! cancelled one would leave the work put for good). Through `item.wait`
+//! and `item.hold` alike, it adds no wait on a time or an event to a parked
+//! item, drops none from a parked or time-held one, hands no time-held item
+//! on and holds no parked item until a time; and a park from open lets go of
+//! stray wakes that would bring the item back before it ends
+//! (`itm_01M9Q5W597X5F45MW2ED6Q960B`, `#9934` N1-N3). Nor does it link a
 //! thread to an outcome while its project is paused or stopped (a kept
 //! outcome would carry the thread through the pause); it still unlinks.
 //!
@@ -493,4 +498,149 @@ fn a_worker_links_nothing_while_its_project_is_paused_or_stopped() {
             w.ok(by, link(to, &kept, false));
         }
     }
+}
+
+// ------------------------------------------- item.wait and item.hold (#9934 N2)
+
+const HOUR: Millis = 3_600_000;
+const DAY: Millis = 24 * HOUR;
+
+fn wait_on(item: &ItemId, on: Value, replace: bool) -> Command {
+    command("item.wait", json!({ "item": item, "on": on, "replace": replace }))
+}
+
+fn at(time: Millis) -> Value {
+    json!({ "on": { "kind": "time", "at": time } })
+}
+
+fn hold_until(item: &ItemId, until: Millis) -> Command {
+    command("item.hold", json!({ "item": item, "holder": { "kind": "time", "until": until } }))
+}
+
+fn hold_for(item: &ItemId, role: &RoleId) -> Command {
+    command("item.hold", json!({ "item": item, "holder": { "kind": "agent", "role": role } }))
+}
+
+/// The pending wakes on an item, as (due, event), in order.
+fn pending(w: &World, item: &ItemId) -> Vec<(Option<Millis>, Option<String>)> {
+    let mut wakes: Vec<_> = w
+        .store
+        .all::<Wake>()
+        .unwrap()
+        .into_iter()
+        .filter(|k| k.target == WakeTarget::Item { item: item.clone() } && k.state == WakeState::Pending)
+        .map(|k| (k.due_at, k.event))
+        .collect();
+    wakes.sort();
+    wakes
+}
+
+/// In its own project, a worker brings no parked item back early, nor ends
+/// a hold until a time early, through `item.wait` or `item.hold`: it adds
+/// no wait on a time or an event to a parked item, drops none from a parked
+/// or time-held item with a replace, hands no time-held item on, and holds
+/// no parked item until a time. Refused as not allowed, the item and every
+/// wake as they were. Its project's Hive and the member still do each.
+#[test]
+fn a_worker_neither_wakes_parked_work_nor_ends_a_time_hold_through_item_wait_or_hold() {
+    let mut w = World::new();
+    let s = scene(&mut w);
+    is_a_plain_worker(&w, &s);
+    let hive_role = w.project_role(&s.launch, ProjectRole::Hive);
+    let later = w.now + DAY;
+    let sooner = w.now + HOUR;
+
+    // A parked item that already waits on a time, and a time-held one too.
+    let (parked, _) = w.file(w.member(), item_under(&s.outcome, "Book the printer"));
+    w.ok(World::agent(&s.hive), command("item.park", json!({ "item": parked, "until": later })));
+    w.ok(World::agent(&s.hive), wait_on(&parked, json!([at(later + HOUR)]), false));
+    assert_eq!(w.item(&parked).state, ItemState::Later, "parked by its Hive");
+    let (held, _) = w.file(w.member(), item_under(&s.outcome, "Wait for the quotes"));
+    w.ok(w.member(), hold_until(&held, later));
+    w.ok(w.member(), wait_on(&held, json!([at(later + HOUR)]), false));
+    assert!(matches!(w.item(&held).holder, Holder::Time { .. }), "held until a time");
+
+    const ADDS: &str = "a parked item's waits on a time or an event are set by the project's Hive, not a worker";
+    const DROPS: &str = "a parked or time-held item's waits on a time or an event are cleared by the project's Hive, not a worker";
+    const HANDS_ON: &str = "a time-held item is handed on by the project's Hive, not a worker";
+    const HOLDS: &str = "a parked item is held until a time by the project's Hive, not a worker";
+    let tries: Vec<(&str, &ItemId, Command, &str)> = vec![
+        ("item.wait on a time, parked", &parked, wait_on(&parked, json!([at(sooner)]), false), ADDS),
+        ("item.wait on an event, parked", &parked, wait_on(&parked, json!([{ "on": { "kind": "event", "pattern": "pr.merged" } }]), false), ADDS),
+        ("item.wait replace, parked", &parked, wait_on(&parked, json!([]), true), DROPS),
+        ("item.wait replace, time-held", &held, wait_on(&held, json!([]), true), DROPS),
+        ("item.hold to a role, time-held", &held, hold_for(&held, &hive_role), HANDS_ON),
+        ("item.hold until a time, time-held", &held, hold_until(&held, sooner), HANDS_ON),
+        ("item.hold until a time, parked", &parked, hold_until(&parked, sooner), HOLDS),
+    ];
+    for (what, item, make, says) in tries {
+        let what = format!("worker -> its own project's item, {what}");
+        let (before, wakes_before) = (item_snapshot(&w, item), all_wakes(&w));
+        let refused = w.refused(World::agent(&s.worker), make);
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason == says), "{what}: {refused:?}");
+        assert_eq!(item_snapshot(&w, item), before, "{what}: the item changed");
+        assert_eq!(all_wakes(&w), wakes_before, "{what}: a wake changed");
+    }
+    assert_eq!(w.item(&parked).state, ItemState::Later, "still parked");
+    assert!(matches!(w.item(&held).holder, Holder::Time { .. }), "still held");
+
+    // What changes neither stays open to it: a wait already there named
+    // again, and a wait on a time on an open item of its project.
+    w.ok(World::agent(&s.worker), wait_on(&parked, json!([at(later + HOUR)]), false));
+    let (open, _) = w.file(w.member(), item_under(&s.outcome, "Pick the paper"));
+    w.ok(World::agent(&s.worker), wait_on(&open, json!([at(sooner)]), false));
+    assert_eq!(w.item(&open).wake_due, Some(sooner), "a worker's wait on an open item");
+    w.ok(World::agent(&s.worker), hold_until(&open, later));
+    assert!(matches!(w.item(&open).holder, Holder::Time { .. }), "a worker holds an open item until a time");
+
+    // Its project's Hive and the member do each.
+    for (who, by) in [("its Hive", World::agent(&s.hive)), ("the member", w.member())] {
+        let (parked, _) = w.file(w.member(), item_under(&s.outcome, &format!("Parked, {who}")));
+        w.ok(w.member(), command("item.park", json!({ "item": parked, "until": later })));
+        w.ok(by.clone(), wait_on(&parked, json!([at(sooner)]), false));
+        w.ok(by.clone(), wait_on(&parked, json!([]), true));
+        w.ok(by.clone(), hold_until(&parked, sooner));
+        assert_eq!(w.item(&parked).state, ItemState::Later, "{who}: still parked");
+        let (held, _) = w.file(w.member(), item_under(&s.outcome, &format!("Held, {who}")));
+        w.ok(w.member(), hold_until(&held, later));
+        w.ok(by.clone(), wait_on(&held, json!([at(sooner)]), false));
+        w.ok(by.clone(), wait_on(&held, json!([]), true));
+        w.ok(by.clone(), hold_for(&held, &hive_role));
+        assert!(matches!(w.item(&held).holder, Holder::Agent { .. }), "{who}: handed on");
+    }
+}
+
+/// A park says when the item comes back. Parked from open, a stray wake
+/// goes: the one left by a time hold it was handed on from, and one set
+/// with `wake.set`. Neither brings it back before the park ends; what its
+/// open waits need stays, one for one. (A park of an item parked already
+/// replaces the one before it: `item_resume`.)
+#[test]
+fn a_park_from_open_lets_go_of_stray_wakes_that_would_bring_it_back_early() {
+    let mut w = World::new();
+    let s = scene(&mut w);
+    let hive_role = w.project_role(&s.launch, ProjectRole::Hive);
+    let start = w.now;
+
+    // Held until an hour from now, handed on by its Hive, given a wake in
+    // two hours, then parked until a day from now; it waits on a time two
+    // days from now all along.
+    let (handed, _) = w.file(w.member(), item_under(&s.outcome, "Wait for the quotes"));
+    w.ok(w.member(), wait_on(&handed, json!([at(start + 2 * DAY)]), false));
+    w.ok(w.member(), hold_until(&handed, start + HOUR));
+    w.ok(World::agent(&s.hive), hold_for(&handed, &hive_role));
+    w.ok(World::agent(&s.hive), wake_for(&handed, start + 2 * HOUR));
+    let parked = w.ok(World::agent(&s.hive), command("item.park", json!({ "item": handed, "until": start + DAY })));
+    let cancelled: Vec<&Event> = parked.events.iter().filter(|e| e.kind == EventKind::WakeCancelled).collect();
+    assert_eq!(cancelled.len(), 2, "the old hold's wake and the stray one: {cancelled:?}");
+    assert!(cancelled.iter().all(|e| e.detail["why"] == "parked"), "{cancelled:?}");
+    assert_eq!(pending(&w, &handed), vec![(Some(start + DAY), None), (Some(start + 2 * DAY), None)], "the park's and its wait's");
+
+    w.pass(150 * 60 * 1000);
+    w.tick();
+    assert_eq!(w.item(&handed).state, ItemState::Later, "still parked past the stray times");
+    w.pass(DAY);
+    w.tick();
+    assert_eq!(w.item(&handed).state, ItemState::Open, "back when its park ends");
+    assert_eq!(pending(&w, &handed), vec![(Some(start + 2 * DAY), None)], "its wait's wake stays");
 }

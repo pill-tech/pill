@@ -111,3 +111,22 @@ fn a_harness_on_pill_router_needs_no_account_until_it_is_switched_off_or_disconn
     let threads = client.get("rows", json!({ "kind": "thread" }));
     assert_eq!(threads.as_array().unwrap().len(), 1, "only the send made while ready: {threads}");
 }
+
+/// What the app is told new work runs on (`settings.defaults` `runs_on`)
+/// names its harness where two run the model: Home sends back what it is
+/// told, and a thread made on the model alone has no harness to start in.
+#[test]
+fn what_new_work_runs_on_names_its_harness_where_two_run_it() {
+    let scratch = Scratch::new("first-send-runs-on");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done("model.add", json!({ "name": "everyday", "names": { "harnesses": [], "providers": [] }, "efforts": [], "accounts": [] }));
+    // Set while one harness runs it, so the default names none; then two do.
+    client.done("workspace.set_default_model", json!({ "model": "everyday" }));
+    client.harness("b-harness");
+    let answer = client.ask(json!({ "do": "read", "name": "settings.defaults", "args": {} }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let on = &answer["result"]["runs_on"];
+    assert_eq!((&on["model"], &on["harness"]), (&json!("everyday"), &json!("a-harness")), "{answer}");
+}

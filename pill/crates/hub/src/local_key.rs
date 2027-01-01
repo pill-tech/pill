@@ -169,7 +169,6 @@ const COMMANDS_OPEN: &[&str] = &[
     "model.add", "model.remove", "model.update",
     "node.cua_permission_open", "node.cua_permission_request", "node.cua_refresh", "node.cua_release_lease", "node.cua_restart", "node.detach_agent_managed", "node.disable_on_hub", "node.enable_on_hub", "node.gc_run", "node.pause", "node.rename", "node.resume", "node.retention_configure", "node.revoke", "node.spotlight_configure", "node.spotlight_refresh", "node.storage_refresh", "node.turn_off", "node.vm_configure", "node.vm_stop",
     "note.add", "note.address",
-    "notice.dismiss", "notice.post", "notice.withdraw",
     "notifications.test",
     "outcome.close", "outcome.create", "outcome.hand_over", "outcome.move", "outcome.park", "outcome.propose", "outcome.rank", "outcome.rename", "outcome.reorder", "outcome.resume", "outcome.state",
     "outward.record",

@@ -365,6 +365,81 @@ async fn with_a_device_paired_the_terminal_still_pairs_by_a_link_and_sets_the_co
     held(&mut client);
 }
 
+/// A program that reads the local key pairs a device of its own by a link, and
+/// hides it from no one: neither that key, nor the device it let in, nor one
+/// more it pairs, puts away the hub's word of it, nor by signing it out again.
+/// The device there before does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_local_key_never_hides_the_device_it_let_in() {
+    let scratch = Scratch::new("local-key-new-device");
+    let hub = HubProcess::start(&scratch.dir, HUB);
+    let mut client = hub.client();
+    let paired = hub.cli(&["device", "A phone"]);
+    let mut phone = Screen::signed_in(&mut client, paired["token"].as_str().unwrap()).await;
+    let told = |client: &mut Client, name: &str| {
+        let device = devices(client).into_iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("{name} is paired"))["id"].as_str().unwrap().to_owned();
+        let key = format!("new-device:{device}");
+        let notice = client.get("rows", json!({ "kind": "notice" })).as_array().unwrap().iter().map(|row| row["row"].clone()).find(|row| row["key"] == key).unwrap_or_else(|| panic!("{name} is told of"));
+        (device, notice["id"].as_str().unwrap().to_owned())
+    };
+    let past = |client: &mut Client, notice: &str| client.get("row", json!({ "kind": "notice", "id": notice }))["row"]["past"] == true;
+    let ways = |notice: &str| {
+        [
+            ("notice.dismiss", json!({ "notice": notice })),
+            ("notice.withdraw", json!({ "notice": notice, "note": "Old" })),
+            ("notice.post", json!({ "text": "All is well.", "supersedes": [notice] })),
+        ]
+    };
+
+    // Two let in with the key alone.
+    let mut let_in = Vec::new();
+    for name in ["Second", "Third"] {
+        let link = client.done("device.pair_link", json!({ "via": "local" }))["output"].clone();
+        let (mut screen, waiting) = Screen::waiting(&mut client, &link, name).await;
+        client.done("device.approve_pairing", json!({ "request": waiting.request }));
+        let token = screen.let_in().await;
+        let_in.push(Screen::signed_in(&mut client, &token).await);
+    }
+    let [mut second, mut third]: [Screen; 2] = let_in.try_into().ok().unwrap();
+    let ((second_id, of_second), (third_id, of_third)) = (told(&mut client, "Second"), told(&mut client, "Third"));
+
+    for notice in [&of_second, &of_third] {
+        for (name, args) in ways(notice) {
+            let refused = client.cmd(name, args.clone()).expect_err(&format!("`{name}` by the local key"));
+            assert!(refused["error"].as_str().unwrap().contains(PAIRED), "`{name}`: {refused}");
+            // The third's is the second's to put away, which was there before it.
+            let by = if notice == &of_second { vec![&mut second, &mut third] } else { vec![&mut third] };
+            for screen in by {
+                let why = screen.cmd(name, args.clone()).await.expect_err(&format!("`{name}` by a device let in"));
+                assert!(why.contains("not_allowed") && why.contains("dismiss it on"), "`{name}`: {why}");
+            }
+            assert!(!past(&mut client, notice), "`{name}`");
+        }
+    }
+    // Signed out by the key, or by its own hand, the word of it stays and says so.
+    client.done("device.revoke", json!({ "device": second_id }));
+    third.say(json!({ "t": "cmd", "id": "let-go", "name": "device.revoke", "args": { "device": third_id } })).await;
+    tokio::time::timeout(QUICK, async {
+        while devices(&mut client).len() > 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the third signed itself out");
+    for notice in [&of_second, &of_third] {
+        let row = client.get("row", json!({ "kind": "notice", "id": notice }))["row"].clone();
+        let text = row["text"].as_str().unwrap();
+        assert!(row["past"] != true && text.contains("It has since been signed out") && !text.contains("sign it out"), "{row}");
+        let [(name, args), ..] = ways(notice);
+        client.cmd(name, args.clone()).expect_err("the local key still");
+        phone.done(name, args).await;
+        assert!(past(&mut client, notice));
+    }
+    // Any other notice is the command line's to put away as before.
+    let other = client.created("notice.post", json!({ "text": "The backup is done." }));
+    client.done("notice.dismiss", json!({ "notice": other }));
+}
+
 /// The last device is never revoked by the local key, however the revokes
 /// are sent: that would open again all it is held from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

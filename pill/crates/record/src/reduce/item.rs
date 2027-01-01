@@ -2394,6 +2394,19 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         Actor::Thread { thread } if !is_project_hive(ctx, &item, thread)? => Some(ctx.need::<Thread>(thread.as_str())?.role),
         _ => None,
     };
+    // Parking and holds until a time are its project's Hive's: only a wake
+    // firing ends either. A worker handing on a time-held item would end
+    // the hold early, and one holding a parked item until a time would set
+    // a wake that brings it back early (`run::project_worker`, as
+    // `wake.set` and `wake.cancel` hold it).
+    if super::run::project_worker(ctx)? {
+        if matches!(item.holder, Holder::Time { .. }) {
+            return not_allowed("a time-held item is handed on by the project's Hive, not a worker");
+        }
+        if item.state == ItemState::Later && matches!(a.holder, Holder::Time { .. }) {
+            return not_allowed("a parked item is held until a time by the project's Hive, not a worker");
+        }
+    }
     // Another thread's claim (not the caller's own, nor its parent's for a
     // helper) that this hand-on would clear.
     let other_claim = match (&item.claim, &ctx.actor) {
@@ -2565,6 +2578,30 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
             if !a.on.iter().any(|keep| keep.on == wait.on) {
                 may_clear_go_hold(ctx, &wait.on)?;
             }
+        }
+    }
+    // Any wake on an item brings it back from a park when it fires, and a
+    // wait on a time or an event is one: parking is its project's Hive's, so
+    // a worker adds none to a parked item (as `wake.set` holds it). Nor does
+    // a worker's replace drop one from a parked or time-held item: the wake
+    // that goes with it is matched by its time or event alone, so it may be
+    // the one that ends the park or the hold (as `wake.cancel` holds it).
+    // Checked before anything changes, after the member's go above.
+    if super::run::project_worker(ctx)? {
+        let wakes = |on: &WaitOn| matches!(on, WaitOn::Time { .. } | WaitOn::Event { .. });
+        let adds = a
+            .on
+            .iter()
+            .any(|w| wakes(&w.on) && !item.open_waits().any(|open| open.on == w.on));
+        if item.state == ItemState::Later && adds {
+            return not_allowed("a parked item's waits on a time or an event are set by the project's Hive, not a worker");
+        }
+        let drops = a.replace
+            && item
+                .open_waits()
+                .any(|open| wakes(&open.on) && !a.on.iter().any(|keep| keep.on == open.on));
+        if drops && (item.state == ItemState::Later || matches!(item.holder, Holder::Time { .. })) {
+            return not_allowed("a parked or time-held item's waits on a time or an event are cleared by the project's Hive, not a worker");
         }
     }
     let mut added = Vec::new();

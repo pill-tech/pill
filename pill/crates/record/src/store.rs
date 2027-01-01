@@ -4786,6 +4786,22 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| reduce::setup::new_work_model(ctx, None))
     }
 
+    /// [`Self::workspace_default`] as the app is told it (`settings.defaults`
+    /// `runs_on`), its harness named: with none of its own, the added one a
+    /// thread that names nothing is started in
+    /// ([`crate::hub::added_harness_for`]). The app sends back the model it
+    /// shows; where two or more harnesses run it (two on pill-router), sent
+    /// with none it would make a thread that has no harness to start in.
+    pub fn new_work_runs_on(&self) -> Result<Option<pill_proto::command::RoleModel>, StoreError> {
+        self.reading(wall_clock(), |ctx| {
+            let Some(mut on) = reduce::setup::new_work_model(ctx, None)? else { return Ok(None) };
+            if on.harness.as_deref().is_none_or(|h| h.trim().is_empty()) {
+                on.harness = hub::added_harness_for(ctx, &on.model, None)?;
+            }
+            Ok(Some(on))
+        })
+    }
+
     /// The added harnesses that run nothing with no model named
     /// ([`reduce::run::needs_model`]), by name: a thread or a role that
     /// names one of them alone cannot run until a model is picked.
