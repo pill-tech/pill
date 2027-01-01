@@ -36,8 +36,6 @@ struct Stat {
     /// It has ended, every thread of it, its files closed: it is there only for
     /// whoever has yet to wait for it.
     ended: bool,
-    /// It does nothing until it is let go on, or killed.
-    stopped: bool,
 }
 
 fn stat(pid: u32) -> Option<Stat> {
@@ -53,7 +51,16 @@ fn stat(pid: u32) -> Option<Stat> {
     // One whose first thread alone has ended is a zombie too, of more threads.
     let state = *words.first()?;
     let ended = matches!(state, "Z" | "X") && number(17)? <= 1;
-    Some(Stat { parent: u32::try_from(number(1)?).ok()?, start: number(19)?, ended, stopped: matches!(state, "T" | "t") })
+    Some(Stat { parent: u32::try_from(number(1)?).ok()?, start: number(19)?, ended })
+}
+
+/// Whether the thread whose `stat` is at `path` may do anything yet: it is neither stopped
+/// nor over. One that cannot be told may.
+fn thread_goes_on(path: &Path) -> bool {
+    match std::fs::read(path) {
+        Ok(said) => String::from_utf8_lossy(&said).rsplit_once(") ").is_none_or(|(_, rest)| !rest.starts_with(['T', 't', 'Z', 'X'])),
+        Err(err) => !matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)),
+    }
 }
 
 impl Proc {
@@ -78,6 +85,12 @@ impl Proc {
         stat(self.pid).is_some_and(|stat| stat.start == self.start && !stat.ended)
     }
 
+    /// Whether it is seen, and a thread of it is not stopped: that one may be making a
+    /// process, whatever the first thread does.
+    fn goes_on(self) -> bool {
+        self.is_seen() && std::fs::read_dir(format!("/proc/{}/task", self.pid)).map_or(true, |threads| threads.flatten().any(|thread| thread_goes_on(&thread.path().join("stat"))))
+    }
+
     /// Whether it may still write what it has open. One of its number that is there and
     /// is hidden (`hidepid`, from which a process may hide by letting nobody trace it)
     /// may be it.
@@ -97,6 +110,16 @@ impl Proc {
 
     /// Sends it `signal`, and no other process.
     fn signal(self, signal: libc::c_int) {
+        #[cfg(all(test, target_os = "linux"))]
+        if signal == libc::SIGSTOP
+            && let Some(late) = tests::LATE.take()
+        {
+            std::thread::spawn(move || {
+                std::thread::sleep(late);
+                self.signal(signal);
+            });
+            return;
+        }
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -123,22 +146,52 @@ impl Proc {
     }
 }
 
-/// How long [`stop`] waits: a process stops at once, but for one in the kernel.
-const STOPS_WITHIN: Duration = Duration::from_millis(100);
+/// How long [`stop`] takes at most. A process stops once it is next run, in a few
+/// milliseconds, but for a busy machine (0.9 s in all was seen, with 55 that wanted each
+/// CPU); only one held in the kernel, as by a disk that is away, takes all of this.
+const STOPS_WITHIN: Duration = Duration::from_secs(2);
 
-/// Stops each of `procs` where it is, to be killed next: none of them makes a process that
-/// was not there yet as [`below`] looked. Waited for [`STOPS_WITHIN`] at most.
-fn stop(procs: &[Proc]) {
-    procs.iter().for_each(|of| of.signal(libc::SIGSTOP));
-    let until = Instant::now() + STOPS_WITHIN;
-    let runs = |of: &Proc| stat(of.pid).is_some_and(|stat| stat.start == of.start && !stat.ended && !stat.stopped);
-    while procs.iter().any(runs) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(1));
+/// Stops each of `procs`, to be killed next, and all they started, which it returns: none
+/// of them makes a process that is not among these.
+///
+/// A process goes on until it takes the signal, and a `fork` it is in is done first: so
+/// what it started is looked for only once it is seen to have stopped. What is found goes on
+/// too, and is stopped in turn, until nothing new is found with all that are known stopped.
+/// One that has not stopped by [`STOPS_WITHIN`] may leave a process that is not found: that
+/// is logged.
+pub fn stop(procs: &[Proc]) -> Vec<Proc> {
+    stop_within(procs, STOPS_WITHIN)
+}
+
+fn stop_within(procs: &[Proc], within: Duration) -> Vec<Proc> {
+    let until = Instant::now() + within;
+    let mut all = procs.to_vec();
+    let mut sent = 0;
+    loop {
+        all[sent..].iter().for_each(|of| of.signal(libc::SIGSTOP));
+        sent = all.len();
+        let mut go_on = all.clone();
+        loop {
+            go_on.retain(|of| of.goes_on());
+            if go_on.is_empty() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        all.extend(below(&all));
+        if !go_on.is_empty() {
+            tracing::warn!(pids = ?go_on.iter().map(|of| of.pid).collect::<Vec<_>>(), "a VM's processes did not stop in time, and are killed as they go on: one they start meanwhile may be left running");
+            break;
+        }
+        if all.len() == sent {
+            break;
+        }
     }
+    all.split_off(procs.len())
 }
 
 /// Every process those of `procs` that are there started, and what those did.
-pub fn below(procs: &[Proc]) -> Vec<Proc> {
+fn below(procs: &[Proc]) -> Vec<Proc> {
     let mut found = Vec::new();
     if procs.is_empty() {
         return found;
@@ -295,8 +348,8 @@ impl Record {
     /// Kills the file servers and what they started, each kept first. Not waited for:
     /// [`Record::settle`].
     pub fn kill_servers(&mut self) {
-        stop(&self.kept.servers);
-        self.keep_started(&below(&self.kept.servers));
+        let children = stop(&self.kept.servers);
+        self.keep_started(&children);
         self.kept.servers.iter().for_each(|of| of.kill());
     }
 
@@ -342,8 +395,7 @@ impl Record {
     /// end: how many of those named were killed, and which are there still.
     pub fn reap(&mut self, within: Duration) -> (usize, Vec<Proc>) {
         let named: Vec<Proc> = self.kept.vmm.iter().chain(&self.kept.servers).copied().filter(|of| of.is_there()).collect();
-        stop(&named);
-        let children = below(&named);
+        let children = stop(&named);
         self.keep_started(&children);
         let killed = named.iter().filter(|of| of.is_seen()).count();
         named.iter().chain(&children).for_each(|of| of.kill());
@@ -377,6 +429,9 @@ mod tests {
         /// A process that `/proc` does not show to this thread, as where it is mounted with
         /// `hidepid`.
         pub(super) static HIDDEN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+
+        /// How much later the next process this thread stops takes it, as on a busy machine.
+        pub(super) static LATE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     }
 
     fn at() -> PathBuf {
@@ -385,6 +440,35 @@ mod tests {
 
     fn sleeps() -> std::process::Child {
         std::process::Command::new("sleep").arg("60").spawn().unwrap()
+    }
+
+    /// What makes up to `most` processes one after another, each with `mark` in its command
+    /// line.
+    fn makes(most: u32, mark: &str) -> String {
+        format!("i=0; while [ $i -lt {most} ]; do sleep {mark} & i=$((i+1)); done; wait")
+    }
+
+    fn mark() -> String {
+        format!("60.{}", uuid::Uuid::new_v4().as_u128() % 1_000_000_007)
+    }
+
+    /// A shell that runs `line`, once it has started a process.
+    fn server(line: &str) -> (std::process::Child, Proc) {
+        let server = std::process::Command::new("sh").arg("-c").arg(line).spawn().unwrap();
+        let of = Proc::of(server.id()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while below(&[of]).is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (server, of)
+    }
+
+    /// Those that run with `mark` in their command line, which are killed.
+    fn left(mark: &str) -> Vec<u32> {
+        let runs = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(mark));
+        let left: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(runs).collect();
+        left.iter().filter_map(|pid| Proc::of(*pid)).for_each(Proc::kill);
+        left
     }
 
     /// A number that is another process's by now is neither killed nor waited for; and
@@ -476,13 +560,8 @@ mod tests {
     #[test]
     fn a_server_killed_as_it_makes_processes_leaves_none() {
         for reaped in [false, true].repeat(10) {
-            let mark = format!("60.{}", uuid::Uuid::new_v4().as_u128() % 1_000_000_007);
-            let mut server = std::process::Command::new("sh").arg("-c").arg(format!("i=0; while [ $i -lt 300 ]; do sleep {mark} & i=$((i+1)); done; wait")).spawn().unwrap();
-            let of = Proc::of(server.id()).unwrap();
-            let until = Instant::now() + Duration::from_secs(10);
-            while below(&[of]).is_empty() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let mark = mark();
+            let (mut server, of) = server(&makes(300, &mark));
             let at = at();
             let mut record = Record::naming(&at, &[], &[of]);
             if reaped {
@@ -495,11 +574,48 @@ mod tests {
                 assert_eq!(wait(on_disk, Duration::from_secs(10)), []);
             }
             server.wait().unwrap();
-            let runs = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(&mark));
-            let left: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(runs).collect();
-            assert_eq!(left, [0; 0]);
+            assert_eq!(left(&mark), [0; 0]);
             let _ = std::fs::remove_dir_all(at.parent().unwrap());
         }
+    }
+
+    /// Nor does one that goes on for a while before it takes the signal to stop, as on a
+    /// busy machine, nor one whose child is what makes them.
+    #[test]
+    fn a_server_that_is_slow_to_stop_leaves_none() {
+        for (by_its_child, reaped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mark = mark();
+            let makes = makes(3000, &mark);
+            let (mut server, of) = server(&if by_its_child { format!("sh -c '{makes}' & wait") } else { makes });
+            let at = at();
+            let mut record = Record::naming(&at, &[], &[of]);
+            LATE.set(Some(Duration::from_millis(200)));
+            if reaped {
+                assert_eq!(record.reap(Duration::from_secs(10)), (1, vec![]));
+            } else {
+                record.kill_servers();
+                assert_eq!(wait(record.kept.servers, Duration::from_secs(10)), []);
+            }
+            assert!(LATE.take().is_none(), "the premise");
+            server.wait().unwrap();
+            assert_eq!(left(&mark), [0; 0], "by its child: {by_its_child}, reaped: {reaped}");
+            let _ = std::fs::remove_dir_all(at.parent().unwrap());
+        }
+    }
+
+    /// One that does not stop is waited for no longer than is said, and what it has
+    /// started by then is found.
+    #[test]
+    fn one_that_does_not_stop_is_not_waited_for_without_end() {
+        let (mut server, of) = server("sleep 60 & wait");
+        LATE.set(Some(Duration::from_secs(60)));
+        let children = stop_within(&[of], Duration::from_millis(50));
+        assert!(of.goes_on(), "the premise");
+        assert_eq!(children, below(&[of]));
+        assert_eq!(children.len(), 1);
+        [of, children[0]].into_iter().for_each(Proc::kill);
+        assert_eq!(wait(vec![of, children[0]], Duration::from_secs(10)), []);
+        server.wait().unwrap();
     }
 
     /// Those a process started are found, and theirs, and nobody else's.

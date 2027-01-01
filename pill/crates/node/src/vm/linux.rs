@@ -354,7 +354,7 @@ fn reap_named_in(dir: &at::Dir, instance: &Path, within: std::time::Duration) ->
         // killed, or none. Each is killed first, then waited for together.
         let there: Vec<Proc> = pids.into_iter().filter_map(|pid| Proc::of(pid).filter(|_| still_there(pid, instance))).collect();
         let its: Vec<Proc> = there.iter().copied().filter(|of| ours(of.pid(), instance)).collect();
-        let children = pids::below(&its);
+        let children = pids::stop(&its);
         its.iter().chain(&children).for_each(|of| of.kill());
         let left = pids::wait([there.as_slice(), &children].concat(), within);
         told_of(instance, its.len(), &left);

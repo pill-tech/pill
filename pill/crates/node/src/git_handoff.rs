@@ -3153,16 +3153,38 @@ mod tests {
         });
         assert!(sh(&f.root.join("src"), &["cat-file", "-p", "feat/n:x.txt"]).contains('\r'));
         let order = f.order(&f.bundle_sha256, true, &f.c1, "refs/heads/feat/n");
+        let git = git_that_dates_x(&f, "dating-git", "").within(&f.own);
         let target = within_for_fetch(&f.own, Some("empty")).unwrap();
-        assert!(apply_to(&f.dir, &f.own, &target, false, &order).unwrap().checked_out);
+        assert!(apply_with(&git, &f.dir, false, &order, || land(&git, &f.own, &target, true)).unwrap().checked_out);
         assert_eq!(std::fs::read(f.own.join("empty/x.txt")).unwrap(), b"one\r\ntwo\r\n");
-        assert_eq!(sh(&f.own.join("empty"), &["status", "--porcelain"]), "M x.txt", "as git has it");
+        x_reads_as_changed(&f);
     }
 
     /// A script at `at`, written by a process of its own.
     #[cfg(unix)]
     fn script(at: &Path, body: &str) {
         assert!(std::process::Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap().success());
+    }
+
+    /// The machine's git, which does `also` at a checkout, and then dates the `x.txt` it
+    /// checked out long ago. Git does not read a file that has the time its index gives it,
+    /// if that is of an earlier second than the index: so whether `x.txt` read as changed
+    /// was up to a second ending between the two being written. With another time than its
+    /// index gives it, it is always read.
+    #[cfg(unix)]
+    fn git_that_dates_x(f: &Fixture, name: &str, also: &str) -> Git {
+        let bin = f.root.join(name);
+        script(&bin, &format!("case \" $* \" in\n*\" checkout \"*) {also}\n git \"$@\" && touch -t 200001010000 x.txt ;;\n*) exec git \"$@\" ;;\nesac"));
+        Git::new(&bin)
+    }
+
+    /// The `x.txt` that [`git_that_dates_x`] checked out is dated, and changed as git has it.
+    #[cfg(unix)]
+    fn x_reads_as_changed(f: &Fixture) {
+        let at = f.own.join("empty");
+        let dated = at.join("x.txt").metadata().unwrap().modified().unwrap();
+        assert!(dated.elapsed().unwrap() > Duration::from_secs(24 * 3600), "the premise");
+        assert_eq!(sh(&at, &["status", "--porcelain"]), "M x.txt");
     }
 
     /// P2-3 of #76907: the same where git says something of no matter.
@@ -3176,13 +3198,11 @@ mod tests {
             sh(src, &["add", "x.txt"]);
             std::fs::write(src.join(".gitattributes"), "*.txt text\n").unwrap();
         });
-        let bin = f.root.join("remarking-git");
-        script(&bin, "case \" $* \" in *\" checkout \"*) echo 'warning: of no matter' >&2 ;; esac\nexec git \"$@\"");
-        let git = Git::new(&bin).within(&f.own);
+        let git = git_that_dates_x(&f, "remarking-git", "echo 'warning: of no matter' >&2").within(&f.own);
         let order = f.order(&f.bundle_sha256, true, &f.c1, "refs/heads/feat/n");
         let target = within_for_fetch(&f.own, Some("empty")).unwrap();
         assert!(apply_with(&git, &f.dir, false, &order, || land(&git, &f.own, &target, true)).unwrap().checked_out);
-        assert_eq!(sh(&f.own.join("empty"), &["status", "--porcelain"]), "M x.txt");
+        x_reads_as_changed(&f);
     }
 
     /// P2-3 of #76907: a handoff that takes a file away, which the system keeps
