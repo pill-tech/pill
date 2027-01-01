@@ -727,16 +727,18 @@ export function preflightCandidates({ git, board, base, candidates, resolved = n
       sha = r.sha;
       resolved.set(cand.seq, sha);
     }
-    if (isAncestor(git, sha, base)) continue;
     let mt;
+    let fine;
     try {
+      if (isAncestor(git, sha, base)) continue;
       mt = mergeTree(git, base, sha);
+      fine = mt.clean || generatedOnlyConflict(git, mt);
     } catch (err) {
       log(`preflight #${cand.seq}: ${err.message}`);
       continue;
     }
     out.checked++;
-    if (mt.clean || generatedOnlyConflict(git, mt)) continue;
+    if (fine) continue;
     const entry = { seq: cand.seq, branch: cand.labels.branch || null, item: cand.labels.item || null, kind: "conflict", reason: `conflicts with ${base.slice(0, 10)} (main), found by the lookahead pre-flight`, files: mt.conflicts, log: null };
     log(`preflight #${cand.seq} ${entry.branch}: conflicts with main [${mt.conflicts.join(", ")}]${opts.dryRun ? " (dry run: left as is)" : "; ejected"}`);
     if (!opts.dryRun) {
@@ -903,9 +905,20 @@ export function makeGit(repo, env = {}) {
 // ---------------------------------------------------------------------------
 // Git plumbing
 
+/**
+ * `git.try` for a question whose "no" is an exit code: git's answer, whatever
+ * its code. Throws when git never answered (it did not start, timed out or was
+ * killed): `run` gives a failed start code 1 too, which would read as "no".
+ */
+export function askGit(git, args, opts) {
+  const res = git.try(args, opts);
+  if (res.error || res.signal) throw new Error(`git ${args.join(" ")} failed: ${(res.stderr || String(res.error || `killed by ${res.signal}`)).trim()}`);
+  return res;
+}
+
 /** `git merge-tree --write-tree` of two commits: the tree, and the conflicted paths when it is not clean. */
 export function mergeTree(git, ours, theirs) {
-  const res = git.try(["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]);
+  const res = askGit(git, ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]);
   if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-tree ${ours} ${theirs} failed: ${res.stderr.trim()}`);
   const lines = res.stdout.split("\n");
   const tree = lines[0].trim();
@@ -920,16 +933,15 @@ export function mergeTree(git, ours, theirs) {
   return { clean: res.code === 0, tree, conflicts };
 }
 
-/** The commit `ref` names, or null when there is none here. Throws when git never started: that says nothing about `ref`. */
+/** The commit `ref` names, or null when there is none here. Throws when git never answered (askGit): that says nothing about `ref`. */
 export function revParse(git, ref) {
-  const res = git.try(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-  // Code 1 too (see run), git's own answer for no such commit.
-  if (res.error) throw new Error(`git rev-parse ${ref} failed: ${(res.stderr || String(res.error)).trim()}`);
+  const res = askGit(git, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   return res.code === 0 ? res.stdout.trim() : null;
 }
 
+/** Whether `a` is in `b`'s history. Throws when git never answered (askGit). */
 export function isAncestor(git, a, b) {
-  return git.try(["merge-base", "--is-ancestor", a, b]).code === 0;
+  return askGit(git, ["merge-base", "--is-ancestor", a, b]).code === 0;
 }
 
 /**
@@ -938,10 +950,9 @@ export function isAncestor(git, a, b) {
  * none (what they share may be below the cut: never blamed on the branch).
  */
 export function sharesHistory(git, a, b) {
-  const res = git.try(["merge-base", a, b]);
+  const res = askGit(git, ["merge-base", a, b]);
   if (res.code === 0) return true;
-  // A git that never started is code 1 too (see run), git's own answer for none shared.
-  if (res.code !== 1 || res.error) throw new Error(`git merge-base ${a} ${b} failed: ${(res.stderr || String(res.error || "")).trim()}`);
+  if (res.code !== 1) throw new Error(`git merge-base ${a} ${b} failed: ${res.stderr.trim()}`);
   if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") throw new Error(`${a} and ${b} share no commit in this shallow checkout: fetch its full history (git fetch --unshallow)`);
   return false;
 }
@@ -1352,8 +1363,9 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   return { tip, merged, ejected, waiting, rosterConflict };
 }
 
+/** Whether `treeish` has `path`. Throws when git never answered (askGit). */
 export function hasPath(git, treeish, path) {
-  return git.try(["cat-file", "-e", `${treeish}:${path}`]).code === 0;
+  return askGit(git, ["cat-file", "-e", `${treeish}:${path}`]).code === 0;
 }
 
 /** `tree` with `path` as it is in `from` (or without it when `from` has none), via a private index. */
@@ -1492,8 +1504,9 @@ function markersMessage(paths) {
  *   clean          both already match the plugins at `tip`
  *   no-generator   `tip` has no roster generator
  *   drift          they do not match: `commit` is `tip` with them written again
- *   error          the generator failed or left a conflict marker, or a
- *                  checkout failed. One that fails once the drift is known
+ *   error          the generator failed or left a conflict marker, a
+ *                  checkout failed, or git did not say whether `tip` has the
+ *                  generator. One that fails once the drift is known
  *                  still gives it: `commit` and `generated` are the drift's,
  *                  `checks` is empty (never planned)
  * Always run, not only when base..tip touched the integrations (`touched`):
@@ -1509,20 +1522,19 @@ function markersMessage(paths) {
  * them.
  */
 export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
-  const mergeBase = git.try(["merge-base", base, tip]);
+  const mergeBase = askGit(git, ["merge-base", base, tip]);
   const from = mergeBase.code === 0 ? mergeBase.stdout.trim() : revParse(git, base) || base;
   const files = changedFiles(git, from, tip);
   const touched = touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f));
   const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)) };
   // Read from the worktree, checked out anew: the generator leaves it unlike the commit it was run on.
   const checksAt = (commit) => planVerification(changedFiles(git, from, commit), treeFs(worktree.checkout(commit))).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
-  const hasGenerator = git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code === 0;
   let commit = tip;
   let generated = [];
   let checks = []; // those of base..`commit`; none known when its checkout fails: that is the error
   try {
     checks = checksAt(tip);
-    if (!hasGenerator) return { ...out, ok: true, status: "no-generator", commit, generated, checks };
+    if (!hasPath(git, tip, ROSTER_GEN)) return { ...out, ok: true, status: "no-generator", commit, generated, checks };
     commit = regenerateRoster(git, worktree, tip, log);
     if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated, checks };
     checks = [];
@@ -1539,18 +1551,27 @@ export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
  * to the guard's commit, a fast-forward. HEAD moves with the checkout
  * (`merge --ff-only`, so a dirty file in the way stops it, nothing lost); a
  * branch not checked out moves by compare-and-set. Anything else (a remote
- * ref, a tag, a bare commit) is left for the caller: `{ moved: false }`.
+ * ref, a tag, a bare commit) is left for the caller: `{ moved: false }`, as
+ * is one git did not answer about (`why` says so).
  */
 export function advanceRef(git, ref, from, to) {
+  try {
+    return moveRef(git, ref, from, to);
+  } catch (err) {
+    return { moved: false, why: err.message };
+  }
+}
+
+function moveRef(git, ref, from, to) {
   if (ref === "HEAD") {
     if (revParse(git, "HEAD") !== from) return { moved: false, why: "HEAD is not the commit the guard checked" };
     const res = git.try(["merge", "--ff-only", "--quiet", to]);
     return res.code === 0 ? { moved: true, ref: "HEAD" } : { moved: false, why: (res.stderr || res.stdout).trim() };
   }
-  const full = git.try(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref]).stdout.trim();
+  const full = askGit(git, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref]).stdout.trim();
   if (!full.startsWith("refs/heads/")) return { moved: false, why: `${ref} is not a local branch` };
-  const current = git.try(["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
-  if (current === full) return advanceRef(git, "HEAD", from, to);
+  const current = askGit(git, ["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
+  if (current === full) return moveRef(git, "HEAD", from, to);
   // Checked out in another linked worktree: moving the ref under it would leave
   // that checkout's index and files at `from`, a silent staged revert of the
   // regenerated files there. Refuse; the caller names the fixed commit.
@@ -1560,9 +1581,9 @@ export function advanceRef(git, ref, from, to) {
   return res.code === 0 ? { moved: true, ref: full } : { moved: false, why: (res.stderr || res.stdout).trim() };
 }
 
-/** The path of the worktree with `full` (`refs/heads/...`) checked out, from `git worktree list --porcelain`; null if none. */
+/** The path of the worktree with `full` (`refs/heads/...`) checked out, from `git worktree list --porcelain`; null if none. Throws when git never answered (askGit). */
 export function worktreeHolding(git, full) {
-  const res = git.try(["worktree", "list", "--porcelain"]);
+  const res = askGit(git, ["worktree", "list", "--porcelain"]);
   if (res.code !== 0) return null;
   for (const block of res.stdout.split(/\n\s*\n/)) {
     const lines = block.split("\n");
@@ -3415,15 +3436,19 @@ export function makeVerifier({ git, worktree, opts, log }) {
 // ---------------------------------------------------------------------------
 // boat-warm: one kept, TTL-bounded boat.dev sandbox per lane
 
-/** The `fs` planVerification reads, over a commit's tree (no checkout). */
+/**
+ * The `fs` planVerification reads, over a commit's tree (no checkout). Each
+ * read throws when git never answered (askGit): a file taken for missing drops
+ * its check from the plan, and a red branch could merge with it never run.
+ */
 export function gitTreeFs(git, rev) {
   const lists = new Map();
   const blob = (p) => {
-    const res = git.try(["cat-file", "blob", `${rev}:${p}`]);
+    const res = askGit(git, ["cat-file", "blob", `${rev}:${p}`]);
     return res.code === 0 ? res.stdout : null;
   };
   return {
-    exists: (p) => git.try(["cat-file", "-e", `${rev}:${p}`]).code === 0,
+    exists: (p) => hasPath(git, rev, p),
     readText: blob,
     readJson: (p) => {
       const text = blob(p);
@@ -3437,7 +3462,7 @@ export function gitTreeFs(git, rev) {
     listDir: (p) => {
       const dir = !p || p === "." ? "" : p.replace(/\/+$/, "");
       if (!lists.has(dir)) {
-        const res = git.try(["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
+        const res = askGit(git, ["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
         lists.set(dir, res.code === 0 ? res.stdout.split("\n").filter(Boolean).sort() : []);
       }
       return lists.get(dir).slice();

@@ -152,7 +152,7 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AI_GUARD_STEP, LOCKS, acquireLock, aiAttribution, aiSummary, backoffMs, buildVerifyEnv, commitTree, failureTail, isAncestor, makeGit, makeWorktree, messagesOf, newRunId, prepareNodeModules, releaseLock, revParse, run, runnerAiIdentity } from "./pill-merge-train.mjs";
+import { AI_GUARD_STEP, LOCKS, acquireLock, aiAttribution, aiSummary, askGit, backoffMs, buildVerifyEnv, commitTree, failureTail, isAncestor, makeGit, makeWorktree, messagesOf, newRunId, prepareNodeModules, releaseLock, revParse, run, runnerAiIdentity } from "./pill-merge-train.mjs";
 
 export const INCIDENT_CHANNEL = "ops/deploys";
 export const MERGES_CHANNEL = "waves/merges";
@@ -760,12 +760,13 @@ function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
 /**
  * A revert of `culprit` on `onto` with plumbing only: the three-way merge of
  * `onto` and the culprit's first parent over the culprit (`git revert -m 1`
- * for a merge). Returns { ok, commit, files } or { ok: false, conflicts }.
+ * for a merge). Returns { ok, commit, files } or { ok: false, conflicts };
+ * throws when git fails or never answered: that is no conflict.
  */
 export function makeRevert(git, culprit, onto, { why = "" } = {}) {
   const parent = revParse(git, `${culprit}^1`);
   if (!parent) return { ok: false, conflicts: [], reason: "the culprit has no parent" };
-  const res = git.try(["merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base", culprit, onto, parent]);
+  const res = askGit(git, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base", culprit, onto, parent]);
   if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-tree (revert ${culprit.slice(0, 10)}) failed: ${res.stderr.trim()}`);
   const lines = res.stdout.split("\n");
   const tree = lines[0].trim();
@@ -1733,15 +1734,17 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
     }
     git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
     let moved;
+    let ahead; // main went on from `onto`: the revert can be made again there
     try {
       moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+      ahead = !!moved && moved !== onto && isAncestor(git, onto, moved);
     } catch (err) {
       return out({ commit: tip, reason: `push onto ${opts.main} refused, and where it is now could not be read (${err.message}): not pushed` });
     } finally {
       // Let main-push go before anything slow: the other lanes push while the revert is checked again.
       letGo(lock, null);
     }
-    if (!moved || moved === onto || !isAncestor(git, onto, moved)) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
+    if (!ahead) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
     // The last attempt: a revert made and checked again now could never be pushed.
     if (attempt === ATTEMPTS - 1) break;
     const again = revertOnto(moved);

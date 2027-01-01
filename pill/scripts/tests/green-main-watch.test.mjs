@@ -600,6 +600,22 @@ test("infra: a check killed twice stops the tick as infra-error: no incident, lo
   assert.equal(tick(mockVerifier(fx)).status, "green", "not mistaken for an already-red head");
 });
 
+test("last green: a git merge-base that does not start stops the tick (no P0, last green kept, lock free); the next one finds the culprit", (t) => {
+  const { fx, board, state, git, tick } = setup(t);
+  tick(mockVerifier(fx));
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, args.includes("--is-ancestor") ? { ...o, cwd: join(fx.root, "gone") } : o) });
+  const v = mockVerifier(fx);
+  assert.throws(() => runTick(opts(fx), { git: unstarted, board, state, verify: v, log: () => {}, sleep: () => {} }), /git merge-base --is-ancestor .* failed: .*ENOENT/);
+  assert.equal(v.calls.length, 0);
+  assert.equal(board.posts("ops/deploys", "incident").length, 0);
+  assert.equal(board.labels(board.state).last_green, green);
+  assert.equal(board.labels(board.state).lock, "free");
+  const s = tick(mockVerifier(fx));
+  assert.deepEqual([s.status, s.culprit], ["red", bad.sha]);
+});
+
 test("no baseline: a red head with nothing known green files a P0 with no culprit; --last-green seeds a bisect instead", (t) => {
   const { fx, board, tick } = setup(t);
   const green = fx.originMain();
@@ -678,6 +694,10 @@ test("makeRevert: a merge reverted with plumbing (first parent), later changes k
   const c = makeRevert(git, bad.sha, sh(fx.runner, "rev-parse", "origin/main"));
   assert.equal(c.ok, false);
   assert.deepEqual(c.conflicts, ["shared.txt"]);
+
+  // A merge-tree that does not start is code 1 as well, and no conflict.
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, args[0] === "merge-tree" ? { ...o, cwd: join(fx.root, "gone") } : o) });
+  assert.throws(() => makeRevert(unstarted, bad.sha, head), /git merge-tree .* failed: .*ENOENT/);
 });
 
 test("--revert main: the culprit is reverted on main under main-push, fast-forward; incident and state say so", (t) => {
@@ -862,10 +882,13 @@ test("revert AI guard: a scan that cannot run holds the revert, said on the inci
   assert.equal(fx.originMain(), before);
 });
 
-test("--revert main: a git rev-parse that does not start holds the revert, said on the incident, main-push free (no duplicate P0)", (t) => {
-  // `when`: which rev-parse fails to start, the culprit's parent (making the revert) or main's tip (after a refused push).
+test("--revert main: a git that does not start holds the revert, said on the incident, main-push free (no duplicate P0)", (t) => {
+  // `when`: which call fails to start: the culprit's parent or the merge-tree (making the revert), or main's tip or whether
+  // it went on from the one reverted on (after a refused push).
   for (const [when, reason] of [
     ["parent", /^the revert could not be made \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
+    ["merge-tree", /^the revert could not be made \(git merge-tree .* failed: .*ENOENT.*\): not pushed$/],
+    ["ancestor", /^push onto main refused, and where it is now could not be read \(git merge-base --is-ancestor .* failed: .*ENOENT.*\): not pushed$/],
     ["moved", /^push onto main refused, and where it is now could not be read \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
   ]) {
     const { fx, board, state } = setup(t);
@@ -874,7 +897,12 @@ test("--revert main: a git rev-parse that does not start holds the revert, said 
     const git = Object.assign((args, o) => base(args, o), base, {
       try: (args, o = {}) => {
         const ref = args[0] === "rev-parse" ? args.at(-1) : "";
-        const fails = when === "parent" ? ref.endsWith("^1^{commit}") : refused && ref === "refs/remotes/origin/main^{commit}";
+        const fails = {
+          parent: ref.endsWith("^1^{commit}"),
+          "merge-tree": args[0] === "merge-tree",
+          ancestor: refused && args.includes("--is-ancestor"),
+          moved: refused && ref === "refs/remotes/origin/main^{commit}",
+        }[when];
         const res = base.try(args, fails ? { ...o, cwd: join(fx.root, "gone") } : o);
         if (args[0] === "push" && res.code !== 0) refused = true;
         return res;
@@ -887,7 +915,7 @@ test("--revert main: a git rev-parse that does not start holds the revert, said 
     const v = mockVerifier(fx, {
       onCall: ({ tip }) => {
         // Main moves while the revert is checked, so its push is refused.
-        if (when === "moved" && !landed && spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status !== 0) landed = fx.land({ "other-lane.txt": "o\n" });
+        if (["moved", "ancestor"].includes(when) && !landed && spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status !== 0) landed = fx.land({ "other-lane.txt": "o\n" });
       },
     });
     const s = tick(v, { revert: "main" });
