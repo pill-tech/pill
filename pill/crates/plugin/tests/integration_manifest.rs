@@ -8215,6 +8215,19 @@ fn ffmpeg_and_imagemagick_block_a_proxied_coder_path_and_a_remote_mcp_never_says
         for protocol in protocols {
             assert!(audit.contains(protocol), "{folder}: its audit names its own `{protocol}`");
         }
+        // `itm_01MB6DWZZB9XKX0A8EXA1T39V0`: a `..` split by quotes or
+        // backslashes, as each run carries its switches, on either host.
+        let run = pill_proto::integrations_exec::IntegrationRunSpec {
+            block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
+            block_coder_paths: manifest.runtime.block_coder_paths(),
+            ..Default::default()
+        };
+        for windows in [false, true] {
+            let opts = pill_proto::integrations_exec::EscapeOptions::of_run_on(&run, windows);
+            for split in [".\\./x", ".\\\\./x", ".''./x", "'.'./x", "sub/.\\./.\\./x", "--in=.\"\"./x", "a:.\\./x"] {
+                assert!(pill_proto::integrations_exec::escapes_with(split, opts), "{folder}: {split:?}");
+            }
+        }
     }
     let mut on: Vec<String> = std::fs::read_dir(&root)
         .unwrap()

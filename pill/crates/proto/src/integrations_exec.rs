@@ -8906,7 +8906,8 @@ pub fn blocked_arg_substring_reason(sub: &str, integration: &str) -> String {
 /// while `-metadata:s:a:0` and `title=Data: Q3` hold none. A name split from
 /// the letter before it by a quote alone (`meta'data:'`) is refused too.
 /// Percent-escapes are left as they are: such a program reads none in a
-/// name. Only the caller's words are read, `--` or no `--`. Linear in the
+/// name. Blanks before a name's own `=` are passed over, as FFmpeg reads an
+/// option (`safe=` finds `safe = 0`). Only the caller's words are read, `--` or no `--`. Linear in the
 /// word's length for each name: a run of quotes is read by no more starts
 /// than the name has bytes. One rule for the plugin runner, the hub and the
 /// node.
@@ -8923,7 +8924,7 @@ fn holds_unquoted(word: &[u8], name: &[u8]) -> bool {
                 if matched == name.len() {
                     return true;
                 }
-            } else if !matches!(byte, b'\\' | b'\'' | b'"' | b'\t' | b'\r' | b'\n') {
+            } else if !(quoting(*byte) || matches!(byte, b'\t' | b'\r' | b'\n') || (*byte == b' ' && name[matched] == b'=')) {
                 return false;
             }
         }
@@ -9693,7 +9694,8 @@ pub fn escapes(arg: &str) -> bool {
 /// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
 /// and `wait... ` are not). Under `block_coder_paths` each of those is read
 /// percent-decoded too ([`percent_decoded`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
-/// `--in=%2Fx`, `file%3A%2Fx`). Linear in the word's length.
+/// `--in=%2Fx`, `file%3A%2Fx`), and a `..` split by quotes or backslashes is
+/// one ([`dot_dot`]: `.\./x`, `movie='.'./x`). Linear in the word's length.
 ///
 /// Under `allow_dev_stdin`, the one word that names the run's own standard
 /// input passes, read exactly as written ([`is_dev_stdin_word`]).
@@ -10170,8 +10172,84 @@ fn defaulted_expansions(arg: &str) -> Option<DefaultedExpansions> {
 /// separator or a `:` (`..:x`), or before a variable a program expands
 /// into a path (`..$HOME/x`, `..${HOME}`, `..%USERPROFILE%\x`). Never
 /// `...`, `..x` or `a..b`.
+///
+/// Under `block_coder_paths` the quotes and backslashes a program takes out of
+/// a value before it opens it are read past, between the dots and after them
+/// (`.\./x`, `.\\./x`, `.''./x`, `'.'./x`, `'..'/x`): FFmpeg's filtergraph
+/// opens `../x` for each. They are passed over in place, never dropped from
+/// the word first: a quote also says where a path starts
+/// ([`single_colon_scheme_escape`]). A backslash after the dots is a separator
+/// as it stands. So is a `..` one where the value ends there though the word
+/// goes on (`fontsdir=..,null`, `fontsdir='..'[v]`, `.. '`:
+/// [`ends_a_filter_value`]). Reads its own two runs of them alone, so a word's
+/// places are read in linear time.
 fn dot_dot(bytes: &[u8], opts: EscapeOptions) -> bool {
-    bytes.starts_with(b"..") && (matches!(bytes.get(2), None | Some(b'/' | b'\\' | b':')) || expands_to_path(&bytes[2..], opts))
+    let ends = |rest: &[u8]| matches!(rest.first(), None | Some(b'/' | b'\\' | b':')) || expands_to_path(rest, opts);
+    if let Some(rest) = bytes.strip_prefix(b"..") {
+        if ends(rest) {
+            return true;
+        }
+    }
+    if !opts.block_coder_paths {
+        return false;
+    }
+    let Some(rest) = bytes.strip_prefix(b".").and_then(|rest| past_quoting(rest).strip_prefix(b".")) else { return false };
+    ends(past_quotes(rest)) || ends_a_filter_value(rest)
+}
+
+/// `bytes` without the quotes and backslashes they start with.
+fn past_quoting(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes.iter().take_while(|byte| quoting(**byte)).count()..]
+}
+
+/// `bytes` without the quotes they start with, a backslash kept.
+fn past_quotes(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes.iter().take_while(|byte| matches!(byte, b'\'' | b'"')).count()..]
+}
+
+/// Whether a filter's value ends where `rest` starts, once the blanks and the
+/// quoting before its end are taken out: at the end of the word, or at the
+/// `:`, `,`, `;` or `[` FFmpeg's filtergraph ends an option, a filter, a chain
+/// or its options at. It unquotes twice and drops the blanks a value ends with
+/// each time, so `.. '` and `.. \ ,null` are `..`.
+fn ends_a_filter_value(rest: &[u8]) -> bool {
+    matches!(rest.iter().find(|byte| !(quoting(**byte) || byte.is_ascii_whitespace())), None | Some(b':' | b',' | b';' | b'['))
+}
+
+/// Whether a program that unquotes a value itself (FFmpeg's `av_get_token`)
+/// takes `byte` out of it: `\`, `'` or `"`.
+fn quoting(byte: u8) -> bool {
+    matches!(byte, b'\\' | b'\'' | b'"')
+}
+
+/// Whether `quoted`, what follows an opening quote, is `..` and then the end of
+/// a value ([`ends_a_filter_value`]): the parent folder itself, or a query's
+/// pattern for any two characters (`narration ~ '..'`, `~ '..';`,
+/// `IN ('..', 'x')`). [`inside_a_value`] says which. Never one with a
+/// separator or a `:` right after it (`'..'/x`, `'..':x`), or left open at the
+/// end of the word (`'..`).
+fn only_quoted_dots(quoted: &[u8]) -> bool {
+    quoted.strip_prefix(b"..").is_some_and(|rest| !rest.is_empty() && !matches!(past_quotes(rest).first(), Some(b'\\' | b':')) && ends_a_filter_value(rest))
+}
+
+/// Whether a quote after `before` opens in the middle of a value, so that
+/// what it holds is never the whole of one: past any blanks, `before` ends in
+/// something other than what a value or a path's component starts after (`=`,
+/// `:`, `|`, `/`, more quoting, or the word's own start). `fontsdir= '..'`
+/// starts one, since FFmpeg drops the blanks, and `./'..'` a component;
+/// `narration ~ '..'` neither. Never reads back past an earlier quote, so a
+/// word's quotes are read in linear time.
+fn inside_a_value(before: &[u8]) -> bool {
+    before.iter().rev().find(|byte| !(byte.is_ascii_whitespace() || byte.is_ascii_control())).is_some_and(|byte| !(quoting(*byte) || matches!(byte, b'=' | b':' | b'|' | b'/')))
+}
+
+/// Whether `before`, what stands ahead of a `:`, ends in the name `concat`,
+/// any case, with quotes and backslashes in or after it read past
+/// (`concat\:`, `conc'at'\:`, `conc\'at:`). Never reads back past an earlier
+/// `:`, so a word's `:`s are read in linear time.
+fn ends_in_concat(before: &[u8]) -> bool {
+    let mut letters = before.iter().rev().filter(|byte| !quoting(**byte));
+    b"concat".iter().rev().all(|letter| letters.next().is_some_and(|byte| byte.eq_ignore_ascii_case(letter)))
 }
 
 /// Whether `bytes`, just past a scheme's or a coder's `:` (or a `concat:`
@@ -10190,76 +10268,47 @@ fn host_path_target(rest: &[u8], opts: EscapeOptions) -> bool {
 /// `ephemeral:text:/etc/passwd`, `--in=text:/etc/passwd`,
 /// `-otext:/etc/passwd`, `{"k":"text:/etc/passwd"}`, and every `|` item of
 /// a `concat:` list to the end of the word
-/// (`concat:local.mp4|/etc/passwd`, `concat:data:,'|/etc/passwd`); and,
+/// (`concat:local.mp4|/etc/passwd`, `concat:data:,'|/etc/passwd`, its name
+/// split by quoting anywhere too: `concat\:a|/x`, `conc\'at:a|/x\'`,
+/// [`ends_in_concat`]); and,
 /// whatever precedes it, any `:` or quote before a host path
 /// (`subfile,|start|0||:/x`, `movie=cache\:/x`, `movie=filename='/x'`,
 /// `subtitles='/x'`, `--/a:/b`). A quoted path is read past the blanks it
 /// starts with ([`without_leading_blanks`]: `USING ' /x.csv'`, `'\x01/x'`),
 /// since a URL parser drops them; what follows a closing quote is held to
 /// the same (`'a' / 'b'` is refused, as `'a'/'b'` is: which quote closes is
-/// the program's grammar to say). Never past those after a `:`, which a URL
-/// parser keeps, so `note: /x` passes. A
-/// scheme is a letter or digit then letters, digits, `+`, `.`, `_`, `,` or
-/// `-`, starting the word, after one `-`, or after whitespace, a control
-/// character, `=`, `@`, a quote, `{`, `[`, `(`, `|`, `;` or another scheme's `:`; a `/` or `\`
-/// before the `:` makes it no scheme (`docker.io/org/img:tag`), though
-/// its target is still read. So `12:30:00`, `chr1:100-200`,
-/// `nginx:1.27`, `[0:v][1:v]overlay=10:10` and `xc:#ff0000` pass. One
-/// pass, no allocation.
+/// the program's grammar to say). A quoted `..` with nothing after it is one
+/// only where a value or a path's component starts ([`inside_a_value`]:
+/// `fontsdir='..'`, `./'..'`, never `narration ~ '..'`). Never past those
+/// after a `:`, which a URL parser keeps, so `note: /x` passes. What stands
+/// before a `:` is never asked to be a scheme's name, so `12:30:00`,
+/// `chr1:100-200`, `nginx:1.27`, `docker.io/org/img:tag`,
+/// `[0:v][1:v]overlay=10:10` and `xc:#ff0000` pass for their targets alone.
+/// One pass, no allocation.
 fn single_colon_scheme_escape(text: &str, opts: EscapeOptions) -> bool {
     let bytes = text.as_bytes();
-    #[derive(Clone, Copy)]
-    enum Prefix {
-        Boundary,
-        SingleDash,
-        Valid(usize),
-        Invalid,
-    }
-    let mut state = Prefix::Boundary;
     let mut in_concat = false;
     for (at, &byte) in bytes.iter().enumerate() {
-        state = match (state, byte) {
-            _ if byte.is_ascii_whitespace() || byte.is_ascii_control() => Prefix::Boundary,
+        match byte {
             // A quoted value (a filter's `filename='/etc/passwd'`) is read
             // as one after `:` is, past the blanks it starts with.
-            (_, b'"' | b'\'') => {
-                if host_path_target(without_leading_blanks(&text[at + 1..]).as_bytes(), opts) {
+            b'"' | b'\'' => {
+                let quoted = without_leading_blanks(&text[at + 1..]).as_bytes();
+                if host_path_target(quoted, opts) && !(only_quoted_dots(quoted) && inside_a_value(&bytes[..at])) {
                     return true;
                 }
-                Prefix::Boundary
             }
-            (_, b'|') => {
-                if in_concat && host_path_target(&bytes[at + 1..], opts) {
-                    return true;
-                }
-                Prefix::Boundary
-            }
-            (_, b'=' | b'@' | b'{' | b'[' | b'(' | b';') => Prefix::Boundary,
-            (Prefix::Boundary, b'-') => Prefix::SingleDash,
-            (Prefix::SingleDash, b'-') => Prefix::Invalid,
-            (Prefix::Valid(start), b':') => {
+            b'|' if in_concat && host_path_target(&bytes[at + 1..], opts) => return true,
+            // Whatever stands before it: a scheme, an option list's
+            // `subfile,|start|…||:/x` or an escaped `cache\:/x`.
+            b':' => {
                 if host_path_target(&bytes[at + 1..], opts) {
                     return true;
                 }
-                let name = &bytes[start..at];
-                if name.len() >= 6 && name[name.len() - 6..].eq_ignore_ascii_case(b"concat") {
-                    in_concat = true;
-                }
-                Prefix::Boundary
+                in_concat |= ends_in_concat(&bytes[..at]);
             }
-            // Any other `:` (an option list's `subfile,|start|…||:/x`, an
-            // escaped `cache\:/x`) is held to the same targets, never a
-            // scheme's start.
-            (_, b':') => {
-                if host_path_target(&bytes[at + 1..], opts) {
-                    return true;
-                }
-                Prefix::Invalid
-            }
-            (Prefix::Boundary | Prefix::SingleDash, first) if first.is_ascii_alphanumeric() => Prefix::Valid(at),
-            (Prefix::Valid(start), next) if next.is_ascii_alphanumeric() || matches!(next, b'+' | b'.' | b'_' | b',' | b'-') => Prefix::Valid(start),
-            _ => Prefix::Invalid,
-        };
+            _ => {}
+        }
     }
     false
 }
@@ -14909,6 +14958,20 @@ mod tests {
         for ok in ["-metadata:s:a:0", "title=Data: Q3", "DATA:,x", "metadata=mode=print", "-map_metadata:g", "data", "d ata:", "d%61ta:", "xdata:", "-f", "format_name=concat", "informat_opts", ""] {
             assert_eq!(blocked_unquoted_name(&names, &v(&[ok])), None, "{ok:?}");
         }
+        // Blanks before a name's own `=`, as FFmpeg reads an option.
+        for bad in ["x:safe=0", "x:safe = 0", "x:'safe  =0'", "x:s\\afe\\ \\=0", "x:\\\\'safe\t=0\\\\'"] {
+            assert!(blocked_unquoted_name(&v(&["safe="]), &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["safe.mp4", "title=safe", "unsafe=1", "sa fe=0", "safe x=0", "x:safe:=0"] {
+            assert_eq!(blocked_unquoted_name(&v(&["safe="]), &v(&[ok])), None, "{ok:?}");
+        }
+        // FFmpeg's `concatf:`, however it is split.
+        for bad in ["concatf:abs.txt", "amovie=concatf\\\\:abs.txt", "amovie=conc\\'atf:abs.txt\\'", "amovie=conc'atf'\\:abs.txt", "cache:concatf:abs.txt"] {
+            assert!(blocked_unquoted_name(&v(&["concatf:"]), &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["concat:a.ts|b.ts", "-f", "concat", "concatf.txt", "title=Concatf: a list"] {
+            assert_eq!(blocked_unquoted_name(&v(&["concatf:"]), &v(&[ok])), None, "{ok:?}");
+        }
         assert!(blocked_unquoted_name(&[], &v(&["data:"])).is_none() && blocked_unquoted_name(&v(&[""]), &v(&["x"])).is_none());
         let long = "d\\".repeat(65_000) + &"\\".repeat(65_000);
         let started = std::time::Instant::now();
@@ -16071,6 +16134,149 @@ mod tests {
         for ok in ["-c:v:0", "[0:v][1:v]overlay=10:10", "drawtext=text='%{pts\\:hms}'", "identify -format '%w x %h\\n'", "%w x %h\\n", "xc:#ff0000", "pan=stereo|c0=c0|c1=c1", "scale=1280:-1", "-vf", "fps=1/60", "'quoted'", "concat:a.ts|b.ts", "-ss", "00:00:05"] {
             for o in every_option() {
                 assert!(!escapes_with(ok, o), "{ok}: {o:?}");
+            }
+        }
+    }
+
+    /// `itm_01MB6DWZZB9XKX0A8EXA1T39V0`: FFmpeg's filtergraph takes quotes and
+    /// backslashes out of a value before it opens it, so a `..` or a `concat:`
+    /// they split is read whole, exactly where the manifest blocks coder paths.
+    #[test]
+    fn a_parent_folder_split_by_quoting_is_refused_exactly_where_the_manifest_blocks_coder_paths() {
+        let splits = [".\\.", ".\\\\.", ".\\\\\\.", ".''.", ".\"\".", ".'\\'.", "'.'.", "'.''.'", ".'.'", "'.'\\.", "\".\".", ".\\.''", "'..'", "\"..\"", "..''"];
+        for split in splits {
+            for word in [
+                format!("{split}/x.wav"),
+                format!("sub/{split}/{split}/x.wav"),
+                format!("--in={split}/x"),
+                format!("--in:{split}/x"),
+                format!("amovie={split}/x.wav"),
+                format!("amovie=filename={split}/x.wav:s=a"),
+                format!("amovie='{split}/x.wav'"),
+                format!("amovie=cache\\:{split}/x.wav"),
+                format!("[0:a]anull[a];amovie=sub/{split}/x.wav[b]"),
+                format!("concat:a.wav|{split}/x.wav"),
+                format!("text:{split}/x"),
+                format!("image over 0,0 1,1 '{split}/x.png'"),
+                format!("SELECT * FROM '{split}/x.csv'"),
+                format!("{split}\\x"),
+                format!("{split}:x"),
+                format!("{split}$HOME/x"),
+                // Beside what the other readings drop or decode.
+                format!(" {split}/x"),
+                format!("{split} "),
+                split.replacen('.', ".\t", 1) + "/x",
+                split.replacen('.', "%2E", 1) + "/x",
+                split.to_owned() + "%2Fx",
+            ] {
+                for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                    assert!(escapes_with(&word, o), "{word:?}: {o:?}");
+                }
+            }
+        }
+        // Nothing but the switch turns it on: elsewhere a backslash or a quote
+        // is a file name's own.
+        for word in [".\\./x", ".''./x", "a/.\\./x", "in:.\"\"./x", "concat\\:a|/x", "conc'at'\\:a|/x", "con\\cat:a|/x", "CONC\"AT\"\\\\:a|~/x", "amovie=concat\\:a.wav|.\\./x"] {
+            for o in every_option() {
+                assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+                assert_eq!(escapes_non_path_value(word, o), o.block_coder_paths, "{word:?} as a value: {o:?}");
+            }
+        }
+        // A quote anywhere in `concat`, none right before its `:` (`#99457`).
+        for word in [
+            "amovie=conc\\'at:a.wav|/etc/passwd\\'",
+            "amovie=c\\'oncat:a.wav|/etc/passwd\\'",
+            "amovie=conc\\'at:a.wav|../secret.wav\\'",
+            "amovie=conc\\'at:a.wav|.\\./secret.wav\\'",
+            "amovie='conc'at:a.wav|b.wav|/etc/passwd",
+        ] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o) && escapes_non_path_value(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // The parent folder where the value ends and the word goes on: at the
+        // `:`, `,`, `;` or `[` a filtergraph ends one at, past the blanks and
+        // the quoting it drops there; and quoted after a `/`.
+        for folder in ["..", "'..'", ".\\.", "'.'.", "./..", "./'..'", "a/../'..'", ".. ", ".. '", "'..' ", ".. \\ "] {
+            for end in ["", ",null", ";null", "[v]", ":charenc=x", " , null"] {
+                for word in [format!("subtitles=x.srt:fontsdir={folder}{end}"), format!("amovie={folder}{end}"), format!("amovie=concat\\\\:a.wav|{folder}{end}")] {
+                    for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                        assert!(escapes_with(&word, o), "{word:?}: {o:?}");
+                    }
+                }
+            }
+        }
+        for word in ["./'..'", "./\"..\"", "a\\/'..'"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // Elsewhere a `,`, `;` or `[` after the dots is part of a name.
+        for word in ["..,x", "a=..;x", "a/..[v]", "a=.. ,x"] {
+            for o in every_option() {
+                assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+            }
+        }
+        // The parent folder itself, quoted, where a value starts; a query's
+        // pattern of two dots, in the middle of one, is no folder.
+        for word in ["'..'", "subtitles=x.srt:fontsdir='..'", "subtitles=x.srt:fontsdir= '..'", "subtitles=x.srt:fontsdir=\t\"..\"", "subtitles=x.srt:::'..'", "a=x|'..'", "a=''..''", "a=\\'..\\'", "fontsdir='.'.", "fontsdir='.\\.'"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        for ok in ["SELECT account WHERE narration ~ '..'", "SELECT account WHERE narration ~ \"..\"", "SELECT account WHERE narration~'..'", "SELECT account WHERE narration ~ '..' AND year = 2026", "text 0,0 '..'",
+            "SELECT account WHERE narration ~ '..';", "SELECT account WHERE narration ~ '..' ;", "SELECT account WHERE narration ~ \"..\", year", "SELECT account WHERE payee IN ('..', 'x')", "SELECT account WHERE payee IN ('x', '..')", "SELECT account WHERE payee IN ('x', '..', 'y');"] {
+            for o in every_option() {
+                assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
+            }
+        }
+        for word in ["SELECT account WHERE narration ~ '../x'", "SELECT account WHERE narration ~ '..', '../x'", "SELECT account WHERE narration ~ '..':x", "SELECT * FROM '..'/x", "text 0,0 '.'./x"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // No parent folder once unquoted, and filters, queries and text that
+        // merely hold dots and quoting.
+        for ok in [
+            "a.\\.b",
+            ".\\.x",
+            ".''.x",
+            ".\\...",
+            "a.''./x",
+            "sub/.\\.git/config",
+            "sub/.'hidden'x",
+            ".\\ ./x",
+            "It said 'wait...' twice",
+            "desc:^a\\.b\\.c$",
+            "x.'.'.y",
+            "drawtext=text='Its 5...'",
+            "drawtext=text='a. . b'",
+            "concat\\:a.wav|b.wav",
+            "concatenate a|/b",
+            "conc\\'at:a.wav|b.wav\\'",
+            "a..,b",
+            "drawtext=text='Loading...',null",
+            "drawtext=text='Wait... , then go'",
+            "[0:v]crop=10:10[a];[a]null[b]",
+            "pan=stereo|c0=c0|c1=c1",
+            "select='gt(scene\\,0.4)'",
+        ] {
+            for o in every_option() {
+                assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
+            }
+        }
+    }
+
+    /// A word full of dots and quoting is read in time linear in its length.
+    #[test]
+    fn a_long_word_of_split_dots_is_read_in_linear_time() {
+        let coder = opts(false, true, false);
+        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:"] {
+            for (start, end) in [("", ""), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
+                let word = format!("{start}{}{end}", unit.repeat((ARGV_BYTES_MOST - start.len() - end.len()) / unit.len()));
+                let started = std::time::Instant::now();
+                let _ = (escapes_with(&word, coder), escapes_non_path_value(&word, coder));
+                assert!(started.elapsed() < std::time::Duration::from_secs(10), "{unit:?} after {start:?}: {:?}", started.elapsed());
             }
         }
     }

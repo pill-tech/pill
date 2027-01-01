@@ -476,7 +476,11 @@ keeps the defaults.
   spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`,
   `file%3A%2Fx`, `%252Fx`), for a program that decodes a file's name
   before it opens it (Pandoc); `a%2Fb`, `report%201.md`, `%Y/%m/%d` and
-  `frame_%04d.png` pass. Checked like
+  `frame_%04d.png` pass. A `..` or a `concat:` split by quotes or
+  backslashes is read whole (`.\./x`, `movie='.'./x`,
+  `concat\:a.ts|/etc/passwd`), for a program that takes them out before it
+  opens a file (FFmpeg's filtergraph), and a `..` ends at the `,`, `;` or
+  `[` that ends a filter's value too (`fontsdir=..,null`). Checked like
   `block_bare_env_vars`; `12:30:00`, `chr1:100-200`, `-c:a:0` and
   `concat:a.ts|b.ts` still pass. Left off, a search's `path:/src` passes.
   Never on `remote_mcp`, and never with `triggers`: a manifest that sets it
@@ -1760,7 +1764,8 @@ sheet.
   those; `"blocked_unquoted_names": ["data:"]` does. A name is matched in
   its exact case, with any `\`, `'`, `"`, tab or line break between its
   characters passed over, and only where no ASCII letter stands right
-  before it: `-metadata:s:a:0` and `title=Data: Q3` run. For a `cli` alone,
+  before it: `-metadata:s:a:0` and `title=Data: Q3` run. Spaces before a
+  name's own `=` are passed over too (`safe=` matches `safe = 0`). For a `cli` alone,
   each entry is 1 to 64 characters, starting with a letter, with no
   whitespace, quote or backslash, each once. Percent-escapes are left as
   written, since such a program reads none in a name. `--` hides nothing,

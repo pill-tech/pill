@@ -41,7 +41,9 @@
 //!   too, and a filtergraph reads `d\ata:` as `data:`, so no list of
 //!   spellings holds it. `blocked_unquoted_names: ["data:", "graph_file",
 //!   "format_opts"]` matches each past its quoting and never inside a
-//!   longer name (`-metadata:s:a:0`).
+//!   longer name (`-metadata:s:a:0`). `safe=` is there for the `movie`
+//!   filters' ninth unnamed option, which is `format_opts` with no name, and
+//!   `concatf:` opens every line of a list file with no `safe` check to block.
 //!
 //! Text a call pipes in reaches more readers than any argument rule can
 //! list (`mvg:-`, `msl:-`, `-script fd:0`, Tesseract's image list,
@@ -119,7 +121,7 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
     let ffmpeg = shipped("ffmpeg");
     assert_eq!(ffmpeg.runtime.blocked_arg_substrings, v(&["-/", "graph_file", ";base64,", "data:,", "data\\:"]));
     assert_eq!(ffmpeg.runtime.blocked_arg_prefixes, v(&["'data:", "\"data:"]));
-    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts"]));
+    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts", "safe=", "concatf:"]));
     holds(
         "ffmpeg",
         &[
@@ -165,6 +167,19 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-f", "lavfi", "-i", "amovie=l.txt:format_name=concat:format_opts=safe=0", "out.wav"],
             &["-f", "lavfi", "-i", "amovie=l.txt:format_name=concat:form\\at_opts=s\\afe=0", "out.wav"],
             &["-f", "lavfi", "-i", "movie=l.txt:form'at_op'ts=gr\\aph_file=g.txt", "out.wav"],
+            // The same options by place, the ninth, with no name at all: the
+            // first three turned the list check off on 9.1.
+            &["-f", "lavfi", "-i", "amovie=l.txt:concat:-1:0:a:1:0:0:safe\\\\=0", "out.wav"],
+            &["-f", "lavfi", "-i", "amovie=l.txt:concat:-1:0:a:1:0:0:safe \\\\= 0", "out.wav"],
+            &["-f", "lavfi", "-i", "amovie=l.txt:concat:-1:0:a:1:0:0:sa\\\\fe\\\\=0", "out.wav"],
+            &["-i", "in.mp4", "-filter_complex", "[0:v]null[a];movie=l.txt:concat:-1:0:v:1:0:0:'safe\\=0'[b]", "out.mp4"],
+            // A list file `concatf:` opens with no `safe` check: the first
+            // two opened a host file it named on 9.1.
+            &["-i", "concatf:abs.txt", "out.wav"],
+            &["-f", "lavfi", "-i", "amovie=concatf\\\\:abs.txt", "out.wav"],
+            &["-f", "lavfi", "-i", "amovie=conc\\'atf:abs.txt\\'", "out.wav"],
+            &["-f", "lavfi", "-i", "amovie=conc'atf'\\:abs.txt", "out.wav"],
+            &["-i", "cache:concatf:abs.txt", "out.wav"],
             // The older `data\:` rule's cost: any case, plain text too.
             &["-i", "in.mp4", "-vf", "drawtext=text='Data\\: 5':x=10", "out.mp4"],
         ],
@@ -179,6 +194,9 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-f", "lavfi", "-graph", "anullsrc", "-i", "x", "out.wav"],
             &["-i", "in.mp4", "-map_metadata:s:a", "0:s:a", "-metadata:s:v:0", "title=Main", "out.mp4"],
             &["-i", "in.mp4", "-vf", "metadata=mode=print,drawtext=text='Data 5':x=10", "out.mp4"],
+            &["-i", "safe.mp4", "-metadata", "title=Safe = yes", "-vf", "drawtext=text='safe and sound'", "out.mp4"],
+            &["-f", "lavfi", "-i", "movie=in.mp4:mp4:0:0", "out.mp4"],
+            &["-i", "concat:a.ts|b.ts", "-c", "copy", "out.mp4"],
             &["-f", "lavfi", "-i", "movie=in.mp4:format_name=mp4:stream_index=0", "-c:d", "copy", "-map", "0:d?", "out.mp4"],
         ],
     );

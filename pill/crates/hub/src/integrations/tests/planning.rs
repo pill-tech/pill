@@ -287,13 +287,14 @@ fn a_proxied_qpdf_call_reads_no_job_from_stdin() {
 }
 
 /// `#96164` P1-1, P2-2: FFmpeg's plan refuses a `data:` address and the
-/// `movie` filter's `format_opts` however they are quoted, and sends the
-/// node the same names; the word itself is never said.
+/// `movie` filter's `format_opts` however they are quoted, `safe=` given to
+/// it by place and a `concatf:` list (`itm_01MB6DWZZB9XKX0A8EXA1T39V0`) with
+/// them, and sends the node the same names; the word itself is never said.
 #[test]
 fn an_ffmpeg_plan_refuses_a_quoted_data_address_and_carries_the_names() {
     let catalog = bundled();
     let ffmpeg = catalog.get("ffmpeg").unwrap();
-    for word in ["data:a/b;b,U0VDUkVU", "amovie=d\\ata\\:a/b\\;b\\,U0VDUkVU", "amovie=x:form\\at_opts=safe=0,U0VDUkVU"] {
+    for word in ["data:a/b;b,U0VDUkVU", "amovie=d\\ata\\:a/b\\;b\\,U0VDUkVU", "amovie=x:form\\at_opts=safe=0,U0VDUkVU", "amovie=x:concat:-1:0:a:1:0:0:safe \\\\=0,U0VDUkVU", "concatf:U0VDUkVU", "amovie=conc\\'atf:U0VDUkVU\\'"] {
         let why = plan_run_for_tier(ffmpeg, "default", CapabilityTier::Standard, &v(&["-i", word])).unwrap_err();
         assert!(why.contains("never takes an argument naming") && !why.contains("U0VDUkVU"), "{word}: {why}");
     }
