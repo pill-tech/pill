@@ -3069,8 +3069,10 @@ impl Store {
     /// acknowledged and that are kept only to send again to a hub put back
     /// to an earlier copy of its record (their actions' input and output
     /// with them; the hub's own copy is redacted, and a hub put back finds
-    /// a gap, as it does past [`SPOOL_ACKED_KEEP`]), and the harness
-    /// sessions its slots name (purged with their files). Pieces the hub
+    /// a gap, as it does past [`SPOOL_ACKED_KEEP`]), the harness
+    /// sessions its slots name (purged with their files), and what its next
+    /// turn was owed of ended background work ([`Store::note_ended_work`]:
+    /// command lines, of a session now gone). Pieces the hub
     /// has not acknowledged stay: they are the hub's to have, and redact.
     /// How many pieces went.
     pub fn forget_retained(&self, thread: &ThreadId) -> anyhow::Result<usize> {
@@ -3078,6 +3080,7 @@ impl Store {
         let tx = db.transaction()?;
         let pieces = tx.execute("DELETE FROM spool WHERE thread = ?1 AND acked_at IS NOT NULL", [thread.as_str()])?;
         tx.execute("UPDATE thread_harness_sessions SET session_id = NULL WHERE thread_id = ?1 AND session_id IS NOT NULL", [thread.as_str()])?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
         tx.commit()?;
         Ok(pieces)
     }

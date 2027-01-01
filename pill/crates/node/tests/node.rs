@@ -4736,6 +4736,59 @@ async fn commands_a_stop_cuts_are_told_to_the_threads_next_turn_once() {
     node.stop();
 }
 
+/// The node stopped while a turn ran whose harness also held a command in
+/// the background: the turn is cut and the command told in the transcript,
+/// and the same turn, asked for again by the hub (the same message, which the
+/// transcript shows already), is told what was cut, once; the turn after it
+/// is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_stop_cuts_is_told_of_the_command_cut_with_it_when_asked_again() {
+    let scratch = Scratch::new("stop-cuts-turn-and-command");
+    let log = scratch.dir.join("prompts.jsonl");
+    let logged = ("ZERON_MOCK_PROMPT_LOG", log.to_str().unwrap());
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[logged, ("ZERON_MOCK_LONG_TOOL", "1"), ("ZERON_MOCK_TOOL_SECS", "600")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Deploys as it works", STAND_IN).await;
+    let text = "Start the deploy and go on";
+    let first = hub.start_turn(&thread, text).await;
+    hub.wait("the turn's own command, running", SOON, |seen| foreground_runs(seen, &thread).then_some(())).await;
+    hub.wait("running, a command left in the background", SOON, |seen| (said_background(seen, &thread) == Some((LiveState::Running, false, true))).then_some(())).await;
+
+    // From here the stand-in leaves nothing running.
+    node.stop();
+    node.start_again(&[logged]);
+    hub.hellos(2, SOON).await;
+    assert_eq!(hub.turns_ended(&thread, 1, SOON).await, [TurnOutcome::Interrupted], "the stop cut the turn");
+    let said = hub
+        .wait("the cut command, told", SOON, |seen| {
+            seen.list(&thread).iter().find_map(|piece| match &piece.entry {
+                Some(EntryBody::Note { text, .. }) if text.starts_with("Background work was interrupted when the node stopped") => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .await;
+    assert!(said.contains("did not finish") && said.contains("\n> - sleep 600"), "{said}");
+
+    let notice = "The Pill node this thread runs on stopped (the node was stopped on its machine)";
+    hub.start_turn_again(&thread, &first, text).await;
+    assert_eq!(hub.turns_ended(&thread, 2, SOON).await, [TurnOutcome::Interrupted, TurnOutcome::Completed]);
+    let prompts_of = |text: &str| -> Vec<String> { runs_logged(&log).iter().filter_map(|run| run["prompt"].as_str()).filter(|prompt| prompt.ends_with(text)).map(str::to_owned).collect() };
+    let prompts = prompts_of(text);
+    assert_eq!(prompts.len(), 2, "the cut run and the one asked again: {prompts:?}");
+    assert!(!prompts[0].contains(notice), "{}", prompts[0]);
+    assert_eq!(prompts[1].matches(notice).count(), 1, "told once: {}", prompts[1]);
+    assert!(prompts[1].contains("unfinished") && prompts[1].contains("\n> - mock-long-bg · sleep 600\n"), "{}", prompts[1]);
+    assert_eq!(message_texts(&hub.seen(|seen| seen.list(&thread).to_vec())), [text], "the message is in the list once, as it was sent");
+
+    hub.start_turn(&thread, "And then?").await;
+    hub.turns_ended(&thread, 3, SOON).await;
+    let after = prompts_of("And then?");
+    assert!(after.len() == 1 && !after[0].contains(notice), "told again: {after:?}");
+    hub.seen(|seen| assert!(seen.faults.is_empty(), "{:?}", seen.faults));
+    node.stop();
+}
+
 /// A rotation asked while the harness holds live work (a background agent
 /// between turns): nothing is ended and nothing rotates. The turn goes into
 /// the old session, told no brief, with no divider, and the node says it

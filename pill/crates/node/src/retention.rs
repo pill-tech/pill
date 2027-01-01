@@ -4913,8 +4913,9 @@ impl Backoff {
 /// input and output summary in it, which the engine would otherwise replay
 /// into the fresh session), the pictures stored for its chats
 /// ([`purge_thread_images`]), the same copy and journal of each other chat
-/// it ran in (a slot's; one it has left goes whole), and the pieces the hub
-/// acknowledged that the node keeps to send again
+/// it ran in (a slot's; one it has left goes whole), the pieces the hub
+/// acknowledged that the node keeps to send again, and the note of ended
+/// background work its next turn was owed
 /// ([`Store::forget_retained`]). Its row, its
 /// folder and its worktree stay, and so does its chat's row in the engine,
 /// without the start of its last message ([`Host::forget_message_preview`]):
@@ -4941,7 +4942,8 @@ pub fn purge_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> P
 /// resume (what they used read first), the pictures stored for its chats and
 /// all that is kept of the others it ran in ([`purge_thread_images`]), then
 /// the engine's own copy of its conversation, the harnesses' own logs that may hold its prompts ([`purge_harness_logs`]),
-/// and the pieces the hub acknowledged that the node keeps to send again. What
+/// and the pieces the hub acknowledged that the node keeps to send again, with
+/// the note of ended background work its next turn was owed. What
 /// it swept, and how many pieces.
 fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept, usize) {
     let store = host.store();
@@ -4993,7 +4995,7 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
     }
     purge_harness_logs(host.data(), Config::from_env().active_grace, SystemTime::now(), &mut swept, &process_running);
     let pieces = store.forget_retained(thread).unwrap_or_else(|err| {
-        tracing::warn!(%thread, error = %err, "the pieces kept to send again could not be let go of for a retention purge");
+        tracing::warn!(%thread, error = %err, "the pieces kept to send again, and its note of ended background work, could not be let go of for a retention purge");
         0
     });
     (swept, pieces)

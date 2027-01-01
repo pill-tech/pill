@@ -1098,7 +1098,7 @@ impl Engine {
             work.push(pill_proto::wire::DrainedTask { id: "agents".into(), label: format!("{} background agent(s)", session.running_subagents) });
         }
         if work.is_empty() && self.holds_work(chat) {
-            work.push(pill_proto::wire::DrainedTask { id: "background".into(), label: "background work".into() });
+            work.push(crate::handoff::unnamed_work());
         }
         work
     }

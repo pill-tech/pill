@@ -2792,6 +2792,8 @@ const INTERRUPTED_LISTED: usize = 12;
 
 /// What a thread is told of the background work a stop of its node cut:
 /// why it stopped, and what was running (each one line, quoted as data).
+/// Work that may have finished ([`crate::handoff::may_have_finished`]) is not
+/// said to be unfinished.
 pub fn interrupted_background_note(tasks: &[pill_proto::wire::DrainedTask], why: &str) -> String {
     let line = |text: &str, most: usize| {
         let text = text.replace(['\n', '\r'], " ");
@@ -2802,10 +2804,9 @@ pub fn interrupted_background_note(tasks: &[pill_proto::wire::DrainedTask], why:
         }
     };
     let why = line(why, 200);
-    let mut out = match why.is_empty() {
-        true => "Background work was interrupted when the node stopped; it did not finish and does not resume by itself.".to_owned(),
-        false => format!("Background work was interrupted when the node stopped ({why}); it did not finish and does not resume by itself."),
-    };
+    let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+    let end = if crate::handoff::may_have_finished(tasks) { "may have finished just before, and" } else { "did not finish and" };
+    let mut out = format!("Background work was interrupted when the node stopped{why}; it {end} does not resume by itself.");
     if tasks.is_empty() {
         return out;
     }
@@ -2843,7 +2844,12 @@ mod tests {
         assert!(note.starts_with("Background work was interrupted when the node stopped;"), "{note}");
         assert_eq!(note.lines().count(), 1 + 12 + 1, "{note}");
         assert!(note.ends_with("> - and 3 more"), "{note}");
+        assert!(note.contains("; it did not finish and does not resume by itself."), "{note}");
         assert!(!interrupted_background_note(&[], "x").contains('>'));
+        for tasks in [vec![], vec![crate::handoff::unnamed_work()]] {
+            let note = interrupted_background_note(&tasks, "x");
+            assert!(note.starts_with("Background work was interrupted when the node stopped (x); it may have finished just before, and does not resume by itself."), "{note}");
+        }
     }
 
     /// HC-M1 Step 4 (P2-1): the sweep lets go of a forgotten thread's API

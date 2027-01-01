@@ -1776,9 +1776,10 @@ fn spooled(fake: &Fake, thread: &ThreadId) -> Vec<i64> {
 /// harness sessions (usage read first, under the gate a follower takes as
 /// it starts), its journal, the engine's copy of its conversation, the
 /// pieces the hub holds that the node keeps to send again (never one the
-/// hub still waits for) and the sessions its slots name, and keeps its
+/// hub still waits for), the sessions its slots name and the note of ended
+/// background work its next turn was owed, and keeps its
 /// row, its folder and its chat's row; a session another thread went on
-/// from stays, and so does another thread's spool. Again, it takes nothing
+/// from stays, and so do another thread's spool and note. Again, it takes nothing
 /// more and fails nothing.
 #[test]
 fn an_idle_threads_retention_purge_takes_its_sessions_and_journal_and_keeps_the_thread() {
@@ -1811,9 +1812,14 @@ fn an_idle_threads_retention_purge_takes_its_sessions_and_journal_and_keeps_the_
         checkpoint: crate::store::SlotCheckpoint::default(),
     };
     fake.store.set_harness_session(&row.thread, &slot).unwrap();
+    for thread in [&row.thread, &other.thread] {
+        fake.store.note_ended_work(thread, "> - b1 · ./deploy.sh dev").unwrap();
+    }
     fake.must_exist_at_flush = vec![file.clone()];
     fake.gate_held_at_flush = true;
     assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    assert_eq!(fake.store.ended_work(&row.thread).unwrap(), None, "the command lines its next turn was owed go");
+    assert!(fake.store.ended_work(&other.thread).unwrap().is_some(), "another thread's stay");
     assert!(!file.exists() && !dir.exists(), "its session is gone");
     assert!(!journal.exists(), "and its journal");
     assert!(shared.iter().all(|path| path.exists()), "a session another thread resumes stays");
