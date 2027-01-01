@@ -917,18 +917,22 @@ describe("under a finger", () => {
       await finger.run(end);
       await sleep(100);
       const at = await finger.run(`(() => { const r = document.querySelector(".fpr-merge-b").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-      const tap = async () => {
-        await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
-        await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      // Each tap says when it was made, as a real one does: a slow machine handles them late, never further apart.
+      const tap = async (ms) => {
+        await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }], timestamp: ms / 1000 });
+        await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: ms / 1000 });
       };
       const tall = await finger.run(`document.querySelector(".fpr-bar").offsetHeight`);
-      await finger.run(`(window.__taps = [], addEventListener("click", (e) => window.__taps.push(e.target.closest("button")?.className ?? ""), true), true)`);
-      await tap();
+      await finger.run(`(window.__taps = [], window.__tapsAt = [], addEventListener("click", (e) => (window.__taps.push(e.target.closest("button")?.className ?? ""), window.__tapsAt.push(e.timeStamp)), true), true)`);
+      const first = Date.now();
+      await tap(first);
       await sleep(gap);
-      await tap();
+      await tap(first + gap);
       await sleep(400);
       const taps = await finger.run("window.__taps");
       assert.equal(taps.length, 2, `both taps landed: ${J(taps)}`);
+      const apart = await finger.run("window.__tapsAt[1] - window.__tapsAt[0]");
+      assert.ok(Math.abs(apart - gap) < 2, `the premise, ${gap} ms apart as the page is told: ${apart}`);
       assert.match(taps[0], /fpr-merge-b/);
       assert.match(taps[1], /fpr-confirm-x/, "Cancel is where Merge was, Confirm never");
       assert.equal(await finger.run(`document.querySelector(".fpr-bar").offsetHeight`), tall, "nothing on the page moved");
