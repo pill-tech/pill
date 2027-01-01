@@ -58,8 +58,8 @@ const IOS = `(() => {
   };
   window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
 })();`;
-/** Software WebGL counts as WebGL here (the capsule), and a page the hub serves unpaired (`?served`). Frames asked for are counted, and those still to come (`__due`). */
-const PAGE = `(() => {
+/** Frames asked for are counted, and those still to come (`__due`). In every page here, as `still` and `picture` read both. */
+const FRAMES = `(() => {
   const next = window.requestAnimationFrame.bind(window), drop = window.cancelAnimationFrame.bind(window);
   window.__frames = 0;
   window.__due = new Set();
@@ -69,6 +69,9 @@ const PAGE = `(() => {
     return window.__due.add(id), id;
   };
   window.cancelAnimationFrame = (id) => (window.__due.delete(id), drop(id));
+})();`;
+/** Software WebGL counts as WebGL here (the capsule), and a page the hub serves unpaired (`?served`). */
+const PAGE = `${FRAMES}(() => {
   for (const C of [HTMLCanvasElement, OffscreenCanvas]) {
     const own = C.prototype.getContext;
     C.prototype.getContext = function (kind, asked) { return own.call(this, kind, kind === "webgl2" ? { ...asked, failIfMajorPerformanceCaveat: false } : asked); };
@@ -219,7 +222,7 @@ async function picture(app, name, { last, flat, fits } = {}) {
   const m = { looks, ...(await app.run(MEASURE)) };
   // At rest it asks for no frame: a phone left on this page spends nothing on it.
   // (Not the drawn camera's page, which is never at rest.)
-  m.idleFrames = m.scan ? 0 : await app.run(`new Promise((r) => { const was = window.__frames ?? 0; setTimeout(() => r((window.__frames ?? 0) - was), 1000); })`);
+  m.idleFrames = m.scan ? 0 : await app.run(`new Promise((r) => { const was = window.__frames; setTimeout(() => r(window.__frames - was), 1000); })`);
   const audit = await app.run(AUDIT_EXPR).catch((e) => [{ rule: "audit", detail: String(e).slice(0, 200) }]);
   const bad = !!(m.scan?.wrong.length || m.small.length || m.wide.length || m.overFoot || m.overWords || m.dots || (!dist && m.apart !== null && m.apart < 12) || (!dist && fits && m.scrolls) || (!dist && m.idleFrames) || audit.length);
   if (bad) faults++;
@@ -290,7 +293,7 @@ if (!dist) {
     const app = await gate(width, height);
     try {
       // A hub that is not there, for `?lost`: every ask fails.
-      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `if (new URLSearchParams(location.search).has("lost")) window.fetch = () => Promise.reject(new TypeError("Failed to fetch"));` });
+      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${FRAMES}if (new URLSearchParams(location.search).has("lost")) window.fetch = () => Promise.reject(new TypeError("Failed to fetch"));` });
       await app.send("Emulation.setUserAgentOverride", { userAgent: touch ? ua : WINDOWS });
       await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: touch });
       if (touch) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "hover", value: "none" }] });
