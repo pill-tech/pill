@@ -521,3 +521,9 @@ Personal details stay listed:
 CodeDeploy's commands are `deploy ...` in the CLI: `codedeploy` is its service model's name and no command.
 
 The permission set is the second line: `ReadOnlyAccess` or `ViewOnlyAccess` holds the sign-in itself to reading.
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, the three files above (`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `BOTO_CONFIG`) among them. A `credential_process` left in one of those, a `!` alias in `~/.aws/cli/alias` or a service model in `~/.aws/models` would be used by the next `aws` run on the machine itself, where nothing confines it. On macOS those last two are under the owner's real home, which such a call can't write.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/aws-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: the access key and the IAM Identity Center sign-in are in the node's secrets, not in the profile's folder. Removing the profile deletes its part of it too.

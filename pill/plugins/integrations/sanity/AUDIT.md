@@ -84,3 +84,9 @@ The key keeps its keystore name, variable and page. It gains the sheet's own wor
 ## Windows (2027-01-01)
 
 Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `sanity --version` and, with a made-up token, `sanity whoami` ran on the machine itself. Held in an AppContainer with no network, `whoami` said so and ended. **Triggers** (`poll`) run held in an AppContainer on the PC that keeps the integration too, and need the network: on Windows that takes the one-time administrator setup (`pill-node setup-windows-confinement`), without which each poll is refused. No trigger was run there.
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, `HOME` among them on Linux and Windows. Node looks for a module it can't find elsewhere in `$HOME/.node_modules`, so a package left there by such a call could be loaded by the next run on the machine itself, where nothing confines it. On macOS `HOME` is the owner's real home, which such a call can't write.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/sanity-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: the token is in the node's secrets, not in the profile's folder. Removing the profile deletes its part of it too.

@@ -307,7 +307,7 @@ The node's `smoke_proxied_saas_clis_through_the_real_proxy` installed the pinned
 
 ### Residual
 
-User-defined aliases an owner already stored (`gh alias`, expanded before the command is parsed) pass pill's word matcher; creating one (`alias set`, `alias import`) is blocked, so a caller can only use what the owner made. `gh api` stays open as a raw passthrough bounded by the token's own scopes and the grant's tier (`POST /user/keys` and runner registration tokens included); over `http://` the token would cross the proxy in the clear (a port-80 credential-header guard is a follow-up).
+User-defined aliases an owner already stored (`gh alias`, expanded before the command is parsed) pass pill's word matcher; creating one (`alias set`, `alias import`) is blocked, so a caller can only use what the owner made, and since 2027-01-01 a call from elsewhere finds none of them (see the end). `gh api` stays open as a raw passthrough bounded by the token's own scopes and the grant's tier (`POST /user/keys` and runner registration tokens included); over `http://` the token would cross the proxy in the clear (a port-80 credential-header guard is a follow-up).
 
 ## Filters and templates from elsewhere (`runtime.non_path_flags`, 2026-12-20)
 
@@ -423,3 +423,11 @@ Checked on the pinned program with a made-up token and `--verbose`, which prints
   (`-q.files`): write the value as its own word (`-q .files`).
 - **Reach.** A Read-only GET reads anything the token may, private repositories, hooks and key lists included. A profile
   signed in with narrower scopes is what narrows that.
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, `GH_CONFIG_DIR` and `XDG_DATA_HOME` among them. An alias starting with `!` in `config.yml` runs in a shell, and an extension in `$XDG_DATA_HOME/gh/extensions` is a program: left by such a call, either would run at the next `gh` on the machine itself, where nothing confines it, with the token in its environment.
+
+The call is given a copy of `hosts.yml` alone, and the node reads the token it hands over as `GH_TOKEN` from that copy. gh never renews that token (`--no-expiring`, above), so nothing a call does to its copy is missed: the copy is never brought back. The profile's `config.yml`, aliases and extensions are not brought, and what a call from elsewhere sets (`gh config set`) ends with it.
+
+The node's first start that does this leaves each profile's `hosts.yml` where it is, as it is, and moves everything else in the profiles' folder to `integrations/set-aside/github-<id>` in its data, and never deletes that; folders with nothing in them are deleted. Nobody signs in again, but for a profile whose sign-in was not a plain file: a link, a hard link or a folder in the sign-in's place is never taken for it and is moved with the rest; and on macOS and Linux, where a file in the profile can't be moved or a folder in it holds more than 65,536 names, the whole profile is moved, and the node's log says to sign in to it again. What the sign-in file says is not checked: it can name an account, never a program to run. Removing the profile deletes its part of it too. Set again the preferences and aliases you need, on the machine itself.

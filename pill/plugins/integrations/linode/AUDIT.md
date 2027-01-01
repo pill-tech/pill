@@ -61,3 +61,9 @@ Package `0.1.1`. Since `5c3f39dad4` the hub keeps one SSH key per project on the
 
 - **Key.** `linodes create --authorized_keys '<hub_ssh_public_key>'`: nothing is registered on the account, so teardown never had a key to delete and is unchanged.
 - **Attach** names `integration_id linode`, `ssh.host <ipv4>`, `ssh.user root`, no key. No command added or removed.
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, the file `LINODE_CLI_CONFIG` names among them. What such a call left in that file (a custom alias, or a plugin: a Python module `linode-cli` imports) would be used by the next run on the machine itself, where nothing confines it. The commands that write either are blocked; this holds whatever else writes there.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/linode-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: the token is in the node's secrets, not in the profile's folder. Removing the profile deletes its part of it too.

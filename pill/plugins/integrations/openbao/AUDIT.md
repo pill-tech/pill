@@ -129,3 +129,9 @@ Left out:
 - `audit list` (`-detailed` prints each device's options), `debug` and `monitor` (server logs and captures, `debug` to a file), `policy fmt` (rewrites a file) and `ssh`.
 
 **`-wrap-ttl` is blocked at Read-only.** `list -wrap-ttl=5m` makes the server mint a new token to hold the answer. `-header=x-vault-wrap-ttl=5m` did the same; `-header` is blocked at every level (see Blocked flags).
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, `HOME` among them, on macOS too (`profiles.isolate_home`). A program named as `token_helper` in `$HOME/.bao` is run by the next `bao` that is given no token, and a `$HOME/.vault-token` is the token it acts with: left by such a call, either would have been used on the machine itself, where nothing confines it.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/openbao-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: what signs the profile in is in the node's secrets, not in the profile's folder. Removing the profile deletes its part of it too.

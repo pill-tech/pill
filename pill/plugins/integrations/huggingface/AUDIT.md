@@ -30,6 +30,7 @@
   [below](#read-only-commands-runtimetier_subcommandsread_only-2026-12-31).
 - **Profiles.** `xdg_env` plus `HF_HOME` per profile, so each profile has
   its own stored token and cache. The token reaches `hf` only as `HF_TOKEN`.
+  A call from elsewhere has an empty cache of its own: see the end.
 - **Revoking and printing tokens.** `hf auth revoke` and `hf auth token` are
   blocked at every level: see
   [below](#blocked-token-commands-runtimeblocked_subcommands-2026-12-29).
@@ -457,3 +458,11 @@ Check too, for [the token in a plain environment](#the-token-in-a-plain-environm
 ## Sign-in sheet (2026-12-14)
 
 The key keeps its keystore name, variable and page. It gains the sign-in sheet's own wording where the vendor provides it: the vendor's name for the key, the step title and where to look on the page (`create_label`, `create_note`), and the vendor's own permission names per level (`permissions`).
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, `HF_HOME` among them. An extension is a program `hf` runs by its name, from what its `manifest.json` says (`executable_path`): left in the profile by such a call, it would run on the machine itself, where nothing confines it, with the profile's token.
+
+So such a call finds no model or dataset the machine has downloaded, and what it downloads goes with the run: it is fetched again each time. The machine's own runs keep their cache as before.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/huggingface-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: the token is in the node's secrets, not in the profile's folder. The cache of downloads and the extensions are moved with it, once: the machine's own runs fetch and install again what they need. The old folder may be large; delete it once nothing in it is missed. Removing the profile deletes its part of it too.

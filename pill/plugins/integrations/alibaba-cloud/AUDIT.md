@@ -251,3 +251,9 @@ And on any command, as extra defence: `--auto-plugin-install` and `--auto-plugin
 `-e` is refused inside any one-dash word at Read-only, and so are `-i`, `-k` and `-t` after `oss`.
 
 Still open: `--<Parameter>-FILE <path>` reads a file on the machine into a parameter, so its content goes to Alibaba Cloud in the request. From elsewhere, paths outside the call's own folder are refused (above).
+
+## A call from elsewhere keeps nothing in the profile (2027-01-01)
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run, `HOME` among them on Linux and Windows. aliyun runs the plugins it finds in `$HOME/.aliyun`, so one left there by such a call would run at the next call on the machine itself, where nothing confines it. On macOS `HOME` is the owner's real home, which such a call can't write. So the state named under Known gaps (telemetry preference, plugin and update caches) is no longer shared between a call from elsewhere and the machine's own runs.
+
+The node's first start that does this moves the profiles' folder, where any file is in it, to `integrations/set-aside/alibaba-cloud-<id>` in its data, and never deletes that; one with nothing in it but empty folders is deleted. Nobody signs in again: the AccessKey is in the node's secrets, not in the profile's folder. Removing the profile deletes its part of it too.

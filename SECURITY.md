@@ -1127,37 +1127,50 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   of the caller's may name a path outside its folder.
 - **The profile's folder, kept from it.** A tool run later on the machine itself, where nothing
   confines it, may load code, settings or templates from its profile's folder. So a call from
-  elsewhere of a CLI that has no sign-in and needs nothing an earlier call left there gets empty
-  folders of its own in place of it, its temporary one too, all gone with the call. What its manifest
-  points it at in the profile (`extra_dir_envs`, `file_envs`, `config_dir_env`, a config flag) is in
-  those, laid out the same; it is refused if its manifest would still lead it to the profile's or have
-  a file written there for it. There are 53: actionlint, Adeu, Agent Browser, auto-editor, Beancount,
-  Betterleaks, Bruno, CadQuery, CiteURL, Conftest, Cosign, diff-pdf, Docker, DuckDB, Excalidraw,
-  FFmpeg, Foundry, glTF Transform, Helm, hledger, ImageMagick, Jupyter, KiCad, kubectl, Lean,
-  Lighthouse, marimo, MediaInfo, Mustang, NCBI Datasets, NotesMD, OCRmyPDF, OPA, OpenColorIO,
-  Opengrep, OpenTimelineIO, OpenTofu, Pandoc, pdfcpu, Playwright, qpdf, Quarto, samtools, ScanCode,
-  SeqKit, Squawk, Tailscale, Tesseract, VHS, whisper.cpp, WordPress, YARA-X and zizmor. Two are given
-  a copy of what you set up in the profile, never a program and never copied back: Cosign its registry
-  sign-ins (`config.json`), and pdfcpu its settings, fonts and certificates (up to 64 MiB). Each is a
-  plain file of the profile's own: a link on the way or in its place, a hard link, or a folder where a
-  file belongs refuses the call. What earlier calls could have left
-  in such a folder is moved out of every run's way once, as the node first starts with the tool on
-  this list (and again once an update that did it is past its trial): whole, to
-  `integrations/set-aside/<tool>-<id>` in the node's data, where no run looks. So this machine's own
-  runs of it start once from an empty profile too: add Helm's repositories and Docker's contexts
-  again, sign in to Cosign's registries again and, but on macOS, where they are not in the profile,
-  install Playwright's browsers and add NotesMD's vaults again. Only one with no file in it, nothing
-  but the folders every run makes, is deleted. Any other is not, as you may have kept something there
-  (DuckDB's persistent secrets, Quarto's publishing accounts, an hledger journal, a credential
-  plugin's sign-in under that home folder): take back only what you know you made, and delete the
-  rest. Removing the profile deletes its part of it too. Jupyter's is deleted instead, and what will
-  not be deleted is moved to `integrations/left-behind`. Agent Browser's stays.
+  elsewhere of a CLI that needs nothing an earlier call left there, and that has no sign-in or one
+  its calls never write anew, gets empty folders of its own in place of it, its temporary one too,
+  all gone with the call. What its manifest points it at in the profile (`extra_dir_envs`,
+  `file_envs`, `config_dir_env`, a config flag) is in those, laid out the same; a file Pill writes
+  for it before each run (Figma Code Connect's `home/.env`) is written there too, and it is refused
+  if its manifest would still lead it to the profile's. There are 64: actionlint, Adeu, Agent
+  Browser, Alibaba Cloud, auto-editor, AWS, Beancount, Betterleaks, Bruno, CadQuery, CiteURL,
+  Conftest, Cosign, diff-pdf, Docker, DuckDB, Excalidraw, FFmpeg, Figma Code Connect, Foundry,
+  GitHub, glTF Transform, Helm, Heroku, hledger, Hugging Face, ImageMagick, Jupyter, KiCad, kubectl,
+  Lean, Lighthouse, Linode, marimo, MediaInfo, Mustang, NCBI Datasets, Netlify, NotesMD, OCRmyPDF,
+  OPA, OpenBao, OpenColorIO, Opengrep, OpenTimelineIO, OpenTofu, Pandoc, pdfcpu, Playwright, qpdf,
+  Quarto, Resend, samtools, Sanity, ScanCode, SeqKit, Squawk, Tailscale, Tesseract, VHS,
+  whisper.cpp, WordPress, YARA-X and zizmor. Most with a sign-in have it in the node's own secrets,
+  outside that folder. Five are given a copy of what you set up in the profile, never a program and
+  never copied back: Cosign its registry sign-ins (`config.json`), pdfcpu its settings, fonts and
+  certificates (up to 64 MiB), and GitHub, Heroku and Netlify the file they are signed in by
+  (GitHub's `hosts.yml`, Heroku's netrc and account name, Netlify's `config.json`), which none of
+  their calls renews. So what a call from elsewhere sets in one (`gh config set`) ends with it. Each
+  is a plain file of the profile's own: a link on the way or in its place, a hard link, or a folder
+  where a file belongs refuses the call. What earlier calls could have left in such a folder is
+  moved out of every run's way once, as the node first starts with the tool on this list (and again
+  once an update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in
+  the node's data, where no run looks. Of GitHub's, Heroku's and Netlify's the file they are signed
+  in by stays, if it is a plain one, as it was: what it says is not checked, but it can name no
+  program to run. All else is moved, gh's aliases and extensions and Heroku's plugins among it.
+  Where something in such a profile can't be moved, or a folder holds more than 65,536 names (macOS
+  and Linux), all of it is, and you sign in to it again. So this machine's own runs of it start once
+  from an empty profile too: add Helm's repositories and Docker's contexts again, sign in to
+  Cosign's registries again, let Hugging Face download its models again and, but on macOS, where
+  they are not in the profile, install Playwright's browsers and add NotesMD's vaults again. Only
+  one with no file in it, nothing but the folders every run makes, is deleted. Any other is not, as
+  you may have kept something there (DuckDB's persistent secrets, Quarto's publishing accounts, an
+  hledger journal, a credential plugin's sign-in under that home folder): take back only what you
+  know you made, and delete the rest. Removing the profile deletes its part of it too. Jupyter's is
+  deleted instead, and what will not be deleted is moved to `integrations/left-behind`. Agent
+  Browser's stays.
 - **What still shares it.** Every other CLI's call from elsewhere may write in its profile's folder:
-  those with a sign-in, which is kept there, and those with downloads or state their calls share
-  (Trivy's databases, Tectonic's TeX packages, MLflow's store, the law libraries' caches and the
-  like). A program, plugin or setting such a call managed to leave there could be used by a later run
-  on the machine itself. What holds it back is that the call runs only the tool's own program, with
-  the words Pill checks. To close it for one of these, turn off "Other machines and sandboxes" on its
+  those whose calls renew a sign-in kept there (GitLab, Azure, Shopify, Vercel and Cloudflare),
+  others with a sign-in or an account of theirs that are still to be moved (Google Cloud,
+  DigitalOcean, Railway and the like), and those with downloads or state their calls share (Trivy's
+  databases, Tectonic's TeX packages, MLflow's store, the law libraries' caches and the like). A
+  program, plugin or setting such a call managed to leave there could be used by a later run on the
+  machine itself. What holds it back is that the call runs only the tool's own program, with the
+  words Pill checks. To close it for one of these, turn off "Other machines and sandboxes" on its
   connection.
 - **Git's global config.** No run, from elsewhere or not, reads or writes yours, or one kept in its
   profile's folder: each has an empty one of its own (`GIT_CONFIG_GLOBAL`), gone when it ends. It is

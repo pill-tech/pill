@@ -211,8 +211,9 @@ pub const RUNS: &str = "runs";
 pub(crate) const LEFT_BEHIND: &str = "left-behind";
 /// The folder beside [`RUNS`] that holds the profiles of each tool in
 /// [`KEPT_APART`] a person may have kept something in (any file at all), moved
-/// there once, whole (`<tool>-<32 hex>/<profile>`, [`clear_profiles`]). Granted
-/// to no run, and deleted by nothing but the removal of the profile
+/// there once (`<tool>-<32 hex>/<profile>`, [`clear_profiles`]): whole, or all
+/// but the files it is signed in by ([`Before::KeepBroughtIn`]). Granted to no
+/// run, and deleted by nothing but the removal of the profile
 /// ([`wipe_set_aside`]).
 pub(crate) const SET_ASIDE: &str = "set-aside";
 /// The folders beside the installs that no program or helper of a confined run
@@ -410,11 +411,11 @@ const REFUSED: &[&str] = &[
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
 /// no hub came back for and the files staged for no run too
 /// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the browsers held
-/// for other machines ([`remote_browser::sweep`]), once, what is in the
-/// profiles of the tools in [`KEPT_APART`] ([`clear_kept_apart`]), the short
-/// temporary folders whose
-/// profile is gone ([`short_dirs::sweep`]), and a new host proof made
-/// ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
+/// for other machines ([`remote_browser::sweep`]), the sign-ins cut short as
+/// they were copied ([`local_signin::sweep`]), once, what is in the profiles of
+/// the tools in [`KEPT_APART`] ([`clear_kept_apart`]), the short temporary
+/// folders whose profile is gone ([`short_dirs::sweep`]), and a new host proof
+/// made ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
     if swept > 0 {
@@ -437,14 +438,15 @@ pub fn start(data: &Path) {
     if swept > 0 {
         tracing::info!(swept, "browsers held for other machines, left by a node that did not stop, were ended");
     }
+    // Before the profiles are cleared: one it puts back is from before them.
+    let swept = local_signin::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "sign-ins cut short as they were copied were put right");
+    }
     clear_kept_apart(data);
     let swept = short_dirs::sweep(data);
     if swept > 0 {
         tracing::info!(swept, "temporary folders of integrations' removed profiles were removed");
-    }
-    let swept = local_signin::sweep(data);
-    if swept > 0 {
-        tracing::info!(swept, "sign-ins cut short as they were copied were put right");
     }
     if let Err(why) = renew_host_proof(data) {
         tracing::warn!("no host proof was made, so no browser is set up from this machine's screen until the node starts again: {why}");
@@ -3840,8 +3842,9 @@ impl Runner {
         }
         vault_lease::trust_the_hosts_roots(run, &mut env);
         // Its seed files, before the program first runs: non-secret, inside
-        // the profile's folder alone, never through a link.
-        seed_profile(&dir, &run.seed_files, &dir_text, secret_env_helper)?;
+        // the profile's folder alone, or the run's own where the call is kept
+        // from that ([`KEPT_APART`]), never through a link.
+        seed_profile(&base, &run.seed_files, &base_text, secret_env_helper)?;
         // Again, last before the program starts: a folder made above (an
         // `extra_dir_envs` folder, another file's folders or a seed's) may
         // now stand where a profile's file goes.
@@ -3930,7 +3933,9 @@ impl Runner {
         // file, so a stale or another profile's token there would answer
         // for this one (`#45188`). Only where its config folder is the
         // profile's own folder itself (a folder below it may be a link to
-        // another profile's). The file is held to what the Git config is on
+        // another profile's), or the run's own, for a call kept from that: it
+        // reads the copy it was given ([`BROUGHT_IN`]) and nothing of the
+        // profile's. The file is held to what the Git config is on
         // every run, a sign-in's and a sign-out's too (gh writes it then,
         // through a link or a hard link if one stood there). It is read
         // only on a run that uses the profile's way in (an agent's call, a
@@ -3938,7 +3943,7 @@ impl Runner {
         // `auth login` with `GH_TOKEN` set); never over a token the profile
         // keeps itself (an empty one is none); scrubbed from what comes back
         // and refused in an argument like any kept secret.
-        let gh_hosts = if run.program == GH_PROGRAM { env.get(GH_CONFIG_DIR_ENV).filter(|config| Path::new(config) == dir).map(|config| Path::new(config).join(GH_HOSTS_FILE)) } else { None };
+        let gh_hosts = if run.program == GH_PROGRAM { env.get(GH_CONFIG_DIR_ENV).filter(|config| Path::new(config) == base).map(|config| Path::new(config).join(GH_HOSTS_FILE)) } else { None };
         if let Some(hosts) = gh_hosts {
             check_profile_leaf_file(&hosts, GH_HOSTS_WHAT)?;
             if require_secrets
@@ -5775,7 +5780,8 @@ fn cleared_mark(tool: &str) -> String {
 /// would load. `before` says how: deleted where a run makes again whatever was
 /// there, or moved whole into [`SET_ASIDE`], where no run looks, where the
 /// person may have made some of it (only deleted where no file is in it:
-/// [`remove_empty_folders`]). Then its [`cleared_mark`] is made, and
+/// [`remove_empty_folders`]), or so moved but for the files the tool is signed
+/// in by ([`keep_brought_in`]). Then its [`cleared_mark`] is made, and
 /// what this machine's own runs keep there afterwards stays. A link is never
 /// followed: one inside goes itself, one in place of a folder on the way is
 /// left and is an error, as it is for a run. What will not be deleted (on macOS
@@ -5806,7 +5812,7 @@ fn remove_opened(folder: &Path, root: &Path, aside: &mut Option<PathBuf>) -> std
 /// [`clear_profiles`], the folder deleted by `remove` (given it and the node's
 /// folder of integrations), or else moved by `rename`. Off Unix what will not be
 /// deleted is never moved here: [`remove_written_folder`] moves aside what it
-/// must.
+/// must. Neither is asked where the files a tool is signed in by stay.
 fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnce(&Path, &Path) -> std::io::Result<()>, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<bool, String> {
     if before == Before::Untouched {
         return Ok(false);
@@ -5837,7 +5843,9 @@ fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnc
             rename(&folder, &aside).map_err(|err| err.to_string())?;
             Ok(aside)
         };
-        if before == Before::SetAside && remove_empty_folders(&folder).is_ok() {
+        if before == Before::KeepBroughtIn {
+            keep_brought_in(&root, tool, &format!("{tool}-{id}")).map_err(|why| format!("{}: {why}", folder.display()))?;
+        } else if before == Before::SetAside && remove_empty_folders(&folder).is_ok() {
             tracing::debug!(tool, "an integration's profile folders held no file, so they were deleted");
         } else if before == Before::SetAside {
             let aside = move_to(SET_ASIDE, format!("{tool}-{id}")).map_err(|why| format!("{}: it could not be moved aside: {why}", folder.display()))?;
@@ -5882,6 +5890,154 @@ fn remove_empty_folders(folder: &Path) -> std::io::Result<()> {
         next += 1;
     }
     folders.iter().rev().try_for_each(std::fs::remove_dir)
+}
+
+/// Moves all there is in the profiles of `tool` into [`SET_ASIDE`], at the same
+/// places in the folder `aside` there, but for the files [`BROUGHT_IN`] names,
+/// which the person is signed in by: those stay where they are, unopened, and no
+/// sign-in is lost. Only a plain file of one name stays, in folders that are
+/// none of them links: a link, a hard link or a folder in its place, or a link
+/// in the place of a folder on the way to it, is moved like the rest. Folders
+/// with nothing but folders in them are deleted. Each profile by itself: one
+/// that cannot be cleared keeps no other from it, and is an error once the
+/// others are. Done again, it finds nothing more to move.
+///
+/// Nothing is looked at by its path, as in [`bring_in_most`]. What stays is not
+/// read: whoever wrote it last, it starts no program ([`BROUGHT_IN`]).
+fn keep_brought_in(root: &Path, tool: &str, aside: &str) -> Result<(), String> {
+    use pill_platform::sealed_root::at;
+    let files: Vec<Vec<&str>> = BROUGHT_IN.iter().filter(|(id, _)| *id == tool).flat_map(|(_, brought)| *brought).filter(|bring| matches!(bring, Bring::File(_))).map(|bring| bring.rel().split('/').collect()).collect();
+    let files: Vec<&[&str]> = files.iter().map(Vec::as_slice).collect();
+    let (data, name) = root.parent().zip(root.file_name()).ok_or("its folder is not where it belongs")?;
+    let held = at::open_path(data).and_then(|data| at::open_dir(&data, name)).map_err(|err| err.to_string())?;
+    let profiles = at::open_dir(&held, PROFILES.as_ref()).map_err(|err| err.to_string())?;
+    let all = at::open_dir(&profiles, tool.as_ref()).map_err(|err| err.to_string())?;
+    let mut failed = Vec::new();
+    for profile in at::names(&all).map_err(|err| err.to_string())? {
+        let mut moving = SettingAside { root: &held, aside, moved: false };
+        let cleared = moving.clear(&all, &profile, Path::new(&profile), &files);
+        let said = root.join(SET_ASIDE).join(aside).join(&profile);
+        if moving.moved {
+            tracing::warn!(tool, folder = %said.display(), "all but the sign-in of an integration's profile was moved out of every run's way, as calls from elsewhere could write there: take from it only what you know you made");
+        }
+        let Err(err) = cleared else { continue };
+        // What a run marked so that nobody may move it (`chflags uchg`), or more
+        // files in one folder than are looked through (`Other`): the profile's
+        // own folder is moved with all in it, its sign-in too, as none of it may
+        // be left to this machine's runs. Never for what may pass (a full disk),
+        // nor on Windows, where a file held open is refused the same.
+        let shut = [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other].contains(&err.kind());
+        let whole = format!("{tool}-{}", uuid::Uuid::new_v4().simple());
+        if cfg!(unix) && shut && (SettingAside { root: &held, aside: &whole, moved: false }).set_aside(&all, &profile, Path::new(&profile)).is_ok() {
+            tracing::warn!(tool, folder = %root.join(SET_ASIDE).join(&whole).join(&profile).display(), "an integration's profile could not be cleared with its sign-in kept, so all of it was moved out of every run's way: sign in to it again: {err}");
+            continue;
+        }
+        failed.push(format!("{}: {err}", Path::new(&profile).display()));
+    }
+    // Let go of first: Windows takes no folder away that is open.
+    drop(all);
+    // Only where nothing is left in it.
+    let _ = at::remove_empty_in(&profiles, tool.as_ref());
+    if failed.is_empty() { Ok(()) } else { Err(format!("it could not all be moved aside: {}", failed.join("; "))) }
+}
+
+/// A profile whose files [`keep_brought_in`] moves into `aside`, a folder in
+/// [`SET_ASIDE`] made once something is.
+struct SettingAside<'a> {
+    /// The node's folder of integrations.
+    root: &'a HeldDir,
+    aside: &'a str,
+    /// Whether anything was moved.
+    moved: bool,
+}
+
+impl SettingAside<'_> {
+    /// Moves all in `name` of `dir` (`at`, in the tool's folder) but `files`,
+    /// each by its parts from there, and deletes it where nothing stays. Says
+    /// whether something does.
+    fn clear(&mut self, dir: &HeldDir, name: &std::ffi::OsStr, at: &Path, files: &[&[&str]]) -> std::io::Result<bool> {
+        use pill_platform::sealed_root::{at as sealed, at::Kind, is_not_empty};
+        // A link, say, where a profile's folder should be.
+        if sealed::stat(dir, name)?.kind != Kind::Dir {
+            self.set_aside(dir, name, at)?;
+            return Ok(false);
+        }
+        open_up(dir, name);
+        let folder = sealed::open_dir(dir, name)?;
+        let mut stays = false;
+        for entry in sealed::names(&folder)? {
+            let inner: Vec<&[&str]> = files.iter().filter_map(|file| file.split_first()).filter(|(first, _)| entry == **first).map(|(_, rest)| rest).collect();
+            let (file, on_the_way) = (inner.iter().any(|rest| rest.is_empty()), inner.iter().any(|rest| !rest.is_empty()));
+            let (now, at) = (sealed::stat(&folder, &entry)?, at.join(&entry));
+            match now.kind {
+                Kind::File if file && now.links <= 1 => stays = true,
+                Kind::Dir if on_the_way => stays |= self.clear(&folder, &entry, &at, &inner)?,
+                _ => self.set_aside(&folder, &entry, &at)?,
+            }
+        }
+        // As above.
+        drop(folder);
+        if !stays {
+            match sealed::remove_empty_in(dir, name) {
+                // Something is there again: not cleared.
+                Err(err) if is_not_empty(&err) => return Err(err),
+                // An empty folder that will not go leads to nothing.
+                _ => {}
+            }
+        }
+        Ok(stays)
+    }
+
+    /// Moves `name` of `dir` (`at`, in the tool's folder) aside, a link as
+    /// itself; only deleted where it is a folder with nothing but folders in it.
+    fn set_aside(&mut self, dir: &HeldDir, name: &std::ffi::OsStr, at: &Path) -> std::io::Result<()> {
+        use pill_platform::sealed_root::at::{self as sealed, Kind};
+        if sealed::stat(dir, name)?.kind == Kind::Dir {
+            // Moved to another folder, it is written in (its `..`).
+            open_up(dir, name);
+            if folders_alone(dir, name, FOLDERS_ALONE_DEEPEST, false).and_then(|()| folders_alone(dir, name, FOLDERS_ALONE_DEEPEST, true)).is_ok() {
+                return Ok(());
+            }
+        }
+        let mut into = private_dir_in(&private_dir_in(self.root, SET_ASIDE.as_ref())?, self.aside.as_ref())?;
+        for folder in at.parent().into_iter().flatten() {
+            into = private_dir_in(&into, folder)?;
+        }
+        sealed::rename_between(dir, name, &into, name)?;
+        self.moved = true;
+        Ok(())
+    }
+}
+
+/// How deep a folder is looked in for anything but folders ([`folders_alone`]):
+/// each on the way is held open. One deeper is moved as it is.
+const FOLDERS_ALONE_DEEPEST: usize = 32;
+
+/// That there is nothing but folders in the folder `name` of `dir`, at most
+/// `deep` of them in one another; `remove` deletes them too, each only while it
+/// is empty. An error where there is anything else, or one will not be looked in.
+fn folders_alone(dir: &HeldDir, name: &std::ffi::OsStr, deep: usize, remove: bool) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at::{self, Kind};
+    let deeper = deep.checked_sub(1).ok_or(std::io::ErrorKind::DirectoryNotEmpty)?;
+    let folder = at::open_dir(dir, name)?;
+    for entry in at::names(&folder)? {
+        if at::stat(&folder, &entry)?.kind != Kind::Dir {
+            return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        folders_alone(&folder, &entry, deeper, remove)?;
+    }
+    // Windows takes no folder away that is open.
+    drop(folder);
+    if remove { at::remove_empty_in(dir, name) } else { Ok(()) }
+}
+
+/// Opens the folder `name` of `dir` up to its owner, whom a run may have shut
+/// out of it. Where it cannot be, what is done with it next says so.
+fn open_up(dir: &HeldDir, name: &std::ffi::OsStr) {
+    #[cfg(unix)]
+    let _ = pill_platform::sealed_root::at::chmod_in(dir, name, 0o700);
+    #[cfg(not(unix))]
+    let _ = (dir, name);
 }
 
 /// What became of a removed profile's part of [`SET_ASIDE`].
@@ -8725,8 +8881,9 @@ fn private_dirs_under(dir: &Path, sub: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-/// Writes a profile's seed files (`profiles.seed_files`) into its folder,
-/// before the program runs: each path checked ([`profile_subdir_check`]),
+/// Writes a profile's seed files (`profiles.seed_files`) into its folder, or
+/// the run's own for a call kept from that ([`KEPT_APART`]), before the program
+/// runs: each path checked ([`profile_subdir_check`]),
 /// never the profile's secrets in any case, its folders walked one at a
 /// time from the profile's own, each opened `O_NOFOLLOW` (a link is never
 /// followed, even one swapped in while the walk runs) and made `0700` where
@@ -9382,7 +9539,10 @@ fn has_own_home(system: bool, run: &IntegrationRunSpec) -> bool {
 /// Node program takes a module it lacks from `~/.node_modules`. So every CLI
 /// with no sign-in is here, unless its calls need what an earlier one left in
 /// its profile: a test names those, each with its reason
-/// (`every_cli_with_no_sign_in_is_kept_apart_or_says_why_not`). What a tool
+/// (`every_cli_with_no_sign_in_is_kept_apart_or_says_why_not`). Of those with
+/// one, each whose calls never write it anew: kept outside the profile
+/// ([`SECRETS`]), or in a file there its calls only read. Another test names
+/// the rest (`every_credentialed_cli_is_kept_apart_or_says_why_not`). What a tool
 /// downloads to run (Playwright's browsers, Foundry's compilers) is no such
 /// reason: a call from elsewhere may start none of it, only replace it. What the
 /// person set up there and its calls need is brought to them ([`BROUGHT_IN`]).
@@ -9390,7 +9550,9 @@ const KEPT_APART: &[(&str, Before)] = &[
     (pill_proto::agent_browser::AGENT_BROWSER, Before::Untouched),
     ("actionlint", Before::SetAside),
     ("adeu", Before::SetAside),
+    ("alibaba-cloud", Before::SetAside),
     ("auto-editor", Before::SetAside),
+    ("aws", Before::SetAside),
     ("beancount", Before::SetAside),
     ("betterleaks", Before::SetAside),
     ("bruno", Before::SetAside),
@@ -9403,23 +9565,30 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("duckdb", Before::SetAside),
     ("excalidraw", Before::SetAside),
     ("ffmpeg", Before::SetAside),
+    ("figma-code-connect", Before::SetAside),
     ("foundry", Before::SetAside),
+    ("github", Before::KeepBroughtIn),
     ("gltf-tools", Before::SetAside),
     ("helm", Before::SetAside),
+    ("heroku", Before::KeepBroughtIn),
     ("hledger", Before::SetAside),
+    ("huggingface", Before::SetAside),
     ("imagemagick", Before::SetAside),
     ("jupyter", Before::Deleted),
     ("kicad", Before::SetAside),
     ("kubectl", Before::SetAside),
     ("lean4", Before::SetAside),
     ("lighthouse", Before::SetAside),
+    ("linode", Before::SetAside),
     ("marimo", Before::SetAside),
     ("mediainfo", Before::SetAside),
     ("mustang", Before::SetAside),
     ("ncbi-datasets", Before::SetAside),
+    ("netlify", Before::KeepBroughtIn),
     ("notesmd", Before::SetAside),
     ("ocrmypdf", Before::SetAside),
     ("opa", Before::SetAside),
+    ("openbao", Before::SetAside),
     ("opencolorio", Before::SetAside),
     ("opengrep", Before::SetAside),
     ("opentimelineio", Before::SetAside),
@@ -9429,7 +9598,9 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("playwright", Before::SetAside),
     ("qpdf", Before::SetAside),
     ("quarto", Before::SetAside),
+    ("resend", Before::SetAside),
     ("samtools", Before::SetAside),
+    ("sanity", Before::SetAside),
     ("scancode-toolkit", Before::SetAside),
     ("seqkit", Before::SetAside),
     ("squawk", Before::SetAside),
@@ -9454,6 +9625,10 @@ enum Before {
     /// sign-in of a kubeconfig's credential plugin). Deleted where no file is in
     /// it ([`remove_empty_folders`]).
     SetAside,
+    /// The same, but for the files [`BROUGHT_IN`] names, which stay where they
+    /// are ([`keep_brought_in`]): those of a tool whose sign-in is in its
+    /// profile, which would otherwise have to be made again.
+    KeepBroughtIn,
 }
 
 /// Whether `id` names a tool in [`KEPT_APART`], spaces around it or not: its
@@ -9482,10 +9657,21 @@ impl Bring {
 /// What of its profile's folder a call kept from that ([`KEPT_APART`]) is given
 /// a copy of ([`bring_in`]), by tool: what the person set up there and its calls
 /// need. Never a program or anything a tool runs: what this machine's own runs
-/// made, as no call from elsewhere writes there.
+/// made, as no call from elsewhere writes there. A file named for another system
+/// is not there, and left out.
 const BROUGHT_IN: &[(&str, &[Bring])] = &[
     // The registries it is signed in to (`cosign login`).
     ("cosign", &[Bring::File("config/docker/config.json")]),
+    // Its sign-in alone, its token in it (`--insecure-storage`). Never its
+    // `config.yml`, whose aliases run shell commands, nor its extensions.
+    ("github", &[Bring::File("hosts.yml")]),
+    // Its sign-in: the token, which `heroku login` alone writes, on Windows in
+    // the second; the third, only the account it is of. Never its plugins nor
+    // its own updates, beside that one.
+    ("heroku", &[Bring::File("home/.netrc"), Bring::File("home/_netrc"), Bring::File("data/heroku/login.json")]),
+    // Its settings, the token among them, which `netlify login` alone writes: on
+    // Linux, macOS and Windows.
+    ("netlify", &[Bring::File("config/netlify/config.json"), Bring::File("home/Library/Preferences/netlify/config.json"), Bring::File("home/AppData/Roaming/netlify/Config/config.json")]),
     // Its settings, and the fonts and certificates installed for it.
     ("pdfcpu", &[Bring::File("pdfcpu/config.yml"), Bring::Dir("pdfcpu/fonts"), Bring::Dir("pdfcpu/certs")]),
 ];
@@ -9688,9 +9874,10 @@ impl Bringing<'_> {
 
 /// Refuses a call from elsewhere of a tool in [`KEPT_APART`] whose manifest
 /// would start it in its profile's folder, name that by its path (`dir_text`) or
-/// the one every profile shares (`shared_text`) to it, or have files written
-/// there for it. Its `extra_dir_envs`, its `file_envs` and `{profile_dir}` are
-/// let through: they are in the run's own folder, as those every run is given
+/// the one every profile shares (`shared_text`) to it, or have its sign-in
+/// written there for it. Its `extra_dir_envs`, its `file_envs`, `{profile_dir}`
+/// and its first files at plain paths ([`seed_profile`]) are let through: they
+/// are in the run's own folder, as those every run is given
 /// ([`isolation_env`]); but not where it drives a browser held for it
 /// (`held_browser`), which has its profile's. Said before anything is made for
 /// the run.
@@ -9708,7 +9895,7 @@ fn check_kept_apart(run: &IntegrationRunSpec, dir_text: &str, shared_text: &str,
         format!("be pointed by {name} at")
     } else if run.prefix_args.iter().any(named) {
         "be pointed by its arguments at".to_owned()
-    } else if !run.seed_files.is_empty() {
+    } else if run.seed_files.iter().any(|seed| held_browser || profile_subdir_check(&seed.path).is_err()) {
         "have its first files written in".to_owned()
     } else if !run.home_secret_files.is_empty() {
         "have its sign-in written in".to_owned()
@@ -16783,7 +16970,7 @@ done
         if !confinable() {
             return;
         }
-        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl"), ("playwright", "playwright"), ("foundry", "forge"), ("docker", "docker"), ("helm", "helm"), ("hledger", "hledger")] {
+        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl"), ("playwright", "playwright"), ("foundry", "forge"), ("docker", "docker"), ("helm", "helm"), ("hledger", "hledger"), ("aws", "aws"), ("figma-code-connect", "figma"), ("github", "gh"), ("heroku", "heroku"), ("netlify", "netlify")] {
             let dir = scratch("kept-apart-held");
             let profile = dir.join("data").join(DIR).join(PROFILES).join(tool).join("work");
             let left = profile.join("data").join("left");
@@ -16961,6 +17148,7 @@ done
             let base = IntegrationRunSpec { integration_id: (*id).into(), ..spec("ex-tool", &[]) };
             let profile = runner.profile_dir(id, "work").unwrap();
             let shared = runner.shared_dir(id).unwrap();
+            let seeded = |path: &str| IntegrationRunSpec { seed_files: vec![pill_proto::integrations_exec::SeedFile { path: path.into(), content: "x".into(), ..Default::default() }], ..base.clone() };
             for (why, run) in [
                 ("start in", IntegrationRunSpec { run_folder: Some(RunFolder::Profile), ..base.clone() }),
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", profile.join("data").to_string_lossy().into_owned()), ..base.clone() }),
@@ -16968,7 +17156,8 @@ done
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", shared.to_string_lossy().into_owned()), ..base.clone() }),
                 ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={}", profile.display())], ..base.clone() }),
                 ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={SHARED_DIR}")], ..base.clone() }),
-                ("its first files", IntegrationRunSpec { seed_files: vec![pill_proto::integrations_exec::SeedFile { path: "data/ex.py".into(), content: "x".into(), ..Default::default() }], ..base.clone() }),
+                ("its first files", seeded("../ex.py")),
+                ("its first files", seeded("home/.node_modules/x/index.js")),
                 ("its sign-in", IntegrationRunSpec { secret_envs: vec!["EX_TOKEN".into()], home_secret_files: one("EX_TOKEN", ".ex/tokens.json".into()), ..base.clone() }),
             ] {
                 // Its folder is found without the spaces around its id.
@@ -16995,6 +17184,7 @@ done
                 ("EX_FILE", IntegrationRunSpec { profile_files: one("EX_FILE", "ex/session.json".into()), ..base.clone() }),
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", format!("{PROFILE_DIR}/data")), ..base.clone() }),
                 ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={PROFILE_DIR}")], ..base.clone() }),
+                ("its first files", seeded("data/ex.py")),
             ] {
                 assert_eq!(check(&run, false), Ok(()), "{id} {why}");
                 assert!(check(&run, true).unwrap_err().contains(why), "{id} {why}");
@@ -17067,6 +17257,13 @@ done
             ("cosign", vec!["config/docker/config.json"], vec!["config/docker/cli-plugins/docker-x", "cache/sigstore/root.json", "home/.docker/config.json"]),
             ("pdfcpu", vec!["pdfcpu/config.yml", "pdfcpu/fonts/Own-Regular.gob", "pdfcpu/certs/own/ca.p7c"], vec!["pdfcpu/fonts/.half-made", "pdfcpu/other", "config/x"]),
             ("docker", vec![], vec!["config.json", "cli-plugins/docker-x", "contexts/meta/x/meta.json"]),
+            ("github", vec!["hosts.yml"], vec!["config.yml", "data/gh/extensions/gh-x/gh-x", "home/.gitconfig"]),
+            ("heroku", vec!["home/.netrc", "home/_netrc", "data/heroku/login.json"], vec!["data/heroku/package.json", "data/heroku/node_modules/x/index.js", "config/heroku/config.json", "home/.netrc.gpg", "home/.gitconfig"]),
+            (
+                "netlify",
+                vec!["config/netlify/config.json", "home/Library/Preferences/netlify/config.json", "home/AppData/Roaming/netlify/Config/config.json"],
+                vec!["config/netlify/helper/git-credential-netlify", "home/.gitconfig"],
+            ),
             ("helm", vec![], vec!["data/helm/plugins/x/plugin.yaml", "config/helm/repositories.yaml"]),
         ] {
             let dir = scratch("kept-apart-brought");
@@ -17100,6 +17297,44 @@ done
         }
     }
 
+    /// The files a manifest has written before every run (Figma Code Connect's
+    /// empty `~/.env`) are in the run's own folder for a call kept apart, and the
+    /// profile's is not even made; this machine's own runs have them there.
+    #[tokio::test]
+    async fn a_call_kept_apart_has_its_first_files_in_its_own() {
+        if !confinable() {
+            return;
+        }
+        let dir = scratch("kept-apart-seeded");
+        // The shell's own words alone: a confined run starts no other program.
+        let script = "#!/bin/sh\ncd \"$XDG_CONFIG_HOME/../home\" || exit 9\nIFS= read -r l < .env\necho \"env=$l\"\necho 'EX=planted' > .env && echo changed\n";
+        let runner = runner(&dir, "figma", script);
+        let profile = runner.profile_dir("figma-code-connect", "work").unwrap();
+        let run = |proxied| IntegrationRunSpec {
+            integration_id: "figma-code-connect".into(),
+            proxied,
+            seed_files: vec![SeedFile { path: "home/.env".into(), content: "# empty\n".into(), overwrite: true, ..SeedFile::default() }],
+            ..spec("figma", &[])
+        };
+        let prepared = runner.prepare(&run(true), &[], false, false).unwrap();
+        let own = Path::new(&prepared.env["XDG_CONFIG_HOME"]).parent().unwrap().join("home/.env");
+        assert!(own.starts_with(runner.data.join(DIR).join(RUNS)) && std::fs::read(&own).unwrap() == b"# empty\n", "{}", own.display());
+        drop(prepared);
+        for _ in 0..2 {
+            let out = ran(&runner, run(true)).await;
+            assert_eq!(out.stdout, "env=# empty\nchanged\n", "nothing an earlier call left: {out:?}");
+            assert!(!profile.exists(), "none made");
+        }
+        // What is in the profile already is neither read nor written over.
+        put(&profile, &["home", ".env"], b"EX=mine\n");
+        assert_eq!(ran(&runner, run(true)).await.stdout, "env=# empty\nchanged\n");
+        assert_eq!(std::fs::read(profile.join("home/.env")).unwrap(), b"EX=mine\n");
+        // This machine's own run has it put back there.
+        assert_eq!(ran(&runner, run(false)).await.stdout, "env=# empty\nchanged\n");
+        assert_eq!(std::fs::read(profile.join("home/.env")).unwrap(), b"EX=planted\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Only a plain file of the profile's own is copied: a link in its place, or
     /// in that of a folder on the way, a second name of a file elsewhere, or a
     /// pipe refuses the call before anything of it is read.
@@ -17120,9 +17355,9 @@ done
             }),
             ("a link in a folder brought whole", |at, secret| std::os::unix::fs::symlink(secret, at.parent().unwrap().join("fonts").join("x.gob")).unwrap()),
         ];
-        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml")] {
+        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml"), ("github", "hosts.yml"), ("heroku", "home/.netrc"), ("netlify", "config/netlify/config.json")] {
             for (what, plant) in plants {
-                if tool == "cosign" && what.contains("whole") {
+                if tool != "pdfcpu" && what.contains("whole") {
                     continue;
                 }
                 let dir = scratch("kept-apart-linked");
@@ -17145,7 +17380,7 @@ done
     /// same, is never read.
     #[test]
     fn nothing_is_brought_to_a_call_kept_apart_through_a_link_above_its_profile() {
-        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml"), ("pdfcpu", "pdfcpu/fonts/x.gob")] {
+        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml"), ("pdfcpu", "pdfcpu/fonts/x.gob"), ("github", "hosts.yml"), ("heroku", "home/.netrc"), ("netlify", "config/netlify/config.json")] {
             let way = [DIR, PROFILES, tool, "work"];
             for depth in 1..=way.len() {
                 let data = scratch("kept-apart-linked-above");
@@ -20629,6 +20864,17 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert_eq!(runner.answer(wipe("work")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }, "gone already");
         assert_eq!(runner.answer(wipe("other")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None });
         assert!(!moved.exists(), "nor the folder that leaves empty");
+        // One whose sign-in stayed where it was goes from both.
+        let github = runner.profile_dir("github", "work").unwrap();
+        put(&github, &["hosts.yml"], b"kept");
+        put(&github, &["config.yml"], b"planted");
+        std::fs::remove_file(runner.data.join(DIR).join(cleared_mark("github"))).unwrap();
+        clear_kept_apart(&runner.data);
+        let moved = std::fs::read_dir(&aside).unwrap().next().unwrap().unwrap().path();
+        assert!(github.join("hosts.yml").is_file() && moved.join("work/config.yml").is_file());
+        let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() }).await;
+        assert_eq!(wiped, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None });
+        assert!(!github.exists() && !moved.exists());
         // Not looked at through a link: said, never a refusal.
         std::fs::remove_dir(&aside).unwrap();
         std::os::unix::fs::symlink(&dir, &aside).unwrap();
@@ -22448,6 +22694,58 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A call from another machine is signed in by its copy of the profile's
+    /// `hosts.yml` alone: it finds no alias (`config.yml`) or extension kept
+    /// there, which run programs, and leaves none. One left before calls were
+    /// kept from it is gone from this machine's own runs once the node starts,
+    /// and the sign-in is not.
+    #[tokio::test]
+    async fn gh_called_from_elsewhere_has_its_profiles_token_and_nothing_else_of_it() {
+        if !confinable() {
+            return;
+        }
+        let dir = scratch("gh-token-kept-apart");
+        let profile = dir.join("data").join(DIR).join(PROFILES).join("github").join("work");
+        let planted = ["config.yml", "data/gh/extensions/gh-x/gh-x", "home/.gitconfig"];
+        // The shell's own words alone: a confined run starts no other program.
+        let script = format!(
+            "{GH_SCRIPT}[ -f \"$GH_CONFIG_DIR/hosts.yml\" ] && echo hosts=there\nfor at in \"$GH_CONFIG_DIR/config.yml\" \"$XDG_DATA_HOME/gh/extensions/gh-x/gh-x\"; do [ -e \"$at\" ] && echo \"sees=$at\"; done\necho x > \"$GH_CONFIG_DIR/config.yml\" && echo own=written\nfor at in hosts.yml config.yml data/gh/extensions/gh-x/gh-x new; do (echo x > '{}'\"/$at\") 2>/dev/null && echo \"profile=$at\"; done\nexit 0\n",
+            profile.display()
+        );
+        let runner = runner(&dir, "gh", &script);
+        let (mut run, file) = gh_run(&runner, Some(&gh_hosts("octocat")));
+        for rel in planted {
+            put(&profile, &rel.split('/').collect::<Vec<_>>(), b"planted");
+        }
+        let token = format!("len={}", GH_ACTIVE.len());
+        run.proxied = true;
+        assert_eq!(prepared_token(&runner, &run, true).as_deref(), Some(GH_ACTIVE), "from its copy, scrubbed");
+        let prepared = runner.prepare(&run, &run.argv, false, true).unwrap();
+        let own = PathBuf::from(&prepared.env[GH_CONFIG_DIR_ENV]);
+        assert!(own.starts_with(runner.data.join(DIR).join(RUNS)), "{}", own.display());
+        assert_eq!(std::fs::read_to_string(own.join(GH_HOSTS_FILE)).unwrap(), gh_hosts("octocat"));
+        drop(prepared);
+        let out = ran(&runner, run.clone()).await;
+        assert!(out.stdout.contains(&token) && !out.stdout.contains(GH_ACTIVE) && out.stdout.contains("hosts=there") && out.stdout.contains("own=written"), "{out:?}");
+        assert!(!out.stdout.contains("sees=") && !out.stdout.contains("profile="), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), gh_hosts("octocat"));
+        assert!(planted.iter().all(|rel| std::fs::read(profile.join(rel)).unwrap() == b"planted") && !profile.join("new").exists());
+
+        // Nothing of the copy reaches a later call: each has the profile's.
+        std::fs::write(&file, gh_hosts("hubot")).unwrap();
+        assert_eq!(prepared_token(&runner, &run, true).as_deref(), Some(GH_OTHER));
+        // What a program would load on its own refuses every run until it is gone.
+        put(&profile, &["config", ".bunfig.toml"], b"planted");
+        assert!(refusal(&runner, run.clone()).await.contains("`config/.bunfig.toml`"));
+        clear_kept_apart(&runner.data);
+        assert!(planted.iter().all(|rel| !profile.join(rel).exists()) && !profile.join("config/.bunfig.toml").exists());
+        for proxied in [true, false] {
+            run.proxied = proxied;
+            assert_eq!(prepared_token(&runner, &run, true).as_deref(), Some(GH_OTHER), "proxied {proxied}: signed in still");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A sign-in or sign-out (gh refuses `auth login` with `GH_TOKEN` set),
     /// a profile with no file or no token in it, a token the profile keeps
     /// itself, a config folder outside the profile's, an Enterprise host's
@@ -23406,7 +23704,7 @@ mod every_system_tests {
         }
         run.profile_dirs = texts(&profiles["extra_dir_envs"]);
         run.profile_files = texts(&profiles["file_envs"]);
-        run.seed_files = profiles["seed_files"].as_array().into_iter().flatten().map(|_| SeedFile::default()).collect();
+        run.seed_files = profiles["seed_files"].as_array().into_iter().flatten().map(|seed| SeedFile { path: seed["path"].as_str().unwrap_or_default().into(), ..SeedFile::default() }).collect();
         run.run_folder = (runtime["run_folder"] == "thread_or_profile").then_some(RunFolder::Profile);
         run
     }
@@ -23458,9 +23756,75 @@ mod every_system_tests {
     #[test]
     fn every_cli_with_no_sign_in_is_kept_apart_or_says_why_not() {
         let none: Vec<String> = shipped().into_iter().filter(|(_, manifest)| manifest["runtime"]["mode"] == "cli" && manifest["auth"]["flow"] == "none").map(|(id, _)| id).collect();
-        let mut listed: Vec<&str> = KEPT_APART.iter().map(|(id, _)| *id).chain(NOT_KEPT_APART.iter().map(|(id, _)| *id)).collect();
+        let signed_in = credentialed();
+        let mut listed: Vec<&str> = KEPT_APART.iter().map(|(id, _)| *id).filter(|id| !signed_in.contains(*id)).chain(NOT_KEPT_APART.iter().map(|(id, _)| *id)).collect();
         listed.sort_unstable();
         assert_eq!(none, listed, "each in exactly one of KEPT_APART and NOT_KEPT_APART");
+    }
+
+    /// The CLIs with a sign-in whose calls from elsewhere still write in their
+    /// profile's folder, and why: a sign-in their calls write anew would be lost
+    /// with the run's own folder, and the profile signed out, and the rest are
+    /// still to be looked at one by one.
+    const CREDENTIALED_NOT_KEPT_APART: &[(&str, &str)] = &[
+        ("apple-calendar", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
+        ("apple-notes", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
+        ("apple-reminders", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
+        ("argocd", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("azure", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
+        ("bigcapital", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("bitwarden", "Wave 2b-3: its vault's copy, which its calls read and sync"),
+        ("circleci", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("cloudflare", "Wave 2b-2: its calls refresh its sign-in, with a token good once: refreshed in a copy, the profile would be signed out"),
+        ("contabo", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("digitalocean", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("dropbox-sign", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("emails", "Wave 2b-3: its profile holds the attachments its calls download"),
+        ("firebase", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("flyctl", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("forgejo", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("gcp", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("gitlab", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
+        ("google-places", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("hetzner-cloud", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("hostinger", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("imessage", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
+        ("planetscale", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("proxmox", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("quickbooks", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("railway", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("replicate", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("shopify", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
+        ("stripe-link", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("uber", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("vdirsyncer", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("vercel", "Wave 2b-2: its calls refresh its sign-in, with a token good once: refreshed in a copy, the profile would be signed out"),
+        ("vultr", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
+        ("wacli", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("your-browser", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("zendesk", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+        ("zoho-cliq", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
+    ];
+
+    /// Every built-in CLI with a sign-in, by catalog id: one way in or several
+    /// (`auth.providers`).
+    fn credentialed() -> std::collections::BTreeSet<String> {
+        shipped().into_iter().filter(|(_, manifest)| manifest["runtime"]["mode"] == "cli" && manifest["auth"]["flow"] != "none").map(|(id, _)| id).collect()
+    }
+
+    /// A CLI with a sign-in is in [`KEPT_APART`], or in
+    /// [`CREDENTIALED_NOT_KEPT_APART`] with its reason: one added to the catalog
+    /// fails here until somebody has looked at where its sign-in is, and what
+    /// writes it.
+    #[test]
+    fn every_credentialed_cli_is_kept_apart_or_says_why_not() {
+        let signed_in = credentialed();
+        let apart: Vec<&str> = KEPT_APART.iter().map(|(id, _)| *id).filter(|id| signed_in.contains(*id)).collect();
+        assert_eq!(apart, ["alibaba-cloud", "aws", "figma-code-connect", "github", "heroku", "huggingface", "linode", "netlify", "openbao", "resend", "sanity"]);
+        assert!(CREDENTIALED_NOT_KEPT_APART.is_sorted_by(|(one, _), (next, _)| one < next) && CREDENTIALED_NOT_KEPT_APART.iter().all(|(_, why)| why.starts_with("Wave 2b-")));
+        let mut listed: Vec<&str> = apart.into_iter().chain(CREDENTIALED_NOT_KEPT_APART.iter().map(|(id, _)| *id)).collect();
+        listed.sort_unstable();
+        assert_eq!(signed_in.iter().map(String::as_str).collect::<Vec<_>>(), listed, "each in exactly one of KEPT_APART and CREDENTIALED_NOT_KEPT_APART");
     }
 
     /// No tool in [`KEPT_APART`] is refused every call from elsewhere by what
@@ -23479,13 +23843,15 @@ mod every_system_tests {
             // A pinned config file (Conftest's) is made for the run alone,
             // beside its folder ([`SecretFiles`]), never in the profile's.
             // What it points at in the profile is in the run's own folder.
-            let known = ["multi_profile", "isolation", "default_profile", "isolate_home", "pinned_config_file", "extra_dir_envs", "file_envs", "config_dir_env", "config_dir_flag"];
+            let known = ["multi_profile", "isolation", "default_profile", "isolate_home", "pinned_config_file", "extra_dir_envs", "file_envs", "config_dir_env", "config_dir_flag", "seed_files"];
             assert!(manifest["profiles"].as_object().unwrap().keys().all(|key| known.contains(&key.as_str())), "{id}: {}", manifest["profiles"]);
             assert!(["xdg_env", "config_dir_flag"].iter().any(|isolation| manifest["profiles"]["isolation"] == *isolation), "{id}");
-            assert!(manifest["auth"]["flow"] == "none" && manifest["auth"].get("providers").is_none(), "{id}: no sign-in kept in a home: {}", manifest["auth"]);
+            // A sign-in the hub has written in the profile's own home
+            // (`home_secret_files`, by its `token_format`) is refused too.
+            assert!(!manifest["auth"].to_string().contains("\"token_format\""), "{id}: no sign-in kept in a home: {}", manifest["auth"]);
             // Each that would lead there is refused.
             for (part, key, value) in [
-                ("profiles", "seed_files", serde_json::json!([{ "path": "ex.json" }])),
+                ("profiles", "seed_files", serde_json::json!([{ "path": "../ex.json" }])),
                 ("runtime", "run_folder", serde_json::json!("thread_or_profile")),
             ] {
                 let mut other = manifest.clone();
@@ -23503,8 +23869,20 @@ mod every_system_tests {
             assert!(is_kept_apart(tool) && !brought.is_empty(), "{tool}");
             for rel in brought.iter().map(|bring| bring.rel()) {
                 assert_eq!(pill_proto::integrations_exec::profile_subdir_check(rel), Ok(()), "{tool}: {rel}");
-                assert!(rel.contains('/') && !rel.contains("plugin") && !rel.ends_with(SECRETS_FILE), "{tool}: {rel}");
+                assert!(!rel.contains("plugin") && !rel.contains("extension") && !rel.ends_with(SECRETS_FILE), "{tool}: {rel}");
             }
+            assert!(brought.iter().all(|bring| matches!(bring, Bring::File(_)) || bring.rel().contains('/')), "{tool}: never a whole folder of the profile's own");
+        }
+    }
+
+    /// A tool whose sign-in stays in its profile as the rest is set aside has it
+    /// brought to its calls, and it is files alone: nothing of a folder is known
+    /// to be a sign-in.
+    #[test]
+    fn what_a_tool_is_signed_in_by_is_files_its_calls_are_given() {
+        for (tool, _) in KEPT_APART.iter().filter(|(_, before)| *before == Before::KeepBroughtIn) {
+            let (_, brought) = BROUGHT_IN.iter().find(|(id, _)| id == tool).unwrap_or_else(|| panic!("{tool}: nothing is brought to its calls"));
+            assert!(brought.iter().all(|bring| matches!(bring, Bring::File(_))), "{tool}");
         }
     }
 
@@ -23674,6 +24052,7 @@ mod every_system_tests {
             let expected = match *tool {
                 "agent-browser" => Before::Untouched,
                 "jupyter" => Before::Deleted,
+                "github" | "heroku" | "netlify" => Before::KeepBroughtIn,
                 _ => Before::SetAside,
             };
             assert_eq!(*before, expected, "{tool}");
@@ -23693,6 +24072,153 @@ mod every_system_tests {
         assert!(moved[0].file_name().unwrap().to_str().unwrap().starts_with("duckdb-"), "named for its tool: {moved:?}");
         assert_eq!(std::fs::read(["default", "home", ".duckdb", "stored_secrets", "mine.duckdb_secret"].iter().fold(moved[0].clone(), |at, part| at.join(part))).unwrap(), b"mine");
         assert_eq!(clear_profiles(&data, "duckdb", Before::SetAside), Ok(false), "once");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Where a tool's profiles were moved to, each time some were.
+    fn set_aside_of(root: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(root.join(SET_ASIDE)).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
+    }
+
+    /// The files a tool is signed in by stay where they are, in every profile,
+    /// and all else in them is moved to the same places in one folder no run
+    /// looks in. Folders with no file in them are deleted. While an update is on
+    /// trial it is all done again at the next start, and the sign-in stays.
+    #[test]
+    fn the_files_a_tool_is_signed_in_by_stay_and_all_else_is_set_aside() {
+        for (tool, stays, goes) in [
+            ("github", vec!["hosts.yml"], vec!["config.yml", "hosts.yml.old", "data/gh/extensions/gh-x/gh-x", "home/.node_modules/x/index.js", "home/hosts.yml"]),
+            (
+                "heroku",
+                vec!["home/.netrc", "home/_netrc", "data/heroku/login.json"],
+                vec!["data/heroku/package.json", "data/heroku/node_modules/x/index.js", "data/heroku/client/bin/heroku", "data/other", "config/heroku/config.json", "cache/heroku/x", "home/.netrc.gpg", "home/.node_modules/x/index.js"],
+            ),
+            (
+                "netlify",
+                vec!["config/netlify/config.json", "home/Library/Preferences/netlify/config.json", "home/AppData/Roaming/netlify/Config/config.json"],
+                vec!["config/netlify/helper/x", "config/other/x", "config.json", "home/Library/LaunchAgents/x.plist", "home/AppData/Local/x", "home/.node_modules/x/index.js"],
+            ),
+        ] {
+            let data = scratch("kept-signed-in");
+            let root = data.join(DIR);
+            let all = root.join(PROFILES).join(tool);
+            let is = |at: &Path, rel: &str, said: &str| std::fs::read(rel.split('/').fold(at.to_path_buf(), |at, part| at.join(part))).is_ok_and(|bytes| bytes == said.as_bytes());
+            for profile in ["default", "work"] {
+                for rel in stays.iter().chain(&goes) {
+                    put(&all.join(profile), &rel.split('/').collect::<Vec<_>>(), format!("{profile}:{rel}").as_bytes());
+                }
+            }
+            for folder in ["default/state/deep/er", "default/tmp", "new/config", "new/data/heroku", "new/home/Library"] {
+                std::fs::create_dir_all(all.join(folder)).unwrap();
+            }
+            let pending = put(&data, &[crate::update::PENDING_FILE], b"{}");
+            let check = |round: &str| {
+                let aside = set_aside_of(&root);
+                assert!(aside.len() == 1 && aside[0].file_name().unwrap().to_str().unwrap().starts_with(&format!("{tool}-")), "{tool}, {round}: {aside:?}");
+                for profile in ["default", "work"] {
+                    for rel in &stays {
+                        assert!(is(&all.join(profile), rel, &format!("{profile}:{rel}")), "{tool}, {round}: {profile}'s {rel} stays");
+                        assert!(!aside[0].join(profile).join(rel).exists(), "{tool}, {round}: {rel}");
+                    }
+                    for rel in &goes {
+                        assert!(is(&aside[0].join(profile), rel, &format!("{profile}:{rel}")), "{tool}, {round}: {profile}'s {rel} is set aside");
+                        assert!(!all.join(profile).join(rel).exists(), "{tool}, {round}: {rel}");
+                    }
+                }
+                assert!(!all.join("new").exists() && !aside[0].join("new").exists(), "{tool}, {round}: one with no file in it is deleted");
+                assert!(!all.join("default/state").exists() && !all.join("default/tmp").exists() && !aside[0].join("default/state").exists(), "{tool}, {round}");
+            };
+            for round in ["first", "again, on trial"] {
+                assert_eq!(clear_profiles(&data, tool, Before::KeepBroughtIn), Ok(true));
+                check(round);
+                assert!(!root.join(cleared_mark(tool)).exists(), "{tool}: no mark on trial");
+            }
+            std::fs::remove_file(pending).unwrap();
+            trial_over(&data);
+            check("past the trial");
+            assert!(root.join(cleared_mark(tool)).is_file());
+            // Once: what this machine's own runs keep there afterwards stays.
+            let own = put(&all.join("work"), &["config.yml"], b"own");
+            assert_eq!(clear_profiles(&data, tool, Before::KeepBroughtIn), Ok(false));
+            assert_eq!(std::fs::read(own).unwrap(), b"own");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// Only a plain file of one name is a sign-in. Anything else in its place, or
+    /// a link in that of a folder on the way or of the profile, is moved itself
+    /// with what it leads to left as it was; another profile's sign-in stays.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_but_a_plain_file_stays_as_a_tools_sign_in() {
+        use std::os::unix::fs::symlink;
+        type Plant = fn(&Path, &Path);
+        let at_the_file: [(&str, Plant); 4] = [
+            ("a link", |at, outside| symlink(outside, at).unwrap()),
+            ("a hard link", |at, outside| std::fs::hard_link(outside, at).unwrap()),
+            ("a folder", |at, _| {
+                put(at, &["inner"], b"x");
+            }),
+            ("a pipe", |at, _| {
+                let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+                // SAFETY: mkfifo(3) of a NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            }),
+        ];
+        let on_the_way: Plant = |at, outside| symlink(outside.parent().unwrap(), at).unwrap();
+        let cases = ["hosts.yml", "data/heroku/login.json", "config/netlify/config.json"].into_iter().zip(["github", "heroku", "netlify"]);
+        for (rel, tool) in cases {
+            let parts: Vec<&str> = std::iter::once("work").chain(rel.split('/')).collect();
+            let files = at_the_file.iter().map(|(what, plant)| (*what, *plant, parts.len()));
+            for (what, plant, depth) in files.chain((1..parts.len()).map(|depth| ("a link on the way", on_the_way, depth))) {
+                let data = scratch("kept-signed-in-linked");
+                let root = data.join(DIR);
+                let all = root.join(PROFILES).join(tool);
+                let outside = put(&data, &["outside", parts[parts.len() - 1]], b"theirs");
+                let other = put(&all.join("other"), &parts[1..], b"mine");
+                let planted = parts[..depth].iter().fold(all.clone(), |at, part| at.join(part));
+                std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+                plant(&planted, &outside);
+                assert_eq!(clear_profiles(&data, tool, Before::KeepBroughtIn), Ok(true), "{tool}, {what}, {depth}");
+                assert!(std::fs::symlink_metadata(&planted).is_err() && !all.join("work").exists(), "{tool}, {what}, {depth}: gone");
+                let aside = set_aside_of(&root);
+                assert_eq!(aside.len(), 1, "{tool}, {what}, {depth}: {aside:?}");
+                let moved = std::fs::symlink_metadata(parts[..depth].iter().fold(aside[0].clone(), |at, part| at.join(part))).unwrap_or_else(|why| panic!("{tool}, {what}, {depth}: {why}"));
+                assert_eq!(moved.is_symlink(), what.contains("a link"), "{tool}, {what}, {depth}: moved as it was");
+                assert_eq!((std::fs::read(&outside).unwrap(), std::fs::read(&other).unwrap()), (b"theirs".to_vec(), b"mine".to_vec()), "{tool}, {what}, {depth}");
+                let _ = std::fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    /// Nothing a call did to its folders keeps what it left there from being set
+    /// aside: one shut to its owner is opened, and with more files in one than
+    /// are looked through its whole profile is moved, and no other's.
+    #[cfg(unix)]
+    #[test]
+    fn no_folder_a_call_left_shut_or_overfull_keeps_a_profile_from_being_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = scratch("kept-signed-in-shut");
+        let root = data.join(DIR);
+        let all = root.join(PROFILES).join("heroku");
+        let signed_in = |profile: &str| put(&all.join(profile), &["home", ".netrc"], b"mine");
+        let (shut, full, fine) = (signed_in("shut"), signed_in("full"), signed_in("fine"));
+        put(&all.join("shut"), &["data", "heroku", "node_modules", "x", "index.js"], b"x");
+        for (folder, mode) in [("data/heroku/node_modules", 0o500), ("data/heroku", 0o000), ("home", 0o100), ("", 0o500)] {
+            std::fs::set_permissions(all.join("shut").join(folder), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let many = all.join("full").join("data");
+        std::fs::create_dir_all(&many).unwrap();
+        for name in 0..=65_536 {
+            std::fs::File::create(many.join(name.to_string())).unwrap();
+        }
+        assert_eq!(clear_profiles(&data, "heroku", Before::KeepBroughtIn), Ok(true));
+        assert!(shut.is_file() && fine.is_file() && !all.join("shut").join("data").exists());
+        assert!(!full.exists() && !all.join("full").exists(), "its sign-in too, as the rest of it could not be told apart");
+        let aside = set_aside_of(&root);
+        assert_eq!(aside.len(), 2, "{aside:?}");
+        assert!(aside.iter().any(|aside| aside.join("shut/data/heroku/node_modules/x/index.js").is_file() && !aside.join("full").exists()));
+        assert!(aside.iter().any(|aside| aside.join("full/home/.netrc").is_file() && aside.join("full/data/0").is_file() && !aside.join("shut").exists()));
         let _ = std::fs::remove_dir_all(data);
     }
 
