@@ -2710,7 +2710,7 @@ fn members_only_words(command: &str) -> String {
 /// could, naming one would not help, so what to check instead.
 fn harness_needed_words(model: &str, harnesses: &[String]) -> String {
     if harnesses.is_empty() {
-        return format!("no harness runs `{model}` now (check that its account or provider is on and serves it)");
+        return format!("no harness runs `{model}` now (check that a harness is added and set to an account or provider that is on and serves it)");
     }
     format!("name the harness that runs `{model}`; the harnesses that could: {harnesses:?}")
 }
@@ -2838,7 +2838,7 @@ mod tests {
         let some = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: vec!["codex".into(), "opencode".into()] };
         assert_eq!(some.to_string(), r#"name the harness that runs `GPT-6 Sol`; the harnesses that could: ["codex", "opencode"]"#);
         let none = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: Vec::new() };
-        assert_eq!(none.to_string(), "no harness runs `GPT-6 Sol` now (check that its account or provider is on and serves it)");
+        assert_eq!(none.to_string(), "no harness runs `GPT-6 Sol` now (check that a harness is added and set to an account or provider that is on and serves it)");
         for (refused, harnesses) in [(some, serde_json::json!(["codex", "opencode"])), (none, serde_json::json!([]))] {
             let said = serde_json::to_value(&refused).unwrap();
             assert_eq!(said, serde_json::json!({ "why": "harness_needed", "model": "GPT-6 Sol", "harnesses": harnesses }));

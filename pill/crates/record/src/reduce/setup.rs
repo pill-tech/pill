@@ -1093,19 +1093,30 @@ fn would_run(ctx: &Ctx, row: &Model) -> R<Vec<String>> {
 /// serves and no harness has a name for, once added: any but another
 /// maker's than its `family`'s (one its source gives the model aside:
 /// [`fits_family`]), one on an API provider (which runs
-/// only what it serves), and one on a sign-in known not to serve it
-/// ([`pill_proto::api::off_own_sign_in`]).
+/// only what it serves), one on a sign-in known not to serve it
+/// ([`pill_proto::api::off_own_sign_in`]), and one left on what a member
+/// switched off ([`on_switched_off`]).
 fn would_add(ctx: &Ctx, row: &Model, family: Option<&'static str>) -> R<Vec<String>> {
     let known = known_harnesses(ctx)?;
     let (routing, accounts, pill_router) = auth_of(ctx)?;
     let natives = Natives::of(ctx, &routing, &accounts)?;
     let mut would: Vec<String> = known
         .into_iter()
-        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && !on_other_provider(h, row, &routing, &accounts, pill_router.as_ref(), &natives) && !pill_proto::api::off_own_sign_in(h, row, &routing, &accounts, pill_router.as_ref()))
+        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && !on_other_provider(h, row, &routing, &accounts, pill_router.as_ref(), &natives) && !pill_proto::api::off_own_sign_in(h, row, &routing, &accounts, pill_router.as_ref()) && !on_switched_off(h, &routing, &accounts))
         .collect();
     would.sort();
     would.dedup();
     Ok(would)
+}
+
+/// Whether everything `harness` runs on is switched off: adding it would run
+/// nothing until a member turns one back on. One merely not set up yet (no
+/// account, signed out, no provider) is not: adding it is how it gets set
+/// up, so this is narrower than [`pill_proto::api::auth_ready_with`].
+fn on_switched_off(harness: &str, routing: &Routing, accounts: &[Account]) -> bool {
+    let off = |auth: &pill_proto::api::EffectiveAuth| auth.account().or(auth.api()).is_some_and(|name| accounts.iter().any(|a| a.name == name && a.state == AccountState::Off));
+    let sources = pill_proto::api::effective_sources(harness, routing, accounts);
+    !sources.is_empty() && sources.iter().all(off)
 }
 
 /// Whether `harness` may run `row`, of the maker's `family`, by what it is:

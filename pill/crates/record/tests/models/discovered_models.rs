@@ -467,6 +467,50 @@ fn a_harness_on_a_switched_off_provider_is_not_suggested_to_add() {
     assert_eq!(thread_with(&mut w, "kimi", Some("codex")).unwrap_err(), needed(&["claude-code"]));
 }
 
+/// A model added by hand, with no names and no accounts, and harnesses whose
+/// sign-ins have listed nothing yet: one switched off is never the one to
+/// add, while one merely not set up still is.
+#[test]
+fn a_harness_on_a_switched_off_sign_in_is_not_suggested_to_add() {
+    let mut w = World::new();
+    w.harness("codex");
+    w.ok(w.member(), sign_in("Codex", "codex", &[]));
+    w.ok(w.member(), sign_in("Claude", "claude", &[]));
+    model_named(&mut w, "bare", &[]);
+    let suggested = |w: &mut World| match thread_with(w, "bare", Some("codex")).unwrap_err() {
+        Rejected::HarnessNeeded { harnesses, .. } => harnesses,
+        other => panic!("{other}"),
+    };
+    thread_with(&mut w, "bare", Some("codex")).unwrap();
+
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Codex".into() }));
+    let codex_off = suggested(&mut w);
+    assert!(!codex_off.iter().any(|h| h == "codex"), "Codex's sign-in is off: {codex_off:?}");
+    for harness in ["claude-code", "opencode"] {
+        assert!(codex_off.iter().any(|h| h == harness), "{harness} is on, or only not set up: {codex_off:?}");
+    }
+    // Claude Code's goes too once its sign-in is off, and nothing else does.
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Claude".into() }));
+    let both_off = suggested(&mut w);
+    assert_eq!(both_off, codex_off.iter().filter(|h| *h != "claude-code").cloned().collect::<Vec<_>>());
+
+    // OpenCode on several sources is suggested while one of them is on.
+    w.ok(w.member(), sign_in("OpenCode", "opencode", &[]));
+    w.ok(w.member(), api_provider("router", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &["kimi"]));
+    w.ok(
+        w.member(),
+        Command::HarnessSetSources(HarnessSetSources { harness: "opencode".into(), account: true, pill_router: false, providers: vec!["router".into()] }),
+    );
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenCode".into() }));
+    assert!(suggested(&mut w).iter().any(|h| h == "opencode"), "its router is on");
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router".into() }));
+    assert!(!suggested(&mut w).iter().any(|h| h == "opencode"), "both its sources are off");
+
+    w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "Codex".into() }));
+    let made = thread_with(&mut w, "bare", Some("codex")).unwrap();
+    assert_eq!(harness_of(&w, &made).as_deref(), Some("codex"));
+}
+
 fn role_named(name: &str, model: &str) -> RoleCreate {
     RoleCreate {
         stuck_if_silent: None,
