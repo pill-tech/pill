@@ -152,12 +152,15 @@ elif args and args[0] == "mcp":
             # A `slow-<tool>` file: that tool takes until it is gone, every
             # other call refused meanwhile.
             slow, hangs = has("slow-" + name), has("hang-" + name)
-            # Before `ran.log` says it runs: a test may cancel it at once then,
-            # and a call cancelled before it is marked would hang for good.
+            # Before `ran.log` says it runs, for a test goes on at once then: a
+            # call cancelled before it is marked would hang for good, and a
+            # `hang-<tool>` file not taken yet would have a later one hang.
             if agent:
                 running.add(i)
             if hangs or (slow and agent):
                 hung["id"] = i
+            if hangs:
+                os.remove(os.path.join(log, "hang-" + name))
             with open(os.path.join(log, "ran.log"), "a") as f:
                 f.write(name + "\n")
             if slow:
@@ -167,7 +170,6 @@ elif args and args[0] == "mcp":
                 if i in dropped:
                     return
             if hangs:
-                os.remove(os.path.join(log, "hang-" + name))
                 return
             # A `says-<tool>` file has the next call of that tool answered with
             # what it holds, a `result` or an `error` (the file is taken).
@@ -3346,15 +3348,17 @@ async fn an_app_is_named_only_once_the_agent_is_in_it() {
     let named = |runtime: &Arc<CuaRuntime>| locked(&runtime.pip).threads.get(&thread(1)).and_then(|of| of.app.clone());
     settled(&runtime, "apps", json!({ "launch": "Notes" })).await;
     settled(&runtime, "computer", json!({})).await;
+    // Once: the stand-in reads it as it is told of a cancel, which may be after the next
+    // call is begun, and half written it would end the stand-in.
+    std::fs::write(mock.dir.join("log/unwinds"), "0").unwrap();
     for (tool, arguments) in [("apps", json!({ "launch": "Mail" })), ("browser", json!({ "app": "Google Chrome" }))] {
-        std::fs::write(mock.dir.join(format!("log/hang-{tool}")), "").unwrap();
-        std::fs::write(mock.dir.join("log/unwinds"), "0").unwrap();
+        hang(&mock, tool);
         let before = mock.ran(tool);
-        let running = {
-            let runtime = runtime.clone();
-            tokio::spawn(async move { runtime.call(&thread(1), call(tool, arguments)).await })
-        };
-        ran(&mock, tool, before + 1).await;
+        let mut running = begun(&runtime, tool, arguments);
+        tokio::select! {
+            () = ran(&mock, tool, before + 1) => {}
+            said = &mut running => panic!("{tool} was to hang, and was answered: {said:?}"),
+        }
         assert_eq!(named(&runtime).as_deref(), Some("Notes"), "{tool}: the picture is still Notes'");
         running.abort();
         let _ = running.await;
