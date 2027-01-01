@@ -240,18 +240,18 @@ const NAMES = new RegExp(CALLED, "gi");
 const MADE = String.raw`(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter)\b)`;
 /** That, or a name that only looks like it. */
 const MADE_IN = new RegExp(`${CALLED}|(^|[\\s>+~,(])?${MADE}`, "gi");
-/** The same, and the brackets it may be in. */
-const MADE_WITHIN = new RegExp(`${CALLED}|${MADE}|:([-\\w]+)\\(|[()]`, "gi");
+/** The same, and the brackets it may be in: each ends at its own, and any other in it closes nothing (`declared`). */
+const MADE_WITHIN = new RegExp(`${CALLED}|${MADE}|:([-\\w]+)\\(|[()[\\]{}]`, "gi");
 /**
  * A selector that tells what is made in an element by the element: what it matches, or more. In a bracket that matches
  * less for more in it, one not of `WIDENS`, that would be less: what is made in an element is none, and all are not it.
  */
 const madeIn = (own: string): string => {
-  const open: boolean[] = [];
+  const open: [string, boolean][] = [];
   for (const [c, fn] of own.matchAll(MADE_WITHIN)) {
-    if (c === ")") open.pop();
-    else if (c === "(" || fn) open.push(!fn || WIDENS.test(fn));
-    else if (c[0] === ":" && open.includes(false)) return ANY;
+    if (CLOSED[c] || fn) open.push([CLOSED[c] ?? ")", !fn || WIDENS.test(fn)]);
+    else if (c === open.at(-1)?.[0]) open.pop();
+    else if (c[0] === ":" && open.some(([, wide]) => !wide)) return ANY;
   }
   return own.replace(MADE_IN, (c, before?: string) => (/^["\\]/.test(c) ? c : before === undefined ? "" : `${before}*`));
 };
@@ -265,7 +265,7 @@ const foreign = (said: string, spaced: boolean): boolean => {
   return /[^*]\|(?!=)/.test(bare) || (spaced && /:not\(|\sof\s/i.test(bare));
 };
 /** What in a selector stands for others (`&`, `:scope`, and what one that starts with `>` starts from), and what only looks like it: a string, an escape. */
-const STOOD = new RegExp(`"${SAID}"|\\\\[^]|:([-\\w]+)\\(|[()]|&|:scope(?![-\\w\\x80-\\uffff])|(?:^|,)[ \\t\\n\\r\\f]*(?=[>+~])`, "gi");
+const STOOD = new RegExp(`"${SAID}"|\\\\[^]|:([-\\w]+)\\(|[()[\\]{}]|&|:scope(?![-\\w\\x80-\\uffff])|(?:^|,)[ \\t\\n\\r\\f]*(?=[>+~])`, "gi");
 /**
  * A rule's selector as the page is asked for it: `&` as the rule it is in (`under`), `:scope` as what its `@scope` starts
  * from (`scope`), which the page itself would take for its root. What it matches, or more: never less. `start`: it is
@@ -278,14 +278,14 @@ const reached = (said: string, under: string, scope: string, start = false): str
   const times = said.match(/&|:scope|(?:^|,)\s*[>+~]/gi)?.length || (under && !start ? 1 : 0);
   if (times && said.length + times * (Math.max(under.length, scope.length) + 5) > SELECTOR_MOST) throw new Untold();
   let [stands, told] = [false, true];
-  const open: boolean[] = [];
+  const open: [string, boolean][] = [];
   const out = said.replace(STOOD, (c, fn?: string) => {
-    if (c === ")") open.pop();
-    else if (c === "(" || fn) open.push(!fn || WIDENS.test(fn));
+    if (CLOSED[c] || fn) open.push([CLOSED[c] ?? ")", !fn || WIDENS.test(fn)]);
+    else if (c === open.at(-1)?.[0]) open.pop();
     else if (c === "&" || (scope && c[0] === ":")) {
       stands ||= c === "&";
       // All that may be meant is more than what is: less of it is matched by what it is not.
-      if ((scope || its.includes(ANY)) && open.includes(false)) told = false;
+      if ((scope || its.includes(ANY)) && open.some(([, wide]) => !wide)) told = false;
       return `:is(${c === "&" ? its : scope})`;
     } else if (!open.length && /^,?\s*$/.test(c)) return (stands = true), `${c}:is(${its}) `;
     return c;

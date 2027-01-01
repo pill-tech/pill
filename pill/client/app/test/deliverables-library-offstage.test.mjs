@@ -55,6 +55,8 @@ const SHADED = "b{display:block;width:700px;height:400px;margin-top:-399px;";
 /** A sheet's first words: `h` for a page's own names. */
 const NS = '@namespace h "http://www.w3.org/1999/xhtml";';
 const over = (at, grid = "", n = 105) => `<style>p{display:grid;${grid}}b{${at}}</style><p>${"<b></b>".repeat(n)}</p>`;
+/** What Firefox takes for no selector: it drops the rule, and the page is rightly drawn. */
+const CURLY = "p > :not(:is({)))}, b::before))";
 /** Grids of a million lines, or of as many cells for each thing in them, by every way there is to say so: never drawn on the app's own thread. */
 const VAST = {
   "max of a product": lined("grid-row:max(1000 * 1000)"),
@@ -167,7 +169,12 @@ const VAST = {
       "by the first that is not &": "b::before{p > :nth-child(1 of :not(&)){AT}}",
       "by what is made in &": "b{p > :not(:is(&::before)){AT}}",
       "in no other rule": "p > :not(:is(b::before)){AT}",
-    }).flatMap(([name, css]) => [["a line", "grid-row:1000000", 60], ["both ways", "grid-area:1/1/40000/40000", 1]].map(([what, at, n]) => [`${what} for what is not made in an element, ${name}`, `<style>p{display:grid}${css.replace("AT", at)}</style>${own(n)}`])),
+      // A bracket of one kind ends none of another.
+      "past a ) in []": "p > :not(:is([)))], b::before)){AT}",
+      "past a ) in {}": `${CURLY}{AT}`,
+      "by &, past a ) in []": "b::before{p > :not(:is([)))], &)){AT}}",
+      "by where a scope starts, past a ) in []": "@scope (b,div){p > :not(:is([)))], :scope)){AT}}",
+    }).flatMap(([name, css]) => [["a line", "grid-row:1000000", 60], ["both ways", "grid-area:1/1/40000/40000", 1]].map(([what, at, n]) => [`${what} for what is not made in an element, ${name}`, `<style>p{display:grid}${css.replace("AT", at)}</style><div>${own(n)}</div>`])),
   ),
   // A scope that says no start has its sheet's parent's, and all that is in it.
   "a line in a scope of the sheet's parent, for the parent": `<style>p{display:grid}</style>${"<p><b><style>@scope{:scope{grid-row:1000000}}</style></b></p>".repeat(60)}`,
@@ -481,7 +488,10 @@ test("one thing over a great many cells, and words set wide by a drawing's own a
 test("a grid of a million lines, or cells, is never drawn on the app's thread, however it is worked out", async () => {
   // One that is no number to this browser is passed over by it: nothing is worked out, and the page is drawn.
   const needs = { "a length over a length": "max(1000px / 0.001px)", "a variable that takes itself from what it stands in": "calc(inherit(--a) * 1000)" };
-  for (const [name, inside] of Object.entries(VAST)) {
+  const keeps = await old.evaluate((css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s.cssRules.length > 0; }, `${CURLY}{top:0}`);
+  assert.equal(keeps, BROWSER !== "firefox", "a rule with a ) in {} is kept");
+  const vast = Object.entries(VAST).filter(([name]) => keeps || !name.endsWith("in {}"));
+  for (const [name, inside] of vast) {
     if (needs[name] && !(await old.evaluate((of) => CSS.supports("grid-row", of), needs[name]))) continue;
     const got = await soon(name, 20_000, draw(old, "html", name, htmlOf(inside)));
     console.log(`${BROWSER} before html ${name}: held ${got.held} ms`);
@@ -490,8 +500,8 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
   }
   // The same in a drawing, whose page is in it: one that is no XML would be refused for that alone.
   const xml = (inside) => svgOf(inside.replace(/&(?!amp;)/g, "&amp;"));
-  for (const name of Object.keys(VAST).filter((n) => /sheet's own (?:style|namespace)|in a scope|called|by a prefix|not made in/.test(n))) {
-    const text = xml(VAST[name]);
+  for (const [name, inside] of vast.filter(([n]) => /sheet's own (?:style|namespace)|in a scope|called|by a prefix|not made in/.test(n))) {
+    const text = xml(inside);
     assert.ok(await old.evaluate((t) => !new DOMParser().parseFromString(t, "image/svg+xml").querySelector("parsererror"), text), `${name}: a drawing`);
     const got = await soon(name, 20_000, draw(old, "svg", name, text));
     assert.deepEqual([got.k, got.src, got.held < 500], ["refused", "", true], `${name}, in a drawing: ${got.held} ms`);
