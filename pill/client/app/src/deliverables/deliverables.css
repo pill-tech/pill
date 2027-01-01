@@ -1566,9 +1566,10 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole]){width:var(--u-tap);gap:0;padding:0}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole])>.dlv-cap-word{display:none}
 /* A save that failed, or met a conflict, is one 44px row, its pills beside the words (they take two lines on the
-   smallest), never under them: wrapped, it took 85px of a phone's 360. */
+   smallest), never under them: wrapped, it took 85px of a phone's 360. Two lines of 18px and 4px over and under them are
+   Retry's own 44px; a refused edit said before the failure takes a third, and the row grows by it, the 4px kept. */
 .dlv[data-short-wide=true] .dlv-office>.dlv-notice:is(.dlv-office-failed,.dlv-office-conflict){flex-wrap:nowrap;min-height:44px;padding-block:0}
-.dlv[data-short-wide=true] .dlv-office>:is(.dlv-office-failed,.dlv-office-conflict)>span:first-child{flex:1 1 auto;padding-block:0}
+.dlv[data-short-wide=true] .dlv-office>:is(.dlv-office-failed,.dlv-office-conflict)>span:first-child{flex:1 1 auto;padding-block:4px;line-height:18px;text-wrap:pretty}
 .dlv[data-short-wide=true] .dlv-office>:is(.dlv-office-failed,.dlv-office-conflict)>.dlv-notice-actions{flex:none;flex-wrap:nowrap}
 /* Under a finger the last pill's face ends 14px from the edge, as the formula's field over it does. */
 @media (pointer:coarse){.dlv[data-short-wide=true] .dlv-office>:is(.dlv-office-failed,.dlv-office-conflict)>.dlv-notice-actions{margin-inline-end:-4px}}

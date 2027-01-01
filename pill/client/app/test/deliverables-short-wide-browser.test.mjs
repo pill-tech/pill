@@ -638,6 +638,32 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       return out;
     };
 
+    await t.test("on its side, an edit refused after a failed save: its words and the failure's on three lines, clear of the row's edges", async () => {
+      try {
+        await failOn(SMALL);
+        await s.app.run(`([...document.querySelectorAll(${J(`${MAIN} .dlv-sheet-foot [role=tab]`)})].find((e) => e.textContent.trim() === "Headcount").click(), true)`);
+        await s.app.until(`document.querySelector(${J(`${MAIN} .dlv-grid td[data-cell="0:0"]`)})?.textContent.trim() === "Team"`, 10_000);
+        // A sheet just opened has no cell chosen, and Sort waits for one.
+        await s.press(`document.querySelector(${J(`${MAIN} .dlv-grid td[data-cell="1:1"]`)})`);
+        const sort = `document.querySelector(${J(`${MAIN} [aria-label="Sort A to Z"]:not(:disabled)`)})`;
+        await s.app.until(`!!${sort}`, 10_000);
+        await s.app.run(`(${sort}.click(), true)`);
+        await s.app.until(`/^Rows formatted differently/.test((${FAILED_WORDS})?.says ?? "")`, 10_000);
+        for (const dir of ["ltr", "rtl"]) {
+          await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+          await s.drawn();
+          const m = await s.app.run(FAILED_WORDS), at = (what) => `${SMALL.name}, ${dir}, refused after a failed save: ${what} (${J(m)})`;
+          console.log(`# refused ${SMALL.name} ${dir} ${J(m)}`);
+          assert.ok(m.dir === dir && m.lines >= 3 && / Couldn't upload .+\.xlsx\. Your edits are kept here\.$/.test(m.says), at("both said, on three lines or more"));
+          assert.ok(m.t >= 4.4 && m.b >= 4.4 && Math.abs(m.t - m.b) <= 1.6, at("as far from the row's top as from its rule"));
+          assert.ok(m.row.h <= 63.6 && m.over === 0 && m.overflowX <= 1, at("no taller than its three lines, none of them behind Retry"));
+          assert.ok(m.retry.inRow && m.retry.h >= 43.9 && m.retry.w >= 43.9, at("Retry a finger's, in the row"));
+        }
+      } finally {
+        await s.letGo(DEVICES.side);
+      }
+    });
+
     await t.test("on its side, a save that failed on a name with no space in it: the name breaks, and none of it is behind Retry", async () => {
       try {
         for (const d of [SMALL, DEVICES.low]) {
