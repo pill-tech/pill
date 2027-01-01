@@ -1178,6 +1178,34 @@ impl Whereabouts {
         }
     }
 
+    /// Where something is mounted that lies in one of `folders`, by what any
+    /// folder on the way there is on its disk ([`Mounts::placed_above`]): over a
+    /// folder mounted as one of them, which its path leads to no more. Where it
+    /// is mounted over one that such a folder is in, where that would be in it.
+    /// By any path that leads to one of these, a place is below one of `folders`
+    /// ([`Whereabouts::below_by_any_path`]).
+    pub fn mounts_lying_in_each(&self, folders: &[&Path]) -> Vec<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = &self.look.mounts;
+            let kept: std::collections::HashSet<Lies> = folders.iter().filter_map(|folder| mounts.lies(folder)).collect();
+            let mut all = Vec::new();
+            // (Of any disk, one that is not known too: what is on the way says it.)
+            for on in mounts.known.on.keys().filter(|on| mounts.passed(on).last().is_some_and(|(at, _)| at == on)) {
+                for (disk, at) in mounts.way(on).iter().filter(|(above, _)| above != on).flat_map(|(above, lies)| mounts.placed(on, above, lies)) {
+                    let there = kept.iter().filter(|(theirs, _)| *theirs == disk);
+                    all.extend(there.filter_map(|(_, folder)| if at.starts_with(folder) { Some(on.clone()) } else { Some(joined(on, folder.strip_prefix(&at).ok()?)) }));
+                }
+            }
+            each_once(all)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = folders;
+            Vec::new()
+        }
+    }
+
     /// Each of `places` (resolved), and every other path that leads to one of
     /// them ([`Whereabouts::all_names`]). Those that lie at one place have the
     /// same names, and are asked of once: a folder may be mounted at hundreds.
@@ -1236,12 +1264,16 @@ impl Whereabouts {
             let mounts = &self.look.mounts;
             let inside = self.mounts_inside_each(folders.iter().copied()).into_iter().filter_map(|on| Some((mounts.lies(&on)?, on))).filter(|(lies, on)| !mounts.says_nothing(lies, on));
             let moved: std::collections::BTreeSet<Lies> = folders.iter().filter_map(|folder| mounts.lies(folder)).chain(inside.map(|(lies, _)| lies)).collect();
-            let held: std::collections::BTreeSet<Told> = moved.iter().flat_map(|lies| mounts.holds(lies)).collect();
+            let mut held: std::collections::HashMap<Lies, std::collections::BTreeSet<Lies>> = std::collections::HashMap::new();
+            for (at, from) in moved.iter().flat_map(|lies| mounts.holds(lies)) {
+                held.entry(at).or_default().insert(from);
+            }
             // What is mounted there is judged by what of the folder moved it
             // is, never by another layer of an overlay's: one made over the
             // whole machine keeps its changes in this folder alone.
             let of = |on: &Path, disk: &String, root: &Path| {
-                let mut from = held.iter().filter(|((theirs, _), _)| theirs == disk).filter_map(|((_, at), (of, base))| Some((of.clone(), joined(base, root.strip_prefix(at).ok()?))));
+                let above = root.ancestors().filter_map(|at| Some((at, held.get(&(disk.clone(), at.to_path_buf()))?)));
+                let mut from = above.flat_map(|(at, from)| from.iter().filter_map(move |(of, base)| Some((of.clone(), joined(base, root.strip_prefix(at).ok()?)))));
                 from.any(|from| !mounts.says_nothing(&from, on))
             };
             mounts.seen().iter().flat_map(|(disk, seen)| seen.iter().filter(move |(on, root)| of(on, disk, root))).map(|(on, _)| on.clone()).collect()
@@ -5900,6 +5932,27 @@ mod whereabouts_tests {
             assert_eq!(here.mounts_of_each(&paths).into_iter().collect::<BTreeSet<_>>(), each(&Whereabouts::mounts_of), "{places:?}");
         }
         assert!(here.names_of_each([PathBuf::from("/at/0")]).contains(Path::new("/host/at/4")), "of the same folder");
+    }
+
+    /// What is mounted over a folder that is mounted elsewhere is found by where
+    /// it lies, whichever disk it is of: in that folder, on it (and in what is
+    /// mounted there), and on one it is in; not beside it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mounts_are_found_by_where_they_lie() {
+        let text = "30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 8:1 /top/y /hub/keys rw - ext4 /dev/a rw\n32 30 8:1 /top /at rw - ext4 /dev/a rw\n\
+                    33 30 8:1 /x /top/y rw - ext4 /dev/a rw\n34 32 8:2 /sub /at/y/in rw - ext4 /dev/b rw\n35 32 0:9 none /at/y/odd rw - odd odd rw\n\
+                    36 30 8:1 /top /again rw - ext4 /dev/a rw\n37 36 8:1 /x /again rw - ext4 /dev/a rw\n38 30 8:1 /top /held/top rw - ext4 /dev/a rw\n\
+                    39 30 8:1 /x /top/beside rw - ext4 /dev/a rw\n40 33 8:1 /x /top/y/more rw - ext4 /dev/a rw\n41 30 8:1 / /all rw - ext4 /dev/a rw\n\
+                    42 41 8:1 /x /all/top rw - ext4 /dev/a rw\n";
+        let here = place(text, "/");
+        let sorted = |folders: &[&str]| {
+            let mut all = here.mounts_lying_in_each(&folders.iter().map(Path::new).collect::<Vec<_>>());
+            all.sort();
+            all
+        };
+        assert_eq!(sorted(&["/hub/keys"]), ["/all/top/y", "/at/y/in", "/at/y/odd", "/top/y", "/top/y/more"].map(PathBuf::from));
+        assert_eq!(sorted(&["/none"]), Vec::<PathBuf>::new());
     }
 
     /// Overlays' layers are looked for once for all the orders that find the

@@ -3645,7 +3645,7 @@ pub(crate) mod tests {
         let out = child.output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && said.contains("1 passed"), "{name}: {said}");
-        eprintln!("RAN {name} in a namespace of its own ({flags})");
+        eprintln!("RAN {name} in a namespace of its own ({flags}): {said}");
     }
 
     /// Pill's state is held off by any name a mount gives it: the disk that

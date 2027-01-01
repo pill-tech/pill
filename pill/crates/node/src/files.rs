@@ -886,9 +886,10 @@ impl NeverSearched {
 /// file in it, is found by a path that does not name that folder: where it is
 /// mounted, where what is mounted in it is from, and where a link at its name
 /// leads; each of those again in a mount of the whole machine; and where what is
-/// mounted in any of them is from. A hub's here is one of
-/// [`names_hub_agent_keys`]'s, in Pill's data or beside a record a mount leads
-/// to, and that says of each file there whether it is one of its keys.
+/// mounted in any of them, or over a folder mounted as it, is from. A hub's here
+/// is one of [`names_hub_agent_keys`]'s, in Pill's data or beside a record a
+/// mount leads to, and that says of each file there whether it is one of its
+/// keys.
 fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts) -> Vec<std::path::PathBuf> {
     use std::path::{Path, PathBuf};
     let mut folders: std::collections::BTreeSet<PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
@@ -898,23 +899,30 @@ fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts)
     folders.extend(above.into_iter().filter(is_hubs).map(Path::to_path_buf));
     let real: Vec<PathBuf> = folders.iter().filter_map(|folder| std::fs::canonicalize(folder).ok()).collect();
     folders.extend(real);
-    let of = at.mounts_of_each(&folders.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    let kept: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    let mut asked: std::collections::HashSet<PathBuf> = folders.iter().cloned().chain(at.mounts_of_each(&kept)).collect();
     // Each by its other names too: `mounts_of_each` leaves out what is mounted
     // there only with the whole machine, or a folder it is in
     // (`mount --rbind / /host`).
-    let mut found = at.names_of_each(folders.into_iter().chain(of));
+    let mut found = at.names_of_each(asked.iter().cloned());
     // What is mounted in one of them, by whichever name, is refused by a read
-    // where it is from too, for a hub in Pill's data; and so on, in that. And
-    // where a folder of it is mounted: `mounts_of_each` leaves those out above
-    // for one that holds the very place it is mounted on.
-    let mut inside = std::collections::HashSet::new();
+    // where it is from too, for a hub in Pill's data; and so on, in that. So is
+    // what is mounted over a folder that is mounted as a hub's, whose path leads
+    // there no more: by where that lies. And where a folder of any of it is
+    // mounted: `mounts_of_each` leaves those out above for one that holds the
+    // very place it is mounted on.
+    let mut followed = std::collections::HashSet::new();
+    let mut next = at.mounts_lying_in_each(&kept);
+    next.extend(at.mounts_inside_each(found.iter().map(PathBuf::as_path)));
     loop {
-        let more: Vec<PathBuf> = at.mounts_inside_each(found.iter().map(PathBuf::as_path)).into_iter().filter(|on| inside.insert(on.clone())).collect();
-        if more.is_empty() {
+        next.retain(|on| followed.insert(on.clone()));
+        if next.is_empty() {
             break;
         }
-        let of = at.mounts_of_each(&more.iter().map(PathBuf::as_path).collect::<Vec<_>>());
-        found.extend(at.names_of_each(more.into_iter().chain(of)));
+        let of = at.mounts_of_each(&next.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+        let more: Vec<PathBuf> = at.names_of_each(next.into_iter().chain(of).filter(|place| asked.insert(place.clone()))).into_iter().filter(|path| !found.contains(path)).collect();
+        next = at.mounts_inside_each(more.iter().map(PathBuf::as_path));
+        found.extend(more);
     }
     found.into_iter().filter(|path| !path.iter().any(is_agent_dir)).collect()
 }
@@ -2400,8 +2408,12 @@ mod never_read_by_mounts_tests {
         if let Some(dir) = std::env::var_os(AT) {
             return Some(PathBuf::from(dir));
         }
+        // One of its own: a folder another test removes as it ends takes what is
+        // mounted there with it, in this one's namespace too.
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nth = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let made = |which: &str| {
-            let dir = std::env::temp_dir().join(format!("pill-ruling-44-{which}-{}-{}", name.len(), std::process::id()));
+            let dir = std::env::temp_dir().join(format!("pill-ruling-44-{which}-{nth}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::canonicalize(dir).unwrap()
@@ -2617,6 +2629,166 @@ mod never_read_by_mounts_tests {
             assert_eq!(searched(&never, folder, SAID, SearchWhat::Contents), [format!("{project}/a/b/deep-key")], "{}", folder.display());
         }
         assert_eq!(searched(&never, &machine.join("work"), "deep-key", SearchWhat::Names).len(), 2);
+    }
+
+    /// Nor does it find what a read refuses for where a mount on the way to it
+    /// lies, though its path says so no more: what is mounted over the folder
+    /// that is mounted as the hub's, over one that folder is in, or is the hub's
+    /// own, mounted there from where it was kept aside. What else is there is
+    /// found.
+    #[test]
+    fn no_search_finds_what_is_mounted_over_the_folder_mounted_as_the_hubs() {
+        const NAME: &str = "files::never_read_by_mounts_tests::no_search_finds_what_is_mounted_over_the_folder_mounted_as_the_hubs";
+        const SAID: &str = "kept-from-every-search";
+        let Some(dir) = in_machine(NAME) else { return };
+        let put = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, SAID).unwrap();
+        };
+        let project = "prj_01JD0000000000000000000001";
+        // A hub of its own for each, on a plain disk: what is mounted on what, in
+        // turn (`KEYS`: its folder), what is refused then, and what is not (what
+        // is mounted there, by that very path: a read asks where the mounts of
+        // its other paths lie alone).
+        type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a [&'a str]);
+        let cases: [Case; 3] = [
+            (&[("y", "KEYS"), ("x", "y")], &["x/plain"], &["y/plain", "beside"]),
+            (&[("KEYS", "stash"), ("y", "KEYS"), ("stash", "y")], &["stash/PROJECT/near-key"], &["beside"]),
+            (&[("top/y", "KEYS"), ("x", "top")], &["x/y/plain"], &["top/y/plain", "x/plain", "top/plain"]),
+        ];
+        let mut wrong = Vec::new();
+        for (n, (mounts, refused, open)) in cases.into_iter().enumerate() {
+            let base = dir.join("disk").join(n.to_string());
+            let (data, hub) = (base.join("pill/node"), base.join("pill/hub"));
+            let at = |name: &str| if name == "KEYS" { hub.join(HUB_AGENT_DIR) } else { base.join(name.replace("PROJECT", project)) };
+            std::fs::create_dir_all(&data).unwrap();
+            put(&at("KEYS").join(project).join("near-key"));
+            std::fs::write(hub.join("record.db"), "").unwrap();
+            for plain in ["x/plain", "x/y/plain", "beside"] {
+                put(&at(plain));
+            }
+            for (from, to) in mounts {
+                std::fs::create_dir_all(at(from)).unwrap();
+                bind(&at(from), &at(to));
+            }
+            let never = NeverSearched::of(&data, "").unwrap();
+            for (path, is) in refused.iter().map(|path| (path, true)).chain(open.iter().map(|path| (path, false))) {
+                let path = at(path);
+                let read = names_hub_agent_keys(&data, &named(&path));
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let finds = [(SAID, SearchWhat::Contents), (name, SearchWhat::Names)].map(|(query, what)| searched(&never, path.parent().unwrap(), query, what).iter().any(|found| found == name));
+                if read != is || finds != [!read; 2] {
+                    wrong.push(format!("{mounts:?}: {}: refused by a read: {read}, found by its contents and its name: {finds:?}", path.strip_prefix(&base).unwrap().display()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Up to some files, and folders, in `dir`.
+    fn some_in(dir: &Path, deep: usize, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+        folders.push(dir.to_path_buf());
+        let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        all.sort();
+        for path in all {
+            if files.len().max(folders.len()) > 400 {
+                return;
+            }
+            if !path.is_dir() {
+                files.push(path);
+            } else if deep > 0 {
+                some_in(&path, deep - 1, files, folders);
+            }
+        }
+    }
+
+    /// A search leaves out what a read refuses, and nothing else, however
+    /// folders are mounted on one another: each file, in setups made at random
+    /// but the same each time: the first so many (`PILL_TEST_MOUNT_SETUPS`),
+    /// and those further on that told a search with a fault from one without.
+    #[test]
+    fn a_search_leaves_out_what_a_read_refuses_however_folders_are_mounted() {
+        const NAME: &str = "files::never_read_by_mounts_tests::a_search_leaves_out_what_a_read_refuses_however_folders_are_mounted";
+        let Some(dir) = in_machine(NAME) else { return };
+        let setups: u64 = std::env::var("PILL_TEST_MOUNT_SETUPS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+        let told = [883, 1612, 1634, 1831].into_iter().filter(|&setup| setup >= setups);
+        let script = format!("{OVERLAY}ovl \"$@\"");
+        let run = |script: &str, args: &[&Path]| std::process::Command::new("sh").args(["-c", script, "sh"]).args(args).output().unwrap().status.success();
+        let (mut asked, mut refused, mut named_too, mut left_out) = (0, 0, Vec::new(), Vec::new());
+        for setup in (0..setups).chain(told) {
+            let mut x = (setup + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut any = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) as usize % n
+            };
+            let base = dir.join("f");
+            std::fs::create_dir_all(&base).unwrap();
+            assert!(run("mount -t tmpfs tmpfs \"$1\" && mkdir \"$1/disk\" && mount -t tmpfs tmpfs \"$1/disk\"", &[&base]));
+            // Each mount made in all others of its folder too, or in that alone;
+            // and Pill's data on an overlay, or on a plain disk.
+            if any(3) == 0 {
+                assert!(run("mount --make-shared \"$1\" && mount --make-shared \"$1/disk\"", &[&base]));
+            }
+            if any(3) == 0 {
+                std::fs::create_dir(base.join("low")).unwrap();
+                assert!(run(&script, &[&base.join("low"), &base.join("rw/upper"), &base.join("rw/work"), &base.join("pill")]));
+            }
+            let put = |path: &str, said: &str| {
+                let path = base.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, said).unwrap();
+            };
+            let data = base.join("pill/node");
+            std::fs::create_dir_all(&data).unwrap();
+            for hub in ["pill/hub", "srv/hub"] {
+                put(&format!("{hub}/record.db"), "record");
+                put(&format!("{hub}/{HUB_AGENT_DIR}/p1/id_ed25519"), "key");
+                put(&format!("{hub}/{HUB_AGENT_DIR}/p2/a/b/key"), "key");
+            }
+            for plain in ["work/w", "work/deep/w", "disk/x/y/d", "disk/x/d", "disk/z/d", "at/0/n/o", "at/1/n/o", "at/2/o"] {
+                put(plain, "plain");
+            }
+            // On the hub's folder, and on what was mounted before, as often as
+            // anywhere else.
+            let mut near = vec![base.join("pill/hub").join(HUB_AGENT_DIR), base.join("srv/hub").join(HUB_AGENT_DIR)];
+            let mut made = Vec::new();
+            for _ in 0..2 + any(4) {
+                let mut folders = Vec::new();
+                some_in(&base, 6, &mut Vec::new(), &mut folders);
+                let mut one = || if any(2) == 0 { near[any(near.len())].clone() } else { folders[any(folders.len())].clone() };
+                let (from, to) = (one(), one());
+                if [&base, &base.join("disk"), &base.join("pill"), &data].contains(&&to) {
+                    continue;
+                }
+                let how = ["bind", "bind", "rbind", "overlay"][any(4)];
+                let of = |which: &str| base.join("rw").join(made.len().to_string()).join(which);
+                let done = if how == "overlay" { run(&script, &[&from, &of("upper"), &of("work"), &to]) } else { run(&format!("mount --{how} \"$1\" \"$2\""), &[&from, &to]) };
+                if done {
+                    made.push(format!("{how} {} {}", from.strip_prefix(&base).unwrap().display(), to.strip_prefix(&base).unwrap().display()));
+                    near.extend([from, to]);
+                }
+            }
+            let never = NeverSearched::of(&data, "").unwrap();
+            let mut files = Vec::new();
+            some_in(&base, 12, &mut files, &mut Vec::new());
+            for path in &files {
+                let Ok(meta) = std::fs::metadata(path) else { continue };
+                let (read, held) = (names_hub_agent_keys(&data, &named(path)), never.holds(path, &meta));
+                asked += 1;
+                refused += usize::from(read);
+                if read != held {
+                    if read { &mut named_too } else { &mut left_out }.push(format!("{setup}: {} after {made:?}", path.strip_prefix(&base).unwrap().display()));
+                }
+            }
+            // Some are mounted on the folder itself, by way of another mount of it:
+            // left there, they are in every later setup.
+            assert!(run("umount -l \"$1\" && while umount -l \"$1\" 2>/dev/null; do :; done", &[&base]), "{setup}: {made:?}");
+        }
+        println!("the first {setups} setups and those that told: {asked} files, {refused} refused by a read; of those, found by a search: {}; left out of one though a read allows them: {}", named_too.len(), left_out.len());
+        assert!(refused > asked / 20 && refused < asked, "{refused} of {asked}: or this proves little");
+        assert!(named_too.is_empty() && left_out.is_empty(), "found though refused: {:#?}\nleft out though allowed: {:#?}", &named_too[..named_too.len().min(20)], &left_out[..left_out.len().min(20)]);
     }
 
     /// Each file in `folder`, however deep.

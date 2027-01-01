@@ -618,10 +618,9 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
     let _ = std::fs::remove_dir_all(&state);
 }
 
-/// Walks that cannot tell what is mounted, where the planner can (too many files
-/// open, on and off), are started again after a pause, never one upon another,
-/// however often it is asked meanwhile; and once they can, what was asked for is
-/// found. An index let go of meanwhile ends.
+/// Once the pause after a walk that could not tell what is mounted ends, the
+/// planner is told: a walk asked for just before is started again then, not at
+/// its own next look, up to a whole tick later.
 #[test]
 fn a_walk_that_could_not_tell_what_is_mounted_is_started_again_as_its_pause_ends() {
     let home = scratch("blind-wake", line!());
@@ -651,6 +650,10 @@ fn a_walk_that_could_not_tell_what_is_mounted_is_started_again_as_its_pause_ends
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Walks that cannot tell what is mounted, where the planner can (too many files
+/// open, on and off), are started again after a pause, never one upon another,
+/// however often it is asked meanwhile; and once they can, what was asked for is
+/// found. An index let go of meanwhile ends.
 #[test]
 fn a_walk_that_cannot_tell_what_is_mounted_is_started_again_after_a_pause() {
     let home = scratch("blind", line!());
