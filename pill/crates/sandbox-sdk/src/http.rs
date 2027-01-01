@@ -438,6 +438,7 @@ struct FileBody {
 /// What of a file was sent, and when last.
 struct Moved {
     hash: Sha256,
+    bytes: u64,
     at: Instant,
 }
 
@@ -465,6 +466,7 @@ impl Body for FileBody {
             self.left -= n as u64;
             let mut moved = self.moved.lock().unwrap_or_else(PoisonError::into_inner);
             moved.hash.update(&piece);
+            moved.bytes += n as u64;
             moved.at = Instant::now();
             Frame::data(Bytes::from(piece))
         })))
@@ -482,7 +484,8 @@ impl Body for FileBody {
 impl Api {
     /// Sends a file to `url`, an address the API gave for it alone: a `PUT`
     /// with no key of this client's, the file read as it goes. Answers the
-    /// SHA-256 of what was sent, in lowercase hex. The address is a secret,
+    /// SHA-256 of what was sent, in lowercase hex: a success said before all
+    /// of it was is none. The address is a secret,
     /// hidden in every error. Never followed elsewhere (a redirect is a
     /// refusal), and `https://`, but for a loopback address given by an API
     /// that is at one itself ([`check_base`]): no other may have a file put to
@@ -501,7 +504,10 @@ impl Api {
             return Err(refused("the address given for the file is not an https:// one".into()));
         }
         let within = self.ticket.answer_left().map_or(within, |left| within.min(left));
-        let moved = Arc::new(Mutex::new(Moved { hash: Sha256::new(), at: Instant::now() }));
+        if within.is_zero() {
+            return Err(self.network("no time was left to ask".into()));
+        }
+        let moved = Arc::new(Mutex::new(Moved { hash: Sha256::new(), bytes: 0, at: Instant::now() }));
         let path = uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_default();
         let req = Request::builder()
             .method(Method::PUT)
@@ -556,8 +562,11 @@ impl Api {
         if !(200..300).contains(&status) {
             return answer_hiding(provider, status, &body, &secrets).and(Err(network(format!("it answered {status}"))));
         }
-        let hash = std::mem::take(&mut moved.lock().unwrap_or_else(PoisonError::into_inner).hash);
-        Ok(crate::util::hex(&hash.finalize()))
+        let mut moved = moved.lock().unwrap_or_else(PoisonError::into_inner);
+        if moved.bytes != sent.bytes {
+            return Err(network(format!("it answered {status} with {} of the file's {} bytes sent", moved.bytes, sent.bytes)));
+        }
+        Ok(crate::util::hex(&std::mem::take(&mut moved.hash).finalize()))
     }
 }
 
@@ -1069,6 +1078,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_answered_before_it_is_all_sent_is_not_said_sent() {
+        use std::io::Write;
+        // More than the connection holds with nobody reading it.
+        let file = Scratch::new("early", 32 * 1024 * 1024);
+        let early = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/up?sig=sig_0123456789", early.local_addr().unwrap());
+        let (done, ends) = std::sync::mpsc::channel::<()>();
+        let answers = std::thread::spawn(move || {
+            let (mut asked, _) = early.accept().unwrap();
+            let _ = asked.read(&mut [0; 1024]).unwrap();
+            asked.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            let _ = ends.recv();
+        });
+        let api = Api::new(&ACME, "http://127.0.0.1:9", Auth::Bearer(KEY.into()), "a").unwrap();
+        let err = api.put_file(&url, file.sent(&|| true), SOON).unwrap_err();
+        drop(done);
+        answers.join().unwrap();
+        assert!(err.is_network() && err.to_string().contains("it answered 200 with"), "{err}");
+    }
+
+    #[test]
     fn a_file_that_does_not_move_is_let_go_of() {
         let mock = MockApi::start(|_| Reply::fault(Fault::Stall(Duration::from_secs(40))));
         let file = Scratch::new("stalls", 10);
@@ -1087,6 +1117,10 @@ mod tests {
         });
         assert!(client(&mock).with_ticket(ticket).put_file(&url, file.sent(&|| true), Duration::from_secs(40)).unwrap_err().is_cancelled());
         cancels.join().unwrap();
+        // With no time, nothing is sent.
+        mock.forget();
+        let err = client(&mock).put_file(&url, file.sent(&|| true), Duration::ZERO).unwrap_err();
+        assert!(err.is_network() && err.to_string().contains("no time was left") && mock.seen().is_empty(), "{err}");
         // One cut short since it was measured is never said sent.
         let short = FileSent { bytes: 11, ..file.sent(&|| true) };
         assert!(client(&mock).put_file(&url, short, SOON).unwrap_err().is_network());
