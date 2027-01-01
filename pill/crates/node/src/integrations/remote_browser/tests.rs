@@ -433,6 +433,25 @@ fn its_browser_is_the_newest_installed_and_nobody_elses_to_change() {
     let _ = std::fs::remove_dir_all(home);
 }
 
+/// A profile's short folder is looked in for what rooms left by what it says of
+/// whose it is, as this node writes it and as one before the disk was kept did:
+/// this node's alone.
+#[cfg(unix)]
+#[test]
+fn rooms_are_looked_for_in_the_folders_that_say_they_are_this_nodes() {
+    let (data, other) = (scratch("roots").canonicalize().unwrap(), scratch("roots-other"));
+    let [ours, theirs] = [&data, &other].map(|data| short_dirs::make(data, AGENT_BROWSER, "work", data, short_dirs::For::Elsewhere).unwrap().tmp.parent().unwrap().to_path_buf());
+    assert_eq!(roots(&data), std::slice::from_ref(&ours));
+    std::fs::write(ours.join("node"), format!("{}\n", data.display())).unwrap();
+    assert_eq!(roots(&data), std::slice::from_ref(&ours), "one made before");
+    std::fs::write(ours.join("node"), data.display().to_string()).unwrap();
+    assert!(roots(&data).is_empty() && theirs.is_dir(), "one cut short says nothing");
+    for data in [data, other] {
+        short_dirs::remove(&data, AGENT_BROWSER, "work").unwrap();
+        let _ = std::fs::remove_dir_all(data);
+    }
+}
+
 /// What a room left is cleared whatever it is: folders deeper than a stack
 /// holds, and links, which lead to nothing that is removed. What its `HOME`
 /// keeps is the next one's, and no name of its folders is.

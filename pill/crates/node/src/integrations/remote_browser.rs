@@ -736,13 +736,9 @@ pub(super) fn sweep(data: &Path) -> usize {
 /// ([`short_dirs`]), and those in its own data.
 #[cfg(unix)]
 fn roots(data: &Path) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
     let Ok(data) = std::fs::canonicalize(data) else { return Vec::new() };
     let within = |parent: PathBuf| std::fs::read_dir(parent).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|dir| plain(dir));
-    let says = |dir: &PathBuf| {
-        let said = std::fs::symlink_metadata(dir.join("node")).is_ok_and(|meta| meta.is_file() && meta.len() < 64 << 10).then(|| std::fs::read(dir.join("node")).ok()).flatten();
-        said.is_some_and(|said| said.strip_suffix(b"\n") == Some(data.as_os_str().as_bytes()))
-    };
+    let says = |dir: &PathBuf| short_dirs::owner(dir).is_some_and(|owner| owner.data == data);
     let mut roots: Vec<PathBuf> = short_dirs::parents().into_iter().filter(|parent| plain(parent)).flat_map(within).filter(says).collect();
     roots.extend(within(data.join(DIR).join(short_dirs::KEPT)));
     roots

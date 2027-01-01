@@ -16140,7 +16140,7 @@ done
                 let prepared = runner.prepare(&run, &[], false, false).unwrap_or_else(|why| panic!("{id:?}: {why}"));
                 let (tmp, git) = (PathBuf::from(&prepared.env["TMPDIR"]), PathBuf::from(&prepared.env[GIT_CONFIG_GLOBAL.0]));
                 let settings = git.parent().unwrap().to_path_buf();
-                let browser = ["agent-browser", "excalidraw", "lighthouse"].contains(tool);
+                let browser = ["agent-browser", "excalidraw", "lighthouse", "quarto"].contains(tool);
                 assert_eq!(tmp.as_os_str().len() <= short_dirs::SHORT_DIR_MOST && short_dirs::parents().iter().any(|parent| tmp.starts_with(parent)), browser, "{id:?}: {}", tmp.display());
                 let pinned = *tool == "imagemagick";
                 assert_eq!(tmp == prepared.cwd, pinned, "{id:?}: {}", tmp.display());

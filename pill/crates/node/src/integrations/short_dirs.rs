@@ -33,9 +33,9 @@
 //! - **Kept between runs**, as the profile's `tmp` was (Agent Browser's
 //!   browser outlives the call that opened it), and removed with the profile
 //!   ([`remove`]). What is left when Pill's data was deleted by hand, or a
-//!   removal cut short, goes at a node's next start ([`sweep`]). Every node of
-//!   this user's keeps its own here, so each folder says which it is of
-//!   ([`OWNER`]).
+//!   removal cut short, goes at a node's next start ([`sweep`]), from
+//!   [`KEPT`] too. Every node of this user's keeps its own here, so each
+//!   folder says which it is of ([`OWNER`]).
 //! - **Not where nothing may be run** (`noexec`, as hardened Linux machines
 //!   mount `/var/tmp`): a tool that unpacks a helper in its `TMPDIR` and runs
 //!   it could not, so its folders are in the node's data there. But for the
@@ -67,15 +67,33 @@ const SOCKET_DIR_ENV: &[(&str, &str)] = &[("agent-browser", "AGENT_BROWSER_SOCKE
 
 /// The tools that open a browser on this machine, by catalog id: Chrome puts
 /// a socket in its `TMPDIR` and nothing it runs, so a short one is right for
-/// them where nothing may be run from it too.
+/// them where nothing may be run from it too. (Quarto draws a document's
+/// Mermaid diagrams in one for PDF and Word. What the document's own code
+/// builds in its `TMPDIR` and loads is refused there, as it is outside Pill.)
 #[cfg(unix)]
-const OPENS_BROWSER: &[&str] = &["agent-browser", "excalidraw", "lighthouse", "playwright"];
+const OPENS_BROWSER: &[&str] = &["agent-browser", "excalidraw", "lighthouse", "playwright", "quarto"];
 
-/// The file in a profile's short folder that says whose it is: the node's
-/// data folder, as it really is, and a line break (one without it was cut
-/// short, and says nothing). Beside `t` and `s`, where no confined run writes.
+/// Whether `integration` is one of [`OPENS_BROWSER`], spaces around its id or
+/// not.
+#[cfg(unix)]
+fn opens_browser(integration: &str) -> bool {
+    OPENS_BROWSER.contains(&integration.trim())
+}
+
+/// The file in a profile's short folder that says whose it is ([`Owner`]):
+/// the number of the disk the node's data folder is on, a space, that folder
+/// as it really is, and a line break (one without it was cut short, and says
+/// nothing). One made before the number was kept has the folder alone. The
+/// number is first so that a node from then, which takes all of it for a
+/// folder's path, finds none here and leaves it. Beside `t` and `s`, where no
+/// confined run writes.
 #[cfg(unix)]
 const OWNER: &str = "node";
+
+/// How long a node's start waits to be told of another node's data folder: a
+/// disk that does not answer never holds it.
+#[cfg(unix)]
+const OWNER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The variable `integration` is told its sockets' folder in, where it has
 /// one: spaces around its id or not, as its profile's folder is found.
@@ -298,9 +316,7 @@ pub(super) fn make_once(data: &Path, integration: &str, own: &Path) -> Result<(D
 
 #[cfg(unix)]
 fn make_once_in(base: &Path, data: &Path, integration: &str, own: &Path) -> Result<(Dirs, Option<Once>), String> {
-    // Spaces around its id or not, as [`KEPT_APART`] finds it.
-    let integration = integration.trim();
-    if OPENS_BROWSER.contains(&integration) {
+    if opens_browser(integration) {
         let name = uuid::Uuid::new_v4().simple().to_string().split_off(16);
         if let Some(dirs) = short_in(base, data, integration, &name) {
             let once = dirs.tmp.parent().map(|dir| Once(dir.to_path_buf()));
@@ -325,7 +341,12 @@ fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: Fo
     if let Some(dirs) = short_in(base, data, integration, &name) {
         return Ok(dirs);
     }
-    tracing::warn!(integration, "no short temporary folder could be made for a run: a tool that opens a Unix socket there may not start");
+    if usable_base(base) && !may_be_short(base, integration) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!(base = %base.display(), "nothing may be run from the system's temporary folder (noexec): the tools that open no browser have theirs in the node's data"));
+    } else {
+        tracing::warn!(integration, "no short temporary folder could be made for a run: a tool that opens a Unix socket there may not start");
+    }
     let kept = data.join(DIR).join(KEPT);
     private_dir(&data.join(DIR))?;
     let dirs = Dirs { tmp: kept.join(&name).join("t"), sockets: kept.join(&name).join("s") };
@@ -333,11 +354,18 @@ fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: Fo
     Ok(dirs)
 }
 
+/// Whether the folders of `integration` are right in `base`, by what may be
+/// run from it ([`noexec`]).
+#[cfg(unix)]
+fn may_be_short(base: &Path, integration: &str) -> bool {
+    opens_browser(integration) || !noexec(base)
+}
+
 /// The short folders named `name`, for a run of `integration`, made where they
 /// are not there: none where none can be.
 #[cfg(unix)]
 fn short_in(base: &Path, data: &Path, integration: &str, name: &str) -> Option<Dirs> {
-    if usable_base(base) && (OPENS_BROWSER.contains(&integration) || !noexec(base)) {
+    if usable_base(base) && may_be_short(base, integration) {
         for parent in names_in(base) {
             let dirs = Dirs { tmp: parent.join(name).join("t"), sockets: parent.join(name).join("s") };
             if dirs.tmp.as_os_str().len() > SHORT_DIR_MOST {
@@ -407,13 +435,16 @@ fn remove_one(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Writes in the short folder `dir` that it is of the node whose data is
-/// `data`, unless it says so.
+/// `data`, and the disk that is on, unless it says so.
 #[cfg(unix)]
 fn say_owner(dir: &Path, data: &Path) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
     let data = std::fs::canonicalize(data)?;
-    if owner(dir).as_ref() == Some(&data) {
+    let disk = std::fs::metadata(&data)?.dev();
+    let now = Owner { data, disk: Some(disk) };
+    if owner(dir).as_ref() == Some(&now) {
         return Ok(());
     }
     let file = dir.join(OWNER);
@@ -421,7 +452,8 @@ fn say_owner(dir: &Path, data: &Path) -> std::io::Result<()> {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    let mut said = data.as_os_str().as_bytes().to_vec();
+    let mut said = format!("{disk} ").into_bytes();
+    said.extend_from_slice(now.data.as_os_str().as_bytes());
     said.push(b'\n');
     match pill_platform::sealed_root::create_new_no_follow(&file, 0o600) {
         Ok(mut file) => file.write_all(&said),
@@ -431,9 +463,19 @@ fn say_owner(dir: &Path, data: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The data folder of the node the short folder `dir` is of, where it says.
+/// Whose a short folder is.
 #[cfg(unix)]
-fn owner(dir: &Path) -> Option<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Owner {
+    /// Its node's data folder, as it really is.
+    pub(super) data: PathBuf,
+    /// The disk that was on (`st_dev`), where it says.
+    disk: Option<u64>,
+}
+
+/// Whose the short folder `dir` is, where it says ([`OWNER`]).
+#[cfg(unix)]
+pub(super) fn owner(dir: &Path) -> Option<Owner> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
     let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &dir.join(OWNER), true).ok()?;
@@ -445,15 +487,24 @@ fn owner(dir: &Path) -> Option<PathBuf> {
     if said.pop() != Some(b'\n') {
         return None;
     }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(said))).filter(|data| data.is_absolute())
+    let disk = if said.starts_with(b"/") {
+        None
+    } else {
+        let end = said.iter().position(|byte| *byte == b' ')?;
+        let disk = std::str::from_utf8(&said[..end]).ok()?.parse().ok()?;
+        said.drain(..=end);
+        Some(disk)
+    };
+    Some(Owner { data: PathBuf::from(std::ffi::OsString::from_vec(said)), disk }).filter(|owner| owner.data.is_absolute())
 }
 
 /// At a node's start, before any run: removes the short folders whose profile
 /// is gone, those of the node whose data is `data` and those of a node whose
 /// data was deleted ([`deleted`]), then this user's own folder if that leaves
 /// it empty. One that does not say whose it is, or is another node's, is left:
-/// their names alone tell nothing. Never through a link, nor in what is not
-/// this user's own. Never fatal; says how many were removed.
+/// their names alone tell nothing. Those in `data` itself ([`KEPT`]) are this
+/// node's without saying so. Never through a link, nor in what is not this
+/// user's own. Never fatal; says how many were removed.
 pub(super) fn sweep(data: &Path) -> usize {
     #[cfg(unix)]
     {
@@ -469,35 +520,47 @@ pub(super) fn sweep(data: &Path) -> usize {
 #[cfg(unix)]
 fn sweep_in(base: &Path, data: &Path) -> usize {
     let Ok(data) = std::fs::canonicalize(data) else { return 0 };
+    let live = live(&data);
+    let gone = |name: &std::ffi::OsStr| live.as_ref().is_some_and(|live| !name.to_str().is_some_and(|name| live.contains(name)));
+    let mut removed = sweep_of(&data.join(DIR).join(KEPT), |_, name| gone(name));
     // Where others may rename what is this user's, what is looked at here
     // may be another folder by the time it is removed.
     if !usable_base(base) {
+        return removed;
+    }
+    for parent in names_in(base) {
+        removed += sweep_of(&parent, |dir, name| match owner(dir) {
+            Some(owner) if owner.data == data => gone(name),
+            Some(owner) => deleted(&owner),
+            None => false,
+        });
+        // Only where nothing is left in it.
+        if mine(&parent) {
+            let _ = std::fs::remove_dir(&parent);
+        }
+    }
+    removed
+}
+
+/// Removes every folder in `parent` that `orphan` says is one, by its path and
+/// name: each only where it and `parent` are this user's own plain folders.
+/// How many were.
+#[cfg(unix)]
+fn sweep_of(parent: &Path, orphan: impl Fn(&Path, &std::ffi::OsStr) -> bool) -> usize {
+    if !mine(parent) {
         return 0;
     }
-    let live = live(&data);
+    let Ok(entries) = std::fs::read_dir(parent) else { return 0 };
     let mut removed = 0;
-    for parent in names_in(base).into_iter().filter(|parent| mine(parent)) {
-        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
-        for entry in entries.flatten() {
-            let (dir, name) = (entry.path(), entry.file_name());
-            if !mine(&dir) {
-                continue;
-            }
-            let orphan = match owner(&dir) {
-                Some(owner) if owner == data => live.as_ref().is_some_and(|live| !name.to_str().is_some_and(|name| live.contains(name))),
-                Some(owner) => deleted(&owner),
-                None => false,
-            };
-            if !orphan {
-                continue;
-            }
-            match remove_one(&dir) {
-                Ok(()) => removed += 1,
-                Err(err) => tracing::warn!(folder = %dir.display(), "a removed profile's temporary files could not be removed: tried again at the next start: {err}"),
-            }
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !mine(&dir) || !orphan(&dir, &entry.file_name()) {
+            continue;
         }
-        // Only where nothing is left in it.
-        let _ = std::fs::remove_dir(&parent);
+        match remove_one(&dir) {
+            Ok(()) => removed += 1,
+            Err(err) => tracing::warn!(folder = %dir.display(), "a removed profile's temporary files could not be removed: tried again at the next start: {err}"),
+        }
     }
     removed
 }
@@ -523,12 +586,25 @@ fn live(data: &Path) -> Option<std::collections::HashSet<String>> {
     Some(live)
 }
 
+/// Whether the data folder of the node `owner` was deleted ([`is_deleted`]),
+/// waiting at most [`OWNER_WAIT`]: on a disk that does not answer by then, or
+/// one not known ([`Owner::disk`]), it was not.
+#[cfg(unix)]
+fn deleted(owner: &Owner) -> bool {
+    let Some(disk) = owner.disk else { return false };
+    let data = owner.data.clone();
+    crate::fs_probe::probe_bounded(&owner.data, OWNER_WAIT, move || is_deleted(&data, disk)).unwrap_or_else(|_| {
+        tracing::warn!(data = %owner.data.display(), "another node's data folder did not answer: its temporary files are kept until the next start");
+        false
+    })
+}
+
 /// Whether the node's data folder `data` was deleted, and is not on a disk
 /// that is not here now: it is not there, it was not where disks are mounted,
-/// and the nearest folder above it that is there is this user's own or a
-/// temporary one. In doubt it was not.
+/// and the nearest folder above it that is there is on the `disk` it was on,
+/// and is this user's own or a temporary one. In doubt it was not.
 #[cfg(unix)]
-fn deleted(data: &Path) -> bool {
+fn is_deleted(data: &Path, disk: u64) -> bool {
     use std::os::unix::fs::MetadataExt;
     const DISKS: [&str; 4] = ["/Volumes", "/mnt", "/media", "/run/media"];
     let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
@@ -537,7 +613,7 @@ fn deleted(data: &Path) -> bool {
     }
     for above in data.ancestors().skip(1) {
         match std::fs::metadata(above) {
-            Ok(meta) => return above.parent().is_some() && (meta.uid() == me() || meta.mode() & 0o1000 != 0),
+            Ok(meta) => return above.parent().is_some() && meta.dev() == disk && (meta.uid() == me() || meta.mode() & 0o1000 != 0),
             Err(err) if absent(&err) => {}
             Err(_) => return false,
         }
@@ -839,6 +915,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// How many warnings this thread logged.
+    #[derive(Clone, Default)]
+    struct Warnings(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
+            *of.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A tool whose folders are in the node's data as nothing may be run from
+    /// the short ones is warned of by nothing; one that could have none is.
+    #[test]
+    fn only_a_run_that_could_have_no_short_folder_is_warned_of() {
+        let (base, data) = (base(), scratch("warned-data"));
+        let warnings = Warnings::default();
+        let _here = crate::test_log::listen(warnings.clone());
+        let warned = |base: &Path, integration: &str| {
+            make_in(base, &data, integration, "y", For::ThisMachine).unwrap();
+            warnings.0.swap(0, std::sync::atomic::Ordering::SeqCst)
+        };
+        NOEXEC_HERE.set(true);
+        assert_eq!((warned(&base, "x"), warned(&base, "x"), warned(&base, "lighthouse")), (0, 0, 0));
+        assert_eq!((warned(&base.join("absent"), "x"), warned(&base.join("absent"), "lighthouse")), (1, 1));
+        NOEXEC_HERE.set(false);
+        assert_eq!((warned(&base, "x"), warned(&base.join("absent"), "x")), (0, 1));
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// What the system says of how a disk is mounted is read right: against
     /// its own list, for the mounts every Linux has.
     #[cfg(target_os = "linux")]
@@ -943,17 +1060,109 @@ pub(crate) mod tests {
         }
     }
 
+    fn disk(dir: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).unwrap().dev()
+    }
+
     /// A data folder is deleted only where the disk it was on is still here.
     #[test]
     fn a_data_folder_on_a_disk_not_here_is_not_deleted() {
         let home = scratch("deleted");
-        assert!(!deleted(&home), "there");
-        assert!(deleted(&home.join("node")) && deleted(&home.join(".pill/node")), "gone, and the folder above it with it");
+        let here = disk(&home);
+        let deleted = |data: &Path, disk: Option<u64>| deleted(&Owner { data: data.to_path_buf(), disk });
+        assert!(!deleted(&home, Some(here)), "there");
+        for gone in [home.join("node"), home.join(".pill/node")] {
+            assert!(deleted(&gone, Some(here)), "gone, and the folder above it with it");
+            assert!(!deleted(&gone, Some(here + 1)), "it was on a disk mounted in this user's own folder");
+            assert!(!deleted(&gone, None), "its disk is not known");
+        }
         for absent in ["/Volumes/External/pill/node", "/mnt/disk/node", "/media/ada/disk/node", "/run/media/ada/disk/node", "/no-such-disk/node"] {
-            assert!(!deleted(Path::new(absent)), "{absent}");
+            assert!(!deleted(Path::new(absent), Some(here)), "{absent}");
         }
         std::fs::write(home.join("file"), "").unwrap();
-        assert!(!deleted(&home.join("file/node")), "not known");
+        assert!(!deleted(&home.join("file/node"), Some(here)), "not known");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Another node's data folder on a disk that does not answer neither
+    /// holds a node's start nor is taken for deleted.
+    #[test]
+    fn a_disk_that_does_not_answer_does_not_hold_the_start() {
+        let (base, data, other) = (base(), scratch("held-data"), scratch("held-other"));
+        let dir = make_in(&base, &other, "x", "y", For::ThisMachine).unwrap().tmp;
+        std::fs::remove_dir_all(&other).unwrap();
+        let (let_go, held) = std::sync::mpsc::channel::<()>();
+        let holding = std::thread::spawn({
+            let other = other.clone();
+            move || crate::fs_probe::probe_bounded(&other, std::time::Duration::from_secs(60), move || held.recv().is_err())
+        });
+        while !crate::fs_probe::Probes::global().is_held(&other) {
+            std::thread::yield_now();
+        }
+        let (send, swept) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let (base, data) = (base.clone(), data.clone());
+            move || send.send(sweep_in(&base, &data))
+        });
+        assert_eq!(swept.recv_timeout(std::time::Duration::from_secs(20)), Ok(0), "the start went on");
+        assert!(dir.is_dir(), "kept");
+        drop(let_go);
+        assert!(holding.join().unwrap().unwrap(), "it answered in the end");
+        assert_eq!((sweep_in(&base, &data), dir.exists()), (1, false), "gone at the next start");
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// What a folder says of whose it is, as this node writes it and as one
+    /// before the disk was kept did, which says so anew on its next run.
+    #[test]
+    fn a_folder_says_whose_it_is_and_on_which_disk() {
+        let (base, data) = (base(), scratch("owner data"));
+        let make = || make_in(&base, &data, "x", "y", For::ThisMachine).unwrap().tmp.parent().unwrap().to_path_buf();
+        let dir = make();
+        let (path, here) = (data.to_str().unwrap(), disk(&data));
+        let now = Owner { data: data.clone(), disk: Some(here) };
+        assert_eq!(std::fs::read_to_string(dir.join(OWNER)).unwrap(), format!("{here} {path}\n"));
+        assert_eq!(owner(&dir).as_ref(), Some(&now));
+        for (said, disk) in [(format!("{path}\n"), None), (format!("{} {path}\n", here + 1), Some(here + 1))] {
+            std::fs::write(dir.join(OWNER), &said).unwrap();
+            assert_eq!(owner(&dir), Some(Owner { data: data.clone(), disk }), "{said:?}");
+            assert_eq!(make(), dir);
+            assert_eq!(owner(&dir).as_ref(), Some(&now), "{said:?}: put right on the next run");
+        }
+        for said in ["", "\n", "1\n", "1 \n", "1 relative\n", "x /data\n", " /data\n", "-1 /data\n", "1 /data", "/data"] {
+            std::fs::write(dir.join(OWNER), said).unwrap();
+            assert_eq!(owner(&dir), None, "{said:?}");
+        }
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// What is left of a removed profile in the node's own data goes at its
+    /// start too, whatever the system's temporary folder is; a profile's that
+    /// is there stays, as does what a link leads to.
+    #[test]
+    fn what_no_profile_is_left_of_goes_from_the_nodes_data_too() {
+        let (base, data, outside) = (base(), scratch("kept-data"), scratch("kept-outside"));
+        let absent = base.join("absent");
+        std::fs::create_dir_all(data.join(DIR).join(PROFILES).join("kept/work")).unwrap();
+        for base in [&base, &absent] {
+            let [kept, orphan] = ["kept", "orphan"].map(|integration| BOTH.map(|whose| make_in(&absent, &data, integration, "work", whose).unwrap()));
+            let within = data.join(DIR).join(KEPT);
+            assert!(kept.iter().chain(&orphan).all(|dirs| dirs.tmp.starts_with(&within)));
+            let link = within.join("0123456789abcdef");
+            let _ = std::fs::remove_file(&link);
+            symlink(&outside, &link).unwrap();
+            assert_eq!(sweep_in(base, &data), 2);
+            assert!(kept.iter().all(|dirs| dirs.tmp.is_dir() && dirs.sockets.is_dir()) && orphan.iter().all(|dirs| !dirs.tmp.parent().unwrap().exists()));
+            assert!(link.is_symlink() && outside.is_dir());
+            assert_eq!(sweep_in(base, &data), 0, "nothing more the next time");
+        }
+        for dir in [base, data, outside] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
