@@ -830,7 +830,7 @@ test("N2 + M3 (#33323): the library mounts the kit's windows, so finalFocus=\"no
   assert.match(css, /\.u-sheet\.u-sheet-in\[data-ending-style\],\s*\.u-scrim\[data-ending-style\] \{\s*display: none;\s*\}/);
   // The first hand-off brings the control into view at its nearest edge, once.
   // Mi-2 (Review 1 #39395): on the first frame it holds the focus in either branch, given it or holding it already.
-  assert.match(sheet, /if \(document\.activeElement === to\) held\+\+;\s*else \{\s*held = 0;\s*if \(!to\.closest\("\[inert\]"\)\) to\.focus\(\{ preventScroll: true \}\);\s*\}\s*(\/\/[^\n]*\n\s*)?if \(!shown && document\.activeElement === to\) \{\s*shown = true;\s*to\.scrollIntoView\(\{ block: "nearest" \}\);\s*\}/);
+  assert.match(sheet, /if \(document\.activeElement === to\) held\+\+;\s*else \{\s*held = 0;\s*if \(!to\.closest\("\[inert\]"\)\) focusQuietly\(to, \(\) => to\.focus\(\{ preventScroll: true \}\)\);\s*\}\s*(\/\/[^\n]*\n\s*)?if \(!shown && document\.activeElement === to\) \{\s*shown = true;\s*to\.scrollIntoView\(\{ block: "nearest" \}\);\s*\}/);
   assert.equal((sheet.match(/scrollIntoView\(/g) ?? []).length, 1, "one scroll, never one per frame");
 });
 

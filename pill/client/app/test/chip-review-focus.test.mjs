@@ -342,11 +342,13 @@ test("on an iPad with a mouse: what closes gives the words the focus back after 
     await app.until(`${chips} === 1 && document.activeElement === ${FIELD}`, 5_000);
     await sleep(300);
     const took = await app.run(`window.__took`);
-    assert.ok(took.every((w) => w.endsWith(", quietly")), `a chip's x: ${J(took)}`);
-    await app.run(`(document.activeElement.blur(), window.__took = [], true)`);
+    assert.ok(took.length > 0 && took.every((w) => w.endsWith(", quietly")), `a chip's x: ${J(took)}`);
+    assert.equal(await app.run(MODE), "none", "a chip's x: no keyboard until the words are pressed");
+    // No toast offers it back here, only on a finger's own screen: the words have the focus for an attached keyboard's undo.
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
+    await app.until(`${chips} === 2`, 5_000);
+    await app.run(`(document.activeElement.blur(), true)`);
     assert.equal(await app.run(MODE), "", "the focus gone: its own again");
-    await click(app, UNDO);
-    await back("the x's Undo", `${chips} === 2`);
     // What is typed next goes into the words.
     await app.run(select(7));
     await app.send("Input.insertText", { text: "HERE" });
