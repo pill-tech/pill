@@ -11974,15 +11974,18 @@ mod sent_message_tests {
 
         /// For a seam, which can't await: back once the harness is told `words`.
         /// It is never steered, so a send that comes before then takes the
-        /// place of their run, and they are not told at all.
+        /// place of their run, and they are not told at all. In place, as their
+        /// run may be next on the seam's own worker, where no other takes it.
         fn once_told(&self, words: &'static str) -> impl Fn() + Send + Sync + 'static {
             let told = self.told.clone();
             move || {
-                let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while !lock(&told).iter().any(|prompt| prompt.contains(words)) {
-                    assert!(std::time::Instant::now() < by, "not told in time: {words}");
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
+                tokio::task::block_in_place(|| {
+                    let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !lock(&told).iter().any(|prompt| prompt.contains(words)) {
+                        assert!(std::time::Instant::now() < by, "not told in time: {words}");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                })
             }
         }
 
@@ -12337,11 +12340,14 @@ mod sent_message_tests {
                     // are not what this is about.
                     let (handle, told, renamed) = (rig.handle.clone(), rig.told.clone(), renamed.clone());
                     let once = AtomicBool::new(false);
+                    // In place: see `once_told`.
                     let wait = |is: &dyn Fn() -> bool| {
-                        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                        while !is() && std::time::Instant::now() < by {
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                        }
+                        tokio::task::block_in_place(|| {
+                            let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                            while !is() && std::time::Instant::now() < by {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                            }
+                        })
                     };
                     *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| match seam {
                         CancelSeam::Delivering if !once.swap(true, Ordering::AcqRel) => {
@@ -13347,11 +13353,14 @@ mod sent_message_tests {
             let executed = executed.clone();
             move |host| {
                 executed.store(true, Ordering::Release);
-                let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
-                while host.sessions().unwrap().cancelled_with_command(CHAT, "c-1").is_none() {
-                    assert!(std::time::Instant::now() < by, "the Stop never marked it");
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                // In place: see `once_told`.
+                tokio::task::block_in_place(|| {
+                    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while host.sessions().unwrap().cancelled_with_command(CHAT, "c-1").is_none() {
+                        assert!(std::time::Instant::now() < by, "the Stop never marked it");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                });
             }
         });
         rig.send(&Rig::run("c-1", "m-1", "hold: first"));
