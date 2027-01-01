@@ -214,6 +214,8 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
   const [of, setOf] = createSignal<string | null>(first?.of ?? null, { ownedWrite: true });
   const [readOf, setReadOf] = createSignal<string | null>(null, { ownedWrite: true });
   let asked = 0;
+  /** The read drawn last: an answer asked for after it is drawn, though a newer read is out; one from before it never. */
+  let drawn = 0;
   const read = async () => {
     const id = untrack(thread);
     const n = ++asked;
@@ -221,8 +223,9 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
     if (!id) return;
     try {
       const got = await listDeliverables({ thread: id, limit: READ_MOST });
-      // Another thread opened since, or a newer read went out: this answer is not this thread's now.
-      if (n !== asked || id !== untrack(thread)) return;
+      // Another thread opened since, or a newer answer was drawn: this one is not this thread's now.
+      if (n <= drawn || id !== untrack(thread)) return;
+      drawn = n;
       const fresh = got.deliverables ?? [];
       // A file this thread changed (its V2 committed or proposed) is read again on every surface showing it: the
       // Deliverables view, an ask's pin, a notice, Files, the pinned sidebar, never only this thread's cards.
@@ -254,6 +257,8 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
   createEffect(
     () => [thread(), link()] as const,
     ([id], was) => {
+      // Another thread, or another line (another hub's, even): no answer asked for before it lands.
+      if (was) drawn = asked;
       if (was && was[0] !== id) {
         const held = kept(id);
         (setList(held?.list ?? []), setMore(held?.more ?? false), setOf(held?.of ?? null));

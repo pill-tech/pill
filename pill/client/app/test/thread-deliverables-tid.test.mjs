@@ -381,6 +381,63 @@ test("a promoted working asset, new to the list, says its parent changed once; a
   }
 });
 
+test("a hub slow to answer has every answer drawn while the steps go on, none older than what is drawn (#105746)", async () => {
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const held = [];
+  globalThis.__dlcTidAnswer = () => new Promise((ok) => held.push(ok));
+  const answer = async (n) => (held[n - 1]({ deliverables: [{ id: `dlv-${n}`, rev: 1 }], more: false }), await settle());
+  const after = async (ms) => (mock.timers.tick(ms), await settle());
+  const m = mount("thr_01ARZ3NDEKTSV4RRFFQ69G5FB3");
+  const shown = () => m.files.list()[0]?.id;
+  const step = async () => (m.settleMoved(), await settle());
+  try {
+    await settle();
+    await answer(1);
+    await step();
+    await step();
+    await after(10_000);
+    assert.equal(held.length, 3, "the second is let go of, and the step behind it read");
+    await after(2_000);
+    await answer(2);
+    assert.equal(shown(), "dlv-2", "its answer after twelve seconds is drawn, though the third is out");
+    await step();
+    await after(8_000);
+    assert.ok(held.length >= 4);
+    const last = held.length;
+    await answer(last);
+    assert.equal(shown(), `dlv-${last}`);
+    await answer(3);
+    assert.equal(shown(), `dlv-${last}`, "one older than what is drawn is not");
+
+    await after(1_000);
+    await step();
+    const before = held.length;
+    assert.ok(before > last);
+    lineOpens();
+    await settle();
+    assert.equal(held.length, before + 1, "another line reads again");
+    await answer(before);
+    assert.equal(shown(), `dlv-${last}`, "nor one asked for on the line before");
+    await answer(before + 1);
+    assert.equal(shown(), `dlv-${before + 1}`);
+
+    await after(1_000);
+    await step();
+    const first = held.length;
+    assert.equal(first, before + 2);
+    m.setRaw(OTHER);
+    await settle();
+    m.setRaw("thr_01ARZ3NDEKTSV4RRFFQ69G5FB3");
+    await settle();
+    await answer(first);
+    assert.equal(shown(), `dlv-${before + 1}`, "nor one from before another thread was opened");
+  } finally {
+    m.dispose();
+    mock.timers.reset();
+    delete globalThis.__dlcTidAnswer;
+  }
+});
+
 test("a script's quick steps read its files once a second at most, each answer drawn, and the last step always (#105424)", async () => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   // The hub answers a read 400 ms after it is asked, with a file for every step there was by then.

@@ -722,6 +722,156 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     }
   });
 
+  /** The hook on a hub that answers a thread's reads only as the test says, by the order they went out. */
+  async function slowHub(t, id) {
+    const h = await onHub([FEAT]);
+    const held = [];
+    h.hub.answer = (_, args) => (args.active_only ? { renders: [] } : new Promise((ok, no) => held.push({ ok, no })));
+    const [thread, setThread] = createSignal(id, { ownedWrite: true });
+    const [moves, setMoves] = createSignal(0, { ownedWrite: true });
+    const [away, setAway] = createSignal(false, { ownedWrite: true });
+    let r;
+    const dispose = createRoot((d) => ((r = h.C.useThreadRenders(thread, moves, away)), d));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await settled();
+    return {
+      ...h,
+      dispose,
+      label: () => r.list()[0]?.label,
+      reads: () => held.length,
+      answer: async (n, label, more = {}) => (held[n - 1].ok({ renders: [job({ label, updated_at: T0 + n, ...more })] }), await settled()),
+      fail: async (n) => (held[n - 1].no(new Error("down")), await settled()),
+      after: async (ms) => (t.mock.timers.tick(ms), await settled()),
+      // In parts: a timer set as another ends counts from the end of its tick.
+      long: async () => {
+        for (let i = 0; i < 6; i++) (t.mock.timers.tick(30_000), await settled());
+      },
+      step: async () => (setMoves((n) => n + 1), await settled()),
+      open: async (to) => (setThread(to), await settled()),
+      park: async (on) => (setAway(on), await settled()),
+    };
+  }
+  const DONE = { state: "succeeded" };
+
+  test("a hub that takes twelve seconds to answer draws every answer while the steps go on (#105746)", async (t) => {
+    const h = await slowHub(t, "thr_slow");
+    try {
+      await h.answer(1, "1", DONE);
+      const due = [];
+      const drawn = [];
+      let seen = h.reads();
+      for (let s = 0; s < 59; s++) {
+        await h.step();
+        for (; seen < h.reads(); seen++) due.push([s + 12, seen + 1]);
+        while (due[0]?.[0] === s) {
+          const [, n] = due.shift();
+          await h.answer(n, `${n}`, DONE);
+          assert.equal(h.label(), `${n}`, "drawn, though a newer read is out");
+          drawn.push(n);
+        }
+        await h.after(1_000);
+      }
+      assert.deepEqual(drawn, [2, 3, 4, 5, 6], "one for every ten seconds of steps");
+      assert.equal(h.reads(), 7, "and no more asked for it");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("an answer older than the one drawn never lands; one from before another thread or line neither", async (t) => {
+    const h = await slowHub(t, "thr_order_a");
+    try {
+      await h.answer(1, "first", DONE);
+      await h.step();
+      await h.step();
+      await h.after(10_000);
+      await h.step();
+      await h.after(10_000);
+      assert.equal(h.reads(), 4);
+      await h.answer(3, "third", DONE);
+      assert.equal(h.label(), "third");
+      await h.answer(2, "second", DONE);
+      assert.equal(h.label(), "third", "older than what is drawn");
+      await h.answer(4, "fourth", DONE);
+      assert.equal(h.label(), "fourth");
+
+      await h.after(1_000);
+      await h.step();
+      await h.open("thr_order_b");
+      await h.open("thr_order_a");
+      assert.equal(h.reads(), 7);
+      await h.answer(5, "before", DONE);
+      assert.equal(h.label(), "fourth", "asked for before another thread was opened");
+      h.line();
+      await settled();
+      assert.equal(h.reads(), 8);
+      await h.answer(7, "old line", DONE);
+      assert.equal(h.label(), "fourth", "asked for on the line before");
+      await h.answer(8, "now", DONE);
+      assert.equal(h.label(), "now");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a poll never answered is asked again with no step, later each time, while a render is under way (#105746)", async (t) => {
+    const h = await slowHub(t, "thr_frozen");
+    try {
+      await h.answer(1, "running");
+      await h.after(2_000);
+      assert.equal(h.reads(), 2, "its poll");
+      await h.after(10_000);
+      assert.equal(h.reads(), 2, "let go of");
+      await h.after(3_999);
+      assert.equal(h.reads(), 2);
+      await h.after(1);
+      assert.equal(h.reads(), 3, "asked again, as after a read that failed");
+      await h.after(10_000);
+      await h.after(8_000);
+      assert.equal(h.reads(), 4, "and again, later");
+      await h.answer(4, "moved");
+      await h.after(2_000);
+      assert.equal(h.reads(), 5, "every 2s again once one is answered and moved");
+      await h.answer(5, "done", DONE);
+      await h.long();
+      assert.equal(h.reads(), 5, "and none once it is done");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a late answer leaves the next poll to the read that is out; out of sight or closed none waits", async (t) => {
+    const h = await slowHub(t, "thr_late");
+    try {
+      await h.answer(1, "one");
+      await h.after(2_000);
+      await h.after(10_000);
+      await h.after(4_000);
+      assert.equal(h.reads(), 3, "the poll after the one let go of");
+      await h.answer(2, "two");
+      assert.equal(h.label(), "two");
+      await h.after(9_000);
+      assert.equal(h.reads(), 3, "no poll in place of the one under way");
+      await h.answer(3, "three");
+      await h.after(2_000);
+      assert.equal(h.reads(), 4);
+      await h.step();
+      await h.after(5_000);
+      await h.park(true);
+      await h.long();
+      assert.equal(h.reads(), 4, "out of sight: not let go of, not asked again");
+      await h.park(false);
+      assert.equal(h.reads(), 5);
+      await h.fail(4);
+      await h.after(9_999);
+      assert.equal(h.reads(), 5, "nor does the failure of one before it ask again");
+    } finally {
+      h.dispose();
+    }
+    await h.long();
+    assert.equal(h.reads(), 5, "closed");
+  });
+
   test("a read under way as the hub takes it back never lands, and its poll stops", async (t) => {
     const h = await onHub([FEAT]);
     let land;

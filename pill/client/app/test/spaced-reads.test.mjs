@@ -117,6 +117,41 @@ test("a read that clears all as it starts leaves no wait behind it", async () =>
   assert.equal(reads, 2);
 });
 
+test("a read let go of unanswered is said once, before what waited is read; one answered, replaced or cleared never", async () => {
+  const log = [];
+  const answers = [];
+  const spaced = S.spacedReads(() => (log.push("read"), new Promise((ok) => answers.push(ok))), undefined, undefined, () => log.push("late"));
+  spaced.now();
+  await tick(9_999);
+  assert.deepEqual(log, ["read"]);
+  await tick(1);
+  assert.deepEqual(log, ["read", "late"], "said with nothing waiting too");
+  answers[0]();
+  await turn();
+  await tick(60_000);
+  assert.deepEqual(log, ["read", "late"], "its late answer says nothing more");
+
+  log.length = 0;
+  spaced.soon();
+  spaced.soon();
+  await tick(10_000);
+  assert.deepEqual(log, ["read", "late", "read"]);
+  answers[2]();
+  await turn();
+  await tick(60_000);
+  assert.deepEqual(log, ["read", "late", "read"], "answered in time");
+
+  log.length = 0;
+  spaced.now();
+  await tick(5_000);
+  spaced.now();
+  await tick(9_999);
+  assert.deepEqual(log, ["read", "read"], "the one replaced is not said");
+  spaced.clear();
+  await tick(60_000);
+  assert.deepEqual(log, ["read", "read"], "nor one cleared");
+});
+
 test("the gap and the longest wait are the caller's to set", async () => {
   const r = held(50, 200);
   r.soon();

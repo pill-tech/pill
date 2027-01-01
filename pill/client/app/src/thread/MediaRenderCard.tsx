@@ -39,7 +39,7 @@ import {
   warningsOf,
 } from "./mediaRender";
 import type { MediaRenderJob, Planned } from "./mediaRender";
-import { spacedReads } from "./spacedReads";
+import { ANSWER_MOST_MS, SETTLE_GAP_MS, spacedReads } from "./spacedReads";
 import { threadCache } from "./threadCache";
 import { afterPaint } from "../kit/afterPaint";
 import { t } from "../i18n/t";
@@ -51,9 +51,9 @@ const threadRenders = threadCache<readonly MediaRenderJob[]>();
 
 /**
  * A thread's renders, oldest first: read as the thread opens and as the line comes back, while one is under way every
- * 2s at first and backed off to 30s while nothing in them moves or a read fails (only while the page is seen), when the
- * page is seen again, and whenever `settle` moves (at most once a second and one at a time, the last move always:
- * `spacedReads`). Two reads each time: the newest `READ_MOST`, and every render still
+ * 2s at first and backed off to 30s while nothing in them moves or a read fails or is not answered in time (only while
+ * the page is seen), when the page is seen again, and whenever `settle` moves (at most once a second and one at a time,
+ * the last move always: `spacedReads`). Two reads each time: the newest `READ_MOST`, and every render still
  * under way or waiting on the member, so a pre-flight never drops out of the newest page.
  *
  * Only while the hub shows renders (`feat:media_renders`, `useMediaRenders`): without it nothing is read and the list is
@@ -71,6 +71,8 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
     { ownedWrite: true },
   );
   let asked = 0;
+  /** The read drawn last: an answer asked for after it is drawn, though a newer read is out; one from before it never. */
+  let drawn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
   let wait = POLL_MS;
@@ -85,7 +87,7 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
   const stop = () => {
     clearTimeout(timer);
     spaced.clear();
-    asked++;
+    drawn = asked;
     if (untrack(list).length) setList([]);
   };
   const readNow = async () => {
@@ -100,21 +102,26 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
         // A hub before `active_only` answers the newest page again: the same renders, merged once.
         read<{ renders?: MediaRenderJob[] }>(LIST_READ, { thread: id, active_only: true }).catch(() => ({ renders: [] as MediaRenderJob[] })),
       ]);
-      if (gone || n !== asked || id !== untrack(thread)) return;
+      if (gone || n <= drawn || id !== untrack(thread)) return;
+      drawn = n;
       const next = mergeRenders(recent.renders ?? [], active.renders ?? []);
       wait = nextDelay(wait, moved(untrack(list), next));
       const now = keepRenders(untrack(list), next);
       setList(() => now);
       threadRenders.set(id, now);
-      schedule(next);
+      // A newer read is out: the next poll waits from its answer.
+      if (n === asked) schedule(next);
     } catch {
       // A hub before renders, or the line down a moment: what was there stays, and is asked again, later each time.
-      if (gone || n !== asked) return;
-      wait = nextDelay(wait, false);
-      schedule(untrack(list));
+      if (!gone && n === asked && n > drawn) again();
     }
   };
-  const spaced = spacedReads(readNow);
+  /** The last read failed, or was not answered in time: the next poll, later each time. */
+  const again = () => {
+    wait = nextDelay(wait, false);
+    schedule(untrack(list));
+  };
+  const spaced = spacedReads(readNow, SETTLE_GAP_MS, ANSWER_MOST_MS, again);
   /** Read now, and soon again: a press or a switch moves something. */
   const fresh = () => {
     if (untrack(parked)) return;
@@ -124,6 +131,8 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
   createEffect(
     () => [thread(), link(), enabled()] as const,
     ([id], was) => {
+      // Another thread, or another line (another hub's, even): no answer asked for before it lands.
+      if (was) drawn = asked;
       if (was && was[0] !== id) setList(kept(id));
       if (was) return void fresh();
       return afterPaint(fresh);

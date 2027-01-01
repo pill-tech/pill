@@ -1,5 +1,5 @@
 // A thread's reads of the hub that follow its calls (its files, its renders): a script that runs quick steps past those
-// its entry keeps moves them at every one (`StepsPast`), and each read drops the answer of the one before it.
+// its entry keeps moves them at every one (`StepsPast`), and an answer is drawn unless one asked for after it was.
 
 /** The least time between two reads that follow a thread's calls. */
 export const SETTLE_GAP_MS = 1_000;
@@ -20,8 +20,11 @@ export interface SpacedReads {
   clear: () => void;
 }
 
-/** `read` asks the hub and ends, never rejecting, once its answer is kept or dropped. */
-export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS, most = ANSWER_MOST_MS): SpacedReads {
+/**
+ * `read` asks the hub and ends, never rejecting, once its answer is kept or dropped. `late`: the read under way was not
+ * answered in `most` and is let go of, said before what waited behind it is read.
+ */
+export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS, most = ANSWER_MOST_MS, late?: () => void): SpacedReads {
   let underWay = 0;
   let count = 0;
   let owed = false;
@@ -37,15 +40,16 @@ export function spacedReads(read: () => Promise<void>, gap = SETTLE_GAP_MS, most
     owed = false;
     letGo();
     const n = (underWay = ++count);
-    const over = () => {
+    const over = (unanswered: boolean) => {
       // A newer read went out since, or this one was let go of: nothing waits for it.
       if (n !== underWay) return;
       letGo();
+      if (unanswered) late?.();
       next();
     };
     // Before the read: it may clear all as it starts.
-    patience = setTimeout(over, most);
-    void read().finally(over);
+    patience = setTimeout(() => over(true), most);
+    void read().finally(() => over(false));
   };
   const next = () => {
     if (!owed || underWay || timer !== undefined) return;
