@@ -767,7 +767,8 @@ fn link_one(from: &std::path::Path, parent: &std::path::Path, version: &str) -> 
 /// `root` as [`link_system_adapters`] links adapters: only an install whose
 /// `.pill-install-ok` holds the digest this build pins, in a folder others
 /// may not write, made aside (`.link-*`) and renamed into place. Its
-/// `{root}/bin/<bin>` wrapper is written where `root` has none. A later
+/// `{root}/bin/<bin>` wrapper is written where `root` has none, or is the
+/// image's own where that is the same ([`share_command`]). A later
 /// upgrade installs into `root` beside it, never into the image. The
 /// versions linked, as `<harness>/<version>`.
 pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -> Vec<String> {
@@ -809,8 +810,37 @@ pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -
         {
             tracing::warn!(harness = %pin.harness, error = %err, "a linked harness's command could not be written");
         }
+        if let Err(err) = share_command(system, root, pin) {
+            tracing::warn!(harness = %pin.harness, error = %err, "a linked harness's command could not be made the image's own");
+        }
     }
     linked
+}
+
+/// `{root}/bin/<bin>` made a link to the image's own `{system}/bin/<bin>`,
+/// where the two say the same but for the folder they are in. An image has
+/// its commands on `PATH`, and the engine, finding two files of one name,
+/// runs each with `--version` for the newest before it is up: a second or
+/// more of a sandbox's start, to choose between an install and itself. As
+/// one file it asks neither. A command that says anything else (an upgrade's,
+/// another build's) stays as it is, as does one whose image others may
+/// write, and an upgrade's rename replaces the link, never the image's file.
+fn share_command(system: &std::path::Path, root: &std::path::Path, pin: &crate::harness_install::Pin) -> std::io::Result<()> {
+    let (bin, command) = (root.join("bin"), pin.command());
+    let (ours, theirs) = (bin.join(&command), system.join("bin").join(&command));
+    if cfg!(windows) || !std::fs::symlink_metadata(&ours)?.is_file() || !crate::setup::runnable(&theirs) {
+        return Ok(());
+    }
+    let (Some(from), Some(to)) = (root.to_str(), system.to_str()) else { return Ok(()) };
+    if std::fs::read_to_string(&ours)?.replace(from, to) != std::fs::read_to_string(&theirs)? || others_may_write(&system.join("bin"))? || others_may_write(&theirs)? {
+        return Ok(());
+    }
+    let aside = bin.join(format!(".link-{command}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&aside);
+    symlink(&theirs, &aside)?;
+    std::fs::rename(&aside, &ours).inspect_err(|_| {
+        let _ = std::fs::remove_file(&aside);
+    })
 }
 
 /// The managed Node.js of the image's harnesses ([`crate::node_runtime`]),
@@ -1773,6 +1803,61 @@ mod tests {
         std::fs::write(root.join("bin/pi"), "mine").unwrap();
         assert!(link_system_harnesses(&system, &root).is_empty());
         assert_eq!(std::fs::read_to_string(root.join("bin/pi")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An image's command on `PATH` and the node's own are one file, so the
+    /// engine picks it with neither run; an upgrade's command, and an image's
+    /// that differs or others may write, are left alone.
+    #[cfg(unix)]
+    #[test]
+    fn an_images_command_is_the_nodes_own_so_no_start_compares_the_two() {
+        use crate::harness_install::{pin, write_wrapper, INSTALL_MARKER};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("share-commands");
+        let (system, root, ran) = (dir.join("opt/managed"), dir.join("data/engine/harnesses"), dir.join("ran"));
+        let pi = pin("pi").unwrap();
+        let digest = pi.digest().unwrap();
+        let mode = |path: &std::path::Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let bake = |root: &std::path::Path, version: &str| {
+            let at = root.join("pi").join(version);
+            let entry = at.join(pi.entry());
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            crate::test_files::write_executable(&entry, format!("#!/bin/sh\necho ran >> '{}'\necho {version}\n", ran.display()));
+            put(&at.join(INSTALL_MARKER), &digest);
+            mode(&at, 0o755);
+            write_wrapper(root, pi, version, &digest).unwrap()
+        };
+        let theirs = bake(&system, &pi.version);
+        mode(&system.join("bin"), 0o755);
+        let ours = root.join("bin/pi");
+        let is_link = || std::fs::symlink_metadata(&ours).unwrap().is_symlink();
+        let picked = || zeron_harness::newest_candidate(vec![ours.clone(), theirs.clone()]);
+
+        // One others may write is not shared: the node has its own, and the
+        // engine would run the two.
+        mode(&theirs, 0o777);
+        link_system_harnesses(&system, &root);
+        assert!(!is_link());
+        // From an earlier start, or a build before this: made the image's.
+        mode(&theirs, 0o755);
+        link_system_harnesses(&system, &root);
+        assert!(is_link() && ours.canonicalize().unwrap() == theirs.canonicalize().unwrap());
+        assert_eq!(picked(), Some(ours.clone()));
+        assert!(!ran.exists(), "the engine ran a harness to pick between one file and itself");
+        // Its version is still read from it with nothing run.
+        assert_eq!(crate::harness_updates::managed_versions(&root, &["pi".to_owned()]).get("pi"), Some(&pi.version));
+        link_system_harnesses(&system, &root);
+        assert!(is_link());
+
+        // An upgrade puts its own there, never through the link, and keeps it.
+        let image = std::fs::read_to_string(&theirs).unwrap();
+        bake(&root, "99.0.0");
+        link_system_harnesses(&system, &root);
+        assert!(!is_link() && std::fs::read_to_string(&ours).unwrap().contains("pi 99.0.0"));
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), image);
+        assert_eq!(picked(), Some(ours.clone()));
+        assert!(ran.exists(), "two builds are still compared");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
