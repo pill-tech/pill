@@ -1623,7 +1623,7 @@ const CUT: &str = "curl 'https://h/?_token=[redacted]&x=1'";
 type Mark = (i64, i64, i64);
 
 /// The rules' version a start cuts by now.
-const RULES: i64 = 2;
+const RULES: i64 = 3;
 
 impl KeptKeys {
     fn new(name: &str) -> KeptKeys {
@@ -1910,30 +1910,41 @@ fn a_mark_past_the_revision_the_history_reaches_has_every_job_read_again() {
     assert!(k.mark().unwrap().1 <= reached, "{:?} {reached}", k.mark());
 }
 
-/// A sandbox's own token that a start by the first rules did not look for,
-/// in jobs and events before its mark, is cut by the first start that does;
-/// the next reads none of them again. Its name with a `=` after it they did
-/// find, as they do a link's `_token=`: so none is given that way here.
+/// What a start by earlier rules did not look for, in jobs and events before
+/// its mark, is cut by the first start that does; the next reads none of them
+/// again. A sandbox's own token came with the second rules: its name with a
+/// `=` after it the first did find, as they do a link's `_token=`, so none is
+/// given that way here. What opens a private preview came with the third.
 #[test]
-fn a_sandboxs_token_the_first_rules_passed_over_is_cut_at_the_next_start() {
-    let mut k = KeptKeys::new("box-token");
-    let kept = ["ASCII_TOKEN: bx-s3cr3t-01".to_owned(), r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), format!("echo {BOX_JWT}")];
-    let jobs: Vec<JobId> = (0..kept.len()).map(|n| k.ended_whole(n)).collect();
-    k.start();
-    for (job, whole) in jobs.iter().zip(&kept) {
-        k.raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", [whole.as_str(), job.as_str()]).unwrap();
-        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", [whole.as_str(), job.as_str()]).unwrap();
-        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", [whole.as_str(), job.as_str()]).unwrap();
-    }
-    k.set_mark("rules_version", 1);
-
-    k.reopen();
-    assert!(says_it_cut(&k.start()));
-    for job in &jobs {
-        for said in [k.body(job), k.told(job)] {
-            assert!(!said.contains("bx-s3cr3t") && !said.contains(BOX_JWT) && said.contains("[redacted]"), "{said}");
+fn what_earlier_rules_passed_over_is_cut_at_the_next_start() {
+    let second = ["ASCII_TOKEN: bx-s3cr3t-01".to_owned(), r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), format!("echo {BOX_JWT}")];
+    let third = [
+        "X-Blaxel-Preview-Token: bx-s3cr3t-03",
+        r#"{"x-daytona-preview-token": "bx-s3cr3t-04"}"#,
+        "e2b-traffic-access-token: bx-s3cr3t-05",
+        "__Host-hsbx_ep=bx-s3cr3t-06",
+        "Authorization: Bearer bx-s3cr3t-0Pq7Rw2",
+    ]
+    .map(str::to_owned);
+    for (rules, kept) in [(1, &second[..]), (2, &third[..])] {
+        let mut k = KeptKeys::new(&format!("rules-{rules}"));
+        let jobs: Vec<JobId> = (0..kept.len()).map(|n| k.ended_whole(n)).collect();
+        k.start();
+        for (job, whole) in jobs.iter().zip(kept) {
+            k.raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", [whole.as_str(), job.as_str()]).unwrap();
+            k.raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", [whole.as_str(), job.as_str()]).unwrap();
+            k.raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", [whole.as_str(), job.as_str()]).unwrap();
         }
+        k.set_mark("rules_version", rules);
+
+        k.reopen();
+        assert!(says_it_cut(&k.start()), "{rules}");
+        for job in &jobs {
+            for said in [k.body(job), k.told(job)] {
+                assert!(!said.contains("bx-s3cr3t") && !said.contains(BOX_JWT) && said.contains("[redacted]"), "{said}");
+            }
+        }
+        assert_eq!((k.mark().unwrap().0, k.past_the_mark()), (RULES, (0, 0)));
+        assert!(k.start().events.is_empty(), "{rules}");
     }
-    assert_eq!((k.mark().unwrap().0, k.past_the_mark()), (RULES, (0, 0)));
-    assert!(k.start().events.is_empty());
 }
