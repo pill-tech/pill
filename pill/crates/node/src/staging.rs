@@ -1054,7 +1054,10 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// The names `dir`'s list gives; none when it has none (a folder staged
-/// before lists were kept), or anything but a plain file is there.
+/// before lists were kept), anything but a plain file is there, or the list
+/// is longer than [`STAGED_LIST_MOST`] or cannot be read as text. It gives
+/// names alone: a copy the member wrote over in its place, under its name,
+/// is not told from staging's own.
 fn staged_list(dir: &Path) -> Option<Vec<String>> {
     let at = dir.join(STAGED_LIST);
     let found = std::fs::symlink_metadata(&at).ok()?;

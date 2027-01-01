@@ -1683,10 +1683,11 @@ fn read_mark(copy: &Dir) -> Option<Mark> {
     Some(Mark { from: sealed_root::name_from_bytes(from), current, synced: if current && finished { now.changed } else { None } })
 }
 
-/// That what the node wrote in the copy held open as `copy` is as it left
-/// it: no file in it written since its mark says the node last finished
-/// writing it, what tools leave aside ([`left_by_tools`]). A copy whose
-/// mark keeps no such time (one from before, one cut short, not the
+/// Whether the copy held open as `copy` is no longer as the node left it: a
+/// file in it written, or a folder moved in ([`Since`]), since its mark says
+/// the node last finished writing it, or a link or anything else in it that
+/// is no file or folder, what tools leave aside ([`left_by_tools`]). A copy
+/// whose mark keeps no such time (one from before, one cut short, not the
 /// node's) is never found changed. One that cannot be looked through whole
 /// is. [`look_at_copy`] with no plan.
 fn changed_in(copy: &Dir, mark: &Mark) -> bool {
@@ -1696,8 +1697,8 @@ fn changed_in(copy: &Dir, mark: &Mark) -> bool {
 /// What one look through a copy found ([`look_at_copy`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Look {
-    /// A file in it written since the node last finished writing it
-    /// ([`changed_in`]).
+    /// Something in it written, moved in or linked since the node last
+    /// finished writing it ([`changed_in`]).
     Changed,
     /// Not changed, and already what the plan holds, nothing else.
     Matches,
@@ -1711,7 +1712,8 @@ enum Look {
 /// plan does and nothing else, as [`write_copy`] would leave it: each folder
 /// of the plan a folder, each file a file of the same length, permissions
 /// and time changed, and nothing the plan has not (a link, a stray, what
-/// tools left). Each entry is looked at once, by the same `fstatat`, so an
+/// tools left). What the node never puts in a copy (a link, a pipe) is a
+/// change whenever it came there. Each entry is looked at once, by the same `fstatat`, so an
 /// edit can never land between the two answers (B91 follow-up, M2). Only
 /// read, a folder at a time from the copy held open, never through a link;
 /// a copy that cannot be looked through whole is changed when its mark
@@ -1727,12 +1729,13 @@ fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
     // Entries looked at for a change (bounded as the walk of a skill is),
     // and those matched against the plan.
     let (mut seen, mut planned) = (0usize, 0usize);
+    let since = mark.synced.map(|synced| Since::of(copy, synced));
     // Folders by where they are in the copy, opened as they are reached:
     // never more than one folder's way down held open at once, each with
-    // the time a file in it changed after is a change (`watch`). A folder
+    // what tells a change in it (`watch`). A folder
     // tools left ([`left_by_tools`]), planned all the same (a skill's own
     // `__pycache__`), is only matched, never looked through for a change.
-    let mut folders = vec![(PathBuf::new(), mark.synced)];
+    let mut folders = vec![(PathBuf::new(), since.as_ref())];
     while let Some((relative, watch)) = folders.pop() {
         if watch.is_none() && !matches {
             continue;
@@ -1785,7 +1788,7 @@ fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
                     return Look::Differs;
                 }
             }
-            let Some(synced) = watch else {
+            let Some(since) = watch else {
                 // Only matched: a folder of the plan is matched in turn.
                 if matches && now.is_ok_and(|now| now.kind == at::Kind::Dir) {
                     folders.push((to, None));
@@ -1801,12 +1804,10 @@ fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
                 continue;
             }
             match now.kind {
-                // Its time changed is the system's own: set by every write,
-                // and never set back.
-                at::Kind::File if now.changed.is_none_or(|changed| changed > synced) => return Look::Changed,
-                at::Kind::Dir if relative.components().count() >= COPY_MAX_DEPTH => return Look::Changed,
-                at::Kind::Dir => folders.push((to, watch)),
-                _ => {}
+                at::Kind::File if since.written_by_node(&now) => {}
+                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !since.moved_in(&now) => folders.push((to, watch)),
+                // A link or anything else, too: the node puts none there.
+                _ => return Look::Changed,
             }
         }
     }
@@ -5256,9 +5257,10 @@ fn note_hub_copy_checked(at: PathBuf, id: CopyId, skill: &pill_proto::ResolvedSk
 /// `skill`'s files as laid out: a file of its own, of its size, runnable or
 /// not as it should be, and with `read` of its hash too, its bytes read back
 /// (the first time a run of the node finds it, [`hub_copy_checked`]). A file
-/// changed in size or mode, or taken away, is laid out again; one changed
-/// and the same size stays until the node starts anew or the skill's next
-/// version.
+/// taken away, or its bytes lost in a crash, is laid out again; one written
+/// makes the folder the member's ([`hub_copy_untouched`]), found here by its
+/// size or mode, or of the same size once the node starts anew or the
+/// skill's next version comes.
 fn hub_skill_intact(dir: &Dir, name: &OsStr, skill: &pill_proto::ResolvedSkill, read: bool) -> bool {
     use std::io::Read;
     let Ok(held) = at::open_dir(dir, name) else { return false };
@@ -5304,10 +5306,16 @@ fn clone_file(source: &std::fs::File, dir: &Dir, name: &OsStr) -> bool {
 /// tells the guest that all of it is root's (`vm::linux`). A link is left as it is, and
 /// what is gone meanwhile is fine. All that can be set is; the first that cannot is the
 /// error.
+///
+/// The node's mark of a hub's skill ([`HUB_SKILL_MARK`]) comes last of all in the
+/// skill's folder, after the folders in it: setting permissions sets a time changed, and
+/// anything changed after the mark is taken for the member's ([`hub_copy_untouched`]).
 #[cfg(unix)]
 pub(crate) fn hold_to_reading(dir: &Dir, depth: usize) -> std::io::Result<()> {
     let mut first = open_to_all(dir);
-    for name in at::names(dir)? {
+    let mut names = at::names(dir)?;
+    names.sort_by_key(|name| name.as_os_str() == HUB_SKILL_MARK);
+    for name in names {
         let held = at::stat(dir, &name).and_then(|now| match now.kind {
             at::Kind::Dir if depth == 0 => Err(std::io::Error::other("folders in it go too deep")),
             at::Kind::Dir => hold_to_reading(&at::open_dir(dir, &name)?, depth - 1),
@@ -5361,7 +5369,8 @@ fn open_way_to_all(dir: &Dir, relative: &Path) -> std::io::Result<()> {
 /// next turn). Never a hard link to the cache: what runs in the folder
 /// could write through one into every thread's copy. Runnable (`0755`) or
 /// not (`0644`) as the bundle says, or with `read_only` `0555`/`0444`, the
-/// node's mark too ([`hold_to_reading`]). Nothing is left on an error.
+/// node's mark too, and last ([`hold_to_reading`]): nothing in it is ever
+/// changed by the node after its mark. Nothing is left on an error.
 fn lay_out_hub_skill(dir: &Dir, slug: &str, skill: &pill_proto::ResolvedSkill, cached: &Path, read_only: bool) -> Result<CopyId, String> {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5572,13 +5581,7 @@ impl NodesSkills {
 
     /// A skill of the hub's, by the thread's [`HUB_RECORD`].
     fn laid_out(&self, dir: &Path, held: &Dir, name: &OsStr) -> bool {
-        let Some(recorded) = recorded_at(&self.hub, dir, name) else { return false };
-        let Ok(copy) = at::open_dir(held, name) else { return false };
-        if hub_mark(held, name).is_none() || !at::fstat(&copy).is_ok_and(|now| same_copy(recorded, &now.id)) {
-            return false;
-        }
-        // Its mark is the last thing written in it ([`lay_out_hub_skill`]).
-        at::stat(&copy, OsStr::new(HUB_SKILL_MARK)).ok().and_then(|mark| mark.changed).is_some_and(|laid| nothing_since(&copy, laid))
+        recorded_at(&self.hub, dir, name).is_some_and(|recorded| hub_mark(held, name).is_some() && hub_copy_untouched(held, name, recorded))
     }
 
     /// A project's skill copied, by [`Record::copies`] ([`our_copy`]).
@@ -5595,34 +5598,77 @@ impl NodesSkills {
     }
 }
 
+/// That the folder `name` in `held` is the very one `recorded` names, a
+/// skill of the hub's the node laid out, with nothing in it written, added,
+/// moved in or linked since ([`nothing_since`]): its mark is the last thing
+/// the node changes in it ([`lay_out_hub_skill`], [`hold_to_reading`]). One
+/// that cannot be told is not. What is taken away from it, and bytes a
+/// crash lost, are not told: no time in it says so.
+fn hub_copy_untouched(held: &Dir, name: &OsStr, recorded: &CopyId) -> bool {
+    let Ok(copy) = at::open_dir(held, name) else { return false };
+    at::fstat(&copy).is_ok_and(|now| same_copy(recorded, &now.id))
+        && at::stat(&copy, OsStr::new(HUB_SKILL_MARK))
+            .ok()
+            .filter(|mark| mark.kind == at::Kind::File)
+            .and_then(|mark| mark.changed)
+            .is_some_and(|laid| nothing_since(&copy, laid))
+}
+
 /// What a record of the folders the node made has for `name` in `dir`
 /// (where it really is).
 fn recorded_at<'a>(record: &'a BTreeMap<String, BTreeMap<String, CopyId>>, dir: &Path, name: &OsStr) -> Option<&'a CopyId> {
     record.get(dir.to_string_lossy().as_ref())?.get(name.to_str()?)
 }
 
-/// Whether the folder held open as `copy` holds only what the node put in
-/// it by `since`, what tools leave aside ([`left_by_tools`]): files last
-/// changed no later (the system's own time, set by every write and never
-/// set back), and folders of them. A link or anything else in it, which the
-/// node never puts there, one changed since, and one that cannot be looked
-/// through whole: no.
+/// What tells a change in a folder the node made since it last finished
+/// writing it, entry by entry, by the system's own time changed: set by
+/// every write, and never set back.
 ///
-/// Nor one with a folder moved in, whose files keep the times they had:
+/// A folder moved in is told too, though its files keep the times they had:
 /// - moving a folder changes its own time changed and not its time
 ///   modified, where a tool that leaves something in it sets both;
 /// - a tool may have done that since in one moved in, too: but a file
-///   changed last before `copy` was there was never written in it. (Where
-///   the disk keeps no time of making, only the first tells.)
+///   changed last before the node's folder was there was never written in
+///   it. (Where the disk keeps no time of making, only the first tells.)
 ///
 /// One case is not told: a copy of a project's skill updated in place was
 /// made before `since`. A folder whose files changed last between the two,
 /// moved in after `since` and then left something by a tool, still passes
 /// for the node's.
+struct Since {
+    /// When the node finished writing it.
+    since: std::time::SystemTime,
+    /// When the folder itself was made, where the disk says.
+    made: Option<std::time::SystemTime>,
+}
+
+impl Since {
+    /// Of the folder held open as `copy`, which the node finished writing
+    /// at `since`.
+    fn of(copy: &Dir, since: std::time::SystemTime) -> Since {
+        let made = copy.try_clone().and_then(|copy| std::fs::File::from(copy).metadata()).and_then(|copy| copy.created()).ok();
+        Since { since, made }
+    }
+
+    /// That `file`, in it, was last changed while the node was writing it.
+    fn written_by_node(&self, file: &at::Stat) -> bool {
+        file.changed.is_some_and(|changed| changed <= self.since && self.made.is_none_or(|made| made <= changed))
+    }
+
+    /// That `folder`, in it, was moved there since (or its permissions
+    /// changed, which looks the same).
+    fn moved_in(&self, folder: &at::Stat) -> bool {
+        folder.changed.is_none_or(|changed| changed > self.since && folder.modified.is_none_or(|modified| modified <= self.since))
+    }
+}
+
+/// Whether the folder held open as `copy` holds only what the node put in
+/// it by `since`, what tools leave aside ([`left_by_tools`]): files it
+/// wrote, and folders of them, none moved in ([`Since`]). A link or
+/// anything else in it, which the node never puts there, one changed since,
+/// and one that cannot be looked through whole: no.
 fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
-    let made = copy.try_clone().and_then(|copy| std::fs::File::from(copy).metadata()).and_then(|copy| copy.created()).ok();
-    let written_here = |changed: std::time::SystemTime| changed <= since && made.is_none_or(|made| made <= changed);
-    let moved_in = |folder: &at::Stat| folder.changed.is_none_or(|changed| changed > since && folder.modified.is_none_or(|modified| modified <= since));
+    let since = Since::of(copy, since);
     let mut seen = 0usize;
     let mut folders = vec![PathBuf::new()];
     while let Some(relative) = folders.pop() {
@@ -5637,8 +5683,8 @@ fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
                 continue;
             }
             match now.kind {
-                at::Kind::File if now.changed.is_some_and(written_here) => {}
-                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !moved_in(&now) => folders.push(relative.join(&name)),
+                at::Kind::File if since.written_by_node(&now) => {}
+                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !since.moved_in(&now) => folders.push(relative.join(&name)),
                 _ => return false,
             }
         }
@@ -5655,8 +5701,11 @@ static EXCLUDED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 /// (`layout.active`), and take away every skill folder the node laid out
 /// before (in any of `layout.known`) that is not among them, is in another
 /// harness's folder, or is not as it should be now (another version, a file
-/// changed): what is taken away or switched off on the hub is gone by the
-/// next turn. Only a folder that carries the node's mark
+/// gone): what is taken away or switched off on the hub is gone by the
+/// next turn. Only one still as the node left it, though
+/// ([`hub_copy_untouched`]): with anything in it written, added, moved in or
+/// linked since, it is the member's from then on, left as it is, out of the
+/// record and git's excludes, and warned of once. Only a folder that carries the node's mark
 /// ([`HUB_SKILL_MARK`]) and that the node's record names as laid out there,
 /// as that very folder (the thread's [`HUB_RECORD`]), is ever taken away or written
 /// over: anything else there is the member's (a marked folder carried in
@@ -5711,6 +5760,8 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
     let before = recorded.clone();
     let mut laid: BTreeSet<String> = BTreeSet::new();
     let mut changed = false;
+    // A folder the node laid out became the member's.
+    let mut handed = false;
     for dir in &dirs {
         let active = dir.as_path() == layout.active;
         let mine = recorded.entry(dir.clone()).or_default();
@@ -5777,6 +5828,17 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 laid.insert(key.to_owned());
                 continue;
             }
+            race_point("hub skills: one to take away");
+            if !hub_copy_untouched(&held, name, &now) {
+                // Something of the member's in it: theirs, all of it.
+                mine.remove(key);
+                handed = true;
+                let at_path = shown.join(key);
+                if warn_anew(&format!("hub skill not ours:{}", at_path.display()), String::new()) {
+                    tracing::warn!(skill = %key, at = %at_path.display(), "a skill of the hub's was changed where it is: left as it is, now the member's, never updated or taken away again");
+                }
+                continue;
+            }
             match at::remove_all(&held, name, REMOVE_MAX_DEPTH) {
                 Ok(()) => {
                     changed = true;
@@ -5840,7 +5902,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             let mut seen = EXCLUDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.get_or_insert_with(HashSet::new).insert(owned.folder_real.clone())
         };
-        if (changed || (first && !laid.is_empty()))
+        if (changed || handed || (first && !laid.is_empty()))
             && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, layout.active, &laid)
             && warn_anew(&format!("hub skills exclude:{}", folder.display()), why.clone())
         {
@@ -8205,21 +8267,20 @@ pub(crate) mod tests {
         assert_eq!(look_at_copy(&copy, &mark, Some(&plan)), Look::Matches);
         later();
         // Reached first, with one of the two looked through and the other
-        // still to be: both `__pycache__`s taken away and a link put in
-        // each's place (never opened through), and the member's edit
-        // written in both.
-        let copied = at.clone();
+        // still to be: both `__pycache__`s moved out of the copy (nothing
+        // left in their place: a link there would be a change of its own),
+        // and the member's edit written in both.
+        let (copied, aside) = (at.clone(), dir.clone());
         let swapped = at_race("look: a folder only matched", move || {
             for folder in ["p", "q"] {
-                let pycache = copied.join(folder).join("__pycache__");
-                swap_for_link(&pycache, &pycache.with_file_name("__pycache__-moved"));
+                std::fs::rename(copied.join(folder).join("__pycache__"), aside.join(format!("{folder}-pycache"))).unwrap();
                 std::fs::write(copied.join(folder).join("a.md"), "b").unwrap();
             }
         });
         let look = look_at_copy(&copy, &mark, Some(&plan));
         no_race();
         assert!(swapped.get(), "a folder only matched reached");
-        assert!(at.join("p/__pycache__").is_symlink() && at.join("q/__pycache__").is_symlink(), "could not be opened");
+        assert!(!at.join("p/__pycache__").exists() && !at.join("q/__pycache__").exists(), "could not be opened");
         assert_eq!(look, Look::Changed, "the member's edit in the folder still to be looked at found");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8284,21 +8345,21 @@ pub(crate) mod tests {
         legacy_apply(&settings, &harness_ag(), &[], &paths, true);
         assert_eq!((ino("SKILL.md"), ino("a.md")), (skill_ino, a_ino), "unchanged files are not written again");
 
-        // Changed, made runnable, taken away, added; and a link left in the
-        // copy that the skill never had. (A file written in the copy makes
-        // it the member's: [`a_copy_changed_where_it_is_becomes_the_members`].)
+        // Changed, made runnable, taken away, added; and an empty folder left
+        // in the copy that the skill never had. (A file written in the copy,
+        // or a link put in it, makes it the member's:
+        // [`a_copy_changed_where_it_is_becomes_the_members`],
+        // [`a_copy_with_a_folder_moved_in_or_a_link_is_the_members`].)
         std::fs::write(source.join("a.md"), "two, longer").unwrap();
         std::fs::set_permissions(source.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(source.join("old")).unwrap();
         std::fs::write(source.join("new.md"), "new").unwrap();
         std::fs::create_dir_all(at.join("stray")).unwrap();
-        std::os::unix::fs::symlink(dir.join("src"), at.join("stray-link")).unwrap();
         legacy_apply(&settings, &harness_ag(), &[], &paths, true);
         assert_eq!(std::fs::read_to_string(at.join("a.md")).unwrap(), "two, longer");
         assert_eq!(std::fs::metadata(at.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(ino("SKILL.md"), skill_ino, "still not written again");
         assert_eq!(tree(&at).keys().map(String::as_str).collect::<Vec<_>>(), [COPIED_MARK, "SKILL.md", "a.md", "new.md", "run.sh"]);
-        assert!(dir.join("src").is_dir(), "a stray link is taken away, not followed");
 
         // A folder where a file was, and the other way round.
         std::fs::remove_file(source.join("new.md")).unwrap();
@@ -9400,9 +9461,10 @@ pub(crate) mod tests {
 
     /// B91 follow-up, M3 (b): a copy otherwise what its skill is, with one
     /// of its folders swapped for a link to a folder outside holding the
-    /// very same files (`cp -Rp`), is never taken as in sync: the link is
-    /// taken away and the folder copied again, and nothing outside is
-    /// touched. In a working folder and in Antigravity's home alike.
+    /// very same files (`cp -Rp`), is never taken as in sync: the node puts
+    /// no link in a copy, so it is the member's from then on, left as it is,
+    /// and nothing outside is touched. In a working folder and in
+    /// Antigravity's home alike.
     #[cfg(unix)]
     #[test]
     fn a_planned_folder_swapped_for_a_link_is_never_taken_as_in_sync() {
@@ -9430,16 +9492,17 @@ pub(crate) mod tests {
         let copy = folder.join(".agents/skills/swap-kit");
         let outside = dir.join("outside-ref");
         let before = swap(&copy, &outside);
-        later();
+        let theirs = written(&copy);
+        for _ in 0..2 {
+            later();
+            assert_eq!(put(), 0, "not in sync: the member's");
+            assert_eq!(written(&copy), theirs, "left as it is");
+            assert_eq!(written(&outside), before, "nothing outside written or taken away");
+        }
+        // Gone: the node's copy again.
+        std::fs::remove_dir_all(&copy).unwrap();
         assert_eq!(put(), 1);
-        assert!(copy.join("ref").symlink_metadata().unwrap().is_dir(), "a real folder again");
         really_inside(&copy, &folder);
-        assert_eq!(written(&outside), before, "nothing outside written or taken away");
-        // And in sync from then on.
-        let now = written(&copy);
-        later();
-        assert_eq!(put(), 1);
-        assert_eq!(written(&copy), now);
 
         // Antigravity's own home.
         let global = global_skill("swap-kit", &source.to_string_lossy());
@@ -9449,9 +9512,10 @@ pub(crate) mod tests {
         let elsewhere = dir.join("outside-home-ref");
         let before = swap(&at, &elsewhere);
         later();
+        let theirs = written(&at);
         legacy_apply(&global, &harness_ag(), &[], &paths, true);
-        assert!(at.join("ref").symlink_metadata().unwrap().is_dir(), "a real folder again");
-        really_inside(&at, &home);
+        legacy_apply(&Settings::default(), &harness_ag(), &[], &paths, true);
+        assert_eq!(written(&at), theirs, "the member's: neither written nor taken away");
         assert_eq!(written(&elsewhere), before, "nothing outside written or taken away");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -9615,6 +9679,76 @@ pub(crate) mod tests {
         assert_eq!(said(&at), "mine", "never written over");
         legacy_apply(&Settings::default(), &harness_ag(), &[], &paths, true);
         assert_eq!(said(&at), "mine", "never taken away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder moved into a copy keeps its files' times, and a link has no
+    /// write to tell: each makes the copy the member's all the same. The
+    /// skill's next version is not written over it, nor is it taken away
+    /// once no longer given; so too when a tool left something in the folder
+    /// since, where the disk says when the copy was made.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_with_a_folder_moved_in_or_a_link_is_the_members() {
+        let dir = scratch("ag-copy-moved-in");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let review = PathBuf::from(skill_folder(&dir.join("src"), "review-kit"));
+        std::fs::create_dir_all(review.join("ref")).unwrap();
+        std::fs::write(review.join("ref/a.md"), "one").unwrap();
+        let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
+        let folder = thread_folder(&paths, "thr_m");
+        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_m"], prj.map(project).as_ref(), &paths, None).unwrap();
+        let copy = folder.join(".agents/skills/review-kit");
+        let older = |name: &str| {
+            let at = dir.join("older").join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("notes.md"), "my notes").unwrap();
+            at
+        };
+        let look = || {
+            let held = at::open_path(&copy).unwrap();
+            look_at_copy(&held, &read_mark(&held).unwrap(), None)
+        };
+        let outside = older("outside");
+        type Change<'a> = (&'a str, &'a dyn Fn());
+        let (moved, deep, used) = (older("moved"), older("deep"), older("used"));
+        let changes: [Change; 5] = [
+            ("mine", &|| std::fs::rename(&moved, copy.join("mine")).unwrap()),
+            ("ref/mine", &|| std::fs::rename(&deep, copy.join("ref/mine")).unwrap()),
+            ("used", &|| {
+                std::fs::rename(&used, copy.join("used")).unwrap();
+                later();
+                std::fs::create_dir_all(copy.join("used/__pycache__")).unwrap();
+            }),
+            ("link", &|| std::os::unix::fs::symlink(&outside, copy.join("link")).unwrap()),
+            ("ref/link.md", &|| std::os::unix::fs::symlink(outside.join("notes.md"), copy.join("ref/link.md")).unwrap()),
+        ];
+        for (version, (put_there, change)) in changes.iter().enumerate() {
+            later();
+            std::fs::write(review.join("ref/a.md"), format!("version {version}")).unwrap();
+            assert_eq!(put(Some(PRJ_A)), 1, "{put_there}: the node's copy");
+            assert_eq!(look(), Look::Differs, "{put_there}: as the node left it");
+            if *put_there == "used" && copy.metadata().unwrap().created().is_err() {
+                std::fs::remove_dir_all(&copy).unwrap();
+                continue;
+            }
+            later();
+            change();
+            assert_eq!(look(), Look::Changed, "{put_there}");
+            let theirs = written(&copy);
+            std::fs::write(review.join("ref/a.md"), "the next version, longer").unwrap();
+            assert_eq!(put(Some(PRJ_A)), 0, "{put_there}: never written over");
+            assert_eq!(put(None), 0);
+            assert_eq!(written(&copy), theirs, "{put_there}: left as it is, never taken away");
+            assert!(copy.join(put_there).symlink_metadata().is_ok());
+            std::fs::remove_dir_all(&copy).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(outside.join("notes.md")).unwrap(), "my notes");
+        // Untouched: taken away as ever, folders in it and all.
+        assert_eq!(put(Some(PRJ_A)), 1);
+        later();
+        assert_eq!(put(None), 0);
+        assert!(copy.symlink_metadata().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10229,6 +10363,15 @@ pub(crate) mod tests {
         (skill, Some(cached))
     }
 
+    /// The skill folder at `at` with the node's mark changed last, as it
+    /// leaves it: what a test wrote in it before is then as bytes a crash
+    /// lost (no time in the folder says they were written since).
+    #[cfg(unix)]
+    fn marked_last(at: &Path) {
+        let mark = at.join(HUB_SKILL_MARK);
+        std::fs::write(&mark, std::fs::read(&mark).unwrap()).unwrap();
+    }
+
     #[cfg(unix)]
     fn file_mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -10317,11 +10460,12 @@ pub(crate) mod tests {
         let laid = put_hub_skills(&layout(&next, &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap();
         assert_eq!((laid.slugs, laid.changed), (vec!["wiki".to_owned()], true), "updated, not taken for the member's");
         // Numbered anew while the node runs: what it knew of the bytes was of
-        // the volume as it was, so they are read again, and ones that changed
+        // the volume as it was, so they are read again, and ones a crash lost
         // laid out again.
         let (file, place) = (hub.join("SKILL.md"), std::fs::canonicalize(&hub).unwrap());
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, text.replace("v2", "v9")).unwrap();
+        marked_last(&hub);
         let again = || put_hub_skills(&layout(&next, &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap().changed;
         assert!(!again(), "the same size, and known: not read");
         as_if(7, 0);
@@ -10391,6 +10535,7 @@ pub(crate) mod tests {
 
         // Again, as it is: nothing written again, nothing changed.
         std::fs::write(at.join("references/notes.md"), "notes v1\n").unwrap();
+        marked_last(&at);
         let before = std::fs::symlink_metadata(at.join("SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(20));
         let again = put_hub_skills(&layout(&given, &claude, &known), &folder, &["thr_h"], false, &paths).unwrap();
@@ -10450,6 +10595,75 @@ pub(crate) mod tests {
         assert!(!members.join(".claude").exists());
         assert_eq!(put_hub_skills(&layout(std::slice::from_ref(&notes), &claude, &known), &members, &["thr_h"], true, &paths).unwrap().slugs, ["notes"]);
         assert!(members.join(".claude/skills/notes/SKILL.md").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A skill of the hub's with anything of the member's in it (a file
+    /// written or added, an older folder moved in, a link) is theirs from
+    /// then on: neither its next version, a harness switched nor the skill
+    /// taken away removes it, the record and git's excludes name it no more,
+    /// and it is warned of once. One beside it that nobody touched goes as
+    /// ever, what tools left in it too.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_skill_the_member_changed_is_theirs_and_never_taken_away() {
+        let dir = scratch("hub-skills-theirs");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let known = shipped_dirs();
+        let (claude, agents) = (PathBuf::from(".claude/skills"), PathBuf::from(".agents/skills"));
+        let (v1, v2, kit) = (hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "notes", "v2"), hub_skill(&dir, "kit", "v1"));
+        let first = [v1.clone(), kit.clone()];
+        let (bumped, same, none) = ([v2], [v1], []);
+        type Turn<'a> = (&'a str, &'a [(pill_proto::ResolvedSkill, Option<PathBuf>)], &'a Path);
+        let turns: [Turn; 3] = [("another version", &bumped, &claude), ("another harness", &same, &agents), ("none given", &none, &claude)];
+        let changes: [(&str, fn(&Path, &Path)); 5] = [
+            ("references/notes.md", |at, _| std::fs::write(at.join("references/notes.md"), "my notes").unwrap()),
+            ("scripts/mine.sh", |at, _| std::fs::write(at.join("scripts/mine.sh"), "mine").unwrap()),
+            ("moved", |at, older| std::fs::rename(older, at.join("moved")).unwrap()),
+            ("references/moved", |at, older| std::fs::rename(older, at.join("references/moved")).unwrap()),
+            ("link", |at, older| std::os::unix::fs::symlink(older, at.join("link")).unwrap()),
+        ];
+        for (turn_no, (turn, next, active)) in turns.into_iter().enumerate() {
+            for (change_no, (put_there, change)) in changes.iter().enumerate() {
+                let what = format!("{turn}: {put_there}");
+                let thread = format!("thr_{turn_no}{change_no}");
+                let folder = thread_folder(&paths, &thread).join("repo");
+                std::fs::create_dir_all(&folder).unwrap();
+                git(&folder, &["init", "--quiet"]);
+                let put = |given: &[(pill_proto::ResolvedSkill, Option<PathBuf>)], active: &Path| put_hub_skills(&layout(given, active, &known), &folder, &[&thread], false, &paths).unwrap();
+                let named = || read_hub_record(&paths, &thread).values().any(|names| names.contains_key("notes"));
+                let older = dir.join("older").join(&thread);
+                std::fs::create_dir_all(&older).unwrap();
+                std::fs::write(older.join("plan.md"), "my plan").unwrap();
+                later();
+                assert_eq!(put(&first, &claude).slugs, ["kit", "notes"], "{what}");
+                assert_eq!(git(&folder, &["status", "--porcelain", "--untracked-files=all"]), "", "{what}");
+                let (at, beside) = (folder.join(".claude/skills/notes"), folder.join(".claude/skills/kit"));
+                later();
+                change(&at, &older);
+                std::fs::create_dir_all(beside.join("scripts/__pycache__")).unwrap();
+                std::fs::write(beside.join("scripts/__pycache__/run.cpython-313.pyc"), "compiled").unwrap();
+                let theirs = written(&at);
+                later();
+                let about = format!("hub skill not ours:{}", at.display());
+                assert!(!WARNED.lock().unwrap().contains_key(&about), "{what}");
+                let laid = put(next, active);
+                assert!(laid.changed && !beside.exists(), "{what}: the one nobody touched taken away");
+                assert_eq!(laid.slugs.contains(&"notes".to_owned()), active == agents.as_path(), "{what}: never laid out over theirs");
+                assert!(!warn_anew(&about, String::new()), "{what}: warned of already");
+                for again in [next, &first, &none] {
+                    put(again, &claude);
+                    assert!(!named() && !warn_anew(&about, String::new()), "{what}");
+                }
+                assert_eq!(written(&at), theirs, "{what}: as they left it");
+                assert!(at.join(put_there).symlink_metadata().is_ok(), "{what}");
+                assert!(git(&folder, &["status", "--porcelain", "--untracked-files=all"]).contains(".claude/skills/notes/"), "{what}: git names it");
+                // Taken away by the member: laid out again.
+                std::fs::remove_dir_all(&at).unwrap();
+                assert_eq!(put(&first, &claude).slugs, ["kit", "notes"], "{what}");
+                assert!(named() && !WARNED.lock().unwrap().contains_key(&about), "{what}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10525,6 +10739,16 @@ pub(crate) mod tests {
             assert_eq!(file_mode(&notes.join(at)), mode, "{at}");
         }
         assert_eq!(file_mode(&outside), 0o600);
+        // The mark last of all, whatever the disk lists first: nothing the
+        // node changed in it is taken for the member's.
+        let when = |at: &str| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = notes.join(at).symlink_metadata().unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        for at in ["SKILL.md", "scripts", "scripts/run.sh", "references", "references/notes.md"] {
+            assert!(when(at) <= when(HUB_SKILL_MARK), "{at}");
+        }
         // Too deep to be looked through whole: said, never passed over.
         assert!(hold_to_reading(&at::open_path(&own.join(HUB_SKILLS_OWN)).unwrap(), 1).is_err());
         std::fs::remove_file(notes.join("link")).unwrap();
@@ -12251,7 +12475,10 @@ NOTES = "1"
         assert!(turn(&given).changed);
         let script = folder.join(".claude/skills/notes/scripts/run.sh");
         let good = std::fs::read(&script).unwrap();
-        let spoil = || std::fs::write(&script, vec![0; good.len()]).unwrap();
+        let spoil = || {
+            std::fs::write(&script, vec![0; good.len()]).unwrap();
+            marked_last(&folder.join(".claude/skills/notes"));
+        };
 
         // Known by the run that laid it out: not read back each turn.
         spoil();
@@ -12266,6 +12493,7 @@ NOTES = "1"
         assert_eq!(std::fs::symlink_metadata(folder.join(".claude/skills/kit")).unwrap().modified().unwrap(), kit_at, "a sound one is left as it is");
         // Read back once: known from then on, the sound one too.
         std::fs::write(folder.join(".claude/skills/kit/scripts/run.sh"), vec![0; good.len()]).unwrap();
+        marked_last(&folder.join(".claude/skills/kit"));
         assert!(!turn(&given).changed);
 
         // Sound, and not in the cache: read back and kept. Not sound: gone,

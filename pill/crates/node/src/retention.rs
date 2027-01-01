@@ -3347,7 +3347,7 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
         let still = || match store.thread(&thread) {
             // No thread came to have it since.
             Ok(None) => known.is_none(),
-            Ok(Some(row)) => known.is_some() && store.archived_at(&thread).ok().flatten().is_some() && settled(host, &row),
+            Ok(Some(row)) => known.is_some() && archived_still_due(host, config, &row, &dir, now),
             Err(_) => false,
         };
         take_dir(&threads, &dir, measured.bytes, mode, still, swept);
@@ -3418,6 +3418,20 @@ fn take_removed_worktree(host: &impl Host, mode: SweepMode, thread: &ThreadId, d
             swept.errors += 1;
         }
     }
+}
+
+/// Whether the own folder `dir` of an archived thread is still due, looked at
+/// again under the [`gate`] (its caller's): archived, for as long now as what
+/// is in the folder now needs, and settled. Opened and archived again since
+/// the sweep's first look, its keep starts over; a file put there since that
+/// look ([`recreatable_only`]) needs the keep of a folder with files.
+fn archived_still_due(host: &impl Host, config: &Config, row: &ThreadRow, dir: &Path, now: SystemTime) -> bool {
+    let Some(at) = host.store().archived_at(&row.thread).ok().flatten() else { return false };
+    if !settled(host, row) {
+        return false;
+    }
+    let archived = millis_age(now, at);
+    archived >= config.thread_dir_keep || (archived >= config.empty_dir_keep && recreatable_only(dir))
 }
 
 /// Whether the open thread is still idle for `keep`, looked at again under
@@ -3805,14 +3819,39 @@ const PACK_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_S
 /// next pack would keep it, were there one.
 const PACK_MANIFEST_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_MANIFEST_STALE_MINUTES * 60);
 
-/// How long a file a pack writes is kept, by its name: its archive
-/// (`sandbox-job_<id>.tgz`) and the list it was made from beside it, and what
-/// the folder was, written down (`pack-manifest-<id>.bin`). None for any other.
+/// What a pack writes beside its archive, by what comes after the archive's
+/// name (`pill_proto::sandbox_jobs::pack_line_with_sync`): the list it is made
+/// from, what that list is made with, and how the pack was made.
+const BESIDE_PACK: [&str; 10] = [".list", ".list.nul", ".list.err", ".list.bad", ".list.drop", ".list.lerr", ".list.look", ".list.tree", ".list.sum", ".mode"];
+
+/// How long a file a pack or a pull writes is kept, by its name. None for any
+/// other, however like one of these it begins (`sandbox-job_<id>.tgz.bak`):
+///
+/// - a pack's archive (`sandbox-job_<id>.tgz`) and what is written beside it
+///   ([`BESIDE_PACK`]);
+/// - a pull's archive (`sandbox-job_<id>.pull.tgz`), its pieces (`.<n>.part`,
+///   each written first as `.<n>.<pid>.part`) and its lists (`.files`,
+///   `.lower`);
+/// - what the folder was, written down (`pack-manifest-<id>.bin`, written
+///   first as `pack-manifest-<id>.<pid>.part`).
+///
+/// (`<id>` is the job's, and of its second archive on `-<n>` after it.)
 fn pack_file(name: &str) -> Option<Duration> {
-    if name.starts_with(pill_proto::sandbox_jobs::PACK_MANIFEST_PREFIX) {
-        return Some(PACK_MANIFEST_KEEP);
+    use pill_proto::sandbox_jobs::{PACK_MANIFEST_PREFIX, is_pack_sync_id};
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = name.strip_prefix(PACK_MANIFEST_PREFIX) {
+        let part = || rest.strip_suffix(".part")?.rsplit_once('.').filter(|(_, pid)| number(pid)).map(|(id, _)| id);
+        let id = rest.strip_suffix(".bin").or_else(part)?;
+        return is_pack_sync_id(id).then_some(PACK_MANIFEST_KEEP);
     }
-    (name.starts_with("sandbox-job_") && name.contains(".tgz")).then_some(PACK_KEEP)
+    let (id, rest) = name.strip_prefix("sandbox-job_")?.split_once('.')?;
+    let ours = if let Some(beside) = rest.strip_prefix("pull.tgz") {
+        let piece = || beside.strip_prefix('.')?.strip_suffix(".part").map(|of| of.split_once('.').map_or(number(of), |(n, pid)| number(n) && number(pid)));
+        matches!(beside, "" | ".files" | ".lower") || piece().unwrap_or(false)
+    } else {
+        rest.strip_prefix("tgz").is_some_and(|beside| beside.is_empty() || BESIDE_PACK.contains(&beside))
+    };
+    (ours && is_pack_sync_id(id)).then_some(PACK_KEEP)
 }
 
 /// Archives packed for threads' sandboxes that their pack, pull or the
@@ -5892,6 +5931,55 @@ mod pack_tests {
         }
     }
 
+    /// Every name a pack, a pull or a manifest is written under is known, as
+    /// the lines that write them name them; one only like them is not.
+    #[test]
+    fn only_the_names_packs_and_pulls_write_are_theirs() {
+        let job = "job_01M97EWDP5QCEZDEZM20FGYDE1";
+        let packs = [format!("sandbox-{job}.tgz"), format!("sandbox-{job}-2.tgz")];
+        let pulls = [1, 2].map(|k| pill_proto::sandbox_jobs::pull_archive(job, k));
+        for pack in &packs {
+            for beside in ["", ".list", ".list.nul", ".list.err", ".list.bad", ".list.drop", ".list.lerr", ".list.look", ".list.tree", ".list.sum", ".mode"] {
+                assert_eq!(pack_file(&format!("{pack}{beside}")), Some(PACK_KEEP), "{pack}{beside}");
+            }
+        }
+        for pull in &pulls {
+            for beside in ["", ".0.part", ".11.part", ".3.4242.part", ".files", ".lower"] {
+                assert_eq!(pack_file(&format!("{pull}{beside}")), Some(PACK_KEEP), "{pull}{beside}");
+            }
+        }
+        for manifest in [format!("pack-manifest-{job}-1.bin"), format!("pack-manifest-{job}-2.7.part"), "pack-manifest-p1.bin".to_owned()] {
+            assert_eq!(pack_file(&manifest), Some(PACK_MANIFEST_KEEP), "{manifest}");
+        }
+        for other in [
+            "sandbox-job_foo.tgz.bak",
+            "sandbox-job_foo.tgz.list.bak",
+            "sandbox-job_foo.tgz.0.part",
+            "sandbox-job_foo.tgz.files",
+            "sandbox-job_foo.tgz~",
+            "sandbox-job_foo.pull.tgz.list",
+            "sandbox-job_foo.pull.tgz.part",
+            "sandbox-job_foo.pull.tgz.x.part",
+            "sandbox-job_foo.pull.tgz.1.2.3.part",
+            "sandbox-job_foo.pull.tgz.unpack.AbC123",
+            "sandbox-job_foo.notes.tgz",
+            "sandbox-job_foo notes.tgz",
+            "sandbox-job_foo",
+            "sandbox-job_.tgz",
+            "my-sandbox-job_foo.tgz",
+            "pack-manifest-notes.txt",
+            "pack-manifest-notes",
+            "pack-manifest-.bin",
+            "pack-manifest-a.b.bin",
+            "pack-manifest-p1.bin.bak",
+            "pack-manifest-p1.part",
+            "pack-manifest-p1.x.part",
+            "notes.txt",
+        ] {
+            assert_eq!(pack_file(other), None, "{other}");
+        }
+    }
+
     /// Archives a pack left behind go once untouched past what a pack and
     /// its pull take, in each thread's own folder for them and where packs
     /// from before wrote them (`threads/<thread>/.pill`); younger ones, and
@@ -5916,6 +6004,7 @@ mod pack_tests {
         let left = write(format!("sandbox-packs/{mine}/sandbox-job_A.tgz"));
         let list = write(format!("sandbox-packs/{mine}/sandbox-job_A.tgz.list"));
         let other = write(format!("sandbox-packs/{mine}/notes.txt"));
+        let like = [write(format!("sandbox-packs/{mine}/sandbox-job_A.tgz.bak")), write(format!("threads/{mine}/.pill/pack-manifest-notes.txt"))];
         let legacy = write(format!("threads/{mine}/.pill/sandbox-job_B.tgz"));
         let legacy_other = write(format!("threads/{mine}/.pill/state.json"));
         let of_gone = write(format!("sandbox-packs/{gone}/sandbox-job_C.tgz"));
@@ -5967,6 +6056,7 @@ mod pack_tests {
         assert!(manifest.exists() && swept == Swept::default(), "within the grace: {swept:?}");
         sweep_packs(&data, &store, &config, later, SweepMode::Apply, &mut swept);
         assert!(!manifest.exists() && !part.exists() && other.exists());
+        assert!(like.iter().all(|at| at.exists()), "only named like a pack's: the member's");
         assert_eq!((swept.packs, swept.bytes, swept.errors), (0, 20, 0), "{swept:?}");
 
         // A removed thread's folder of archives goes with it.
@@ -5974,7 +6064,7 @@ mod pack_tests {
         let mut swept = Swept::default();
         remove_packs(&data, &mine, &mut swept);
         assert!(!packs.join(mine.as_str()).exists());
-        assert_eq!(swept.bytes, 20);
+        assert_eq!(swept.bytes, 30);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

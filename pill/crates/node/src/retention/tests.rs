@@ -65,6 +65,8 @@ struct Fake {
     previews: Mutex<BTreeSet<String>>,
     /// Run once chats' pictures were purged.
     on_images: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Run as the sweep asks whether a chat is busy.
+    on_busy: Option<DeleteHook>,
 }
 
 /// What [`Fake::on_delete`] runs.
@@ -107,6 +109,7 @@ impl Fake {
             untagged: Mutex::new(BTreeSet::new()),
             previews: Mutex::new(BTreeSet::new()),
             on_images: None,
+            on_busy: None,
         }
     }
 
@@ -251,6 +254,9 @@ impl Host for Fake {
         self.followed.contains(thread)
     }
     fn busy(&self, chat: &str) -> bool {
+        if let Some(hook) = &self.on_busy {
+            hook(chat);
+        }
         self.busy.contains(chat)
     }
     fn discard_journal(&self, chat: &str) {
@@ -1622,6 +1628,66 @@ fn archived_folders_with_files_are_kept_unless_a_keep_is_set() {
     // Or by the environment.
     assert_eq!(sweep(&fake, &Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "72")])), now).thread_dirs, 1);
     assert!(!week.exists());
+}
+
+/// An archived thread's folder that held nothing but what the node makes
+/// again when the sweep looked, and is given a file before it is taken, is
+/// kept: what is in it is looked at again under the gate. So is one whose
+/// thread was opened and archived again meanwhile. Past a keep set for
+/// folders with files, it goes all the same.
+#[test]
+fn a_file_put_in_an_archived_folder_before_it_is_taken_keeps_it() {
+    let now = SystemTime::now();
+    for (config, mode, file, goes) in [
+        (Config::default(), SweepMode::Apply, None, true),
+        (Config::default(), SweepMode::Apply, Some("report.pdf"), false),
+        (Config::default(), SweepMode::DryRun, Some("report.pdf"), false),
+        (Config::default(), SweepMode::Apply, Some(".pill/notes.md"), false),
+        (Config::default(), SweepMode::Apply, Some(".pill/sandbox-job_A.tgz.bak"), false),
+        // What the node makes again, put there again.
+        (Config::default(), SweepMode::Apply, Some(".pill-skills/kit/SKILL.md"), true),
+        (weekly(), SweepMode::Apply, Some("report.pdf"), true),
+    ] {
+        let mut fake = Fake::new("archived-race");
+        let row = fake.thread(&mut IdGen::new(), "claude-code");
+        let dir = PathBuf::from(&row.folder);
+        write(&dir.join(STAGED), 100);
+        age_tree(&dir, now - 400 * DAY);
+        fake.store.mark_archived(&row.thread, ms_ago(8 * DAY)).unwrap();
+        let (chat, put) = (row.chat.clone(), file.map(|file| dir.join(file)));
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        fake.on_busy = Some(Box::new(move |busy| {
+            assert!(super::GATE.try_lock().is_err() && busy == chat, "asked as the folder is about to go");
+            count.fetch_add(1, Ordering::Relaxed);
+            if let Some(put) = &put {
+                write(put, 10);
+            }
+        }));
+        let mut swept = Swept::default();
+        super::sweep_thread_dirs(&fake, &config, now, mode, &mut swept);
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "{file:?}: it was due at the first look");
+        assert_eq!((swept.thread_dirs, swept.errors, dir.exists()), (usize::from(goes), 0, !goes), "{file:?} {mode:?}: {swept:?}");
+        if let Some(file) = file.filter(|_| !goes) {
+            assert!(dir.join(file).exists() && dir.join(STAGED).exists(), "{file}");
+        }
+    }
+
+    // Under the gate the thread is as it is now, not as the sweep listed it.
+    let mut fake = Fake::new("archived-again");
+    let row = fake.thread(&mut IdGen::new(), "claude-code");
+    let dir = PathBuf::from(&row.folder);
+    write(&dir.join(STAGED), 100);
+    let archived = |at: Option<i64>| {
+        fake.db().execute("UPDATE threads SET archived_at = ?2 WHERE thread = ?1", rusqlite::params![row.thread.as_str(), at]).unwrap();
+        super::archived_still_due(&fake, &Config::default(), &row, &dir, now)
+    };
+    assert!(archived(Some(ms_ago(8 * DAY))));
+    assert!(!archived(Some(ms_ago(HOUR_D))), "archived again since");
+    assert!(!archived(None), "opened since");
+    assert!(archived(Some(ms_ago(8 * DAY))));
+    fake.busy.insert(row.chat.clone());
+    assert!(!super::archived_still_due(&fake, &Config::default(), &row, &dir, now), "a turn runs");
 }
 
 /// A thread's own `.pill` is what the node makes again only while it holds
