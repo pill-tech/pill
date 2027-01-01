@@ -786,7 +786,7 @@ const machinesShown = `((${NODE_ROWS})?.length ?? 0)`;
 const heldReads = (app) => app.run(`__pill.fleet.held()`);
 const saysLost = `${UPD}.textContent.includes(${J(LOST)})`;
 
-test("an older answer never clears a newer read's failure; the next newer answer does, with a newer read still out", async (t) => {
+test("an older answer never clears a newer read's failure, but is shown; the next newer answer clears it, with a newer read still out", async (t) => {
   const app = await openApp({ signal: t.signal });
   try {
     // Stopped by the breaker: nothing polls, so what a late answer leaves on screen stays there.
@@ -802,12 +802,13 @@ test("an older answer never clears a newer read's failure; the next newer answer
     await app.until(saysLost);
     assert.equal(await app.run(machinesShown), 4);
 
-    step("the older read answers last: dropped, the failure still said");
+    step("the older read answers last: newer than the list shown, so taken, the failure still said");
     assert.ok((await heldReads(app)) > 0, "no older read was still out");
     await app.run(`__pill.fleet.answer()`);
+    await app.until(`${machinesShown} === 3`);
     await sleep(300);
     assert.equal(await app.run(saysLost), true, "an older answer cleared a newer failure");
-    assert.equal(await app.run(machinesShown), 4, "an older answer was shown after a newer failure");
+    assert.equal(await app.run(machinesShown), 3, "a good answer was dropped for a newer failure");
 
     step("a newer read answers, with one newer still out: shown, and the failure gone");
     await put({ nodes: 6, wave: 1, holdStatus: true });
@@ -825,7 +826,7 @@ test("an older answer never clears a newer read's failure; the next newer answer
   }
 });
 
-test("Updates left with a read or a look out: the page left writes nothing and reads nothing more, and one opened after reads for itself", async (t) => {
+test("Updates left with a read or a look out: Places has the versions it answers with, the page left reads nothing more, and one opened after reads for itself", async (t) => {
   const app = await openApp({ signal: t.signal });
   const TRACK = `!!${UPD}?.querySelector('[data-row=track]')`;
   const toasted = `[...document.querySelectorAll('.u-toast-card')].some((c) => c.textContent.includes('Up to date'))`;
@@ -836,16 +837,16 @@ test("Updates left with a read or a look out: the page left writes nothing and r
     await app.run(`__pill.fleet.answer()`);
     await app.until(TRACK);
 
-    step("left for Places with a read out: its answer is dropped");
+    step("left for Places with a read out: the versions it answers with are kept for Places");
     const known = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox).map((n) => ({ node: n.id, name: n.name }));
     await close(app);
     await app.run(`__pill.fleet.fixture({ state: "none", redpill: true, holdStatus: true, checkMs: 3000, away: false, known: ${J(known)} })`);
     await updates(app);
     await app.until(`__pill.fleet.held().then((n) => n > 0)`);
     await placesTable(app);
+    assert.equal(await app.run(PVER), false, "a version was shown before the read was answered");
     await app.run(`__pill.fleet.answer()`);
-    await sleep(300);
-    assert.equal(await app.run(PVER), false, "a page already left wrote what its read said");
+    await app.until(PVER);
     await updates(app);
     await app.until(`__pill.fleet.held().then((n) => n > 0)`);
     await app.run(`__pill.fleet.answer()`);

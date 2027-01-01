@@ -497,11 +497,14 @@ export function updatesTitle(path: string[]): string {
  * member asked for): the workspace row does not say, and the list of Settings reads it from here (P2-5).
  */
 const [lastLookFailed, setLastLookFailed] = createSignal(false, { ownedWrite: true });
-// The page's reads of `fleet.status`, numbered as they are asked for, and the latest one that counted: its answer taken,
-// or its failure said. They overlap and may answer out of order. Kept here, not in the page: what they say outlives it
-// (`versions`, above).
+// The page's reads of `fleet.status`, numbered as they are asked for, the latest one whose answer was taken and the
+// latest one whose failure was said. They overlap and may answer out of order: a failure never costs an older read's
+// answer, still newer than what is shown. Kept here, not in the page: what they say outlives it (`versions`, above).
 let statusAsked = 0;
-let statusSettled = 0;
+let lastAnswerTaken = 0;
+let lastFailureSaid = 0;
+// Looks asked for so far: a status read knows whether one began since it did, by a page opened after its own too.
+let asks = 0;
 /** Whether the desktop app updates this hub, as `fleet.status` last said; null before it has. Kept as `versions` is. */
 const [hubManaged, setHubManaged] = createSignal<boolean | null>(null, { ownedWrite: true });
 /** The area's line on the list, as `says` gives it: "Couldn't check" once the last look failed. */
@@ -708,8 +711,6 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const [checkRefused, setCheckRefused] = createSignal(false, { ownedWrite: true });
   // The guard is a plain flag, read at once: clicks in one tick see the first one's look under way.
   let looking = false;
-  // Looks asked for so far: a status read knows whether one began since it did.
-  let asks = 0;
   // The look the member asked for failed (or was refused): said even beside a release offered or a rollout.
   const [askedFailed, setAskedFailed] = createSignal(false, { ownedWrite: true });
   // The release found, with what taking it does as `fleet.status` last said it for the same version: refreshed
@@ -748,8 +749,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // The page's column (U5-A's `us-col`): its sections stand in it directly, 32 apart, with no wrapper of this page's.
   let section: HTMLElement | undefined;
   let marker: HTMLSpanElement | undefined;
-  // Left, a look or a command of this page may still answer: it reads nothing more, and what it had asked is dropped, so
-  // it never takes a turn from the page open now.
+  // Left, a look or a command of this page may still answer: it reads nothing more. What a read still out answers is kept
+  // for the rest of the app alone (`versions`, `lastLookFailed`, `hubManaged`), and its failure is not said.
   let left = false;
   onCleanup(() => void (left = true));
   const fetchNow = async () => {
@@ -758,31 +759,33 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     const key = offerKey(f().available);
     // A read begun before or during a look asked for never clears what that look said.
     const asked = asks;
-    // An answer older than the last read that counted says nothing, and never clears a newer one's failure. Any newer one
-    // is taken, not the newest read's alone: with a hub slower than the poll, that one would always still be out.
+    // An answer older than the last one taken says nothing. Any newer one is taken, not the newest read's alone: with a
+    // hub slower than the poll, that one would always still be out. It clears only a failure older than itself.
     const mine = ++statusAsked;
     try {
       const s = await readStatus();
-      if (left || mine < statusSettled) return;
-      statusSettled = mine;
-      setSt(() => s);
+      if (mine < lastAnswerTaken) return;
+      lastAnswerTaken = mine;
+      // What outlives the page is kept though it was left: Places and the list of Settings read it.
       setHubManaged(s.desktop_managed === true);
+      if (asked === asks && !looking) setLastLookFailed(!!s.check_code);
+      // As shown: Places' machine rows and details say the release a certified build runs, as Updates does.
+      setVersions(() => Object.fromEntries(s.nodes.map((n) => [n.node, shownVersion(n)])));
+      if (left) return;
+      setSt(() => s);
       setStKey(key);
       setUnsaid(s.download && sameRelease(s.download.version, f().available?.version) ? 0 : (n) => n + 1);
-      setReadWhy("");
-      if (asked === asks && !looking) setLastLookFailed(!!s.check_code);
+      if (mine > lastFailureSaid) setReadWhy("");
       // The hub answers again: a check it refused earlier no longer stands for how checks go.
       if (asked === asks && !looking) {
         setCheckRefused(false);
         // Only cleared, by a good look: never written from its own value, which may not be flushed yet.
         if (!s.check_code) setAskedFailed(false);
       }
-      // As shown: Places' machine rows and details say the release a certified build runs, as Updates does.
-      setVersions(() => Object.fromEntries(s.nodes.map((n) => [n.node, shownVersion(n)])));
     } catch (e) {
       // The hub swapping, or the line down a moment: the last list stays, and the line's return reads again (below).
-      if (left || mine < statusSettled || hubUpdating() || lineDown(e)) return;
-      statusSettled = mine;
+      if (left || mine < lastAnswerTaken || mine < lastFailureSaid || hubUpdating() || lineDown(e)) return;
+      lastFailureSaid = mine;
       setReadWhy(t("settings.updates.couldntLoadMachines"));
     }
   };
