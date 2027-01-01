@@ -1,6 +1,6 @@
 // #24966: on a phone (390x844, a finger), a PNG placed among formatted words and sent over a slow line: the composer
 // clears at Send and the message is drawn as sent from that very moment, once, its words as written and the picture a
-// chip in place, through the wait for the hub (its answer and its rows held back a second, a 500 ms line each way), the
+// chip in place, through the wait for the hub (its answer and its rows held back until the test has looked), the
 // hop to the hub's queue in the hub's own words, the turn that takes it, and its copy: never nothing in the thread with
 // the draft gone, never listed as queued, never two. Refused after the wait, the bubble goes and the words, the
 // formatting and the chip come back to the composer. A new thread's first message refused while a follow-up keeps the
@@ -8,7 +8,7 @@
 // sent as its copy is. A real hub and the stand-in node, the page's feed through a proxy
 // of the test's own (latency-proxy.mjs).
 
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -38,7 +38,8 @@ async function tap(app, sel) {
 /**
  * Watches the thread for `marker`, every frame and on every change, from before Send: how many of its sent messages
  * hold it (drawn as sent or the transcript's), whether the Queued strip lists it, whether the composer is empty, and
- * whether any bubble shows what the agent alone is told. `samples` are taken every 150 ms from Send.
+ * whether any bubble shows what the agent alone is told. `samples` are eight, 150 ms apart, from the composer clearing
+ * at Send; `sampled` waits for the last.
  */
 async function watch(app, marker) {
   await app.run(`(() => {
@@ -64,12 +65,13 @@ async function watch(app, marker) {
     requestAnimationFrame(frame);
     w.arm = () => {
       w.armed = true;
-      w.sampler = setInterval(() => { if (w.samples.length < 8) w.samples.push(look()); else clearInterval(w.sampler); }, 150);
+      w.sampler = setInterval(() => { const s = look(); if (w.cleared && w.samples.push(s) === 8) clearInterval(w.sampler); }, 150);
     };
     return true;
   })()`);
   return {
     arm: () => app.run(`(window.__w.arm(), true)`),
+    sampled: () => app.until(`window.__w.samples.length === 8`, 15_000),
     seen: () => app.run(`(() => { const w = window.__w; return { frames: w.frames, zeroAfterClear: w.zeroAfterClear, most: w.most, queued: w.queued, leak: w.leak, samples: w.samples, cleared: w.cleared, now: w.look() }; })()`),
     stop: () => app.run(`(() => { const w = window.__w; w.stop = true; clearInterval(w.sampler); w.observer.disconnect(); return true; })()`),
   };
@@ -97,6 +99,12 @@ after(async () => {
   await proxy?.close().catch(() => {});
   await app?.close();
   stop.abort();
+});
+
+// Whatever a failed test left held goes on, so the next one's rows still reach the page.
+afterEach(() => {
+  proxy?.release("thread.send_attached");
+  proxy?.releaseRows();
 });
 
 /** What the page and the hub hold of the thread's last messages, for a failure's message. */
@@ -141,14 +149,17 @@ test("a delayed send of a PNG among formatted words on a phone: one pending bubb
   const { thread, words } = await draftWithPicture(marker);
   const w = await watch(app, marker);
 
-  step("Send, its answer and the hub's rows held back a second");
-  proxy.hold("thread.send_attached", { delayMs: 1_000 });
+  // Held until the samples are taken, not for a time: a turn's copy comes in the hub's `pieces`, which `holdRows` lets
+  // by, so it may rightly take the bubble's place as soon as the hub has the message.
+  step("Send, held on its way to the hub, and the hub's rows held back");
+  proxy.hold("thread.send_attached", {});
   proxy.holdRows();
   await w.arm();
   await tap(app, ".th .comp .snd");
   const cmd = await proxy.seen("thread.send_attached");
   assert.equal(cmd.args?.text ?? words, words, "sent as written");
-  await sleep(1_300);
+  await w.sampled();
+  assert.equal(cmd.forwardedAt, undefined, "still held once sampled");
   let seen = await w.seen();
   assert.equal(seen.cleared, true, `the composer cleared at Send: ${J(seen)}`);
   assert.equal(seen.samples.length, 8, J(seen));
@@ -159,6 +170,10 @@ test("a delayed send of a PNG among formatted words on a phone: one pending bubb
     assert.equal(s.chip, "picture", `sample ${i}: the picture a chip in place: ${J(seen)}`);
   }
   assert.ok(seen.samples[0].bullets.includes("- first bullet\n- second bullet"), `the formatting as written: ${J(seen.samples[0])}`);
+
+  step("the hub has it, its rows still held back");
+  proxy.release("thread.send_attached");
+  await sleep(300);
 
   step("the line catches up: the hub's queue, the turn, its copy");
   proxy.releaseRows();
@@ -184,13 +199,14 @@ test("a delayed send of a PNG refused after the wait: the bubble goes, the words
   const marker = "QA refused transition";
   const { words } = await draftWithPicture(marker);
   const w = await watch(app, marker);
-  proxy.hold("thread.send_attached", { delayMs: 1_000, refuse: { reason: "Held by the test" } });
+  proxy.hold("thread.send_attached", { refuse: { reason: "Held by the test" } });
   await w.arm();
   await tap(app, ".th .comp .snd");
   await proxy.seen("thread.send_attached");
   await sleep(600);
   let seen = await w.seen();
   assert.equal(seen.now.n, 1, `drawn as sent while the answer is on its way: ${J(seen)}`);
+  proxy.release("thread.send_attached");
   await app.until(`(${msg}) === ${J(words)}`, 10_000).catch(async (e) => {
     throw new Error(`${e.message}: the draft, not back: ${J(await app.run(msg))}`);
   });
@@ -206,11 +222,12 @@ test("a delayed send of a PNG refused after the wait: the bubble goes, the words
 test("a PNG sent alone, its chip the only words: one pending bubble, then its copy in its place, none left behind", async () => {
   const { thread } = await draftWithPicture("alone", true);
   await app.run(`window.__alone = { most: 0, stop: false }; (() => { const w = window.__alone; const look = () => { const n = document.querySelectorAll('.th article.me-snt').length + document.querySelectorAll('.th article.me[data-k] button.ech.file[data-file=picture]').length; w.most = Math.max(w.most, n); }; const f = () => { if (w.stop) return; look(); requestAnimationFrame(f); }; requestAnimationFrame(f); })(); true`);
-  proxy.hold("thread.send_attached", { delayMs: 1_000 });
+  proxy.hold("thread.send_attached", {});
   await tap(app, ".th .comp .snd");
   await proxy.seen("thread.send_attached");
   await sleep(300);
   assert.equal(await app.run(`document.querySelectorAll('.th article.me-snt').length`), 1, `drawn as sent at once: ${await diagnose(thread)}`);
+  proxy.release("thread.send_attached");
   await app.until(`document.querySelectorAll('.th article.me[data-k] button.ech.file[data-file=picture]').length === 1`, 60_000).catch(async (e) => {
     throw new Error(`${e.message}: never its copy: ${await diagnose(thread)}`);
   });
@@ -281,7 +298,7 @@ test("sent into a thread with a comment and a reference listed: drawn with both 
   await app.run(`__pill.drafts.ref(${J(thread)}, { kind: 'thread', id: ${J(other.id)}, title: ${J(other.title || "Referred")} })`);
   await app.run(`__pill.drafts.note(${J(thread)}, 'Keep the retry window under a minute', { path: 'src/billing/retry.ts', line: 42 })`);
   await app.run(setMsg(marker));
-  proxy.hold("thread.send_attached", { delayMs: 1_500 });
+  proxy.hold("thread.send_attached", {});
   await tap(app, ".th .comp .snd");
   await proxy.seen("thread.send_attached");
   const LOOK = `(() => {
@@ -292,6 +309,7 @@ test("sent into a thread with a comment and a reference listed: drawn with both 
   await sleep(600);
   const drawn = await app.run(LOOK);
   assert.deepEqual({ ...drawn, h: 0 }, { n: 1, pending: true, refs: 1, notes: 1, h: 0, raw: false }, J(drawn));
+  proxy.release("thread.send_attached");
   await app.until(`${LOOK}?.pending === false`, 60_000).catch(async (e) => {
     throw new Error(`${e.message}: never its copy: ${await diagnose(thread)}`);
   });

@@ -1,6 +1,8 @@
 // Settled sections hidden (owner, 13 Dec 2026; R17) from Settings → General's Sidebar, under a slow line (UI Quality Gate L2b): a real
 // hub and a real Chrome, with the test's own proxy between them (latency-proxy.mjs) holding `member.set_ui_prefs` on
-// its way to the hub, or refusing it.
+// its way to the hub, or refusing it. Each time below is the least a command is held: it goes on once the page has been
+// sampled as often as the test needs too, however long the page is kept busy meanwhile (a Chrome that draws the capsules
+// in software stops for seconds as they are made ready).
 //
 //   1. Threads held 1000ms: the switch is on at once and never snaps back; Home's Settled fold goes while the command is
 //      still held (Snoozed stays), stays gone through the answer, and after a reload.
@@ -15,7 +17,7 @@
 //      Discussion the member wrote in (under Discussions).
 //   5. Settings' search finds the three switches by their spoken names.
 
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -79,6 +81,13 @@ const sampleAfter = (app, probe, action) =>
     return at;
   })()`);
 const stopSamples = (app) => app.run(`(() => { clearInterval(window.__smp?.tick); return window.__smp?.rows ?? []; })()`);
+/** Waits until the page took `n` samples that pass `test` (a JS condition on a sample, `r`): told by the page, not by the clock. */
+const sampled = (app, n, test = "true") => app.until(`(window.__smp?.rows ?? []).filter((r) => ${test}).length >= ${n}`, 15_000);
+/** Sends the held command on, once it has been held for `ms` at least. */
+async function letGo(cmd, ms) {
+  await sleep(Math.max(0, cmd.heldAt + ms - Date.now()));
+  assert.equal(proxy.release("member.set_ui_prefs"), 1, "still held until now");
+}
 const brief = (rows) => J(rows.slice(0, 6));
 
 let app;
@@ -208,6 +217,9 @@ after(async () => {
   stop.abort();
 });
 
+// A command a failed test left held goes on, so the next one starts from the hub's answer.
+afterEach(() => void proxy?.release("member.set_ui_prefs"));
+
 test("0: off by default: every Settled fold shows, the three switches on, nothing kept", async () => {
   await openGeneral();
   const look = await app.run(`(() => { const sec = document.querySelector('section[aria-labelledby=us-ss]'); return { h: sec.querySelector('h2').textContent, note: sec.querySelector('#us-ss-n')?.textContent, names: [...sec.querySelectorAll('.us-row-n')].map((e) => e.textContent.trim()), checked: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-checked')), described: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-describedby')) }; })()`);
@@ -226,16 +238,18 @@ test("0: off by default: every Settled fold shows, the three switches on, nothin
 
 test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-flight, Snoozed stays; kept through a reload", async () => {
   await openGeneral();
-  proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
+  proxy.hold("member.set_ui_prefs", {});
   const clicked = await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const cmd = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(cmd.args, { hide_settled_threads: true }, J(cmd));
-  await sleep(250);
+  await sampled(app, 4, `r.where === 'settings' && r.sw !== null`);
   step("to Home while the command is held");
   await go(null);
   await app.until(`${WHERE} === 'Home' && ${SNOOZED}`, 5_000);
   assert.equal(cmd.forwardedAt, undefined, "still held when Home is drawn");
   assert.equal((await kept())?.hide_settled_threads, undefined, "the hub unchanged mid-flight");
+  await sampled(app, 4, `r.where === 'Home' && r.snoozed`);
+  await letGo(cmd, 1000);
   await keptUntil("hide_settled_threads", (p) => p?.hide_settled_threads === true);
   await sleep(500);
   const rows = await stopSamples(app);
@@ -267,15 +281,17 @@ test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-fl
 
 test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, a settled-only project's heading and grip go too", async () => {
   await openGeneral();
-  proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
+  proxy.hold("member.set_ui_prefs", {});
   await sampleAfter(app, PROBE("Show settled outcomes"), `() => ${SW("Show settled outcomes")}.click()`);
   const outcomes = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(outcomes.args, { hide_settled_outcomes: true });
-  await sleep(200);
+  await sampled(app, 3);
   step("to the project with only a settled outcome, while held");
   await go(s.quiet);
   await app.until(`${listShows(s.t.chat)}`, 5_000);
   assert.equal(outcomes.forwardedAt, undefined, "still held");
+  await sampled(app, 4, `r.where === ${J(s.t.quiet)} && r.n > 0`);
+  await letGo(outcomes, 1000);
   await keptUntil("hide_settled_outcomes", (p) => p?.hide_settled_outcomes === true);
   await sleep(500);
   let rows = await stopSamples(app);
@@ -286,15 +302,17 @@ test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, 
   assert.deepEqual(quietLoaded.filter((r) => r.head || r.outSettled || r.grips !== 0), [], `the Outcomes heading, its Settled fold or a grip showed: ${brief(quietLoaded.filter((r) => r.head || r.grips))}`);
 
   await openGeneral();
-  proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
+  proxy.hold("member.set_ui_prefs", {});
   await sampleAfter(app, PROBE("Show settled discussions"), `() => ${SW("Show settled discussions")}.click()`);
   const discussions = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(discussions.args, { hide_settled_discussions: true });
-  await sleep(200);
+  await sampled(app, 3);
   step("to Cobalt, while held");
   await go(s.cobalt);
   await app.until(`${WHERE} === 'Cobalt' && ${SNOOZED}`, 5_000);
   assert.equal(discussions.forwardedAt, undefined, "still held");
+  await sampled(app, 4, `r.where === 'Cobalt' && r.snoozed`);
+  await letGo(discussions, 1000);
   await keptUntil("hide_settled_discussions", (p) => p?.hide_settled_discussions === true);
   await sleep(500);
   rows = await stopSamples(app);
@@ -309,18 +327,21 @@ test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, 
 test("3: refused after 600ms in Settings: the switch goes back and the refusal is said; refused while the sidebar shows: the fold comes and goes", async () => {
   await noToasts();
   await openGeneral();
-  proxy.hold("member.set_ui_prefs", { delayMs: 600, refuse: { reason: "revoked member cannot update UI preferences" } });
+  proxy.hold("member.set_ui_prefs", { refuse: { reason: "revoked member cannot update UI preferences" } });
   await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const cmd = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(cmd.args, { hide_settled_threads: false });
+  await sampled(app, 8);
+  await letGo(cmd, 600);
   await app.until(`${SW("Show settled threads")}.getAttribute('aria-checked') === 'false' && ${TOASTS}.length > 0`, 10_000);
-  await sleep(300);
+  const told = Date.now();
+  await sampled(app, 3, `r.t > ${told}`);
   let rows = await stopSamples(app);
   assert.ok(cmd.refusedAt - cmd.heldAt >= 580, `refused after ${cmd.refusedAt - cmd.heldAt}ms`);
   const waiting = rows.filter((r) => r.t > rows[0].t && r.t < cmd.refusedAt - 20);
   assert.ok(waiting.length >= 5, `sampled while it waited: ${waiting.length}`);
   assert.deepEqual(waiting.filter((r) => r.sw !== "true"), [], `off while it waited: ${brief(waiting)}`);
-  const back = rows.filter((r) => r.t > cmd.refusedAt + 150);
+  const back = rows.filter((r) => r.t > told);
   assert.ok(back.length > 0 && back.every((r) => r.sw === "false"), `back on once refused: ${brief(back)}`);
   assert.ok(rows.some((r) => r.toasts.length > 0), "the refusal is said");
   assert.equal((await kept())?.hide_settled_threads, true, "the hub never heard of it");
@@ -328,19 +349,22 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   step("refused after 1200ms while Cobalt shows: its Settled discussions come back mid-flight, then go again");
   await noToasts();
   await openGeneral();
-  proxy.hold("member.set_ui_prefs", { delayMs: 1200, refuse: { reason: "revoked member cannot update UI preferences" } });
+  proxy.hold("member.set_ui_prefs", { refuse: { reason: "revoked member cannot update UI preferences" } });
   await sampleAfter(app, PROBE("Show settled discussions"), `() => ${SW("Show settled discussions")}.click()`);
   const off = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(off.args, { hide_settled_discussions: false });
   await go(s.cobalt);
   await app.until(`${WHERE} === 'Cobalt' && ${SNOOZED} && ${SETTLED}`, 5_000);
   assert.equal(off.refusedAt, undefined, "drawn before the refusal");
+  await sampled(app, 2, `r.where === 'Cobalt' && r.snoozed && r.settled`);
+  await letGo(off, 1200);
   await app.until(`${TOASTS}.length > 0 && !${SETTLED}`, 10_000);
-  await sleep(300);
+  const gone = Date.now();
+  await sampled(app, 3, `r.where === 'Cobalt' && r.snoozed && r.t > ${gone}`);
   rows = await stopSamples(app);
   const cobalt = rows.filter((r) => r.where === "Cobalt" && r.snoozed);
   assert.ok(cobalt.some((r) => r.settled && r.t < off.refusedAt), `shown while it waited: ${brief(cobalt)}`);
-  const after = cobalt.filter((r) => r.t > off.refusedAt + 150);
+  const after = cobalt.filter((r) => r.t > gone);
   assert.ok(after.length > 0 && after.every((r) => !r.settled), `hidden again once refused: ${brief(after)}`);
   assert.deepEqual(await kept(), { hide_settled_outcomes: true, hide_settled_threads: true, hide_settled_discussions: true }, "the hub keeps all three");
 });
@@ -349,13 +373,16 @@ test("3b: held 1000ms while General stays on screen: the switch never flips back
   await noToasts();
   await openGeneral();
   assert.equal(await app.run(`${SW("Show settled threads")}.getAttribute('aria-checked')`), "false");
-  proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
+  proxy.hold("member.set_ui_prefs", {});
   await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const off = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(off.args, { hide_settled_threads: false });
+  await sampled(app, 5);
+  await letGo(off, 1000);
   await keptUntil("hide_settled_threads off", (p) => p?.hide_settled_threads !== true);
   await app.until(`${SW("Show settled threads")}.getAttribute('aria-busy') === null`, 10_000);
   await sleep(500);
+  await sampled(app, 6, `r.t > ${off.forwardedAt}`);
   let rows = await stopSamples(app);
   assert.ok(off.forwardedAt - off.heldAt >= 980, `held ${off.forwardedAt - off.heldAt}ms`);
   assert.ok(rows.every((r) => r.where === "settings"), "General stayed on screen");
@@ -363,10 +390,12 @@ test("3b: held 1000ms while General stays on screen: the switch never flips back
   assert.deepEqual(rows.filter((r) => r.sw !== "true"), [], `flipped back while held, at the answer or after: ${brief(rows.filter((r) => r.sw !== "true"))}`);
 
   step("and on again, held 1000ms, General still on screen");
-  proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
+  proxy.hold("member.set_ui_prefs", {});
   await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const on = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(on.args, { hide_settled_threads: true });
+  await sampled(app, 5);
+  await letGo(on, 1000);
   await keptUntil("hide_settled_threads on", (p) => p?.hide_settled_threads === true);
   await app.until(`${SW("Show settled threads")}.getAttribute('aria-busy') === null`, 10_000);
   await sleep(500);
