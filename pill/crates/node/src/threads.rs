@@ -656,7 +656,8 @@ impl Threads {
         Ok(true)
     }
 
-    /// The frame a held message of the hub's own came in, answered later.
+    /// The frame a held message came in, answered later: one of the hub's
+    /// own, or one sent only for a running turn ([`Threads::only_running`]).
     fn defer(&self, thread: &ThreadId, message: &str, frame: &str) {
         self.deferred.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((thread.clone(), message.to_owned()), frame.to_owned());
     }
@@ -666,9 +667,24 @@ impl Threads {
     }
 
     /// Whether a frame waits to be answered for the held message `message`
-    /// of the hub's own ([`Threads::defer`]).
+    /// ([`Threads::defer`]).
     fn has_deferred(&self, thread: &ThreadId, message: &str) -> bool {
-        self.deferred.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&(thread.clone(), message.to_owned()))
+        self.deferred_of(thread, message).is_some()
+    }
+
+    /// The frame that waits to be answered for `message`, left waiting.
+    fn deferred_of(&self, thread: &ThreadId, message: &str) -> Option<String> {
+        self.deferred.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(thread.clone(), message.to_owned())).cloned()
+    }
+
+    /// Whether held `message`, a durable one of the member's or another
+    /// thread's, was sent only for a running turn (its frame said
+    /// `only_running`): its frame waits while it is held, where any other
+    /// such message's is answered as it is held. It goes only into a turn
+    /// that runs, and one that ends, is stopped or cut first hands it back
+    /// on that frame, for the hub to carry with its channel.
+    fn only_running(&self, thread: &ThreadId, message: &MessageRow) -> bool {
+        !turn_only(thread, message) && self.has_deferred(thread, &message.id)
     }
 
     /// The rules a thread's turn says on every turn, as its latest turn the
@@ -1354,9 +1370,14 @@ fn wait_for_next_turn(node: &Arc<Node>, row: &ThreadRow, queue: &mut VecDeque<Me
 /// ([`turn_only`]), in the order it came, but for what `keep` says stays;
 /// what is kept for the next turn stays, in its own order.
 fn take_turn_only(thread: &ThreadId, queue: &mut VecDeque<MessageRow>, keep: impl Fn(&MessageRow) -> bool) -> Vec<MessageRow> {
+    take_held(queue, |message| turn_only(thread, message) && !keep(message))
+}
+
+/// Take out of a thread's held queue what `takes` says, in the order it came.
+fn take_held(queue: &mut VecDeque<MessageRow>, takes: impl Fn(&MessageRow) -> bool) -> Vec<MessageRow> {
     let mut taken = Vec::new();
     queue.retain(|message| {
-        if turn_only(thread, message) && !keep(message) {
+        if takes(message) {
             taken.push(message.clone());
             false
         } else {
@@ -1684,6 +1705,10 @@ fn watch_steer(node: &Arc<Node>, thread: &ThreadId, chat: &str, message: &Messag
 ///   ([`settle_after_turn_end`], [`settle_after_stop`], [`hold_untaken`])
 ///   is the node's from there: never handed back too, its frame answered
 ///   done.
+///
+///   Held either way, one sent only for a running turn
+///   ([`Threads::only_running`]) keeps its frame waiting: it is answered
+///   once the message is given, or has missed its turn.
 /// - Thread gone: out of the ledger, never held again; it missed its turn.
 async fn settle_verdict(node: &Arc<Node>, thread: &ThreadId, message: &MessageRow, command: &str, watch: SteerWatch, verdict: Verdict) -> Option<anyhow::Result<()>> {
     let mut queue = node.threads.held.lock(thread).await;
@@ -1694,6 +1719,15 @@ async fn settle_verdict(node: &Arc<Node>, thread: &ThreadId, message: &MessageRo
     }
     let settled = node.threads.settle_watched(thread, &mut queue, message, command, watch, verdict);
     let how = if watch.past_action { SteerGive::PastAction } else { SteerGive::OnlyIfRunning };
+    let still_held = matches!(settled, Settled::HeldAgain { .. } | Settled::NodeHolds);
+    if still_held && node.threads.only_running(thread, message) {
+        if matches!(settled, Settled::HeldAgain { said: true }) {
+            say_held(node, thread, &queue);
+        }
+        drop(queue);
+        note(node, thread, Note::Held);
+        return None;
+    }
     let (result, then) = match settled {
         Settled::NotMine => return None,
         Settled::Taken => {
@@ -1896,6 +1930,9 @@ async fn hold_untaken(node: &Arc<Node>, row: &ThreadRow) -> bool {
     let mut queue = node.threads.held.lock(&row.thread).await;
     let untaken = untaken(take_unconfirmed(node, &row.thread));
     if hold_again(&row.thread, &mut queue, untaken, "the turn is over and its engine idle") {
+        // One sent only for the turn that is over, its frame waiting on the
+        // engine's word still: handed back.
+        miss_turn_only(node, row, &mut queue, TURN_ENDED);
         say_held(node, &row.thread, &queue);
     }
     !queue.is_empty()
@@ -2122,6 +2159,14 @@ async fn resay_returned(node: &Arc<Node>, thread: &ThreadId) {
     say_held(node, thread, &held);
 }
 
+/// Say again what is held for a thread, some of it let go with no word said
+/// by the way: as the node starts ([`crate::drive::put_back`]), when the hub
+/// still shows what the node held as it went down.
+pub async fn say_held_again(node: &Arc<Node>, thread: &ThreadId) {
+    let held = node.threads.held.lock(thread).await;
+    say_held(node, thread, &held);
+}
+
 /// What the hub's welcome said of taking back what the node held
 /// ([`pill_proto::wire::HELD_RETURN_FEATURE`]). A hub that does not takes
 /// nothing handed back to an earlier one, or put back as the node started
@@ -2167,8 +2212,9 @@ async fn hold_again_ahead(threads: &Threads, link: &crate::link::Link, thread: &
 pub enum Steered {
     /// Given, held, or dropped: its frame is answered now.
     Done,
-    /// The hub's own, held for the running turn: its frame is answered once
-    /// it is given or has missed its turn.
+    /// The hub's own, or one sent only for a running turn, held for the turn
+    /// that runs: its frame is answered once it is given or has missed its
+    /// turn.
     Deferred,
     /// Its frame, sent again, was answered meanwhile: the message held for
     /// it was given, or missed its turn, while this one waited for the lock
@@ -2202,7 +2248,15 @@ fn missed(node: &Node, row: &ThreadRow, message: &MessageRow, why: &str) -> anyh
 
 /// [`missed`], by the thread's id alone.
 fn missed_in(node: &Node, thread: &ThreadId, message: &MessageRow, why: &str) -> anyhow::Result<()> {
-    if let Err(err) = node.store().message_arrived(thread, &message.id) {
+    // Handed back on the frame that waits for it: that answer is kept with
+    // the rest, or a node that stops between the two would answer it done
+    // at its next start ([`crate::drive::put_back`]).
+    let frame = node.threads.deferred_of(thread, &message.id).filter(|_| !is_ephemeral(thread, message));
+    let noted = match frame {
+        Some(frame) => node.store().hand_back_steer(thread, &message.id, &frame, why),
+        None => node.store().message_arrived(thread, &message.id),
+    };
+    if let Err(err) = noted {
         tracing::warn!(thread = %thread, message = %message.id, error = %err, "a message that missed its turn could not be noted");
     }
     // Dropped or handed back, never held here again: nor after a restart
@@ -2220,8 +2274,8 @@ fn missed_in(node: &Node, thread: &ThreadId, message: &MessageRow, why: &str) ->
     }
 }
 
-/// Answers the frame a held message of the hub's own came in, now that it
-/// was given or missed its turn.
+/// Answers the frame a held message came in, if one waits, now that it was
+/// given or missed its turn.
 fn answer_held(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, result: anyhow::Result<()>) {
     answer_held_in(node, &row.thread, message, result);
 }
@@ -2237,15 +2291,16 @@ fn answer_frame(node: &Arc<Node>, thread: &ThreadId, message: &MessageRow, frame
         Some(frame) => crate::drive::finish(node, frame, result),
         None => {
             if let Err(err) = result {
-                tracing::warn!(thread = %thread, message = %message.id, error = %format!("{err:#}"), "a held message of the hub's own missed its turn, and no frame waits to hand it back");
+                tracing::warn!(thread = %thread, message = %message.id, error = %format!("{err:#}"), "a held message missed its turn, and no frame waits to hand it back");
             }
         }
     }
 }
 
 /// Give a message into a thread's turn, or hold it until it can go.
-/// `frame`: the frame it came in, answered later when it is the hub's own
-/// and held ([`Steered::Deferred`]). A message of the member's or another
+/// `frame`: the frame it came in, answered later when it is held and only
+/// for a running turn, the hub's own or as `only_running_frame` says
+/// ([`Steered::Deferred`]). A message of the member's or another
 /// thread's that would begin a turn without the hub's leave (no turn runs,
 /// no token) is handed back instead: `Err`, for the hub to carry into the
 /// thread's next turn ([`tokenless_steer`]).
@@ -2256,8 +2311,10 @@ fn answer_frame(node: &Arc<Node>, thread: &ThreadId, message: &MessageRow, frame
 /// over: with none running it is handed back (`Err`), never kept here, so
 /// the hub folds it into the thread's next message. With one running it is
 /// given into it, or held for it as any message is while an action or an
-/// earlier message waits, and then goes where held messages go. A frame
-/// the node did already never reaches here: its note answers it.
+/// earlier message waits, its frame unanswered: it then goes into that turn
+/// alone ([`Threads::only_running`]), handed back should the turn end, be
+/// stopped or be cut first. A frame the node did already never reaches here:
+/// its note answers it.
 pub async fn steer(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, frame: Option<&str>, only_running_frame: bool) -> anyhow::Result<Steered> {
     // Marked before the token is read, until the message is given, kept or
     // handed back: the token is not taken out from under a turn it begins.
@@ -2269,7 +2326,7 @@ pub async fn steer(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, frame
 /// ([`steer`]'s `only_running_frame`), before anything else is looked at.
 #[derive(Debug, PartialEq, Eq)]
 enum SentAgain {
-    /// Held for the running turn already: its frame is answered as done.
+    /// Held for the running turn already: its frame waits with it.
     HeldAlready,
     /// No turn runs: handed back to the hub, never beginning one nor kept.
     HandBack,
@@ -2348,7 +2405,15 @@ async fn steer_marked(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, fr
         // never kept here for the next.
         let held_already = held.iter().any(|known| known.id == message.id);
         match sent_again(held_already, node.engine.turn_running(&row.chat)) {
-            SentAgain::HeldAlready => return Ok(Steered::Done),
+            SentAgain::HeldAlready => {
+                return Ok(match frame {
+                    Some(frame) => {
+                        node.threads.defer(&row.thread, &message.id, frame);
+                        Steered::Deferred
+                    }
+                    None => Steered::Done,
+                });
+            }
             SentAgain::HandBack => {
                 drop(held);
                 return missed(node, row, &message, TURN_ENDED).map(|()| Steered::Done);
@@ -2363,7 +2428,7 @@ async fn steer_marked(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, fr
             // Only what stays kept counts: what only goes into a running
             // turn is settled by `wait_for_next_turn`, never kept for the
             // next turn.
-            let kept_already = held.iter().any(|kept| !turn_only(&row.thread, kept));
+            let kept_already = held.iter().any(|kept| !turn_only(&row.thread, kept) && !node.threads.only_running(&row.thread, kept));
             if tokenless_steer(kept_already, frame.is_some()) == Tokenless::HandBack {
                 drop(held);
                 tracing::info!(thread = %row.thread, message = %message.id, "a message for a turn that is not running, with no token to begin one: handed back to the hub");
@@ -2451,16 +2516,22 @@ async fn steer_marked(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, fr
     tracing::info!(thread = %row.thread, message = %message.id, "a message for a running turn is held until the action in progress has returned");
     held.push_back(message.clone());
     say_held(node, &row.thread, &held);
-    let steered = match frame.filter(|_| hub) {
+    // Only for a turn that runs: its frame waits, so what becomes of it is
+    // the hub's to know. Answered as held, a message on a line would begin a
+    // turn here once this one ends, with no typing shown on its line and
+    // nothing to answer there, or be held again after a restart.
+    let steered = match frame.filter(|_| hub || only_running_frame) {
         Some(frame) => {
             node.threads.defer(&row.thread, &message.id, frame);
             Steered::Deferred
         }
         None => Steered::Done,
     };
+    let waits = node.threads.only_running(&row.thread, &message);
     drop(held);
     note(node, &row.thread, held_note(on_channel, refused_past_action));
-    if !only_running {
+    // In the thread's list once it is given, where it may yet go back.
+    if !only_running && !waits {
         note(node, &row.thread, Note::Steered { message: message_id });
     }
     Ok(steered)
@@ -2989,6 +3060,8 @@ trait Releaser: Sync {
     fn stopping(&self) -> bool;
     /// [`answered_already`].
     fn answered_already(&self, message: &MessageRow) -> bool;
+    /// [`Threads::only_running`].
+    fn only_running(&self, message: &MessageRow) -> bool;
     /// [`would_begin_tokenless`].
     fn would_begin_tokenless(&self) -> bool;
     /// Give a held message ([`give_steer`]): into the running turn, or one
@@ -3013,10 +3086,17 @@ trait Releaser: Sync {
     /// [`hand_back`]: returns what was not handed back.
     fn hand_back(&self, messages: Vec<MessageRow>) -> Vec<MessageRow>;
 
+    /// Whether held `message` only goes into a turn that runs: whoever sent
+    /// it says so ([`turn_only`]), or its frame does
+    /// ([`Threads::only_running`]).
+    fn goes_only_into_a_turn(&self, message: &MessageRow) -> bool {
+        turn_only(self.thread(), message) || self.only_running(message)
+    }
+
     /// What only goes into a running turn and is still held missed its
     /// turn ([`miss_turn_only`]). Returns whether any did.
     fn miss_turn_only(&self, queue: &mut VecDeque<MessageRow>, why: &str) -> bool {
-        let taken = take_turn_only(self.thread(), queue, |message| self.answered_already(message));
+        let taken = take_held(queue, |message| self.goes_only_into_a_turn(message) && !self.answered_already(message));
         for message in &taken {
             let result = self.missed(message, why);
             self.answer(message, result);
@@ -3049,6 +3129,21 @@ struct NodeRelease<'a> {
     row: &'a ThreadRow,
 }
 
+impl NodeRelease<'_> {
+    /// Whether `message`, about to be given, was sent only for a running
+    /// turn ([`Threads::only_running`]): this give then answers its frame.
+    /// A watch of an earlier give of it is over first, or the give would
+    /// answer the frame as held ([`Threads::takes_over_frame`]), and a
+    /// refusal after that could hand nothing back.
+    fn takes_frame_along(&self, message: &MessageRow) -> bool {
+        let only_running = self.node.threads.only_running(&self.row.thread, message);
+        if only_running {
+            self.node.threads.forget_steer_watch(&self.row.thread, &message.id);
+        }
+        only_running
+    }
+}
+
 #[async_trait::async_trait]
 impl Releaser for NodeRelease<'_> {
     fn thread(&self) -> &ThreadId {
@@ -3067,19 +3162,30 @@ impl Releaser for NodeRelease<'_> {
         answered_already(self.node, &self.row.thread, message)
     }
 
+    fn only_running(&self, message: &MessageRow) -> bool {
+        self.node.threads.only_running(&self.row.thread, message)
+    }
+
     fn would_begin_tokenless(&self) -> bool {
         would_begin_tokenless(self.node, self.row)
     }
 
     async fn give(&self, message: &MessageRow) -> anyhow::Result<HeldGiven> {
-        Ok(match give_steer(self.node, self.row, message, SteerGive::Normal).await? {
-            SteerTaken::Taken => HeldGiven::Now,
+        let only_running = self.takes_frame_along(message);
+        let how = if only_running { SteerGive::OnlyIfRunning } else { SteerGive::Normal };
+        Ok(match give_steer(self.node, self.row, message, how).await? {
+            SteerTaken::Taken => {
+                if only_running {
+                    note(self.node, &self.row.thread, Note::Steered { message: message.id.clone() });
+                }
+                HeldGiven::Now
+            }
             SteerTaken::Pending { command } => {
                 // The hub's durable own whose frame was answered already
                 // cannot miss its turn: refused, it is held again.
                 let hold_again = answered_already(self.node, &self.row.thread, message);
                 self.node.threads.begin_steer_watch(&self.row.thread, message, &command);
-                watch_steer(self.node, &self.row.thread, &self.row.chat, message, &command, SteerWatch { hold_again, listed: false, past_action: false });
+                watch_steer(self.node, &self.row.thread, &self.row.chat, message, &command, SteerWatch { hold_again, listed: only_running, past_action: false });
                 HeldGiven::Later
             }
         })
@@ -3088,19 +3194,27 @@ impl Releaser for NodeRelease<'_> {
     async fn give_past_action(&self, message: &MessageRow) -> anyhow::Result<()> {
         // Only into the running turn: a turn that ended first leaves it held,
         // and the engine never begins a turn with it.
+        let only_running = self.takes_frame_along(message);
         match give_steer(self.node, self.row, message, SteerGive::PastAction).await? {
+            SteerTaken::Taken if only_running => {
+                self.answer(message, Ok(()));
+                note(self.node, &self.row.thread, Note::Steered { message: message.id.clone() });
+            }
             SteerTaken::Taken => {}
             // Not taken yet: given, kept in the ledger and as untaken, and
             // held again should the engine refuse it ([`watch_steer`]).
             SteerTaken::Pending { command } => {
                 self.node.threads.begin_steer_watch(&self.row.thread, message, &command);
-                watch_steer(self.node, &self.row.thread, &self.row.chat, message, &command, SteerWatch { hold_again: true, listed: false, past_action: true });
+                watch_steer(self.node, &self.row.thread, &self.row.chat, message, &command, SteerWatch { hold_again: true, listed: only_running, past_action: true });
             }
         }
         Ok(())
     }
 
     fn missed(&self, message: &MessageRow, why: &str) -> anyhow::Result<()> {
+        // Settled here: the engine's word on an earlier give of it, still
+        // to come, settles nothing more.
+        self.node.threads.forget_steer_watch(&self.row.thread, &message.id);
         missed(self.node, self.row, message, why)
     }
 
@@ -3242,10 +3356,11 @@ async fn release_queue<R: Releaser>(release: &R, queue: &mut VecDeque<MessageRow
             release.say_held(queue);
             continue;
         }
-        // The hub's own, or a question only for this turn, goes only into a
-        // turn that runs: one whose turn has ended misses it, and starts
-        // none (B112: never carried into the next turn).
-        if turn_only(thread, &message) {
+        // The hub's own, a question only for this turn, or one sent only for
+        // a running turn, goes only into a turn that runs: one whose turn has
+        // ended misses it, and starts none (B112: never carried into the next
+        // turn).
+        if release.goes_only_into_a_turn(&message) {
             let result = if release.turn_running() {
                 match release.give(&message).await {
                     Ok(HeldGiven::Now) => {
@@ -5603,6 +5718,9 @@ mod release_held_queue {
         takes_returns: bool,
         /// What was handed back to the hub.
         returned: Mutex<Vec<String>>,
+        /// The messages sent only for a running turn, their frames waiting
+        /// ([`Threads::only_running`]).
+        only_running: Vec<&'static str>,
     }
 
     impl Fake {
@@ -5623,6 +5741,7 @@ mod release_held_queue {
                 answered: Mutex::new(Vec::new()),
                 takes_returns: false,
                 returned: Mutex::new(Vec::new()),
+                only_running: Vec::new(),
             }
         }
 
@@ -5661,6 +5780,10 @@ mod release_held_queue {
             keeps_answered(&self.thread, message, false)
         }
 
+        fn only_running(&self, message: &MessageRow) -> bool {
+            self.only_running.contains(&message.id.as_str())
+        }
+
         fn would_begin_tokenless(&self) -> bool {
             self.tokenless && !*self.running.lock().unwrap()
         }
@@ -5673,7 +5796,7 @@ mod release_held_queue {
             }
             let mut running = self.running.lock().unwrap();
             if !*running {
-                assert!(!turn_only(&self.thread, message), "{} only goes into a turn that runs, and began one", message.id);
+                assert!(!self.goes_only_into_a_turn(message), "{} only goes into a turn that runs, and began one", message.id);
                 *running = self.shows_begun;
             }
             if self.ends_after == Some(message.id.as_str()) {
@@ -6169,6 +6292,46 @@ mod release_held_queue {
         assert!(given.is_ok() && queue.is_empty());
         assert_eq!(fake.given(), ["X", "D"], "with a turn that ended of itself settled, D begins a turn at the next release");
         assert!(fake.missed_ids().is_empty());
+    }
+
+    /// Held `[S, D]`, `S` sent only for a running turn, its frame waiting
+    /// ([`Threads::only_running`]), `D` the member's as any. With a turn
+    /// running, `S` goes into it, and its frame is answered then. With none,
+    /// or once it ends as what is ahead goes, `S` misses it and its frame is
+    /// answered, before `D` begins a turn: it never begins one itself, nor
+    /// follows into `D`'s.
+    #[tokio::test]
+    async fn a_message_sent_only_for_a_running_turn_never_goes_from_what_is_held_into_another() {
+        let held = || VecDeque::from([message("S", &member(), Some(false)), message("D", &member(), Some(false))]);
+        let only = || vec!["S"];
+        let answered = |fake: &Fake| fake.answered.lock().unwrap().clone();
+
+        let fake = Fake { only_running: only(), ..Fake::new(true) };
+        let (queue, given) = release_held(&fake, held()).await;
+        assert!(given.is_ok() && queue.is_empty());
+        assert_eq!((fake.given(), fake.missed_ids(), answered(&fake)), (vec!["S".to_owned(), "D".to_owned()], vec![], vec!["S".to_owned()]));
+
+        let fake = Fake { only_running: only(), ..Fake::new(false) };
+        let (queue, given) = release_held(&fake, held()).await;
+        assert!(given.is_ok() && queue.is_empty());
+        assert_eq!((fake.given(), fake.missed_ids(), answered(&fake)), (vec!["D".to_owned()], vec!["S".to_owned()], vec!["S".to_owned()]));
+
+        let fake = Fake { only_running: only(), ends_after: Some("X"), ..Fake::new(true) };
+        let mut queue = held();
+        queue.push_front(message("X", &member(), Some(false)));
+        let (queue, given) = release_held(&fake, queue).await;
+        assert!(given.is_ok());
+        assert_eq!((fake.given(), ids(&queue)), (vec!["X".to_owned()], vec!["S", "D"]), "the turn ended: the rest stays held");
+        let (queue, given) = release_held(&fake, queue).await;
+        assert!(given.is_ok() && queue.is_empty());
+        assert_eq!((fake.given(), fake.missed_ids()), (vec!["X".to_owned(), "D".to_owned()], vec!["S".to_owned()]));
+
+        // The engine refuses it into the turn that runs: handed back, never
+        // tried again as the member's others are.
+        let fake = Fake { only_running: only(), fail_once: Mutex::new(vec!["S".into()]), ..Fake::new(true) };
+        let (queue, given) = release_held(&fake, held()).await;
+        assert!(given.is_ok() && queue.is_empty());
+        assert_eq!((fake.given(), fake.missed_ids(), answered(&fake)), (vec!["D".to_owned()], vec!["S".to_owned()], vec!["S".to_owned()]));
     }
 
     /// Held `[X, D]` with a turn running: a stop begins while `X` goes into
@@ -6968,6 +7131,118 @@ mod held_across_a_move {
         assert_eq!(after_action_bypass(&past), (true, true), "still held, and still to go past an action");
         assert_eq!(held(&node, &row.thread).await, ["T"]);
         assert!(untouched(&node, &row.chat));
+    }
+
+    /// `row`'s thread with a turn running, on a node whose follower of it is
+    /// the test (`told`), and `frame` taken from the hub.
+    async fn steered_as_it_runs(place: &Place, node: &Arc<Node>, name: &str, frame: &str) -> (ThreadRow, mpsc::UnboundedReceiver<Note>) {
+        let row = place.thread(node.store(), name, None);
+        let told = claim_follower(&node.threads, &row.thread, || Ok(true)).unwrap();
+        run_up(node, &row).await;
+        node.threads.note_created(&row.chat);
+        assert!(node.engine.turn_running(&row.chat), "{name}: the premise");
+        node.store().take(frame, "{}", 1).unwrap();
+        (row, told)
+    }
+
+    /// The member's message on a line, sent only for a running turn
+    /// (`only_running`), that cannot go into it at once (it is stopping, its
+    /// chat is being left, another waits ahead): held with its frame
+    /// unanswered, sent again too. The turn over, however, it is handed back
+    /// on that frame, for the hub to answer on its line: never kept for a
+    /// next turn, nor put back after a restart. One the hub did not mark is
+    /// answered as held, and stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_only_for_a_running_turn_is_handed_back_from_what_is_held() {
+        let place = Place::new("held-only-running");
+        let node = place.node().await;
+        for marked in [true, false] {
+            for why in ["stopping", "leaving", "behind"] {
+                let what = format!("{why}, marked: {marked}");
+                let frame = format!("frame-{why}-{marked}");
+                let (row, mut told) = steered_as_it_runs(&place, &node, why, &frame).await;
+                let thread = &row.thread;
+                let ahead: &[&'static str] = if why == "behind" { &["A"] } else { &[] };
+                let mut guard = None;
+                match why {
+                    "stopping" => node.threads.set_stopping(thread, true),
+                    "leaving" => guard = Some(leaving(&node, thread).await),
+                    _ => hold(&node, thread, members("A", None)).await,
+                }
+                let message = members("S", Some("imessage"));
+                node.store().add_message(thread, &message).unwrap();
+                let waits = if marked { Steered::Deferred } else { Steered::Done };
+                assert_eq!(steer(&node, &row, message.clone(), Some(&frame), marked).await.unwrap(), waits, "{what}");
+                let with = |own: &[&'static str]| [ahead, own].concat();
+                assert_eq!(held(&node, thread).await, with(&["S"]), "{what}");
+                let mut listed = false;
+                while let Ok(note) = told.try_recv() {
+                    listed |= matches!(note, Note::Steered { .. });
+                }
+                assert_eq!(listed, !marked, "{what}: in the thread's list only once it stays");
+                if marked {
+                    assert_eq!(steer(&node, &row, message, Some(&frame), true).await.unwrap(), Steered::Deferred, "{what}: sent again");
+                    assert_eq!(held(&node, thread).await, with(&["S"]), "{what}: held once");
+                }
+                assert_eq!(node.store().done(&frame).unwrap(), None, "{what}: nothing said of it yet");
+
+                node.threads.set_stopping(thread, false);
+                drop(guard);
+                if why == "stopping" {
+                    settle_after_stop(&node, &row).await;
+                } else {
+                    settle_after_turn_end(&node, &row, Some(TurnEnd::Done)).await;
+                }
+                let put_back = || node.store().steers_to_put_back(thread).unwrap().into_iter().any(|(message, _)| message.id == "S");
+                if marked {
+                    assert!(matches!(node.store().done(&frame).unwrap(), Some((false, Some(_)))), "{what}: handed back");
+                    assert_eq!(held(&node, thread).await, with(&[]), "{what}: what was not marked stays");
+                } else {
+                    assert_eq!(held(&node, thread).await, with(&["S"]), "{what}");
+                }
+                assert_eq!(put_back(), !marked, "{what}: after a restart");
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// The same message, released past an action and refused by the engine:
+    /// held again behind the action, its frame waits on, never answered done
+    /// for a message no turn took. The turn over, it is handed back, and the
+    /// engine's late word on it settles nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_only_for_a_running_turn_held_again_keeps_its_frame_waiting() {
+        let place = Place::new("held-again-only-running");
+        let node = place.node().await;
+        let watch = SteerWatch { hold_again: true, listed: true, past_action: true };
+        for (name, node_held) in [("refused", false), ("held by the node already", true)] {
+            let frame = format!("frame-{node_held}");
+            let (row, _told) = steered_as_it_runs(&place, &node, name, &frame).await;
+            let thread = &row.thread;
+            let message = members("T", Some("imessage"));
+            node.store().add_message(thread, &message).unwrap();
+            node.store().note_untaken(thread, "T", &message.prompt).unwrap();
+            node.threads.defer(thread, "T", &frame);
+            node.threads.begin_steer_watch(thread, &message, "cmd-1");
+            if node_held {
+                node.threads.held.lock(thread).await.push_back(message.clone());
+            } else {
+                node.threads.unconfirmed_steers.lock().unwrap().insert(thread.clone(), VecDeque::from([("T".to_owned(), Some(message.clone()))]));
+            }
+            let watch = SteerWatch { hold_again: !node_held, ..watch };
+            assert!(settle_verdict(&node, thread, &message, "cmd-1", watch, Verdict::Refused("an update is pending".into())).await.is_none(), "{name}");
+            assert_eq!(held(&node, thread).await, ["T"], "{name}");
+            assert_eq!(node.store().done(&frame).unwrap(), None, "{name}: its frame waits on");
+
+            // Given again, that word still to come, as the turn ends.
+            node.threads.begin_steer_watch(thread, &message, "cmd-2");
+            settle_after_turn_end(&node, &row, Some(TurnEnd::Done)).await;
+            assert!(matches!(node.store().done(&frame).unwrap(), Some((false, Some(_)))), "{name}: handed back");
+            assert!(held(&node, thread).await.is_empty() && node.store().steers_to_put_back(thread).unwrap().is_empty(), "{name}");
+            assert!(settle_verdict(&node, thread, &message, "cmd-2", watch, Verdict::Refused("the turn ended".into())).await.is_none(), "{name}: settled already");
+            assert!(held(&node, thread).await.is_empty(), "{name}: never held beside the hub's copy");
+        }
+        node.engine.shutdown().await;
     }
 
     /// From before the turn in the chat it leaves is stopped until the thread
