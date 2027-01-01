@@ -537,6 +537,9 @@ struct Ran {
     told: Option<String>,
     /// Its output went past an [`Output::FileMost`] cap, and it was ended.
     overflowed: bool,
+    /// A repository was found for it to run in
+    /// ([`pill_git_confine::Held::in_repository`]); never told of an isolated run.
+    in_repository: bool,
 }
 
 impl Ran {
@@ -2109,7 +2112,8 @@ impl Git {
             Some(told) if !ok => (told, None),
             told => (stderr, told),
         };
-        Ok(Ran { ok, stdout, stderr, told, overflowed })
+        let in_repository = held.as_ref().is_some_and(|held| held.in_repository());
+        Ok(Ran { ok, stdout, stderr, told, overflowed, in_repository })
     }
 
     /// Runs git in `dir` (a working tree or a bare repository), its output
@@ -2163,9 +2167,17 @@ impl Git {
     }
 
     /// Whether `dir` is in a repository at all: a working tree, or a
-    /// repository's own Git folder.
+    /// repository's own Git folder. Refused where it is in one that git cannot
+    /// use (its `HEAD` is damaged, say), or git could not be run.
     pub fn in_repository(&self, dir: &Path) -> Result<bool, String> {
-        Ok(self.git(dir, &["rev-parse", "--git-dir"])?.ok)
+        let ran = self.git(dir, &["rev-parse", "--git-dir"])?;
+        if !ran.ok && ran.in_repository {
+            // (Where git takes it for none, what it names is not told of a git
+            // kept to a folder, [`pill_git_confine::Held::told`]: said here.)
+            let why = if ran.stderr.contains("not a git repository") { "it may be damaged (its `HEAD`, say)".to_owned() } else { said(&ran.stderr) };
+            return Err(format!("{} is in a Git repository that git cannot use: {why}", dir.display()));
+        }
+        Ok(ran.ok)
     }
 
     /// Makes `dir` (an existing folder) a new, empty repository.
@@ -6448,7 +6460,7 @@ mod tests {
 
     #[test]
     fn what_origin_answered_is_read_from_the_refs_own_line() {
-        let ran = |stdout: &str| Ran { ok: false, stdout: stdout.as_bytes().to_vec(), stderr: "error: failed to push some refs to 'x' (non-fast-forward, rejected)".into(), told: None, overflowed: false };
+        let ran = |stdout: &str| Ran { ok: false, stdout: stdout.as_bytes().to_vec(), stderr: "error: failed to push some refs to 'x' (non-fast-forward, rejected)".into(), told: None, overflowed: false, in_repository: true };
         let said = "To x\n!\tabc:refs/heads/a\t[rejected] (stale info)\n!\t(delete):refs/heads/b\t[remote rejected] (hook declined)\n!\t:refs/heads/rejected\t[remote failure] (remote failed to report status)\nDone\n";
         for (branch, why) in [("a", NotTaken::Moved), ("b", NotTaken::Refused), ("rejected", NotTaken::Failed), ("unnamed", NotTaken::Failed)] {
             assert_eq!(not_taken(&ran(said), &format!("refs/heads/{branch}")), why, "{branch}");
@@ -7864,5 +7876,28 @@ mod tests {
         let git = Git::new("git");
         assert!(git.toplevel(&repo).unwrap_err().contains("elsewhere"));
         assert!(git.repo_info(&repo).unwrap_err().contains("elsewhere"));
+    }
+
+    /// A folder in a damaged repository is not in none: it is said to be damaged,
+    /// whether git is what says so (a `HEAD` of nothing) or is not run (none).
+    #[test]
+    fn a_damaged_repository_is_not_taken_for_none() {
+        let (scratch, repo) = repo("damaged");
+        let (sub, plain) = (repo.join("sub"), scratch.0.join("plain"));
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::create_dir(&plain).unwrap();
+        let head = repo.join(".git/HEAD");
+        let was = std::fs::read(&head).unwrap();
+        for git in [Git::new("git"), Git::new("git").reading_within(&scratch.0.canonicalize().unwrap())] {
+            assert_eq!((git.in_repository(&sub), git.in_repository(&plain)), (Ok(true), Ok(false)));
+            std::fs::write(&head, "").unwrap();
+            let said = git.in_repository(&sub).unwrap_err();
+            assert!(said.contains("git cannot use: it may be damaged") && !said.contains("not this repository's"), "{said}");
+            std::fs::remove_file(&head).unwrap();
+            let said = git.in_repository(&sub).unwrap_err();
+            assert!(said.contains("its `HEAD` is missing"), "{said}");
+            assert_eq!(git.in_repository(&plain), Ok(false));
+            std::fs::write(&head, &was).unwrap();
+        }
     }
 }

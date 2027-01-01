@@ -1609,7 +1609,8 @@ fn worktree_cleared(node: &Node, row: &crate::store::ThreadRow) -> bool {
 /// `git rev-parse --is-inside-work-tree` says: false for a folder that is
 /// there but in no checkout (or inside a `.git` folder); an error for a
 /// folder that is not there, one whose `.git` file leads to a repository that
-/// is not there or cannot be read (refused before git is run,
+/// is not there or cannot be read, or whose `.git` folder has lost its `HEAD`,
+/// `objects` or `refs` (both refused before git is run,
 /// [`pill_git_confine::hold`]), one in a repository git does not take for one
 /// (its `HEAD` is damaged), or git failing for any other reason.
 pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
@@ -2094,6 +2095,23 @@ mod tests {
             }
             std::fs::write(&head, was).unwrap();
             assert_eq!(in_checkout(at).await, Ok(true), "{}", at.display());
+        }
+
+        // One whose `.git` folder has lost a part of it is told before git is
+        // run: git would look further up, and say there is none.
+        if !inside {
+            for lost in ["HEAD", "objects", "refs"] {
+                let (part, aside) = (main.join(".git").join(lost), root.join("aside"));
+                std::fs::rename(&part, &aside).unwrap();
+                for at in [main.clone(), main.join("sub")] {
+                    let why = told(&at, lost).await;
+                    assert!(why.contains(&format!("its `{lost}` is missing")), "{why}");
+                    let shown = crate::checkpoints::preview_at(Some(&at), "thr_damaged", 1, &Default::default()).await;
+                    assert!(shown.is_err(), "{lost}: a rewind's preview says so: {shown:?}");
+                }
+                std::fs::rename(&aside, &part).unwrap();
+            }
+            assert_eq!(in_checkout(&main).await, Ok(true));
         }
 
         let real = root.join("volume/repo");

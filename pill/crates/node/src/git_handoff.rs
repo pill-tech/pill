@@ -237,7 +237,8 @@ fn nested(asked: Option<&str>, at: &Path) -> String {
     }
 }
 
-/// Whether `dir`, in `own`, is in a repository, as [`nested`] refuses.
+/// Whether `dir`, in `own`, is in a repository, as [`nested`] refuses. An
+/// error where that one is damaged: none is made in it either.
 fn in_repository(git: &Git, dir: &Path) -> Result<bool, String> {
     Ok(git.toplevel(dir)?.is_some() || git.in_repository(dir)?)
 }
@@ -1706,6 +1707,26 @@ mod tests {
                 assert!(within_for_fetch(&own, Some(bad)).is_err(), "{bad}");
             }
         }
+        // Nor is one made in a repository that is damaged, which is said.
+        let (head, aside) = (own.join("repo/.git/HEAD"), root.join("head"));
+        std::fs::create_dir(own.join("repo/bare")).unwrap();
+        std::fs::rename(&head, &aside).unwrap();
+        for (damaged, why) in [(None, "its `HEAD` is missing"), (Some(""), "git cannot use: it may be damaged")] {
+            if let Some(damaged) = damaged {
+                std::fs::write(&head, damaged).unwrap();
+            }
+            for asked in ["repo", "repo/bare", "repo/new", "repo/bare/new/er"] {
+                let said = within_for_fetch(&own, Some(asked)).unwrap_err();
+                assert!(said.contains(why), "{damaged:?}, {asked}: {said}");
+            }
+            for target in [FetchTarget::EmptyDir(own.join("repo/bare")), new("repo/new", "repo/new")] {
+                let said = make_repo(&git(), &own, &target, false).map(drop).unwrap_err();
+                assert!(said.contains(why), "{damaged:?}: damaged since it was named: {target:?}: {said}");
+            }
+            assert!(!own.join("repo/bare/.git").exists() && !own.join("repo/new").exists(), "{damaged:?}: nothing is made");
+        }
+        std::fs::rename(&aside, &head).unwrap();
+        assert_eq!(within_for_fetch(&own, Some("repo/bare")).unwrap(), FetchTarget::ExistingRepo(own.join("repo/bare")));
         // Hill-Climb 13A-2 residual: a folder outside is refused as `within`
         // refuses it, naming the path asked, where it led, and the thread's
         // own folder.

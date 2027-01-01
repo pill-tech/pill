@@ -5159,6 +5159,49 @@ mod real_git {
         assert!(nested.unwrap_err().contains(REFUSED));
     }
 
+    /// A `.git` folder that has lost a part of it is no repository to git, which
+    /// looks further up: a healthy one there is found past it, and where there is
+    /// none, it is said to be damaged. One with less left was none.
+    #[test]
+    fn a_git_folder_that_lost_a_part_of_it_is_damaged() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let (mid, below) = (own.join("mid"), own.join("mid/below"));
+        std::fs::create_dir_all(&below).unwrap();
+        let (outer, aside) = (own.join(".git"), dir.0.join("aside"));
+        for lost in ["HEAD", "objects", "refs"] {
+            good(&own, &["init", "-q", "mid"]);
+            let part = mid.join(".git").join(lost);
+            let removed = if part.is_dir() { std::fs::remove_dir_all(&part) } else { std::fs::remove_file(&part) };
+            removed.unwrap();
+            for at in [&mid, &below] {
+                assert_eq!(Path::new(good(at, &["rev-parse", "--show-toplevel"]).trim()), own, "{lost}: as git has it");
+                assert_eq!(find_repo(at).unwrap().unwrap().work_tree.as_ref(), Some(&own), "{lost}");
+            }
+            // With none above it, or a damaged one: it is the nearest that is told.
+            let said = format!("not a git repository: {} is damaged (its `{lost}` is missing), so {REFUSED}", mid.join(".git").display());
+            for above in [&outer, &outer.join("HEAD")] {
+                std::fs::rename(above, &aside).unwrap();
+                for at in [&mid, &below] {
+                    assert_eq!(find_repo(at).unwrap_err(), said);
+                    assert_eq!(refused(at, &["status"]), said);
+                }
+                std::fs::rename(&aside, above).unwrap();
+            }
+            std::fs::remove_dir_all(mid.join(".git")).unwrap();
+        }
+        // No sign of one: an empty one, and any one part alone.
+        std::fs::rename(&outer, &aside).unwrap();
+        for alone in [None, Some("HEAD"), Some("objects"), Some("refs"), Some("config")] {
+            std::fs::create_dir(mid.join(".git")).unwrap();
+            if let Some(alone) = alone {
+                std::fs::create_dir(mid.join(".git").join(alone)).unwrap();
+            }
+            assert_eq!(find_repo(&below), Ok(None), "{alone:?}");
+            std::fs::remove_dir_all(mid.join(".git")).unwrap();
+        }
+    }
+
     /// On a disk that takes one name for another (a Mac's: of another case, or
     /// with its accents put otherwise), a repository is found by either, and
     /// one in the working tree is looked at though the index has its other name.

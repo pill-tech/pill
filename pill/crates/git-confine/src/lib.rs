@@ -205,6 +205,8 @@ pub struct Repo {
 /// The repository `dir` is in, if any. Refused when its `.git` leads out of
 /// the folder it is in to a repository that does not name that folder back:
 /// whoever writes the folder may point it at any repository of this machine.
+/// Refused too where all there is is what is left of one ([`lost_of`]): its
+/// `.git` has no `HEAD`, say. One further up is found past it, as git finds it.
 /// Refused as well where that is not told in 30 s ([`LISTED_WAIT`]): how long it
 /// takes is up to whoever wrote the folders and the disk they are on.
 pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
@@ -242,10 +244,11 @@ fn found_in(dir: &Path, within: Option<&Path>, above: Above) -> Result<Option<Re
     // (Each is opened before anything in it is read, and never through a link:
     // one put in its place since leads to no other repository.)
     let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
+    let mut damaged = None;
     for at in dir.ancestors() {
         in_time(above.until, &dir)?;
         if at.join(".git").symlink_metadata().is_ok() {
-            if let Some(repo) = checkout_at(&open(at)?, within, above)? {
+            if let Some(repo) = checkout_at(&open(at)?, within, above, &mut damaged)? {
                 return Ok(Some(repo));
             }
         }
@@ -260,13 +263,13 @@ fn found_in(dir: &Path, within: Option<&Path>, above: Above) -> Result<Option<Re
             }
         }
     }
-    Ok(None)
+    damaged.map_or(Ok(None), Err)
 }
 
 /// The repository the folder `held` is a checkout of, by the `.git` in it.
 /// None where there is none, or it is no repository's and no file that says
-/// it is.
-fn checkout_at(held: &Folder, within: Option<&Path>, above: Above) -> Result<Option<Repo>, String> {
+/// it is: `damaged` then says so of the first that is what is left of one.
+fn checkout_at(held: &Folder, within: Option<&Path>, above: Above, damaged: &mut Option<String>) -> Result<Option<Repo>, String> {
     let at = held.path();
     let Some((kind, led)) = dot_git_in(held)? else { return Ok(None) };
     if matches!(kind, Kind::Socket | Kind::Other) {
@@ -278,7 +281,13 @@ fn checkout_at(held: &Folder, within: Option<&Path>, above: Above) -> Result<Opt
         Err(_) => return Ok(None),
     };
     if !is_git_dir(&git_dir) {
-        return if kind == Kind::File { Err(format!("not a git repository: {}", git_dir.path().display())) } else { Ok(None) };
+        if kind == Kind::File {
+            return Err(format!("not a git repository: {}", git_dir.path().display()));
+        }
+        if let (None, Some(lost)) = (&damaged, lost_of(&git_dir)) {
+            *damaged = Some(format!("not a git repository: {} is damaged (its `{lost}` is missing), so {REFUSED}", git_dir.path().display()));
+        }
+        return Ok(None);
     }
     let repo = Repo { common_dir: common_of(&git_dir)?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
     if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
@@ -440,6 +449,19 @@ pub fn common_folder(dir: &Path, within: Option<&Path>) -> Result<Folder, String
 /// As git tells one: a `HEAD`, and `objects` and `refs` in its common folder.
 fn is_git_dir(dir: &Folder) -> bool {
     dir.kind(OsStr::new("HEAD")).is_ok() && common_of(dir).is_ok_and(|common| common.join("objects").is_dir() && common.join("refs").is_dir())
+}
+
+/// Which one of the three that [`is_git_dir`] tells a git folder by is missing
+/// in `dir`, where the other two are there: a repository that was damaged. Any
+/// less (an empty `.git`, a stray `HEAD`) is no sign that there was one.
+fn lost_of(dir: &Folder) -> Option<&'static str> {
+    let common = common_of(dir).ok()?;
+    match (dir.kind(OsStr::new("HEAD")), common.join("objects").is_dir(), common.join("refs").is_dir()) {
+        (Err(e), true, true) if is_gone(&e) => Some("HEAD"),
+        (Ok(_), false, true) => Some("objects"),
+        (Ok(_), true, false) => Some("refs"),
+        _ => None,
+    }
 }
 
 /// A small file's bytes: never where a link in its place leads, never a pipe
