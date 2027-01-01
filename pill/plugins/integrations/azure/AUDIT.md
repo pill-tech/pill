@@ -454,6 +454,17 @@ What is left of each address is fixed, so a plain `/` in a resource ID or a type
 
 The cost at Standard: a storage account behind the member's own domain, the Azurite emulator by endpoint, and a sovereign cloud's hosts are refused. `--connection-string` still reaches the first two; it sends only what the caller put in it. Pill's proxy does not do this job: it does not hold a call on the member's own machine, and it names `*.scm.azurewebsites.net`, where anyone can have a site.
 
+**The cost of a value over several lines, at every level.** Right after the value of a flag in these tables, another flag joined by `=` to a value with a line break or another control character in it is read as one more value of the first flag. So each of these is refused, and the message names the first flag, not the one to change:
+
+| Refused | Why |
+|---|---|
+| `keyvault secret set --name s --vault-name v --value=<PEM>` | `--vault-name` holds `/`, as nearly every key does. |
+| `keyvault certificate create -n c --vault-name v --policy=<JSON over several lines>` | `--vault-name` holds `:`. |
+| `keyvault secret list --vault-name v --query=<query over several lines>` | Only if the query holds a character refused in a name, such as `:`. |
+| `keyvault secret set --id <vault address> --value=<any value over several lines>` | `--id` is not at an allowed host. |
+
+What to use: two words (`--value <PEM>`, `--policy <JSON>`, `--query <query>`), or another flag in between (`--vault-name v --name s --value=<PEM>`). A joined value with no such character in it runs as before. The rule on values is one for every plugin, and Hugging Face needs it: `hf` reads a value line by line.
+
 **At Read-only, `runtime.tier_blocked_arg_prefixes` refuses every `@` word**, alone or after `=`. az puts a file's text in place of `@<file>` before it reads its flags, so a file could hold a flag or a value the rules above refuse. At Standard a local `@<file>` is in use (`@params.json`), so there the rules hold what is typed, not what is read from a file. A call from elsewhere cannot name a file outside its own empty folder.
 
 **Every spelling.** argparse takes any unique start of a long flag, so each rule names the shortest one (`abbrev_from`), worked out from the option names of every command in az's own parser. Where another option of the same commands is a start of the flag (`--resource` for `--resource-type`), the rule begins after it.

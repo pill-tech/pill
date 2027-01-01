@@ -1891,10 +1891,16 @@ sheet.
   a program may turn `%2e%2e` back into `..`. A flag's values are what
   follows `=` (or `:`, or a line break) in its word, or the next word,
   whatever it looks like, and then every word up to the next one that is
-  plainly a flag, since a flag may take several (`--ids a b`). A long
-  flag's name is matched in any ASCII case and a short one's letter in its
-  own, wherever it sits in a single-dash word. `abbrev_from` is the
-  shortest spelling an argparse CLI also takes for a long flag; choose one
+  plainly a flag, since a flag may take several (`--ids a b`). Among those
+  later words, one with a line break or another control character in it is
+  always a value and never ends them, even when it is shaped like another
+  flag with its own value (`--other=...`): a program may read a value line by
+  line. So another flag's own value over several lines, in one word with it
+  (`--query=[\n?a]`), is read as this flag's when it comes right after this
+  one's; as two words (`--query "[\n?a]"`), or after some other flag, it is
+  not. A long flag's name is matched in any ASCII case and a short one's
+  letter in its own, wherever it sits in a single-dash word. `abbrev_from` is
+  the shortest spelling an argparse CLI also takes for a long flag; choose one
   that starts no other flag of the command (`--resource-t` for
   `--resource-type`, not `--resource`). Left out, only the whole name is
   read. With no `flag`, every word of the call under `subcommand` is read:
@@ -1908,11 +1914,13 @@ sheet.
   reads from a file (`@<file>`: see `tier_blocked_arg_prefixes`) or takes
   from its own configuration; spellings only a name-folding or
   single-dash-long-flag parser takes (`--userId`, `-id=x`); and, among a
-  flag's several values, a word with whitespace that looks like another
-  flag with its own value (`--ids "--foo=x / y"`), which argparse takes for
-  one more ID when it knows no `--foo`. If the program joins its words
-  before it reads them, such a word can hide a value: refuse what starts
-  the join too (`[` for the Azure CLI's `--ids`).
+  flag's several values, a word on one line, with whitespace but no control
+  character in it, that looks like another flag with its own value (`--ids a
+  "--foo=x / y"`), which argparse takes for one more ID when it knows no
+  `--foo`. With a line break or another control character in it
+  (`--query=[\n?a]`) such a word is read, as above. If the program joins its
+  words before it reads them, the one on one line can hide a value: refuse
+  what starts the join too (`[` for the Azure CLI's `--ids`).
 - **Flag value hosts.** Some flags name the address the sign-in is sent to:
   the Azure CLI's `keyvault secret show --id https://<host>/secrets/s`
   sends the member's token to any host written there. `permissions.network`

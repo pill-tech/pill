@@ -382,10 +382,13 @@ What it costs:
   flag after the `-e` value, such as `-e FOO=bar --flavor cpu-basic`, it runs.
 - **The same after a format flag**, on the five commands with that rule: `-s
   --json HF_TOKEN` is refused, and so is a plain word with `HF_TOKEN` in it
-  right after one, as in `hf repos create --json me/HF_TOKEN-demo`. After
-  `--format <x>`, so is another flag whose own value, in one word with it, holds
-  both a line break and `HF_TOKEN`. `-s HF_TOKEN --json` and `--json -e FOO=bar
-  -s HF_TOKEN` run.
+  right after one, as in `hf repos create --json me/HF_TOKEN-demo`. `-s HF_TOKEN
+  --json` and `--json -e FOO=bar -s HF_TOKEN` run.
+- **Another flag's value over several lines**, in one word with that flag, is
+  refused if it holds `HF_TOKEN` and a line break or another control character,
+  and no other flag stands between it and a `-e` or `--env`, or a format flag
+  with a rule (`--format <x>` or any of the other four). Behind another flag it
+  runs.
 - **The program's own flags are read as `hf`'s**, on the `jobs` commands,
   `sandbox exec` and `sandbox spawn`. A `-e`, `--env` or `--env-file` that
   belongs to the program is held to the same rules, after `--` too, and a

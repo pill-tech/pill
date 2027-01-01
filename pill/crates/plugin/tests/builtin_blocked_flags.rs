@@ -1971,6 +1971,49 @@ fn azures_values_never_aim_a_call_elsewhere() {
     }
 }
 
+/// `itm_01MB70ZEN3W2X76TG9C72J8QW6`: what the rule on a word with a line break
+/// costs Azure, as its `AUDIT.md` says. Joined to its own flag and right after
+/// a vault's name or address, such a value is read as that one's; as two
+/// words, or behind another flag, it runs.
+#[test]
+fn azure_refuses_a_joined_value_over_several_lines_right_after_a_vault() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (azure, _) = load("azure");
+    let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQ/IBADANB+gkq==\n-----END PRIVATE KEY-----\n";
+    let policy = "{\n  \"issuerParameters\": {\"name\": \"Self\"}\n}";
+    let query = "[\n  ?enabled].{name: name}";
+    let vault = "https://my-vault.vault.azure.net/secrets/s";
+    let set = &["keyvault", "secret", "set"][..];
+    let create = &["keyvault", "certificate", "create", "-n", "c"][..];
+    let list = &["keyvault", "secret", "list"][..];
+    let cases = [
+        (set, "--vault-name", "my-vault", "--value", pem),
+        (create, "--vault-name", "my-vault", "--policy", policy),
+        (list, "--vault-name", "my-vault", "--query", query),
+        (set, "--id", vault, "--value", pem),
+        (set, "--id", vault, "--value", "a\nb"),
+        (set, "--id", vault, "--value", "a\tb"),
+    ];
+    for (command, held, named, flag, value) in cases {
+        let (joined, held_joined) = (format!("{flag}={value}"), format!("{held}={named}"));
+        let (joined, held_joined) = (joined.as_str(), held_joined.as_str());
+        for tier in [ReadOnly, Standard, Admin] {
+            for vault in [&[held, named][..], &[held_joined]] {
+                let why = why_refused_at(&azure, tier, &strings(&[command, vault, &[joined]].concat()));
+                assert!(why.as_ref().is_some_and(|why| why.contains(&format!("`{held}`"))), "{command:?} {vault:?} {joined:?} at {tier:?}: {why:?}");
+                for fine in [&[vault, &[flag, value]].concat()[..], &[vault, &["--subscription", "s", joined]].concat(), &[&[joined], vault].concat()] {
+                    assert_eq!(why_refused_at(&azure, tier, &strings(&[command, fine].concat())), None, "{command:?} {fine:?} at {tier:?}");
+                }
+            }
+        }
+    }
+    // The order `AUDIT.md` gives, and values that hold nothing a vault's name
+    // may not.
+    for argv in [&["keyvault", "secret", "set", "--vault-name", "v", "--name", "s", &format!("--value={pem}")][..], &["keyvault", "secret", "set", "--name", "s", "--vault-name", "v", "--value=a\nb"], &["keyvault", "secret", "list", "--vault-name", "v", "--query=[\n].name"]] {
+        assert_eq!(why_refused_at(&azure, Standard, &strings(argv)), None, "{argv:?}");
+    }
+}
+
 /// Only Azure and Hugging Face name the rules on a flag's value: a new one is
 /// looked at here.
 #[test]
