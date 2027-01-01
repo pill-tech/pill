@@ -295,7 +295,7 @@ export function verdict(report, { harnesses, strictIsolation = false }) {
 /** Why there was no gateway to stop after the hub, from what the hub said of it (`supervised.gateway`) while it ran. */
 function gatewayGone(was) {
   if (typeof was?.starts !== "number") return "no gateway was there to stop after the hub: whether it ever started is not known";
-  if (was.starts === 0 && was.pid == null) return "the gateway never started: the hub had started none by the time it was stopped";
+  if (was.starts === 0 && was.pid == null) return `the gateway never started: ${was.last_exit ?? "the hub had started none by the time it was stopped"}`;
   return "the gateway ended by itself: none was there to stop after the hub";
 }
 const said = ({ code, signal, error }) => error ?? (signal ? `signal ${signal}` : `exit ${code}`);

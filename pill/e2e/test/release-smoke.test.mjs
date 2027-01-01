@@ -150,8 +150,10 @@ test("the model is verified by its usage alone; the transcript can only tell aga
   assert.deepEqual(checkModel("codex", "gpt-6-luna", { used: ["gpt-6-sol"], noted: ["gpt-6-luna"] }), { verified: false, wrong: "it ran gpt-6-sol, not gpt-6-luna" });
   assert.match(checkModel("pi", "glm-5.3-flash", { used: ["glm-5.3-flash", "kimi-k3"] }).wrong, /ran kimi-k3/);
   assert.match(checkModel("muse", "glm-5.3-flash", { noted: ["gpt-5.6-luna"] }).wrong, /ran gpt-5\.6-luna/);
-  // As usage names them: no date stamp, no effort.
+  // As usage names them: no full date stamp, no effort.
   assert.deepEqual(checkModel("claude-code", "claude-haiku-4-5-20251001", { used: ["claude-haiku-4-5"] }), ok);
+  // A short stamp stays in the name, so it is another model.
+  assert.deepEqual(checkModel("antigravity", "gemini-4-neon", { used: ["gemini-4-neon-0925"] }), { verified: false, wrong: "it ran gemini-4-neon-0925, not gemini-4-neon" });
   assert.deepEqual(checkModel("antigravity", "gemini-4-hydrogen", { used: ["gemini-4-hydrogen"], noted: ["gemini-4-hydrogen-high"] }), ok);
   assert.deepEqual(checkModel("antigravity", "gemini-4-hydrogen-high", { used: ["gemini-4-hydrogen"] }), ok);
   for (const other of ["gemini-4-neon-high", "gemini-4-hydrogen-lite", "gemini-4-hydrogen-lite-high"]) {
@@ -295,7 +297,9 @@ test("the verdict passes a clean run of every harness, and fails on anything tha
   fails({ gateway_stop: { ok: true, stopped: false } }, /^the gateway ended by itself/);
   const gone = (gateway) => ({ gateway_stop: { ok: true, stopped: false }, supervised: { node: good().supervised.node, gateway } });
   fails(gone({ pid: null, starts: 2, last_exit: "exit status: 1" }), /^the gateway ended by itself/);
-  fails(gone({ pid: null, starts: 0, last_exit: null }), /^the gateway never started/);
+  fails(gone({ pid: null, starts: 0, last_exit: null }), /^the gateway never started: the hub had started none by the time it was stopped$/);
+  const unstarted = "it could not be started: No such file or directory (os error 2)";
+  fails(gone({ pid: null, starts: 0, last_exit: unstarted }), /^the gateway never started: it could not be started: No such file or directory \(os error 2\)$/);
   fails(gone(null), /^no gateway was there to stop .* not known/);
   fails({ ...gone(null), supervised: null }, /^no gateway was there to stop .* not known/);
   fails({ gateway_stop: { ok: false, error: "could not be told to stop" } }, /gateway could not be stopped: could not be told/);

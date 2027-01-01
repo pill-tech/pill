@@ -450,8 +450,10 @@ most harnesses the one Pill asked for, said back, so it proves nothing. The
 evidence is the thread's usage (`usage.thread`, `models_used`): for a harness
 on the gateway, the model named in the requests it really sent; for
 Antigravity, which goes straight to its provider, the model in its own session
-file. Usage keeps no date stamp, and for a model in `providers/prices.json` no
-effort or `-fast` either, so those are not told apart. A model the hub does not
+file. Usage keeps no full date stamp (`-20251001`, `-2025-10-01`), and for a
+model in `providers/prices.json` no effort or `-fast` either, so those are not
+told apart. A shorter stamp stays in the name, so `gemini-4-neon-0925` used
+where `gemini-4-neon` was asked fails as another model. A model the hub does not
 price is kept as written: the script leaves out its plain effort (`-high`) and
 `-fast`, but `-max`, `-ultra` and `-thinking` may name another model, so
 `acme-x-max` used where `acme-x` was asked fails as another model. Usage is read
