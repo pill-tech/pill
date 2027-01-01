@@ -64,13 +64,16 @@ struct Inner {
     ice_servers: Vec<RTCIceServer>,
     /// Local sockets ICE gathers host candidates from.
     udp_addrs: Vec<String>,
+    /// Finds the STUN servers' addresses.
+    lookup: crate::runtime::Lookup,
 }
 const PAIR_INTERVAL: Duration = Duration::from_secs(10);
 /// Longest a description waits on STUN before going out with the
 /// candidates it has. Signaling is not trickled, so every pairing pays this
 /// on both sides when STUN doesn't answer (a network that blocks it): host
-/// candidates are ready at once, and a STUN answer that hasn't come in a
-/// second rarely comes at all.
+/// candidates are ready once the STUN servers' names are looked up (bounded
+/// by `runtime::LOOKUP_BUDGET`, which must stay below this), and a STUN answer
+/// that hasn't come in a second rarely comes at all.
 const GATHER_BUDGET: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct Peers(Arc<Inner>);
@@ -98,6 +101,7 @@ impl Peers {
                     ..Default::default()
                 }],
                 udp_addrs: vec!["0.0.0.0:0".into()],
+                lookup: crate::runtime::system_lookup(),
             })),
             receiver,
         )
@@ -150,7 +154,7 @@ impl Peers {
         });
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
-                .with_runtime(crate::runtime::runtime())
+                .with_runtime(crate::runtime::runtime(self.0.lookup.clone()))
                 .with_setting_engine(setting_engine())
                 .with_configuration(
                     RTCConfigurationBuilder::new()
@@ -759,12 +763,18 @@ mod tests {
     }
     /// Two engines paired over loopback, each other's signaling forwarded.
     fn loopback_pair(stop: &CancellationToken) -> (Peers, Peers, [tokio::task::JoinHandle<()>; 2]) {
+        loopback_pair_with(stop, |peers| peers.set_ice_servers(Vec::new()).unwrap())
+    }
+    fn loopback_pair_with(
+        stop: &CancellationToken,
+        configure: impl Fn(&mut Peers),
+    ) -> (Peers, Peers, [tokio::task::JoinHandle<()>; 2]) {
         let (mut a, mut a_out) = Peers::new("a".into(), Arc::new(Echo), stop.clone());
         let (mut b, mut b_out) = Peers::new("b".into(), Arc::new(Echo), stop.clone());
         a.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
         b.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
-        a.set_ice_servers(Vec::new()).unwrap();
-        b.set_ice_servers(Vec::new()).unwrap();
+        configure(&mut a);
+        configure(&mut b);
         let peer_b = b.clone();
         let forward_a = tokio::spawn(async move {
             while let Some(message) = a_out.recv().await {
@@ -778,6 +788,29 @@ mod tests {
             }
         });
         (a, b, [forward_a, forward_b])
+    }
+    #[tokio::test]
+    async fn slow_dns_does_not_block_usable_peer_candidates() {
+        // The STUN servers' names never resolve, as with a DNS server that
+        // drops queries. The host candidates must still go out.
+        let stop = CancellationToken::new();
+        let (a, b, forwards) = loopback_pair_with(&stop, |peers| {
+            let inner = Arc::get_mut(&mut peers.0).unwrap();
+            inner.ice_servers = vec![RTCIceServer {
+                urls: vec![
+                    "stun:one.invalid:3478".into(),
+                    "stun:two.invalid:3478".into(),
+                ],
+                ..Default::default()
+            }];
+            inner.lookup = Arc::new(|_| Box::pin(std::future::pending()));
+        });
+        let result = tokio::time::timeout(Duration::from_secs(10), echo_round(&a, "b")).await;
+        stop.cancel();
+        a.clear().await;
+        b.clear().await;
+        forwards.iter().for_each(|forward| forward.abort());
+        result.expect("slow DNS must not prevent peer setup");
     }
     #[tokio::test]
     async fn an_open_connection_outlives_signaling_going_away() {

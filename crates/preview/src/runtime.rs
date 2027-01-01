@@ -1,5 +1,5 @@
 //! The WebRTC runtime for direct links: webrtc's own tokio runtime, except
-//! that its UDP sockets may fragment.
+//! that its UDP sockets may fragment and its hostname lookups are bounded.
 //!
 //! Its sockets go through quinn-udp, which forbids fragmentation (QUIC sizes
 //! its own packets). A full-size SCTP packet is 1228 bytes before DTLS and
@@ -8,41 +8,76 @@
 //! full packet fails to send (EMSGSIZE) and is retried forever: the ordered
 //! channel stalls behind it, and nothing on the link gets through. Letting
 //! the kernel fragment those packets restores what a plain UDP socket does.
-use std::{fmt, future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+//!
+//! Gathering looks the STUN servers' names up one after another, once per
+//! server and local address, and hands on no candidate, not even a host one,
+//! until the last lookup ends. With a slow DNS server that outlasts the wait
+//! for a description, which then has no address to offer. So one connection's
+//! lookups share `LOOKUP_BUDGET`; a server not found by then is skipped.
+use std::{
+    fmt,
+    future::Future,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use webrtc::runtime::{
     AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, Runtime,
     TokioRuntime,
 };
 
-pub(crate) fn runtime() -> Arc<dyn Runtime> {
-    Arc::new(Fragmenting(TokioRuntime))
+/// Longest one connection's hostname lookups take, all together. Less than the
+/// gathering budget, leaving a STUN server that was found time to answer.
+pub(crate) const LOOKUP_BUDGET: Duration = Duration::from_millis(700);
+
+type Found = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
+/// Resolves a `host:port`.
+pub(crate) type Lookup = Arc<dyn Fn(String) -> Found + Send + Sync>;
+
+pub(crate) fn system_lookup() -> Lookup {
+    Arc::new(|host| Box::pin(async move { TokioRuntime.resolve_host(&host).await }))
 }
 
-struct Fragmenting(TokioRuntime);
+/// A runtime for one connection: its lookups' budget starts at the first.
+pub(crate) fn runtime(lookup: Lookup) -> Arc<dyn Runtime> {
+    Arc::new(DirectLink {
+        tokio: TokioRuntime,
+        lookup,
+        lookups_end: OnceLock::new(),
+    })
+}
 
-impl fmt::Debug for Fragmenting {
+struct DirectLink {
+    tokio: TokioRuntime,
+    lookup: Lookup,
+    lookups_end: OnceLock<tokio::time::Instant>,
+}
+
+impl fmt::Debug for DirectLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Fragmenting(TokioRuntime)")
+        f.write_str("DirectLink(TokioRuntime)")
     }
 }
 
-impl Runtime for Fragmenting {
+impl Runtime for DirectLink {
     #[track_caller]
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) -> Box<dyn JoinHandle> {
-        self.0.spawn(future)
+        self.tokio.spawn(future)
     }
     fn spawn_reactor(
         &self,
         reactor_pool_size: usize,
         future: Pin<Box<dyn Future<Output = ()> + Send>>,
     ) -> Box<dyn JoinHandle> {
-        self.0.spawn_reactor(reactor_pool_size, future)
+        self.tokio.spawn_reactor(reactor_pool_size, future)
     }
     fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
         // Options belong to the socket, not the descriptor: a duplicate lets
         // us undo quinn-udp's after it has set them.
         let duplicate = socket.try_clone()?;
-        let wrapped = self.0.wrap_udp_socket(socket)?;
+        let wrapped = self.tokio.wrap_udp_socket(socket)?;
         allow_fragmentation(&duplicate);
         Ok(wrapped)
     }
@@ -50,34 +85,47 @@ impl Runtime for Fragmenting {
         &self,
         listener: std::net::TcpListener,
     ) -> io::Result<Arc<dyn AsyncTcpListener>> {
-        self.0.wrap_tcp_listener(listener)
+        self.tokio.wrap_tcp_listener(listener)
     }
     fn connect_tcp<'a>(
         &'a self,
         remote_addr: SocketAddr,
     ) -> Pin<Box<dyn Future<Output = io::Result<Arc<dyn AsyncTcpStream>>> + Send + 'a>> {
-        self.0.connect_tcp(remote_addr)
+        self.tokio.connect_tcp(remote_addr)
     }
     fn resolve_host<'a>(
         &'a self,
         host: &'a str,
     ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send + 'a>> {
-        self.0.resolve_host(host)
+        Box::pin(async move {
+            let end = *self
+                .lookups_end
+                .get_or_init(|| tokio::time::Instant::now() + LOOKUP_BUDGET);
+            // Past the end, an answer that needs no waiting (an IP address) still counts.
+            tokio::time::timeout_at(end, (self.lookup)(host.to_owned()))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("looking up {host} took too long"),
+                    ))
+                })
+        })
     }
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        self.0.sleep(duration)
+        self.tokio.sleep(duration)
     }
     fn interval(&self, period: Duration) -> Box<dyn AsyncInterval> {
-        self.0.interval(period)
+        self.tokio.interval(period)
     }
     fn block_on(&self, future: Pin<Box<dyn Future<Output = ()> + '_>>) {
-        self.0.block_on(future)
+        self.tokio.block_on(future)
     }
     fn yield_now(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        self.0.yield_now()
+        self.tokio.yield_now()
     }
     fn name(&self) -> &'static str {
-        self.0.name()
+        self.tokio.name()
     }
 }
 
@@ -184,6 +232,30 @@ mod tests {
         // The stock runtime forbids it — the stall this module exists for…
         assert!(wrap(&TokioRuntime));
         // …and ours lets the kernel split an oversized packet instead.
-        assert!(!wrap(runtime().as_ref()));
+        assert!(!wrap(runtime(system_lookup()).as_ref()));
+    }
+
+    #[tokio::test]
+    async fn one_connections_lookups_share_a_budget() {
+        let found: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let runtime = runtime(Arc::new(move |host| {
+            Box::pin(async move {
+                if host.starts_with("slow") {
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![found])
+            })
+        }));
+        let start = std::time::Instant::now();
+        assert_eq!(runtime.resolve_host("quick:3478").await.unwrap(), [found]);
+        for _ in 0..4 {
+            let error = runtime.resolve_host("slow:3478").await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        }
+        assert!(
+            start.elapsed() < LOOKUP_BUDGET * 2,
+            "one budget, not one each"
+        );
+        assert_eq!(runtime.resolve_host("quick:3478").await.unwrap(), [found]);
     }
 }
