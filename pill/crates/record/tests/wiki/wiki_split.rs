@@ -603,19 +603,89 @@ fn an_overview_takes_the_watched_paths_given_for_it() {
     }
 }
 
+/// The guide watching `src` in whichever repository of `repos`, its
+/// project's, and marked for `touched`, one check each.
+fn marked_in(repos: &[&str], touched: &[&str]) -> (World, ProjectId) {
+    let (mut w, p) = world();
+    let me = w.member();
+    let sign_in = GitSignIn::App { secret_ref: "git:docs-bot".into(), how: GitAuth::Token };
+    let account: GitAccountId = made(&w.ok(me.clone(), Command::GitAccountAdd(GitAccountAdd { id: None, forge: Forge::Github, host: "github.com".into(), base_url: None, login: "docs-bot".into(), sign_in, token: None })));
+    let repos = repos.iter().map(|repo| RepoLink { repo: (*repo).into(), git_account: Some(account.clone()), profile: None, no_ai_attribution: false }).collect();
+    w.ok(me.clone(), Command::ProjectSetRepos(ProjectSetRepos { project: p.clone(), repos }));
+    let mut guide = write(&p, "guide", GUIDE);
+    guide.expected_version = Some(need(&w, &p, "guide").version);
+    guide.watch_paths = Some(owned(&["src"]));
+    guide.change_summary = "Watch src".into();
+    w.ok(me.clone(), Command::WikiWrite(guide));
+    for path in touched {
+        w.ok(me.clone(), touch(&p, &owned(&[path])));
+    }
+    let page = need(&w, &p, "guide");
+    assert!(page.needs_review && page.stale_at.is_none() && page.review_paths == touched, "{page:?}");
+    (w, p)
+}
+
+/// The marks left on two parts and the overview of a split of the guide,
+/// each given a watched path of its own.
+fn left(w: &mut World, p: &ProjectId, watch: [&str; 3]) -> [Vec<String>; 3] {
+    let me = w.member();
+    let v = need(w, p, "guide").version;
+    let mut given = split(p, "guide", v, vec![watching("Payments", "guide/payments", &[watch[0]]), watching("Shipping", "guide/shipping", &[watch[1]])], Some("guide"));
+    given.overview_watch_paths = Some(owned(&[watch[2]]));
+    w.ok(me, Command::WikiSplit(given));
+    ["guide/payments", "guide/shipping", "guide"].map(|slug| {
+        let page = need(w, p, slug);
+        assert_eq!((page.needs_review, page.review_commits.is_empty()), (!page.review_paths.is_empty(), page.review_paths.is_empty()), "{slug}: {page:?}");
+        page.review_paths
+    })
+}
+
+/// In a project of one repository a mark that names none is in that one:
+/// kept by a part watching its path there, dropped by one watching the same
+/// path of a repository that is not the project's.
+#[test]
+fn a_mark_of_a_projects_only_repository_is_kept_by_the_parts_watching_it_there() {
+    let (mut w, p) = marked_in(&["https://github.com/Acme/Web.git"], &["src/pay.rs", "acme/web:src/ship.rs"]);
+    let kept = left(&mut w, &p, ["acme/web:src/**", "acme/api:src/**", "src/pay.rs"]);
+    assert_eq!(kept, [owned(&["src/pay.rs", "acme/web:src/ship.rs"]), vec![], owned(&["src/pay.rs"])]);
+}
+
+/// In a project of several a mark that names none may be in any: kept by
+/// each part watching its path in one of them, and dropped where the path is
+/// not watched. One that names its repository is dropped by every other's.
+#[test]
+fn a_mark_naming_no_repository_of_several_is_kept_by_the_parts_it_may_be_in() {
+    let repos = ["acme/web", "acme/api"];
+    let (mut w, p) = marked_in(&repos, &["src/pay.rs"]);
+    let kept = left(&mut w, &p, ["acme/web:src/**", "acme/api:src/pay.rs", "acme/web:lib/**"]);
+    assert_eq!(kept, [owned(&["src/pay.rs"]), owned(&["src/pay.rs"]), vec![]]);
+
+    let (mut w, p) = marked_in(&repos, &["acme/api:src/pay.rs"]);
+    let kept = left(&mut w, &p, ["acme/web:**", "acme/api:src/**", "src"]);
+    assert_eq!(kept, [vec![], owned(&["acme/api:src/pay.rs"]), owned(&["acme/api:src/pay.rs"])]);
+}
+
 /// Paths given for a part or the overview are no check of it: a page someone
-/// flagged stale passes that flag on, and still needs review if it did.
+/// flagged stale passes that flag on, and one still watching some path needs
+/// review if it did, whatever marks it drops. One watching nothing does not:
+/// its flag alone sends it to the next whole review.
 #[test]
 fn watched_paths_given_never_clear_a_stale_flag() {
-    let (mut w, p) = marked(&owned(&["web/payments/card.rs"]), true);
-    let me = w.member();
-    let before = need(&w, &p, "guide");
-    let mut given = split(&p, "guide", before.version, vec![watching("Payments", "guide/payments", &[])], Some("guide"));
-    given.overview_watch_paths = Some(Vec::new());
-    w.ok(me, Command::WikiSplit(given));
-    for slug in ["guide/payments", "guide"] {
-        let page = need(&w, &p, slug);
-        assert_eq!((page.stale_reason.as_deref(), page.stale_at, page.verified_at), (Some("too big"), before.stale_at, before.verified_at), "{slug}");
-        assert!(page.needs_review && page.watch_paths.is_empty() && page.review_paths.is_empty(), "{slug}: {page:?}");
+    let cases: [(&[&str], bool); 2] = [(&[], false), (&["web/returns"], true)];
+    for (watch, needs) in cases {
+        let (mut w, p) = marked(&owned(&["web/payments/card.rs"]), true);
+        let me = w.member();
+        let before = need(&w, &p, "guide");
+        let mut given = split(&p, "guide", before.version, vec![watching("Payments", "guide/payments", watch)], Some("guide"));
+        given.overview_watch_paths = Some(owned(watch));
+        w.ok(me, Command::WikiSplit(given));
+        for slug in ["guide/payments", "guide"] {
+            let page = need(&w, &p, slug);
+            assert_eq!((page.stale_reason.as_deref(), page.stale_at, page.verified_at), (Some("too big"), before.stale_at, before.verified_at), "{slug}");
+            assert_eq!(page.freshness(w.now), if needs { WikiFreshness::NeedsReview } else { WikiFreshness::Stale }, "{slug}");
+            assert_eq!((&page.watch_paths, page.review_paths.len(), page.needs_review), (&owned(watch), 0, needs), "{slug}: {page:?}");
+            // Needing none, it forgets the commit nobody looked at it for.
+            assert_eq!((page.review_commits.is_empty(), page.source_commits.contains(&"abc1234".to_owned())), (!needs, needs), "{slug}: {page:?}");
+        }
     }
 }

@@ -1288,9 +1288,12 @@ pub(crate) fn move_pages(ctx: &mut Ctx, a: &WikiMove) -> R<Output> {
 
 /// Makes a page a split wrote unread watch `watch` in place of the paths it
 /// took from the split page, and keeps only the review marks those meet, as
-/// a check of them would (`project`: whose repositories they are read by).
-/// It is no check of the page: `verified_at` and a stale flag stay, and one
-/// flagged stale still needs review if it did.
+/// a check of them would (`project`: whose repositories they are read by). A
+/// mark that says no repository, where the project has several, is kept too
+/// when `watch` has its path in one of them: it may be that one's. It is no
+/// check of the page: `verified_at` and a stale flag stay, and one flagged
+/// stale still needs review if it did, unless it now watches nothing: no
+/// change can mark it again, and its flag alone says to look at it.
 fn watch_instead(page: &mut WikiPage, watch: Vec<String>, project: Option<&Project>) {
     page.watch_paths = watch;
     if !page.needs_review {
@@ -1305,10 +1308,15 @@ fn watch_instead(page: &mut WikiPage, watch: Vec<String>, project: Option<&Proje
     let marks = std::mem::take(&mut page.review_paths);
     page.review_paths = marks
         .into_iter()
-        .filter(|mark| TouchedPath::read_among(mark, None, &known).is_some_and(|mark| !page.watches(&[mark.assumed_in(only.as_deref())]).is_empty()))
+        .filter(|mark| {
+            TouchedPath::read_among(mark, None, &known).is_some_and(|mark| {
+                let mark = [mark.assumed_in(only.as_deref())];
+                !page.watches(&mark).is_empty() || page.watches_in_a_repo_unnamed(&mark)
+            })
+        })
         .collect();
     page.review_paths_cut = (page.review_paths_cut || was_full) && !page.watch_paths.is_empty();
-    page.needs_review = !page.review_paths.is_empty() || page.review_paths_cut || page.stale_at.is_some();
+    page.needs_review = !page.review_paths.is_empty() || page.review_paths_cut || (page.stale_at.is_some() && !page.watch_paths.is_empty());
     if !page.needs_review {
         // Nobody checked it for the commits behind the marks it dropped: a
         // later check for one marks it again.
