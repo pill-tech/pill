@@ -12958,8 +12958,13 @@ mod sent_message_tests {
                     rig.pause().await;
                     rig.handle.doc.push_queued(&Rig::row("m-1", "hold: THEIRS", &[])).unwrap();
                     cancelled(rig.host());
+                    // Claimed as a drain claims it: another looking on (the
+                    // turn before's, a row's) takes one marked and unclaimed
+                    // for a crash's, and refuses it.
+                    lock(&rig.host().inner.executing).insert("c-2".into());
                     rig.core.doc_host.inner.store.mark_processed("c-2").unwrap();
                     rig.host().resolve_command(&rig.handle, "c-2", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+                    lock(&rig.host().inner.executing).remove("c-2");
                     assert!(rig.marked("c-2"), "the premise");
                     rig.handle.queue_paused.store(false, Ordering::Release);
                     rig.host().drain_queue(&rig.handle).await;
