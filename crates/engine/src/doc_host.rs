@@ -10397,20 +10397,27 @@ mod publication_eviction_tests {
         assert!(!host.evict_over_budget(), "empty: under budget");
         assert!(lock(&host.inner.eviction_passes).is_empty(), "nothing closed, nothing recorded");
         // Background passes (each open asks for one) may split the close,
-        // so the test reads every pass rather than assuming one.
+        // so the test reads every pass rather than assuming one. A pass
+        // records itself only after its last doc left `handles`, so a warm
+        // set back under the cap may have a record still to come: settled
+        // means `closed` docs are on record, too.
         let extra = 5 * RELIEF_MIN_EVICTED_DOCS;
-        async fn settle(host: &DocHost, prefix: &str, count: usize) {
+        async fn settle(host: &DocHost, prefix: &str, count: usize, closed: usize) {
+            let recorded = || lock(&host.inner.eviction_passes).iter().map(|p| p.0).sum::<usize>();
             let opened: Vec<_> = (0..count).map(|i| host.open(&format!("{prefix}-{i}")).unwrap()).collect();
             drop(opened);
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while host.evict_over_budget() || lock(&host.inner.handles).len() > WARM_DOC_CAP {
+                while host.evict_over_budget()
+                    || lock(&host.inner.handles).len() > WARM_DOC_CAP
+                    || recorded() < closed
+                {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
             .await
-            .expect("let go, the warm set goes back under the cap");
+            .expect("let go, the warm set goes back under the cap and every close is recorded");
         }
-        settle(&host, "bulk", WARM_DOC_CAP + extra).await;
+        settle(&host, "bulk", WARM_DOC_CAP + extra, extra).await;
         let first = lock(&host.inner.eviction_passes).clone();
         assert_eq!(first.iter().map(|p| p.0).sum::<usize>(), extra, "every doc over the cap closed: {first:?}");
         let bulk_passes = first.iter().filter(|p| p.0 >= RELIEF_MIN_EVICTED_DOCS).count();
@@ -10423,9 +10430,9 @@ mod publication_eviction_tests {
         );
         assert!(lock(&host.inner.malloc_relief).last.is_some());
         // A second bulk inside the cooldown closes docs but asks nothing.
-        settle(&host, "again", WARM_DOC_CAP + extra).await;
-        let all = lock(&host.inner.eviction_passes).clone();
         // (The first bulk's warm survivors are the oldest now: they close too.)
+        settle(&host, "again", WARM_DOC_CAP + extra, 2 * extra + WARM_DOC_CAP).await;
+        let all = lock(&host.inner.eviction_passes).clone();
         assert_eq!(
             all.iter().map(|p| p.0).sum::<usize>(),
             2 * extra + WARM_DOC_CAP,
