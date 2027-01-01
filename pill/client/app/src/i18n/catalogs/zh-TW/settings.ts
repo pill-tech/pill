@@ -2158,6 +2158,8 @@ export const settings: Translated<typeof en> = {
   "vaultEntry.passwordManager": "你的密碼管理器",
   "vaultEntry.saved": "{entryTitle}已儲存",
   "vaultEntry.notSentEnterAgain": "未傳送，請重新輸入。",
+  "vaultEntry.keptUnread": "Pill 無法讀取此處儲存的內容，因此未作任何變更。請將其刪除，然後重新新增。",
+  "vaultEntry.keptUnreadSynced": "Pill 無法讀取此處儲存的內容，因此未作任何變更。請在{name}中變更它，然後同步。",
   "vaultEntry.editLogin": "編輯登入資訊",
   "vaultEntry.savedToo": "也會儲存到{name}",
   "vaultEntry.username": "使用者名稱",
@@ -2275,6 +2277,8 @@ export const settings: Translated<typeof en> = {
   "vaultAdd.attachesComposer": "附加到輸入框",
   "vaultAdd.replace": "取代{replacing}？",
   "vaultAdd.valueKeptUnderNameGoes": "將刪除此名稱下存放的值，且無法還原。",
+  "vaultAdd.loginKeptUnderNameGoes": "將刪除此名稱下存放的登入資訊，且無法還原。其中的備註和一次性驗證碼會保留。",
+  "vaultAdd.cardKeptUnderNameGoes": "將刪除此名稱下存放的付款卡，且無法還原。其中的帳單資訊和備註會保留。",
   "vaultAdd.keep": "保留",
   "vaultAdd.savedVault2": "{label}已儲存到保險庫",
 

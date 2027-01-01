@@ -2157,6 +2157,8 @@ export const settings = english("settings", {
   "vaultEntry.passwordManager": "your password manager",
   "vaultEntry.saved": "{entryTitle} saved",
   "vaultEntry.notSentEnterAgain": "Not sent. Enter it again.",
+  "vaultEntry.keptUnread": "Pill can't read what is saved here, so nothing was changed. Delete it, then add it again.",
+  "vaultEntry.keptUnreadSynced": "Pill can't read what is saved here, so nothing was changed. Change it in {name}, then sync.",
   "vaultEntry.editLogin": "Edit login",
   "vaultEntry.savedToo": "Saved to {name} too",
   "vaultEntry.username": "Username",
@@ -2274,6 +2276,8 @@ export const settings = english("settings", {
   "vaultAdd.attachesComposer": "Attaches to composer",
   "vaultAdd.replace": "Replace {replacing}?",
   "vaultAdd.valueKeptUnderNameGoes": "The value kept under this name goes. Nothing can bring it back.",
+  "vaultAdd.loginKeptUnderNameGoes": "The login kept under this name goes, except any notes and one-time code. Nothing can bring it back.",
+  "vaultAdd.cardKeptUnderNameGoes": "The card kept under this name goes, except any billing details and notes. Nothing can bring it back.",
   "vaultAdd.keep": "Keep it",
   "vaultAdd.savedVault2": "{label} saved to vault",
 

@@ -40,6 +40,7 @@ import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
 import { CardChip, Fact, HubAway, noLine, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
+import { saveRefused } from "./vaultRefusal";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { FieldWhy } from "./vaultForm";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
@@ -110,7 +111,7 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
         if (mine === session) close();
         return;
       }
-      no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
+      no = saveRefused(str((a as { reason?: unknown }).reason), e);
     } catch {
       no = t("settings.vaultEntry.notSentEnterAgain");
     }
@@ -231,7 +232,7 @@ function ReplaceSheet(props: { entry: VaultEntry | null; onClose: () => void }):
         if (mine === session) close();
         return;
       }
-      no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
+      no = saveRefused(str((a as { reason?: unknown }).reason), e);
     } catch {
       no = t("settings.vaultEntry.notSentEnterAgain");
     }

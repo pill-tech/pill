@@ -19,10 +19,10 @@ import { Seg } from "../kit/Field";
 import { toast } from "../kit/Toast";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
-import { plainWords } from "../shell/refusals";
 import { vaultChip } from "../thread/composerModel";
 import { noLine, lineUp, refreshVault, vaultEntries } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
+import { replaceLead, saveRefused } from "./vaultRefusal";
 import { FieldWhy } from "./vaultForm";
 import { asked, setAsked } from "./vaultAddState";
 import "../i18n/catalogs/en/settings";
@@ -76,6 +76,8 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
   const [naming, setNaming] = createSignal(false);
   // A name kept already, asked about before anything is sent: Replace it (`replace: true`), or keep it and rename.
   const [replacing, setReplacing] = createSignal("");
+  /** The entry kept under `n`, as the vault was last read. */
+  const keptAs = (n: string) => vaultEntries()?.find((e) => e.name === n);
   let fields: TypedSecretHandle | undefined;
   // The kind picked in the sheet (`pick`), until it closes.
   const [picked, setPicked] = createSignal<SecretKind | null>(null);
@@ -126,7 +128,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
     }
     if (!secretNameOk(n)) return;
     // A name kept already is never written over unasked: the fields stay as typed while the member decides.
-    if (!replace && (vaultEntries() ?? []).some((e) => e.name === n)) {
+    if (!replace && keptAs(n)) {
       setReplacing(n);
       return;
     }
@@ -161,7 +163,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       }
       fields?.wipe();
       // The hub's refusal in plain words; a refusal typing again cannot change (not the owner's) says no more.
-      setWhy(plainWords(reason, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved"));
+      setWhy(saveRefused(reason, keptAs(n)));
     } catch {
       if (mine !== session) return;
       setBusy(false);
@@ -262,7 +264,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       <Confirm
         open={!!replacing()}
         title={t("settings.vaultAdd.replace", { replacing: replacing() })}
-        lead={t("settings.vaultAdd.valueKeptUnderNameGoes")}
+        lead={replaceLead(kindNow(), keptAs(replacing()))}
         ok={t("settings.desktopIntegrationSection.replace")}
         safe={t("settings.vaultAdd.keep")}
         danger

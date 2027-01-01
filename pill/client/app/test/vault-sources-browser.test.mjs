@@ -27,6 +27,8 @@
 // - several deleted at once: Cancel, the page left and the line down each stop it where it is, and say how far it got; what is
 //   folded away, on another tab or synced since is never among them; the bar says whose grant and of how many at every width;
 // - an item is called not found only by a read that was one; one replaced keeps its name, its label, a code its issuer;
+// - a kept value that no longer reads says what to do about it where it was to be changed; Add over a name kept already says
+//   what goes and what stays of it;
 // - an ask lets go of an item picked and no longer offered, and says the vault is locked as the hub says it;
 // - a login whose sync the hub could not read says so, offers no Edit, and Delete only where no source of it is known;
 //   deleted with others, the question says which of them may come back; its source counts it and lists it, by one rule;
@@ -854,6 +856,70 @@ test("whatever Pill keeps is replaced here, of any kind, its name and label with
   assert.ok(await pressWords(".vt-replace", "Replace"));
   assert.ok(await until(`document.querySelector(".vt-replace .u-note.fault:not([hidden])")`));
   assert.deepEqual([await at("secret"), await at("issuer"), await at("account")], ["", "AWS", "root"]);
+});
+
+const UNREAD = "the kept secret could not be read";
+const refuseSave = (why) => run(`(globalThis.__vault.refuse["secret.save"] = ${J(why)}, true)`);
+
+test("one whose kept value no longer reads says so and what to do: delete and add it again, or change it in its manager", async () => {
+  const OWN = "Pill can't read what is saved here, so nothing was changed. Delete it, then add it again.";
+  const SYNCED = "Pill can't read what is saved here, so nothing was changed. Change it in KeePassXC, then sync.";
+  const fault = (sheet) => until(`document.querySelector(${J(`${sheet} .u-note.fault:not([hidden])`)})?.textContent.trim()`);
+  for (const [query, pw, sheet, button, says] of [
+    [{ gate: "off", path: "GITHUB_LOGIN", edit: "1" }, '.vt-edit [data-key="password"] textarea', ".vt-edit", "Save", OWN],
+    [{ kept: "1", path: "kpx/print-server", edit: "1" }, '.vt-edit [data-key="password"] textarea', ".vt-edit", "Save", SYNCED],
+  ]) {
+    await open(query);
+    await refuseSave(UNREAD);
+    await click(pw);
+    await type(SECRET);
+    assert.ok(await pressWords(sheet, button));
+    assert.equal(await fault(sheet), says, query.path);
+    assert.ok(await has(sheet), `${query.path}: its sheet stays`);
+  }
+  // A card's Replace; then another refusal of it, which is not to be deleted for.
+  const card = ["4242", "4242", "4242", "4242"].join("");
+  await open({ gate: "off", path: "TRAVEL_CARD" });
+  await click(".vt-edit-b");
+  assert.ok(await until(`document.querySelector(".vt-replace .vf-in")`));
+  for (const [why, says] of [[UNREAD, OWN], ["keys.db: not read just now", null]]) {
+    await refuseSave(why);
+    for (const [k, v] of Object.entries({ cardholder: "Alex Member", number: card, expiry: "1231", cvv: "123" })) {
+      await click(`.vt-replace .vf-f[data-key="${k}"] .vf-in`);
+      await type(v);
+    }
+    const before = (await sent("secret.save")).length;
+    assert.ok(await pressWords(".vt-replace", "Replace"));
+    await until(`globalThis.__vault.sent.filter(([c]) => c === "secret.save").length > ${before}`);
+    const said = await fault(".vt-replace");
+    if (says) assert.equal(said, says);
+    else assert.ok(said && !said.includes("Delete it"), said);
+  }
+});
+
+test("Add over a name already kept says what goes and what stays, by its kind; one that no longer reads says what to do", async () => {
+  const lead = () => until(`document.querySelector(".u-confirm")?.textContent`);
+  const named = async (label) => {
+    await run(`(() => { const l = document.querySelector("#vt-label"); l.focus(); l.select(); return true; })()`);
+    await type(label);
+  };
+  await open({ gate: "off", add: "card", fill: "1", save: "1" });
+  assert.ok((await lead()).includes("The card kept under this name goes, except any billing details and notes. Nothing can bring it back."), await lead());
+  await refuseSave(UNREAD);
+  assert.ok(await pressWords(".u-confirm", "Replace"));
+  assert.equal(await until(`document.querySelector(".vt-add .u-note.fault:not([hidden])")?.textContent.trim()`), "Pill can't read what is saved here, so nothing was changed. Delete it, then add it again.");
+
+  for (const [label, words] of [
+    ["GitHub login", "The login kept under this name goes, except any notes and one-time code. Nothing can bring it back."],
+    // A login over a card keeps nothing of it.
+    ["Travel card", "The value kept under this name goes. Nothing can bring it back."],
+  ]) {
+    await open({ gate: "off", add: "password", fill: "1" });
+    await named(label);
+    assert.ok(await pressWords(".vt-add", "Save"));
+    assert.ok((await lead()).includes(words), `${label}: ${await lead()}`);
+    assert.deepEqual(await sent("secret.save"), [], `${label}: asked before anything is sent`);
+  }
 });
 
 // ---- The ask that picks from it ----
