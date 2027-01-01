@@ -359,8 +359,8 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     pill_stdio_log::keep_bounded("pill-hub", STDIO_LOG_MAX_MB, |said| {
         let _ = writeln!(std::io::stderr(), "pill-hub: {said}");
     });
-    housekeeping(config.trim_ms)?;
     let runtime = hub_runtime()?;
+    housekeeping(config.trim_ms, runtime.handle().clone())?;
     runtime.block_on(async move {
         // SIGHUP's handler goes in before the hub starts: it says `healthy`
         // from inside `Hub::start`, and pill-watchdog may pass on a reload's
@@ -1114,11 +1114,80 @@ fn trim_heaps() {
     unsafe { mi_collect(false) };
 }
 
+/// Has each of `runtime`'s workers give back what it holds free. What another
+/// thread let go of waits for the worker that made it, which an idle one never
+/// looks at, so each screen opened and closed left more of it behind; and no
+/// thread can look for it in a worker's place ([`trim_heaps`]).
+#[cfg(target_os = "linux")]
+fn trim_workers(runtime: &tokio::runtime::Handle) {
+    // SAFETY: mimalloc is this program's allocator, and its `mi_collect` may
+    // be called from any thread at any time; it frees nothing still in use.
+    on_each_worker(runtime, || unsafe { mi_collect(true) });
+}
+
+/// Runs `tidy` on each of `runtime`'s workers, those free to: each waits for
+/// the others, [`WORKERS_MEET`] at the most, so none takes two turns.
+#[cfg(any(target_os = "linux", test))]
+fn on_each_worker(runtime: &tokio::runtime::Handle, tidy: impl Fn() + Clone + Send + 'static) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (workers, met) = (runtime.metrics().num_workers(), Arc::new(AtomicUsize::new(0)));
+    for _ in 0..workers {
+        let (met, tidy) = (met.clone(), tidy.clone());
+        runtime.spawn(async move {
+            met.fetch_add(1, Ordering::SeqCst);
+            let since = std::time::Instant::now();
+            while met.load(Ordering::SeqCst) < workers && since.elapsed() < WORKERS_MEET {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            tidy();
+        });
+    }
+}
+
+/// The longest a worker is held for the others in [`on_each_worker`]: what a
+/// call that comes to a quiet hub in that very moment may wait.
+#[cfg(any(target_os = "linux", test))]
+const WORKERS_MEET: Duration = Duration::from_millis(5);
+
+/// Tells whether the hub is quiet, from the processor time it has used, so one
+/// at work is never held up for its workers' tidying. Every quiet look counts,
+/// not the first after work alone: a screen opened and closed is too little
+/// work to tell from none.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+struct Quiet {
+    /// The processor time at the last look.
+    used: Duration,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Quiet {
+    /// Less of one processor's time than this, in hundredths, is quiet.
+    const MOST_PERCENT: u32 = 3;
+
+    /// A look `after` the last one, the process having used `used` in all.
+    fn is(&mut self, used: Duration, after: Duration) -> bool {
+        let since = used.saturating_sub(std::mem::replace(&mut self.used, used));
+        since * 100 < after * Self::MOST_PERCENT
+    }
+}
+
+/// The processor time this process has used.
+#[cfg(target_os = "linux")]
+fn processor_time() -> Duration {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it fills in the time it is given, ours.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut at) };
+    Duration::new(at.tv_sec.unsigned_abs(), at.tv_nsec.unsigned_abs() as u32)
+}
+
 /// Starts the thread that, every `trim_ms` (0: never), hands back to the
 /// system the memory its allocators have free and still hold
-/// ([`trim_heaps`]), and every [`memory::EVERY`] says so when the hub holds more than `PILL_HUB_RSS_WARN_MIB` (0: never).
+/// ([`trim_heaps`]), what `runtime`'s workers hold too while the hub is
+/// quiet ([`Quiet`], [`trim_workers`]), and every [`memory::EVERY`] says so
+/// when the hub holds more than `PILL_HUB_RSS_WARN_MIB` (0: never).
 #[cfg(target_os = "linux")]
-fn housekeeping(trim_ms: u64) -> Result<(), String> {
+fn housekeeping(trim_ms: u64, runtime: tokio::runtime::Handle) -> Result<(), String> {
     use std::time::Instant;
     let warn_mib = memory::warn_mib(std::env::var("PILL_HUB_RSS_WARN_MIB").ok().as_deref())?;
     let trim_every = (trim_ms > 0).then(|| Duration::from_millis(trim_ms));
@@ -1127,9 +1196,13 @@ fn housekeeping(trim_ms: u64) -> Result<(), String> {
     std::thread::spawn(move || {
         let mut high = memory::HighWater::new(warn_mib);
         let (mut trimmed, mut watched) = (Instant::now(), Instant::now());
+        let mut quiet = Quiet::default();
         loop {
             std::thread::sleep(tick);
             if trim_every.is_some_and(|every| trimmed.elapsed() >= every) {
+                if quiet.is(processor_time(), trimmed.elapsed()) {
+                    trim_workers(&runtime);
+                }
                 trim_heaps();
                 trimmed = Instant::now();
             }
@@ -1142,7 +1215,7 @@ fn housekeeping(trim_ms: u64) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(target_os = "linux"))]
-fn housekeeping(_trim_ms: u64) -> Result<(), String> {
+fn housekeeping(_trim_ms: u64, _runtime: tokio::runtime::Handle) -> Result<(), String> {
     Ok(())
 }
 
@@ -1391,6 +1464,7 @@ mod memory {
 fn main() -> ExitCode {
     cap_c_arenas();
     purge_at_once();
+    pill_platform::startup::release_relocations();
     // Parakeet's resident worker, started by the hub itself where there is no
     // `pill-dictation-worker` beside it: handled before anything else,
     // opening no socket, record or folder of the hub's.
@@ -1447,6 +1521,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::{live_go, verdict, Args};
 
     /// The option [`super::purge_at_once`] sets is the purge delay: of
@@ -1486,12 +1562,49 @@ mod tests {
         super::trim_heaps();
     }
 
+    /// A hub at work is not quiet; one that only had a screen opened and
+    /// closed is, at every look.
+    #[test]
+    fn a_hub_is_quiet_but_for_real_work() {
+        let (mut quiet, every) = (super::Quiet::default(), Duration::from_secs(10));
+        let mut used = Duration::ZERO;
+        let looks = [4_000, 20, 20, 150, 20, 300, 299, 20_000, 20].map(|ms| {
+            used += Duration::from_millis(ms);
+            quiet.is(used, every)
+        });
+        assert_eq!(looks, [false, true, true, true, true, false, true, false, true]);
+    }
+
+    /// Every worker takes its turn, whichever of them are idle, and the
+    /// runtime works on after.
+    #[test]
+    fn each_worker_takes_its_turn() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).build().unwrap();
+        let seen: Arc<Mutex<HashSet<std::thread::ThreadId>>> = Arc::default();
+        let started = std::time::Instant::now();
+        // A loaded machine may not run all four within one meeting.
+        while seen.lock().unwrap().len() < 4 {
+            assert!(started.elapsed() < Duration::from_secs(20), "only {} of 4", seen.lock().unwrap().len());
+            let seen = seen.clone();
+            super::on_each_worker(runtime.handle(), move || {
+                seen.lock().unwrap().insert(std::thread::current().id());
+            });
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        #[cfg(target_os = "linux")]
+        super::trim_workers(runtime.handle());
+        assert_eq!(runtime.block_on(async { tokio::spawn(async { 7 }).await.unwrap() }), 7);
+    }
+
     /// Housekeeping starts with a trim, and with neither a trim nor a watch.
     #[cfg(target_os = "linux")]
     #[test]
     fn housekeeping_starts_with_and_without_a_trim() {
-        super::housekeeping(1).unwrap();
-        super::housekeeping(0).unwrap();
+        let runtime = super::hub_runtime().unwrap();
+        super::housekeeping(1, runtime.handle().clone()).unwrap();
+        super::housekeeping(0, runtime.handle().clone()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
