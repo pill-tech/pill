@@ -1021,14 +1021,15 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       toast(t("settings.updates.updateStarted"));
     }
   };
-  // One that went and whose answer was lost with the line may have started all the same: once the update is under way,
-  // there is nothing left to ask.
+  // One that went and whose answer was lost with the line may have started all the same: once an update has started,
+  // there is nothing left to ask, though it ended or was cancelled before the line came back. Each start has its own
+  // `started_at`, and the row keeps the last one.
   createEffect(
-    () => live(rollout()),
-    (now, was) => void (now && was === false && (asking() === "start" || asking() === "machines") && (setAsking(""), setWhy(""))),
+    () => rollout()?.started_at ?? 0,
+    (now, was) => void (now && now !== was && (asking() === "start" || asking() === "machines") && (setAsking(""), setWhy(""))),
   );
   // Asks first unless the hub says outright it interrupts nothing: a hub that does not say is read as interrupting.
-  const update = (a: UpdateAvailable) => (a.interrupts_threads !== false ? setAsking("start") : void start());
+  const update = (a: UpdateAvailable) => (a.interrupts_threads !== false ? (setWhy(""), setAsking("start")) : void start());
   // On a hub the desktop app updates, the machines alone.
   const startMachines = async () => {
     const v = available();
@@ -1037,7 +1038,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       toast(t("settings.updates.updateStarted"));
     }
   };
-  const updateMachines = (a: UpdateAvailable) => (a.interrupts_threads !== false ? setAsking("machines") : void startMachines());
+  const updateMachines = (a: UpdateAvailable) => (a.interrupts_threads !== false ? (setWhy(""), setAsking("machines")) : void startMachines());
   const cancel = async () => {
     if (await run("fleet.update_cancel", {}, t("settings.updates.notCancelled"))) {
       setAsking("");
@@ -1549,7 +1550,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                       <Ic i={r().state === "rolling" ? "i-pause" : "i-play"} class="ic s" />
                       {r().state === "rolling" ? t("settingsInline.projectPage.pause2") : t("settings.updates.resume")}
                     </button>
-                    <button type="button" class="u-btn" disabled={busy()} onClick={() => setAsking("cancel")}>
+                    <button type="button" class="u-btn" disabled={busy()} onClick={() => (setWhy(""), setAsking("cancel"))}>
                       <Ic i="i-x" class="ic s" />
                       {t("settingsInline.form.cancel")}
                     </button>

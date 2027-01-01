@@ -192,7 +192,8 @@ test("Settings 15: what taking a release touches, the confirm's words, and the w
   assert.match(S, /lead="Machines that updated stay updated\. The rest stay on their version\."/);
   assert.match(S, /ok="Cancel update"/);
   // Asked first only where taking it interrupts running threads (a hub that does not say is read as interrupting).
-  assert.match(S, /const update = \(a: UpdateAvailable\) => \(a\.interrupts_threads !== false \? setAsking\("start"\) : void start\(\)\);/);
+  // Opened with nothing said of an earlier press.
+  assert.match(S, /const update = \(a: UpdateAvailable\) => \(a\.interrupts_threads !== false \? \(setWhy\(""\), setAsking\("start"\)\) : void start\(\)\);/);
   // The hub goes with every update started here, unless it runs the release already and the machines alone catch up.
   assert.match(S, /run\("fleet\.update_start", \{ version: v\.version, include_hub: v\.updates_hub !== false \}, "Not started"\)/);
 });

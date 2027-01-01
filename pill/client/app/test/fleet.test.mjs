@@ -2348,6 +2348,102 @@ test("Update agreed to with the hub out of reach: the confirm says so in the fai
   }
 });
 
+/** The release on offer with its button: not the section beside it that says a hub the desktop app updates is updated there. */
+const OFFER = `${UPD}?.querySelector('section.upv:not([data-from-desktop])')`;
+
+test("A confirm refused with the hub out of reach closes once an update has started, though it has ended or was cancelled by then; a word of an earlier one leaves it up", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const REFUSED = "Couldn't reach your hub. Try again.";
+  const faults = (within) => `[...(${within}?.querySelectorAll('.why, .us-stops-fail') ?? [])].map((e) => e.textContent.trim())`;
+  const drawn = `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`;
+  try {
+    await withShell(app, null);
+    await updates(app);
+    await app.until(`__pill.the().status.waiting === 0`, 15_000);
+    await fetch(`http://127.0.0.1:${app.port}/__demo/hub-away`, { method: "POST", body: J({ away: true }) }).then((r) => assert.ok(r.ok));
+    await app.until(`__pill.the().status.line !== 'open'`, 30_000);
+    const machines = { desktopManaged: true, nodes: 4, away: false };
+    // An earlier update the row keeps beside the release on offer: cancelled, and with `finish` said to be done.
+    const earlier = { state: "cancelled", hubSkipped: "no_watchdog" };
+    for (const [what, opens, before, after] of [
+      ["the first, done by then", "Update", { state: "available" }, { state: "done" }],
+      ["the first, cancelled by then", "Update", { state: "available" }, { state: "cancelled" }],
+      ["one after an earlier, done by then", "Update", earlier, { state: "done" }],
+      ["one after an earlier, cancelled by then", "Update", earlier, { state: "cancelled" }],
+      ["the machines' alone, done by then", "Update machines", { state: "available", ...machines }, { state: "done", ...machines }],
+    ]) {
+      step(what);
+      await app.run(`__pill.fleet.fixture(${J({ ...before, toHub: true })})`);
+      await app.until(`(${OFFER} && ${button(OFFER, opens)})?.disabled === false`, 15_000);
+      await app.run(click(OFFER, opens));
+      await app.until(`(${CONFIRM} && ${button(CONFIRM, "Update")})?.disabled === false`, 15_000);
+      await app.run(click(CONFIRM, "Update"));
+      await app.until(`${faults(CONFIRM)}.includes(${J(REFUSED)})`, 10_000);
+      if (before === earlier) {
+        await app.run(`__pill.fleet.finish()`);
+        await app.run(drawn);
+        assert.deepEqual(await app.run(faults(CONFIRM)), [REFUSED], `${what}: closed, or its refusal gone, by a word of the earlier one`);
+      }
+      await app.run(`__pill.fleet.fixture(${J({ ...after, toHub: true })})`);
+      await app.until(`!${CONFIRM}`, 5_000).catch(() => assert.fail(`${what}: it still asks`));
+      await app.run(drawn);
+      assert.deepEqual(await app.run(faults("document")), [], `${what}: its refusal is left on the page`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("A confirm opened anew says nothing of what was refused before it: Update, Update machines and Cancel", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const away = (yes) => fetch(`http://127.0.0.1:${app.port}/__demo/hub-away`, { method: "POST", body: J({ away: yes }) }).then((r) => assert.ok(r.ok));
+  const REFUSED = "Couldn't reach your hub. Try again.";
+  const faults = (within) => `[...(${within}?.querySelectorAll('.why, .us-stops-fail') ?? [])].map((e) => e.textContent.trim())`;
+  const pressable = (within, words) => app.until(`(${within} && ${button(within, words)})?.disabled === false`, 15_000);
+  try {
+    await withShell(app, null);
+    await updates(app);
+    await app.until(`__pill.the().status.waiting === 0`, 15_000);
+    await away(true);
+    await app.until(`__pill.the().status.line !== 'open'`, 30_000);
+    for (const [opens, offer] of [
+      ["Update", { state: "available" }],
+      ["Update machines", { state: "available", desktopManaged: true, nodes: 4, away: false }],
+    ]) {
+      step(`${opens}: agreed to, and the confirm closed before the refusal comes: the page says it`);
+      await app.run(`__pill.fleet.fixture(${J({ ...offer, toHub: true })})`);
+      await pressable(OFFER, opens);
+      await app.run(click(OFFER, opens));
+      await pressable(CONFIRM, "Update");
+      await app.run(click(CONFIRM, "Update"));
+      await app.run(click(CONFIRM, "Cancel"));
+      await app.until(`!${CONFIRM} && ${faults("document")}.includes(${J(REFUSED)})`, 10_000);
+      await pressable(OFFER, opens);
+
+      step(`${opens}: opened anew, it is said nowhere`);
+      await app.run(click(OFFER, opens));
+      await pressable(CONFIRM, "Update");
+      assert.deepEqual(await app.run(faults("document")), [], `${opens}: an old refusal is in the new confirm`);
+      await app.run(click(CONFIRM, "Cancel"));
+      await app.until(`!${CONFIRM}`);
+    }
+
+    step("Cancel: a Pause the hub refused is said on the page, not in the confirm");
+    await away(false);
+    await app.until(`__pill.the().status.line === 'open'`, 30_000);
+    await app.run(`__pill.fleet.fixture({ state: "rolling", toHub: true })`);
+    await pressable(ROLL, "Pause");
+    await app.run(click(ROLL, "Pause"));
+    await app.until(`${faults("document")}.length === 1`, 10_000);
+    await pressable(ROLL, "Cancel");
+    await app.run(click(ROLL, "Cancel"));
+    await app.until(`!!${CONFIRM}`);
+    assert.deepEqual(await app.run(faults("document")), [], "Cancel: an old refusal is in the new confirm");
+  } finally {
+    await app.close();
+  }
+});
+
 test("Under a finger, Try again is as wide as its word in every language, and a finger's width to press", async (t) => {
   const app = await withHubEnv({ PILL_HUB_FEATURES: "i18n_chinese" }, () => openApp({ width: 834, height: 1194, hover: false, signal: t.signal }));
   try {
