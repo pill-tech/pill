@@ -11,7 +11,7 @@
 import { For, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { anchorShift, focusAnchorShift, listTopBy, movedItself, offsetsOf, spanOf, windowAt, windowOf } from "./windowing";
+import { anchorShift, focusAnchorShift, listTopBy, movedItself, offsetsOf, spanOf, swappedDown, windowAt, windowOf } from "./windowing";
 import type { FocusSeen } from "./windowing";
 import { createReflow, translateYOf } from "./spatialTransition";
 
@@ -432,8 +432,9 @@ export function Windowed(props: {
     const li = drawnRows().find((x) => keyOf(x) === was.key);
     // Counted from where the scroll was, whatever the browser made of it since: cut to the end of a list that got shorter,
     // or, its focused row put elsewhere in the page (`moveBefore`) and out of sight there, scrolled to that row (Chrome).
-    // Only a row the person moved with the keyboard is followed so.
-    if (li && li.getBoundingClientRect().height > 0 && !(performance.now() - steppedAt < STEP_FOR_MS && movedItself(was.key, was.keys, props.keys))) {
+    // Only a row the person moved with the keyboard is followed so: up, or down from the very top, where nothing is held.
+    const followed = () => movedItself(was.key, was.keys, props.keys) || (was.scrollTop <= 0 && swappedDown(was.key, was.keys, props.keys));
+    if (li && li.getBoundingClientRect().height > 0 && !(performance.now() - steppedAt < STEP_FOR_MS && followed())) {
       const to = was.scrollTop + focusAnchorShift(was, { keys: props.keys, offset: placeOf(li, scroller) });
       if (Math.abs(to - scroller.scrollTop) >= 0.5) scroller.scrollTop = to;
     }

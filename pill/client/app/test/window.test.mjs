@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMorePages, openApp } from "./browser.mjs";
 
-const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift, focusAnchorShift, movedItself, listTopBy } = await load("shell/windowing");
+const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift, focusAnchorShift, movedItself, swappedDown, listTopBy } = await load("shell/windowing");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { groupThreads, isStuck, isWaiting, jobWaiters, splitSidebarThreads, splitWaiting, splitWorking, threadMark } = await load("shell/grouping");
 const { editRefusal, stopsRefusal } = await load("shell/refusals");
@@ -127,6 +127,17 @@ test("which row moved is read from the two orders: the fewest that can have", ()
   assert.equal(movedItself("f", ["f", "x", "y"], ["y", "x", "f"]), false, "two put over it");
   assert.equal(movedItself("f", ["P", "x", "f"], ["P", "f", "x"]), true, "put over the one above it");
   assert.equal(movedItself("gone", was, was.slice(1)), true);
+});
+
+test("a row put one place down is told from one pushed down any other way", () => {
+  const was = ["a", "b", "c", "d"];
+  assert.equal(swappedDown("b", was, ["a", "c", "b", "d"]), true);
+  assert.equal(swappedDown("b", was, was), false);
+  assert.equal(swappedDown("b", was, ["d", "a", "b", "c"]), false, "one from further down put over it");
+  assert.equal(swappedDown("b", was, ["new", ...was]), false);
+  assert.equal(swappedDown("b", was, ["b", "a", "c", "d"]), false, "moved up");
+  assert.equal(swappedDown("d", was, ["a", "b", "c"]), false, "the last, gone");
+  assert.equal(swappedDown("gone", was, ["b", "a", "c", "d"]), false);
 });
 
 test("every height measured again at another width: the window is placed by the row read, not by heights no longer true", () => {
@@ -865,10 +876,10 @@ for (const { name, width, height, coarse, threads } of [
       // Threads pinned over the rest: a bumped one comes to under them, not to the list's top. The first of the rest,
       // focused, is held as the row right under it jumps over it, and not followed as it jumps back itself.
       const pins = order.slice(0, 3);
+      await app.run(`(document.activeElement?.blur?.(), __wf.s().scrollTop = 30, __w.frames(8))`);
       for (const id of pins) cmd(app.hub, "thread.pin", { thread: id, on: true });
       await app.until(`__wf.li(${J(pins[2])})?.classList.contains("pin-end")`, 10_000);
       const [lead, under] = order.slice(3);
-      await app.run(`(document.activeElement?.blur?.(), __wf.s().scrollTop = 30, __w.frames(8))`);
       was = await app.run(`__wf.focusOn(${J(lead)})`);
       assert.ok(was?.focused && was.inside && was.top > 0 && was.pos === 4, `the first under the pinned, focused: ${J(was)}`);
       const putUnderPins = (id) => {
@@ -902,7 +913,23 @@ for (const { name, width, height, coarse, threads } of [
       const from = was.pos;
       for (let n = 1; n <= 3; n++) was = await held(`ArrowDown ${n}`, was, () => step("ArrowDown"), `__wf.at(${J(was.id)}).pos === ${from + n}`, was.h);
       stepped(was.id, from, 3);
-      // At the column's very top, it stays there.
+      // Down past the foot from the very top, where nothing is held, it is followed in a windowed list (by Chrome). In one
+      // drawn whole Chrome moves the row under it instead, and so never scrolls.
+      if (threads >= 60) {
+        was = await app.run(`__wf.focusLast(0)`);
+        assert.ok(was?.focused && was.top === 0, J(was));
+        for (let n = 1; n <= 4; n++) {
+          await step("ArrowDown");
+          await app.until(`__wf.at(${J(was.id)})?.pos === ${was.pos + n}`, 10_000);
+          await sleep(300);
+          const at = await app.run(`__wf.at(${J(was.id)})`);
+          assert.ok(at.focused && !at.out, `ArrowDown ${n} from the very top, in sight: ${J(at)}`);
+        }
+        stepped(was.id, was.pos, 4);
+      }
+      // At the column's very top, it stays there. First the time the sidebar keeps the focus on a row moved with the
+      // keyboard runs out (`keptFocus`): until then it takes it back from another row as the list changes.
+      await sleep(3200);
       was = await app.run(`__wf.focusLast(0)`);
       assert.ok(was?.focused && was.top === 0, J(was));
       const last = order[order.length - 1];

@@ -146,6 +146,12 @@ export function movedItself(key: string, was: readonly string[], now: readonly s
   return passing;
 }
 
+/** Whether all that changed about `key` is that it and the row under it swapped: moved one place down with the keyboard, if it was. */
+export function swappedDown(key: string, was: readonly string[], now: readonly string[]): boolean {
+  const i = was.indexOf(key);
+  return i >= 0 && i + 1 < was.length && now[i] === was[i + 1] && now[i + 1] === key;
+}
+
 /**
  * How far to scroll so a focused row in view stays where it is on screen when rows are put in, taken out or moved above
  * it: how far it was pushed. Nothing when it was out of view (never pulled back into it), when it moved itself (never
