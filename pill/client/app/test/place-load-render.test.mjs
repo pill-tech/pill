@@ -25,6 +25,7 @@ const STUBS = {
     const at = (row, path) => path.split(".").reduce((v, k) => v?.[k], row);
     const pick = (kind, spec) => (spec ? (w().rows[kind] ?? []).filter((r) => Object.entries(spec.where ?? {}).every(([k, v]) => at(r, k) === v)) : []);
     export const status = () => ({ member: "mem_1", caughtUp: true, features: [] });
+    export const engine = () => null;
     export const link = () => 1;
     export const lineDown = () => false;
     export const caughtUps = () => 1;

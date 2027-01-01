@@ -37,7 +37,7 @@ const SYNC_KNOWN = `
     send: answer,
     read: (name, args) => w().read?.(name, args) ?? Promise.reject(new Error("no hub")),
     asked: () => Promise.reject(new Error("no hub")),
-    status: () => ({ member: "mem_lab", line: "open" }),
+    status: () => ({ member: "mem_lab", line: "open", caughtUp: true }),
     link: () => 1,
     lineReady: () => true,
     useHealth: () => () => w().health ?? null,
