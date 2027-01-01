@@ -256,31 +256,59 @@ test("no [aria-busy] left of a combinator unless the rule's rightmost compound n
  *  of, and a node put in or taken out anywhere under it restyles what any such rule could reach there. */
 const asksLeft = (sel) => compounds(sel).slice(0, -1).filter(holdsHas);
 
-test("no :has() left of a combinator is asked of a Settings page, or of a list of models in one", () => {
+/** A compound names a part `re` matches: at its top level, or as an alternative's subject in an `:is()` / `:where()`. */
+function names(compound, re) {
+  return parts(compound).some((p) => {
+    if (re.test(p)) return true;
+    const m = fn(p);
+    return !!m && ["is", "where", "matches"].includes(m[1].toLowerCase()) && list(m[2]).some((alt) => names(compounds(alt).at(-1) ?? "", re));
+  });
+}
+
+const PAGE = /^\.(us-page|us-main|u-page|u-body|u-col|u-set-col|acx|acx-models|acx-models-sec|acx-ml)$/;
+/** What a list of models can be named by: each class its `<ul>` has (held below), and its attribute. */
+const MODELS = /^(\.(u-list|acx-rows|acx-ml)|\[data-models\b[^\]]*\])$/;
+const NO_MODELS = ":where(:not([data-models]))";
+
+/** A complex selector asks a `:has()` of what may be a list of models, left of a combinator or as its subject, whatever it
+ *  stands in. `NO_MODELS` lets it by only before the `:has()`: a browser reads a compound from its start, and is done with
+ *  a list of models there. Looks inside `:is()`, `:where()` and `:not()` as well. */
+function asksModels(sel) {
+  return compounds(sel).some((c) => {
+    const ps = parts(c), k = ps.findIndex(holdsHas);
+    if (k < 0 || ps.slice(0, k).includes(NO_MODELS)) return false;
+    return names(ps.filter((p) => !holdsHas(p)).join(""), MODELS) || ps.some((p) => { const m = fn(p); return !!m && inner(m).some(asksModels); });
+  });
+}
+
+test("no :has() is asked of a Settings page left of a combinator, or of a list of models anywhere", () => {
   // A list of 460 models puts rows in and takes them out as it scrolls. Three such rules on its ancestors had 8,307 elements
   // restyled over 40 steps, where 4,232 are with no `:has()` in the app at all.
   const page = [], lists = [];
-  let asked = 0;
+  let held = 0;
   for (const file of sheets(SRC)) {
     if (relative(SRC, file) === "sidebar-pages/kit.css") continue;
     for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
-      for (const c of asksLeft(sel)) {
-        const own = parts(c), at = `${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 200)}`;
-        if (own.some((p) => /^\.(us-page|us-main|u-page|u-body|u-col|u-set-col|acx|acx-models|acx-models-sec|acx-ml)$/.test(p))) page.push(at);
-        if (own.includes(".u-list") && /\.us-page\b/.test(sel)) {
-          asked++;
-          // Before the `:has()`: a browser reads a compound from its start, and is done with a list of models there.
-          const not = own.indexOf(":where(:not([data-models]))");
-          if (not < 0 || not > own.findIndex((p) => p.startsWith(":has("))) lists.push(at);
-        }
-      }
+      if (!sel.includes(":has(")) continue;
+      const at = `${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 200)}`;
+      if (asksLeft(sel).some((c) => names(c, PAGE))) page.push(at);
+      if (asksModels(sel)) lists.push(at);
+      else if (sel.includes(NO_MODELS)) held++;
     }
   }
-  assert.ok(asked >= 2, `the scan finds the lists' rules: ${asked}`);
+  assert.ok(held + lists.length >= 3, `the scan finds the lists' rules: ${held + lists.length}`);
   assert.deepEqual(page, [], "say it with an attribute on the page (`data-ap-build`)");
-  assert.deepEqual(lists, [], "hold it to `.u-list:where(:not([data-models]))`");
-  for (const s of [".us-page:has(> .a) > .b", ".x .us-page:has(.a) .b::after"]) assert.equal(asksLeft(s).length, 1, s);
-  for (const s of [".us-page:has(.a)", ".us-page > .b:has(.a)::after", ".us-page[data-a] > .b"]) assert.equal(asksLeft(s).length, 0, s);
+  assert.deepEqual(lists, [], `hold it to \`.u-list${NO_MODELS}\`, before its \`:has()\``);
+  for (const s of [".us-page:has(> .a) > .b", ".x .us-page:has(.a) .b::after", ":is(.us-page,.plc):has(.a) > .b"]) assert.ok(asksLeft(s).some((c) => names(c, PAGE)), s);
+  for (const s of [".us-page:has(.a)", ".us-page > .b:has(.a)::after", ".us-page[data-a] > .b", ".us-page .b:has(.a) > .c"]) assert.ok(!asksLeft(s).some((c) => names(c, PAGE)), s);
+  for (const s of [
+    ":is(.us-rows,.u-list):has(>li>.us-more)", ".u-set-col .u-list:has(> li > .us-more) > li > .u-row", ".u-list:not(:has(.a)) > li",
+    `.u-list:has(.a)${NO_MODELS} > .b`, ".x .acx-ml:has(.a)", "ul[data-models]:has(.a)", ":is(.u-list:has(.a) > li, .b) > .c", ".u-list:is(:has(.a), .b)",
+  ]) assert.equal(asksModels(s), true, s);
+  for (const s of [
+    `:is(.us-rows,.u-list)${NO_MODELS}:has(>li>.us-more)`, `.u-list${NO_MODELS}:has(.a) > li > .u-row:has(.b)`, `:is(.u-list${NO_MODELS}:has(.a), .b) > .c`,
+    ".us-rows:has(.a) > li", ".u-list .u-row:has(.a)", ".x:has(> .u-list > .a)", ".u-list > li:not(:has(.a)) > .b", ".u-list > .a",
+  ]) assert.equal(asksModels(s), false, s);
 });
 
 test("a list of models says so, and no row of one ends as the rules that pass it by would have it", () => {
@@ -291,6 +319,7 @@ test("a list of models says so, and no row of one ends as the rules that pass it
     const s = at(f);
     const [, ul] = s.match(/(<ul [^\n]*>)\s*<VirtualRows /) ?? [];
     assert.match(ul ?? "", /^<ul class="u-list[^"]*" data-models /, f);
+    for (const c of ul.match(/class="([^"]*)"/)[1].split(" ")) assert.match(`.${c}`, MODELS, `${f}: a class the rules over a list of models are found by`);
     assert.equal(s.split(" data-models ").length, 2, `${f}: no other list says it`);
     // Auth.tsx draws its row apart, in `row`.
     const drawn = f === "Auth.tsx" ? s.slice(s.indexOf("const row = (m: () => CatalogEntry) => {"), s.indexOf('<div class="acx-models"')) : s.slice(s.indexOf("<VirtualRows "), s.indexOf("</VirtualRows>"));

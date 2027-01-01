@@ -665,10 +665,10 @@ html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-e > .u-seg {
   min-width: 0;
 }
 /* The page is long and its Save is in its bar: the bar stays, and the preview stands under it. `--_ap-bar` is the bar's
-   height, as Builder.tsx `followPage` measures it (a phone's grows with its words); these are the first paint's.
-   `--_ap-top` is the column's own room over the preview (`.u-col`). `data-ap-build` (Builder.tsx `followPage`) says the
-   page holds the builder: asked by `:has()`, every Settings page was asked it again at each row a list scrolled in. The
-   class said three times keeps the weight that had. */
+   height (a phone's grows with its words): Builder.tsx `followPage` sets `data-ap-build`, and with it these values, just
+   before it writes the height it measures over `--_ap-bar`. `--_ap-top` is the column's own room over the preview
+   (`.u-col`). `data-ap-build` says the page holds the builder: asked by `:has()`, every Settings page was asked it again
+   at each row a list scrolled in. The class said three times keeps the weight that had. */
 .us-page.us-page.us-page[data-ap-build] {
   --_ap-bar: 56px;
   --_ap-top: 20px;
