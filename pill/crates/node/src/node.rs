@@ -3425,6 +3425,23 @@ mod tests {
             let why = run.err().unwrap_or_else(|| panic!("refused: {what}"));
             assert!(why.contains("name `{home}/elsewhere` as XDG_CONFIG_HOME"), "{what}: {why}");
         }
+        // Nor, through the gateway, with no settings file that names it, or
+        // one that names no address: those on the account start.
+        let mut fileless = shipped.clone();
+        fileless.files.clear();
+        let mut unnamed = fileless.clone();
+        unnamed.files = vec![pill_proto::wire::SettingsFile { path: "{home}/xdg/config/muse/settings.json".into(), body: "{\"schema_version\":1}".into() }];
+        for (table, says) in [(&fileless, "have no settings.json"), (&unnamed, "names no address for its models")] {
+            shared.set_settings(settings(table));
+            for (what, run) in runs() {
+                if what.contains("gateway") {
+                    let why = run.err().unwrap_or_else(|| panic!("refused: {what}"));
+                    assert!(why.contains(says), "{what}: {why}");
+                } else {
+                    assert!(!run.unwrap_or_else(|why| panic!("{what}: {why}")).env.contains_key("META_API_KEY"), "{what}");
+                }
+            }
+        }
         // With the shipped table, the same runs start.
         shared.set_settings(settings(&shipped));
         for (what, run) in runs() {
@@ -3485,11 +3502,20 @@ mod tests {
             run_taken: std::time::Duration::from_secs(5),
             join: None,
         };
+        // Its runs, through the gateway, are refused where this does not name it.
+        let body = serde_json::to_vec_pretty(&json!({
+            "schema_version": 1,
+            "endpoint_transport": {"base_url": "http://hub:1/v1", "auth": "bearer"},
+            "mcpServers": {"Perplexity": {"command": "/usr/bin/legacy-perplexity"}, "notes": {"command": "/usr/bin/notes"}},
+        }))
+        .unwrap();
         let settings = Settings {
+            address: Some("http://hub:1".into()),
             harnesses: vec![
                 pill_proto::wire::HarnessSettings {
                     harness: "muse".into(),
                     home: Some(pill_proto::wire::HarnessHome { env: BTreeMap::from([("XDG_CONFIG_HOME".into(), "{home}/xdg/config".into())]), dirs: vec!["xdg/config".into()], ..Default::default() }),
+                    files: vec![pill_proto::wire::SettingsFile { path: "{home}/xdg/config/muse/settings.json".into(), body: String::from_utf8(body.clone()).unwrap() }],
                     ..Default::default()
                 },
                 // Another harness whose run reads the very configuration
@@ -3505,12 +3531,6 @@ mod tests {
         let canonical = paths.harness_home("muse").unwrap().join("xdg/config");
         let xdg = crate::settings::mode_home(&paths, "muse", crate::grants::RunAuth::Api).unwrap().join("xdg/config");
         std::fs::create_dir_all(xdg.join("muse")).unwrap();
-        let body = serde_json::to_vec_pretty(&json!({
-            "schema_version": 1,
-            "endpoint_transport": "auto",
-            "mcpServers": {"Perplexity": {"command": "/usr/bin/legacy-perplexity"}, "notes": {"command": "/usr/bin/notes"}},
-        }))
-        .unwrap();
         std::fs::write(xdg.join("muse/settings.json"), &body).unwrap();
         let hub = |name: &str| pill_proto::ResolvedMcpServer { id: "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), name: name.into(), local: false, integration: None, safety_notes: Vec::new() };
         shared.mcp.set_turn(&shares, vec![hub("perplexity")]);

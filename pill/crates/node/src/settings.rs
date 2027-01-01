@@ -503,7 +503,8 @@ pub const NO_GATEWAY_ADDRESS: &str = "no hub gateway is set for this node: try a
 /// its mode's, where its `muse/settings.json` is; its data, state and cache
 /// stay the shared home's, one for both modes too. Where its home's own
 /// variables name none, or any other folder, the run is refused
-/// ([`muse_run_config_root`]).
+/// ([`muse_run_config_root`]); so is one through the gateway whose
+/// `settings.json` does not name it ([`muse_names_gateway`]).
 pub fn env_with(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -685,7 +686,11 @@ fn env_with_host(
         if named.is_none() {
             env.remove(XDG_CONFIG_HOME_VAR);
         }
-        muse_run_config_root(&env, named.map_or("", String::as_str), &mode_home(paths, &harness.harness, mode)?)?;
+        let root = mode_home(paths, &harness.harness, mode)?;
+        muse_run_config_root(&env, named.map_or("", String::as_str), &root)?;
+        if mode == RunAuth::Api {
+            muse_names_gateway(harness, &file_fill(settings, harness, &tools, &root, paths))?;
+        }
     }
     // Whether a harness with a native Code Mode runs it: the member's word
     // on the harness (on by default), said to its driver alone
@@ -1084,6 +1089,30 @@ fn muse_run_config_root(env: &BTreeMap<String, String>, named: &str, root: &std:
         return Ok(());
     }
     Err(format!("Muse was not run: its settings name `{named}` as {XDG_CONFIG_HOME_VAR} for its home, where its settings file and sign-in are not: name it `{{home}}/{XDG_CONFIG}`"))
+}
+
+/// That the `settings.json` written for `harness`'s (Muse's) gateway runs,
+/// filled in with `fill`, names the gateway as its models' address
+/// (`endpoint_transport.base_url`, the gateway's `/v1`): an error where its
+/// settings have no such file, or one that names none or another. Muse would
+/// send its requests, and the gateway's token with them, to Meta or there. A
+/// VM's run is refused alike (`vm/guest.rs`). Read from the settings, as
+/// [`write_mode_home`] writes them, never from the mode's home: one an
+/// earlier table wrote there may be left.
+fn muse_names_gateway(harness: &HarnessSettings, fill: &Fill<'_>) -> Result<(), String> {
+    let path = format!("{{home}}/{MUSE_CONFIG_DIR}/{MUSE_SETTINGS}");
+    let refused = |what: &str| format!("Muse was not run: {what}, so Pill's gateway would not get its requests: give {path} an `endpoint_transport` whose `base_url` is `{{address}}/v1`");
+    // Of two at the one path, the last is the one left written.
+    let file = files_of(harness, RunAuth::Api).into_iter().rfind(|file| file.path.trim() == path).ok_or_else(|| refused("its settings have no settings.json for its runs through the gateway"))?;
+    let body = fill.fill(&file.body).map_err(|why| format!("{}: {why}", file.path))?;
+    let doc: Value = serde_json::from_str(&body).map_err(|err| refused(&format!("its settings.json is not JSON ({err})")))?;
+    let named = doc["endpoint_transport"]["base_url"].as_str().map(|at| at.trim().trim_end_matches('/')).filter(|at| !at.is_empty());
+    let named = named.ok_or_else(|| refused("its settings.json names no address for its models"))?;
+    let gateway = fill.address.trim().trim_end_matches('/');
+    if !gateway.is_empty() && named.strip_suffix("/v1").is_some_and(|base| base.trim_end_matches('/') == gateway) {
+        return Ok(());
+    }
+    Err(refused("its settings.json names an address for its models that is not the gateway's"))
 }
 
 /// Where Muse's `XDG_CONFIG_HOME` is, in a home: a folder of each mode's own.
@@ -6761,6 +6790,67 @@ mod tests {
         write_files(&Settings { harnesses: vec![table], ..settings.clone() }, Some(("muse", RunAuth::Api)), &paths).unwrap();
         let api = mode_home(&paths, "muse", RunAuth::Api).unwrap();
         assert!(api.join("xdg/config/muse/settings.json").is_file() && !api.join("elsewhere/muse/settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nor a run through the gateway whose mode's `settings.json` does not
+    /// name it: it holds the gateway's token, and would send it to Meta, or to
+    /// whatever address is named. On its account it holds none, and runs.
+    #[test]
+    fn a_muse_gateway_run_is_refused_where_its_settings_file_does_not_name_the_gateway() {
+        const AT: &str = "{home}/xdg/config/muse/settings.json";
+        let dir = scratch("muse-no-gateway-named");
+        let (paths, settings, muse) = muse_settings(&dir);
+        let address = settings.address.clone().unwrap();
+        let run = |table: &HarnessSettings, mode: RunAuth| env_for(&settings, table, Some("tok"), None, mode, &paths);
+        let with = |files: &[(&str, &str)]| {
+            let mut table = muse.clone();
+            table.files = files.iter().map(|(path, body)| SettingsFile { path: (*path).to_owned(), body: (*body).to_owned() }).collect();
+            table
+        };
+        let naming = |base: &str| json!({ "schema_version": 1, "endpoint_transport": { "base_url": base, "auth": "bearer" } }).to_string();
+        let good = naming("{address}/v1");
+        let verbatim = format!("{VERBATIM}{good}");
+
+        let none = "no address for its models";
+        let other = "not the gateway's";
+        for (what, table, says) in [
+            ("no file", with(&[]), "no settings.json"),
+            ("one beside it", with(&[("{home}/xdg/config/muse/other.json", &good)]), "no settings.json"),
+            ("no endpoint_transport", with(&[(AT, r#"{"schema_version":1}"#)]), none),
+            ("no base_url", with(&[(AT, r#"{"schema_version":1,"endpoint_transport":{"auth":"bearer"}}"#)]), none),
+            ("no object", with(&[(AT, r#"{"schema_version":1,"endpoint_transport":"auto"}"#)]), none),
+            ("an empty one", with(&[(AT, &naming(" "))]), none),
+            ("not JSON", with(&[(AT, "endpoint_transport = 1")]), "not JSON"),
+            ("another address", with(&[(AT, &naming("https://api.example/v1"))]), other),
+            ("one that starts as the gateway's", with(&[(AT, &naming("{address}.example/v1"))]), other),
+            ("not its /v1", with(&[(AT, &naming("{address}"))]), other),
+            ("never filled in", with(&[(AT, &verbatim)]), other),
+            ("taken back by a later one", with(&[(AT, &good), (AT, r#"{"schema_version":1}"#)]), none),
+        ] {
+            let why = run(&table, RunAuth::Api).expect_err(what);
+            assert!(why.starts_with("Muse was not run: ") && why.contains(says) && why.contains(AT), "{what}: {why}");
+            assert!(run(&table, RunAuth::Account).is_ok_and(|env| !env.contains_key("META_API_KEY")), "{what}: its account's runs hold no token");
+        }
+
+        for (what, table) in [
+            ("the shipped table", muse.clone()),
+            ("its path and address with room round them", with(&[(&format!(" {AT} "), &naming(" {address}/v1/ "))])),
+            ("the address itself", with(&[(AT, &naming(&format!("{address}/v1")))])),
+            ("given by a later one", with(&[(AT, r#"{"schema_version":1}"#), (AT, &good)])),
+        ] {
+            let env = run(&table, RunAuth::Api).unwrap_or_else(|why| panic!("{what}: {why}"));
+            assert_eq!(env["META_API_KEY"], "tok", "{what}");
+        }
+
+        // A settings.json an earlier table left in the mode's home does not
+        // stand in for one the settings no longer have.
+        prepare_home(&muse, &paths).unwrap();
+        write_files(&settings, Some(("muse", RunAuth::Api)), &paths).unwrap();
+        let bare = with(&[]);
+        write_files(&Settings { harnesses: vec![bare.clone()], ..settings.clone() }, Some(("muse", RunAuth::Api)), &paths).unwrap();
+        assert!(mode_home(&paths, "muse", RunAuth::Api).unwrap().join("xdg/config/muse/settings.json").is_file(), "left as it was");
+        assert!(run(&bare, RunAuth::Api).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
