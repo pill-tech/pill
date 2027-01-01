@@ -37,8 +37,10 @@
 //! (`crate::process::spawn_tree`): a stop terminates the Job, and with it
 //! everything the command started, at once, as Windows has no gentler ask.
 //! PowerShell is given the command between a prelude and an epilogue of the
-//! node's (`powershell_script`), so a command cannot open with what only a
-//! script's first lines may hold (`param()`, `using`), and one whose last
+//! node's (`powershell_script`; Windows PowerShell 5.1, as a function of its
+//! own between them: `windows_powershell_script`), so in PowerShell 7 a
+//! command cannot open with what only a script's first lines may hold
+//! (`param()`, `using`), and in both one whose last
 //! line is left dangling (`$x =`, a trailing `|`) is refused whole:
 //! PowerShell says where on stderr, runs none of it, and the job ends
 //! with 1.
@@ -1315,8 +1317,9 @@ fn cuts() -> std::sync::MutexGuard<'static, HashMap<i32, tokio::sync::watch::Sen
 /// (under an absolute `%SystemRoot%`: `System32\WindowsPowerShell\v1.0`),
 /// both with no banner, profile or prompt (`-NoLogo -NoProfile
 /// -NonInteractive -Command`), the command wrapped as
-/// [`powershell_script`] says; else `cmd.exe` with `/C`: the one
-/// under an absolute `%SystemRoot%` (`System32\cmd.exe`) where it is
+/// [`powershell_script`] says for the first and
+/// [`windows_powershell_script`] for the second; else `cmd.exe` with `/C`:
+/// the one under an absolute `%SystemRoot%` (`System32\cmd.exe`) where it is
 /// there, else an absolute `%COMSPEC%`, else plain `cmd.exe`. `var` reads
 /// the environment and `exists` the disk, so it is tested on every system.
 #[cfg(any(windows, test))]
@@ -1327,8 +1330,9 @@ fn windows_shell_for(command: &str, var: impl Fn(&str) -> Option<std::ffi::OsStr
     let pwsh = var("PATH").into_iter().flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).filter(|dir| dir.is_absolute()).map(|dir| dir.join("pwsh.exe")).find(|path| exists(path));
     let system32 = var("SystemRoot").map(std::path::PathBuf::from).filter(|root| root.is_absolute()).map(|root| root.join("System32"));
     let windows_powershell = system32.as_ref().map(|dir| dir.join("WindowsPowerShell").join("v1.0").join("powershell.exe")).filter(|path| exists(path));
-    if let Some(powershell) = pwsh.or(windows_powershell) {
-        let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &powershell_script(command)].map(std::ffi::OsString::from).to_vec();
+    let powershell = pwsh.map(|path| (path, powershell_script(command))).or_else(|| windows_powershell.map(|path| (path, windows_powershell_script(command))));
+    if let Some((powershell, script)) = powershell {
+        let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script].map(std::ffi::OsString::from).to_vec();
         return (powershell.into_os_string(), args);
     }
     // The same for `cmd.exe`: a relative `%COMSPEC%` would be looked up
@@ -1379,13 +1383,67 @@ fn windows_shell_for(command: &str, var: impl Fn(&str) -> Option<std::ffi::OsStr
 /// parse: PowerShell points at the command's own line on stderr and ends
 /// with 1, with nothing run, the lines before it included. After a whole
 /// command the `;` is an empty statement, and leaves `$?` as it was.
+///
+/// As the script is parsed whole before any of it runs, PowerShell counts a
+/// command's lines from the prelude's first, three more than its own, and
+/// says why one does not parse in the console's code page, not in UTF-8.
 #[cfg(any(windows, test))]
 fn powershell_script(command: &str) -> String {
-    const PRELUDE: &str = "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n$global:LASTEXITCODE = 0\n";
-    // `$?` first: any statement before it would be the last one instead (the
-    // `;` is none, and keeps a dangling last line from taking the `if`).
-    const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\nexit 0\n";
     format!("{PRELUDE}{command}{EPILOGUE}")
+}
+
+/// What [`powershell_script`] puts before a command.
+#[cfg(any(windows, test))]
+const PRELUDE: &str = "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n$global:LASTEXITCODE = 0\n";
+
+/// What [`powershell_script`] puts after one. `$?` first: any statement
+/// before it would be the last one instead (the `;` is none, and keeps a
+/// dangling last line from taking the `if`).
+#[cfg(any(windows, test))]
+const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\nexit 0\n";
+
+/// [`powershell_script`] for Windows PowerShell 5.1, which says what went
+/// wrong less well: a `Write-Error` there quotes the whole script it is in,
+/// the node's lines too. So the command and the epilogue are made a function
+/// (`pill-job`) from a quoted text once the prelude has run, and run in the
+/// same scope (`.`):
+///
+/// - a `Write-Error` names the function, and quotes nothing;
+/// - a command that does not parse is refused whole with 1 as before, but
+///   says why in UTF-8, the prelude having run;
+/// - lines are counted from the command's own first;
+/// - it may open with `param()` or `using`.
+///
+/// Set as a variable (`${function:...}`), as Constrained Language Mode
+/// refuses `[ScriptBlock]::Create`; it refuses `[Console]` too, and there
+/// `Write-Error` says why a command does not parse. Each quote in the command is written twice, and so
+/// counts twice towards the command line's length.
+///
+/// Not for PowerShell 7, whose `Write-Error` quotes nothing, and which shows
+/// the line an error is on only for a script's own, not a function's made so.
+/// Nor for a command with a `return` in it: one outside any function of the
+/// command's would leave `pill-job` past the epilogue, with `$?` lost, and a
+/// program that failed right before it would end the job with 0.
+#[cfg(any(windows, test))]
+fn windows_powershell_script(command: &str) -> String {
+    if command.to_ascii_lowercase().contains("return") {
+        return powershell_script(command);
+    }
+    let mut quoted = String::with_capacity(command.len() + EPILOGUE.len());
+    for c in command.chars().chain(EPILOGUE.chars()) {
+        // All that PowerShell takes for a single quote: a typographic one
+        // ends a quoted text as well.
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    format!(
+        "{PRELUDE}try {{ ${{function:pill-job}} = '{quoted}' }} catch {{ \
+         $e = $_.Exception; while ($e.InnerException) {{ $e = $e.InnerException }}; \
+         try {{ [Console]::Error.WriteLine($e.Message) }} catch {{ Write-Error $e.Message }}; exit 1 }}\n\
+         . pill-job\nexit 0\n"
+    )
 }
 
 /// [`end_job_with`] for a shell's exit status.
@@ -3884,8 +3942,8 @@ mod tests {
         folder("root").join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")
     }
 
-    fn powershell_args(command: &str) -> Vec<std::ffi::OsString> {
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &powershell_script(command)].map(std::ffi::OsString::from).to_vec()
+    fn powershell_args(script: &str) -> Vec<std::ffi::OsString> {
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script].map(std::ffi::OsString::from).to_vec()
     }
 
     /// W1e-b: a job on Windows runs in PowerShell 7 where it is on `PATH`,
@@ -3895,9 +3953,9 @@ mod tests {
     fn a_windows_job_runs_in_powershell_7_else_windows_powershell() {
         let pwsh = folder("pwsh7").join("pwsh.exe");
         let (program, args) = windows_shell_for("echo hi", shell_env(&["other", "pwsh7"], Some("cmd.exe")), |p| p == pwsh || p == windows_powershell());
-        assert_eq!((std::path::PathBuf::from(program), args), (pwsh.clone(), powershell_args("echo hi")));
+        assert_eq!((std::path::PathBuf::from(program), args), (pwsh.clone(), powershell_args(&powershell_script("echo hi"))));
         let (program, args) = windows_shell_for("echo hi", shell_env(&["other"], Some("cmd.exe")), |p| p == windows_powershell());
-        assert_eq!((std::path::PathBuf::from(program), args), (windows_powershell(), powershell_args("echo hi")));
+        assert_eq!((std::path::PathBuf::from(program), args), (windows_powershell(), powershell_args(&windows_powershell_script("echo hi"))));
     }
 
     /// W1e-b-Live (M1): a `PATH` entry or a `SystemRoot` that is empty or
@@ -3970,8 +4028,30 @@ mod tests {
         assert!(!script.contains("UTF8Encoding]::new($true)") && !script.contains("[Text.Encoding]::UTF8"), "no byte order mark");
         // Nothing to run still ends as the epilogue says.
         assert!(powershell_script("").ends_with("$global:LASTEXITCODE = 0\n\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\nexit 0\n"));
-        let (_, args) = windows_shell_for(command, shell_env(&["other"], None), |p| p == windows_powershell());
+        let (_, args) = windows_shell_for(command, shell_env(&["pwsh7"], None), |p| p == folder("pwsh7").join("pwsh.exe"));
         assert_eq!(args.last().unwrap(), &std::ffi::OsString::from(script));
+    }
+
+    /// Windows PowerShell 5.1 is given the command and the epilogue as a
+    /// function's text, every quote PowerShell knows written twice, made
+    /// after the prelude has run and then run in the same scope.
+    #[test]
+    fn a_windows_powershell_job_is_a_function_made_once_the_prelude_has_run() {
+        let script = windows_powershell_script("Write-Error 'it''s' # \u{2018}a\u{2019} \u{201a}b\u{201b} \"c\" \u{4e2d}");
+        let made = script.strip_prefix(PRELUDE).expect("the prelude first");
+        let quoted = "Write-Error ''it''''s'' # \u{2018}\u{2018}a\u{2019}\u{2019} \u{201a}\u{201a}b\u{201b}\u{201b} \"c\" \u{4e2d}";
+        let rest = made.strip_prefix(&format!("try {{ ${{function:pill-job}} = '{quoted}{EPILOGUE}' }} catch {{ ")).expect("the command from the text's first line, the epilogue after it");
+        assert!(rest.ends_with("; exit 1 }\n. pill-job\nexit 0\n"), "{rest:?}");
+        assert!(!EPILOGUE.contains('\''), "nothing in it to write twice");
+    }
+
+    /// A `return` would leave the function past the epilogue, and with it how
+    /// the job ended: such a command is given as PowerShell 7 is given it.
+    #[test]
+    fn a_windows_powershell_job_with_a_return_is_no_function() {
+        for command in ["cmd /c exit 7; return", "if ($x) { RETURN 5 }"] {
+            assert_eq!(windows_powershell_script(command), powershell_script(command));
+        }
     }
 
     /// The whole script, pinned: the first thing PowerShell meets after a
@@ -4176,6 +4256,46 @@ mod tests {
         let utf8: &[u8] = &[0x68, 0xc3, 0xa9, 0x6c, 0x6c, 0x6f, 0x20, 0xe2, 0x9c, 0x93, 0x20, 0xe4, 0xb8, 0xad];
         assert_eq!(text(&got, JobStream::Stdout).as_bytes(), [utf8, b"\r\n"].concat().as_slice(), "{got:?}");
         assert_eq!(text(&got, JobStream::Stderr).as_bytes(), utf8, "{got:?}");
+    }
+
+    /// Whether this machine's jobs run in Windows PowerShell 5.1.
+    #[cfg(windows)]
+    fn in_windows_powershell() -> bool {
+        let (program, _) = windows_shell_for("", |name| std::env::var_os(name), |path| path.is_file());
+        std::path::Path::new(&program).file_name().is_some_and(|name| name == "powershell.exe")
+    }
+
+    /// What goes wrong in a Windows job is said about the command alone: a
+    /// `Write-Error` quotes none of the node's lines, and in Windows
+    /// PowerShell 5.1 one that does not parse says so in UTF-8, whatever the
+    /// machine's code page, its lines counted from its own first.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_jobs_errors_are_about_its_command_alone() {
+        let got = ran(50, "Write-Output one\nWrite-Error 'h\u{e9}llo \u{4e2d}'").await;
+        let said = text(&got, JobStream::Stderr);
+        assert_eq!(exit_code(&got), Some(1), "{got:?}");
+        assert!(said.contains("h\u{e9}llo \u{4e2d}"), "{said}");
+        for ours in ["OutputEncoding", "LASTEXITCODE", "exit 0", "ScriptBlock"] {
+            assert!(!said.contains(ours), "{ours:?} is the node's: {said}");
+        }
+        if !in_windows_powershell() {
+            return;
+        }
+        let got = ran(51, "Write-Output one\nWrite-Output 'h\u{e9} \u{4e2d}' |").await;
+        let said = text(&got, JobStream::Stderr);
+        assert_eq!((exit_code(&got), text(&got, JobStream::Stdout).as_str()), (Some(1), ""), "{got:?}");
+        assert!(said.contains(":2 ") && said.contains("+ Write-Output 'h\u{e9} \u{4e2d}' |"), "{said}");
+        let got = ran(52, "Write-Output one\nGet-Item \"pill-none-\u{2018}here\u{2019}\"").await;
+        let said = text(&got, JobStream::Stderr);
+        assert_eq!(exit_code(&got), Some(1), "{got:?}");
+        assert!(said.contains(":2 ") && said.contains("pill-none-\u{2018}here\u{2019}"), "{said}");
+        // What only a script's first lines may hold.
+        let got = ran(53, "param($a = 3)\nWrite-Output $a").await;
+        assert_eq!((exit_code(&got), text(&got, JobStream::Stdout).as_str()), (Some(0), "3\r\n"), "{got:?}");
+        // A `return` keeps how the job ended.
+        let got = ran(54, "cmd /c exit 7; return").await;
+        assert_eq!(exit_code(&got), Some(1), "{got:?}");
     }
 
     /// W1g: quotes, backticks and many lines reach PowerShell as written.
