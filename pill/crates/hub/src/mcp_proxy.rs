@@ -21096,7 +21096,7 @@ mod tests {
         let doubted = |code: i64| format!("Not confirmed: the server answered with an error (http_4xx, JSON-RPC error {code})");
         for (n, (code, summary)) in [(-32602, not_sent(-32602)), (-32600, not_sent(-32600)), (-32000, doubted(-32000)), (-32021, doubted(-32021))].into_iter().enumerate() {
             let server = Arc::new(Turned { strict: Strict::new(vec![mails_plain()], |_, _| says("never")), calls: Box::new(move || Ok(refusing(400, code))) });
-            let mailing = Mailing::new(&format!("mcp-proxy-stateless-refused-{n}"), &server).await;
+            let mailing = Mailing::new(&format!("mcp-proxy-mail-stateless-refused-{n}"), &server).await;
             mailing.open(mails_plain());
             let ask = mailing.approve("Accepted.").await;
             let got = mailing.send(&ask).await;
