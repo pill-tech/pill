@@ -2453,7 +2453,8 @@ export function compiledInBy(file) {
  * a `CARGO_MANIFEST_DIR` join (`Path::new(env!("CARGO_MANIFEST_DIR"))
  * .join("../../client/app/src/route.ts")`, or one through a helper in the
  * same file: `fn pill_dir() -> PathBuf`, `const PILL_DIR: &str =
- * concat!(...)`), and that COMPILED_IN_ELSEWHERE does not already plan whole.
+ * concat!(...)`, or a test's through such a `fn` in its crate's
+ * tests/common/mod.rs), and that COMPILED_IN_ELSEWHERE does not already plan whole.
  * `[path, reader sources]`: a path ending in `/` is a folder, all of it. A
  * change to one plans just the targets its readers' tests run in
  * (runtimeReadTarget): `tests/<name>.rs`, or a file of `tests/<name>/main.rs`'s
@@ -2740,13 +2741,13 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/linq/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/bin/pill-linq.rs", "pill/crates/plugin/src/manifest.rs"]],
   ["pill/plugins/photon/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/bin/pill-photon.rs", "pill/crates/plugin/src/manifest.rs"]],
   ["pill/plugins/photon/pill-plugin.json", ["pill/crates/hub/src/cards/channel.rs"]],
-  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs", "pill/crates/plugin/src/manifest.rs"]],
+  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs", "pill/crates/plugin/src/manifest.rs", "pill/crates/plugin/tests/conformance.rs", "pill/crates/plugin/tests/host.rs", "pill/crates/plugin/tests/schema.rs", "pill/crates/plugin/tests/sendblue.rs"]],
   ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/hub/src/cards/channel.rs"]],
-  ["pill/plugins/telegram/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/manifest.rs"]],
+  ["pill/plugins/telegram/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/manifest.rs", "pill/crates/plugin/tests/telegram.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/whatsapp/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/manifest.rs"]],
+  ["pill/plugins/whatsapp/", ["pill/crates/hub/src/channel_check.rs", "pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/manifest.rs", "pill/crates/plugin/tests/whatsapp.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
