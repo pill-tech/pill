@@ -33,7 +33,7 @@ import { eventsSince, madeId, readTranscript, startHub, textOfKind, kindOf, wait
 import { createIsolationGuard } from "./lib/isolation.mjs";
 import { onAbort, runCommand, sleep } from "./lib/proc.mjs";
 import { createTracker, listProcesses } from "./lib/processes.mjs";
-import { PROMPT, USAGE, candidateModels, checkModel, crashesIn, evidenceOf, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, verdict } from "./lib/release-smoke.mjs";
+import { PROMPT, USAGE, candidateModels, checkModel, crashesIn, evidenceOf, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, settleMs, settledModels, verdict, whyFailed } from "./lib/release-smoke.mjs";
 import { assertNotProtected, scrubEnv } from "./lib/sandbox.mjs";
 
 let opts;
@@ -107,6 +107,7 @@ const report = {
   pill_router: null,
   harnesses: [],
   hub_exit: null,
+  gateway_stop: null,
   supervised: null,
   crashes: [],
   leftovers: null,
@@ -240,10 +241,12 @@ async function turn(harness, models) {
     row.models_noted = modelsNoted(entries);
     row.failed_tries = failedTries(entries);
     Object.assign(row, judgeTurn({ ended: row.ended, reply: row.reply, actions }));
-    row.models_used = (await until(row.pass ? usageMs(harness) : 0, async () => {
-      const used = await modelsUsed(row.thread);
+    const read = () => modelsUsed(row.thread);
+    const first = await until(row.pass ? usageMs(harness) : 0, async () => {
+      const used = await read();
       return used.length ? used : null;
-    })) ?? [];
+    });
+    row.models_used = await settledModels(first, read, () => sleep(row.pass ? settleMs(harness) : 0));
     const { verified, wrong } = checkModel(harness, row.model, { used: row.models_used, noted: row.models_noted });
     row.model_verified = verified;
     row.model_evidence = row.models_used.length ? evidenceOf(harness) : null;
@@ -387,7 +390,7 @@ try {
   if (opts.keep || unwritten) log(`kept: ${root}`);
   else removeRoot();
   const passed = report.harnesses.filter((h) => h.pass);
-  for (const row of report.harnesses) console.log(`${row.harness}: ${row.turn ? turnSaid(row.turn) : `FAIL ${row.why}`}`);
+  for (const row of report.harnesses) console.log(`${row.harness}: ${row.turn ? turnSaid(row.turn) : `FAIL ${whyFailed(row)}`}`);
   console.log(`models: ${passed.filter((h) => h.turn.model_verified).length} of ${passed.length} passed turns verified by their usage`);
   console.log(`programs: ${report.crashes.length ? report.crashes.map((c) => `${c.program} CRASHED (${c.said})`).join("; ") : "no crash seen"}; hub exit: ${JSON.stringify(report.hub_exit)}; leftovers: ${report.leftovers ? report.leftovers.length : `NOT KNOWN (${report.process_error})`}`);
   console.log(`isolation: ${isolationSaid(report.isolation)}, ${report.isolation?.violations.length ?? "?"} violations, ${opts.guard}`);

@@ -37,6 +37,17 @@ test("a node that names the run's folder nowhere is followed from the hub, and s
   assert.deepEqual(t.pids(), []);
 });
 
+test("a hub that ended before the first look is forgotten: its id, given again, is another's", () => {
+  const other = p(20, 1, 20, "someone else's");
+  const child = p(21, 20, 20, "theirs too");
+  const t = over([], [other, child]);
+  t.follow(20);
+  assert.deepEqual(t.pids(), [], "it ended already");
+  assert.deepEqual(t.pids(), [], "the same id, another program");
+  t.follow(20);
+  assert.deepEqual(t.pids(), [20, 21], "one started later is followed as the first was");
+});
+
 test("what a followed process left in its group is found; an id given to another program is not", () => {
   const node = p(30, 1, 30, "pill-node run", { marked: true });
   const orphan = p(31, 1, 30, "codex app-server");

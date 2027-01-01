@@ -84,7 +84,7 @@ export function createTracker({ list, folder, self = process.pid }) {
   const roots = new Set();
   let groups = new Set();
   return {
-    /** A process the run started itself: its children are the run's too. */
+    /** A process the run started itself: its children are the run's too. Look right after: the next look alone finds it by its id. */
     follow(pid) {
       if (pid) roots.add(pid);
     },
@@ -102,8 +102,8 @@ export function createTracker({ list, folder, self = process.pid }) {
         known.add(keyOf(p));
       };
       for (const p of all) if (p.marked || roots.has(p.pid) || known.has(keyOf(p)) || p.command.includes(folder)) add(p);
-      // A root's id is looked for once: from then on it is known by its start too.
-      for (const pid of roots) if (ours.has(pid)) roots.delete(pid);
+      // A root's id is looked for once: found, it is known by its start too; not found, it has ended, and its id may be another's next.
+      roots.clear();
       // The groups seen at the last look or this one, never remembered longer: a group's id is given again as a process's is.
       const now = new Set([...ours.values()].map((p) => p.pgid));
       const held = new Set([...groups, ...now]);

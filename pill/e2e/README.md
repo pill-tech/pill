@@ -438,7 +438,8 @@ It exits 0 only when all of this is so; `why` in the report lists what was not:
 - no turn is known to have run another model than the one asked;
 - neither the hub, its node nor its gateway crashed. The hub starts the other
   two again by itself, so its output is read for it (`crashes`), and the hub
-  itself has to stop with code 0 (`hub_exit`);
+  itself has to stop with code 0 (`hub_exit`). The gateway outlives the hub and
+  is stopped after it: one that is gone by then fails the run (`gateway_stop`);
 - no process of the run was still there 10 s after the hub stopped
   (`leftovers`). Where processes cannot be listed the run fails;
 - the real-home guard saw no write.
@@ -448,9 +449,10 @@ most harnesses the one Pill asked for, said back, so it proves nothing. The
 evidence is the thread's usage (`usage.thread`, `models_used`): for a harness
 on the gateway, the model named in the requests it really sent; for
 Antigravity, which goes straight to its provider, the model in its own session
-file. Usage keeps no effort or date stamp, so those are not told apart. With no
-usage the turn is `not verified`: it does not fail for that, and is never said
-to have been proved. What pill-router or a provider answered with, behind the
+file. Usage keeps no effort, `-fast` or date stamp, so those are not told apart.
+It is read once more when the rest of the turn's requests are in. With no usage
+the turn is `not verified`: it does not fail for that, and is never said to have
+been proved. What pill-router or a provider answered with, behind the
 model it was asked for, is not checked.
 
 **The real-home guard.** `--guard strict` fails on any change to a real harness
@@ -467,7 +469,8 @@ false`: such a run is no release gate.
 - Name the programs where they were unpacked or installed: the gateway and the
   helpers are found beside them.
 - Run it as an ordinary user: Claude Code takes no full access as root.
-- It needs Node.js 22.4 or newer, and nothing else installed.
+- It needs Node.js 22.4 or newer, and nothing else installed. Run it from a
+  checkout: it names models as the hub does, by `providers/prices.json`.
 - `scripts/check-linux-packages.sh <bundle-dir> --install` checks the Linux
   packages themselves.
 

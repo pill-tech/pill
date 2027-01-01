@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ROUTER_HARNESSES, candidateModels, checkModel, crashesIn, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, saidHi, verdict } from "../lib/release-smoke.mjs";
+import { NAMING, ROUTER_HARNESSES, candidateModels, checkModel, crashesIn, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, saidHi, settleMs, settledModels, usageName, verdict, whyFailed } from "../lib/release-smoke.mjs";
 
 const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const NEEDED = ["--hub", "h", "--node", "n", "--router", "http://127.0.0.1:8317"];
@@ -161,6 +161,59 @@ test("the model is verified by its usage alone; the transcript can only tell aga
   assert.ok(checkModel("codex", "gpt-6-luna", { noted: ["gpt-6-luna-high"] }).wrong, "an effort is noted for Antigravity alone");
 });
 
+test("a model is named as the hub names it in its usage: the hub's own lists and cases", () => {
+  const price = readFileSync(path("../../crates/hub/src/usage/price.rs"), "utf8");
+  const usage = readFileSync(path("../../crates/proto/src/usage.rs"), "utf8");
+  const strings = (text) => [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const list = (src, from) => strings(src.match(from)?.[1] ?? assert.fail(`${from} is not there now`));
+  assert.deepEqual(NAMING.prefixes, list(usage, /pub fn normalise_model[\s\S]*?for prefix in \[([^\]]*)\]/));
+  assert.deepEqual(NAMING.regions, list(price, /const REGIONS: &\[&str\] = &\[([^\]]*)\]/));
+  assert.deepEqual(NAMING.vendors, list(price, /const VENDORS: &\[&str\] = &\[([^\]]*)\]/));
+  assert.deepEqual(NAMING.suffixes, list(price, /const EFFORT: &\[&str\] = &\[([^\]]*)\]/));
+  // The table price.rs holds its own `resolve` to.
+  const at = price.indexOf('("gpt-5.1-codex-max-xhigh", "gpt-5.1-codex-max")');
+  const table = [...price.slice(price.lastIndexOf("let table", at), price.indexOf("];", at)).matchAll(/^\s*\("([^"]+)", "([^"]+)"\),/gm)];
+  assert.ok(at > 0 && table.length > 50, `${table.length} cases`);
+  for (const [, raw, want] of table) assert.equal(usageName(raw), want, raw);
+  for (const [raw, want] of [
+    ["openai/gpt-5.6-luna", "gpt-5.6-luna"],
+    ["gpt-5.6-luna-fast", "gpt-5.6-luna"],
+    ["gpt-5.6-luna-high-fast", "gpt-5.6-luna"],
+    ["gemini-helium(xhigh)", "gemini-helium"],
+    ["claude-haiku-5-5[1m]", "claude-haiku-5-5"],
+    ["gemini-2.5-flash-preview-09-2025", "gemini-2.5-flash-preview-09-2025"],
+    ["gemini-4-neon-0925-fast", "gemini-4-neon-0925"],
+    ["acme/mystery-2:free", "mystery-2"],
+    ["acme-mystery-high", "acme-mystery"],
+    ["acme-mystery-fast", "acme-mystery"],
+    ["gpt-5.5-pro", "gpt-5.5-pro"],
+  ]) assert.equal(usageName(raw), want, raw);
+});
+
+test("a fallback pick is verified under the name usage has for it, and a swap is still seen", () => {
+  const ok = { verified: true, wrong: null };
+  assert.deepEqual(checkModel("muse", "openai/gpt-5.6-luna", { used: ["gpt-5.6-luna"] }), ok);
+  assert.deepEqual(checkModel("antigravity", "gemini-4-helium", { used: ["gemini-helium"] }), ok);
+  assert.deepEqual(checkModel("claude-code", "claude-opus-5-6-fast", { used: ["claude-opus-5-6"] }), ok);
+  for (const [asked, used] of [["openai/gpt-5.6-luna", "gpt-5.6-sol"], ["gpt-5.1-codex-max", "gpt-5.1-codex"], ["gemini-4-helium", "gemini-4-neon"], ["gpt-5-mini", "gpt-5"]]) assert.match(checkModel("pi", asked, { used: [used] }).wrong, /^it ran /, asked);
+});
+
+test("usage is looked at once more when all of it is in: a later request on another model is seen", async () => {
+  const src = readFileSync(path("../../crates/gateway/src/server.rs"), "utf8");
+  const flush = Number(src.match(/^\s*batch_every_ms: ([\d_]+),/m)[1].replaceAll("_", ""));
+  for (const harness of ROUTER_HARNESSES) assert.ok(settleMs(harness) >= 2 * flush, `${harness}: ${settleMs(harness)} ms, the gateway writes every ${flush}`);
+  const did = [];
+  const look = (...models) => async () => (did.push("read"), models);
+  const settle = async () => void did.push("settled");
+  const models = await settledModels(["gpt-6-luna"], look("gpt-6-luna", "gpt-6-sol"), settle);
+  assert.deepEqual(did, ["settled", "read"]);
+  assert.match(checkModel("codex", "gpt-6-luna", { used: models }).wrong, /ran gpt-6-sol/);
+  assert.deepEqual(await settledModels(["gpt-6-luna"], look(), settle), ["gpt-6-luna"], "a second look that fails loses nothing");
+  did.length = 0;
+  assert.deepEqual(await settledModels(null, look("x"), settle), []);
+  assert.deepEqual(did, [], "no usage came: nothing to wait for");
+});
+
 test("every failed try is kept, those before a pass too", () => {
   const ended = (error, outcome) => mark({ mark: "ended", error, outcome });
   assert.deepEqual(failedTries([ended("no account", "failed"), ended("refused", "failed"), { entry: { kind: "message" }, turn: null }, ended(null, "completed")]), ["no account", "refused"]);
@@ -187,6 +240,7 @@ const good = (more = {}) => ({
   crashes: [],
   supervised: { node: { pid: 5, starts: 1, last_exit: null }, gateway: { pid: 6, starts: 1, last_exit: null } },
   hub_exit: { by_itself: false, code: 0, signal: null },
+  gateway_stop: { ok: true, stopped: true },
   leftovers: [],
   isolation: { pass: true, violations: [], truncated: [] },
   ...more,
@@ -210,6 +264,9 @@ test("the verdict passes a clean run of every harness, and fails on anything tha
   fails({ hub_exit: { by_itself: false, code: 101, signal: null } }, /did not stop cleanly: exit 101/);
   fails({ hub_exit: { by_itself: false, code: null, signal: "SIGKILL" } }, /did not stop cleanly: signal SIGKILL/);
   fails({ hub_exit: null }, /never ran/);
+  fails({ gateway_stop: { ok: true, stopped: false } }, /the gateway ended by itself/);
+  fails({ gateway_stop: { ok: false, error: "could not be told to stop" } }, /gateway could not be stopped: could not be told/);
+  fails({ gateway_stop: { ok: true, stopped: false }, crashes: [{ program: "gateway", said: "it exited" }] }, /the gateway crashed/);
   fails({ leftovers: [{ pid: 9, command: "pill-node run" }] }, /left 1 process running/);
   fails({ leftovers: null, process_error: "ps: not there" }, /not known: ps: not there/);
   fails({ isolation: { pass: false, violations: [{}], truncated: [] } }, /1 changes to the real/);
@@ -229,4 +286,15 @@ test("a listing cut short is never a plain pass, and fails where that is asked",
 
 test("fewer harnesses than all may pass, and is said to be incomplete", () => {
   assert.deepEqual(judged({ harnesses: [{ harness: "pi", pass: true }] }, { harnesses: ["pi"] }), { pass: true, complete: false, why: [] });
+});
+
+test("a harness whose turn never started says so, never null", () => {
+  const row = { harness: "pi", install: { ok: true }, turn: null, pass: false, why: null };
+  assert.equal(whyFailed(row), "its turn never started: the run stopped before it");
+  assert.equal(whyFailed({ ...row, why: "pill-node install-harness failed" }), "pill-node install-harness failed");
+  assert.equal(whyFailed(undefined), "it was not run");
+  const { why } = verdict(good({ error: "pill-router did not sync", harnesses: [row] }), { harnesses: ["pi"] });
+  assert.deepEqual(why, ["pill-router did not sync", "pi: its turn never started: the run stopped before it"]);
+  // The summary's own line says it in the same words.
+  assert.ok(readFileSync(path("../release-os-harness-smoke.mjs"), "utf8").includes("`FAIL ${whyFailed(row)}`"));
 });

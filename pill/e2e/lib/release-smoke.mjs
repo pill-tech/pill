@@ -1,6 +1,8 @@
 // The judgements of `release-os-harness-smoke.mjs` that need no hub: its
 // arguments, the model each harness runs, and whether a turn passed.
 
+import { readFileSync } from "node:fs";
+
 /** Every harness the hub ships that pill-router serves (`PILL_ROUTER_SHIPPED`, crates/record/src/reduce/account.rs; a test keeps the two alike). */
 export const ROUTER_HARNESSES = ["claude-code", "codex", "codex-security", "antigravity", "opencode", "pi", "muse"];
 
@@ -120,18 +122,81 @@ export const modelsNoted = (entries) => [...new Set(entries.filter((e) => e.turn
 /** Every try of a thread's turns that failed, in order: the hub tries again after some failures, so one may come before a pass. */
 export const failedTries = (entries) => entries.filter((e) => e.turn?.mark === "ended" && (e.turn.error || (e.turn.outcome && e.turn.outcome !== "completed"))).map((e) => String(e.turn.error || e.turn.outcome).slice(0, 600));
 
-const EFFORTS = "minimal|low|medium|high|xhigh|max";
 /** Antigravity takes the effort in the model's name (`gemini-4-neon` runs as `gemini-4-neon-high`). */
-const EFFORT = new RegExp(`^-(${EFFORTS})$`);
+const EFFORT = /^-(minimal|low|medium|high|xhigh|max)$/;
 const sameNoted = (harness, asked, noted) => noted === asked || (harness === "antigravity" && noted.startsWith(asked) && EFFORT.test(noted.slice(asked.length)));
 
-/** A model's name as the hub's usage keeps it: no date stamp and no effort (`Book::resolve`, crates/hub/src/usage/price.rs). */
-const usageName = (name) =>
-  name
-    .toLowerCase()
+// How the hub names a model in its usage (crates/proto/src/usage.rs,
+// crates/hub/src/usage/price.rs; a test runs the hub's own cases through it).
+export const NAMING = {
+  prefixes: ["anthropic/", "openai/", "models/", "google/", "vertex_ai/", "bedrock/", "openrouter/", "gemini/"],
+  regions: ["us.", "eu.", "apac.", "au.", "jp.", "ca.", "us-gov.", "global."],
+  vendors: ["anthropic.", "openai.", "google.", "meta.", "amazon.", "mistral.", "deepseek."],
+  suffixes: ["-thinking", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-none", "-fast", "-ultra", "-persistent"],
+};
+
+/** `normalise_model`: no routing prefix, `[1m]`, `@`, `-latest` or date; Claude's versions with dashes. */
+function normalised(raw) {
+  let name = raw.trim().toLowerCase();
+  for (const prefix of NAMING.prefixes) if (name.startsWith(prefix)) name = name.slice(prefix.length);
+  name = name
+    .replace(/[[@].*$/s, "")
     .replace(/-latest$/, "")
-    .replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, "")
-    .replace(new RegExp(`-(${EFFORTS})$`), "");
+    .replace(/(?<=.)-(\d{8}|\d{4}-\d{2}-\d{2})$/, "");
+  if (name.startsWith("claude")) name = name.replaceAll(".", "-");
+  return name.replace(/-+$/, "");
+}
+
+/** `canonical`: the provider's own id, whatever router or cloud wrote it. */
+function canonical(raw) {
+  let name = normalised(raw).replaceAll(" ", "-").split("/").at(-1).split(":")[0];
+  const region = NAMING.regions.find((r) => name.startsWith(r) && NAMING.vendors.some((v) => name.startsWith(v, r.length)));
+  if (region) name = name.slice(region.length);
+  const vendor = NAMING.vendors.find((v) => name.startsWith(v));
+  if (vendor) name = name.slice(vendor.length);
+  if (name.startsWith("claude")) name = name.replace(/-v\d+$/, "");
+  return normalised(name);
+}
+
+/** The hub's price book: each model it prices, and the other names it knows one by. */
+const BOOK = (() => {
+  const { models } = JSON.parse(readFileSync(new URL("../../providers/prices.json", import.meta.url), "utf8"));
+  return { ids: new Set(models.map((m) => m.id)), aliases: new Map(models.flatMap((m) => (m.aliases ?? []).map((alias) => [normalised(alias), m.id]))) };
+})();
+const known = (name) => (BOOK.ids.has(name) ? name : BOOK.aliases.get(name));
+
+/**
+ * A model's name as the hub's usage keeps it (`Book::resolve`), but for one
+ * the hub does not price: there it keeps how hard the model thinks and
+ * `-fast` too, which name no other model and are left out here.
+ */
+export function usageName(raw) {
+  const written = normalised(raw).split("(")[0].trim();
+  const name = canonical(written) || written;
+  const found = known(written) ?? known(name);
+  if (found) return found;
+  let bare = name;
+  for (let suffix; (suffix = NAMING.suffixes.find((s) => bare.endsWith(s))); ) {
+    bare = bare.slice(0, -suffix.length);
+    if (known(bare)) return known(bare);
+  }
+  return bare;
+}
+
+/**
+ * How long after a turn's first usage is seen the rest of it may come: the
+ * gateway writes what it took every 500 ms (`batch_every_ms`,
+ * crates/gateway/src/server.rs; a test holds this above it), and the node
+ * may read Antigravity's session file, half written, 30 s before it does again.
+ */
+export const settleMs = (harness) => (harness === "antigravity" ? 31_000 : 1000);
+
+/** The models of a turn's usage, looked at (`read`) once more after `settle()`: the first look may hold its first request alone. None seen first: none. */
+export async function settledModels(first, read, settle) {
+  if (!first?.length) return [];
+  await settle();
+  return [...new Set([...first, ...(await read())])];
+}
 
 /** Where a harness's usage comes from, apart from what Pill asked it to run. */
 export const evidenceOf = (harness) => (harness === "antigravity" ? "the harness's own session file" : "the harness's requests, as the gateway took them");
@@ -175,6 +240,9 @@ export function isolationSaid(isolation) {
   return cut ? `PARTIAL (${cut})` : "PASS";
 }
 
+/** Why a harness did not pass. One whose turn never started has no reason of its own: the run stopped before it. */
+export const whyFailed = (row) => row?.why ?? (!row ? "it was not run" : row.turn ? "its turn did not pass" : "its turn never started: the run stopped before it");
+
 /**
  * The run's verdict from its report: `why` is every reason it fails, `complete`
  * whether it ran every harness there is. A model that could not be verified
@@ -186,12 +254,16 @@ export function verdict(report, { harnesses, strictIsolation = false }) {
   const rows = report.harnesses ?? [];
   for (const harness of harnesses) {
     const row = rows.find((r) => r.harness === harness);
-    if (!row?.pass) why.push(`${harness}: ${row?.why ?? "it was not run"}`);
+    if (!row?.pass) why.push(`${harness}: ${whyFailed(row)}`);
   }
   for (const c of report.crashes ?? []) why.push(`the ${c.program} crashed: ${c.said}`);
   // Its line in the hub's output is the usual evidence; the hub's own count is a second.
   const starts = report.supervised?.node?.starts ?? 1;
   if (starts > 1 && !(report.crashes ?? []).some((c) => c.program === "node")) why.push(`the hub started its node ${starts} times: ${report.supervised.node.last_exit}`);
+  // It outlives its hub, so none there to stop is one that ended by itself; with the hub gone, no line says so.
+  const gateway = report.gateway_stop;
+  if (gateway && !gateway.ok) why.push(`the gateway could not be stopped: ${gateway.error || "no reason given"}`);
+  else if (gateway && !gateway.stopped && !(report.crashes ?? []).some((c) => c.program === "gateway")) why.push("the gateway ended by itself: none was there to stop after the hub");
   const exit = report.hub_exit;
   if (!exit) why.push("the hub never ran");
   else if (exit.by_itself) why.push(`the hub stopped by itself: ${said(exit)}`);
