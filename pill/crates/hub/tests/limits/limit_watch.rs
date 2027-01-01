@@ -3939,9 +3939,19 @@ async fn a_cancelled_probe_rests(name: &str, taken_back: bool) {
 
     // The watch comes to send it again, and lets it go instead.
     let let_go = "it was taken out of the queue, and rests until something new comes for it";
-    no_turn_of(&mut node, &tid, Duration::from_millis(25_000)).await;
+    let gone = |log: &str| log.lines().position(|line| line.contains(&thread) && line.contains(let_go));
+    let until = Instant::now() + Duration::from_secs(25);
+    while gone(&hub.log_text()).is_none() {
+        assert!(Instant::now() < until, "never let go of by the watch: {}", hub.log_tail());
+        no_turn_of(&mut node, &tid, Duration::from_millis(250)).await;
+    }
+    // Several more looks of the watch: it stays at rest, nor is it watched
+    // again, to be sent on later than this waits.
+    no_turn_of(&mut node, &tid, Duration::from_millis(3_000)).await;
     let log = hub.log_text();
-    assert!(log.lines().any(|line| line.contains(&thread) && line.contains(let_go)), "never let go of by the watch: {}", hub.log_tail());
+    let after = log.lines().skip(gone(&log).expect("said before") + 1);
+    let again: Vec<&str> = after.filter(|line| line.contains(&thread) && (line.contains("usage-limit watch") || line.contains("resuming"))).collect();
+    assert!(again.is_empty(), "watched or resumed again once let go: {again:?}");
     let (row, _) = client.thread(&thread);
     assert_eq!((&row["state"], nothing_queued(&row)), (&json!("asleep"), taken_back), "{row}");
 
