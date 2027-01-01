@@ -58,6 +58,17 @@ export function windowAt(opts: { offsets: Float64Array; margin: number; first: n
   return { start, end: Math.max(end, start + 1) };
 }
 
+/**
+ * Where the list's top stands for its rows' heights as known now (`off`), told by a row in view: its place and its top
+ * on screen. Heights just measured are not laid out yet (the spacers still stand for the old ones), so the list's own
+ * top would place the view by heights that are gone, rows away from the one being read. With no row in view, or with the
+ * scroller at its very top (`anchorShift` holds no row there), the list's own top as laid out.
+ */
+export function listTopBy(off: Float64Array, row: { index: number; top: number } | null, laidOut: { listTop: number; scrollTop: number }): number {
+  if (!row || laidOut.scrollTop <= 0 || row.index < 0 || row.index >= off.length - 1) return laidOut.listTop;
+  return row.top - off[row.index]!;
+}
+
 /** What `rows` places stand for in a spacer: their summed heights, less the one gap the spacer itself is followed by. */
 export function spanOf(off: Float64Array, from: number, to: number, gap: number): number {
   if (to <= from) return 0;

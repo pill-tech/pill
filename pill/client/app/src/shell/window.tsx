@@ -10,7 +10,7 @@
 import { For, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { anchorShift, offsetsOf, spanOf, windowAt, windowOf } from "./windowing";
+import { anchorShift, listTopBy, offsetsOf, spanOf, windowAt, windowOf } from "./windowing";
 import { createReflow } from "./spatialTransition";
 
 export { windowOf };
@@ -210,16 +210,19 @@ export function Windowed(props: {
   // read stays where it is on screen. Only what moved inside the list counts: what grows above the list, or the
   // reader's own scroll, is left as it is.
   const peekedAt = () => !!list?.closest(".app[data-swb-peek] > .col");
-  const hold = () => {
+  // `sameTurn`: the anchor was picked in this same turn, so the reader cannot have scrolled since. A scroll other than the
+  // one it was picked at is then the browser's, cut to a list that got shorter: counted from where it was, never twice.
+  const hold = (sameTurn = false) => {
     const a = anchor;
     if (!a || !list || !scroller) return;
     const li = drawnRows().find((x) => keyOf(x) === a.key);
     const lr = list.getBoundingClientRect();
     const now = li ? { index: index().get(a.key) ?? -1, offset: li.getBoundingClientRect().top - lr.top } : null;
-    const d = anchorShift(a, now);
+    const from = sameTurn && now?.index === a.index ? a.scrollTop : scroller.scrollTop;
+    const to = from + anchorShift(a, now);
     // Peeked at under a swipe back, the column is being put back where it was left (`sidebarScroll.ts`), which is not
     // where the last frame before it was hidden read from: that place alone says where it stands.
-    if (d && !peekedAt()) scroller.scrollTop += d;
+    if (Math.abs(to - scroller.scrollTop) >= 0.5 && !peekedAt()) scroller.scrollTop = to;
     // Made up for once: where the row is now is where it is held from, so the next look never makes up for it again.
     if (now) Object.assign(a, { index: now.index, offset: now.offset, scrollTop: scroller.scrollTop });
   };
@@ -297,14 +300,19 @@ export function Windowed(props: {
       stale2 = false;
       if (grew) setVersion((v) => v + 1);
       const view = viewOf();
-      const next = windowAt({ offsets: offsetsOf(props.keys, sizes, est()), margin: margin(), first: Math.min(n, 40), listTop: list.getBoundingClientRect().top, viewTop: view.top, viewHeight: Math.max(1, view.bottom - view.top) });
+      // The row read is picked before the window moves: the rows drawn next are those around it at the heights known now.
+      pick(view);
+      const off = offsetsOf(props.keys, sizes, est());
+      const top = list.getBoundingClientRect().top;
+      const held = anchor && !peekedAt() ? { index: anchor.index, top: top + anchor.offset } : null;
+      const listTop = listTopBy(off, held, { listTop: top, scrollTop: scroller?.scrollTop ?? 0 });
+      const next = windowAt({ offsets: off, margin: margin(), first: Math.min(n, 40), listTop, viewTop: view.top, viewHeight: Math.max(1, view.bottom - view.top) });
       const cur = range();
       const moved = next.start !== cur.start || next.end !== cur.end;
       if (moved) setRange(next);
       if (!grew && !moved) break;
       flush();
-      hold();
-      pick(viewOf());
+      hold(true);
     }
     pick(viewOf());
     reflowNow();

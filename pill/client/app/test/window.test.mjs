@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMorePages, openApp } from "./browser.mjs";
 
-const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift } = await load("shell/windowing");
+const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift, listTopBy } = await load("shell/windowing");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { groupThreads, isStuck, isWaiting, jobWaiters, splitSidebarThreads, splitWaiting, splitWorking, threadMark } = await load("shell/grouping");
 const { editRefusal, stopsRefusal } = await load("shell/refusals");
@@ -77,6 +77,32 @@ test("the row read at the top stays put as rows above it are measured, and only 
   assert.equal(anchorShift({ index: 40, offset: 1360, scrollTop: 900 }, { index: 3, offset: 100 }), 0);
   assert.equal(anchorShift({ index: 40, offset: 1360, scrollTop: 900 }, null), 0);
   assert.equal(anchorShift(null, { index: 40, offset: 1360 }), 0);
+});
+
+test("every height measured again at another width: the window is placed by the row read, not by heights no longer true", () => {
+  // As a list of 102 was laid out narrow, every name on two lines (52 each), row 40 read 6 below the view's top; made
+  // wider, the names fit on one (32): measured, but not laid out yet.
+  const keys = Array.from({ length: 102 }, (_, i) => `k${i}`);
+  const narrow = offsetsOf(keys, new Map(), 52);
+  const wide = offsetsOf(keys, new Map(), 32);
+  const read = { index: 39, top: 6 };
+  const listTop = read.top - narrow[read.index];
+  const view = { offsets: wide, margin: 12, first: 40, viewTop: 0, viewHeight: 798 };
+  // By the list's own top, still that of the old heights, the row read is not even drawn.
+  assert.ok(windowAt({ ...view, listTop }).start > read.index);
+  const by = listTopBy(wide, read, { listTop, scrollTop: 2664 });
+  assert.equal(by + wide[read.index], read.top, "the row read where it is on screen");
+  const w = windowAt({ ...view, listTop: by });
+  assert.ok(w.start <= read.index - 12 && w.end > read.index, `${w.start}-${w.end} around ${read.index}`);
+  // Narrower again, the other way.
+  const back = windowAt({ ...view, offsets: narrow, listTop: listTopBy(narrow, read, { listTop: by, scrollTop: 2000 }) });
+  assert.ok(back.start <= read.index - 12 && back.end > read.index, `${back.start}-${back.end} around ${read.index}`);
+  // Heights laid out as they are known: the list's own top either way.
+  assert.equal(listTopBy(narrow, read, { listTop, scrollTop: 2664 }), listTop);
+  // No row in view, one no longer in the list, or the scroller at its very top: the list's own top.
+  assert.equal(listTopBy(wide, null, { listTop, scrollTop: 2664 }), listTop);
+  assert.equal(listTopBy(wide, { index: 102, top: 6 }, { listTop, scrollTop: 2664 }), listTop);
+  assert.equal(listTopBy(wide, { index: 0, top: 40 }, { listTop: 38, scrollTop: 0 }), 38);
 });
 
 test("threads group by state and snooze alone, in the list's order, snoozed soonest first", () => {
@@ -588,6 +614,24 @@ for (const [width, height] of [
       await stays("the list made narrower", () => app.run(`(__ws.list().style.width = (__ws.list().clientWidth - 90) + 'px', true)`));
       await stays("the list made wider again", () => app.run(`(__ws.list().style.width = '', true)`));
 
+      // The same wherever the list is read and however much its width changes, both ways: the rows above are all taller or
+      // shorter at once, and the window must still be drawn around the row read. Near the end
+      // (0.9) a list that gets shorter also has its scroll cut short by the browser, which must not be made up for twice.
+      const lost = [];
+      for (const frac of [0.15, 0.3, 0.45, 0.6, 0.75, 0.9]) {
+        for (const by of [40, 90, 130]) {
+          await app.run(`(__ws.s().scrollTop = Math.round(__ws.max() * ${frac}), __ws.frames(8))`);
+          for (const to of [`(__ws.list().clientWidth - ${by}) + 'px'`, "''"]) {
+            const was = await app.run(`__ws.read()`);
+            assert.ok(was, `a row drawn in view at ${frac}`);
+            await app.run(`(__ws.list().style.width = ${to}, __ws.frames(8))`);
+            const y = await app.run(`__ws.at(${J(was.id)})`);
+            if (y === null || Math.abs(y - was.y) > 1) lost.push({ frac, by, narrower: to !== "''", pos: was.pos, was: was.y, y });
+          }
+        }
+      }
+      assert.deepEqual(lost, [], `at another width the row read stays put: ${J(lost)}`);
+
       // Real wheels down to the end and back up: every frame's scrollTop goes one way only (no stutter back and forth).
       await app.run(`(__ws.s().scrollTop = __ws.start(), __ws.frames(6))`);
       const at = await app.run(`(() => { const r = __ws.list().getBoundingClientRect(), s = __ws.s().getBoundingClientRect(); return { x: r.left + Math.min(r.width / 2, 60), y: (Math.max(r.top, s.top) + Math.min(r.bottom, s.bottom)) / 2 }; })()`);
@@ -596,13 +640,21 @@ for (const [width, height] of [
         [-1, `__ws.s().scrollTop <= 0`],
       ]) {
         await app.run(`(__ws.log = [], __ws.on = true, true)`);
-        for (let i = 0; i < 120 && !(await app.run(done)); i++) {
-          await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: dir * 120 });
-          await app.run(`__ws.frames(2)`);
-        }
-        await app.run(`__ws.frames(10)`);
-        const log = await app.run(`(__ws.on = false, __ws.log)`);
-        assert.ok(await app.run(done), `wheeled ${dir > 0 ? "down to the end" : "back to the top"}: ${await app.run(`__ws.s().scrollTop`)} of ${max}`);
+        // The demo's agents work on: a thread joining the list as its end is reached puts the end a row further down. So
+        // the end is where the wheel still is a few frames on, looked at in one go with what is asserted of it.
+        let end;
+        let turns = 0;
+        do {
+          for (; turns < 120 && !(await app.run(done)); turns++) {
+            await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: dir * 120 });
+            await app.run(`__ws.frames(2)`);
+          }
+          await app.run(`__ws.frames(10)`);
+          end = await app.run(`({ done: ${done}, top: __ws.s().scrollTop, max: __ws.max(), log: __ws.log })`);
+        } while (!end.done && turns < 120);
+        await app.run(`(__ws.on = false, true)`);
+        const log = end.log;
+        assert.ok(end.done, `wheeled ${dir > 0 ? "down to the end" : "back to the top"}: ${end.top} of ${end.max} after ${turns} turns`);
         const back = log.map((v, i) => (i ? (v - log[i - 1]) * dir : 0)).filter((d) => d < -1);
         assert.deepEqual(back, [], `wheeled ${dir > 0 ? "down" : "up"}: the scroll never went back (${back.length} reversals in ${log.length} frames)`);
         // Wheeled back to the column's top, a phone's list can be under the view again: brought back into it.
