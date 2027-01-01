@@ -19,7 +19,11 @@
 //   So is what an agent's own page drags by `touchmove`: an HTML page in an ask (viz/HtmlView.tsx), a mini-app's card in the
 //   chat (chat/InAppCard.tsx).
 //
-//   CHROME=… node --test test/after-toast-touch-browser.test.mjs      (needs target/release/pill-hub)
+//   On a phone, a real terminal (terminal/touch.ts): dragged, its scrollback follows; held, a word is selected and dragged
+//   on. Its listener is its own, none on the document, and every move may be refused.
+//
+//   CHROME=… node --test test/after-toast-touch-browser.test.mjs      (needs target/release/pill-hub; the terminal's also
+//   the node and the stand-in node, as integrations-live-node.mjs builds them)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +31,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cmd, liveNode, missing, withHubEnv } from "./integrations-live-node.mjs";
+import { activeKey, sees, typeLine } from "./terminal-page.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -490,3 +496,73 @@ for (const [what, o] of Object.entries(PAGES))
       await app.close();
     }
   });
+
+test("a phone: the terminal scrolls and selects by a finger whatever a toast has done", { skip: missing() || false, timeout: 300_000 }, async (t) => {
+  const { app, reload, refusing, toast, untoast, drag } = await withHubEnv({ PILL_HUB_FEATURES: "terminal" }, () => touched(t, 390, 844, { listen: true, webgl: true }));
+  let node;
+  try {
+    node = await liveNode(app);
+    assert.notEqual(cmd(app.hub, "node.remote_commands_configure", { node: node.id, enabled: true })?.ok, false);
+    await reload();
+    await app.run(`(addEventListener("touchcancel", () => (globalThis.__cancels = (globalThis.__cancels ?? 0) + 1), { capture: true, passive: true }), true)`);
+
+    let key = "";
+    const term = (ask) => app.run(`__pillTerminals[${J(key)}].${ask}`);
+    const open = async () => {
+      const [id, session] = key ? key.split("/") : [node.id];
+      await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "terminal", node: id, ...(session ? { session } : {}) })} }), true)`);
+      await app.until(`!!document.querySelector('.tm-view[data-active] .xterm-screen')`, 30_000);
+      for (const end = Date.now() + 20_000; !/\/.+/.test((key = (await activeKey(app)) ?? "")) || !(await app.run(`!!globalThis.__pillTerminals?.[${J(key)}]`)); await sleep(100)) assert.ok(Date.now() < end, "a terminal is open");
+      await typeLine(app, "clear; seq -f 'row %g alpha beta gamma delta epsilon' 1 900");
+      await sees(app, /^row 900 alpha/m);
+      await sleep(700);
+    };
+    const leave = async () => {
+      await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
+      await app.until(`!document.querySelector('.tm-host')`, 10_000);
+      assert.equal(await refusing(), 0, "left, the document has none");
+    };
+    const fingered = async (state) => {
+      assert.equal(await refusing(), 0, `${state}: the terminal asks nothing of the document`);
+      const { x, y, line } = await app.run(`(() => { const r = document.querySelector('.tm-view[data-active] .xterm-screen').getBoundingClientRect(); return { x: r.left + r.width * 0.3, y: r.top + r.height * 0.4, line: r.height / __pillTerminals[${J(key)}].size().rows }; })()`);
+      await app.run(`(globalThis.__cancels = 0, true)`);
+
+      const was = await term("scroll()");
+      assert.equal(was.at, was.end, `${state}: at the prompt`);
+      const scrolled = await (await drag([x, y], [0, 200]))();
+      const now = await term("scroll()");
+      assert.match(scrolled, /^1+$/, `${state}: every move of a scroll may be refused`);
+      assert.ok(was.at - now.at >= Math.floor(150 / line), `${state}: the scrollback follows the finger: ${J({ was, now, line })}`);
+
+      await sleep(900);
+      const selected = await (await drag([x, y], [0, 120], () => sleep(600)))();
+      const { text } = await term("selected()");
+      assert.match(selected, /^1+$/, `${state}: every move of a selection may be refused`);
+      assert.ok(text.split("\n").length >= Math.floor(100 / line), `${state}: a word held is dragged on by the line: ${J(text.slice(0, 300))}`);
+      assert.equal(await app.run(`globalThis.__cancels`), 0, `${state}: the browser takes neither for its own`);
+
+      // A tap lets it go: its two ends sent together, or a slow machine makes a hold of it.
+      await Promise.all([app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: Math.round(x), y: Math.round(y), id: 1 }] }), app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })]);
+      await app.until(`!__pillTerminals[${J(key)}].selected().text`, 3000);
+      await typeLine(app, "");
+      await app.until(`(({ at, end }) => at === end)(__pillTerminals[${J(key)}].scroll())`, 5000);
+    };
+
+    assert.equal(await app.run(HOST_OPEN), false, "no toast has shown");
+    await open();
+    await fingered("no toast yet");
+    await toast(false);
+    await fingered("a toast came and went over it");
+    await leave();
+    await open();
+    await fingered("a toast came and went before it");
+    await toast(true);
+    await fingered("a toast is still up");
+    await untoast();
+    await fingered("that one is gone too");
+    await leave();
+  } finally {
+    await app.close();
+    await node?.stop();
+  }
+});
