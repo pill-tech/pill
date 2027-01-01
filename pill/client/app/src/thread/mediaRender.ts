@@ -321,15 +321,17 @@ const RAW_ID = /\b[a-z]{2,5}_[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
 /**
  * An address of any scheme (`https://…`, `wss://…`, `s3://…`), said as `a link` on a screen: a provider's output link is
- * long and may be signed. Its code marks go with it; a bracket, quote or full stop after it is the sentence's.
+ * long and may be signed. Its slashes may be escaped, as JSON writes them (`https:\/\/…`). Its code marks go with it; a
+ * bracket, quote or full stop after it is the sentence's.
  */
-const LINKISH = /(`?)[a-z][a-z0-9+.-]{0,31}:\/\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
+const LINKISH = /(`?)[a-z][a-z0-9+.-]{0,31}:\\*\/\\*\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
 /**
  * An address with no scheme that carries a query or a fragment of named values (`storage.googleapis.com/b/o?sig=…`,
  * `bucket/out.png?token=…`), a link too: whatever the values are called, one may be its signature. A bare host
- * (`api.replicate.com`) is not, and a path on a machine, or a word inside one, is PATHISH's.
+ * (`api.replicate.com`) is not, and a path on a machine, or a word inside one, is PATHISH's. Past its first slash,
+ * escaped or not (`\/`), a bracket is the path's (`cdn.example.com/a(1).mp4?sig=…`); before it, the sentence's.
  */
-const QUERYISH = /(`?)(?<![\w.]|[/\\][^\s"'`(),;=]*)(?=[^\s"'`()<>?#,;=\\]*[./])[\w[][^\s"'`()<>?#,;=\\]*[?#][^\s=]*=(?:\S*[^\s)\].,;:!?"'`}>])?\1/gi;
+const QUERYISH = /(`?)(?<![\w.]|[/\\][^\s"'`(),;=]*)(?=[^\s"'`()<>?#,;=\\]*\\*[./])[\w[][^\s"'`()<>?#,;=\\/]*(?:\\*\/(?:[^\s"'`<>?#,;=\\]|\\+\/)*)?[?#][^\s=]*=(?:\S*[^\s)\].,;:!?"'`}>])?\1/gi;
 /** A path on a machine (`/Users/…`, `~/…`, `./…`, `C:\\…`), said as `a file` on a screen. */
 const PATHISH = /(^|[\s("'`=])((?:~|\.{1,2})?\/[^\s,;)"'`]+|[A-Za-z]:\\[^\s,;)"'`]+)/g;
 /** A provider's version hash (Replicate's 64 hex, a git sha): never said. */

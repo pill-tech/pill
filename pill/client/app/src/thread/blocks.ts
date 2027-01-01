@@ -50,6 +50,12 @@ export function filesOf(kept: unknown, recovered: SentFile[]): SentFile[] {
  * A script's steps past those its entry keeps, for what a thread reads again as its calls return (`settledWrites`,
  * `settledRenders`). Which tool each was is not said, only every tool the script called (`tools`). A step is counted as
  * it starts, so while the script runs all but the newest are taken as `settled`; its own return counts one more.
+ *
+ * The node names the first 32 different tools (`CODE_MODE_TOOLS_KEPT`), so one a script first calls after 32 others is
+ * not in `tools`: what it wrote is read as the turn ends, or at the thread's next timed read. The cap stays so. To keep
+ * such a name past it the node would need its own copy of what the app reads again for (`WRITE_TOOL`, `RENDER_TOOL`),
+ * to go stale apart from it, and no cap would put every name on each piece the entry is said again in, for a script of
+ * more than 32 different tools.
  */
 export interface StepsPast {
   tools: readonly string[];

@@ -29,6 +29,7 @@ import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import { glyphFor, previewable } from "../deliverables/library";
 import { keepRecords } from "./deliverablePlacement";
+import { spacedReads } from "./spacedReads";
 import { threadCache } from "./threadCache";
 import { afterPaint } from "../kit/afterPaint";
 import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInNewWindow, takePopoutClick } from "../shell/popout";
@@ -199,7 +200,8 @@ const threadFiles = threadCache<ThreadFiles>();
  * A thread's files, read as it opens, as the link comes back, every REREAD_MS while the page is seen (no timer runs
  * while it is hidden; shown again, they are read at once), and whenever `settle` moves (a turn ends, a call that writes
  * a file returns): kept as the same list while nothing in it changed. With no thread nothing is read, and no timer or
- * listener is kept. `seed`: the list as another page of the same thread last read it, drawn until this one's own read
+ * listener is kept. What `settle` moves is read at most once a second and one read at a time (`spacedReads`), the last move
+ * always, so a script's quick steps neither hold its cards back nor ask the hub at each. `seed`: the list as another page of the same thread last read it, drawn until this one's own read
  * lands; else the list this page last read of the thread (`threadFiles`). `of`: the thread the list is of, null until it
  * has one; `readOf`: the thread read here, so a file missing from the list is known to be none of its. `parked`: the thread's pane is kept out of sight: nothing is read and no timer runs, and back on screen the
  * list is read again. What a pane reads as it comes on screen waits for its first frame (`afterPaint`).
@@ -237,6 +239,8 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       // A hub with no deliverables yet, or none to see: no cards.
     }
   };
+  const spaced = spacedReads(read);
+  onCleanup(spaced.clear);
   // A memo: an effect never compares, and one thread turned into another keeps the timer it has.
   const reads = createMemo(() => thread() !== null && !parked());
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -245,7 +249,7 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       clearInterval(timer);
       timer = undefined;
-    } else if (timer === undefined && untrack(reads)) timer = setInterval(() => void read(), REREAD_MS);
+    } else if (timer === undefined && untrack(reads)) timer = setInterval(spaced.now, REREAD_MS);
   };
   createEffect(
     () => [thread(), link()] as const,
@@ -259,16 +263,19 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       // A web view may say `visibilitychange` late or never (sync client `resumed`): a line that opens also starts the
       // reread, where there is a thread to read.
       if (id) follow();
-      if (was) return void read();
-      return afterPaint(() => void read());
+      if (was) return void spaced.now();
+      return afterPaint(spaced.now);
     },
   );
   createEffect(settle, (_, was) => {
-    if (was !== undefined && !untrack(parked)) void read();
+    if (was !== undefined && !untrack(parked)) spaced.soon();
   });
-  createEffect(createMemo(parked), (away, was) => (was === true && !away ? afterPaint(() => void read()) : undefined));
+  createEffect(createMemo(parked), (away, was) => {
+    if (away) return void spaced.clear();
+    return was === true ? afterPaint(spaced.now) : undefined;
+  });
   const seen = () => {
-    if (timer === undefined && document.visibilityState !== "hidden") void read();
+    if (timer === undefined && document.visibilityState !== "hidden") spaced.now();
     follow();
   };
   createEffect(reads, (on) => {

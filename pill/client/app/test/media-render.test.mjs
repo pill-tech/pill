@@ -134,6 +134,13 @@ describe("errors and refusals, said plainly", () => {
       ["failed to fetch `gs://s3cr3t/key.png`.", "Failed to fetch a link"],
       ["Output not registered · s3://s3cr3t/key timed out", "Output not registered · a link timed out"],
       ["clip 3 is at cdn.example.com/3.mp4?token=s3cr3t · Output not registered · no such file", "Clip 3 is at a link · Output not registered · no such file"],
+      // Brackets in its path, or its slashes escaped as JSON writes them (#105424).
+      ["Output not registered · cdn.example.com/a(1).mp4?sig=s3cr3t timed out", "Output not registered · a link timed out"],
+      [String.raw`Output not registered · https:\/\/cdn.example.com\/a.mp4?sig=s3cr3t timed out`, "Output not registered · a link timed out"],
+      ["timeout fetching cdn.example.com/a(1).mp4?sig=s3cr3t", "Timeout fetching a link"],
+      [String.raw`timeout fetching https:\/\/cdn.example.com\/a.mp4?sig=s3cr3t`, "Timeout fetching a link"],
+      ["cdn.example.com/a(1).mp4?sig=s3cr3t timed out after 30s", "Timed out · not retried"],
+      [String.raw`https:\/\/cdn.example.com\/a.mp4?sig=s3cr3t timed out after 30s`, "Timed out · not retried"],
     ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
     for (const [text, said] of [
       ["GET (storage.googleapis.com/b/o?X-Goog-Signature=s3cr3t&x=a,b), then stopped", "GET (a link), then stopped"],
@@ -146,12 +153,21 @@ describe("errors and refusals, said plainly", () => {
       ["at example.com?sig=s3cr3t", "at a link"],
       ["at example.com/cb#access_token=s3cr3t", "at a link"],
       ["下载storage.googleapis.com/b/o?sig=s3cr3t 失败", "下载a link 失败"],
+      // Brackets in its path are the address's; those around it, the sentence's (#105424).
+      ["at cdn.example.com/a(1).mp4?sig=s3cr3t", "at a link"],
+      ["GET (cdn.example.com/a(1)/b[2].mp4?x=1&sig=s3cr3t), then stopped", "GET (a link), then stopped"],
+      ["at cdn.example.com/a((1)b.mp4?sig=s3cr3t!", "at a link!"],
+      ["GET(cdn.example.com/b?sig=s3cr3t)", "GET(a link)"],
+      // Its slashes escaped, as JSON writes them, with a scheme or none.
+      [String.raw`{"url":"https:\/\/cdn.example.com\/a(1).mp4?sig=s3cr3t"}`, `{"url":"a link"}`],
+      [String.raw`at https:\\/\\/cdn.example.com\\/a.mp4?sig=s3cr3t gone`, "at a link gone"],
+      [String.raw`at cdn.example.com\/a.mp4?sig=s3cr3t gone`, "at a link gone"],
       // A path on a machine is a file still, whatever follows it.
       ["/srv/a.b/out.png?sig=s3cr3t gone", "a file gone"],
       ["~/renders/my.out/a.png?sig=s3cr3t gone", "a file gone"],
       ["C:\\renders\\a.png?sig=s3cr3t gone", "a file gone"],
       // Nothing to hide: as it was.
-      ...["api.replicate.com", "localhost:9000 refused", "api.replicate.com/v1 timed out after 30s", "invalid --timeout=30 value", "Is it ready? width=4096", "ratio 16:9, seed=4.5", "Which one? a/b"].map((t) => [t, t]),
+      ...["api.replicate.com", "localhost:9000 refused", "api.replicate.com/v1 timed out after 30s", "invalid --timeout=30 value", "Is it ready? width=4096", "ratio 16:9, seed=4.5", "Which one? a/b", "and/or? a=b", "and/or (maybe)? a=b", "gen4_turbo (v1.2) a=b", "black-forest-labs/flux-1.1-pro (fast) timed out"].map((t) => [t, t]),
     ]) assert.equal(M.scrubPaths(text), said, text);
     assert.equal(M.stateChip({ state: "failed" }).word, "Failed");
     // Pill's names taken out leave no doubled spaces, empty brackets or a dangling mid-dot.
@@ -572,6 +588,62 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     } finally {
       dispose();
     }
+  });
+
+  test("a script's quick steps read its renders once a second at most, each answer drawn, and the last step always", async (t) => {
+    const h = await onHub([FEAT]);
+    // Each read is two asks; what a read asked is answered as the test says.
+    const held = [];
+    h.hub.answer = (_, args) => (args.active_only ? { renders: [] } : new Promise((ok) => held.push(ok)));
+    const land = async (label) => (held.shift()({ renders: [job({ label, state: "succeeded" })] }), await settled());
+    const [moves, setMoves] = createSignal(0, { ownedWrite: true });
+    const step = async () => (setMoves((n) => n + 1), await settled());
+    const reads = () => h.reads.length / 2;
+    let r;
+    const dispose = createRoot((d) => ((r = h.C.useThreadRenders(() => "thr_burst", moves)), d));
+    try {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await settled();
+      await land("open");
+      await step();
+      assert.equal(reads(), 2, "the first step is read at once");
+      for (let i = 0; i < 8; i++) (await step(), t.mock.timers.tick(200), await settled());
+      assert.equal(reads(), 2, "the steps after it wait for its answer, however long it takes");
+      await land("first");
+      assert.equal(r.list()[0].label, "first", "which is drawn while the steps go on");
+      assert.equal(reads(), 3, "then one read for all of them");
+      await step();
+      await land("second");
+      assert.equal(r.list()[0].label, "second");
+      assert.equal(reads(), 3, "the last step waits out the second");
+      t.mock.timers.tick(1000);
+      await settled();
+      assert.equal(reads(), 4, "and is read");
+      await land("last");
+      assert.equal(r.list()[0].label, "last");
+      t.mock.timers.tick(60_000);
+      await settled();
+      assert.equal(reads(), 4, "nothing more once the steps stop");
+      await step();
+      await step();
+      r.refresh();
+      await settled();
+      assert.equal(reads(), 6, "a press reads at once, the step that waited in it");
+      held.shift();
+      await land("pressed");
+      t.mock.timers.tick(60_000);
+      await settled();
+      assert.deepEqual([reads(), r.list()[0].label], [6, "pressed"]);
+      await step();
+      await step();
+      assert.equal(reads(), 7);
+    } finally {
+      dispose();
+    }
+    await land("closed");
+    t.mock.timers.tick(60_000);
+    await settled();
+    assert.equal(reads(), 7, "nothing waits once the thread closed");
   });
 
   test("a read under way as the hub takes it back never lands, and its poll stops", async (t) => {

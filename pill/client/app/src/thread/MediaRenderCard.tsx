@@ -39,6 +39,7 @@ import {
   warningsOf,
 } from "./mediaRender";
 import type { MediaRenderJob, Planned } from "./mediaRender";
+import { spacedReads } from "./spacedReads";
 import { threadCache } from "./threadCache";
 import { afterPaint } from "../kit/afterPaint";
 import { t } from "../i18n/t";
@@ -51,7 +52,8 @@ const threadRenders = threadCache<readonly MediaRenderJob[]>();
 /**
  * A thread's renders, oldest first: read as the thread opens and as the line comes back, while one is under way every
  * 2s at first and backed off to 30s while nothing in them moves or a read fails (only while the page is seen), when the
- * page is seen again, and whenever `settle` moves. Two reads each time: the newest `READ_MOST`, and every render still
+ * page is seen again, and whenever `settle` moves (at most once a second and one at a time, the last move always:
+ * `spacedReads`). Two reads each time: the newest `READ_MOST`, and every render still
  * under way or waiting on the member, so a pre-flight never drops out of the newest page.
  *
  * Only while the hub shows renders (`feat:media_renders`, `useMediaRenders`): without it nothing is read and the list is
@@ -77,16 +79,19 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
     clearTimeout(timer);
     const ms = nextReadIn(renders, wait);
     if (ms === null || gone || untrack(parked)) return;
-    timer = setTimeout(() => (seen() ? void readNow() : undefined), ms);
+    timer = setTimeout(() => (seen() ? spaced.now() : undefined), ms);
   };
   /** Nothing waits, no answer under way lands, and nothing is shown. */
   const stop = () => {
     clearTimeout(timer);
+    spaced.clear();
     asked++;
     if (untrack(list).length) setList([]);
   };
   const readNow = async () => {
     if (!untrack(enabled)) return stop();
+    // The next poll waits from this read's answer: one due sooner would drop it.
+    clearTimeout(timer);
     const id = untrack(thread);
     const n = ++asked;
     try {
@@ -109,11 +114,12 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
       schedule(untrack(list));
     }
   };
+  const spaced = spacedReads(readNow);
   /** Read now, and soon again: a press or a switch moves something. */
   const fresh = () => {
     if (untrack(parked)) return;
     wait = POLL_MS;
-    void readNow();
+    spaced.now();
   };
   createEffect(
     () => [thread(), link(), enabled()] as const,
@@ -124,16 +130,22 @@ export function useThreadRenders(thread: () => string, settle: () => unknown, pa
     },
   );
   createEffect(settle, (_, was) => {
-    if (was !== undefined) fresh();
+    if (was === undefined || untrack(parked)) return;
+    wait = POLL_MS;
+    spaced.soon();
   });
   createEffect(createMemo(parked), (away, was) => {
-    if (away) return void clearTimeout(timer);
+    if (away) {
+      spaced.clear();
+      return void clearTimeout(timer);
+    }
     return was === true ? afterPaint(fresh) : undefined;
   });
   const onSeen = () => void (seen() && fresh());
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onSeen);
   onCleanup(() => {
     gone = true;
+    spaced.clear();
     clearTimeout(timer);
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onSeen);
   });

@@ -27,7 +27,7 @@ const { useThreadDeliverables } = await load("thread/DeliverableCard", {
   "../sync": "const link = () => globalThis.__dlcTidLink();",
   "../route": "const go = () => {}, phone = () => false, place = () => ({ project: null });",
   "../deliverables/hubBridge":
-    "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), Promise.resolve({ deliverables: globalThis.__dlcTidFiles ?? [{ id: `dlv-${args.thread}` }], more: false })), notifyDeliverableChanged = (id) => void globalThis.__dlcTidSaid.push(id), getDeliverable = () => Promise.reject(new Error(\"none\"));",
+    "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), globalThis.__dlcTidAnswer?.() ?? Promise.resolve({ deliverables: globalThis.__dlcTidFiles ?? [{ id: `dlv-${args.thread}` }], more: false })), notifyDeliverableChanged = (id) => void globalThis.__dlcTidSaid.push(id), getDeliverable = () => Promise.reject(new Error(\"none\"));",
   "../deliverables/DeliverableView": "const DeliverableView = () => null;",
   "../deliverables/viewport": "const useNearViewport = () => () => true;",
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
@@ -44,7 +44,11 @@ const { useThreadDeliverables } = await load("thread/DeliverableCard", {
 const GOOD = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const OTHER = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const REREAD_MS = 20_000;
-const tick = () => new Promise((r) => setTimeout(r, 0));
+/** The least time between two reads a settle asks for (`spacedReads.ts`). */
+const GAP_MS = 1_000;
+// The real one, whatever a test mocks.
+const wait = setTimeout;
+const tick = () => new Promise((r) => wait(r, 0));
 async function settle(n = 4) {
   for (let i = 0; i < n; i++) {
     solid.flush();
@@ -341,6 +345,7 @@ test("a promoted working asset, new to the list, says its parent changed once; a
   const file = (id, more = {}) => ({ id, rev: 1, revision_count: 1, ...more });
   const film = file("del_film");
   const stem = file("del_stem", { parent_deliverable: "del_film" });
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   try {
     said.length = 0;
     globalThis.__dlcTidFiles = [film, stem];
@@ -357,16 +362,90 @@ test("a promoted working asset, new to the list, says its parent changed once; a
     m.settleMoved();
     await settle();
     assert.deepEqual(said, ["del_film"], "its parent, once for both; a new file with none says nothing");
+    mock.timers.tick(GAP_MS);
+    calls.length = 0;
     m.settleMoved();
     await settle();
+    assert.equal(calls.length, 1, "read again");
     assert.deepEqual(said, ["del_film"], "and not again");
     globalThis.__dlcTidFiles = [film, stem, file("del_raw", { parent_deliverable: "del_other", role: "working_asset" })];
+    mock.timers.tick(GAP_MS);
     m.settleMoved();
     await settle();
+    assert.equal(calls.length, 2, "and again");
     assert.deepEqual(said, ["del_film"], "a working asset still one is not promoted");
     m.dispose();
   } finally {
+    mock.timers.reset();
     delete globalThis.__dlcTidFiles;
+  }
+});
+
+test("a script's quick steps read its files once a second at most, each answer drawn, and the last step always (#105424)", async () => {
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  // The hub answers a read 400 ms after it is asked, with a file for every step there was by then.
+  let steps = 0;
+  const [moved, setMoved] = solid.createSignal(0, { ownedWrite: true });
+  const [away, setAway] = solid.createSignal(false, { ownedWrite: true });
+  const step = () => (steps++, setMoved(steps));
+  const after = async (ms) => (mock.timers.tick(ms), await settle());
+  globalThis.__dlcTidAnswer = () => {
+    const deliverables = Array.from({ length: steps }, (_, i) => ({ id: `dlv-${i}`, rev: 1 }));
+    return new Promise((ok) => setTimeout(ok, 400, { deliverables, more: false }));
+  };
+  try {
+    calls.length = 0;
+    let files;
+    const dispose = solid.createRoot((d) => ((files = useThreadDeliverables(() => "thr_01ARZ3NDEKTSV4RRFFQ69G5FB2", () => moved(), undefined, away)), d));
+    await settle();
+    await after(400);
+    assert.equal(calls.length, 1, "on open");
+    step();
+    await settle();
+    assert.equal(calls.length, 2, "the first step is read at once");
+    // 5 s of a step every 100 ms, none of them a pause the old reads could land in.
+    const drawn = new Set();
+    for (let i = 0; i < 50; i++) {
+      await after(100);
+      drawn.add(files.list().length);
+      step();
+      await settle();
+    }
+    assert.ok(calls.length >= 6 && calls.length <= 8, `once a second, not once a step: ${calls.length}`);
+    assert.ok(drawn.size >= 5, `its files are drawn as it goes: ${[...drawn]}`);
+    await after(1_000);
+    await after(400);
+    assert.equal(files.list().length, steps, "the last step's file is there");
+    const all = calls.length;
+    await after(5_000);
+    assert.equal(calls.length, all, "nothing more once the steps stop");
+
+    // Out of sight with a step waiting: it is not read until the pane is back, and once then.
+    step();
+    await settle();
+    await after(400);
+    step();
+    await settle();
+    assert.equal(calls.length, all + 1, "one read, and one that waits");
+    setAway(true);
+    await settle();
+    await after(5_000);
+    assert.equal(calls.length, all + 1, "nothing out of sight");
+    setAway(false);
+    await settle();
+    await after(5_000);
+    assert.deepEqual([calls.length, files.list().length], [all + 2, steps], "read once as it is back");
+
+    step();
+    await settle();
+    step();
+    await settle();
+    dispose();
+    await after(5_000);
+    assert.equal(calls.length, all + 3, "nothing waits once the thread closed");
+  } finally {
+    mock.timers.reset();
+    delete globalThis.__dlcTidAnswer;
   }
 });
 
