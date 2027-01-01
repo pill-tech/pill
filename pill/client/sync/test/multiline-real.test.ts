@@ -110,7 +110,8 @@ test("ways added mid-session take the open line on, a way to the local network g
     // Pinned to this hub, dialling another: refused before the token goes there, and stopped until the person decides.
     const wrong = await startLocal({ url: other.url, token, routes: [], hubKey: key, ...quick, multi: { pageSecure: false } });
     try {
-      await wrong.pill.until((st) => st.hubKeyChanged?.said === otherKey);
+      // The change is said first, then the line stops.
+      await wrong.pill.until((st) => st.hubKeyChanged?.said === otherKey && st.line === "stopped");
       const changed = wrong.pill.status.hubKeyChanged!;
       assert.equal(changed.key, "hub_key");
       assert.equal(changed.pinned, key);

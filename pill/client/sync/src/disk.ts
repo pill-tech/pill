@@ -68,8 +68,9 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 /**
  * The names of arguments whose value is a secret (as the record's own list, `SECRET_FIELDS`). A command carrying one
  * is sent from memory and never kept on the device: a tab closed before it was answered loses it, and the member
- * pastes it again. Two are not in the record's list: `verify_token` (`integration.owner_step`: a token checked against
- * its vault) and `host_proof` (`integration.extension_pair`: the token of the machine this app is on).
+ * pastes it again. Six are not in the record's list: the Vault password's `settings_token`, `recovery_key`,
+ * `current_password` and `new_password`, `verify_token` (`integration.owner_step`: a token checked against its vault)
+ * and `host_proof` (`integration.extension_pair`: the token of the machine this app is on).
  */
 export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password", "verify_token", "host_proof"];
 
@@ -260,6 +261,20 @@ export function givesSecret(value: unknown): boolean {
   return v.kind === "given" && (set("secret") || set("saved"));
 }
 
+/** The keys a hub is known by, as pinned: its own (`hpk_…`), and the one it proves itself with end to end. Null: not known yet. */
+export interface HubKeys {
+  hub: string | null;
+  e2e: string | null;
+}
+
+/** The keys as the device kept them, or none for what is not in that shape: then nothing says which hub it was. */
+export function hubKeysOf(kept: unknown): HubKeys | undefined {
+  if (!kept || typeof kept !== "object") return undefined;
+  const { hub, e2e } = kept as Record<string, unknown>;
+  const key = (k: unknown): k is string | null => k === null || typeof k === "string";
+  return key(hub) && key(e2e) ? { hub, e2e } : undefined;
+}
+
 export interface Waiting {
   /** Its order of making. */
   n: number;
@@ -268,6 +283,8 @@ export interface Waiting {
   args: Json;
   expect?: Array<{ row: { kind: string; id: string }; rev: number }>;
   made: number;
+  /** The hub it was made for: one that carries a secret goes to no other. Left out by a version from before this was kept. */
+  madeFor?: HubKeys;
 }
 
 /** What the first read gives. */

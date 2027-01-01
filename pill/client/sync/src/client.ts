@@ -831,6 +831,8 @@ export class Pill {
       case "status": {
         const was = this.status;
         this.status = message.status;
+        // Typed for the hub paired with: not kept for the one the person may trust in its place.
+        if (message.status.hubKeyChanged) for (const watched of this.terminalsWatched.values()) this.refuseHeldInput(watched, TERMINAL_INPUT_ANOTHER_HUB);
         if (this.shownOwed && message.status.ready) this.sayShown();
         for (const fn of [...this.statusWaiters]) fn(message.status);
         // The line's own edges, as they come: what was asked of a line that went is asked again of the new one even
@@ -1533,10 +1535,12 @@ export class Pill {
    * from 1 by `viewerId` (one per screen, for as long as it types into this terminal; a screen that numbers again from
    * 1 takes a new `viewerId`), so sending it again never writes it twice. Taken in the order sent. While the terminal
    * is being watched again (the line or its node came back) it waits, `TERMINAL_INPUT_HELD_MOST` inputs and
-   * `TERMINAL_INPUT_HELD_BYTES` at most, and goes in order, under its own numbers, once it is: it resolves then. Input
+   * `TERMINAL_INPUT_HELD_BYTES` at most, and goes in order, under its own numbers, once it is: it resolves then. None
+   * waits past a change of the hub's key (`status.hubKeyChanged`): it is refused, and never typed to another hub. Input
    * its node does not write is said as an `input_refused` event.
    */
   terminalInput(req: { node: string; terminalId: string; viewerId: string; seq: number; dataB64: string }): Promise<void> {
+    if (this.status.hubKeyChanged) return Promise.reject(new Error(TERMINAL_INPUT_ANOTHER_HUB));
     const watched = this.terminalsWatched.get(terminalKey(req.node, req.terminalId));
     const input = { viewerId: req.viewerId, seq: req.seq, dataB64: req.dataB64 };
     if (watched && (watched.subscribing || watched.held.length > 0)) return this.holdTerminalInput(watched, input);
@@ -1563,6 +1567,8 @@ export class Pill {
 
   /** Input that waits for its terminal to be watched again, in order of its viewer's numbers. */
   private holdTerminalInput(watched: TerminalWatched, input: { viewerId: string; seq: number; dataB64: string }): Promise<void> {
+    // What was on its way when the key changed fails after the page is told of it, so clearing what is held is not enough.
+    if (this.status.hubKeyChanged) return Promise.reject(new Error(TERMINAL_INPUT_ANOTHER_HUB));
     if (watched.held.length >= TERMINAL_INPUT_HELD_MOST || watched.heldBytes + input.dataB64.length > TERMINAL_INPUT_HELD_BYTES) {
       return Promise.reject(new Error(TERMINAL_INPUT_HELD_FULL));
     }
@@ -1589,6 +1595,11 @@ export class Pill {
     if (watched.timer !== undefined) clearTimeout(watched.timer);
     delete watched.timer;
     watched.attempt++;
+    this.refuseHeldInput(watched, reason);
+  }
+
+  /** The input that waits for a terminal is refused with `reason`, and goes nowhere. */
+  private refuseHeldInput(watched: TerminalWatched, reason: string) {
     const held = watched.held.splice(0);
     watched.heldBytes = 0;
     for (const input of held) input.reject(new Error(reason));
@@ -1685,10 +1696,14 @@ export class Pill {
     return Math.round(wait);
   }
 
-  /** Watches a terminal again from the last `seq` it was sent (from the start while it resets), `after` ms from now. */
+  /**
+   * Watches a terminal again from the last `seq` it was sent (from the start while it resets), `after` ms from now. Not
+   * while the hub's key changed: the line that opens once it is trusted asks for them all (`resubscribeTerminals`).
+   */
   private resubscribe(watched: TerminalWatched, after: number) {
     if (watched.timer !== undefined) clearTimeout(watched.timer);
     delete watched.timer;
+    if (this.status.hubKeyChanged) return;
     const again = () => {
       delete watched.timer;
       if (this.terminalsWatched.get(terminalKey(watched.node, watched.terminalId)) !== watched) return;
@@ -2692,6 +2707,8 @@ export const TERMINAL_INPUT_HELD_MOST = 64;
 export const TERMINAL_INPUT_HELD_BYTES = 64 * 1024;
 /** Why input was refused here: more was typed while its terminal was watched again than waits. */
 export const TERMINAL_INPUT_HELD_FULL = "Too much was typed while this terminal reconnects";
+/** Why input was refused here: the hub's key changed before it went, so it was typed for another hub. */
+export const TERMINAL_INPUT_ANOTHER_HUB = "The hub that answered is not the one this was typed for, so it was not sent";
 /** The wait before a lagged terminal is asked for again: doubling from the first to the most. */
 const TERMINAL_LAG_RETRY_FIRST_MS = 250;
 const TERMINAL_LAG_RETRY_MOST_MS = 5_000;

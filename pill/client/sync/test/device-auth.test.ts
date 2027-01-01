@@ -9,13 +9,17 @@ import { WEB_TOKEN_HARDENING, askSession, dropKeys, dropKeysBut, newDeviceKey, o
 import type { DeviceAuth, KeyRecord, SessionAnswer } from "../src/browserKeys.js";
 import { Credentials, authOf } from "../src/deviceAuth.js";
 import type { AuthReach } from "../src/deviceAuth.js";
-import type { Pill } from "../src/client.js";
+import { Pill } from "../src/client.js";
+import type { Port } from "../src/client.js";
 import { IdbDisk } from "../src/disk.js";
-import type { Waiting } from "../src/disk.js";
+import type { HubKeys, Waiting } from "../src/disk.js";
+import { TERMINAL_INPUT_ANOTHER_HUB } from "../src/index.js";
+import { Engine } from "../src/engine.js";
 import type { Locks } from "../src/engine.js";
 import { VERSION } from "../src/frames.js";
 import type { Cmd, Get } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
+import type { ToPage, ToWorker } from "../src/protocol.js";
 import { directRoute } from "../src/routes.js";
 import { until } from "./hub.js";
 import { sleep } from "./util.js";
@@ -35,6 +39,7 @@ interface HubDoes {
   revoked?: boolean;
   /** The hub's key its welcomes say, and what else it offers. */
   hubKey?: string;
+  e2eKey?: string;
   features?: string[];
   /** Its welcomes wait for `hub.welcome()`. */
   hold?: boolean;
@@ -44,7 +49,7 @@ interface HubDoes {
 }
 
 function fakeHub(does: HubDoes) {
-  const hub = { said: [] as Said[], /** The address each was said to. */ to: [] as string[], dials: 0, welcomes: 0, welcome: null as null | (() => void), open: null as null | { push(body: object): void; close(code: number, reason: string): void } };
+  const hub = { said: [] as Said[], /** The address each was said to. */ to: [] as string[], dials: 0, welcomes: 0, welcome: null as null | (() => void), open: null as null | { push(body: object): void; /** Heard before this returns. */ now(body: object): void; close(code: number, reason: string): void } };
   const frame = (body: object) => {
     const json = new TextEncoder().encode(JSON.stringify(body));
     const out = new Uint8Array(json.length + 2);
@@ -65,7 +70,7 @@ function fakeHub(does: HubDoes) {
       setTimeout(() => {
         if (does.shut?.has(url)) return this.close(1006, "shut");
         this.readyState = 1;
-        hub.open = { push: (body) => this.say(body), close: (code, reason) => this.close(code, reason) };
+        hub.open = { push: (body) => this.say(body), now: (body) => this.onmessage?.({ data: frame(body) }), close: (code, reason) => this.close(code, reason) };
         this.onopen?.();
       }, 0);
     }
@@ -101,7 +106,7 @@ function fakeHub(does: HubDoes) {
       const welcome = () => {
         hub.welcomes++;
         const hubKey = does.others?.[this.url] ?? does.hubKey;
-        this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION, features: ["feat:web_token_hardening", ...(does.features ?? [])], device: DEVICE, ...(hubKey ? { hub_key: hubKey } : {}) });
+        this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION, features: ["feat:web_token_hardening", ...(does.features ?? [])], device: DEVICE, ...(hubKey ? { hub_key: hubKey } : {}), ...(does.e2eKey ? { hub_e2e_key: does.e2eKey } : {}) });
       };
       if (does.hold) hub.welcome = welcome;
       else welcome();
@@ -588,22 +593,34 @@ for (const [ways, more] of [["the one way known", {}], ["the paired way of sever
   });
 }
 
+/** A command as a page left it on the device: one that carries `key`, a secret no list names, or none. */
+const left = (n: number, slug: string, madeFor: HubKeys | null, key?: string, made = Date.now()): Waiting => ({
+  n, id: `left-${slug}`, name: key ? "routine.create" : "wiki.write", args: key ? { slug, steps: [{ headers: { "X-Key": key } }] } : { slug }, made, ...(madeFor ? { madeFor } : {}),
+});
+const slugsOf = (hub: { said: Said[] }, from = 0) => hub.said.slice(from).filter((f) => f.t === "cmd").map((f) => (f.args as { slug: string }).slug);
+const FIRST_HUB: HubKeys = { hub: HUB, e2e: null };
+const TRUSTED: HubKeys = { hub: OTHER_HUB, e2e: null };
+const HOUR = 3_600_000;
+/** Another tab writes until `gone`. */
+function otherTab() {
+  const tab = { gone: () => {} };
+  const locks: Locks = {
+    async request(_name, options, fn) {
+      if (options.ifAvailable) return fn(null);
+      await new Promise<void>((resolve) => (tab.gone = resolve));
+      return fn({});
+    },
+  };
+  return { tab, locks };
+}
+
 for (const trusted of ["after", "before"] as const) {
   test(`a secret another tab left for the hub paired with is not taken for the one trusted ${trusted} this tab writes`, async () => {
     const { hub, does, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
     const name = `left-by-a-tab-${trusted}`;
-    // The other tab writes until `gone`.
-    let gone = () => {};
-    const locks: Locks = {
-      async request(_name, options, fn) {
-        if (options.ifAvailable) return fn(null);
-        await new Promise<void>((resolve) => (gone = resolve));
-        return fn({});
-      },
-    };
+    const { tab, locks } = otherTab();
     const { pill, engine, close } = await startLocal({ url: FEED, token: TOKEN, socket, locks, disk: new IdbDisk(name), waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null });
     const disk = new IdbDisk(name);
-    const left = (n: number, slug: string, made: number, key?: string): Waiting => ({ n, id: `left-${slug}`, name: key ? "routine.create" : "wiki.write", args: key ? { slug, steps: [{ headers: { "X-Key": key } }] } : { slug }, made });
     const refused: string[] = [];
     pill.onRefused((a) => refused.push(`${a.id} ${whyNot(a)}`));
     try {
@@ -612,28 +629,396 @@ for (const trusted of ["after", "before"] as const) {
       hub.open!.close(1006, "dropped");
       await until(() => !!pill.status.hubKeyChanged && pill.status.line === "stopped", 5_000, "stopped");
       const from = hub.said.length;
-      const slugs = () => hub.said.slice(from).filter((f) => f.t === "cmd").map((f) => (f.args as { slug: string }).slug);
-      const outbox = [left(1, "secret", Date.now(), S), left(2, "plain", Date.now())];
+      const slugs = () => slugsOf(hub, from);
+      // The clock was set back since: made for the first hub, later than anything here.
+      const outbox = [left(1, "secret", FIRST_HUB, S, Date.now() + HOUR), left(2, "plain", FIRST_HUB), left(4, "unnamed", null, S)];
       if (trusted === "before") {
         pill.trustHubKey();
         await until(() => engine.welcomes === 2, 5_000, "welcomed by the hub trusted");
         // The other tab trusted it too, and was asked for this since.
-        outbox.push(left(3, "since", Date.now() + 1_000, "for-the-new-hub"));
+        outbox.push(left(3, "since", TRUSTED, "for-the-new-hub", Date.now() - HOUR));
       }
       await disk.replaceOutbox(outbox);
-      gone();
-      await until(() => refused.length > 0, 5_000, "the secret is refused as it is read");
+      tab.gone();
+      await until(() => refused.length > 1, 5_000, "the secrets are refused as they are read");
       if (trusted === "after") pill.trustHubKey();
       const goes = trusted === "after" ? ["plain"] : ["plain", "since"];
       await until(() => slugs().length >= goes.length, 5_000, "what is not the first hub's alone goes");
       await sleep(30);
       assert.deepEqual(slugs(), goes);
       assert.ok(!JSON.stringify(hub.said).includes(S));
-      assert.deepEqual(refused, ["left-secret hub_key_changed"], "said once");
+      assert.deepEqual(refused, ["left-secret hub_key_changed", "left-unnamed hub_key_changed"], "each said once");
       assert.ok(!JSON.stringify(await disk.loadOutbox()).includes(S), "nor is it left on the device");
     } finally {
       await close();
       await disk.close();
+    }
+  });
+}
+
+test("a secret refused while the outbox is being written is taken off the device, and a relaunch never sends it", async () => {
+  const { hub, does, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: OTHER_HUB, hold: true });
+  const name = "refused-while-written";
+  const disk = new IdbDisk(name);
+  await disk.replaceOutbox([left(1, "secret", FIRST_HUB, S), left(2, "plain", FIRST_HUB)]);
+  let write: null | (() => void) = null;
+  /** Its launch read fails, so the outbox is read by itself, and written afresh once `write` says so. */
+  class Slow extends IdbDisk {
+    override async loadFirst(): Promise<never> {
+      throw new Error("not read");
+    }
+    override async replaceOutbox(commands: Waiting[]) {
+      await new Promise<void>((resolve) => (write = resolve));
+      return super.replaceOutbox(commands);
+    }
+  }
+  const more = { locks: null, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null };
+  const first = await startLocal({ url: FEED, token: TOKEN, socket, hubKey: HUB, disk: new Slow(name), ...more });
+  const refused: string[] = [];
+  first.pill.onRefused((a) => refused.push(`${a.id} ${whyNot(a)}`));
+  try {
+    await until(() => write !== null && hub.welcome !== null, 5_000, "being written, and the hello said");
+    hub.welcome!();
+    await until(() => refused.length > 0 && first.pill.status.line === "stopped", 5_000, "refused as the key changed");
+    write!();
+    const kept = async () => (await disk.loadOutbox()).map((c) => c.id);
+    for (let i = 0; i < 100 && (await kept()).length !== 1; i++) await sleep(10);
+    assert.deepEqual(await kept(), ["left-plain"], "what was refused did not stay with what was written");
+    assert.deepEqual(refused, ["left-secret hub_key_changed"]);
+  } finally {
+    await first.close();
+  }
+  does.hold = false;
+  const from = hub.said.length;
+  const again = await startLocal({ url: FEED, token: TOKEN, socket, hubKey: OTHER_HUB, disk: new IdbDisk(name), ...more });
+  try {
+    await until(() => slugsOf(hub, from).length > 0, 5_000, "what carries no secret goes to the hub trusted");
+    await sleep(30);
+    assert.deepEqual(slugsOf(hub, from), ["plain"]);
+    assert.ok(!JSON.stringify(hub.said).includes(S));
+  } finally {
+    await again.close();
+    disk.close();
+  }
+});
+
+for (const when of ["while", "just as"] as const) test(`a command answered ${when} the outbox another tab left is read is not taken from it and sent again`, async () => {
+  const { hub, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
+  const name = `answered-${when}-read`;
+  const disk = new IdbDisk(name);
+  await disk.replaceOutbox([left(1, "one", FIRST_HUB)]);
+  let read: null | (() => void) = null;
+  class Slow extends IdbDisk {
+    // The very promise the engine waits on, so what waits on it goes on ahead of anything asked for after `read`.
+    override loadOutbox() {
+      return new Promise<Waiting[]>((resolve) => void super.loadOutbox().then((got) => (read = () => resolve(got))));
+    }
+  }
+  const { tab, locks } = otherTab();
+  const { pill, close } = await startLocal({ url: FEED, token: TOKEN, socket, hubKey: HUB, locks, disk: new Slow(name), waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null });
+  try {
+    await until(() => slugsOf(hub).length === 1 && hub.welcomes === 1, 5_000, "sent from this tab");
+    tab.gone();
+    await until(() => read !== null, 5_000, "the outbox being read");
+    if (when === "while") {
+      answerer(hub)();
+      await until(() => pill.status.waiting === 0, 5_000, "answered");
+      read!();
+    } else {
+      read!();
+      hub.open!.now({ t: "done", id: "left-one", rev: 0, output: {} });
+    }
+    for (let i = 0; i < 100 && (await disk.loadOutbox()).length; i++) await sleep(10);
+    await sleep(30);
+    assert.deepEqual([slugsOf(hub), await disk.loadOutbox()], [["one"], []]);
+  } finally {
+    await close();
+    disk.close();
+  }
+});
+
+test("a secret refused as the outbox is read is refused once, though the outbox could not be written and is read again", async () => {
+  const { hub, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: OTHER_HUB });
+  const name = "refused-once";
+  const disk = new IdbDisk(name);
+  await disk.replaceOutbox([left(1, "secret", FIRST_HUB, S), left(2, "plain", FIRST_HUB)]);
+  let writes = 0;
+  class Failing extends IdbDisk {
+    override async loadFirst(): Promise<never> {
+      throw new Error("not read");
+    }
+    override async replaceOutbox(commands: Waiting[]) {
+      if (++writes === 1) throw new Error("not written");
+      return super.replaceOutbox(commands);
+    }
+  }
+  const { pill, close } = await startLocal({ url: FEED, token: TOKEN, socket, hubKey: OTHER_HUB, locks: null, disk: new Failing(name), saveRetryEvery: 50, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null });
+  const refused: string[] = [];
+  pill.onRefused((a) => refused.push(`${a.id} ${whyNot(a)}`));
+  try {
+    await until(() => writes > 1 && slugsOf(hub).length > 0, 5_000, "written the second time");
+    for (let i = 0; i < 100 && (await disk.loadOutbox()).length !== 1; i++) await sleep(10);
+    await sleep(30);
+    assert.deepEqual([refused, slugsOf(hub), (await disk.loadOutbox()).map((c) => c.id)], [["left-secret hub_key_changed"], ["plain"], ["left-plain"]]);
+  } finally {
+    await close();
+    disk.close();
+  }
+});
+
+const E2E = "A".repeat(43);
+const OTHER_E2E = "B".repeat(42) + "A";
+/** What a page left, and what a launch with these keys pinned sends of it (`sent`, in order) and refuses. */
+const RELAUNCHES: Array<{ of: string; pinned: { hubKey?: string; e2eKey?: string }; /** What the hub's welcomes say, `OTHER_HUB` alone when left out. */ says?: { hubKey?: string; e2eKey?: string }; outbox: Waiting[]; sent: string[]; refused: string[] }> = [
+  {
+    of: "with the key trusted pinned, whatever the clock said",
+    pinned: { hubKey: OTHER_HUB },
+    outbox: [left(1, "old", FIRST_HUB, S, Date.now() + HOUR), left(2, "unnamed", null, S), left(3, "plain", FIRST_HUB), left(4, "plain-unnamed", null), left(5, "new", TRUSTED, "for-the-new-hub", 1)],
+    sent: ["plain", "plain-unnamed", "new"],
+    refused: ["left-old", "left-unnamed"],
+  },
+  {
+    of: "with the same key pinned, and another one end to end",
+    pinned: { hubKey: OTHER_HUB, e2eKey: OTHER_E2E },
+    outbox: [left(1, "old", { hub: OTHER_HUB, e2e: E2E }, S), left(2, "before-any", TRUSTED, S), left(3, "new", { hub: OTHER_HUB, e2e: OTHER_E2E }, "for-the-new-hub")],
+    sent: ["new"],
+    refused: ["left-old", "left-before-any"],
+  },
+  {
+    of: "with no key pinned, once a welcome says one",
+    pinned: {},
+    outbox: [left(1, "old", FIRST_HUB, S), left(2, "before-any", { hub: null, e2e: null }, "for-the-first-hub-met"), left(3, "new", TRUSTED, "for-the-new-hub"), left(4, "unnamed", null, S), left(5, "half", { hub: null, e2e: E2E }, S), left(6, "plain-unnamed", null)],
+    sent: ["before-any", "new", "plain-unnamed"],
+    refused: ["left-old", "left-unnamed", "left-half"],
+  },
+  {
+    of: "with no key pinned, once a welcome says the one end to end alone",
+    pinned: {},
+    says: { e2eKey: OTHER_E2E },
+    outbox: [left(1, "half", FIRST_HUB, S), left(2, "unnamed", null, S), left(3, "new", { hub: null, e2e: OTHER_E2E }, "for-the-new-hub")],
+    sent: ["new"],
+    refused: ["left-half", "left-unnamed"],
+  },
+  {
+    of: "with no key pinned, once a welcome says both, one of them named",
+    pinned: {},
+    says: { hubKey: HUB, e2eKey: E2E },
+    outbox: [left(1, "half", FIRST_HUB, "for-the-first-hub"), left(2, "other-half", { hub: null, e2e: E2E }, "for-the-first-hub"), left(3, "neither", { hub: null, e2e: OTHER_E2E }, S), left(4, "one-of-two", { hub: OTHER_HUB, e2e: E2E }, S)],
+    sent: ["half", "other-half"],
+    refused: ["left-neither", "left-one-of-two"],
+  },
+  {
+    of: "with what names its hub in no shape known",
+    pinned: {},
+    outbox: [OTHER_HUB, [OTHER_HUB], {}, { hub: null }, { hub: null, e2e: 5 }].map((madeFor, i) => left(i + 1, `odd-${i}`, madeFor as unknown as HubKeys, S)),
+    sent: [],
+    refused: [0, 1, 2, 3, 4].map((i) => `left-odd-${i}`),
+  },
+];
+for (const [i, { of, pinned, says, outbox, sent, refused }] of RELAUNCHES.entries()) {
+  test(`a relaunch sends no secret the last page left for another hub: ${of}`, async () => {
+    const { hub, socket } = fakeHub({ tokens: new Set([TOKEN]), ...(says ?? { hubKey: OTHER_HUB }) });
+    const name = `relaunched-${i}`;
+    const disk = new IdbDisk(name);
+    await disk.replaceOutbox(outbox);
+    const posted: ToPage[] = [];
+    const engine = new Engine({ url: FEED, token: TOKEN, socket, ...pinned, locks: null, disk: new IdbDisk(name), waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null, post: (m) => void posted.push(m) });
+    try {
+      await engine.start();
+      await until(() => hub.welcomes === 1 && slugsOf(hub).length >= sent.length, 5_000, "what is for this hub goes");
+      await sleep(30);
+      assert.deepEqual(slugsOf(hub), sent);
+      assert.ok(!JSON.stringify(hub.said).includes(S));
+      const answers = posted.flatMap((m, at) => (m.op === "answer" ? [{ at, id: m.answer.id, why: whyNot(m.answer) }] : []));
+      assert.deepEqual(answers.map((a) => `${a.id} ${a.why}`), refused.map((id) => `${id} hub_key_changed`), "each said once");
+      const ready = posted.findIndex((m) => m.op === "status" && m.status.ready);
+      assert.ok(ready >= 0 && answers.every((a) => a.at > ready), "and only once the page can hear it");
+      const kept = (await disk.loadOutbox()).map((c) => c.id);
+      assert.deepEqual(kept, outbox.map((c) => c.id).filter((id) => !refused.includes(id)), "nor is it left on the device");
+    } finally {
+      engine.stop();
+      await engine.saveNow();
+      disk.close();
+    }
+  });
+}
+
+test("what is kept on the device names the hub it was made for, and goes to it after a relaunch", async () => {
+  const { hub, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
+  const name = "names-its-hub";
+  const disk = new IdbDisk(name);
+  const more = { url: FEED, token: TOKEN, socket, locks: null, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null };
+  const steps = (key: string) => ({ slug: key, steps: [{ headers: { "X-Key": key } }] });
+  const first = await startLocal({ ...more, disk: new IdbDisk(name) });
+  try {
+    await until(() => first.engine.welcomes === 1, 5_000, "welcomed");
+    void ended(first.pill.send("routine.create", steps("mine")).answer);
+    await until(() => slugsOf(hub).length === 1, 5_000, "sent, and never answered");
+    for (let i = 0; i < 100 && !(await disk.loadOutbox()).length; i++) await sleep(10);
+    assert.deepEqual((await disk.loadOutbox()).map((c) => c.madeFor), [FIRST_HUB]);
+  } finally {
+    await first.close();
+  }
+  const again = await startLocal({ ...more, hubKey: HUB, disk: new IdbDisk(name) });
+  try {
+    await until(() => slugsOf(hub).length === 2, 5_000, "sent again to the same hub");
+    answerer(hub)();
+    await until(() => again.pill.status.waiting === 0, 5_000, "answered");
+  } finally {
+    await again.close();
+    disk.close();
+  }
+});
+
+for (const when of ["at rest", "being written afresh"] as const) {
+  test(`what was made before the hub was known names it on the device once it is, the outbox ${when}, so a relaunch still sends it`, async () => {
+    const { hub, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB, e2eKey: E2E, hold: true });
+    const name = `named-once-known-${when}`;
+    const disk = new IdbDisk(name);
+    await disk.replaceOutbox([left(1, "none", { hub: null, e2e: null }, "mine"), left(2, "half", FIRST_HUB, "mine-too"), left(3, "unnamed", null)]);
+    let write = null as null | (() => void);
+    class Slow extends IdbDisk {
+      override async loadFirst(): Promise<never> {
+        throw new Error("not read");
+      }
+      override async replaceOutbox(commands: Waiting[]) {
+        await new Promise<void>((resolve) => (write = resolve));
+        return super.replaceOutbox(commands);
+      }
+    }
+    const more = { url: FEED, token: TOKEN, socket, locks: null, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null };
+    const first = await startLocal({ ...more, disk: when === "at rest" ? new IdbDisk(name) : new Slow(name) });
+    const kept = async () => (await disk.loadOutbox()).map((c) => c.madeFor);
+    const both: HubKeys = { hub: HUB, e2e: E2E };
+    try {
+      await until(() => hub.welcome !== null && (when === "at rest" || write !== null), 5_000, "the hello said");
+      hub.welcome!();
+      await until(() => slugsOf(hub).length === 3, 5_000, "sent, and never answered");
+      write?.();
+      for (let i = 0; i < 100 && !(await kept())[1]?.e2e; i++) await sleep(10);
+      assert.deepEqual(await kept(), [both, both, undefined], "and what said nothing of its hub still says nothing");
+    } finally {
+      // As a page that goes: nothing is written as it does.
+      first.engine.stop();
+      await first.close();
+    }
+    const from = hub.said.length;
+    hub.welcome = null;
+    const again = await startLocal({ ...more, hubKey: HUB, e2eKey: E2E, disk: new IdbDisk(name) });
+    try {
+      await until(() => hub.welcome !== null, 5_000, "the second hello said");
+      hub.welcome!();
+      await until(() => slugsOf(hub, from).length === 3, 5_000, "sent again to the same hub");
+      assert.deepEqual([...slugsOf(hub, from)].sort(), ["half", "none", "unnamed"]);
+    } finally {
+      await again.close();
+      disk.close();
+    }
+  });
+}
+
+for (const [ways, more] of [["the one way known", {}], ["the paired way of several", { routes: [] }]] as Array<[string, object]>) {
+  test(`what was typed into a watched terminal is not kept for a hub trusted since, on ${ways}`, async () => {
+    const { hub, does, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
+    const { pill, engine, close } = await startLocal({ url: FEED, token: TOKEN, socket, locks: null, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null, ...more });
+    const answer = answerer(hub);
+    try {
+      await until(() => engine.welcomes === 1, 5_000, "welcomed");
+      const watched = pill.terminalSubscribe(TERM);
+      await until(() => asks(hub).length === 1, 5_000, "asked");
+      answer();
+      await watched;
+      const flown = keys(pill)(1);
+      await until(() => asks(hub).length === 2, 5_000, "typed to the hub paired with, its answer lost");
+      Object.assign(does, { hold: true, hubKey: OTHER_HUB });
+      hub.open!.close(1006, "dropped");
+      await until(() => hub.welcome !== null && pill.status.line === "open", 5_000, "the second hello said");
+      const from = hub.said.length;
+      const held = keys(pill)(2);
+      const told: string[] = [];
+      pill.onTerminalEvent((e) => told.push(e.event.kind));
+      await sleep(30);
+      hub.welcome!();
+      assert.deepEqual(await Promise.all([flown, held]), [TERMINAL_INPUT_ANOTHER_HUB, TERMINAL_INPUT_ANOTHER_HUB], "answered, not left waiting");
+      await until(() => !!pill.status.hubKeyChanged && pill.status.line === "stopped", 5_000, "stopped");
+      const asking = pill as unknown as { request(message: object): Promise<unknown> };
+      const request = asking.request;
+      let asked = 0;
+      asking.request = function (message) {
+        asked++;
+        return request.call(this, message);
+      };
+      assert.deepEqual([await keys(pill)(3), await keys(pill)(1, "pty-unwatched")], [TERMINAL_INPUT_ANOTHER_HUB, TERMINAL_INPUT_ANOTHER_HUB], "and what is typed meanwhile, watched or not");
+      assert.equal(asked, 0, "at once, the engine not asked");
+      asking.request = request;
+      // Longer than the first wait before a terminal is asked for again.
+      await sleep(600);
+      assert.ok(!told.includes("resubscribing"), `not asked for while the person decides: ${told}`);
+      does.hold = false;
+      pill.trustHubKey();
+      await until(() => asks(hub, from).includes("terminal_subscribe"), 5_000, "watched again on the hub trusted");
+      answer(from);
+      await sleep(50);
+      assert.deepEqual(asks(hub, from), ["terminal_subscribe"], "which is typed nothing from before");
+      const fresh = keys(pill)(4);
+      await until(() => asks(hub, from).length === 2, 5_000, "what is typed since goes");
+      answer(from);
+      assert.equal(await fresh, undefined);
+      assert.deepEqual(hub.said.slice(from).filter((f) => f.what === "terminal_input").map((f) => f.seq), [4]);
+    } finally {
+      await close();
+    }
+  });
+}
+
+for (const [ways, more] of [["the one way known", {}], ["the paired way of several", { routes: [] }]] as Array<[string, object]>) {
+  test(`what was typed on a page not told yet that another hub answered is not kept for that hub, on ${ways}`, async () => {
+    const { hub, does, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
+    // What the engine says waits while the page is busy (`stalled`), and comes one by one once it is not.
+    const said: ToPage[] = [];
+    let stalled = false;
+    let line = "";
+    let page: (event: MessageEvent) => void = () => {};
+    const port: Port = { postMessage: (m) => engine.handle(m as ToWorker), addEventListener: (_type, listener) => void (page = listener) };
+    const hear = () => {
+      const data = stalled ? undefined : said.shift();
+      if (data) page({ data } as MessageEvent);
+    };
+    const engine: Engine = new Engine({
+      url: FEED, token: TOKEN, socket, locks: null, waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null, ...more,
+      post: (m) => {
+        if (m.op === "status") line = m.status.line;
+        said.push(m);
+        setImmediate(hear);
+      },
+    });
+    const pill = new Pill(port);
+    const answer = answerer(hub);
+    try {
+      await engine.start();
+      await until(() => engine.welcomes === 1, 5_000, "welcomed");
+      const watched = pill.terminalSubscribe(TERM);
+      await until(() => asks(hub).length === 1, 5_000, "asked");
+      answer();
+      await watched;
+      stalled = true;
+      does.hubKey = OTHER_HUB;
+      hub.open!.close(1006, "dropped");
+      await until(() => hub.welcomes === 2 && line === "stopped", 5_000, "another hub answered, and the line stopped");
+      assert.equal(pill.status.hubKeyChanged, undefined, "which the page has not heard");
+      const typed = keys(pill)(1);
+      stalled = false;
+      for (; said.length; await sleep(0)) hear();
+      const from = hub.said.length;
+      pill.trustHubKey();
+      await until(() => asks(hub, from).includes("terminal_subscribe"), 5_000, "watched again on the hub trusted");
+      answer(from);
+      await sleep(50);
+      assert.deepEqual(asks(hub, from), ["terminal_subscribe"], "which is typed nothing from before");
+      assert.equal(await typed, TERMINAL_INPUT_ANOTHER_HUB);
+    } finally {
+      engine.stop();
+      await engine.saveNow();
     }
   });
 }

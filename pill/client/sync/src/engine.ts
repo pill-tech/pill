@@ -11,6 +11,8 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice, onlyNow } from "./disk.js";
 import { digest } from "./digest.js";
+import { hubKeysOf } from "./disk.js";
+import type { HubKeys } from "./disk.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
 import { WEB_TOKEN_HARDENING } from "./browserKeys.js";
@@ -298,6 +300,8 @@ const ONLY_NOW_FOR = 4_000;
 const ONLY_NOW_ASKS = 2_000;
 
 interface Pending extends Waiting {
+  /** None: read from the device, where nothing said which hub it was made for. Never filled in (`Engine.pin`). */
+  madeFor: HubKeys | undefined;
   /** Sent on the line that is up now (or waiting its turn on it through a relay, `pace.ts`). */
   sent: boolean;
   /** Its bytes were handed to a line, this one or one before: the hub may have it. */
@@ -451,6 +455,16 @@ const givesSignIn = (f: Cmd | Get): boolean => f.t === "get" && f.what === "side
 
 /** Whether a frame is the paired hub's alone: never on a line whose welcome has not shown it is that hub (`Engine.hubSeen`). */
 const waitsForWelcome = (f: Cmd | Get): boolean => (f.t === "cmd" ? cmdWaitsForWelcome(f.name, f.args) : givesSignIn(f) || readWaitsForWelcome(f));
+
+/** The hub's keys, none known. */
+const NO_KEYS: HubKeys = { hub: null, e2e: null };
+
+/**
+ * Whether what was made for `made` was made for the hub known by `keys`, so the key it does not name is that hub's: it
+ * was made before any key was known, or it names one of them. Another hub may say only the key it does not name.
+ */
+const madeForHubOf = (made: HubKeys, keys: HubKeys): boolean =>
+  (made.hub === null && made.e2e === null) || (made.hub !== null && made.hub === keys.hub) || (made.e2e !== null && made.e2e === keys.e2e);
 
 /** Why a command that carries a secret is refused once another hub answered for the one this device is paired with. */
 const ANOTHER_HUB = "The hub that answered is not the one this device was paired with, so nothing secret is sent to it: pair again, or trust its new key, then try again.";
@@ -730,8 +744,6 @@ export class Engine {
    * one a terminal's input would be tried again at once, over and over, and the Vault's list not until the next line.
    */
   private deferredReads: Array<{ req: number; page: number; frame: Get }> = [];
-  /** When the person last trusted a changed key: a secret left on the device from before was not for the hub trusted. */
-  private trustedAt = 0;
   /** Whether the line is taken as on a slow link: as measured, or as the person says. */
   private lowBandwidth: LowBandwidth;
   /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
@@ -816,6 +828,11 @@ export class Engine {
    * (`adoptRetrySoon`).
    */
   private outboxPending = false;
+  /**
+   * The commands answered while the outbox was pending, by id: none is taken from it as it is read, and one answered
+   * while it was being written afresh is taken off the device once that is done (`adoptOutbox`).
+   */
+  private readonly answeredPending = new Set<string>();
   /** The read of a pending outbox on its way (`tryAdopt`): one at a time. */
   private adopting: Promise<void> | null = null;
   /** This tab took over from the one that wrote (`takeOver`). */
@@ -1161,10 +1178,7 @@ export class Engine {
       authorise: (ws, url) => this.authorise(ws, url),
       idle: () => this.idle(),
       early: () => this.early(),
-      learned: (keys) => {
-        this.hubKey = keys.hubKey;
-        this.e2eKey = keys.e2eKey;
-      },
+      learned: (keys) => this.pin({ hub: keys.hubKey, e2e: keys.e2eKey }),
       keyChanged: (changed) => this.keyChanged(changed),
       changed: () => this.status(),
       lastRoute: this.lastRoute,
@@ -1194,8 +1208,9 @@ export class Engine {
   private keyChanged(changed: HubKeyChanged) {
     this.hubKeyChanged = changed;
     this.refuseSecrets();
-    this.line.stop("the hub this device was paired with now says another key: pair again, or trust the new key");
+    // Said before the line stops: what fails with it is then known to be the first hub's (`Pill.terminalInput`).
     this.status();
+    this.line.stop("the hub this device was paired with now says another key: pair again, or trust the new key");
   }
 
   /** Nothing in flight on the line: no command, read, page or fill waits for its answer, and the copy is caught up. */
@@ -1310,6 +1325,9 @@ export class Engine {
     this.touched.clear();
     this.tellOtherCounts();
     this.status();
+    // Of the commands the last page left (`takeSaved`), the secrets made for another hub: before any line is dialled,
+    // and once the page is told the copy is ready, so it hears of them.
+    this.refuseSecrets();
     if (first) this.sinceStart = { places: new Set(), reset: new Set(), cleared: false };
     this.wholeRead = first ? this.readRest(t0) : this.isWhole(t0);
     if (!this.opts.offline || this.onlineOwed) this.line.dial();
@@ -1387,22 +1405,31 @@ export class Engine {
     // Signed out while it was read: the device is being forgotten (`signOut` clears it), nothing is taken or written.
     if (this.signedOut !== null) {
       this.outboxPending = false;
+      this.answeredPending.clear();
       return;
     }
     for (const c of left) {
-      if (this.waiting.some((w) => w.id === c.id) || keptOffDevice(c.name, c.args)) continue;
-      // Made for the hub paired with before its key changed, and not here to be refused with the rest (`refuseSecrets`).
-      if ((this.hubKeyChanged !== null || c.made <= this.trustedAt) && cmdWaitsForWelcome(c.name, c.args)) {
+      if (this.answeredPending.has(c.id) || this.waiting.some((w) => w.id === c.id) || keptOffDevice(c.name, c.args)) continue;
+      const madeFor = hubKeysOf(c.madeFor);
+      // Made for another hub, and not here to be refused with the rest (`refuseSecrets`). Said once, though it is read
+      // again when the outbox could not be written.
+      if (this.notForThisHub({ ...c, madeFor })) {
+        this.answeredPending.add(c.id);
         this.post({ op: "answer", answer: { id: c.id, ok: false, reason: ANOTHER_HUB_SINCE, rejected: { why: "hub_key_changed" } } });
         continue;
       }
-      const w: Pending = { ...c, n: ++this.madeN, sent: false };
+      const w: Pending = { ...c, n: ++this.madeN, sent: false, madeFor };
       this.waiting.push(w);
       this.sendCommand(w);
     }
     this.outboxRead = true;
-    await this.disk.replaceOutbox(this.outboxNow());
+    const written = this.outboxNow();
+    await this.disk.replaceOutbox(written);
     this.outboxPending = false;
+    // Answered (or refused) while it was being written: on the device all the same, and not to be sent again from there.
+    const answered = written.filter((w) => this.answeredPending.has(w.id));
+    this.answeredPending.clear();
+    await Promise.all(answered.map((w) => this.disk.dropCommand(w.n))).catch(() => {});
   }
 
   /**
@@ -1455,13 +1482,13 @@ export class Engine {
    * only that an older version wrote down (a file's piece) is not sent again: the upload it belonged to went with that
    * page. Its number still counts. The commands made here while it was read (none of them kept on the device yet,
    * `outboxPending`) are numbered past every one it held, and kept once it is in (`command`), so none takes the
-   * number of one the last page left.
+   * number of one the last page left. A secret made for another hub is refused before any line is dialled (`start`).
    */
   private takeSaved(outbox: Waiting[]) {
     const meanwhile = this.waiting.splice(0);
     for (const w of outbox) {
       if (keptOffDevice(w.name, w.args) || meanwhile.some((m) => m.id === w.id)) continue;
-      this.waiting.push({ ...w, sent: false });
+      this.waiting.push({ ...w, sent: false, madeFor: hubKeysOf(w.madeFor) });
     }
     this.madeN = outbox.reduce((n, w) => Math.max(n, w.n), 0);
     for (const w of meanwhile) {
@@ -2750,21 +2777,9 @@ export class Engine {
       this.post({ op: "answer", answer: { id, ok: false, reason: ANOTHER_HUB, rejected: { why: "hub_key_changed" } } });
       return;
     }
-    const w: Pending = { n: ++this.madeN, id, name, args, made: Date.now(), sent: false, ...(expect ? { expect } : {}) };
+    const w: Pending = { n: ++this.madeN, id, name, args, made: Date.now(), sent: false, madeFor: { hub: this.hubKey, e2e: this.e2eKey }, ...(expect ? { expect } : {}) };
     this.waiting.push(w);
-    // One carrying a secret or a file's bytes is sent from memory only: never written to the device. It is kept under
-    // its number as it is when written (`kept`): one made before the launch's read landed is numbered again then.
-    if (!keptOffDevice(name, args)) {
-      const kept = (): Waiting => ({ n: w.n, id, name, args, made: w.made, ...(expect ? { expect } : {}) });
-      void this.decided.then(() => (this.writer && !this.stopped && !this.outboxPending ? this.disk.putCommand(kept()) : undefined)).catch(() => {});
-      // An outbox not read yet: it is read first (and written afresh), then this command kept, so it never takes the
-      // number of one the device held (an adoption already under way may have written the outbox before it was made).
-      if (this.outboxPending) {
-        void this.tryAdopt()
-          .then(() => (this.writer && !this.outboxPending && !this.stopped && w.doneAt === undefined && this.waiting.includes(w) ? this.disk.putCommand(kept()) : undefined))
-          .catch(() => {});
-      }
-    }
+    this.keep(w);
     this.rebuildOverlay();
     this.sendCommand(w);
     if (onlyNow(name)) this.waitForLine(w);
@@ -2846,11 +2861,40 @@ export class Engine {
     for (const { req, page, frame } of this.deferredReads.splice(0)) if (this.requests.has(req)) this.sendRead(req, page, frame);
   }
 
-  /** The paired hub's key changed: the commands that carry a secret are refused, never kept for the hub trusted instead. */
+  /**
+   * Whether a command carries a secret that is not for the hub this device goes on with: all of them while the paired
+   * hub's key changed undecided, and then one made for a hub of any other key than those pinned, or by a version that
+   * did not say which. With no key pinned yet nothing tells them apart: asked again as one is learned (`pin`).
+   */
+  private notForThisHub(w: Waiting): boolean {
+    if (!cmdWaitsForWelcome(w.name, w.args)) return false;
+    const { hub, e2e } = w.madeFor ?? NO_KEYS;
+    return this.hubKeyChanged !== null || (this.hubKey !== null && hub !== this.hubKey) || (this.e2eKey !== null && e2e !== this.e2eKey);
+  }
+
+  /** Refuses the commands waiting that carry a secret for another hub (`notForThisHub`): never kept for the one gone on with. */
   private refuseSecrets() {
-    for (const w of this.waiting.filter((w) => w.doneAt === undefined && cmdWaitsForWelcome(w.name, w.args))) {
+    for (const w of this.waiting.filter((w) => w.doneAt === undefined && this.notForThisHub(w))) {
       this.answered(w.id, { id: w.id, ok: false, reason: ANOTHER_HUB_SINCE, rejected: { why: "hub_key_changed" } });
     }
+  }
+
+  /**
+   * Writes a waiting command on the device, if this engine writes: as it is made, and as the hub it is for is known
+   * better (`pin`). One carrying a secret or a file's bytes is sent from memory only: never written to the device. It is
+   * kept as it stands when written: one made before the launch's read landed is numbered again then.
+   */
+  private keep(w: Pending) {
+    if (keptOffDevice(w.name, w.args)) return;
+    const put = () => {
+      if (!this.writer || this.stopped || this.outboxPending || w.doneAt !== undefined || !this.waiting.includes(w)) return undefined;
+      const { n, id, name, args, made, madeFor, expect } = w;
+      return this.disk.putCommand({ n, id, name, args, made, madeFor, ...(expect ? { expect } : {}) });
+    };
+    void this.decided.then(put).catch(() => {});
+    // An outbox not read yet: it is read first (and written afresh), then this command kept, so it never takes the
+    // number of one the device held (an adoption already under way may have written the outbox as it stood before).
+    if (this.outboxPending) void this.tryAdopt().then(put).catch(() => {});
   }
 
   /**
@@ -3112,7 +3156,16 @@ export class Engine {
     if (at < 0) return; // answered before, on another line
     this.endWait(id);
     const w = this.waiting[at]!;
-    void this.decided.then(() => (this.writer && !this.outboxPending ? this.disk.dropCommand(w.n) : undefined)).catch(() => {});
+    // At once: an outbox being read may land before what follows does, and this one is no longer among those waiting.
+    if (this.outboxPending) this.answeredPending.add(w.id);
+    void this.decided
+      .then(() => {
+        // Asked again: a takeover may have come since.
+        if (this.outboxPending) this.answeredPending.add(w.id);
+        else if (this.writer) return this.disk.dropCommand(w.n);
+        return undefined;
+      })
+      .catch(() => {});
     if (answer.ok && rev !== undefined && this.copy.rev < rev) {
       // What was drawn ahead stands until the copy has the rows the
       // command changed.
@@ -4976,9 +5029,27 @@ export class Engine {
         return why;
       }
     }
-    this.hubKey ??= said.hub_key;
-    this.e2eKey ??= said.hub_e2e_key;
+    this.pin({ hub: this.hubKey ?? said.hub_key, e2e: this.e2eKey ?? said.hub_e2e_key });
     return null;
+  }
+
+  /**
+   * The hub's keys as pinned from now on: learned from a welcome, or trusted by the person. What was made for this hub
+   * before both were known (`madeForHubOf`) names them from here on, on the device too, so a relaunch knows it; a secret
+   * made for any other, or that nothing says the hub of, is refused.
+   */
+  private pin(keys: HubKeys) {
+    if (keys.hub === this.hubKey && keys.e2e === this.e2eKey) return;
+    this.hubKey = keys.hub;
+    this.e2eKey = keys.e2e;
+    const named: Pending[] = [];
+    for (const w of this.waiting) {
+      if (!w.madeFor || !madeForHubOf(w.madeFor, keys)) continue;
+      w.madeFor = { hub: w.madeFor.hub ?? keys.hub, e2e: w.madeFor.e2e ?? keys.e2e };
+      named.push(w);
+    }
+    this.refuseSecrets();
+    for (const w of named) this.keep(w);
   }
 
   /** The person trusts the key the paired hub says now: it is pinned in place of the old one, and the line dials again. */
@@ -4987,10 +5058,8 @@ export class Engine {
     const changed = this.multi?.keyChanged ?? this.hubKeyChanged;
     if (!changed) return;
     this.multi?.trust(changed);
-    if (changed.key === "hub_key") this.hubKey = changed.said;
-    else this.e2eKey = changed.said;
+    this.pin(changed.key === "hub_key" ? { hub: changed.said, e2e: this.e2eKey } : { hub: this.hubKey, e2e: changed.said });
     this.hubKeyChanged = null;
-    this.trustedAt = Date.now();
     this.line.resume();
     this.status();
   }
