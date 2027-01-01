@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_hub::clock::Clock;
+use pill_hub::git_handoff::{policy_of, PushPolicy};
 use pill_hub::stale_work::{
     contact_owned, decision_topic_key, format_advisory, format_turn_end_wake, opt_out, opted_out_in, project_view, rank, reactive_enabled, sees_source, turn_end_wake_target, walled_batch, walled_targets, DecidedBy, PendingAdvisory, PlanContext, hold_batch, hold_change, BatchChange, ProjectRanking, ReactiveAction, ReactivePolicy, ReactiveStaleWork, RememberedRequests, StaleCandidateThread, StaleDispatchGuard,
     StaleSourceEvent, StaleSourceKind, StaleWorkPlanner, Standing, TurnEndTarget, WallAsk, ADVISORY_MOST, ADVISORY_THREADS_MOST, DELIVERED_KEPT_MS, DELIVERED_MOST, MAX_PROJECT_IDLE_WAKES_PER_WINDOW, MAX_REACTIVE_TARGETS, MAX_OTHER_THREADS_PER_BATCH, MAX_PREPARED_MATCHES_PER_CHANGE, STALE_STEERS_MOST, REACTIVE_GRACE_MS, STALE_NOTICE_MOST, WAKE_NOTICE_TAIL,
@@ -285,6 +286,20 @@ impl World {
         let raw = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
         raw.busy_timeout(Duration::from_secs(10)).unwrap();
         raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![thread, serde_json::to_string(&row).unwrap()]).unwrap();
+    }
+
+    /// The routine whose run `thread`'s turn is, and what it may push on it.
+    async fn provenance(&self, thread: &str) -> (Option<pill_proto::RoutineId>, PushPolicy) {
+        let key = thread.to_owned();
+        self.hub
+            .record
+            .read(move |store| {
+                let row = store.find::<pill_proto::Thread>(&key)?.expect("the thread's row");
+                let policy = policy_of(store, &row)?;
+                Ok((row.turn_routine, policy))
+            })
+            .await
+            .unwrap()
     }
 
     /// What the member says, as a rule's origin.
@@ -625,6 +640,59 @@ async fn a_routines_doing_steers_and_wakes_no_one() {
     world.end(&p.deck).await;
     let next = world.run(&p.deck, "Go on").await;
     assert!(has_notice(next.message.context.as_deref().unwrap_or_default()), "told on its next turn: {:?}", next.message.context);
+    world.end(&p.deck).await;
+
+    world.stop().await;
+}
+
+/// A routine's doing told as an advisory is context alone: the turn a
+/// clean board wake starts stays nobody's run, and the Hive on it pushes
+/// any branch. A wake is a routine's only when the post it is for is: then
+/// the Hive is capped for that turn (invariant 9), and clean again on the
+/// next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_advisory_never_caps_the_hive_turn_a_clean_board_wake_starts() {
+    let mut world = World::start("reactive-stale-work-board-wake").await;
+    let p = pricing(&mut world, "Merge launch");
+    // The deck, in the Hive's role, watches the merge queue, and rests.
+    world.as_thread(&p.deck).done("board.watch", json!({ "scope": "waves/merges", "on": ["post"] }));
+    world.run(&p.deck, "Build the sales deck").await;
+    world.end(&p.deck).await;
+    world.quiet().await;
+    // The pricing thread was begun on a routine's turn.
+    let routine: pill_proto::RoutineId = IdGen::new().id(T0);
+    let begun_on = routine.clone();
+    world.change_thread(&p.pricing, move |row| row.from_routine_turn = Some(begun_on)).await;
+
+    // What it says out of date waits for the deck's next turn...
+    world.as_thread(&p.pricing).done("wiki.flag_stale", json!({ "project": p.project, "slug": "pricing", "reason": REPRICED }));
+    world.quiet().await;
+    assert_eq!(world.turns_of(&p.deck).len(), 1, "the routine's doing woke the deck");
+    // ...which a post of no routine's starts: told the change, and clean.
+    world.clock.advance(MINUTE);
+    world.as_thread(&p.auth).done("board.post", json!({ "channel": "waves/merges", "body": "Ready: the OAuth refresh" }));
+    let turn = world.take_turn(&p.deck, 1).await;
+    assert!(turn.message.text.contains("waves/merges") && !has_notice(&turn.message.text), "the board wake's words: {}", turn.message.text);
+    assert!(has_notice(turn.message.context.as_deref().unwrap_or_default()), "the advisory, in its context: {:?}", turn.message.context);
+    assert_eq!(world.provenance(&p.deck).await, (None, PushPolicy::AnyBranch), "an advisory marks no turn");
+    world.end(&p.deck).await;
+    world.quiet().await;
+
+    // The routine's own thread posts: the wake, and its turn, are that
+    // run's, with no advisory told at all.
+    world.clock.advance(MINUTE);
+    world.as_thread(&p.pricing).done("board.post", json!({ "channel": "waves/merges", "body": "Ready: the new prices" }));
+    let turn = world.take_turn(&p.deck, 2).await;
+    assert!(!has_notice(&turn.message.text) && !has_notice(turn.message.context.as_deref().unwrap_or_default()), "{:?}", turn.message);
+    assert_eq!(world.provenance(&p.deck).await, (Some(routine), PushPolicy::WipOnly), "a routine's post never leads to a push of main");
+    world.end(&p.deck).await;
+    world.quiet().await;
+
+    // The cap was that turn's alone.
+    world.clock.advance(MINUTE);
+    world.as_thread(&p.auth).done("board.post", json!({ "channel": "waves/merges", "body": "Ready: the session store" }));
+    world.take_turn(&p.deck, 3).await;
+    assert_eq!(world.provenance(&p.deck).await, (None, PushPolicy::AnyBranch));
     world.end(&p.deck).await;
 
     world.stop().await;
