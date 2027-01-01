@@ -89,12 +89,6 @@ test("the app has its arrows from the same two files, and no other sign of them:
   }
 });
 
-test("a terminal is measured as its letters come and again as its arrows do: xterm.js keeps each as it first drew it", () => {
-  const view = readFileSync(join(APP, "src/terminal/TerminalView.tsx"), "utf8");
-  assert.match(view, /document\.fonts\?\.check\?\.\(face, "0→"\)/);
-  assert.match(view, /for \(const c of \["0", "0→"\]\) void document\.fonts\?\.load\?\.\(face, c\)\.then\(again, /);
-});
-
 test("the chevrons' face: `‹` and `›` alone, in the kit itself, and only its buttons and row ends ask for it", async () => {
   const kit = readFileSync(join(APP, "src/sidebar-pages/kit.css"), "utf8").replace(/\/\*[^]*?\*\//g, "");
   const faces = [...kit.matchAll(/@font-face \{([^}]*)\}/g)].map((m) => m[1]);

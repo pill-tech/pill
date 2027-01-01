@@ -128,6 +128,9 @@ export function isAppleTouch(nav: { userAgent: string; maxTouchPoints?: number }
   return /iPhone|iPad|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1);
 }
 
+/** The terminals on the page. Those WebGL draws in one type and the same colours share one sheet of drawn letters. */
+const onPage = new Set<Terminal>();
+
 export function TerminalView(props: {
   session: TerminalSessionInfo;
   /** Its machine lets it be typed into (remote commands on, or a sandbox). */
@@ -336,6 +339,9 @@ export function TerminalView(props: {
       // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
       term.options.fontFamily = "monospace";
       term.options.fontFamily = family;
+      // A sheet another pane still holds is come back to with the old letters on it. Emptied, it leaves what each pane
+      // has on screen pointing at nothing, and xterm.js draws again only the one it was asked of: so all of them are.
+      for (const t of onPage) t.clearTextureAtlas();
       refit();
       fitNow();
     };
@@ -607,6 +613,7 @@ export function TerminalView(props: {
       props.onFindResults?.({ index: r.resultIndex, count: r.resultCount });
     });
     t.open(host);
+    onPage.add(t);
     steadySheets(host);
     const blink = blinking(host, () => !gl && untrack(() => props.shown));
     const drew = t.onRender(blink.drawn);
@@ -843,6 +850,7 @@ export function TerminalView(props: {
       term = null;
       fit = null;
       search = null;
+      onPage.delete(t);
       withoutGl(() => t.dispose());
     };
   });
