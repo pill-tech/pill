@@ -1556,11 +1556,17 @@ mod imp {
     }
 
     /// Looks whether who holds the DACLs' lock got further, and tells
-    /// pill-node so, which waits for this one meanwhile.
-    fn look(patience: &mut Patience) {
-        if patience.heard(Instant::now(), said_beside_the_lock()) {
+    /// pill-node so, which waits for this one meanwhile. Returns when it
+    /// looked, which is when to ask whether to wait on (`Patience::left`): by a
+    /// later time, a pause of this process since would count against the holder.
+    fn look(patience: &mut Patience) -> Instant {
+        let said = said_beside_the_lock();
+        // Read first: what that took is this process's time as well.
+        let now = Instant::now();
+        if patience.heard(now, said) {
             tell_progress();
         }
+        now
     }
 
     /// Let go of in this order, the other way round than taken.
@@ -1594,8 +1600,7 @@ mod imp {
                     WAIT_TIMEOUT => {}
                     _ => break (code, os_error("waiting for the DACL mutex", code)),
                 }
-                look(patience);
-                let now = Instant::now();
+                let now = look(patience);
                 within = patience.left(now).min(LOOK);
                 if within.is_zero() {
                     break (WAIT_TIMEOUT, patience.why(now, "DACL change"));
@@ -1655,12 +1660,10 @@ mod imp {
                     Err(TryLockError::WouldBlock) => {}
                 }
                 if looked.elapsed() >= LOOK || patience.left(Instant::now()).is_zero() {
-                    look(patience);
-                    looked = Instant::now();
-                }
-                let now = Instant::now();
-                if patience.left(now).is_zero() {
-                    return Err((WAIT_TIMEOUT, patience.why(now, what)));
+                    looked = look(patience);
+                    if patience.left(looked).is_zero() {
+                        return Err((WAIT_TIMEOUT, patience.why(looked, what)));
+                    }
                 }
                 std::thread::sleep(Self::STEP);
             }
