@@ -1,12 +1,12 @@
 //! Usage of the runs of the node's own threads that the gateway never sees.
 //!
-//! A thread's harness on its own account (Claude Code, Codex, Antigravity
-//! with a grant or the sign-in the machine has), or one whose settings never
-//! point it at the gateway (Muse), sends its model requests straight to its
-//! provider: the gateway, which counts every request it passes on, never
-//! sees them. What they used is counted here, on the node, and goes to the
-//! hub in the importer's queue (`crate::usage`), kept once there by each
-//! request's key as everything else in it is.
+//! A thread's harness on its own account (Claude Code, Codex, Antigravity,
+//! Muse, with a grant or the sign-in the machine has), or one whose settings
+//! never point it at the gateway (none shipped now), sends its model requests
+//! straight to its provider: the gateway, which counts every request it
+//! passes on, never sees them. What they used is counted here, on the node,
+//! and goes to the hub in the importer's queue (`crate::usage`), kept once
+//! there by each request's key as everything else in it is.
 //!
 //! Two ways, by what the harness gives:
 //!

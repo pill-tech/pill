@@ -2882,8 +2882,9 @@ impl Grants {
                 // On pill-router: through the gateway to it while it is
                 // connected and on; refused otherwise, never run on the
                 // node's own sign-in or an API provider in its stead.
-                // One whose settings never point it at the gateway (Muse
-                // Code) is refused: it would run on its own sign-in instead.
+                // One whose settings never point it at the gateway (none
+                // shipped now) is refused: it would run on its own sign-in
+                // instead.
                 EffectiveAuth::PillRouter => match pill_proto::api::pill_router_unreachable(&id).or_else(|| self.pill_router_refusal()) {
                     Some(why) => (Err(why), None),
                     None => (Ok(TurnAuth::Api), None),

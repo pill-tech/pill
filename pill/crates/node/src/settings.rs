@@ -689,7 +689,7 @@ fn env_with_host(
         let root = mode_home(paths, &harness.harness, mode)?;
         muse_run_config_root(&env, named.map_or("", String::as_str), &root)?;
         if mode == RunAuth::Api {
-            muse_names_gateway(harness, &file_fill(settings, harness, &tools, &root, paths))?;
+            muse_names_gateway(harness, &file_fill(settings, harness, &tools, &root, paths), ANY_CASE, cfg!(windows))?;
         }
     }
     // Whether a harness with a native Code Mode runs it: the member's word
@@ -1111,41 +1111,65 @@ fn muse_run_config_root(env: &BTreeMap<String, String>, named: &str, root: &std:
 /// tunnel the run is to use.
 ///
 /// Read from the settings, as [`write_mode_home`] writes them
-/// ([`muse_settings_file`]), never from the mode's home: one an earlier table
-/// wrote there may be left.
-fn muse_names_gateway(harness: &HarnessSettings, fill: &Fill<'_>) -> Result<(), String> {
+/// ([`muse_settings_files`], which `any_case` and `ends_dropped` are for),
+/// never from the mode's home: one an earlier table wrote there may be left.
+/// Where more than one may be the file Muse reads, each must name it.
+fn muse_names_gateway(harness: &HarnessSettings, fill: &Fill<'_>, any_case: bool, ends_dropped: bool) -> Result<(), String> {
     let path = format!("{{home}}/{MUSE_CONFIG_DIR}/{MUSE_SETTINGS}");
     let refused = |what: &str| format!("Muse was not run: {what}, so Pill's gateway would not get its requests: give {path} an `endpoint_transport` whose `base_url` is `{{address}}/v1`");
-    let file = muse_settings_file(harness, ANY_CASE, cfg!(windows)).ok_or_else(|| refused("its settings have no settings.json for its runs through the gateway"))?;
-    let body = fill.fill(&file.body).map_err(|why| format!("{}: {why}", file.path))?;
-    let doc: Value = serde_json::from_str(&body).map_err(|err| refused(&format!("its settings.json is not JSON ({err})")))?;
-    let named = doc["endpoint_transport"]["base_url"].as_str().map(|at| at.trim().trim_end_matches('/')).filter(|at| !at.is_empty());
-    let named = named.ok_or_else(|| refused("its settings.json names no address for its models"))?;
     let gateway = fill.address.trim().trim_end_matches('/');
-    if !gateway.is_empty() && named.strip_suffix("/v1").is_some_and(|base| base.trim_end_matches('/') == gateway) {
-        return Ok(());
+    let files = muse_settings_files(harness, any_case, ends_dropped);
+    if files.is_empty() {
+        return Err(refused("its settings have no settings.json for its runs through the gateway"));
     }
-    Err(refused("its settings.json names an address for its models that is not the gateway's"))
+    for file in files {
+        let body = fill.fill(&file.body).map_err(|why| format!("{}: {why}", file.path))?;
+        let doc: Value = serde_json::from_str(&body).map_err(|err| refused(&format!("its settings.json is not JSON ({err})")))?;
+        let named = doc["endpoint_transport"]["base_url"].as_str().map(|at| at.trim().trim_end_matches('/')).filter(|at| !at.is_empty());
+        let named = named.ok_or_else(|| refused("its settings.json names no address for its models"))?;
+        if gateway.is_empty() || named.strip_suffix("/v1").is_none_or(|base| base.trim_end_matches('/') != gateway) {
+            return Err(refused("its settings.json names an address for its models that is not the gateway's"));
+        }
+    }
+    Ok(())
 }
 
-/// The file of `harness`'s (Muse's) settings that its gateway runs read as
-/// their `settings.json`: of those [`write_mode_home`] writes in the mode's
-/// home, the last that lands at that path, over any before it. Never one
-/// written in the shared home alone, whatever its name.
+/// The files of `harness`'s (Muse's) settings that its gateway runs may read
+/// as their `settings.json`: of those [`write_mode_home`] writes in the
+/// mode's home, in its order, the last of that very name and each one after
+/// it that may land at the same path. Never one written in the shared home
+/// alone, whatever its name.
 ///
-/// One in other letters lands there where the disk takes a name in any
+/// One in other letters may land there where a disk takes a name in any
 /// (`any_case`: [`ANY_CASE`]), and one with dots or spaces after it where
-/// they are dropped from a name's end (`ends_dropped`: on Windows). Only the
-/// name can differ: a mode's file in any other folder is refused as its home
-/// is made ([`link_muse_mode_home`]).
-fn muse_settings_file(harness: &HarnessSettings, any_case: bool, ends_dropped: bool) -> Option<&SettingsFile> {
-    let lands_there = |file: &&SettingsFile| {
-        muse_mode_file(&file.path).is_some_and(|name| {
-            let name = if ends_dropped { name.trim_end_matches(['.', ' ']) } else { name };
-            as_known(name.to_owned(), [MUSE_SETTINGS], any_case) == MUSE_SETTINGS
-        })
-    };
-    files_of(harness, RunAuth::Api).into_iter().filter(|file| mode_file(harness, file)).rfind(lands_there)
+/// they are dropped from a name's end (`ends_dropped`: on Windows). May, as
+/// the disk is not asked: a Mac's may tell letters apart, and Windows keeps
+/// the dots, though not the letters, of a path long enough to be given to it
+/// verbatim (`pill_platform`'s `long_path`). So which of them is read is not
+/// known here, and all are given. One before the last of that very name is
+/// never read: it is written over, or is another file. With none of that very
+/// name, those that may land there are given alone: where the disk keeps them
+/// apart, Muse finds no settings at all, which is not seen here.
+///
+/// Only the name can differ: a mode's file in any other folder, or whose name
+/// has letters past ASCII (`ſettings.json` is `settings.json` to a Mac), is
+/// refused as its home is made ([`muse_mode_file`]). One that names the
+/// file's own stream on Windows (`settings.json::$DATA`) is not looked for:
+/// its body is written beside it first ([`crate::grants::write_private`]),
+/// under a name Windows refuses (`.settings.json::$DATA.…`), which stops the run.
+fn muse_settings_files(harness: &HarnessSettings, any_case: bool, ends_dropped: bool) -> Vec<&SettingsFile> {
+    let mut found = Vec::new();
+    for file in files_of(harness, RunAuth::Api).into_iter().filter(|file| mode_file(harness, file)) {
+        let Some(name) = muse_mode_file(&file.path) else { continue };
+        if name == MUSE_SETTINGS {
+            found.clear();
+        }
+        let name = if ends_dropped { name.trim_end_matches(['.', ' ']) } else { name };
+        if as_known(name.to_owned(), [MUSE_SETTINGS], any_case) == MUSE_SETTINGS {
+            found.push(file);
+        }
+    }
+    found
 }
 
 /// Where Muse's `XDG_CONFIG_HOME` is, in a home: a folder of each mode's own.
@@ -1830,7 +1854,7 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
     // mode or no run at all would read it ([`muse_mode_file`]).
     let mut own = std::collections::BTreeSet::from([MUSE_SETTINGS.to_owned()]);
     for path in mode_file_paths(harness) {
-        let name = muse_mode_file(&path).ok_or_else(|| format!("{}'s settings: {}: a file of one mode's is written only straight in {{home}}/{MUSE_CONFIG_DIR}, and never as its sign-in", harness.harness, path.trim()))?;
+        let name = muse_mode_file(&path).ok_or_else(|| format!("{}'s settings: {}: a file of one mode's is written only straight in {{home}}/{MUSE_CONFIG_DIR}, by a name in ASCII letters, and never as its sign-in", harness.harness, path.trim()))?;
         own.insert(name.to_owned());
     }
     // Folders of the mode's own, never links: what is written in them is its
@@ -1937,18 +1961,20 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
 }
 
 /// The name in Muse's folder ([`MUSE_CONFIG_DIR`]) of a file of one mode's
-/// (`path`, as the settings name it): none where it is not straight in it, or
-/// is Muse's sign-in or its lock.
+/// (`path`, as the settings name it): none where it is not straight in it, is
+/// Muse's sign-in or its lock, or has letters past ASCII.
 ///
 /// Everything else of the mode's folders is linked to the shared home's or
 /// moved there. So one in a folder below would be in a shared folder, or keep
 /// that folder from being linked; one beside Muse's folder would be moved into
 /// the shared home, for the other mode to read; and one in the sign-in's place
-/// would be kept as the shared sign-in.
+/// would be kept as the shared sign-in. Some disks take letters past ASCII for
+/// others (a Mac's `ſ` for `s`), so a name with any could be its settings' or
+/// its sign-in's without being known for it.
 fn muse_mode_file(path: &str) -> Option<&str> {
     let name = path.trim().strip_prefix("{home}/")?.strip_prefix(MUSE_CONFIG_DIR)?.strip_prefix('/')?;
     let straight = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
-    (straight && !MUSE_SIGN_IN.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(name))).then_some(name)
+    (straight && name.is_ascii() && !MUSE_SIGN_IN.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(name))).then_some(name)
 }
 
 /// Each of `names` in `dir`, a folder of a mode's home, linked to the same
@@ -6887,13 +6913,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The `settings.json` checked is the one left written: a later file of
-    /// the mode's whose name is the same to the disk (in other letters on
-    /// Windows and a Mac, with dots or spaces after it on Windows) is written
-    /// over it. One that is another file there, or is in the shared home
-    /// alone, never stands in for it.
+    /// Every file that may be the `settings.json` Muse reads is checked: the
+    /// last of that very name, and any later one of the mode's whose name may
+    /// be the same to the disk (in other letters on Windows and a Mac, with
+    /// dots or spaces after it on Windows), written over it there, or beside
+    /// it where the disk tells them apart. One that is another file on any of
+    /// them, or is in the shared home alone, never stands in for it.
     #[test]
-    fn the_muse_settings_file_checked_is_the_last_written_at_its_path() {
+    fn each_file_that_may_be_the_muse_settings_file_read_is_checked() {
         const AT: &str = "{home}/xdg/config/muse/settings.json";
         const UPPER: &str = "{home}/xdg/config/muse/SETTINGS.json";
         const DOT: &str = "{home}/xdg/config/muse/settings.json.";
@@ -6912,29 +6939,43 @@ mod tests {
             table
         };
 
-        // The path picked on Linux, on a Mac and on Windows.
+        // The paths checked on Linux, on a Mac and on Windows, and whether
+        // they let a gateway run start there.
         let hosts = [(false, false), (true, false), (true, true)];
-        for (what, table, picked) in [
-            ("alone", with(&[(AT, &good)], &[AT]), [Some(AT); 3]),
-            ("other letters after it", with(&[(AT, &good), (UPPER, bare)], &[AT, UPPER]), [Some(AT), Some(UPPER), Some(UPPER)]),
-            ("other letters before it", with(&[(UPPER, bare), (AT, &good)], &[AT, UPPER]), [Some(AT); 3]),
-            ("a dot after it", with(&[(AT, &good), (DOT, bare)], &[AT, DOT]), [Some(AT), Some(AT), Some(DOT)]),
-            ("other letters, dots and a space", with(&[(AT, &good), (UPPER_ENDS, bare)], &[AT, UPPER_ENDS]), [Some(AT), Some(AT), Some(UPPER_ENDS)]),
-            ("other letters alone", with(&[(UPPER, &good)], &[UPPER]), [None, Some(UPPER), Some(UPPER)]),
-            ("in the shared home alone", with(&[(AT, bare), (UPPER, &good), (DOT, &good)], &[AT]), [Some(AT); 3]),
-            ("another name", with(&[(AT, &good), ("{home}/xdg/config/muse/settings.jsonc", bare)], &[AT, "{home}/xdg/config/muse/settings.jsonc"]), [Some(AT); 3]),
-        ] {
-            for ((any_case, ends_dropped), path) in hosts.into_iter().zip(picked) {
-                let file = muse_settings_file(&table, any_case, ends_dropped);
-                assert_eq!(file.map(|file| file.path.as_str()), path, "{what}: any_case {any_case}, ends_dropped {ends_dropped}");
-            }
-        }
-
-        // And a run is refused by it where this machine's disk is such a one.
+        let other = "{home}/xdg/config/muse/settings.jsonc";
+        let tools = Tools::of(&settings);
+        let root = mode_home(&paths, "muse", RunAuth::Api).unwrap();
         let run = |table: &HarnessSettings| env_for(&settings, table, Some("tok"), None, RunAuth::Api, &paths);
-        for (later, lands) in [(UPPER, ANY_CASE), (DOT, cfg!(windows))] {
-            let ran = run(&with(&[(AT, &good), (later, bare)], &[AT, later]));
-            assert_eq!(ran.is_err(), lands, "{later}: {ran:?}");
+        for (what, table, checked, runs) in [
+            ("alone", with(&[(AT, &good)], &[AT]), [vec![AT], vec![AT], vec![AT]], [true; 3]),
+            ("other letters after it", with(&[(AT, &good), (UPPER, bare)], &[AT, UPPER]), [vec![AT], vec![AT, UPPER], vec![AT, UPPER]], [true, false, false]),
+            ("other letters before it", with(&[(UPPER, bare), (AT, &good)], &[AT, UPPER]), [vec![AT], vec![AT], vec![AT]], [true; 3]),
+            ("a dot after it", with(&[(AT, &good), (DOT, bare)], &[AT, DOT]), [vec![AT], vec![AT], vec![AT, DOT]], [true, true, false]),
+            ("other letters, dots and a space", with(&[(AT, &good), (UPPER_ENDS, bare)], &[AT, UPPER_ENDS]), [vec![AT], vec![AT], vec![AT, UPPER_ENDS]], [true, true, false]),
+            ("other letters alone", with(&[(UPPER, &good)], &[UPPER]), [vec![], vec![UPPER], vec![UPPER]], [false, true, true]),
+            ("in the shared home alone", with(&[(AT, bare), (UPPER, &good), (DOT, &good)], &[AT]), [vec![AT], vec![AT], vec![AT]], [false; 3]),
+            ("another name", with(&[(AT, &good), (other, bare)], &[AT, other]), [vec![AT], vec![AT], vec![AT]], [true; 3]),
+            // A Mac's disk that tells letters apart leaves the first to be read.
+            ("a good one in other letters after a bad one", with(&[(AT, bare), (UPPER, &good)], &[AT, UPPER]), [vec![AT], vec![AT, UPPER], vec![AT, UPPER]], [false; 3]),
+            // So does Windows, of a path long enough to be given verbatim.
+            ("a good one with a dot after a bad one", with(&[(AT, bare), (DOT, &good)], &[AT, DOT]), [vec![AT], vec![AT], vec![AT, DOT]], [false; 3]),
+            // Such a path still takes any letters: the one between is read.
+            ("a bad one between good ones", with(&[(AT, &good), (UPPER, bare), (DOT, &good)], &[AT, UPPER, DOT]), [vec![AT], vec![AT, UPPER], vec![AT, UPPER, DOT]], [true, false, false]),
+            ("good ones alone", with(&[(AT, &good), (UPPER, &good), (DOT, &good)], &[AT, UPPER, DOT]), [vec![AT], vec![AT, UPPER], vec![AT, UPPER, DOT]], [true; 3]),
+        ] {
+            let fill = file_fill(&settings, &table, &tools, &root, &paths);
+            for (((any_case, ends_dropped), at), starts) in hosts.into_iter().zip(checked).zip(runs) {
+                let host = format!("{what}: any_case {any_case}, ends_dropped {ends_dropped}");
+                let files: Vec<&str> = muse_settings_files(&table, any_case, ends_dropped).iter().map(|file| file.path.as_str()).collect();
+                assert_eq!(files, at, "{host}");
+                let named = muse_names_gateway(&table, &fill, any_case, ends_dropped);
+                assert_eq!(named.is_ok(), starts, "{host}: {named:?}");
+                // A run on this machine goes by its own.
+                if (any_case, ends_dropped) == (ANY_CASE, cfg!(windows)) {
+                    let ran = run(&table);
+                    assert_eq!(ran.is_ok(), starts, "{host}: {ran:?}");
+                }
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7175,7 +7216,8 @@ mod tests {
     /// M2: a file of one mode's is straight in its harness's folder of
     /// `xdg/config`, as the shipped settings have it; Muse's settings that
     /// name one anywhere else (in a folder below, beside Muse's, in its
-    /// data) or in its sign-in's place are refused from the first run on,
+    /// data), in its sign-in's place or in letters a disk may take for
+    /// others (`ſ` for `s`) are refused from the first run on,
     /// in either mode, with nothing written or moved. A file both modes
     /// share may be anywhere.
     #[test]
@@ -7193,7 +7235,7 @@ mod tests {
                 assert!(!name.contains('/'), "{}: {path}", table.harness);
             }
         }
-        for (path, name) in [("settings.json", Some("settings.json")), ("agents/x.md", None), ("agents/", None), ("..", None), ("", None), ("auth.json", None), (".AUTH.json.lock", None)] {
+        for (path, name) in [("settings.json", Some("settings.json")), ("agents/x.md", None), ("agents/", None), ("..", None), ("", None), ("auth.json", None), (".AUTH.json.lock", None), ("ſettings.json", None), ("auth.jſon", None)] {
             assert_eq!(muse_mode_file(&format!("{{home}}/xdg/config/muse/{path}")), name, "{path:?}");
         }
         assert_eq!(muse_mode_file(" {home}/xdg/config/muse/theme.json\n"), Some("theme.json"));
@@ -7203,7 +7245,7 @@ mod tests {
         prepare_home(&shipped, &paths).unwrap();
         let home = paths.harness_home("muse").unwrap();
         let named = |rel: &str| SettingsFile { path: format!("{{home}}/{rel}"), body: "one mode's\n".into() };
-        for rel in ["xdg/config/muse/agents/x.md", "xdg/config/top.json", "xdg/data/muse/x.json", "xdg/config/muse/auth.json"] {
+        for rel in ["xdg/config/muse/agents/x.md", "xdg/config/top.json", "xdg/data/muse/x.json", "xdg/config/muse/auth.json", "xdg/config/muse/ſettings.json"] {
             let mut muse = shipped.clone();
             muse.account.as_mut().unwrap().files.push(named(rel));
             for mode in [RunAuth::Account, RunAuth::Api, RunAuth::Account] {
