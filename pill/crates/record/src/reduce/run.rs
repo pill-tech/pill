@@ -10558,6 +10558,18 @@ pub(crate) fn lease_wait(ctx: &mut Ctx, a: &LeaseWaitSet) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether the turn `row` runs may be one its parent's harness runs beside
+/// itself, of which the hub may say nothing as it runs (`Thread::turn_unsaid`
+/// stays): a helper's, let in for no message (`Thread::turn_by`), or asked for
+/// in a turn of its parent's (`Thread::helper_of_turn`), though a message waited
+/// by then. Any other is the hub's to send, one let in for no message too.
+///
+/// One asked for while a message waited, and waited on by name since, reads as
+/// the hub's, as it does where a move of it is weighed (`remote::unsaid_off`).
+fn parent_may_run(row: &Thread) -> bool {
+    row.parent.as_ref().is_some_and(|under| under.parent_as == ParentAs::Helper) && (row.turn_by.is_none() || row.helper_of_turn.is_some())
+}
+
 /// Where a turn the queue let in runs. The thread's row takes its node,
 /// its harness and its model: what it runs on now.
 pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
@@ -10786,8 +10798,10 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // harness ([`run_begun`]), ran where that said, and its words may be of
     // there wherever it is sent next. Nor is anything let go of in a sandbox the
     // row may not say: where it may have been tried stays, beside that provider.
+    // Nor of a helper's turn its parent's harness may run: the hub may have said
+    // nothing of that one as it ran, so this word may be of where it was moved.
     let now_at = super::targets::current_runs_at(ctx, &row)?;
-    if was_unsaid && elsewhere.is_none() {
+    if was_unsaid && elsewhere.is_none() && !parent_may_run(&row) {
         row.turn_tried = now_at;
     } else {
         super::targets::also(&mut row.turn_tried, now_at.into_iter().chain(elsewhere.map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));

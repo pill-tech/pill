@@ -1415,6 +1415,104 @@ fn a_helper_left_to_its_parents_vm_is_told_by_that_machine_too() {
     }
 }
 
+/// A helper its parent's harness runs, moved to another machine as it runs: the
+/// hub said nothing of where it ran before, so its first word of that turn, of the
+/// machine it goes on at, lets go of nothing. Its project's Hive is told why it
+/// failed only where it is told of the first machine too. So on a plain machine,
+/// with a member's message waiting for it or not, or waited on by name (its row
+/// then names no turn of its parent's), and beside a parent in an Isolated VM
+/// before the hub has said anything of it.
+#[test]
+fn a_helper_its_parent_runs_keeps_where_it_was_when_moved_as_it_runs() {
+    for (case, in_vm, message, named) in [("plain", false, false, false), ("plain-message", false, true, false), ("plain-named", false, false, true), ("vm", true, false, false)] {
+        for told in [true, false] {
+            let case = format!("{case}-{told}");
+            let Two { mut w, launch, office, mac, .. } = two(&format!("helper-moved-{case}"));
+            let [shared, host]: [NodeId; 2] = [("Shared Box", "02"), ("VM Box", "03")].map(|(name, key)| made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", key.repeat(32)) }))));
+            vm_ready(&mut w, &host);
+            let [first, second] = [&mac, &shared].map(|node| ExecTarget::Node { node: node.clone() });
+            project_runs_at(&mut w, &office, &first);
+            let parent = w.thread(Some(&office), "Parent");
+            let mut create = new_thread(Some(&office), "Helper");
+            create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+            let helper: ThreadId = made(&w.ok(World::agent(&parent), Command::ThreadCreate(create)));
+            let outcome = w.outcome(&office, "The work");
+            let mut file = item_under(&outcome, "Draft it");
+            file.auto_dispatch = Some(false);
+            let (item, _) = w.file(w.member(), file);
+            w.ok(w.member(), Command::ItemClaim(ItemClaim { item, thread: Some(helper.clone()), lease: 50 * HOUR }));
+
+            let placed = |w: &mut World, thread: &ThreadId, node: &NodeId, in_vm: bool| {
+                let turn = row(w, thread).turn.expect("its turn");
+                w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+            };
+            if in_vm {
+                w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::Vm { node: host.clone() }), continue_with: None }));
+            }
+            turn_wanted(&mut w, &parent);
+            placed(&mut w, &parent, if in_vm { &host } else { &mac }, in_vm);
+            if message {
+                w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "And this".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+            }
+            w.hub(Command::HubHelperWanted(HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap();
+            if named {
+                w.ok(World::agent(&parent), command("thread.wait_helpers", json!({ "helpers": [helper] })));
+            }
+            let asked = row(&w, &helper);
+            assert!(asked.state == ThreadState::Running && asked.turn_unsaid, "{case}: the premise: the hub said nothing of it: {asked:?}");
+            assert_eq!((asked.turn_by.is_some(), asked.helper_of_turn.is_some(), asked.turn_placed_in_vm.is_some()), (message, !named, in_vm), "{case}: the premise: {asked:?}");
+            assert!(asked.turn_tried.contains(&first) && !asked.turn_tried.contains(&second), "{case}: the premise: {:?}", asked.turn_tried);
+
+            w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: helper.clone(), target: Some(second.clone()), continue_with: None }));
+            placed(&mut w, &helper, &shared, false);
+            let runs = row(&w, &helper);
+            assert_eq!((&runs.turn, runs.node.as_ref(), runs.turn_unsaid), (&asked.turn, Some(&shared), false), "{case}: the premise: the same turn goes on there");
+            assert!(asked.turn_tried.iter().chain([&second]).all(|at| runs.turn_tried.contains(at)), "{case}: {:?}", runs.turn_tried);
+            if !told {
+                let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&mac)).expect("its place").id;
+                let reach = json!({ "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "only", "threads": [parent] } });
+                w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach, "force": true })));
+            }
+            let failed = over(&mut w, &helper, HowEnded::Failed, Some(FULL));
+            let is = tried(&w, &helper);
+            assert!(is.contains(&first) && is.contains(&second), "{case}: {is:?}");
+            let hive = hive_told(&failed, "A worker failed holding its claim");
+            assert!(hive.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "{case}: {hive}");
+        }
+    }
+}
+
+/// A turn let in for a message, which the hub sends, of a thread moved since its
+/// last one: where it is placed is all it is tried at. A helper's too, where no
+/// turn of its parent's asked for it.
+#[test]
+fn a_turn_let_in_for_a_message_is_tried_only_where_it_is_placed() {
+    for helps in [false, true] {
+        let Two { mut w, office, .. } = two(&format!("sent-after-move-{helps}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        let thread = if helps {
+            let parent = w.thread(Some(&office), "Parent");
+            let mut create = new_thread(Some(&office), "Helper");
+            create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+            made(&w.ok(World::agent(&parent), Command::ThreadCreate(create)))
+        } else {
+            worker(&mut w, &office).0
+        };
+        turn_wanted(&mut w, &thread);
+        placed_in(&mut w, &thread, &ids[0]);
+        completes(&mut w, &thread);
+        project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        turn_wanted(&mut w, &thread);
+        let wanted = row(&w, &thread);
+        assert!(wanted.turn_unsaid && matches!(wanted.turn_by, Some(Actor::Member { .. })) && wanted.helper_of_turn.is_none(), "helps {helps}: the premise: {wanted:?}");
+        assert_eq!(wanted.turn_tried, [sandbox(&ids[1]), sandbox(&ids[0])], "helps {helps}: the premise: it lived in the first as this one was wanted");
+        placed_in(&mut w, &thread, &ids[1]);
+        assert_eq!(row(&w, &thread).turn_tried, [sandbox(&ids[1])], "helps {helps}: placed");
+    }
+}
+
 /// A claim taken from a thread as its turn runs is kept with where that turn may
 /// have been tried, though its project was moved since it started and nothing
 /// else of its row says where: beside where it is set to run now.
