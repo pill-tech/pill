@@ -734,6 +734,40 @@ node_app() { env PILL_MACOS_SIGN_ENTITLEMENTS="$1" PATH="$fake:$PATH" PILL_MACOS
 exits "macos-sign.sh: PillNode.app with $worker's plist is refused" 1 node_app "$plist"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with $plist: only $worker may do without library validation"
 lacks "  ... and nothing in it is signed" "$log" "--sign"
+# The plist is read, not looked through: the key however it is written, and
+# whatever its value; a file that is no plist is refused too.
+custom="$tmp/custom.entitlements"
+by_custom() { env PILL_MACOS_SIGN_ENTITLEMENTS="$custom" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"; }
+custom_is() { printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">%s</plist>\n' "$1" >"$custom"; }
+custom_refused() { # <what it is> <why>
+  : >"$log"
+  exits "macos-sign.sh: pill-hub with $1 is refused" 1 by_custom
+  has "  ... saying why" "$tmp/err" "pill-hub is not signed with $custom: $2"
+  lacks "  ... and is not signed" "$log" "--sign"
+  exits "macos-sign.sh: PillNode.app with $1 is refused" 1 node_app "$custom"
+  has "  ... saying why" "$tmp/err" "PillNode.app is not signed with $custom: $2"
+  lacks "  ... and nothing in it is signed" "$log" "--sign"
+}
+alone="only $worker may do without library validation"
+custom_is "<dict><key>${anylib%n}&#110;</key><true/></dict>"
+custom_refused "that key, a letter as &#110;" "$alone"
+custom_is "<dict><key>${anylib%n}&#x6e;</key><true/></dict>"
+custom_refused "that key, a letter as &#x6e;" "$alone"
+custom_is "<dict><key><![CDATA[${anylib%-*}]]>-${anylib##*-}</key><true/></dict>"
+custom_refused "that key, part of it CDATA" "$alone"
+custom_is "<dict><key>$anylib</key><false/></dict>"
+custom_refused "that key, false" "$alone"
+python3 -I -c 'import plistlib, sys; plistlib.dump({sys.argv[2]: True}, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' "$custom" "$anylib"
+custom_refused "that key, in a binary plist" "$alone"
+custom_is "<array><string>$anylib</string></array>"
+custom_refused "an array" "it is no plist of keys"
+printf 'no plist' >"$custom"
+custom_refused "a file that is no plist" "it is no plist: "
+custom_is "<dict><!-- never $anylib --><key>com.apple.security.automation.apple-events</key><true/></dict>"
+: >"$log"
+exits "macos-sign.sh: pill-hub with that key in a comment alone is signed" 0 by_custom
+has "  ... with the plist" "$log" "--entitlements $custom"
+macho aarch64 "$tmp/m/pill-hub" pill-hub
 nodes="$here/../crates/node/pill-node.entitlements" events=com.apple.security.automation.apple-events
 exits "  ... with its own it is not" 0 node_app "$nodes"
 # What the signature holds is read as a plist, not looked through for a key:

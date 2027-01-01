@@ -88,11 +88,27 @@ set -euo pipefail
 command -v codesign >/dev/null 2>&1 || { echo "macos-sign.sh: codesign is macOS's; nothing signed" >&2; exit 2; }
 
 # Library validation is given up by the one program that holds nothing: any
-# other is refused a plist that would have it do so.
+# other is refused a plist that would have it do so, whatever value it gives.
+# Read as a plist, never by its text: the key is not missed for how it is
+# written (&#110; for an n), nor found in a comment. One that cannot be read
+# is refused. Needs python3: after can_read_back.
 only_the_worker() { # <program or app> <plist>
   [ "$(basename "${1%.exe}")" != pill-dictation-worker ] || return 0
-  ! grep -qF com.apple.security.cs.disable-library-validation "$2" \
-    || { echo "macos-sign.sh: $1 is not signed with $2: only pill-dictation-worker may do without library validation" >&2; return 1; }
+  python3 -I -c '
+import plistlib, sys
+name, plist = sys.argv[1:]
+def die(why):
+    sys.exit(f"macos-sign.sh: {name} is not signed with {plist}: {why}")
+try:
+    with open(plist, "rb") as f:
+        keys = plistlib.load(f)
+except Exception as err:
+    die(f"it is no plist: {type(err).__name__}")
+if not isinstance(keys, dict):
+    die("it is no plist of keys")
+if "com.apple.security.cs.disable-library-validation" in keys:
+    die("only pill-dictation-worker may do without library validation")
+' "$1" "$2"
 }
 
 # A signed program's or app's entitlements as XML: `-d --entitlements - --xml`,
@@ -160,9 +176,6 @@ if [ "$1" = --node-app ]; then
   [ -f "$app/Contents/MacOS/pill-node" ] || { echo "macos-sign.sh: $app has no Contents/MacOS/pill-node (pill/scripts/make-macos-node-app.sh)" >&2; exit 1; }
   grep -q '<string>dev.pill.node</string>' "$app/Contents/Info.plist" 2>/dev/null \
     || { echo "macos-sign.sh: $app's Info.plist is not PillNode.app's (dev.pill.node)" >&2; exit 1; }
-  # Before anything in it is signed.
-  ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
-  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
   # With an identity, Cua Driver and the app each have entitlements to read
   # back, unless told to have none; the Isolated VM's programs have theirs
   # whenever they are signed.
@@ -174,6 +187,9 @@ if [ "$1" = --node-app ]; then
     if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then reads_back=1; fi
   done
   [ "$reads_back" = 0 ] || can_read_back || exit 1
+  # Before anything in it is signed.
+  ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
+  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do

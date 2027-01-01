@@ -1462,6 +1462,9 @@ jobs:
       - name: The macOS release built in parts, under macOS's bash 3.2
         if: runner.os == 'macOS'
         run: /bin/bash pill/scripts/tests/build-release-macos-parts.sh
+      - name: The entitlements check under macOS's bash 3.2
+        if: runner.os == 'macOS'
+        run: /bin/bash pill/scripts/tests/check-macos-entitlements.sh
       - name: The Redpill release script under macOS's bash 3.2
         if: runner.os == 'macOS'
         run: /bin/bash pill/scripts/tests/pill-redpill-release.sh

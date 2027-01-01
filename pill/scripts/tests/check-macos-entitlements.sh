@@ -11,7 +11,8 @@
 #     --xml and to the older form), and the files after it are still checked;
 #   - a codesign that fails --xml partway is asked the older way, and only that
 #     answer is read;
-#   - with no files named, those git tracks are checked; no python3 fails.
+#   - with no files named, those git tracks are checked, CDPATH set or not; no
+#     python3 fails.
 # That the real codesign takes them: release.yml, and installers.sh on macOS.
 #
 #   bash pill/scripts/tests/check-macos-entitlements.sh
@@ -172,6 +173,16 @@ if command -v git >/dev/null 2>&1; then
   plist "$r/pill/untracked.entitlements" '<key>one</key><false/>'
   exits "no files named: those git tracks" 0 env PATH="$fake:$PATH" "$BASH" "$r/pill/scripts/check-macos-entitlements.sh" --require
   is "  ... and no other" "$(sed 's/:.*//' "$tmp/out" | LC_ALL=C sort | tr '\n' ' ')" "ok   App.entitlements ok   tracked.entitlements "
+  # By a relative path with CDPATH exported: another tree's pill/scripts, or this one's, printed by cd too.
+  o="$tmp/other"
+  mkdir -p "$o/pill/scripts"
+  plist "$o/pill/other.entitlements" '<key>one</key><false/>'
+  git -C "$o" init -q && git -C "$o" add pill
+  by_cdpath() (cd "$r" && env CDPATH="$1" PATH="$fake:$PATH" "$BASH" pill/scripts/check-macos-entitlements.sh --require)
+  for c in "$o" .; do
+    exits "  ... with CDPATH=${c##*/}" 0 by_cdpath "$c"
+    is "  ... the same" "$(sed 's/:.*//' "$tmp/out" | LC_ALL=C sort | tr '\n' ' ')" "ok   App.entitlements ok   tracked.entitlements "
+  done
 else
   echo "skip the files git tracks: no git"
 fi

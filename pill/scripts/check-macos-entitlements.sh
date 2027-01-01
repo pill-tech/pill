@@ -19,6 +19,8 @@
 # or what it holds is not what the file says.
 set -euo pipefail
 export LC_ALL=C
+# With CDPATH set, `cd` to a relative path may go elsewhere, and prints where it went into every `$(cd … && pwd)`.
+unset CDPATH
 
 require=0
 if [ "${1:-}" = --require ]; then require=1; shift; fi
