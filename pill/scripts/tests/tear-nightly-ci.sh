@@ -4,14 +4,15 @@
 # arguments and keeps the body it was given. Checks: a stage's status, summary and exit code when it passes, fails or
 # is stopped; the tokens kept are the failures', never a coverage label's witness; a seed that is no number runs
 # nothing; the report opens one issue, adds to the open one, and closes it only after a run of every stage that
-# passed; a cancelled job, or one that left no artifact, is a failure; a bad seed touches no issue. And of the
-# workflow: no input is written into a command, and each stage is stopped before its job's own timeout.
+# passed; a cancelled job, or one that left no artifact, is a failure; a part of the rust stage that failed is named,
+# one that passed is not; a bad seed touches no issue. And of the workflow: report knows how many parts the rust stage
+# has, no input is written into a command, and each stage is stopped before its job's own timeout.
 #
 #   bash pill/scripts/tests/tear-nightly-ci.sh
 set -uo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-unset GITHUB_STEP_SUMMARY TEAR_SEED STAGE RESULTS SHA RUN_URL GH_TOKEN GH_REPO
+unset GITHUB_STEP_SUMMARY TEAR_SEED TEAR_RUST_SHARD RUST_PARTS STAGE RESULTS SHA RUN_URL GH_TOKEN GH_REPO
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-tear-nightly-ci-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -78,6 +79,10 @@ SH
   says "stopped: where it was" "$tmp/stage/result.md" "=== tear-nightly [browser] component tests ==="
   says "stopped: a failure it had already found" "$tmp/stage/result.md" "tpbt1_EARLY"
 
+  echo nothing >"$tmp/says"
+  is "a part of rust: exit" "$(TEAR_RUST_SHARD=2/9 stage rust 1 "$tmp/stage")" 0
+  says "a part of rust: named" "$tmp/stage/result.md" "### rust 2/9: passed"
+
   for s in '1; id' '-1' 1e3 1234567890123456 ' 1'; do
     is "seed '$s': exit" "$(TEAR_SEED="$s" stage sync 1 "$tmp/stage")" 2
     is "seed '$s': nothing run" "$(cat "$tmp/args")" ""
@@ -99,7 +104,7 @@ SH
 chmod +x "$tmp/gh/gh"
 report() { # the report with the stand-in; prints its exit code
   : >"$tmp/calls"; : >"$tmp/step"; rm -f "$tmp/calls.body"
-  PATH="$tmp/gh:$PATH" FAKE_GH="$tmp/calls" GITHUB_STEP_SUMMARY="$tmp/step" SHA=abc123 RUN_URL=https://example.test/run/1 \
+  PATH="$tmp/gh:$PATH" FAKE_GH="$tmp/calls" GITHUB_STEP_SUMMARY="$tmp/step" RUST_PARTS=3 SHA=abc123 RUN_URL=https://example.test/run/1 \
     bash "$here/ci/tear-nightly-report.sh" "$tmp/results" >"$tmp/out" 2>&1
   echo $?
 }
@@ -116,15 +121,21 @@ is "all passed, no issue: nothing written" "$(writes)" 0
 is "all passed, an open issue: exit" "$(RESULTS="$green" FAKE_OPEN=7 report)" 0
 says "all passed: closes it, citing the run" "$tmp/calls" "issue close 7 --comment Every stage passes at abc123: https://example.test/run/1"
 
-left rust failed "### rust: failed, tpbt1_REAL"
+left rust-1 passed "### rust 1/3: passed"
+left rust-2 failed "### rust 2/3: failed, tpbt1_REAL"
 red="${green/rust=success/rust=failure}"
 is "a stage failed: exit" "$(RESULTS="$red" report)" 1
 says "a stage failed: opens one" "$tmp/calls" "issue create --title Nightly tear campaign failed on main --label tear-nightly"
 says "a stage failed: the label is there" "$tmp/calls" "label create tear-nightly"
-says "a stage failed: which" "$tmp/calls.body" "| rust | failed |"
-says "a stage failed: the commit and run" "$tmp/calls.body" "Commit abc123, [run](https://example.test/run/1)"
+says "a stage failed: which" "$tmp/calls.body" "| rust 2/3 | failed |"
+lacks "a stage failed: not its part that passed" "$tmp/calls.body" "rust 1/3"
+says "a stage failed: a part that left nothing" "$tmp/calls.body" "| rust 3/3 | job failure before the stage ended: see the run |"
+says "a stage failed: the commit and run" "$tmp/calls.body" "Commit abc123, seed unset, [run](https://example.test/run/1)"
 says "a stage failed: its token" "$tmp/calls.body" "tpbt1_REAL"
-says "a stage failed: the summary too" "$tmp/step" "| rust | failed |"
+says "a stage failed: the summary too" "$tmp/step" "| rust 2/3 | failed |"
+says "a stage failed: how to have one with no token again" "$tmp/calls.body" 'campaign.sh --only <id> hunt <runs> <seed>`'
+is "with a seed: exit" "$(TEAR_SEED=42 RESULTS="$red" report)" 1
+says "with a seed: said" "$tmp/calls.body" "Commit abc123, seed 42, [run]"
 is "failed again: exit" "$(RESULTS="$red" FAKE_OPEN=7 report)" 1
 says "failed again: added to the open one" "$tmp/calls" "issue comment 7 --body-file"
 lacks "failed again: no second issue" "$tmp/calls" "issue create"
@@ -135,6 +146,10 @@ says "cancelled, no artifact: said" "$tmp/calls.body" "| app | job cancelled bef
 left sync passed "### sync: passed"
 is "a stage passed in a failed job: exit" "$(RESULTS="${green/sync=success/sync=failure}" report)" 1
 says "a stage passed in a failed job: said" "$tmp/calls.body" "| sync | passed, but its job: failure |"
+left rust-2 passed "### rust 2/3: passed"
+left rust-3 passed "### rust 3/3: passed"
+is "every part passed in a failed job: exit" "$(RESULTS="$red" report)" 1
+says "every part passed in a failed job: said" "$tmp/calls.body" "| rust | passed, but a part's job: failure |"
 
 one="sync=skipped app=skipped browser=skipped rust=success real-stack=skipped"
 is "one stage by hand, passed: exit" "$(STAGE=rust RESULTS="$one" FAKE_OPEN=7 report)" 0
@@ -148,6 +163,9 @@ is "a bad seed: no issue" "$(grep -c . "$tmp/calls")" 0
 # --- the workflow ------------------------------------------------------------------
 workflow="$repo/.github/workflows/tear-nightly.yml"
 is "no input is written into a command" "$(awk '/^ *run:/ { on = 1; match($0, /^ */); depth = RLENGTH } on && !/^ *run:/ { match($0, /^ */); if (NF && RLENGTH <= depth) on = 0 } on && /\$\{\{/' "$workflow" | wc -l | tr -d ' ')" 0
+parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ')"
+count="$(sed -n 's/^ *RUST_PARTS: "\(.*\)"$/\1/p' "$workflow")"
+is "rust's parts are 1 to what report is told" "$parts" "$(seq -s , 1 "${count:-0}")"
 for s in sync app browser rust real-stack; do
   limit="$(sed -n "/^  $s:\$/,/timeout-minutes/s/.*timeout-minutes: //p" "$workflow")"
   inner="$(sed -n "s/.*tear-nightly-stage.sh $s \([0-9]*\) .*/\1/p" "$workflow")"

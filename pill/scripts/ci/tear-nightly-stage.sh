@@ -5,7 +5,8 @@
 #   TEAR_SEED= bash pill/scripts/ci/tear-nightly-stage.sh <stage> <minutes> <folder>
 #
 # <stage> is sync, app, browser, rust or real-stack; TEAR_SEED, a whole number of at most 15 digits, is its --seed
-# (empty: none). The stage is stopped after <minutes>, set under the job's own timeout-minutes, so one that hangs
+# (empty: none). TEAR_RUST_SHARD=K/N makes the rust stage that part of the tear hosts alone, as tear-nightly.sh reads
+# it. The stage is stopped after <minutes>, set under the job's own timeout-minutes, so one that hangs
 # still says how far it came. <folder> then holds, for tear-nightly-report.sh:
 #   status     passed, failed or timed-out
 #   result.md  the stage's summary table, the tear hosts that failed and the failures' replay tokens
@@ -23,6 +24,8 @@ die() { echo "tear-nightly-stage.sh: $1" >&2; exit 2; }
 [ "$#" -eq 3 ] || die "usage: tear-nightly-stage.sh <stage> <minutes> <folder>"
 stage="$1" minutes="$2" folder="$3"
 case "$stage" in sync | app | browser | rust | real-stack) ;; *) die "no stage '$stage'" ;; esac
+name="$stage"
+[ "$stage" != rust ] || name="rust${TEAR_RUST_SHARD:+ $TEAR_RUST_SHARD}"
 [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || die "the minutes are '$minutes', not a whole number from 1"
 seed=()
 if [ -n "${TEAR_SEED:-}" ]; then
@@ -69,7 +72,7 @@ fi
 [ "$status" != passed ] || tokens=""
 
 {
-  echo "### $stage: $status"
+  echo "### $name: $status"
   echo
   echo '```'
   if grep -q '^=== tear-nightly summary' "$log"; then

@@ -194,6 +194,11 @@ is "rust: one call" "$(calls)" 1
 is "rust: hunt with runs and seed" "$(call 1)" "campaign|$tmp/repo||hunt 77 5"
 is "rust without a seed: exit 0" "$(run "$tmp/out" --only rust)" 0
 is "rust without a seed: no empty word" "$(call 1)" "campaign|$tmp/repo||hunt 2000"
+is "rust, one part: exit 0" "$(run "$tmp/out" --only rust --rust-shard 2/9 --seed 5)" 0
+is "rust, one part: its words" "$(call 1)" "campaign|$tmp/repo||--shard 2/9 hunt 2000 5"
+says "rust, one part: header" "$tmp/out" "seed=5 rust-shard=2/9"
+is "rust, one part from the environment: exit 0" "$(TEAR_RUST_SHARD=9/9 run "$tmp/out" --only rust)" 0
+is "rust, one part from the environment: its words" "$(call 1)" "campaign|$tmp/repo||--shard 9/9 hunt 2000"
 
 # --- --only real-stack ---------------------------------------------------------------
 is "real-stack without its system: exit 0" "$(run "$tmp/out" --only real-stack)" 0
@@ -285,7 +290,7 @@ is "failure without a token: exit 1" "$code" 1
 says "failure without a token: says none" "$tmp/out" "(none printed)"
 
 # --- bad options -------------------------------------------------------------------------
-for args in "--bogus" "--only web" "--schedule fifo" "--runs 0" "--runs abc" "--runs" "--system-runs -1" "--rust-runs 1.5" "--browser-runs 0" "--real-stack-runs 0" "--real-stack-runs x" "--seed x"; do
+for args in "--bogus" "--only web" "--schedule fifo" "--runs 0" "--runs abc" "--runs" "--system-runs -1" "--rust-runs 1.5" "--rust-shard 3" "--rust-shard 0/3" "--rust-shard 4/3" "--browser-runs 0" "--real-stack-runs 0" "--real-stack-runs x" "--seed x"; do
   # shellcheck disable=SC2086
   is "bad option '$args': exit 2" "$(run "$tmp/out" $args)" 2
   is "bad option '$args': nothing run" "$(calls)" 0

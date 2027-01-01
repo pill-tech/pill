@@ -61,6 +61,8 @@ bash pill/tear-hosts/campaign.sh receipts 200
 bash pill/tear-hosts/campaign.sh --only node-link,item-lease receipts 200
 # A deep seeded hunt of the fixed code
 bash pill/tear-hosts/campaign.sh hunt 5000 7
+# The 2nd of 9 parts of it, as .github/workflows/tear-nightly.yml splits it (a slow host gets a tenth of the runs)
+bash pill/tear-hosts/campaign.sh --shard 2/9 hunt 2000
 ```
 
 A failure prints a `tpbt1_` token: `--replay TOKEN --twice` reproduces it. A real bug a

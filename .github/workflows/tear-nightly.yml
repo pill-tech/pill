@@ -7,12 +7,14 @@
 #   sync        the sync client's property, model and system tests, and its pins
 #   app         the web app's property and model tests, and its pins
 #   browser     the web app's real-DOM component tests in headless Chromium, and their pins
-#   rust        every tear host, hunted
+#   rust        every tear host, hunted: about 4 hours of it on a runner's 4 cores, so in parts, a job each
 #   real-stack  the real hub and node, killed and cut, with two real sync engines
 # report (pill/scripts/ci/tear-nightly-report.sh) then keeps one tracking issue, label `tear-nightly`: a stage that
 # failed on main opens it or is added to it, with its replay tokens, and a run of every stage that passes closes it.
 #
-# By hand: one stage or all, with a seed or tear's own. On another branch it says so in its summary alone.
+# The seed is the run's number, so each night looks somewhere new and a failure that has no replay token (coverage not
+# met) can be had again. By hand: one stage or all, with that seed or one given. On another branch it says so in its
+# summary alone.
 #
 # It has no secret. Only report can write, and only to issues; it runs nothing the stages made, and reads their
 # words as text.
@@ -30,7 +32,7 @@ on:
         options: [all, sync, app, browser, rust, real-stack]
         default: all
       seed:
-        description: A whole number of at most 15 digits, the seed of every run that takes one (empty, tear's own)
+        description: A whole number of at most 15 digits, the seed of every run that takes one (empty, the run's number)
         type: string
         default: ""
 
@@ -80,7 +82,7 @@ jobs:
         run: npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
       - name: Campaign
         env:
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
         run: bash pill/scripts/ci/tear-nightly-stage.sh sync 50 "$RUNNER_TEMP/tear-nightly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -116,7 +118,7 @@ jobs:
           npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
       - name: Campaign
         env:
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
         run: bash pill/scripts/ci/tear-nightly-stage.sh app 50 "$RUNNER_TEMP/tear-nightly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -152,7 +154,7 @@ jobs:
           npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
       - name: Campaign
         env:
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
           TEAR_BROWSER_INSTALL: "1"
         run: bash pill/scripts/ci/tear-nightly-stage.sh browser 80 "$RUNNER_TEMP/tear-nightly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -169,6 +171,14 @@ jobs:
     if: ${{ github.event_name == 'schedule' || inputs.stage == 'all' || inputs.stage == 'rust' }}
     runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # Not all at once: ci.yml needs runners too.
+      max-parallel: 5
+      matrix:
+        # One more part is one more number here, and in report's RUST_PARTS. With 9, the longest needs about 65 minutes
+        # on 4 cores (28 to build, the rest reckoned from each host's time at 200 runs).
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,12 +202,13 @@ jobs:
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
       - name: Campaign
         env:
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
+          TEAR_RUST_SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
         run: bash pill/scripts/ci/tear-nightly-stage.sh rust 105 "$RUNNER_TEMP/tear-nightly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: tear-nightly-rust
+          name: tear-nightly-rust-${{ matrix.part }}
           path: ${{ runner.temp }}/tear-nightly/
           if-no-files-found: ignore
           retention-days: 14
@@ -231,7 +242,7 @@ jobs:
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
       - name: Campaign
         env:
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
         run: bash pill/scripts/ci/tear-nightly-stage.sh real-stack 80 "$RUNNER_TEMP/tear-nightly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -275,8 +286,9 @@ jobs:
             browser=${{ needs.browser.result }}
             rust=${{ needs.rust.result }}
             real-stack=${{ needs.real-stack.result }}
+          RUST_PARTS: "9"
           STAGE: ${{ inputs.stage }}
-          TEAR_SEED: ${{ inputs.seed }}
+          TEAR_SEED: ${{ inputs.seed || github.run_number }}
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash pill/scripts/ci/tear-nightly-report.sh "$RUNNER_TEMP/results"

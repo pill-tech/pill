@@ -15,6 +15,7 @@
 #   --runs <N>         model-test runs per suite        (default $TEAR_NIGHTLY_RUNS, else 2000)
 #   --system-runs <N>  runs of each sync *.system.ts    (default $TEAR_SYSTEM_RUNS, else 200)
 #   --rust-runs <N>    runs per tear-hosts test (hunt)  (default $TEAR_RUST_RUNS, else 2000)
+#   --rust-shard <K/N> the K-th of N parts of the tear hosts alone (default $TEAR_RUST_SHARD, else all of them)
 #   --browser-runs <N> runs of each app *.tear.tsx      (default $TEAR_BROWSER_RUNS, else 200)
 #   --real-stack-runs <N> runs of the real-binary crash-resume system (default $TEAR_REAL_STACK_RUNS, else 20)
 #   --seed <N>         a seed for every run that takes one (printed in the header; default: tear's own)
@@ -36,7 +37,8 @@
 #         browser-less runner stays green. Then the pins in pill/client/app/tear.browser-pins.json, replayed with
 #         tear-pins.mjs through tear-browser.sh (`--tear-run`), when that file exists. Once entered, both steps run
 #         with TEAR_BROWSER_REQUIRED=1: a Chromium (or tear-browser) gone fails them, never a vacuous pass.
-#   rust  bash pill/tear-hosts/campaign.sh hunt RUST_RUNS [SEED].
+#   rust  bash pill/tear-hosts/campaign.sh [--shard K/N] hunt RUST_RUNS [SEED]; it hunts a slow host less. Every host at
+#         2000 runs takes about 4 hours on 4 cores, so the workflow runs it in parts.
 #   real-stack  the real-binary crash-resume system (test/real-stack-crash.system.ts: the real pill-hub, a real node
 #         and two real sync engines, SIGKILLed and cut in real time): cargo build --release of pill-hub and the
 #         stand-in node (skipped with PILL_TEAR_REAL_STACK_SKIP_BUILD=1, or when PILL_HUB_BIN and
@@ -80,6 +82,7 @@ count() { # <flag> <value>: a positive whole number
 runs="${TEAR_NIGHTLY_RUNS:-2000}"
 system_runs="${TEAR_SYSTEM_RUNS:-200}"
 rust_runs="${TEAR_RUST_RUNS:-2000}"
+rust_shard="${TEAR_RUST_SHARD:-}"
 browser_runs="${TEAR_BROWSER_RUNS:-200}"
 real_stack_runs="${TEAR_REAL_STACK_RUNS:-20}"
 seed=""
@@ -88,7 +91,7 @@ schedule=both
 dry=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --runs | --system-runs | --rust-runs | --browser-runs | --real-stack-runs | --seed | --only | --schedule)
+    --runs | --system-runs | --rust-runs | --rust-shard | --browser-runs | --real-stack-runs | --seed | --only | --schedule)
       [ "$#" -ge 2 ] || fault "$1 needs a value"
       flag="$1" val="$2"
       shift 2
@@ -96,6 +99,7 @@ while [ "$#" -gt 0 ]; do
         --runs) runs="$val" ;;
         --system-runs) system_runs="$val" ;;
         --rust-runs) rust_runs="$val" ;;
+        --rust-shard) rust_shard="$val" ;;
         --browser-runs) browser_runs="$val" ;;
         --real-stack-runs) real_stack_runs="$val" ;;
         --seed) case "$val" in '' | *[!0-9]*) fault "--seed needs a whole number, not '$val'" ;; esac; seed="$val" ;;
@@ -111,6 +115,10 @@ done
 count --runs "$runs"
 count --system-runs "$system_runs"
 count --rust-runs "$rust_runs"
+if [ -n "$rust_shard" ]; then
+  [[ "$rust_shard" =~ ^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    fault "--rust-shard is K/N with K from 1 to N, not '$rust_shard'"
+fi
 count --browser-runs "$browser_runs"
 count --real-stack-runs "$real_stack_runs"
 
@@ -209,8 +217,8 @@ globs() {
 }
 
 rev="$(git -C "$root" rev-parse --short=10 HEAD 2>/dev/null || echo unknown)"
-printf 'tear-nightly: rev=%s only=%s runs=%s system-runs=%s rust-runs=%s browser-runs=%s real-stack-runs=%s schedule=%s seed=%s%s\n' \
-  "$rev" "$only" "$runs" "$system_runs" "$rust_runs" "$browser_runs" "$real_stack_runs" "$schedule" "${seed:-default}" "$([ "$dry" = 1 ] && echo ' (dry run)')"
+printf 'tear-nightly: rev=%s only=%s runs=%s system-runs=%s rust-runs=%s browser-runs=%s real-stack-runs=%s schedule=%s seed=%s%s%s\n' \
+  "$rev" "$only" "$runs" "$system_runs" "$rust_runs" "$browser_runs" "$real_stack_runs" "$schedule" "${seed:-default}" "${rust_shard:+ rust-shard=$rust_shard}" "$([ "$dry" = 1 ] && echo ' (dry run)')"
 campaign_started="$(date +%s)"
 
 if wants sync; then
@@ -264,7 +272,7 @@ if wants browser; then
 fi
 
 if wants rust; then
-  step rust "tear-hosts hunt" "$root" env TEAR_CALL_TIMEOUT_MS="${TEAR_CALL_TIMEOUT_MS:-30000}" "${campaign_cmd[@]}" hunt "$rust_runs" ${seed:+"$seed"}
+  step rust "tear-hosts hunt" "$root" env TEAR_CALL_TIMEOUT_MS="${TEAR_CALL_TIMEOUT_MS:-30000}" "${campaign_cmd[@]}" ${rust_shard:+--shard "$rust_shard"} hunt "$rust_runs" ${seed:+"$seed"}
 fi
 
 if wants real-stack; then

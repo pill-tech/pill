@@ -6,6 +6,7 @@
 #   bash pill/tear-hosts/campaign.sh receipts [RUNS]   # per test: baseline, planted bug, replay --twice
 #   bash pill/tear-hosts/campaign.sh hunt [RUNS] [SEED] # per test: a deep seeded run of the fixed code
 #   bash pill/tear-hosts/campaign.sh --only node-link receipts 200   # only these tests (ids, comma-separated)
+#   bash pill/tear-hosts/campaign.sh --shard 2/9 hunt 2000   # the 2nd of 9 parts: every 9th test, from the 2nd
 #
 # The tests come from the host itself: `pill-tear-hosts --list-manifest`
 # prints `<id>\t<planted-bug assertion>` per test (src/registry.rs), so a new
@@ -14,6 +15,12 @@
 # order; an id the host does not serve exits 2, as does any other usage
 # fault (an unknown mode exits 3, as it always has). An empty or malformed
 # manifest exits 3 (nothing proved).
+#
+# `--shard K/N` keeps the K-th of N parts of those tests, dealt out in turn, so
+# the N parts are all of them, a new host included. A part with no test exits 2.
+#
+# A hunt of more than 200 runs gives a slow host (slow_hosts below: a run of it
+# takes seconds) a tenth of them, 200 at the least, unless --only names tests.
 #
 # receipts, for every test:
 #   1. --fixed --runs RUNS (default 200) passes (exit 0);
@@ -24,7 +31,8 @@
 # Any other outcome exits non-zero. A summary line per test ends the output,
 # with the folder of every run's full log: removed when all is green, kept
 # (and named) when anything is not. A hunt that failed says why on its
-# summary line (`failed=` tear's own "failed:" reason, `none` if it gave none).
+# summary line (`failed=` tear's own "failed:" reason, or that its coverage was
+# not met, which has no token: the seed brings it back; `none` if it gave none).
 #
 # Tear's limit on one host call (10s by default) is raised to
 # TEAR_CALL_TIMEOUT_MS=30000 for every run (tear 0.4.0 reads it; set by the
@@ -37,11 +45,15 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: campaign.sh [--only ID[,ID...]] [list | receipts [RUNS] | hunt [RUNS] [SEED]]" >&2
+  echo "usage: campaign.sh [--only ID[,ID...]] [--shard K/N] [list | receipts [RUNS] | hunt [RUNS] [SEED]]" >&2
   exit 2
 }
 
+# A run of each on 4 cores: git-handoff-retry 8s (real git), every other host under 0.5s.
+slow_hosts=" git-handoff-retry "
+
 only=""
+shard=""
 positional=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -54,6 +66,20 @@ while [ "$#" -gt 0 ]; do
       [ -n "${1#--only=}" ] || { echo "campaign.sh: --only needs a test id" >&2; usage; }
       only="${only:+$only,}${1#--only=}"
       shift
+      ;;
+    --shard | --shard=*)
+      if [ "$1" = --shard ]; then
+        [ "$#" -ge 2 ] || { echo "campaign.sh: --shard needs K/N" >&2; usage; }
+        shard="$2"
+        shift
+      else
+        shard="${1#--shard=}"
+      fi
+      shift
+      if ! [[ "$shard" =~ ^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+        echo "campaign.sh: --shard is K/N with K from 1 to N, not '$shard'" >&2
+        usage
+      fi
       ;;
     -h | --help)
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -144,6 +170,14 @@ if [ -n "$only" ]; then
   tests=("${kept[@]}")
 fi
 
+# --- --shard -----------------------------------------------------------------
+if [ -n "$shard" ]; then
+  kept=()
+  for ((i = ${shard%/*} - 1; i < ${#tests[@]}; i += ${shard#*/})); do kept+=("${tests[$i]}"); done
+  [ "${#kept[@]}" -gt 0 ] || { echo "campaign.sh: --shard $shard: only ${#tests[@]} tests to deal out" >&2; exit 2; }
+  tests=("${kept[@]}")
+fi
+
 if [ "$mode" = list ]; then
   for id in "${tests[@]}"; do printf '%s\t%s\n' "$id" "$(expect_bug "$id")"; done
   exit 0
@@ -169,9 +203,21 @@ failure_token() {
 }
 
 # Why the run failed: the text of tear's first "  failed: " line (`assert:<name> (assert)`, a host error, a
-# timeout), on one line; empty when tear printed none.
+# timeout), on one line; else, every trial having passed, the coverage its FAIL line says was not met; empty when
+# tear printed neither.
 failure_reason() {
-  grep -E '^  failed: ' "$1" | head -n 1 | sed -e 's/^  failed: //' -e 's/[[:space:]]*$//' | tr -s '\t' ' ' || true
+  local reason
+  reason="$(grep -E '^  failed: ' "$1" | head -n 1 | sed -e 's/^  failed: //' || true)"
+  [ -n "$reason" ] || reason="$(grep -E '^FAIL test ' "$1" | grep -o 'coverage not met.*' | head -n 1 || true)"
+  printf '%s\n' "$reason" | sed -e 's/[[:space:]]*$//' | tr -s '\t' ' '
+}
+
+# How many runs a hunt gives a test.
+hunt_runs() {
+  local tenth
+  if [ -n "$only" ] || [ "$runs" -le 200 ] || [[ "$slow_hosts" != *" $1 "* ]]; then echo "$runs"; return 0; fi
+  tenth=$((runs / 10))
+  echo $((tenth > 200 ? tenth : 200))
 }
 
 out="$(mktemp -d "${TMPDIR:-/tmp}/tear-hosts.XXXXXX")"
@@ -199,12 +245,13 @@ for id in "${tests[@]}"; do
       if [ "$base" != 0 ] || [ "$bug" != 1 ] || [ "$caught" != yes ] || [ -z "$token" ] || [ "$replay" != 1 ]; then status=1; fi
       ;;
     hunt)
-      echo "=== $id: hunt --fixed --runs $runs ${seed:+--seed $seed}"
-      if run "$out/$id.hunt" --test "$id" --fixed --runs "$runs" ${seed:+--seed "$seed"}; then code=0; else code=$?; fi
+      n="$(hunt_runs "$id")"
+      echo "=== $id: hunt --fixed --runs $n ${seed:+--seed $seed}"
+      if run "$out/$id.hunt" --test "$id" --fixed --runs "$n" ${seed:+--seed "$seed"}; then code=0; else code=$?; fi
       token="$(failure_token "$out/$id.hunt")"
-      line="$id: hunt runs=$runs exit=$code token=${token:-none}"
+      line="$id: hunt runs=$n exit=$code token=${token:-none}"
       # A failed hunt says why on its summary line (tear's own "  failed: " line), so the summary alone tells a
-      # counterexample (assert:<name>) from a host that broke or timed out, without opening $out.
+      # counterexample (assert:<name>) from a race never reached or a host that broke, without opening $out.
       if [ "$code" != 0 ]; then
         reason="$(failure_reason "$out/$id.hunt")"
         line="$line failed=${reason:-none}"
