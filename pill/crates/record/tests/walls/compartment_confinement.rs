@@ -840,6 +840,99 @@ fn an_unpin_that_moves_no_thread_leaves_whose_word_it_is_there_by() {
     }
 }
 
+/// A thread kept on its caller's own machine by its pin alone may run on any
+/// other once unpinned, though the place it was let in at is still on its row:
+/// one that only reads unpins none so, itself or one it started, whether its
+/// approvals ask nothing or everything. Where that machine alone may take the
+/// thread, it goes nowhere else, and is unpinned.
+#[test]
+fn a_thread_that_only_reads_unpins_none_another_machine_may_take() {
+    for first in [AsksFirst::Nothing, AsksFirst::Everything] {
+        for (itself, alone) in [(true, false), (false, false), (true, true), (false, true)] {
+            let what = format!("{first:?}, itself {itself}, alone {alone}");
+            let mut w = World::new();
+            let (mac, studio) = (pair(&mut w, "MacBook Pro", 1), pair(&mut w, "Studio", 2));
+            let (ours, theirs) = (place_of(&w, &mac), place_of(&w, &studio));
+            if alone {
+                reaches(&mut w, &theirs, ProjectReach::None, false);
+            }
+            let reader = w.role("Reader", |r| r.reads_only = true);
+            let mut reads = new_thread(None, "Reading");
+            reads.role = Some(reader);
+            reads.place = Some(ours.clone());
+            let starter = w.thread(None, "Starter");
+            let reading: ThreadId = made(&w.ok(World::agent(&starter), Command::ThreadCreate(reads)));
+            let notes = if itself {
+                reading.clone()
+            } else {
+                let mut notes = new_thread(None, "Notes");
+                notes.place = Some(ours.clone());
+                made(&w.ok(World::agent(&reading), Command::ThreadCreate(notes)))
+            };
+            w.ok(w.member(), pin(&notes, &ours));
+            wanted(&mut w, &notes);
+            let stood = row(&w, &notes);
+            assert_eq!((&stood.node, &stood.target), (&None, &None), "{what}: no machine yet");
+            assert_eq!((stood.place.as_ref(), stood.pinned_place.as_ref()), (Some(&ours), Some(&ours)), "{what}: let in by its pin");
+            asks_first(&mut w, first);
+            let before = asks(&w);
+            let unpin = Command::ThreadPinPlace(ThreadPinPlace { thread: notes.clone(), place: None });
+            if alone {
+                let done = w.ok(World::agent(&reading), unpin);
+                assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+                assert_eq!(row(&w, &notes).pinned_place, None, "{what}");
+            } else {
+                let refused = w.refused(World::agent(&reading), unpin);
+                assert!(refused.to_string().contains("only reads"), "{what}: {refused}");
+                assert_eq!(row(&w, &notes), stood, "{what}: nothing moved");
+            }
+            assert_eq!(asks(&w), before, "{what}: nothing asked");
+        }
+    }
+}
+
+/// Unpinned from a machine turned off, a thread goes onto none there: it is let
+/// go to run on another, on the word of the one that unpinned it, which keeps it
+/// off that machine (`pill_hub::targets::exec_withheld`). Where every machine
+/// that may take it is off, it stays pinned.
+#[test]
+fn a_thread_is_unpinned_from_a_machine_turned_off() {
+    for (first, other_on) in [(AsksFirst::Nothing, true), (AsksFirst::Everything, true), (AsksFirst::Nothing, false), (AsksFirst::Everything, false)] {
+        let what = format!("{first:?}, another on {other_on}");
+        let mut c = cloud(None);
+        let (mac, place, by) = (c.mac.clone(), c.place.clone(), World::agent(&c.cloud));
+        let studio = pair(&mut c.w, "Studio", 2);
+        let notes: ThreadId = made(&c.w.ok(by.clone(), create("Notes", None)));
+        c.w.ok(c.w.member(), pin(&notes, &place));
+        wanted(&mut c.w, &notes);
+        turned(&mut c.w, &mac, false);
+        if !other_on {
+            turned(&mut c.w, &studio, false);
+        }
+        let stood = row(&c.w, &notes);
+        assert_eq!((&stood.node, &stood.target), (&None, &None), "{what}: no machine yet");
+        assert_eq!((stood.place.as_ref(), stood.pinned_place.as_ref()), (Some(&place), Some(&place)), "{what}: let in by its pin");
+        asks_first(&mut c.w, first);
+        let unpin = Command::ThreadPinPlace(ThreadPinPlace { thread: notes.clone(), place: None });
+        if !other_on {
+            let refused = c.w.refused(by, unpin);
+            assert!(off(&refused), "{what}: {refused:?}");
+            assert_eq!(row(&c.w, &notes), stood, "{what}: nothing moved");
+            continue;
+        }
+        let done = c.w.ok(by.clone(), unpin);
+        if first == AsksFirst::Everything {
+            let ask = raised(&done);
+            assert_eq!(row(&c.w, &notes), stood, "{what}: nothing before his yes");
+            c.w.ok(c.w.member(), answer(&ask, AnswerValue::Yes));
+        } else {
+            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+        }
+        let unpinned = row(&c.w, &notes);
+        assert_eq!((unpinned.pinned_place, unpinned.placed_by), (None, Some(by)), "{what}");
+    }
+}
+
 /// A thread started while no machine reaches it comes from nowhere: one that
 /// only reads starts it, and approvals that ask everything ask nothing. It
 /// waits on its starter's word.
