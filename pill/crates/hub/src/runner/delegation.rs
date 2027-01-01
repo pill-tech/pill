@@ -706,9 +706,6 @@ enum Held {
     /// It cannot tell: read, looped over, set from another command, or set
     /// to different values on different branches.
     Unknown,
-    /// Nor whatever it is set to later: the shell changes what it is given
-    /// (`declare -l`, `-i`, `-n`…), or a function sets it when it is called.
-    Never,
 }
 
 /// The variables a command set itself, and their values. Shared, so entering
@@ -716,7 +713,11 @@ enum Held {
 #[derive(Clone, Default)]
 struct Vars {
     held: Rc<HashMap<Rc<str>, Held>>,
-    /// Whether one not in `held` may already hold something here: in a
+    /// Those it cannot tell, whatever they are set to later: the shell
+    /// changes what one is given (`declare -l`, `-i`, `-n`…), or a function
+    /// sets it when it is called. None of these is in `held`.
+    never: Rc<HashSet<Rc<str>>>,
+    /// Whether one in neither may already hold something here: in a
     /// function's body, whose caller's variables are not known.
     dim: bool,
     /// Whether nothing set from here on can be told either.
@@ -729,19 +730,46 @@ impl Vars {
         Vars { dim: true, ..Vars::default() }
     }
 
+    /// The same, but for what stays so whatever is set from here on: a
+    /// function's body, too, may call one that sets a variable it set.
+    /// Shared, so entering many bodies copies nothing.
+    fn unknown_within(&self) -> Vars {
+        Vars { never: self.never.clone(), lost: self.lost, ..Vars::unknown() }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.held.contains_key(name) || self.never.contains(name)
+    }
+
+    /// Whether no other variable is remembered.
+    fn full(&self) -> bool {
+        self.held.len() + self.never.len() >= VARS_MOST
+    }
+
     /// Sets `name`. `maybe`: only on some runs (after `&&` or `||`, within
     /// an `if`, a `case` or a loop), so a different value it already had
     /// leaves it unknown.
     fn set(&mut self, name: &str, value: Held, maybe: bool) {
         let had = self.held.get(name);
-        if self.lost || had == Some(&Held::Never) || (had.is_none() && self.held.len() >= VARS_MOST) {
+        if self.lost || self.never.contains(name) || (had.is_none() && self.full()) {
             return;
         }
         let differs = had.map_or(self.dim, |had| *had != value);
-        let value = if maybe && differs && value != Held::Never { Held::Unknown } else { value };
+        let value = if maybe && differs { Held::Unknown } else { value };
         if had != Some(&value) {
             Rc::make_mut(&mut self.held).insert(Rc::from(name), value);
         }
+    }
+
+    /// `name` cannot be told from here on, whatever it is set to.
+    fn never(&mut self, name: &str) {
+        if self.lost || self.never.contains(name) || (self.full() && !self.held.contains_key(name)) {
+            return;
+        }
+        if self.held.contains_key(name) {
+            Rc::make_mut(&mut self.held).remove(name);
+        }
+        Rc::make_mut(&mut self.never).insert(Rc::from(name));
     }
 
     /// `name` holds something the command does not say.
@@ -768,8 +796,11 @@ impl Vars {
         if other.lost {
             self.lose();
         }
+        if !Rc::ptr_eq(&self.never, &other.never) {
+            other.never.iter().for_each(|name| self.forget(name));
+        }
         if !Rc::ptr_eq(&self.held, &other.held) {
-            self.dim |= other.held.len() >= VARS_MOST;
+            self.dim |= other.full();
             other.held.iter().filter(|(name, held)| self.held.get(*name) != Some(*held)).map(|(name, _)| name.clone()).collect::<Vec<_>>().iter().for_each(|name| self.forget(name));
         }
     }
@@ -932,7 +963,8 @@ struct Lexer {
     want_delimiter: Option<bool>,
     /// Inside `[[ … ]]`, where `<` and `>` compare.
     in_test: bool,
-    /// How many characters [`Lexer::sum`] has looked ahead through.
+    /// How many characters [`Lexer::sum`] and [`Lexer::substitution`] have
+    /// looked ahead through and not gone past.
     looked: usize,
 }
 
@@ -997,9 +1029,23 @@ impl Lexer {
         if self.peek(1) != Some('(') || self.looked > self.chars.len() {
             return None;
         }
-        let inner = closing(&self.chars, self.at + 1);
+        let inner = closing(&self.chars, self.at + 1).unwrap_or(self.chars.len());
         self.looked += inner - self.at;
         (inner >= self.at + 3 && self.chars[inner - 1] == ')' && self.chars.get(inner) == Some(&')')).then_some(inner + 1)
+    }
+
+    /// Past the `$(…)` that opens here within double quotes, whose own quotes
+    /// do not end them; None where it never closes, so it is read on as text.
+    /// Looks ahead no further in all than [`Lexer::sum`] does.
+    fn substitution(&mut self) -> Option<usize> {
+        if self.peek(0) != Some('$') || self.peek(1) != Some('(') || self.looked > self.chars.len() {
+            return None;
+        }
+        let end = closing(&self.chars, self.at + 1);
+        if end.is_none() {
+            self.looked += self.chars.len() - self.at;
+        }
+        end
     }
 
     /// Whether the `(` here is a function's `()`, right after its name: not
@@ -1061,7 +1107,7 @@ impl Lexer {
                         lx.at = end;
                     } else if lx.defines() {
                         lx.sep(Tok::Defines);
-                        lx.at = closing(&lx.chars, lx.at);
+                        lx.at = closing(&lx.chars, lx.at).unwrap_or(lx.chars.len());
                     } else {
                         lx.sep(Tok::Open);
                         lx.at += 1;
@@ -1128,7 +1174,7 @@ impl Lexer {
                         }
                     } else if lx.peek(1) == Some('(') {
                         // A process substitution reads; its words are its own.
-                        lx.at = closing(&lx.chars, lx.at + 1);
+                        lx.at = closing(&lx.chars, lx.at + 1).unwrap_or(lx.chars.len());
                     } else {
                         lx.toks.push(Tok::Skip);
                         lx.at += 1;
@@ -1166,6 +1212,11 @@ impl Lexer {
                             lx.variable(true);
                             continue;
                         }
+                        if let Some(end) = lx.substitution() {
+                            lx.word.extend(&lx.chars[lx.at..end]);
+                            lx.at = end;
+                            continue;
+                        }
                         lx.word.push(lx.chars[lx.at]);
                         lx.at += 1;
                     }
@@ -1178,7 +1229,7 @@ impl Lexer {
                     lx.at += 2;
                 }
                 '$' if lx.peek(1) == Some('(') => {
-                    let end = closing(&lx.chars, lx.at + 1);
+                    let end = closing(&lx.chars, lx.at + 1).unwrap_or(lx.chars.len());
                     let taken: String = lx.chars[lx.at..end].iter().collect();
                     lx.word.push_str(&taken);
                     lx.at = end;
@@ -1219,28 +1270,81 @@ impl Lexer {
     }
 }
 
-/// Past the parenthesis that closes the one at `open`, quotes aside.
-fn closing(chars: &[char], open: usize) -> usize {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    for (i, &c) in chars.iter().enumerate().skip(open) {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '(' => depth += 1,
-                ')' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return i + 1;
+/// Past the parenthesis that closes the one at `open`, if one does: quotes
+/// (and a `$(…)` in them, with quotes of its own), comments and
+/// here-documents aside. In one pass.
+fn closing(chars: &[char], open: usize) -> Option<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum In {
+        Parens,
+        /// `((…))`, where `<<` shifts and `#` is a base.
+        Sum,
+        Quotes,
+    }
+    let mut within: Vec<In> = Vec::new();
+    let mut heredocs: Vec<(Vec<char>, bool)> = Vec::new();
+    let mut at = open;
+    while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        let now = within.last().copied();
+        match c {
+            '\\' => at += 1,
+            '"' if now == Some(In::Quotes) => {
+                within.pop();
+            }
+            '$' if now == Some(In::Quotes) && next == Some('(') => {
+                within.push(if chars.get(at + 2) == Some(&'(') { In::Sum } else { In::Parens });
+                at += 1;
+            }
+            _ if now == Some(In::Quotes) => {}
+            '"' => within.push(In::Quotes),
+            '\'' => at += 1 + chars[at + 1..].iter().position(|&c| c == '\'')?,
+            '(' => within.push(if now == Some(In::Sum) || next == Some('(') || (at > 0 && chars[at - 1] == '(') { In::Sum } else { In::Parens }),
+            ')' => {
+                within.pop();
+                if within.is_empty() {
+                    return Some(at + 1);
+                }
+            }
+            '#' if now == Some(In::Parens) && matches!(chars[at - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(') => {
+                // To the end of its line, which is read next.
+                at += chars[at..].iter().position(|&c| c == '\n')?;
+                continue;
+            }
+            '<' if now == Some(In::Parens) && next == Some('<') => {
+                at += 2;
+                if chars.get(at) == Some(&'<') {
+                    at += 1;
+                    continue;
+                }
+                let strip = chars.get(at) == Some(&'-');
+                at += usize::from(strip);
+                at += chars[at..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+                let said = chars[at..].iter().take_while(|c| !c.is_whitespace() && !";&|<>()".contains(**c)).count();
+                heredocs.push((chars[at..at + said].iter().copied().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect(), strip));
+                at += said;
+                continue;
+            }
+            '\n' => {
+                at += 1;
+                for (delimiter, strip) in heredocs.drain(..) {
+                    loop {
+                        let line = &chars[at..];
+                        let line = &line[..line.iter().position(|&c| c == '\n')?];
+                        at += line.len() + 1;
+                        let tabs = if strip { line.iter().take_while(|c| **c == '\t').count() } else { 0 };
+                        if line[tabs..] == delimiter[..] {
+                            break;
+                        }
                     }
                 }
-                _ => {}
-            },
+                continue;
+            }
+            _ => {}
         }
+        at += 1;
     }
-    chars.len()
+    None
 }
 
 /// One simple command: its words, the files its redirects write, the
@@ -1268,7 +1372,7 @@ enum Part {
 fn parts(toks: Vec<Tok>) -> Vec<Part> {
     let mut all: Vec<Part> = Vec::new();
     let mut now = Simple::default();
-    let mut toks = toks.into_iter();
+    let mut toks = toks.into_iter().peekable();
     let end = |all: &mut Vec<Part>, now: &mut Simple, after: Sep| {
         let mut done = std::mem::take(now);
         done.after = after;
@@ -1277,13 +1381,15 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
     while let Some(tok) = toks.next() {
         match tok {
             Tok::Word(word) => now.words.push(word),
+            // Only a word is either's: a `<(…)` or `>(…)` leaves none, and
+            // what stands after it is not theirs to take.
             Tok::Out => {
-                if let Some(Tok::Word(target)) = toks.next() {
+                if let Some(Tok::Word(target)) = toks.next_if(|tok| matches!(tok, Tok::Word(_))) {
                     now.outs.push(target);
                 }
             }
             Tok::Skip => {
-                toks.next();
+                toks.next_if(|tok| matches!(tok, Tok::Word(_)));
             }
             Tok::Here(body) => now.here.push(body),
             Tok::Sum(sum) => now.sums.push(sum),
@@ -1457,12 +1563,12 @@ impl Shell {
             self.subshells += 1;
             if entered.is_none() {
                 self.cwd = None;
-                self.vars = Vars::unknown();
+                self.vars = self.vars.unknown_within();
             }
         }
         if defined {
             // Read where it is made; run where it is called.
-            self.vars = Vars::unknown();
+            self.vars = self.vars.unknown_within();
         }
         self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, within });
     }
@@ -1471,18 +1577,21 @@ impl Shell {
     /// and variables it was entered with, which its redirects are read by.
     fn leave(&mut self, after: Sep) -> Option<(Option<Rc<str>>, Vars)> {
         let frame = self.open.pop()?;
-        let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, Vars::unknown()));
+        let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, self.vars.unknown_within()));
         let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
         let folder = if cwd == self.cwd { cwd.clone() } else { None };
         if frame.kind == Kind::Subshell {
             self.subshells -= 1;
             (self.cwd, self.vars) = (cwd, vars);
         } else if let Some(body) = frame.body {
-            if body.all || self.vars.lost || self.vars.held.len() >= VARS_MOST {
+            if body.all || self.vars.lost || self.vars.full() {
                 vars.lose();
             } else {
-                let set = self.vars.held.keys().map(|name| &**name).filter(|name| !body.locals.contains(*name));
-                set.chain(body.outer.iter().map(String::as_str)).for_each(|name| vars.set(name, Held::Never, false));
+                // Those it began with are the caller's already.
+                let never = Some(&self.vars.never).filter(|never| !Rc::ptr_eq(never, &vars.never));
+                let set = self.vars.held.keys().chain(never.into_iter().flat_map(|never| never.iter()));
+                let set = set.map(|name| &**name).filter(|name| !body.locals.contains(*name));
+                set.chain(body.outer.iter().map(String::as_str)).for_each(|name| vars.never(name));
             }
             (self.cwd, self.vars) = (folder, vars);
         } else if after.apart() {
@@ -1539,7 +1648,7 @@ impl Shell {
             .collect();
         for (name, held) in given {
             if own {
-                let had = self.vars.held.contains_key(name);
+                let had = self.vars.has(name);
                 if let Some(body) = self.body() {
                     if body.locals.insert(name.to_owned()) && had {
                         body.outer.push(name.to_owned());
@@ -1547,7 +1656,7 @@ impl Shell {
                 }
             }
             match held {
-                _ if !plain => self.vars.set(name, Held::Never, false),
+                _ if !plain => self.vars.never(name),
                 // Outside a function bash refuses `local`; zsh takes it.
                 Some(held) if holds && (within || !own) => self.vars.set(name, held, maybe),
                 None if !own => {}

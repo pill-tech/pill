@@ -996,6 +996,24 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         // Arithmetic compares, and redirects nothing.
         ("n=1; if ((n > 0)); then echo $((n+1)) > /$n.md; fi", &["/1.md"]),
         ("((cd /x; echo y > a.md); echo z > b.md)", &["/x/a.md", "b.md"]),
+        // A `<(…)` or `>(…)` a redirect takes ends before what follows it.
+        ("read -r n < <(cmd); sed -i s/a/b/ /a.md", &["/a.md"]),
+        ("read -r n < <(cmd)\nsed -i s/a/b/ /a.md", &["/a.md"]),
+        ("while read -r l; do echo $l; done < <(ls) > /a.md", &["/a.md"]),
+        ("f=/a.md; while read -r l; do g=\"/b/$l\"; done < <(ls); echo x > \"$f\"", &["/a.md"]),
+        ("cd /r; cmd 2> >(cd /x; tee e.md); echo x > a.md", &["/x/e.md", "/r/a.md"]),
+        ("cmd > >(tee /e.md)", &["/e.md"]),
+        // Quotes within a `$(…)` do not end those around it.
+        ("echo \"$(date \"+%Y b\")\" > /a.md", &["/a.md"]),
+        ("echo \"$(echo \"$(echo \")\")\" \"b c\")\" > /a.md; echo x > /b.md", &["/a.md", "/b.md"]),
+        ("git commit -m \"$(cat <<'EOF'\nit's \"half (done\nEOF\n)\"; echo x > /a.md", &["/a.md"]),
+        ("python3 -c \"$(cat <<'EOF'\nprint(\"it's\")\nEOF\n)\"; echo x > /b.md", &["/b.md"]),
+        ("echo \"$(ls # it's (here\n)\" > /a.md", &["/a.md"]),
+        // One that never closes is text.
+        ("echo \"cost $(5 a\"; echo x > /a.md", &["/a.md"]),
+        // A function called in another sets only its own.
+        ("h() { g=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", &["/a.md"]),
+        ("h() { local f=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", &["/a.md"]),
     ];
     for (command, want) in cases {
         assert_eq!(exec_written_paths(command), want.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), "{command}");
@@ -1078,6 +1096,18 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "f=/a.md; echo hi | f=/b.md; echo x > $f",
         "echo hi | while read -r l; do f=/b.md; done; echo x > $f",
         "f=/a.md; bash -c \"g=/b.md; echo x > $g\"",
+        // What a `< <(…)` ends with still ends the command before it.
+        "f=/a.md; while read -r l; do f=\"/b/$l\"; done < <(ls); echo x > \"$f\"",
+        "f=/a.md; while read -r l; do f=\"/b/$l\"; done < <(ls)\necho x > \"$f\"",
+        "f=/a.md; read -r f < <(cmd); echo x > \"$f\"",
+        // Quotes within a `$(…)` in others hide no variable set again.
+        "out=/docs/a.md; [ -e /docs ] && out=\"$(dirname \"$out\")/$(date \"+%Y b\").md\"; echo x > \"$out\"",
+        "out=/docs/a.md; out=\"$(echo \"$(echo \")\")\" \"b c\").md\"; echo x > \"$out\"",
+        // A function another calls sets what that one set.
+        "h() { f=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g",
+        "h() { f=/b.md; }; g() { local f=/a.md; h; echo x > \"$f\"; }; g",
+        "h() { eval \"$1\"; }; g() { f=/a.md; h f=/b.md; echo x > \"$f\"; }; g",
+        "h() { f=/b.md; }; g() { k() { f=/a.md; h; echo x > \"$f\"; }; k; }; g",
         "node -e \"const fs = require('fs'); const s = fs.readFileSync('src/a.ts', 'utf8'); fs.writeFileSync(process.argv[1], s)\" out.ts",
         "python3 - <<'EOF'\nimport json, os\nbase = 'out'\ncfg = json.load(open(\"config/settings.json\"))\nwith open(os.path.join(base, \"report.json\"), \"w\") as f:\n    json.dump(cfg, f)\nEOF",
         "python3 -c \"from pathlib import Path; t = Path('/docs/in.md').read_text(); print(t); open(os.environ['OUT'], 'w').write(t)\"",
@@ -1210,6 +1240,34 @@ fn a_pathological_command_is_read_quickly() {
     }
     let took = reading_clock() - began;
     assert!(took < Duration::from_secs(2), "{took:?}");
+
+    // `$(…)` in double quotes, closed or never, with all that may stand in
+    // one, and functions and subshells beside many variables that none of
+    // them can tell: each read in a time of its own, going over no more the
+    // more there are.
+    let fill = |before: &str, unit: &str, after: &str| format!("{before}{}{after}", unit.repeat((EXEC_COMMAND_MOST - before.len() - after.len()) / unit.len()));
+    let never = (0..63).map(|n| format!("v{n}() {{ n{n}=1; }}; ")).collect::<String>();
+    for command in [
+        fill("", "\"$(", ""),
+        fill("\"", "$(", ""),
+        fill("", "\"$(a \"b c\")\"", ""),
+        fill("\"", "$(a \"b\")", "\""),
+        fill("\"$(", "$(a \"b\")", ""),
+        fill("\"", "$(cat <<E\nit's\nE\n)", "\""),
+        fill("", "\"$(cat <<E\n", ""),
+        format!("\"$(cat {}\n{})\"", "<<E ".repeat(10_000), "x\n".repeat(10_000)),
+        fill("", "\"$(a #b\n", ""),
+        fill("", "\"$((<<E\n", ""),
+        fill("", "< <(a);", ""),
+        fill("", "> >(", ""),
+        fill(&never, "g() { a=1; }; ", ""),
+        fill(&never, "g() { ", ""),
+        fill(&never, "(", ""),
+        fill(&never, "(a=1);", ""),
+    ] {
+        assert!(command.len() <= EXEC_COMMAND_MOST, "{}", command.len());
+        assert!(read_beside(&command, "ls", |_| READ_MOST).is_empty(), "{}", &command[command.len() - 40..]);
+    }
 
     // Review 2 P1-R1/P1-R2: a long folder entered by many subshells, and a
     // copy of many sources into a long folder, each just within the cap,
