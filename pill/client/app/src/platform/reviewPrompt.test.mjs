@@ -35,7 +35,8 @@ async function open({ kind = "ios", says = true, review } = {}) {
     return typeof says === "function" ? says() : says;
   };
   m.reviewOn(() => ({ kind, review: review === undefined ? { request } : review }));
-  s.act = (name = "ask.answer", answer = Promise.resolve(OK)) => m.recordDelightAction(name, answer, () => s.at, () => s.now);
+  // `answer` left out is one the hub took; given as undefined, it is a command that was never sent.
+  s.act = (name = "ask.answer", ...answer) => m.recordDelightAction(name, answer.length ? answer[0] : Promise.resolve(OK), () => s.at, () => s.now);
   s.times = async (n) => { for (let i = 0; i < n; i++) await s.act(); };
   return s;
 }
