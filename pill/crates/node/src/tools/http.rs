@@ -1999,6 +1999,37 @@ mod tests {
         assert!(held.waiting_locked().is_empty());
     }
 
+    /// Two calls side by side on one session: the later one is answered while
+    /// the earlier still waits, and each has its own answer under its own id.
+    #[tokio::test]
+    async fn a_call_is_answered_while_an_earlier_one_of_its_session_waits_and_each_has_its_own() {
+        let fake = Fake::new();
+        let base = listening(fake.clone()).await;
+        let url = format!("{base}{PILL_PATH}");
+        let client = client();
+        let session = initialize(&client, &url).await;
+        let held = fake.only_session();
+        let slow = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "slow" } });
+        let first = tokio::spawn(post(&client, &url, Some(KEY), Some(&session), slow).send());
+        until("the slow call, waiting", || held.waiting_locked().contains_key("5")).await;
+
+        let quick = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "say_back", "arguments": { "word": "quick" } } });
+        let second = tokio::time::timeout(Duration::from_secs(5), async { post(&client, &url, Some(KEY), Some(&session), quick).send().await.unwrap().text().await.unwrap() }).await.expect("answered while the first waits");
+        let said = events(&second);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!((said[0]["id"].clone(), said[0]["result"]["content"][0]["text"].clone()), (json!(6), json!("quick")), "{said:?}");
+        assert!(held.waiting_locked().contains_key("5"), "the slow call no longer waits");
+
+        fake.release.send_replace(true);
+        let first = tokio::time::timeout(Duration::from_secs(5), async { first.await.unwrap().unwrap().text().await.unwrap() }).await.expect("the first is answered");
+        let said = events(&first);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!((said[0]["id"].clone(), said[0]["result"]["content"][0]["text"].clone()), (json!(5), json!("slow done")), "{said:?}");
+        assert_eq!(fake.served.load(Ordering::SeqCst), 1, "both on one session");
+        until("nothing open", || held.open.load(Ordering::SeqCst) == 0).await;
+        assert!(held.waiting_locked().is_empty());
+    }
+
     /// Review 1 Minor 1 (#27581): an id used again once its first request
     /// was answered, while that request's response is still open (a batch
     /// waiting on its other calls), is the new request's: letting the first

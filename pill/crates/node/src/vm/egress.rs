@@ -58,7 +58,26 @@ pub const GUEST_GATEWAY: &str = "192.168.127.1";
 pub const BODY_MOST: usize = 16 << 20;
 
 /// Connections served at once; more are closed at once.
-pub const CONNECTIONS_MOST: usize = 32;
+pub const CONNECTIONS_MOST: usize = 64;
+
+/// Calls of the run's MCP servers (a `POST` or a `DELETE` to `/mcp/`) answered
+/// at once; one more is told `503`. A call may wait an hour for its answer, so
+/// these have a cap of their own, below the connections'.
+pub const MCP_CALLS_MOST: usize = 16;
+
+/// Streams of an MCP server's own messages (a `GET` to `/mcp/`) open at once;
+/// one more is told `503`. A harness may hold one for each server as long as it
+/// runs, so they never take a call's place.
+pub const MCP_STREAMS_MOST: usize = 16;
+
+/// Connections left for the run's model requests with every tunnel, MCP call
+/// and MCP stream there may be open.
+pub const MODEL_CONNECTIONS_LEAST: usize = 16;
+const _: () = assert!(super::intercept::TUNNELS_MOST + MCP_CALLS_MOST + MCP_STREAMS_MOST + MODEL_CONNECTIONS_LEAST <= CONNECTIONS_MOST);
+
+/// How long the rest of a request told `503` is read for, and let go, so that
+/// the answer is not lost with a connection closed on unread bytes.
+const REFUSED_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a request's head may take to arrive.
 pub const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1477,6 +1496,9 @@ pub struct Proxy {
     /// For an address the machine's settings name: as named.
     configured: reqwest::Client,
     connections: Arc<tokio::sync::Semaphore>,
+    /// Of those, what [`MCP_CALLS_MOST`] and [`MCP_STREAMS_MOST`] leave.
+    mcp_calls: Arc<tokio::sync::Semaphore>,
+    mcp_streams: Arc<tokio::sync::Semaphore>,
     /// The one address answered here, for a run that needs it
     /// ([`super::intercept`]); none for every other, whose `CONNECT` is refused.
     intercept: Option<super::intercept::Intercept>,
@@ -1514,7 +1536,22 @@ impl Proxy {
         let configured = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().connect_timeout(std::time::Duration::from_secs(30)).build()?;
         let google = public.clone();
         let (google_terms, google_token) = (reqwest::Url::parse(&format!("{CLOUD_CODE_GCP}{}", super::intercept::PATH))?, reqwest::Url::parse(GOOGLE_TOKEN)?);
-        Ok(Self { routes, mcp: None, public, configured, google_terms, google_token, google, connections: Arc::new(tokio::sync::Semaphore::new(CONNECTIONS_MOST)), intercept: None, gcp_terms: Default::default(), renewed: Default::default() })
+        let places = |most| Arc::new(tokio::sync::Semaphore::new(most));
+        Ok(Self {
+            routes,
+            mcp: None,
+            public,
+            configured,
+            google_terms,
+            google_token,
+            google,
+            connections: places(CONNECTIONS_MOST),
+            mcp_calls: places(MCP_CALLS_MOST),
+            mcp_streams: places(MCP_STREAMS_MOST),
+            intercept: None,
+            gcp_terms: Default::default(),
+            renewed: Default::default(),
+        })
     }
 
     /// The proxy, reaching the hub's MCP servers `mcp` names too.
@@ -1702,9 +1739,11 @@ impl Proxy {
         response.body(Full::new(Bytes::from(whole)).map_err(|never| match never {}).boxed_unsync()).unwrap_or_else(|_| refuse(StatusCode::BAD_GATEWAY, "Cloud Code's answer could not be passed on"))
     }
 
-    /// A request for one of the hub's MCP servers (`/mcp/<id>`): a `POST`
-    /// or a `DELETE`, for a server the run was given, showing this run's
-    /// placeholder; passed to the node's tool server with the thread's key.
+    /// A request for one of the hub's MCP servers (`/mcp/<id>`): a `POST`, a
+    /// `DELETE` or a `GET`, for a server the run was given, showing this run's
+    /// placeholder; passed to the node's tool server with the thread's key. At
+    /// most [`MCP_CALLS_MOST`] calls and [`MCP_STREAMS_MOST`] streams at once,
+    /// each until its answer ends: one more is told `503`.
     async fn handle_mcp<B>(&self, route: &McpRoute, request: Request<B>) -> Response<Body>
     where
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
@@ -1726,6 +1765,19 @@ impl Proxy {
         if !shown {
             return refuse(StatusCode::FORBIDDEN, "not this run's credential");
         }
+        let (places, why) = if request.method() == Method::GET { (&self.mcp_streams, "too many streams of MCP servers are open") } else { (&self.mcp_calls, "too many calls of MCP servers are waiting") };
+        let Ok(place) = places.clone().try_acquire_owned() else {
+            tracing::warn!(method = %request.method(), why, "the VM's egress proxy refused a request");
+            let _ = tokio::time::timeout(REFUSED_READ_WITHIN, async {
+                let mut rest = std::pin::pin!(http_body_util::Limited::new(request.into_body(), BODY_MOST));
+                while let Some(Ok(_)) = rest.frame().await {}
+            })
+            .await;
+            let mut refused = refuse(StatusCode::SERVICE_UNAVAILABLE, why);
+            // Nor does its connection stay, idle, in another's place.
+            refused.headers_mut().insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+            return refused;
+        };
         let (parts, body) = request.into_parts();
         let body = match http_body_util::Limited::new(body, BODY_MOST).collect().await {
             Ok(body) => body.to_bytes(),
@@ -1766,7 +1818,8 @@ impl Proxy {
                 }
             }
         });
-        let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
+        // Its place goes with the answer: once it ends, or is let go.
+        let stream = futures::stream::unfold((rx, place), |(mut rx, place)| async move { rx.recv().await.map(|item| (item, (rx, place))) });
         response.body(BodyExt::boxed_unsync(StreamBody::new(stream))).unwrap_or_else(|_| refuse(StatusCode::BAD_GATEWAY, "the answer could not be passed on"))
     }
 
@@ -2850,39 +2903,50 @@ mod tests {
         assert!(files.is_empty() && args.is_empty(), "a harness of no known config is given none");
     }
 
-    /// What `supports_parallel_tool_calls` promises Codex: a call of Pill's
-    /// own server is answered through the proxy while an earlier one waits.
-    #[tokio::test]
-    async fn a_vms_call_of_pills_own_tools_is_answered_while_an_earlier_one_waits() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        const SOON: std::time::Duration = std::time::Duration::from_secs(10);
-        // The node's tool server: a call for "slow" is answered once released.
+    /// The node's tool server: where it is, each call (or `GET`) as it arrives,
+    /// and what releases those that wait. A call for "slow" and a `GET` have
+    /// their answer's head at once and the rest once released, as an event
+    /// stream does.
+    async fn tools_that_wait() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>, tokio::sync::watch::Sender<bool>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
-        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let release = Arc::new(tokio::sync::Notify::new());
-        let held = release.clone();
+        let (arrived, arrivals) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (release, held) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let (arrived, held) = (arrived.clone(), held.clone());
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |request: Request<Incoming>| {
-                        let (arrived, held) = (arrived.clone(), held.clone());
+                        let (arrived, mut held) = (arrived.clone(), held.clone());
                         async move {
+                            let listens = request.method() == Method::GET;
                             let body = request.into_body().collect().await.unwrap().to_bytes();
-                            let call = String::from_utf8_lossy(&body).into_owned();
+                            let call = if listens { "GET".to_owned() } else { String::from_utf8_lossy(&body).into_owned() };
                             let _ = arrived.send(call.clone());
-                            if call == "slow" {
-                                held.notified().await;
-                            }
-                            Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from(format!("answered {call}")))))
+                            let answer = futures::stream::once(async move {
+                                if listens || call == "slow" {
+                                    let _ = held.wait_for(|go| *go).await;
+                                }
+                                Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(format!("answered {call}"))))
+                            });
+                            Ok::<_, std::convert::Infallible>(Response::new(BodyExt::boxed_unsync(StreamBody::new(answer))))
                         }
                     });
                     let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
                 });
             }
         });
+        (at, arrivals, release)
+    }
+
+    /// What `supports_parallel_tool_calls` promises Codex: a call of Pill's
+    /// own server is answered through the proxy while an earlier one waits.
+    #[tokio::test]
+    async fn a_vms_call_of_pills_own_tools_is_answered_while_an_earlier_one_waits() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+        let (at, mut arrivals, release) = tools_that_wait().await;
         let (route, guest) = mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_PILL_VAR, "1")]), GUEST_ENDPOINT).unwrap();
         let dir = std::env::temp_dir().join(format!("pill-egress-par-{}", std::process::id()));
         let path = dir.join("egress").join("proxy.sock");
@@ -2900,10 +2964,107 @@ mod tests {
         tokio::time::timeout(SOON, quick.read_to_string(&mut answer)).await.expect("answered while the earlier call waits").unwrap();
         assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("answered quick"), "{answer}");
         // The earlier one is still answered, and with its own answer.
-        release.notify_one();
+        release.send_replace(true);
         let mut answer = String::new();
         tokio::time::timeout(SOON, slow.read_to_string(&mut answer)).await.unwrap().unwrap();
         assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("answered slow"), "{answer}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every MCP call and every MCP stream there may be, all waiting: one more
+    /// of either is told so (`503`), not closed on, and the run's model
+    /// requests are still served, with every tunnel there may be open too.
+    #[tokio::test]
+    async fn more_mcp_calls_than_the_most_are_told_503_and_model_requests_still_served() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+        async fn answer(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
+            let mut answer = String::new();
+            tokio::time::timeout(SOON, stream.read_to_string(&mut answer)).await.expect("answered").unwrap();
+            answer
+        }
+        async fn free(what: &str, places: &tokio::sync::Semaphore, left: usize) {
+            let waited = tokio::time::timeout(SOON, async {
+                while places.available_permits() != left {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            });
+            assert!(waited.await.is_ok(), "{what}: {} places left, not {left}", places.available_permits());
+        }
+        let (at, mut arrivals, release) = tools_that_wait().await;
+        let (base, _seen) = upstream().await;
+        let (model, placeholder) = route_to(&base);
+        let (route, guest) = mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_PILL_VAR, "1")]), GUEST_ENDPOINT).unwrap();
+        let bearer = format!("Bearer {}", guest[GUEST_MCP_TOKEN_VAR]);
+        let proxy = Arc::new(Proxy::new(vec![model]).unwrap().with_mcp(Some(route)));
+        let dir = std::env::temp_dir().join(format!("pill-egress-mcp-cap-{}", std::process::id()));
+        let path = dir.join("egress").join("proxy.sock");
+        let (listener, _hold) = bind(&path).unwrap();
+        tokio::spawn(proxy.clone().serve(listener));
+        let open = async || super::super::af_unix::connect(&path).await.unwrap();
+        let send = async |method: &str, body: &str, more: &str| {
+            let mut stream = open().await;
+            let request = format!("{method} /mcp/pill HTTP/1.1\r\nhost: x\r\nauthorization: {bearer}\r\n{more}content-length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(request.as_bytes()).await.unwrap();
+            stream
+        };
+
+        // The streams first: not one of them takes a call's place.
+        let (mut streams, mut calls) = (Vec::new(), Vec::new());
+        for _ in 0..MCP_STREAMS_MOST {
+            streams.push(send("GET", "", "connection: close\r\n").await);
+            assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("GET"));
+        }
+        for _ in 0..MCP_CALLS_MOST {
+            calls.push(send("POST", "slow", "connection: close\r\n").await);
+            assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("slow"));
+        }
+
+        // One more of each, which would keep its connection: the call's body is
+        // more than a socket holds, and its answer comes whole all the same.
+        let told = answer(send("POST", &"x".repeat(4 << 20), "").await).await;
+        assert!(told.starts_with("HTTP/1.1 503") && told.contains("too many calls of MCP servers are waiting"), "{told}");
+        let told = answer(send("GET", "", "").await).await;
+        assert!(told.starts_with("HTTP/1.1 503") && told.contains("too many streams of MCP servers are open"), "{told}");
+        assert!(arrivals.try_recv().is_err(), "a refused request reached the node's tool server");
+        free("the refused ones' connections", &proxy.connections, CONNECTIONS_MOST - MCP_STREAMS_MOST - MCP_CALLS_MOST).await;
+
+        // Idle connections in the place of every tunnel, then as many model
+        // requests as are promised room, all open at once.
+        let (mut tunnels, mut models) = (Vec::new(), Vec::new());
+        for _ in 0..super::super::intercept::TUNNELS_MOST {
+            tunnels.push(open().await);
+        }
+        for _ in 0..MODEL_CONNECTIONS_LEAST {
+            models.push(open().await);
+        }
+        for stream in &mut models {
+            let request = format!("POST /anthropic/v1/messages HTTP/1.1\r\nhost: x\r\nx-api-key: {placeholder}\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{{}}");
+            stream.write_all(request.as_bytes()).await.unwrap();
+        }
+        for stream in models {
+            let said = answer(stream).await;
+            assert!(said.starts_with("HTTP/1.1 200") && said.ends_with("upstream saw /v1/messages"), "{said}");
+        }
+
+        // Each that waited has its answer, and its place is free again.
+        release.send_replace(true);
+        for (held, want) in streams.into_iter().map(|held| (held, "answered GET")).chain(calls.into_iter().map(|held| (held, "answered slow"))) {
+            let said = answer(held).await;
+            assert!(said.starts_with("HTTP/1.1 200") && said.contains(want), "{said}");
+        }
+        free("calls answered", &proxy.mcp_calls, MCP_CALLS_MOST).await;
+        free("streams ended", &proxy.mcp_streams, MCP_STREAMS_MOST).await;
+        let said = answer(send("POST", "quick", "connection: close\r\n").await).await;
+        assert!(said.starts_with("HTTP/1.1 200") && said.contains("answered quick"), "{said}");
+
+        // So is that of a call let go before its answer ended.
+        release.send_replace(false);
+        let left = proxy.handle(Request::builder().method("POST").uri("/mcp/pill").header("authorization", &bearer).body(Full::new(Bytes::from_static(b"slow"))).unwrap()).await;
+        assert_eq!((left.status(), proxy.mcp_calls.available_permits()), (StatusCode::OK, MCP_CALLS_MOST - 1));
+        drop(left);
+        assert_eq!(proxy.mcp_calls.available_permits(), MCP_CALLS_MOST);
+        drop(tunnels);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
