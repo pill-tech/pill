@@ -392,6 +392,7 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
         allow_resource_origin_audiences: false,
+        allow_uuid_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -736,6 +737,7 @@ async fn a_byo_reconnect_with_another_client_id_asks_for_its_secret_again() {
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
         allow_resource_origin_audiences: false,
+        allow_uuid_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -1775,6 +1777,153 @@ async fn attio_resource_origin_audience_is_taken_from_start_to_renewal() {
     run_out();
     assert_eq!(mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
     assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
+}
+
+const ATLASSIAN_MCP: &str = "https://mcp.atlassian.com/v2/mcp";
+const ATLASSIAN_ISSUER: &str = "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3";
+const ATLASSIAN_ROOT: &str = "https://auth.atlassian.com";
+
+/// Atlassian's server as its live metadata and tokens say (Jira's and
+/// Confluence's `AUDIT.md`): an issuer with a path, a token endpoint outside
+/// it, a public client registered, and JWT access tokens whose `aud` is the
+/// client's ID and the member's site by product, never the server. Which
+/// `iss` they name has not been read yet: the issuer's or its host's root.
+#[derive(Default)]
+struct Atlassian {
+    traded: Mutex<Vec<String>>,
+    /// The `iss` and `aud` of the next tokens.
+    says: Mutex<(String, Value)>,
+}
+
+impl Transport for Atlassian {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        use base64::Engine as _;
+        let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        Ok(match (request.method, request.url.as_str()) {
+            ("POST", ATLASSIAN_MCP) if request.header("authorization").is_none() => HttpResponse {
+                status: 401,
+                headers: vec![("www-authenticate".into(), "Bearer resource_metadata=\"https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp\"".into())],
+                body: Vec::new(),
+            },
+            ("POST", ATLASSIAN_MCP) => match said["method"].as_str() {
+                Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "atlassian" } } }), &[]),
+                Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "getAccessibleAtlassianResources", "annotations": { "readOnlyHint": true } }] } }), &[]),
+                _ => HttpResponse { status: 202, ..HttpResponse::default() },
+            },
+            ("GET", "https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp") => Vendor::json(200, json!({ "resource": ATLASSIAN_MCP, "authorization_servers": [ATLASSIAN_ISSUER], "bearer_methods_supported": ["header"] }), &[]),
+            ("GET", "https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3") => Vendor::json(
+                200,
+                json!({
+                    "issuer": ATLASSIAN_ISSUER,
+                    "authorization_endpoint": format!("{ATLASSIAN_ROOT}/authorize"),
+                    "token_endpoint": format!("{ATLASSIAN_ROOT}/oauth/token"),
+                    "registration_endpoint": format!("{ATLASSIAN_ISSUER}/dcr/register"),
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic", "private_key_jwt"]
+                }),
+                &[],
+            ),
+            ("POST", "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register") => Vendor::json(201, json!({ "client_id": "atlassian-dyn-1", "redirect_uris": said["redirect_uris"], "token_endpoint_auth_method": "none" }), &[]),
+            ("POST", "https://auth.atlassian.com/oauth/token") => {
+                let n = {
+                    let mut traded = self.traded.lock().unwrap();
+                    traded.push(String::from_utf8(request.body.clone()).unwrap());
+                    traded.len()
+                };
+                let (iss, aud) = self.says.lock().unwrap().clone();
+                let part = |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+                let token = format!("{}.{}.c2ln", part(json!({ "alg": "RS256", "typ": "JWT" })), part(json!({ "iss": iss, "aud": aud, "jti": format!("j-{n}") })));
+                Vendor::json(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-atlassian-{n}") }), &[])
+            }
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        })
+    }
+}
+
+/// `allow_uuid_audiences` carried whole, from the shipped manifests through
+/// start, finish, what is kept and each renewal: Atlassian's tokens name the
+/// member's site. It counts for the products listed alone, from its own
+/// issuer or that issuer's root, at both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn atlassian_site_audiences_are_taken_from_start_to_renewal() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-atlassian");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Atlassian::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let site = |product: &str| format!("ari:cloud:{product}::site/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9");
+    // As seen live, for either product.
+    let live = json!(["atlassian-dyn-1", site("rovo"), site("jira")]);
+    for (integration, other, iss) in [("jira", "confluence", ATLASSIAN_ISSUER), ("confluence", "jira", ATLASSIAN_ROOT)] {
+        member.created("integration.connect", json!({ "integration_id": integration }));
+        let work = member.created("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+        let key = token_key(integration, Some(&work));
+        let ask = json!({ "integration_id": integration, "profile_id": work, "tier": "read_only" });
+        let begin = |member: &mut Client| {
+            let started = member.done("integration.remote_mcp_oauth_start", ask.clone())["output"].clone();
+            let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+            assert!(authorize.starts_with("https://auth.atlassian.com/authorize?"), "{authorize}");
+            assert_eq!((param(&authorize, "resource").as_str(), param(&authorize, "client_id").as_str()), (ATLASSIAN_MCP, "atlassian-dyn-1"), "{authorize}");
+            json!({ "flow_id": started["flow_id"], "returned_url": format!("{}?code=code-atlassian&state={}", param(&authorize, "redirect_uri"), param(&authorize, "state")) })
+        };
+
+        // Another issuer's token, or the issuer's own for the other product
+        // alone or for no whole UUID: never kept.
+        for (iss, aud) in [
+            ("https://evil.example.com", live.clone()),
+            ("https://auth.atlassian.com/other", live.clone()),
+            (iss, json!(["atlassian-dyn-1", site(other)])),
+            (iss, json!(["atlassian-dyn-1", format!("{}/x", site(integration))])),
+        ] {
+            *vendor.says.lock().unwrap() = (iss.into(), aud.clone());
+            let returned = begin(&mut member);
+            let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+            assert!(refused.contains("another audience"), "{integration} {iss} {aud}: {refused}");
+            assert_eq!(kept(&hub, &key), None);
+        }
+
+        // Atlassian's own: signed in, the flag kept with it.
+        *vendor.says.lock().unwrap() = (iss.into(), live.clone());
+        let returned = begin(&mut member);
+        let done = member.done("integration.remote_mcp_oauth_finish", returned)["output"].clone();
+        assert_eq!((done["state"].as_str(), done["tool_count"].as_u64()), (Some("done"), Some(1)), "{done}");
+        let first = store.load(&key).unwrap().0;
+        assert!(first.allow_uuid_audiences, "{first:?}");
+        assert_eq!(first.token_audiences, ["ari:cloud:rovo::site/{uuid}".to_owned(), format!("ari:cloud:{integration}::site/{{uuid}}")]);
+
+        // Renewed twice over, each from what the one before kept.
+        let run_out = || {
+            let (mut tokens, _) = store.load(&key).unwrap();
+            tokens.expires_at_ms = Some(now_ms() - 1);
+            store.save(&key, &tokens, now_ms()).unwrap();
+        };
+        let mut before = first.access_token;
+        for _ in 0..2 {
+            run_out();
+            let renewed = mcp.fresh_sign_in(&key, &[ATLASSIAN_MCP], integration, None).await.expect("renewed").access_token;
+            assert!(renewed != before && kept(&hub, &key).as_deref() == Some(renewed.as_str()), "kept renewed");
+            before = renewed;
+        }
+        let last = vendor.traded.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("grant_type=refresh_token") && last.contains("resource=https%3A%2F%2Fmcp.atlassian.com%2Fv2%2Fmcp"), "{last}");
+
+        // Another issuer's at a renewal: refused, never kept.
+        *vendor.says.lock().unwrap() = ("https://evil.example.com".into(), live.clone());
+        run_out();
+        assert_eq!(mcp.fresh_sign_in(&key, &[ATLASSIAN_MCP], integration, None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
+        assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
+    }
 }
 
 /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a client the member made is sent the one

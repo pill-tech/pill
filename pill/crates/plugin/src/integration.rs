@@ -3404,6 +3404,12 @@ pub struct RemoteMcpOauthSpec {
     /// A built-in's alone may also be the root of the server's own origin
     /// (Attio: `https://mcp.attio.com` for `https://mcp.attio.com/mcp`),
     /// taken only in a token whose `iss` is the discovered issuer too.
+    ///
+    /// A built-in's alone may also end in `/{uuid}`, which stands for any one
+    /// UUID in lower case ([`is_uuid_token_audience`]; Atlassian names the
+    /// member's site: `ari:cloud:jira::site/{uuid}`). The hub takes one only
+    /// in a token whose `iss` is the discovered issuer or the root of its
+    /// origin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
     /// A Read-only grant held by scopes (`oauth_scopes` or `both`) is
@@ -3456,6 +3462,9 @@ pub struct RemoteMcpOauthClient {
     /// Whether one of them may be the root of the server's own origin, not
     /// its whole address: a built-in's alone, as above.
     pub allow_resource_origin_audiences: bool,
+    /// Whether one of them may stand for any UUID
+    /// ([`is_uuid_token_audience`]): a built-in's alone, as above.
+    pub allow_uuid_audiences: bool,
     /// The manifest's `require_granted_scope`: a Read-only grant held by
     /// scopes needs the server to have said what it granted.
     pub require_granted_scope: bool,
@@ -3477,6 +3486,7 @@ impl fmt::Debug for RemoteMcpOauthClient {
             .field("allow_issuer_subdomain_audiences", &self.allow_issuer_subdomain_audiences)
             .field("allow_named_audiences", &self.allow_named_audiences)
             .field("allow_resource_origin_audiences", &self.allow_resource_origin_audiences)
+            .field("allow_uuid_audiences", &self.allow_uuid_audiences)
             .field("require_granted_scope", &self.require_granted_scope)
             .field("extra_params", &self.extra_params)
             .finish()
@@ -3684,6 +3694,29 @@ pub fn check_token_audience(field: &str, audience: &str) -> Result<String, Strin
 /// placeholder. Only a built-in may list one ([`IntegrationManifest::check`]).
 pub fn is_named_token_audience(audience: &str) -> bool {
     (1..=128).contains(&audience.len()) && audience.as_bytes()[0].is_ascii_alphanumeric() && audience.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// What a `token_audiences` entry that stands for any UUID says before it,
+/// its `/` included (`ari:cloud:jira::site/` of
+/// `ari:cloud:jira::site/{uuid}`); `None` for any other entry. At most 128
+/// bytes: a scheme (2 to 32 of `a` to `z`, digits and `-`, the first a
+/// letter), a `:`, a name of the same characters and `:` that starts and
+/// ends with a letter or digit, then `/{uuid}` and no more. The name has no
+/// `/`, so an `https://` address is never one; nor is another placeholder or
+/// a pattern. Only a built-in may list one ([`IntegrationManifest::check`]).
+pub fn uuid_token_audience_prefix(audience: &str) -> Option<&str> {
+    let prefix = audience.strip_suffix("{uuid}").filter(|_| audience.len() <= 128)?;
+    let (scheme, name) = prefix.strip_suffix('/')?.split_once(':')?;
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let scheme_ok = (2..=32).contains(&scheme.len()) && scheme.as_bytes()[0].is_ascii_lowercase() && scheme.bytes().all(|b| plain(b) || b == b'-');
+    let ends_plain = name.bytes().next().is_some_and(plain) && name.bytes().next_back().is_some_and(plain);
+    (scheme_ok && ends_plain && name.bytes().all(|b| plain(b) || matches!(b, b':' | b'-'))).then_some(prefix)
+}
+
+/// Whether a `token_audiences` entry stands for any UUID
+/// ([`uuid_token_audience_prefix`]).
+pub fn is_uuid_token_audience(audience: &str) -> bool {
+    uuid_token_audience_prefix(audience).is_some()
 }
 
 /// A Client ID Metadata Document's address (its client id): a public
@@ -8706,6 +8739,7 @@ impl IntegrationManifest {
             allow_issuer_subdomain_audiences: self.built_in,
             allow_named_audiences: self.built_in,
             allow_resource_origin_audiences: self.built_in,
+            allow_uuid_audiences: self.built_in,
             require_granted_scope: spec.require_granted_scope,
             extra_params: spec.extra_params.clone(),
         })
@@ -9214,8 +9248,8 @@ impl IntegrationManifest {
         };
         unique(&format!("{here}.token_audiences"), &spec.token_audiences, wrong);
         for audience in &spec.token_audiences {
-            // A name is on no host for permissions.network to hold.
-            if self.built_in && is_named_token_audience(audience) {
+            // Neither is on a host for permissions.network to hold.
+            if self.built_in && (is_named_token_audience(audience) || is_uuid_token_audience(audience)) {
                 continue;
             }
             match check_token_audience(&format!("{here}.token_audiences"), audience) {

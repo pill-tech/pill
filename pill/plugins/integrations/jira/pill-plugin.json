@@ -5,7 +5,7 @@
   "aliases": [
     "Atlassian"
   ],
-  "version": "0.5.0",
+  "version": "0.5.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -101,7 +101,11 @@
           "write:jira:agent-interface"
         ]
       },
-      "read_only_enforcement": "oauth_scopes"
+      "read_only_enforcement": "oauth_scopes",
+      "token_audiences": [
+        "ari:cloud:rovo::site/{uuid}",
+        "ari:cloud:jira::site/{uuid}"
+      ]
     }
   },
   "triggers_policy": "enabled",

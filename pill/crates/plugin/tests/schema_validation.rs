@@ -1267,7 +1267,7 @@ fn a_places_capabilities_are_the_hubs_own() {
 }
 
 #[test]
-fn a_token_audience_is_an_https_address_or_a_name_written_out_whole() {
+fn a_token_audience_is_an_https_address_a_name_or_one_for_any_uuid() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
     let with = |audiences: Value| {
@@ -1297,8 +1297,31 @@ fn a_token_audience_is_an_https_address_or_a_name_written_out_whole() {
         let why = rust_verdict(&own).unwrap().unwrap_err();
         assert!(why.contains("is not an https:// address"), "{name}: {why}");
     }
+    // So is one that stands for any UUID.
+    for audience in ["ari:cloud:rovo::site/{uuid}", "ari:cloud:jira::site/{uuid}", "ari:cloud:confluence::site/{uuid}", "urn:x/{uuid}"] {
+        cases.valid("a built-in's audience for any UUID", built_in(), with(json!([audience])));
+        let mut own = remote();
+        with(json!([audience]))(&mut own);
+        assert!(cases.validator.validate(&own).is_empty(), "{audience}");
+        let why = rust_verdict(&own).unwrap().unwrap_err();
+        assert!(why.contains("has a placeholder"), "{audience}: {why}");
+    }
     let too_long = "a".repeat(129);
     for (what, audience) in [
+        ("an address for any UUID", "https://example.com/{uuid}"),
+        ("a UUID alone", "{uuid}"),
+        ("no name before the UUID", "ari:/{uuid}"),
+        ("a name of a colon alone", "ari::/{uuid}"),
+        ("a name that ends in a colon", "ari:cloud:rovo::/{uuid}"),
+        ("a scheme of one letter", "a:b/{uuid}"),
+        ("an upper-case scheme", "ARI:cloud:rovo::site/{uuid}"),
+        ("another placeholder", "ari:cloud:rovo::site/{x}"),
+        ("two placeholders", "ari:cloud:{uuid}::site/{uuid}"),
+        ("a wildcard for the UUID", "ari:cloud:rovo::site/*"),
+        ("more after the UUID", "ari:cloud:rovo::site/{uuid}/x"),
+        ("a path before the UUID", "ari:cloud:rovo::a/b/{uuid}"),
+        ("one site written out", "ari:cloud:rovo::site/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"),
+        ("a scheme and a name", "a:b"),
         ("a bare host", "oauth.zoom.us"),
         ("a bare path", "a/b"),
         ("a bare wildcard", "*"),

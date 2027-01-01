@@ -5,7 +5,7 @@
   "aliases": [
     "Atlassian"
   ],
-  "version": "0.3.0",
+  "version": "0.3.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -99,7 +99,11 @@
           "write:confluence:agent-interface"
         ]
       },
-      "read_only_enforcement": "oauth_scopes"
+      "read_only_enforcement": "oauth_scopes",
+      "token_audiences": [
+        "ari:cloud:rovo::site/{uuid}",
+        "ari:cloud:confluence::site/{uuid}"
+      ]
     }
   },
   "agent_hints": {

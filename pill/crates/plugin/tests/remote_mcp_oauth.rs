@@ -91,11 +91,13 @@ fn manifest_of(id: &str) -> PathBuf {
         "box" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/box/pill-plugin.json"),
         "calendly" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/calendly/pill-plugin.json"),
         "canva" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/canva/pill-plugin.json"),
+        "confluence" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/confluence/pill-plugin.json"),
         "courtlistener" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/courtlistener/pill-plugin.json"),
         "front" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/front/pill-plugin.json"),
         "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"),
         "gusto" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gusto/pill-plugin.json"),
         "hubspot" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/hubspot/pill-plugin.json"),
+        "jira" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/jira/pill-plugin.json"),
         "miro" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/miro/pill-plugin.json"),
         "pagerduty" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pagerduty/pill-plugin.json"),
         "pandadoc" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pandadoc/pill-plugin.json"),
@@ -1080,6 +1082,107 @@ fn a_named_token_audience_is_a_built_ins_alone() {
         let client = parse(manifest("elevenlabs-api", built_in)).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
         assert_eq!(client.allow_named_audiences, built_in);
         assert!(format!("{client:?}").contains(&format!("allow_named_audiences: {built_in}")));
+    }
+}
+
+/// An entry that stands for any UUID (Atlassian's
+/// `ari:cloud:jira::site/{uuid}`) is a built-in's alone, and never an
+/// address, a pattern or another placeholder.
+#[test]
+fn a_uuid_token_audience_is_a_built_ins_alone() {
+    use pill_plugin::integration::{is_uuid_token_audience, uuid_token_audience_prefix};
+    let manifest = |audience: &str, built_in: bool| {
+        let mut manifest = with_oauth(json!({ "token_audiences": [audience] }));
+        manifest["built_in"] = json!(built_in);
+        // A built-in says where it is set up.
+        manifest["setup_url"] = json!("https://example.com/docs");
+        manifest
+    };
+    let longest_scheme = format!("{}:x/{{uuid}}", "a".repeat(32));
+    let longest = format!("ari:{}/{{uuid}}", "a".repeat(117));
+    assert_eq!(longest.len(), 128);
+    for (audience, prefix) in [
+        ("ari:cloud:rovo::site/{uuid}", "ari:cloud:rovo::site/"),
+        ("ari:cloud:jira::site/{uuid}", "ari:cloud:jira::site/"),
+        ("ari:cloud:confluence::site/{uuid}", "ari:cloud:confluence::site/"),
+        ("urn:x-1:7/{uuid}", "urn:x-1:7/"),
+        (longest_scheme.as_str(), longest_scheme.strip_suffix("{uuid}").unwrap()),
+        (longest.as_str(), longest.strip_suffix("{uuid}").unwrap()),
+    ] {
+        assert_eq!(uuid_token_audience_prefix(audience), Some(prefix));
+        assert!(is_uuid_token_audience(audience), "{audience}");
+        passes(manifest(audience, true));
+        refused(manifest(audience, false), "has a placeholder");
+    }
+    // Left out, `built_in` is false.
+    refused(with_oauth(json!({ "token_audiences": ["ari:cloud:jira::site/{uuid}"] })), "has a placeholder");
+    let scheme_too_long = format!("{}:x/{{uuid}}", "a".repeat(33));
+    let too_long = format!("ari:{}/{{uuid}}", "a".repeat(118));
+    for (bad, words) in [
+        ("https://example.com/{uuid}", "placeholder"),
+        ("https://{uuid}", "placeholder"),
+        ("{uuid}", "placeholder"),
+        ("/{uuid}", "placeholder"),
+        ("{x}", "placeholder"),
+        ("ari/{uuid}", "placeholder"),
+        ("ari:/{uuid}", "placeholder"),
+        ("ari::/{uuid}", "placeholder"),
+        (":x/{uuid}", "placeholder"),
+        ("a:b/{uuid}", "placeholder"),
+        ("1ari:x/{uuid}", "placeholder"),
+        ("-ri:x/{uuid}", "placeholder"),
+        ("a_i:x/{uuid}", "placeholder"),
+        ("ari:cloud:rovo::/{uuid}", "placeholder"),
+        ("ari:-x/{uuid}", "placeholder"),
+        ("ari:x-/{uuid}", "placeholder"),
+        ("ari:cloud:rovo::site/{x}", "placeholder"),
+        ("ari:cloud:rovo::site/{UUID}", "placeholder"),
+        ("ari:cloud:{uuid}::site/{uuid}", "placeholder"),
+        ("ari:cloud:rovo::site/{uuid}/x", "placeholder"),
+        ("ari:cloud:rovo::site/{uuid} ", "placeholder"),
+        ("ari:cloud:rovo::site/{uuid}\n", "placeholder"),
+        (" ari:cloud:rovo::site/{uuid}", "placeholder"),
+        ("ari:cloud:rovo::site{uuid}", "placeholder"),
+        ("ari:cloud:rovo::a/b/{uuid}", "placeholder"),
+        ("ari:cloud:rovo.x/{uuid}", "placeholder"),
+        ("ARI:cloud:rovo::site/{uuid}", "placeholder"),
+        ("ari:cloud:Rovo::site/{uuid}", "placeholder"),
+        ("ari:cloud:rové::site/{uuid}", "placeholder"),
+        (scheme_too_long.as_str(), "placeholder"),
+        (too_long.as_str(), "placeholder"),
+        ("ari:cloud:*::site/{uuid}", "pattern"),
+        ("ari:cloud:rovo::site/*", "pattern"),
+        ("ari:cloud:rovo::site/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9", "not an https://"),
+        ("urn:example:api", "not an https://"),
+        ("a:b", "not an https://"),
+        ("", "is empty"),
+    ] {
+        assert_eq!(uuid_token_audience_prefix(bad), None, "{bad:?}");
+        assert!(!is_uuid_token_audience(bad), "{bad:?}");
+        refused(manifest(bad, true), words);
+    }
+    let mut twice = with_oauth(json!({ "token_audiences": ["ari:cloud:jira::site/{uuid}", "ari:cloud:jira::site/{uuid}"] }));
+    twice["built_in"] = json!(true);
+    refused(twice, "lists an entry twice");
+}
+
+/// Atlassian's tokens name the sites the member shared, by product: each of
+/// its two integrations takes Rovo's and its own, because Pill ships them.
+#[test]
+fn jira_and_confluence_list_their_sites_as_a_built_ins_alone() {
+    for folder in ["jira", "confluence"] {
+        let manifest = shipped(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        let resolve = |manifest: &IntegrationManifest| manifest.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+        let client = resolve(&manifest);
+        assert_eq!(client.token_audiences, ["ari:cloud:rovo::site/{uuid}".to_owned(), format!("ari:cloud:{folder}::site/{{uuid}}")]);
+        assert!(client.allow_uuid_audiences && format!("{client:?}").contains("allow_uuid_audiences: true"), "{folder}");
+        let mut own = serde_json::to_value(&manifest).unwrap();
+        own["built_in"] = json!(false);
+        let own: IntegrationManifest = serde_json::from_value(own).unwrap();
+        let client = resolve(&own);
+        assert_eq!((client.token_audiences.len(), client.allow_uuid_audiences), (2, false), "{folder}: never a plugin of the owner's");
+        assert!(format!("{client:?}").contains("allow_uuid_audiences: false"));
     }
 }
 

@@ -1,6 +1,6 @@
 # Jira: audit
 
-`dev.pill.jira` · package `0.5.0` · audited 2026-12-23.
+`dev.pill.jira` · package `0.5.1` · audited 2026-12-23, token audience 2026-12-31.
 
 | | |
 |---|---|
@@ -43,6 +43,22 @@ names the server's own address as its resource, as the hub requires.
 `delete:jira:agent-interface` and `manage:jira:agent-interface` are never asked
 for: Atlassian keeps both groups off until an organization admin turns them on, so
 no Admin level is offered. No scope of Confluence, or of any other Atlassian app, is asked for.
+
+## Token audience (seen 2026-12-31)
+
+Signed in to on 2026-12-31, the access token's `aud` did not name
+`https://mcp.atlassian.com/v2/mcp`. It named the registered client's own ID and then
+the site shared, by its cloudId, once for each product: `ari:cloud:rovo::site/<uuid>`,
+`ari:cloud:jira::site/<uuid>` and more. The hub refused it, as it does any audience not
+listed.
+
+So `token_audiences` lists `ari:cloud:rovo::site/{uuid}` and
+`ari:cloud:jira::site/{uuid}`. `{uuid}` stands for one UUID in lower case and nothing
+else, since each member's site has its own; only an integration Pill ships may list
+one. The hub takes it only in a token whose `iss` is the discovered issuer
+(`https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3`) or the root of its origin
+(`https://auth.atlassian.com`), where the metadata puts its token endpoint. A
+token for Confluence's site alone is refused.
 
 ## Checks
 
@@ -133,11 +149,13 @@ Read on 2026-12-26, with no Atlassian account:
 
 ## Not checked yet
 
-The server answers nothing before sign-in. A first sign-in should confirm the tool
-list and its `readOnlyHint` annotations, whether the token answer carries `scope`,
-that a JWT access token's `aud` is `https://mcp.atlassian.com/v2/mcp` (the hub refuses
-any other), and whether an organization with the default domain list accepts a hub's
-own `https://` callback.
+The server answers nothing before sign-in, and none has finished yet: the one on
+2026-12-31 stopped at the token's audience. The next should confirm the tool
+list and its `readOnlyHint` annotations, whether the token answer or the token itself
+carries `scope`, which of the two issuers the token's `iss` names, that a Read-only
+sign-in is refused a write, that the loopback callback works where a hub has no
+`https://` address, and whether an organization with the default domain list accepts a
+hub's own `https://` callback.
 
 ## Re-audit
 

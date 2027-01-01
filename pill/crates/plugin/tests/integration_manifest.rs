@@ -10834,6 +10834,7 @@ fn jira_and_confluence_are_atlassians_hosted_server() {
         let mut writes = reads.clone();
         writes.as_array_mut().unwrap().push(json!(format!("write:{folder}:agent-interface")));
         assert_eq!(shipped_raw(folder)["auth"]["remote_mcp_oauth"]["scopes"], json!({ "read_only": reads, "standard": writes }), "{folder}: its own product's scopes, never to delete or manage");
+        assert_eq!(spec.token_audiences, ["ari:cloud:rovo::site/{uuid}".to_owned(), format!("ari:cloud:{folder}::site/{{uuid}}")], "{folder}: Rovo's site and its own product's, never the other's");
 
         assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none(), "{folder}: no CLI left");
         only_polls_tools(folder, manifest, folder == "jira");

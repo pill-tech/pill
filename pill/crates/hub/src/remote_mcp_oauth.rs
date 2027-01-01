@@ -1384,9 +1384,9 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
     let scopes = scopes_to_request(&manifest_scopes, found.challenge.as_ref(), &found.protected);
     let plan = plan_client(&client, &found.server).map_err(|why| failed(why, &hidden))?;
     // Its `token_audiences`, and whether one counts on a subdomain of the
-    // issuer's host, as a name or as the root of the server's own origin: an
-    // integration Pill ships alone.
-    let (audiences, subdomains, named, origin) = (client.token_audiences.clone(), client.allow_issuer_subdomain_audiences, client.allow_named_audiences, client.allow_resource_origin_audiences);
+    // issuer's host, as a name, as the root of the server's own origin or for
+    // any UUID: an integration Pill ships alone.
+    let (audiences, subdomains, named, origin, uuids) = (client.token_audiences.clone(), client.allow_issuer_subdomain_audiences, client.allow_named_audiences, client.allow_resource_origin_audiences, client.allow_uuid_audiences);
     let mut registered_redirect = None;
     let mut registered_scopes: Vec<String> = Vec::new();
     let mut reused_client = false;
@@ -1434,7 +1434,7 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
             registered_redirect = Some(redirect.clone());
             registered_scopes = chosen.registered_scopes;
             reused_client = chosen.reused;
-            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences, subdomains, named, origin)
+            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences, subdomains, named, origin, uuids)
         }
         ClientPlan::Cimd { client_id } => {
             // A Client ID Metadata Document's client sends the browser to
@@ -1448,9 +1448,9 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
             let (resolved, resolved_mode) = cimd_redirect(&transport, client_id, &redirect, mode, pinned).await.map_err(|why| failed(why, &hidden))?;
             redirect = resolved;
             mode = resolved_mode;
-            TokenClient::from_plan(&found.server, &plan, audiences, subdomains, named, origin).map_err(|why| failed(why, &hidden))?
+            TokenClient::from_plan(&found.server, &plan, audiences, subdomains, named, origin, uuids).map_err(|why| failed(why, &hidden))?
         }
-        plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains, named, origin).map_err(|why| failed(why, &hidden))?,
+        plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains, named, origin, uuids).map_err(|why| failed(why, &hidden))?,
     };
     // Moved to a pasted return (a Client ID Metadata Document that does not
     // list the hub's callback, [`cimd_redirect`]): never a thread's.
@@ -1799,7 +1799,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     way.keys.not_moving()?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
-    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences, flow.token_client.allow_named_audiences, flow.token_client.allow_resource_origin_audiences).map_err(|why| failed(why, &hidden))?;
+    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences, flow.token_client.allow_named_audiences, flow.token_client.allow_resource_origin_audiences, flow.token_client.allow_uuid_audiences).map_err(|why| failed(why, &hidden))?;
     held_to_level(flow, &tokens.scope)?;
     let now = way.clock.now();
     let kept = RemoteMcpTokens {
@@ -1820,6 +1820,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
         allow_issuer_subdomain_audiences: flow.token_client.allow_issuer_subdomain_audiences,
         allow_named_audiences: flow.token_client.allow_named_audiences,
         allow_resource_origin_audiences: flow.token_client.allow_resource_origin_audiences,
+        allow_uuid_audiences: flow.token_client.allow_uuid_audiences,
         registered_redirect: flow.registered_redirect.clone(),
         registered_scopes: flow.registered_scopes.clone(),
         bundle_resources: flow.bundle_resources.clone(),
@@ -3667,7 +3668,7 @@ pub(crate) mod tests {
             bundle_urls: Vec::new(),
             bundle_resources: Vec::new(),
             start,
-            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false, false, false),
+            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false, false, false, false),
             revocation_endpoint: None,
             issuer: server.issuer.clone(),
             requested_scopes: vec!["read".into()],
@@ -3963,6 +3964,7 @@ pub(crate) mod tests {
             allow_issuer_subdomain_audiences: false,
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
+            allow_uuid_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -4028,6 +4030,7 @@ pub(crate) mod tests {
             allow_issuer_subdomain_audiences: false,
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
+            allow_uuid_audiences: false,
             registered_redirect: Some(redirect.into()),
             registered_scopes: vec!["read".into()],
             bundle_resources: Vec::new(),
@@ -4496,7 +4499,7 @@ pub(crate) mod tests {
     /// `start` makes it: the plan's token client, the resolved redirect.
     fn cimd_start(redirect: &str) -> (AuthorizationStart, TokenClient) {
         let plan = ClientPlan::Cimd { client_id: CIMD.into() };
-        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new(), false, false, false).unwrap();
+        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new(), false, false, false, false).unwrap();
         let started = start_authorization(&cimd_server(), &token_client.client_id, redirect, &["read".into()], "https://mcp.example.com/mcp").unwrap();
         (started, token_client)
     }
