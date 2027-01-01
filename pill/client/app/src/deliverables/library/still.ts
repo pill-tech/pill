@@ -236,10 +236,25 @@ const CLOSED: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
 /** What in a selector is a name's own letters, whatever they look like: a string, an escape. */
 const CALLED = `"${SAID}"|\\\\(?:[0-9a-f]{1,6}[ \\t\\n\\r\\f]?|[^])`;
 const NAMES = new RegExp(CALLED, "gi");
-/** What is made in an element and is none itself, or a name that only looks like it. */
-const MADE_IN = new RegExp(`${CALLED}|(^|[\\s>+~,(])?(?:::[\\w-]+(?:\\([^)]*\\))?|:(?:before|after|first-line|first-letter)\\b)`, "gi");
-/** A selector that tells what is made in an element by the element. */
-const madeIn = (own: string): string => own.replace(MADE_IN, (c, before?: string) => (/^["\\]/.test(c) ? c : before === undefined ? "" : `${before}*`));
+/** What is made in an element and is none itself. */
+const MADE = String.raw`(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter)\b)`;
+/** That, or a name that only looks like it. */
+const MADE_IN = new RegExp(`${CALLED}|(^|[\\s>+~,(])?${MADE}`, "gi");
+/** The same, and the brackets it may be in. */
+const MADE_WITHIN = new RegExp(`${CALLED}|${MADE}|:([-\\w]+)\\(|[()]`, "gi");
+/**
+ * A selector that tells what is made in an element by the element: what it matches, or more. In a bracket that matches
+ * less for more in it, one not of `WIDENS`, that would be less: what is made in an element is none, and all are not it.
+ */
+const madeIn = (own: string): string => {
+  const open: boolean[] = [];
+  for (const [c, fn] of own.matchAll(MADE_WITHIN)) {
+    if (c === ")") open.pop();
+    else if (c === "(" || fn) open.push(!fn || WIDENS.test(fn));
+    else if (c[0] === ":" && open.includes(false)) return ANY;
+  }
+  return own.replace(MADE_IN, (c, before?: string) => (/^["\\]/.test(c) ? c : before === undefined ? "" : `${before}*`));
+};
 /**
  * Whether a selector, `said`, goes by a name's namespace, which the page can't be asked for: it takes `h|p` for nothing,
  * alone or in an `:is()`. `*|p` it knows, and `[lang|="en"]` is none. Where a sheet has a namespace of its own (`spaced`)

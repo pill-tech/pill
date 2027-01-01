@@ -158,6 +158,17 @@ const VAST = {
     }).flatMap(([name, css]) => [["a line", "grid-row:1000000", 60], ["both ways", "grid-area:1/1/40000/40000", 1]].map(([what, at, n]) => [`${what} by a prefix, ${name}`, `<style>${NS}p{display:grid}${css.replace("AT", at)}</style>${own(n)}`])),
   ),
   "a line by a sheet's own namespace, for what is none of its names": `<style>@namespace "http://www.w3.org/2000/svg";*|p{display:grid}*|p > *|b:not(b){grid-row:1000000}</style>${own(60)}`,
+  "a line by a sheet's own namespace, for the first that is one of its names": `<style>@namespace "http://www.w3.org/2000/svg";*|p{display:grid}*|p > *|b:nth-child(1 of i,*|b){grid-row:1000000}</style>${"<p><i></i><b></b></p>".repeat(60)}`,
+  // What is made in an element is none itself: what is not that, is any.
+  ...Object.fromEntries(
+    Object.entries({
+      "by &": "b::before{p > :not(&){AT}}",
+      "by & in an :is()": "b::before{p > :not(:is(&)){AT}}",
+      "by the first that is not &": "b::before{p > :nth-child(1 of :not(&)){AT}}",
+      "by what is made in &": "b{p > :not(:is(&::before)){AT}}",
+      "in no other rule": "p > :not(:is(b::before)){AT}",
+    }).flatMap(([name, css]) => [["a line", "grid-row:1000000", 60], ["both ways", "grid-area:1/1/40000/40000", 1]].map(([what, at, n]) => [`${what} for what is not made in an element, ${name}`, `<style>p{display:grid}${css.replace("AT", at)}</style>${own(n)}`])),
+  ),
   // A scope that says no start has its sheet's parent's, and all that is in it.
   "a line in a scope of the sheet's parent, for the parent": `<style>p{display:grid}</style>${"<p><b><style>@scope{:scope{grid-row:1000000}}</style></b></p>".repeat(60)}`,
   "a line in a scope of the sheet's parent, and one in it": `<section><style>p{display:grid}@scope{@scope (:scope > p){:scope > b{grid-row:1000000}}}</style>${own(60)}</section>`,
@@ -277,6 +288,7 @@ const ORDINARY = {
   "a part of a page with its own sheet in it": `<section><style>@scope{:scope{display:grid;grid-template-columns:auto 1fr;padding:9px;background:#def}h2{grid-column:1 / -1}> p{color:#123}}</style><h2>A part</h2>${WORDS.repeat(40)}</section>`,
   ...Object.fromEntries([12, 20].map((n) => [`a part of a page with its own sheet in it, ${n} deep`, `${"<div>".repeat(n)}<section><style>@scope{:scope{display:grid;grid-template-columns:auto 1fr}}</style><h2>A part</h2>${WORDS.repeat(9)}</section>${"</div>".repeat(n)}`])),
   "classes named by what they are for": `<style>.hover\\:before\\:opacity-50:hover::before{opacity:.5}.\\31 ::before{opacity:.5}</style><p class="hover:before:opacity-50">Some words on it</p>${WORDS.repeat(5)}`,
+  "what is made in all links but some, in many boxes": `<style>a:not(.x)::before{content:"";display:grid;grid-template-columns:auto 1fr}</style>${"<div>".repeat(20)}<p><a href="#a">A link</a> and <a class="x" href="#b">another</a></p>${WORDS.repeat(5)}${"</div>".repeat(20)}`,
   "a grid by how its class begins, and by a title, in many boxes": `<style>[class|="grid"],[*|title]{display:grid;grid-template-columns:auto 1fr}</style>${"<div>".repeat(20)}<div class="grid-two" title="Two">${WORDS.repeat(9)}</div>${"</div>".repeat(20)}`,
   "a scope in a rule, and rules in it": `<style>main{@scope (& > article){:scope{display:grid;grid-template-columns:1fr 2fr;& > p{color:#123;&:hover{color:red}}}}}</style><main>${"<article><b>One</b><p>Some words on it</p></article>".repeat(60)}</main>`,
   "a field that says what may be in it": `<form><input pattern="[a-z ]+" value="some words"><input type="email" placeholder="you@example.com"></form>${WORDS}`,
@@ -478,7 +490,7 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
   }
   // The same in a drawing, whose page is in it: one that is no XML would be refused for that alone.
   const xml = (inside) => svgOf(inside.replace(/&(?!amp;)/g, "&amp;"));
-  for (const name of Object.keys(VAST).filter((n) => /sheet's own (?:style|namespace)|in a scope|called|by a prefix/.test(n))) {
+  for (const name of Object.keys(VAST).filter((n) => /sheet's own (?:style|namespace)|in a scope|called|by a prefix|not made in/.test(n))) {
     const text = xml(VAST[name]);
     assert.ok(await old.evaluate((t) => !new DOMParser().parseFromString(t, "image/svg+xml").querySelector("parsererror"), text), `${name}: a drawing`);
     const got = await soon(name, 20_000, draw(old, "svg", name, text));
