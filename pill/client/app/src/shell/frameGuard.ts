@@ -11,6 +11,11 @@
 // `MutationObserver` on the document itself, its getters taken before the page ran, sees that and says `reset` at once,
 // before a navigation queued after it can load. A page never removes the document's own direct children (its doctype,
 // `<html>`, or any other node at the top level), in parsing or after; only the wipe does.
+//
+// A page in a process of its own (Chromium's, for a sandboxed frame) can wipe itself, navigate and then never return
+// (`for (;;)`): its observer never runs, its leave guard is gone with the wipe, and a document that never finishes loading
+// fires no `load`. Nothing is said at all, so silence is what tells: from when a frame's port opens it is asked to vouch for
+// as long as it lives (`watchUnload`, its `watch`).
 
 /** What the guard says over the frame's port. */
 export type GuardWord = "loaded" | "reset";
@@ -108,6 +113,9 @@ export const LOAD_ENDS = {
 /** Why a frame was ended for saying it leaves. */
 export const LEFT = "the page left for another document";
 
+/** Why a frame was ended for saying nothing: which of the two it was cannot be told from outside it. */
+export const SILENT = "the page stopped answering: it hung, or its frame went to another document";
+
 export interface LoadWatch {
   /** Whether the guard has vouched for the second load: only then may it be asked again (before its load, it says `reset`). */
   readonly vouched: boolean;
@@ -200,6 +208,16 @@ export const VOUCH_WAIT_S = 5;
 
 const TICK_MS = 1000;
 
+/** How long after a frame vouched for itself it is asked to again, with no `leave` of its excused. */
+export const VOUCH_EVERY_MS = 5000;
+
+/**
+ * How long a frame nothing is held against may say nothing, in seconds counted the same way: as long as its first vouch
+ * may take (`LOADED_MS`), so a page busy with work of its own is given no less once it runs than as it starts. With
+ * `VOUCH_EVERY_MS`, the longest another document can stay where the page was: 25 seconds of the app being seen.
+ */
+export const SILENT_WAIT_S = LOADED_MS / TICK_MS;
+
 /** One wait at a time. Safe on a clock that runs what it is given at once: what ran is never kept as still to run. */
 function oneWait(clock: GuardClock): { after(ms: number, fn: () => void): void; clear(): void } {
   let timer: unknown = null;
@@ -228,6 +246,11 @@ function oneWait(clock: GuardClock): { after(ms: number, fn: () => void): void; 
 export interface UnloadWatch {
   /** Whether a frame's `leave`, heard now, may be the app's own going: each of the app's events excuses one. */
   excuses(): boolean;
+  /**
+   * The frame's port opened, or its second load came: from now on it is asked to vouch whether or not a `leave` of its was
+   * excused, its wait begun anew.
+   */
+  watch(): void;
   /** The frame's guard vouched for its document (`loaded`, over its port). */
   heard(): void;
   /** Hears no more; its waits are cleared. */
@@ -250,6 +273,11 @@ export interface UnloadWatch {
  * the frame is ended (`end`). Nothing is asked, or waited for, while the app is put away or its tab hidden: a browser may
  * hold a hidden frame's timers, its answer with them, for far longer than that. Once seen again it is asked at once, its
  * wait begun anew.
+ *
+ * A page can also go without a word (the top of this file), so from `watch` on a frame is asked with no `leave` excused too:
+ * every `VOUCH_EVERY_MS`, and ended only after `SILENT_WAIT_S` with no answer, as a page may be busy that long in good
+ * faith. Before its second load is vouched for it cannot be asked (`ask` answers false), and a page that went before its own
+ * load may never have one: the same wait ends it.
  */
 export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeEventListener">; ask: () => boolean; end: (detail: string) => void; clock?: GuardClock }): UnloadWatch {
   const { ear } = o;
@@ -262,7 +290,8 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   let hidden = false;
   let away = false;
   let done = false;
-  // A `leave` was excused, so the frame is asked from now on; whether an ask is out; the seconds it has waited.
+  // The frame is asked from now on; a `leave` was excused, so sooner; whether an ask is out; the seconds it has waited.
+  let watched = false;
   let doubted = false;
   let out = false;
   let waited = 0;
@@ -284,9 +313,10 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   const tick = () => {
     waited += 1;
     // Its second load not vouched for yet: that has a wait of its own (`LOADED_MS`), but only once it loads.
-    if (waited >= (out ? VOUCH_WAIT_S : LOADED_MS / TICK_MS)) {
+    if (waited >= (out && doubted ? VOUCH_WAIT_S : SILENT_WAIT_S)) {
+      const why = doubted ? LEFT : SILENT;
       stop();
-      return o.end(LEFT);
+      return o.end(why);
     }
     // Asked again each second: a page that clears every timer may have lost the last ask.
     const was = out;
@@ -302,7 +332,7 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
       checking.clear();
       out = false;
       waited = 0;
-    } else if (doubted) ask();
+    } else if (watched || doubted) ask();
   };
   // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
   const ours = (e: Event) => !e.target || e.target === ear || e.target === doc;
@@ -327,7 +357,7 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   const seen = typeof doc?.addEventListener === "function" ? doc : undefined;
   const stop = () => {
     done = true;
-    asked = hidden = doubted = out = false;
+    asked = hidden = watched = doubted = out = false;
     settling.clear();
     checking.clear();
     ear.removeEventListener("beforeunload", onBeforeUnload, true);
@@ -349,10 +379,15 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
       if (!paused) ask();
       return true;
     },
+    watch() {
+      if (done) return;
+      watched = true;
+      if (!paused) ask();
+    },
     heard() {
       if (!out) return;
       out = false;
-      if (!paused && !done) checking.after(VOUCH_AGAIN_MS, ask);
+      if (!paused && !done) checking.after(doubted ? VOUCH_AGAIN_MS : VOUCH_EVERY_MS, ask);
     },
     stop,
   };

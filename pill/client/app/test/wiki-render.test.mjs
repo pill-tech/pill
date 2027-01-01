@@ -341,6 +341,10 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
     assert.equal(again.ok, true, q(again).slice(0, 300));
     assert.equal(await app.run(`__pillDiagram.frames()`), 1, "one new frame");
     assert.equal(await app.run(`document.querySelector('iframe.wk-mmd-frame') !== window.__leftFrame`), true);
+    // It is asked to vouch for as long as it lives (shell/frameGuard.ts, `watchUnload`), and does. Its asks alone carry a token.
+    await app.run(`(() => { const post = MessagePort.prototype.postMessage; window.__vouches = 0; MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.t === "vouch" && m.token) window.__vouches++; return Reflect.apply(post, this, [m, ...rest]); }; return true; })()`);
+    await app.until(`window.__vouches >= 2`, 20_000);
+    assert.equal(await app.run(`__pillDiagram.frames()`), 1, "asked again and again, and still there");
     await settle(1000);
     console.log(`the page the frame was sent to saw: ${q(track.hits)}`);
     assert.deepEqual(track.hits.filter((h) => h.startsWith("/got")), [], "the page it went to was sent no diagram and no token");

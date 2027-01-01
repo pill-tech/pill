@@ -22,7 +22,9 @@
 //      frame, which still draws after it;
 //   6. an html-view that navigates on the excuse a cancelled "Leave site?" dialog left, then hangs its own process so it
 //      never says it goes, is ended: asked to vouch from then on, it cannot;
-//   7. that ask on a clock of the test's own: held while the app is put away, asked again once it is back.
+//   7. that ask on a clock of the test's own: held while the app is put away, asked again once it is back;
+//   8. an html-view or a diagram frame that wipes itself, navigates and hangs in one go, before its own load or after it,
+//      says nothing of it in any way, and is ended for its silence; one only busy for 12 s is not.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sandbox-frames-browser.test.mjs`; with
@@ -140,8 +142,9 @@ window.mountDiagram = (name, mermaid, opts = {}) => {
     };
     rec.ready = true;
     loads.opened();
+    unload.watch();
   });
-  f.addEventListener("load", () => rec.ended || loads.load());
+  f.addEventListener("load", () => { if (rec.ended) return; loads.load(); if (port) unload.watch(); });
   b.handDoc(f, token, b.framePage(mermaid, token, nonce), window);
   f.src = b.frameSrc(token);
   document.body.append(f);
@@ -165,7 +168,9 @@ const EVIL_HTML = `<!doctype html><title>away</title><script>
 
 let server;
 let base;
-const hits = { away: 0, beat: 0 };
+const hits = { away: 0, beat: 0, as: {} };
+/** How often the endless page a case went to has said it lives. */
+const beatsOf = (as) => hits.as[as] ?? 0;
 let browser;
 let page;
 
@@ -178,10 +183,14 @@ before(async () => {
     if (url.pathname === "/open") return res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><meta charset="utf-8"><title>host</title><body><script type="module" src="/host.js"></script></body>`);
     // A page that shows at once and never finishes loading, answered late; it beats for as long as it lives.
     if (url.pathname === "/endless") {
-      const to = `http://${req.headers.host}/beat`;
+      const to = `http://${req.headers.host}/beat?as=${url.searchParams.get("as") ?? ""}`;
       return void setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).write(`<!doctype html><p>not the view</p><script>setInterval(() => fetch("${to}", { mode: "no-cors" }), 100)</script>${" ".repeat(4096)}`), 400);
     }
-    if (url.pathname === "/beat") return hits.beat++, void res.end("ok");
+    if (url.pathname === "/beat") {
+      const as = url.searchParams.get("as");
+      hits.as[as] = beatsOf(as) + 1;
+      return hits.beat++, void res.end("ok");
+    }
     if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SANDBOX_FRAME_CSP, "cache-control": "no-store" }).end(FRAME_HTML);
     if (url.pathname === "/host.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(HOST_JS);
     if (url.pathname === "/bundle.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(code);
@@ -688,4 +697,50 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
   });
   const LEFT = "the page left for another document";
   assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [LEFT], left: 0, slept: 0, unloaded: [0, 1], hidden: [0, 0, 0], shown: 1, shownWaiting: 0, shownSilent: [LEFT], shownAnswering: [16, 0, 0], leftHidden: [true, 0, 1], backHidden: [0, 1], listening: [1, 0, 0], selfStopped: [1, false], atOnce: [false, []] });
+});
+
+test("8. html-view and diagram frame: one that wipes itself, navigates and hangs in one go is ended for its silence, before its own load or after it; one only busy is not", { skip: BROWSER === "chromium" ? false : "only Chromium puts the view in a process of its own here: elsewhere a view that hangs hangs the app" }, async () => {
+  const SILENT = "the page stopped answering: it hung, or its frame went to another document";
+  const away = (name) => `${base.replace("127.0.0.1", "localhost")}/endless?as=${name}`;
+  const goes = (name) => `document.open(); location.href = "${away(name)}"; for (;;);`;
+  const M = 'window.mermaid = { initialize() {}, render: async () => ({ svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\"/>" }) };';
+  const cases = {
+    "view-early": { view: `<p>v</p><script>queueMicrotask(() => { ${goes("view-early")} });</script>`, loads: 1 },
+    "view-late": { view: `<p>v</p><script>addEventListener("load", () => setTimeout(() => { ${goes("view-late")} }, 1000));</script>`, loads: 2 },
+    "diagram-late": { diagram: `${M} addEventListener("load", () => setTimeout(() => { ${goes("diagram-late")} }, 1000));`, loads: 2 },
+    "view-busy": { view: `<p>v</p><script>addEventListener("load", () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 12000); pill.send("worked", 1); }, 1000));</script>` },
+  };
+  const apart = await launchBrowser({ flags: ["--site-per-process", "--enable-features=IsolateSandboxedIframes"] });
+  try {
+    await Promise.all(Object.entries(cases).map(async ([name, { view, diagram, loads }]) => {
+      // A context of its own shares no process with another's: one that hangs holds up no other.
+      const own = await (await apart.newContext()).newPage();
+      await own.goto(`${base}/open`);
+      await until(() => own.evaluate(() => window.hostReady === true).catch(() => false), 10000, "the host page");
+      const at = () => own.evaluate((n) => window.stateOf(n), name);
+      const t0 = Date.now();
+      if (view) await own.evaluate(([n, h]) => window.mountView(n, h), [name, view]);
+      else await own.evaluate(([n, m]) => window.mountDiagram(n, m), [name, diagram]);
+      if (!loads) {
+        await until(async () => (await at()).said.some((m) => m.event === "worked"), 25000, `${name} to be done`);
+        // Well past any wait its busy spell could have begun.
+        await new Promise((r) => setTimeout(r, 15000));
+        const s = await at();
+        return assert.deepEqual([s.ends, s.framed, s.loads], [[], true, 2], `${name}: still there`);
+      }
+      await until(() => beatsOf(name) > 0, 9000, `${name}: the other page to show`);
+      const shown = Date.now();
+      assert.deepEqual([(await at()).ends, (await at()).loads], [[], loads], `${name}: nothing told of it`);
+      await until(async () => (await at()).ends.length > 0, 32000, `${name} to be ended`);
+      console.log(`  ${name}: ended ${Date.now() - shown} ms after the other page showed, ${Date.now() - t0} ms after it was mounted`);
+      const s = await at();
+      assert.deepEqual([s.ends, s.framed, s.loads], [[SILENT], false, loads], name);
+      await new Promise((r) => setTimeout(r, 500));
+      const beats = beatsOf(name);
+      await new Promise((r) => setTimeout(r, 1000));
+      assert.equal(beatsOf(name), beats, `${name}: the other page is gone`);
+    }));
+  } finally {
+    await apart.close();
+  }
 });

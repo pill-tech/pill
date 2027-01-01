@@ -359,8 +359,8 @@ export interface ViewLink {
  * frame's `hello`, from that frame's window, with `token` and a port; everything after goes over that port, which no
  * other document holds. Its loads are watched (`watchLoads`): the second counts only once the bridge's guard vouches for
  * it, and a third, a `reset`, an unvouched second or the page saying it leaves ends the frame (`onEnd`, once), but not a
- * `leave` of the app's own going (`watchUnload`, on `ear` too), after which the guard is asked to vouch again. `onMessage`
- * hears the rest. A frame that never says hello is the caller's to time out (its host page never started).
+ * `leave` of the app's own going (`watchUnload`, on `ear` too). From its hello on the guard is asked to vouch again and
+ * again, and a page that stops answering ends the frame too. `onMessage` hears the rest. A frame that never says hello is the caller's to time out (its host page never started).
  */
 export function linkView(o: {
   frame: HTMLIFrameElement;
@@ -424,9 +424,12 @@ export function linkView(o: {
     if (early !== null) p.postMessage({ t: "pick", on: early });
     early = null;
     loads.opened();
+    unload.watch();
   }
   function onLoad() {
-    if (!done) loads.load();
+    if (done) return;
+    loads.load();
+    if (port) unload.watch();
   }
   o.ear.addEventListener("message", onHello as EventListener);
   o.frame.addEventListener("load", onLoad);

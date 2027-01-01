@@ -74,7 +74,8 @@ let frame: Frame | undefined;
  * diagram page's written in its place, or the frame saying it leaves): a page it went to never receives a diagram,
  * since diagrams only go over the port its own page handed over. The second load counts only once the page's guard
  * vouches for it over that port (`shell/frameGuard.ts`): a page wiped (`document.open()`) is taken down as the guard
- * sees it, and one its frame navigated to after a wipe cannot answer at all.
+ * sees it, and one its frame navigated to after a wipe cannot answer at all. It is asked again for as long as the frame
+ * lives (`watchUnload`).
  */
 function openFrame(): Frame {
   if (frame) return frame;
@@ -112,7 +113,9 @@ function openFrame(): Frame {
     end: () => made.close(),
   });
   const onLoad = () => {
-    if (!closed) loads.load();
+    if (closed) return;
+    loads.load();
+    if (port) unload.watch();
   };
   /** The frame could not start: taken down, and no other made this session. */
   const startFailed = (why: string) => {
@@ -140,6 +143,8 @@ function openFrame(): Frame {
     clearTimeout(late);
     started(port);
     loads.opened();
+    // Asked to vouch from now on: a page that hung, or went without a word, is taken down for saying nothing.
+    unload.watch();
   };
   const made: Frame = {
     el,

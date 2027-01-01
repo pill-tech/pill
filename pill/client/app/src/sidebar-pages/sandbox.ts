@@ -18,8 +18,10 @@
 // link, `location`, a form), its second goes unvouched, or its document is reset, the mount is ended: the frame removed,
 // the port closed, a fault said; and the new document never holds the port, so it can neither hear nor speak to the
 // app. The app's own going (a reload, a closed tab) also has the bootstrap say it leaves: that is no fault of the View's,
-// and only the app's own window is believed about it (`watchUnload`, shell/frameGuard.ts), the bootstrap asked to vouch
-// again from then on. What this cannot stop, being the browser's: the request that starts a navigation is sent before the
+// and only the app's own window is believed about it (`watchUnload`, shell/frameGuard.ts). A Page in a process of its own
+// that wipes its document, navigates and never returns (`for (;;)`) says nothing at all, and its new document may never
+// finish loading: so the bootstrap is asked to vouch again and again while the app is seen, and a mount that stops
+// answering is ended. What this cannot stop, being the browser's: the request that starts a navigation is sent before the
 // frame can be removed (so a Page can still carry words out in the URL it navigates to), and no policy covers WebRTC
 // (STUN).
 
@@ -401,6 +403,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       if (!dead && bridge === b) kill("the frame loaded a document its page did not vouch for");
     }, o.loadedMs ?? LOADED_MS);
     b.vouch();
+    if (b.connected) unload?.watch();
   }
 
   const start = () => {
@@ -424,6 +427,9 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       host: o.host,
       clock,
       readyMs: o.readyMs,
+      onHello: () => {
+        if (bridge === b) unload?.watch();
+      },
       onReady: () => o.onReady?.(),
       onFault: (fault) => {
         if (!dead) o.onFault?.(fault);

@@ -612,6 +612,59 @@ test("only an answer to the app's own ask vouches: a loaded said early is nothin
   assert.equal(r.m.alive, true);
 });
 
+test("a mount is asked to vouch for as long as it lives; one that goes silent is ended, before its own load or after it", () => {
+  const seconds = (clock, n) => {
+    for (let i = 0; i < n; i++) clock.advance(1000);
+  };
+  const SILENT = "the page stopped answering: it hung, or its frame went to another document";
+  // Answering: asked every 5 s, never ended.
+  const a = mounted();
+  a.open();
+  const ab = a.boot();
+  ab.say({ t: "ready" });
+  seconds(a.clock, 300);
+  assert.deepEqual(a.faults, []);
+  assert.ok(ab.asked.length >= 55 && ab.asked.length <= 65, `asked every 5 s: ${ab.asked.length}`);
+  // A reload's own frame is asked; the old one never again.
+  const had = ab.asked.length;
+  assert.equal(a.m.reload({ force: true }), true);
+  a.open();
+  const again = a.boot();
+  again.say({ t: "ready" });
+  seconds(a.clock, 60);
+  assert.equal(ab.asked.length, had);
+  assert.ok(again.asked.length >= 10, `${again.asked.length}`);
+  a.m.destroy();
+  const last = again.asked.length;
+  seconds(a.clock, 60);
+  assert.deepEqual([again.asked.length, a.faults, a.clock.pending], [last, [], 0]);
+
+  // Ready, then gone before its own load with nothing said: no second load ever comes to count.
+  const b = mounted();
+  b.frame.load();
+  b.from(b.frame.contentWindow, { type: "pill-frame-ready", channel: channelOf(b.frame) });
+  const bb = b.boot();
+  bb.say({ t: "ready" });
+  seconds(b.clock, 19);
+  assert.deepEqual(b.faults, []);
+  seconds(b.clock, 1);
+  assert.deepEqual([b.faults, b.m.alive, b.m.frame, bb.ch.port2.closed], [[{ kind: "navigation", detail: SILENT }], false, null, true]);
+
+  // Vouched for, then silent for good.
+  const c = mounted();
+  c.open();
+  const cb = c.boot();
+  cb.say({ t: "ready" });
+  const post = cb.ch.port2.postMessage;
+  seconds(c.clock, 30);
+  cb.ch.port2.postMessage = (m) => m.t !== "vouch" && post(m);
+  seconds(c.clock, 19);
+  assert.deepEqual(c.faults, [], "busy is not gone");
+  seconds(c.clock, 6);
+  assert.deepEqual(c.faults, [{ kind: "navigation", detail: SILENT }]);
+  assert.equal(c.clock.pending, 0);
+});
+
 test("the ready wait: 5 seconds, then the fallback; ready in time ends it", () => {
   const a = mounted();
   a.open();

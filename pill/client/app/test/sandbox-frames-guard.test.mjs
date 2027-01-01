@@ -475,6 +475,175 @@ test("linkView: one hello from its own frame with its token and a port; then onl
   assert.equal(f.ch.port2.closed, true);
 });
 
+// A clock moved a second at a time, as a real one runs: a wait counted in seconds sees each.
+const seconds = (clock, n) => {
+  for (let i = 0; i < n; i++) clock.advance(1000);
+};
+
+test("watchUnload, watched: asked every 5 s with no leave excused; ended only after 20 s of silence while the app is seen", () => {
+  assert.equal(G.SILENT_WAIT_S * 1000, G.LOADED_MS, "a page that runs may be busy as long as one that starts");
+  const mk = ({ shown = "visible" } = {}) => {
+    const clock = fakeClock();
+    const ear = new Target();
+    const doc = Object.assign(new Target(), { visibilityState: shown });
+    ear.document = doc;
+    const s = { clock, ear, doc, asks: 0, ends: [], vouched: true, answers: true };
+    s.w = G.watchUnload({ ear, clock, end: (d) => s.ends.push(d), ask: () => s.vouched && (s.asks++, s.answers && s.w.heard(), true) });
+    s.show = (v) => ((doc.visibilityState = v), doc.dispatchEvent(new FakeEvent("visibilitychange")));
+    s.say = (type) => ear.dispatchEvent(new FakeEvent(type));
+    return s;
+  };
+
+  // Never watched: never asked.
+  const none = mk();
+  seconds(none.clock, 60);
+  assert.deepEqual([none.asks, none.clock.pending], [0, 0]);
+
+  // Answering: asked at once, then every 5 s, for as long as it lives.
+  const a = mk();
+  a.w.watch();
+  seconds(a.clock, 600);
+  assert.deepEqual([a.asks, a.ends], [121, []]);
+  // Busy for 19 s, asked again each second meanwhile; then it answers, and is asked every 5 s as before.
+  a.answers = false;
+  seconds(a.clock, 5 + 19);
+  assert.deepEqual(a.ends, [], "a page busy with its own work is not ended");
+  a.answers = true;
+  a.w.heard();
+  const before = a.asks;
+  seconds(a.clock, 50);
+  assert.deepEqual([a.asks - before, a.ends], [10, []]);
+  // Silent for good: ended 20 s after the ask it never answered, once, nothing left to run.
+  a.answers = false;
+  seconds(a.clock, 5 + 19);
+  assert.deepEqual(a.ends, []);
+  seconds(a.clock, 1);
+  assert.deepEqual([a.ends, a.clock.pending], [[G.SILENT], 0]);
+  a.w.watch();
+  a.w.heard();
+  seconds(a.clock, 60);
+  assert.deepEqual([a.ends, a.clock.pending], [[G.SILENT], 0], "ended once; watched no more");
+
+  // Its second load never vouched for (a page that went before its own load may never have one): the same wait.
+  const u = mk();
+  u.vouched = false;
+  u.w.watch();
+  seconds(u.clock, 15);
+  u.w.watch();
+  seconds(u.clock, 19);
+  assert.deepEqual(u.ends, [], "its load gives it the whole wait again");
+  seconds(u.clock, 1);
+  assert.deepEqual([u.ends, u.asks], [[G.SILENT], 0], "ended with nothing it could have been asked");
+
+  // The tab hidden, or the app put away: nothing asked or waited for, however long; seen again, asked at once with a whole wait.
+  for (const [away, back] of [[(s) => s.show("hidden"), (s) => s.show("visible")], [(s) => s.say("pagehide"), (s) => s.say("pageshow")]]) {
+    const h = mk();
+    h.answers = false;
+    h.w.watch();
+    seconds(h.clock, 15);
+    away(h);
+    const asks = h.asks;
+    seconds(h.clock, 3600);
+    assert.deepEqual([h.asks - asks, h.ends], [0, []]);
+    back(h);
+    assert.equal(h.asks - asks, 1);
+    seconds(h.clock, 19);
+    assert.deepEqual(h.ends, []);
+    seconds(h.clock, 1);
+    assert.deepEqual(h.ends, [G.SILENT]);
+  }
+  // Watched while hidden from the start: asked once seen.
+  const l = mk({ shown: "hidden" });
+  l.w.watch();
+  seconds(l.clock, 60);
+  assert.deepEqual([l.asks, l.clock.pending], [0, 0]);
+  l.show("visible");
+  assert.equal(l.asks, 1);
+
+  // A machine asleep for an hour spends one second of the wait.
+  const z = mk();
+  z.answers = false;
+  z.w.watch();
+  z.clock.advance(3600_000);
+  seconds(z.clock, 18);
+  assert.deepEqual(z.ends, []);
+  seconds(z.clock, 1);
+  assert.deepEqual(z.ends, [G.SILENT]);
+
+  // A `leave` excused meanwhile: the shorter wait, from then, and the word for it.
+  const d = mk();
+  d.answers = false;
+  d.w.watch();
+  seconds(d.clock, 10);
+  d.say("beforeunload");
+  assert.equal(d.w.excuses(), true);
+  seconds(d.clock, 4);
+  assert.deepEqual(d.ends, []);
+  seconds(d.clock, 1);
+  assert.deepEqual(d.ends, [G.LEFT]);
+
+  const s = mk();
+  s.w.watch();
+  s.w.stop();
+  s.w.watch();
+  seconds(s.clock, 60);
+  assert.deepEqual([s.asks, s.ends, s.clock.pending], [1, [], 0], "stopped: asked no more");
+});
+
+test("linkView: asked to vouch from its hello on; a view that goes silent is ended, before its own load or after it", async () => {
+  const mk = (answers) => {
+    const clock = fakeClock();
+    const ear = new Target();
+    const frame = Object.assign(new Target(), { contentWindow: { id: "frame" } });
+    const s = { clock, frame, asks: 0, ends: [], answers };
+    const ch = new FakeChannel();
+    // As the bridge answers, heard at once.
+    ch.port2.postMessage = (m) => m.t === "vouch" && (s.asks++, s.answers && ch.port2.onmessage({ data: { t: "loaded" } }));
+    s.link = V.linkView({ frame, token: TOKEN, ear, clock, onMessage() {}, onEnd: (d) => s.ends.push(d) });
+    s.hello = () => ear.dispatchEvent(new FakeEvent("message", { source: frame.contentWindow, data: { pill: TOKEN, t: "hello" }, ports: [ch.port2] }));
+    s.load = () => frame.dispatchEvent(new FakeEvent("load"));
+    return s;
+  };
+  // Still on the host page, no hello: its caller's to time out.
+  const early = mk(true);
+  early.load();
+  seconds(early.clock, 60);
+  assert.deepEqual([early.asks, early.ends], [0, []]);
+  early.hello();
+  early.load();
+  seconds(early.clock, 120);
+  assert.deepEqual(early.ends, []);
+  assert.ok(early.asks >= 20, `asked all along: ${early.asks}`);
+  early.answers = false;
+  seconds(early.clock, 5 + 20);
+  assert.deepEqual(early.ends, [G.SILENT]);
+  // Gone before its own load: no second load ever comes.
+  const gone = mk(false);
+  gone.load();
+  gone.hello();
+  seconds(gone.clock, 19);
+  assert.deepEqual(gone.ends, []);
+  seconds(gone.clock, 1);
+  assert.deepEqual([gone.ends, gone.asks], [[G.SILENT], 0]);
+  // Its second load unanswered is still told as that.
+  const un = mk(false);
+  un.load();
+  un.hello();
+  seconds(un.clock, 10);
+  un.load();
+  seconds(un.clock, 20);
+  assert.deepEqual(un.ends, [G.LOAD_ENDS.unvouched]);
+  // Let go of by the app: asked no more.
+  const off = mk(true);
+  off.load();
+  off.hello();
+  off.load();
+  off.link.stop();
+  const asks = off.asks;
+  seconds(off.clock, 60);
+  assert.deepEqual([off.asks - asks, off.ends, off.clock.pending], [0, [], 0]);
+});
+
 await suite("compiled", { guardSource: G.guardSource, viewPage: V.viewPage, framePage: F.framePage, readReply: F.readReply });
 
 // The same, from the bundle the app ships: Vite's production build, minified.
