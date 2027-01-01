@@ -233,6 +233,15 @@ test("the rich seed goes in whole and holds every state the screens draw", async
     // Hive's board agents are its helpers, so each is reached from the discussion it began in.
     for (const title of ["Cursor pagination for board reads", "Review PR #184", "Prod deploy train"]) assert.equal(titled(title)?.parent?.as, "helper", `${title} is a helper`);
     assert.doesNotMatch(log, /refused thread\.create/, "a thread the seed starts refused");
+    assert.doesNotMatch(log, /refused ask\.raise/, "an ask the seed raises refused");
+    // The text to Jordan is a real send, held by the hub behind an ask of its own: Always on it covers that one person.
+    assert.doesNotMatch(log, /refused channel\.send/, "a send the seed makes refused");
+    const jordan = rows(hub, "contact").find((c) => c.name === "Jordan Lee");
+    const cobalt = projects.find((p) => p.name === "Cobalt");
+    const sendKey = `channel.send:iMessage:${jordan?.id}:${cobalt?.id}`;
+    const held = asks.filter((a) => a.state === "open" && (a.parts ?? []).some((p) => p.spec?.action === sendKey));
+    assert.equal(held.length, 1, `one open ask for the text to Jordan (${sendKey})`);
+    assert.equal(held[0].thread, world.threads[1], "on the second thread, which layout-lint's Desk walks");
     // Muse Code is on offer as a harness, with no account seeded: one through the hub could never serve a turn.
     assert.ok(rows(hub, "harness").some((h) => h.name === "muse"), "the Muse Code harness is seeded");
     assert.ok(!providers.has("meta"), `no Muse Code account that could never run: ${JSON.stringify([...providers])}`);
