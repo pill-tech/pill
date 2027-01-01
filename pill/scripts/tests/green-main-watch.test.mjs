@@ -30,6 +30,7 @@ import {
   firstParentRange,
   fullSuite,
   githubRepo,
+  hostedTarget,
   hostedVerdict,
   laneOf,
   legacyOf,
@@ -330,6 +331,78 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   assert.match(JSON.parse(readFileSync(join(root, "pill/client/app/package.json"), "utf8")).scripts["test:full-chrome"], /node tools\/full-chrome-tests\.mjs$/);
   assert.ok(existsSync(join(root, fullRunner)));
+});
+
+test("--suite app-unit, app-browser: app in parts, for several boxes; a browser shard is a step of its own", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const app = "pill/client/app";
+  const before = [`${app}/package.json`, "pill/e2e/scripts/offbox-verify.sh", "pill/scripts/tests/app-boot-gate.sh", `${app}/tools/run-tests.mjs`, `${app}/tools/full-chrome-tests.mjs`];
+  const tree = has([...before, `${app}/tools/test-shard.mjs`]);
+  const names = (suite, over = {}) => fullSuite(tree, { suite, ...over }).map((s) => s.name);
+  const gate = "client/app: boot gate (Chrome)";
+  const swipe = "client/app: swipe-back (full Chrome)";
+  const whole = ["e2e: build", gate, "client/app: npm test (Chrome)", swipe];
+
+  assert.deepEqual(names(["app-unit"]), ["e2e: build", gate, "client/app: test:unit", swipe]);
+  assert.deepEqual(names(["app-browser"]), ["e2e: build", "client/app: test:browser (Chrome)"]);
+  assert.deepEqual(names(["app-unit", "app-browser"]), ["e2e: build", gate, "client/app: test:unit", "client/app: test:browser (Chrome)", swipe]);
+  assert.deepEqual(names(["app"]), whole);
+  assert.deepEqual(names(["app", "app-unit", "app-browser"]), whole, "app is the whole: nothing twice");
+  assert.deepEqual(names(null), [...whole, "e2e: pill-e2e --fast (Chrome)"], "neither is in the default");
+
+  const stepOf = (suite, name, fs = tree, browserShard = null) => fullSuite(fs, { suite, browserShard }).find((s) => s.name === name);
+  const unit = stepOf(["app-unit"], "client/app: test:unit");
+  assert.deepEqual([unit.cwd, unit.needs, unit.cmd], [app, ["e2e: build"], "node tools/built-dist.mjs && node tools/run-tests.mjs unit"]);
+  const all = stepOf(["app-browser"], "client/app: test:browser (Chrome)");
+  assert.deepEqual([all.cwd, all.needs], [app, ["e2e: build"]]);
+  assert.match(all.cmd, /PILL_CHROME_BIN="\$CHROME".* && node tools\/built-dist\.mjs && node tools\/run-tests\.mjs browser$/);
+
+  const third = "client/app: test:browser 3/8 (Chrome)";
+  assert.deepEqual(names(["app-browser"], { browserShard: "3/8" }), ["e2e: build", third]);
+  assert.match(stepOf(["app-browser"], third, tree, "3/8").cmd, / && node tools\/run-tests\.mjs browser --shard 3\/8$/);
+  assert.match(stepOf(["app-browser"], third, has(before), "3/8").cmd, / && node tools\/run-tests\.mjs browser$/, "a commit from before shards: all of them, under the same name");
+  assert.deepEqual(fullSuite(has([`${app}/package.json`]), { suite: ["app-unit", "app-browser"] }), [], "a commit from before the runner has no parts");
+  assert.deepEqual(fullSuite(has([`${app}/package.json`, `${app}/tools/run-tests.mjs`]), { suite: ["app-unit", "app-browser"] }).map((s) => [s.name, s.pkg, s.needs]), [["client/app: test:unit", app, undefined], ["client/app: test:browser (Chrome)", app, undefined]], "no e2e script: the verifier installs");
+
+  const slugs = ["client/app: npm test (Chrome)", "client/app: test:unit", "client/app: test:browser (Chrome)", ...["1/12", "11/2", "1/2", "2/2", "3/8"].map((s) => `client/app: test:browser ${s} (Chrome)`)].map(slugOf);
+  assert.equal(new Set(slugs).size, slugs.length, "no two share an incident");
+  for (const s of slugs) assert.match(`inc.${s}`, /^[a-z][a-z0-9_.-]{0,63}$/);
+
+  // The runner takes what the steps give it: told here, where it runs nothing, by a shard it refuses as one.
+  const root = resolve(dirname(SCRIPT), "../..");
+  for (const f of ["run-tests", "test-shard", "built-dist"]) assert.ok(existsSync(join(root, app, `tools/${f}.mjs`)), f);
+  const r = spawnSync(process.execPath, ["tools/run-tests.mjs", "browser", "--shard", "9/8"], { cwd: join(root, app), encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--shard is K\/N/);
+});
+
+test("parseArgs: --browser-shard goes with app-browser alone; --hosted-repo is a repository's name", () => {
+  const parse = (...args) => parseArgs(["--dry-run", ...args], {});
+  const o = parse("--suite", "app-unit,app-browser", "--browser-shard", "3/8", "--hosted-repo=pill-tech/pill");
+  assert.deepEqual([o.suite, o.browserShard, o.hostedRepo], [["app-unit", "app-browser"], "3/8", "pill-tech/pill"]);
+  assert.deepEqual([parse().browserShard, parse().hostedRepo], [null, null]);
+  for (const bad of ["", "3", "0/8", "9/8", "01/8", "1/8;id", "a/b"]) assert.throws(() => parse("--suite", "app-browser", `--browser-shard=${bad}`), (e) => e instanceof UsageError && /K\/N/.test(e.message), bad);
+  for (const suite of [[], ["--suite", "app"], ["--suite", "app,app-browser"], ["--suite", "app-unit"]]) assert.throws(() => parse(...suite, "--browser-shard", "1/8"), /for --suite app-browser/, suite.join(" "));
+  for (const bad of ["", "pill", "https://github.com/pill-tech/pill", "a/b/c", "../x", "a/b?c"]) assert.throws(() => parse(`--hosted-repo=${bad}`), /OWNER\/NAME/, bad);
+  assert.throws(() => parse("--hosted-repo", "o/r", "--verify-cmd", "true"), /--verify-cmd/);
+});
+
+test("the verifier runs the shard it was given, and a bisect probe of it builds first", (t) => {
+  const fx = fixture(t);
+  const app = "pill/client/app";
+  fx.land({ "pill/e2e/scripts/offbox-verify.sh": "", [`${app}/package.json`]: "{}", [`${app}/tools/run-tests.mjs`]: "", [`${app}/tools/test-shard.mjs`]: "" });
+  const git = makeGit(fx.runner);
+  sh(fx.runner, "fetch", "--quiet", "origin");
+  const o = opts(fx, { suite: ["app-browser"], browserShard: "2/4", steps: [], stepTimeoutMs: 60_000 });
+  const worktree = makeWorktree(git, o.logDir);
+  t.after(() => worktree.dispose());
+  const ran = [];
+  const verify = makeSuiteVerifier({ git, worktree, opts: o, fsOf: treeFs, runStep: (step) => (ran.push(step), { code: 0, stdout: "", stderr: "" }) });
+  const step = "client/app: test:browser 2/4 (Chrome)";
+  assert.equal(verify({ tip: fx.originMain() }).ok, true);
+  assert.equal(verify({ tip: fx.originMain(), onlyStep: step }).ok, true);
+  assert.deepEqual(ran.map((s) => s.name), ["e2e: build", step, "e2e: build", step]);
+  assert.match(ran[1].cmd, /browser --shard 2\/4$/);
 });
 
 test("laneOf: the wiki's lanes, heaviest wins", () => {
@@ -2116,6 +2189,27 @@ test("hosted: a GitHub remote's repository; refusals asked again, then an error,
   assert.equal(urls[0], "https://api.github.com/repos/o/r/actions/workflows/windows-smoke.yml/runs?branch=main&event=push&per_page=20");
   urls.length = 0;
   assert.deepEqual(ask(1), { error: "curl: (22) The requested URL returned error: 403" });
+});
+
+test("hosted: --hosted-repo is watched on its own main when the remote is a local clone pinned to one commit", (t) => {
+  const pinned = { remote: "pinned", main: "pinned-main" };
+  assert.equal(hostedTarget(pinned, "/tmp/pinned.git"), null);
+  assert.deepEqual(hostedTarget({ ...pinned, hostedRepo: "pill-tech/pill" }, "/tmp/pinned.git"), { repo: "pill-tech/pill", main: "main" });
+  assert.deepEqual(hostedTarget({ remote: "origin", main: "trunk" }, "https://github.com/o/r.git"), { repo: "o/r", main: "trunk" }, "the remote's own, as ever");
+  assert.deepEqual(hostedTarget({ remote: "origin", main: "main", hostedRepo: "a/b" }, "https://github.com/o/r.git"), { repo: "a/b", main: "main" }, "asked for by name");
+
+  const { fx, board, git, state } = setup(t);
+  sh(fx.origin, "branch", "pinned-main", "main");
+  sh(fx.runner, "remote", "add", "pinned", fx.origin);
+  const o = opts(fx, { ...pinned, hostedRepo: "pill-tech/pill" });
+  const urls = [];
+  const hostedRuns = makeHostedRuns({ ...hostedTarget(o, fx.origin), fetchJson: (url) => (urls.push(url), { json: { workflow_runs: [hostedRun(2, "failure"), hostedRun(1, "success")] } }) });
+  const s = runTick(o, { git, board, state, verify: mockVerifier(fx), hostedRuns, log: () => {}, sleep: () => {} });
+  assert.equal(s.status, "seeded");
+  assert.deepEqual(urls, HOSTED_WORKFLOWS.map((f) => `https://api.github.com/repos/pill-tech/pill/actions/workflows/${f}/runs?branch=main&event=push&per_page=20`));
+  const filed = board.posts("ops/deploys", "incident");
+  assert.equal(filed.length, HOSTED_WORKFLOWS.length);
+  for (const i of filed) assert.match(i.body, /is red on main at /, "the branch GitHub ran, not the pinned one");
 });
 
 test("hosted: a red run on main files one P1, blames and reverts nobody, follows each later red run and is resolved by one that passes, at an idle head too", (t) => {

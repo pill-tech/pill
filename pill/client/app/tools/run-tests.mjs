@@ -8,7 +8,10 @@
 // whatever the ones before it did, so one run says everything that is red; any
 // red fails it. Nothing is retried.
 //
-//   node tools/run-tests.mjs [unit|browser]   the first two, or the last (default: all)
+//   node tools/run-tests.mjs [unit|browser] [--shard K/N]
+//
+// runs the first two, or the last (default: all); with --shard the K-th of N
+// parts of their files (test-shard.mjs: each file is in exactly one).
 //
 // It tests the dist/ that is there: `npm test` builds one first, `npm run
 // test:built` only when the one there is not of these sources (built-dist.mjs).
@@ -20,6 +23,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, lex } from "./list-unit-tests.mjs";
 import { runDirectly } from "./run-directly.mjs";
+import { parseShard, shardPasses } from "./test-shard.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const APP = resolve(dirname(SELF), "..");
@@ -111,10 +115,26 @@ function run({ name, files, concurrency }, scratch) {
 }
 
 if (runDirectly(import.meta.url)) {
-  const [which, ...more] = process.argv.slice(2);
-  if (more.length || (which && which !== "unit" && which !== "browser")) {
-    console.error("usage: node tools/run-tests.mjs [unit|browser]");
+  const args = process.argv.slice(2);
+  const which = args[0] === "unit" || args[0] === "browser" ? args.shift() : undefined;
+  if (args.length && (args[0] !== "--shard" || args.length > 2)) {
+    console.error("usage: node tools/run-tests.mjs [unit|browser] [--shard K/N]");
     process.exit(2);
   }
-  process.exit(runPasses(passes(which, classify(), unitConcurrency())) ? 0 : 1);
+  let list;
+  try {
+    const shard = args.length ? parseShard(args[1]) : null;
+    list = passes(which, classify(), unitConcurrency());
+    if (shard) {
+      const count = (ps) => ps.reduce((sum, p) => sum + p.files.length, 0);
+      const all = count(list);
+      list = shardPasses(list, shard);
+      console.log(`run-tests: shard ${shard.k}/${shard.n}: ${count(list)} of ${all} files`);
+    }
+  } catch (e) {
+    if (!args.length) throw e;
+    console.error(`run-tests: ${e.message}`);
+    process.exit(2);
+  }
+  process.exit(runPasses(list) ? 0 : 1);
 }

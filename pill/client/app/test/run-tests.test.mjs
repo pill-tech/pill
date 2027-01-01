@@ -15,6 +15,7 @@ import { runDirectly } from "../tools/run-directly.mjs";
 import { INPUTS, begin, end, given, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
 import { FULL_CHROME, LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
+import { parseShard, shardOf, shardPasses } from "../tools/test-shard.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(APP, "tools/run-tests.mjs");
@@ -22,8 +23,10 @@ const GiB = 1024 ** 3;
 const scratch = mkdtempSync(join(tmpdir(), "pill-run-tests-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+// Every test file read and lexed: seconds, so once.
+const picked = classify();
+
 test("the passes together run every test file once; those that read the clock, and the browser's, one at a time", () => {
-  const picked = classify();
   const all = passes(undefined, picked, 4);
   assert.deepEqual(all.map((p) => [p.name, p.concurrency]), [["unit", 4], ["unit (timed)", 1], ["browser", 1]]);
   const ran = all.flatMap((p) => p.files).sort();
@@ -122,6 +125,64 @@ test("an argument it does not know runs nothing", () => {
   assert.match(r.stderr, /usage/);
 });
 
+test("shards: every file of a pass in exactly one, each pass with its order and concurrency", () => {
+  for (const which of ["unit", "browser", undefined]) {
+    const whole = passes(which, picked, 4);
+    for (const n of [1, 2, 8]) {
+      const shards = Array.from({ length: n }, (_, i) => shardPasses(whole, { k: i + 1, n }));
+      for (const pass of whole) {
+        const parts = shards.map((s) => s.find((p) => p.name === pass.name)).filter(Boolean);
+        assert.deepEqual(parts.flatMap((p) => p.files).sort(), [...pass.files].sort(), `${pass.name} over ${n}: each file once`);
+        for (const p of parts) {
+          assert.equal(p.concurrency, pass.concurrency);
+          assert.deepEqual(p.files, pass.files.filter((f) => p.files.includes(f)), "in the pass's own order");
+        }
+      }
+    }
+  }
+  assert.deepEqual(shardPasses(passes("browser", picked, 4), { k: 1, n: 1 }), passes("browser", picked, 4));
+});
+
+test("shards: a file stays in its shard whatever is added or removed beside it, so a bisect of one runs the same tests", () => {
+  const list = (files) => [{ name: "browser", of: "browser", files, concurrency: 1 }];
+  const files = Array.from({ length: 40 }, (_, i) => `test/f${i}-browser.test.mjs`);
+  for (let k = 1; k <= 4; k++) {
+    const before = shardPasses(list(files), { k, n: 4 })[0].files;
+    const after = shardPasses(list(["test/a-new-browser.test.mjs", ...files.slice(1)]), { k, n: 4 })[0].files;
+    assert.deepEqual(after.filter((f) => files.includes(f)), before.filter((f) => f !== files[0]));
+  }
+});
+
+test("shards: K/N from 1 alone; too many shards, or one with no file, is an error and never a pass", () => {
+  assert.deepEqual(parseShard("3/8"), { k: 3, n: 8 });
+  assert.deepEqual(parseShard("1/1"), { k: 1, n: 1 });
+  for (const bad of [undefined, "", "3", "0/8", "9/8", "1/0", "-1/8", "1.5/8", "01/8", "1/8/2", " 1/8", "a/b"]) assert.throws(() => parseShard(bad), /--shard is K\/N/, String(bad));
+  const one = [{ name: "browser", of: "browser", files: ["test/a.test.mjs"], concurrency: 1 }];
+  assert.throws(() => shardPasses(one, { k: 1, n: 2 }), /more shards than the 1 test files/);
+  const at = (k) => Array.from({ length: 40 }, (_, i) => `test/f${i}.test.mjs`).filter((f) => shardOf(f, 2) === k).slice(0, 2);
+  assert.deepEqual([at(1).length, at(2).length], [2, 2]);
+  assert.throws(() => shardPasses([{ ...one[0], files: at(1) }], { k: 2, n: 2 }), /none of the 2 test files/);
+  // A pass its shard has no file of is left out; one that was empty to begin with stays, and runPasses fails on it.
+  const split = [{ ...one[0], name: "first", files: at(1) }, { ...one[0], name: "second", files: at(2) }];
+  for (const [k, name] of [[1, "first"], [2, "second"]]) assert.deepEqual(shardPasses(split, { k, n: 2 }).map((p) => [p.name, p.files]), [[name, at(k)]]);
+  assert.deepEqual(shardPasses([one[0], { name: "none", of: "unit", files: [], concurrency: 1 }], { k: 1, n: 1 }).map((p) => p.name), ["browser", "none"]);
+});
+
+test("shards: by the command line, a bad one runs nothing", () => {
+  const run = (...args) => spawnSync(process.execPath, [RUNNER, ...args], { encoding: "utf8" });
+  for (const args of [["--shard"], ["browser", "--shard", "9/8"], ["browser", "--shard", "1/9999"]]) {
+    const r = run(...args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /^run-tests: --shard /);
+    assert.equal(r.stdout, "");
+  }
+  for (const args of [["--shard", "1/8", "browser"], ["browser", "--shards", "1/8"], ["browser", "1/8"]]) {
+    const r = run(...args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /usage/);
+  }
+});
+
 test("full Chrome: every swipe-back browser suite", () => {
   const swipes = readdirSync(join(APP, "test")).filter((f) => /^(swipe-back-.*|phone-root-back)-browser\.test\.mjs$/.test(f)).map((f) => `test/${f}`);
   assert.deepEqual([...FULL_CHROME].sort(), swipes.sort());
@@ -134,7 +195,7 @@ test("full Chrome: the suites get chrome.sh --full's, whatever CHROME says; a re
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
   };
-  for (const tool of ["full-chrome-tests", "run-tests", "run-directly", "list-unit-tests"]) put(`client/app/tools/${tool}.mjs`, readFileSync(join(APP, `tools/${tool}.mjs`), "utf8"));
+  for (const tool of ["full-chrome-tests", "run-tests", "run-directly", "list-unit-tests", "test-shard"]) put(`client/app/tools/${tool}.mjs`, readFileSync(join(APP, `tools/${tool}.mjs`), "utf8"));
   const chromeSh = "client/sync/bench/chrome.sh";
   put(chromeSh, '[ "$*" = --full ] && echo /full/chrome\n');
   const suite = (body) => `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("in it", () => { ${body} });\n`;
