@@ -604,7 +604,8 @@ for (const [name, width, height] of [["desktop", 1440, 900], ["short window", 12
     try {
       // Where the words are gone and where they are whole again, as the page draws it, and the bar they go under.
       const fade = `(() => { const m = getComputedStyle(document.querySelector('.ofl-pane')).maskImage; return { mask: m, at: [...m.matchAll(/([\\d.]+)px/g)].map((x) => +x[1]), bar: document.querySelector('.ofl-bar').getBoundingClientRect().bottom }; })()`;
-      const first = `(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.ofl-pane .ofl-h')); return r.getBoundingClientRect().top; })()`;
+      // Its first line's own box: the text's is taller than the line where the type is set tight, with no ink in what is over.
+      const first = `document.querySelector('.ofl-pane .ofl-h').getBoundingClientRect().top`;
       for (const step of ["welcome", "assistant", "harnesses", "devices", "agent", "ready"]) {
         await app.run(`__pill.onboarding.open(${J(step)})`);
         await at(app, step);
@@ -627,6 +628,8 @@ for (const [name, width, height] of [["desktop", 1440, 900], ["short window", 12
 test("only a harness too old for Pill on the machine: Connect still offers Claude and ChatGPT beside it", async (t) => {
   const app = await open(t, NEW);
   try {
+    // What the demo had added is gone here too first: a row once in the list stays in it.
+    await app.until(`(() => { const p = __pill.the(), ids = p.list({ kind: 'harness', order: [{ field: 'name' }] }); return !!ids && ids.every((id) => (p.row('harness', id)?.state ?? 'available') === 'available'); })()`, 10_000);
     await app.run(`(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [{ harness: 'opencode', installed: true, version: '1.4.0', signed_in: null, error: 'OpenCode 2.3.1 or later is required' }] }] }) : read(name, args)); __pill.onboarding.open('harnesses'); return true; })()`);
     await at(app, "harnesses");
     const list = `[...document.querySelectorAll('.ofl .ofl-list:not(.ofl-more):not(.ofl-router) .onb-hr[data-harness]')].map((r) => [r.dataset.harness, r.querySelector('.st2').textContent])`;

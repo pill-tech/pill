@@ -185,6 +185,16 @@ const WALKS = {
     await shot(app, "np-setup", tag, "body", ".comp button", []);
   },
   async teams(app, mode, tag) {
+    // The same model on a second harness, and a second model on the first: after the rest, which have neither.
+    for (const [name, args] of [
+      ["harness.add", { name: "opencode", version: "1" }],
+      ["account.turn_on", { account: "OpenRouter" }],
+      ["account.set_model", { account: "OpenRouter", model: "Sonnet 5.5", id: "anthropic/claude-sonnet-5.5", enabled: true, caps: { supports_tools: true } }],
+      ["harness.set_auth", { harness: "opencode", mode: "api", provider: "OpenRouter" }],
+      ["model.update", { model: "Sonnet 5.5", names: { harnesses: ["claude-code", "opencode"].map((harness) => ({ harness, name: "sonnet-5.5" })) } }],
+      ["account.set_model", { account: "Anthropic", model: "Opus 5.5", id: "claude-opus-5-5", enabled: true }],
+    ])
+      if (!cmd(app, name, args)) console.log(`teams-${tag}: ${name} refused ${J(args)}`);
     for (const [name, harness, model, says] of [["np-two-harnesses", "opencode", "Sonnet 5.5", "Sonnet 5.5 · Claude, OpenCode"], ["np-two-models", "claude-code", "Opus 5.5", "Sonnet 5.5, Opus 5.5"]]) {
       await open(app, mode);
       await app.until(`!!window.__pillNewProject`, 20_000);
@@ -241,12 +251,7 @@ for (const [view, width, height] of VIEWS) {
       cmd(app, "account.remove", { account: "codex" });
       cmd(app, "harness.set_auth", { harness: "codex", mode: "account" });
       cmd(app, "harness.remove", { harness: "pi" });
-      // One default model in every picture, and the same model on a second harness too.
-      cmd(app, "harness.add", { name: "opencode", version: "1" });
-      cmd(app, "account.turn_on", { account: "OpenRouter" });
-      cmd(app, "account.set_model", { account: "OpenRouter", model: "Sonnet 5.5", id: "anthropic/claude-sonnet-5.5", enabled: true, caps: { supports_tools: true } });
-      cmd(app, "harness.set_auth", { harness: "opencode", mode: "api", provider: "OpenRouter" });
-      cmd(app, "model.update", { model: "Sonnet 5.5", names: { harnesses: ["claude-code", "opencode"].map((harness) => ({ harness, name: "sonnet-5.5" })) } });
+      // One default model in every picture.
       cmd(app, "workspace.set_default_model", { model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" });
       const now = rows(app.hub, "workspace")[0]?.default_model;
       if (now?.model !== "Sonnet 5.5" || now?.harness !== "claude-code") missed.push(`${tag}: the default model is ${J(now)}`);

@@ -76,8 +76,9 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   assert.match(code("onboarding/MiniPreview.tsx"), /how: stands\(id, sh, ready \? "Ready" : "Not ready"\)/);
   // Agent mode: its sign-in line offers every way in too.
   assert.doesNotMatch(code("onboarding/AgentStep.tsx"), /choice=\{false\}/);
-  // Home: set up, never sign in.
-  assert.match(read("home/GettingStartedCard.tsx"), /<span class="one">Connect AI<\/span>/);
+  // Home: connect, by name where one AI is left to set up, never sign in.
+  const home = readFileSync(resolve(SRC, "home/GettingStartedCard.tsx"), "utf8");
+  assert.match(home, /<span class="one">\{only\(\) \? t\("panels\.steps\.connect", \{[^}]*\}\) : t\("panels\.steps\.setUp"\)\}<\/span>/);
   assert.doesNotMatch(read("home/GettingStartedCard.tsx"), /Sign in a harness/);
 });
 
