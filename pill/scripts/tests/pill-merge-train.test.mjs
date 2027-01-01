@@ -5846,7 +5846,7 @@ test(GUARD_TITLE, () => {
     const text = readText(src);
     // What its crate's tests share (`mod common;`), whose path helpers its own tests call.
     const usesCommon = src.includes("/tests/") && text.includes("common::");
-    if (!usesCommon && !text.includes("CARGO_MANIFEST_DIR")) continue;
+    if (!usesCommon && !text.includes("CARGO_MANIFEST_DIR") && !text.includes("test_files")) continue;
     const own = crateDirOf(src);
     if (!own) continue;
     const common = usesCommon && src.startsWith(`${own}/tests/`) ? (readText(`${own}/tests/common/mod.rs`) ?? readText(`${own}/tests/common.rs`)) : null;
@@ -6059,10 +6059,14 @@ function readerTargetProblem(src, fs) {
 // the same name: bound to a computed path (`dir.join(folder)`), its uses are no path). `path`: relative to the crate folder.
 // `common`: the text of the crate's tests/common/mod.rs, if `text` is a test's: a `fn` helper there is followed too,
 // as `common::root()` or by the name a `use common::...;` gives it (commonCalls).
+// `crate::test_files::source("x")` is read as the join it is, `Path::new(env!("CARGO_MANIFEST_DIR")).join("x")`, in
+// each of those places (pill-node's tests use it: a test cross-built for Windows finds its sources where it runs).
 function runtimeReads(text, common = null) {
+  text = sourceAsJoin(text);
+  common = common && sourceAsJoin(common);
   const lit = String.raw`"([^"\\]*)"`;
   const base = String.raw`(?:std::path::)?(?:Path::new|PathBuf::from)\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*\)`;
-  const join1 = String.raw`\s*\.join\s*\(\s*&?(?:${lit}|format!\s*\(\s*${lit}[^)]*\))\s*\)`;
+  const join1 = String.raw`\s*\.join\s*\(\s*&?(?:${lit}|format!\s*\(\s*${lit}[^)]*\))\s*,?\s*\)`;
   const joins = String.raw`((?:${join1})*)`;
   const joined = (chain) => {
     const parts = [];
@@ -6148,15 +6152,22 @@ function runtimeReads(text, common = null) {
   }
   return reads.sort((a, b) => a.at - b.at).map(({ path }) => ({ path: normRel(path) }));
 }
-// How a test's `text` names `fn`, a helper in its crate's tests/common/mod.rs, each as a regex's source: by path
-// (`common::root`, `crate::common::root`), and as a `use` brings it in, however its tree is nested (by name, `as`
-// another, through `common` itself `as` another, or by `*` unless the text defines a `fn` of that name, which wins).
-function commonCalls(text, fn) {
-  const calls = [String.raw`(?:(?:crate|self|super)::)*common::${fn}`];
+// `text` with each call of its crate's `test_files::source` (however it names it) as the join it makes.
+function sourceAsJoin(text) {
+  if (!text.includes("test_files")) return text;
+  const call = new RegExp(String.raw`(?<![\w.:]|\bfn\s+)(?:${commonCalls(text, "source", "test_files").join("|")})\s*\(`, "g");
+  return text.replace(call, () => 'Path::new(env!("CARGO_MANIFEST_DIR")).join(');
+}
+// How a test's `text` names `fn`, a helper in its crate's tests/common/mod.rs (or another `module`), each as a regex's
+// source: by path (`common::root`, `crate::common::root`), and as a `use` brings it in, however its tree is nested (by
+// name, `as` another, through `common` itself `as` another, or by `*` unless the text defines a `fn` of that name,
+// which wins).
+function commonCalls(text, fn, module = "common") {
+  const calls = [String.raw`(?:(?:crate|self|super)::)*${module}::${fn}`];
   const code = blankRust(text);
   for (const [, tree] of code.matchAll(/\buse\s+([^;]*);/g)) {
     for (const { path, as } of useLeaves(tree)) {
-      const named = /^(?:(?:crate|self|super)::)*common(?:::(\w+|\*))?$/.exec(path);
+      const named = new RegExp(String.raw`^(?:(?:crate|self|super)::)*${module}(?:::(\w+|\*))?$`).exec(path);
       if (!named) continue;
       if (named[1] === undefined) {
         if (as) calls.push(`${as}::${fn}`);
@@ -6516,6 +6527,61 @@ test("#33453 R1-M1 runtimeReads: CARGO_MANIFEST_DIR joins, concat!s and same-fil
     "tests/fixtures",
     "../../web/test/vectors.json",
   ]);
+});
+
+test("#105494 runtimeReads: a path from `test_files::source(...)` is the crate-folder join it makes, however the file names it", () => {
+  const paths = (...lines) => runtimeReads(lines.join("\n")).map((r) => r.path);
+  // As each CARGO_MANIFEST_DIR join is: whole, joined on, formatted, from a helper, through a local.
+  const text = (from) => [
+    `let a = ${from('"../../web/test/vectors.json"')};`,
+    `let b = ${from('"../plugin/tests/fixtures"')}`,
+    '    .join("webhook-channel");',
+    `let c = std::fs::read(${from('format!("../../harnesses/{name}.json")')}).unwrap();`,
+    `let d = ${from('"../../plugins/integrations"')}.join(folder);`,
+    "fn shop() -> std::path::PathBuf {",
+    `    ${from('"../../plugins/shop"')}`,
+    "}",
+    'let e = shop().join("icon.svg");',
+    "fn f() {",
+    `    let root = ${from('"../.."')};`,
+    '    read(root.join("scripts/install.sh"));',
+    "}",
+    `let g = ${from('"src/update.rs"')};`,
+    `let h = ${from("&rel")};`,
+  ];
+  const expected = [
+    "../../web/test/vectors.json",
+    "../plugin/tests/fixtures/webhook-channel",
+    "../../harnesses",
+    "../../plugins/integrations",
+    "../../plugins/shop/icon.svg",
+    "../..",
+    "../../scripts/install.sh",
+    "src/update.rs",
+    "",
+  ];
+  assert.deepEqual(paths(...text((arg) => `Path::new(env!("CARGO_MANIFEST_DIR")).join(${arg})`)), expected);
+  for (const [use, name] of [
+    ["", "crate::test_files::source"],
+    ["", "super::super::test_files::source"],
+    ["use crate::test_files;", "test_files::source"],
+    ["use crate::test_files::source;", "source"],
+    ["use crate::test_files::{ends, source};", "source"],
+    ["use crate::test_files::{self, source as at};", "at"],
+    ["use crate::test_files as files;", "files::source"],
+    ["use crate::test_files::*;", "source"],
+  ]) {
+    assert.deepEqual(paths(use, ...text((arg) => `${name}(${arg})`)), expected, `${use} ${name}`);
+  }
+  // As rustfmt breaks a long one.
+  assert.deepEqual(paths("let a = crate::test_files::source(", '    "../../plugins/shop/pill-plugin.json",', ");"), ["../../plugins/shop/pill-plugin.json"]);
+
+  // Another `source` is none: not imported, a method, another module's, or the file's own beside a glob.
+  const read = 'link.source_state(source("../../s", "ready"));';
+  assert.deepEqual(paths(read), []);
+  assert.deepEqual(paths("use crate::test_files::ends;", read, 'paths.source("../../a");', 'other::source("../../b");'), []);
+  assert.deepEqual(paths("use crate::test_files::*;", "fn source(a: &str, b: &str) -> Source {}", read), []);
+  assert.deepEqual(paths("use crate::test_files::source as at;", read), []);
 });
 
 test("runtimeReads: a path helper in the crate's tests/common/mod.rs, by path, by name, renamed or by glob; only where the test takes it from there", () => {
