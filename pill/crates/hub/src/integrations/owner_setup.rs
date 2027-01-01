@@ -1011,26 +1011,62 @@ pub const SETUP_CONTAINED_REFUSED: &str = "an integration's setup is refused to 
 /// one with the lowest id).
 pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor, String> {
     let id = thread.clone();
+    way.record.read(move |store| setup_owner_in(store, &id)).await.map_err(|err| err.to_string())?
+}
+
+/// [`setup_thread_owner`], from a read under way.
+fn setup_owner_in(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result<Result<Actor, String>, pill_record::StoreError> {
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(SETUP_REFUSED.to_owned())) };
+    if row.local_key {
+        return Ok(Err(pill_record::LOCAL_KEY_REFUSED.to_owned()));
+    }
+    if crate::file_write::runs_in_vm(store, &row)? {
+        return Ok(Err(SETUP_VM_REFUSED.to_owned()));
+    }
+    if store.thread_kept_with_helped(&row)? == Some(pill_record::Kept::Vm) {
+        return Ok(Err(SETUP_CONTAINED_REFUSED.to_owned()));
+    }
+    if crate::tools::kept_from_skills(store, &row)? {
+        return Ok(Err(SETUP_REFUSED.to_owned()));
+    }
+    let owner = store.all::<Member>()?.into_iter().filter(|m| m.role == MemberRole::Owner && !m.revoked).map(|m| m.id).min_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(owner.map(|member| Actor::Member { member }).ok_or_else(|| "this workspace has no owner to set an integration up for".to_owned()))
+}
+
+/// What the owner is told of his yes to a setup step whose thread may set
+/// none up any more ([`setup_asker_holds`]).
+pub(crate) const ASKER_SETS_NONE_UP: &str = "the thread that asked may no longer set integrations up: do it from Settings instead";
+/// What he is told where that thread does not see the step's profile any more.
+pub(crate) const ASKER_SEES_NO_PROFILE: &str = "the thread that asked may no longer use that profile: do it from Settings instead";
+
+/// Whether `thread`, which asked for the setup step `command`, could still
+/// ask for it as the owner's yes is about to run it: one
+/// [`setup_thread_owner`] lets through, and one that sees the profile the
+/// step names ([`crate::reads::thread_sees_integration_profile`]), by the id
+/// its ask is pinned to or the slug of one asked before it was. Both may have
+/// changed while the ask waited (the thread moved into sealed work, a Git
+/// account's reach narrowed), and the step itself runs as the owner, who sees
+/// every profile. A profile that is there no more is left to the step, which
+/// says so. Both are read at once; unread, it is refused.
+pub(crate) async fn setup_asker_holds(way: &WayIn, thread: &ThreadId, command: &Command) -> Result<(), Rejected> {
+    let args = setup_args(command).map(|(_, args)| args).unwrap_or_default();
+    let named = opt_text(&args, "integration_id")?.map(|id| id.to_lowercase()).zip(opt_text(&args, "profile_id")?);
+    let thread = thread.clone();
     way.record
         .read(move |store| {
-            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(Err(SETUP_REFUSED.to_owned())) };
-            if row.local_key {
-                return Ok(Err(pill_record::LOCAL_KEY_REFUSED.to_owned()));
+            if setup_owner_in(store, &thread)?.is_err() {
+                return Ok(Err(Rejected::not_allowed(ASKER_SETS_NONE_UP)));
             }
-            if crate::file_write::runs_in_vm(store, &row)? {
-                return Ok(Err(SETUP_VM_REFUSED.to_owned()));
-            }
-            if store.thread_kept_with_helped(&row)? == Some(pill_record::Kept::Vm) {
-                return Ok(Err(SETUP_CONTAINED_REFUSED.to_owned()));
-            }
-            if crate::tools::kept_from_skills(store, &row)? {
-                return Ok(Err(SETUP_REFUSED.to_owned()));
-            }
-            let owner = store.all::<Member>()?.into_iter().filter(|m| m.role == MemberRole::Owner && !m.revoked).map(|m| m.id).min_by(|a, b| a.as_str().cmp(b.as_str()));
-            Ok(owner.map(|member| Actor::Member { member }).ok_or_else(|| "this workspace has no owner to set an integration up for".to_owned()))
+            let Some((integration, named)) = named else { return Ok(Ok(())) };
+            // As `target_in` finds it.
+            let row = store.integration_profiles_of(&integration)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named);
+            Ok(match row {
+                Some(row) if !crate::reads::thread_sees_integration_profile(store, &thread, &row)? => Err(Rejected::not_allowed(ASKER_SEES_NO_PROFILE)),
+                _ => Ok(()),
+            })
         })
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|err| Rejected::Failed { error: err.to_string() })?
 }
 
 /// Settings' catalog for a thread (`integration_catalog` with `setup`, or
@@ -1515,7 +1551,8 @@ fn setup_pin(command: &Command) -> Result<SetupPin, Rejected> {
 /// the thread gave or the member's answer kept it under, never one the hub
 /// keeps for itself or a sign-in, and sent to the profile's machine alone:
 /// the one weighed as the thread asked ([`setup_pin`]), or kept by the hub
-/// where the hub kept it then, else refused.
+/// where the hub kept it then, else refused. That the thread could still ask
+/// for it is the caller's to check ([`setup_asker_holds`]).
 pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Result<pill_proto::Applied, Rejected> {
     let Some((name, mut args)) = setup_args(command) else {
         return Err(Rejected::invalid(format!("`{}` is not an integration setup step", command.name())));

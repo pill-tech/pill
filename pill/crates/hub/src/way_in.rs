@@ -7968,6 +7968,24 @@ impl WayIn {
             self.mark_yes_used(ask, part, name, "was not done: no secret was given for it").await;
             return Err("No secret was given for the profile, so nothing was sent to its machine: give it with the ask, or from Settings.".into());
         }
+        // The step runs as the owner, who sees every profile: that the thread
+        // that asked may still set integrations up, and still sees the
+        // profile its ask names, is checked here, as its call was
+        // (`integrations::check_thread_setup_step`). Either may have changed
+        // while the ask waited. The member is told which; the thread only
+        // that it was refused.
+        if let Some(asker) = setup_asker(&row, &inner) {
+            if let Err(why) = built_on_heap(|| crate::integrations::setup_asker_holds(self, asker, &inner)).await {
+                if let Some(staged) = &staged {
+                    if let Ok(_writing) = self.vault_writing().await {
+                        let _ = self.keys.drop_secret(staged);
+                    }
+                }
+                let reason = plain_reason(&why);
+                self.mark_yes_used(ask, part, name, &told_thread(true, String::new(), false)).await;
+                return Err(format!("Your yes in {} could not be done: {reason}.", plain_setting(name)));
+            }
+        }
         // A secret the thread named, or the member picked, is still one the
         // asking thread may name now, as a job's would be
         // (`integrations::secret_ref_reachable`); the ask's own staged one
@@ -10625,6 +10643,16 @@ fn with_kept_secret(ask: &pill_proto::Ask, inner: Command) -> (Command, bool) {
         }
         other => (other, false),
     }
+}
+
+/// The thread an owner's integration setup step was asked for by, as the
+/// record weighs a yes again (`setting::asking_thread`): the ask's, else the
+/// one that raised it. None for any other setting, or one no thread asked for.
+fn setup_asker<'a>(ask: &'a pill_proto::Ask, inner: &Command) -> Option<&'a ThreadId> {
+    if !pill_proto::hub_runs_integration_setup(inner) {
+        return None;
+    }
+    ask.thread.as_ref().or_else(|| ask.raised.by.thread())
 }
 
 /// The setting a part of an ask is the change of.

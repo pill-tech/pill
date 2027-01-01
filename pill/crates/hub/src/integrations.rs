@@ -212,7 +212,7 @@ pub use owner_setup::{
     PLUGIN_UPDATE_COMMAND, SETUP_CONTAINED_REFUSED, SETUP_REFUSED, SETUP_VM_REFUSED,
     TELEGRAM_LOGIN_NOT_OFFERED,
 };
-pub(crate) use owner_setup::{opt_text, owner_only};
+pub(crate) use owner_setup::{opt_text, owner_only, setup_asker_holds};
 use owner_setup::{
     broken_seen, default_kept, named_secrets, naming_default, node_for_thread, node_os_refusal,
     owner_target_in, plan_install_in, setup_tool, slug_of, target_for, target_of, Target,
