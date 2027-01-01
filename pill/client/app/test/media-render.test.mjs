@@ -595,7 +595,8 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     // Each read is two asks; what a read asked is answered as the test says.
     const held = [];
     h.hub.answer = (_, args) => (args.active_only ? { renders: [] } : new Promise((ok) => held.push(ok)));
-    const land = async (label) => (held.shift()({ renders: [job({ label, state: "succeeded" })] }), await settled());
+    let at = T0;
+    const land = async (label) => (held.shift()({ renders: [job({ label, state: "succeeded", updated_at: ++at })] }), await settled());
     const [moves, setMoves] = createSignal(0, { ownedWrite: true });
     const step = async () => (setMoves((n) => n + 1), await settled());
     const reads = () => h.reads.length / 2;
