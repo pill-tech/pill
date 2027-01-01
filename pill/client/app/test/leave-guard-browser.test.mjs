@@ -11,7 +11,9 @@
 //      makes of the step back asked between them (#56669);
 //   5. a Compare picked before the answer writes over no other entry: a no puts it on the file's own once the browser is
 //      back there, a yes drops it and never steps past the screen behind; one picked right after the no goes the same way;
-//   6. a second Back pressed while the first is still asked, each answered no in its turn, writes over no entry (#54367).
+//   6. a second Back pressed while the first is still asked, each answered no in its turn, writes over no entry (#54367);
+//   7. a pick made while a second Back is asked, the first's step back never landed, waits behind the moves made before it:
+//      never over the screen one of them opened, never behind an older pick (#54367 R1).
 //
 // The step back a no takes may land before the held Back's own hashchange or after it: a browser promises neither order, so
 // a no is run as the browser has it and again with that hashchange kept until the step back landed (`late`).
@@ -65,6 +67,9 @@ const at = {
   T: P("prj_1", { kind: "thread", id: "thr_t" }),
   D: P("prj_1", { kind: "deliverable", id: "del_d" }),
   X: P("prj_1", { kind: "thread", id: "thr_x" }),
+  N: P("prj_1", { kind: "thread", id: "thr_n" }),
+  compare: P("prj_1", { kind: "deliverable", id: "del_d", view: "compare" }),
+  rev: P("prj_1", { kind: "deliverable", id: "del_d", rev: "2" }),
 };
 const nameOf = (p) => (p ? Object.keys(at).find((k) => R.hashOf(at[k]) === R.hashOf(p)) ?? R.hashOf(p) : null);
 const t = { R, at, asks: 0, log: window.log, answer: null };
@@ -74,6 +79,8 @@ t.state = () => ({ asks: t.asks, place: nameOf(R.place()), address: nameOf(R.par
 t.hold = () => (t.off = R.beforeLeave(() => (t.asks++, new Promise((r) => (t.answer = (yes) => (t.log.push("answer"), r(yes)))))));
 /** Every leave refused at once. */
 t.refuse = () => (t.off = R.beforeLeave(() => (t.asks++, t.log.push("answer"), false)));
+/** The first Back refused at once, the second asked of the test, any after it refused; a move of the app's own let through. */
+t.second = () => (t.off = R.beforeLeave((next) => nameOf(next) === "N" || (++t.asks === 2 && new Promise((r) => (t.answer = r)))));
 /** As a refused save, then the member's own word. */
 t.confirm = () => (t.off = R.beforeLeave(async () => {
   t.asks++;
@@ -172,6 +179,8 @@ async function onFile({ name, inPage, ...options }, body) {
     await context.close();
   }
 }
+/** WebKit drops a step still to land for the next one asked. Chromium and Firefox land it first, so there it is dropped for them. */
+const DROPS_STEP_BACK = BROWSER === "webkit";
 /** Firefox runs a page's tasks while its `window.confirm` is open: a Back's hashchange may come before the answer. */
 const HEARS_UNDER_DIALOGS = BROWSER === "firefox";
 /**
@@ -366,4 +375,37 @@ for (const surface of SURFACES) {
       await walks(page, settled);
     });
   });
+
+  for (const [how, first, pick, want] of [
+    ["a thread opened before it stays", "N", "compare", { place: "N", address: "N", behind: "D", ahead: null }],
+    ["an older Compare gives way to it", "compare", "rev", { place: "rev", address: "rev", behind: "T", ahead: "X" }],
+    ["the file's own address takes back an older Compare", "compare", "D", { place: "D", address: "D", behind: "T", ahead: "X" }],
+  ]) {
+    test(`${surface.name}: a pick made while a second Back is asked, the first's step back never landed: ${how}`, async () => {
+      for (const by of [-1, -2]) await onFile(surface, async ({ page, back, settled, length }) => {
+        await page.evaluate(({ first, by, drops }) => {
+          const { R, at } = window.t;
+          window.t.second();
+          // The step back a no takes, the first step asked through `history.go`, not taken.
+          if (!drops) history.go = () => void delete history.go;
+          // The route's own popstate listener has run: refused, its step back asked and not landed.
+          addEventListener("popstate", () => {
+            if (first === "N") R.go(at.N);
+            else R.replacePlace(at[first]);
+            history.go(by);
+          }, { once: true });
+        }, { first, by, drops: DROPS_STEP_BACK });
+        await back();
+        const { asks, asking, place, address } = await settled();
+        assert.deepEqual({ asks, asking, place, address }, { asks: 2, asking: true, place: "D", address: by === -1 ? "C" : "#/" }, "the second Back asked over the file, the first's step back never landed");
+        await page.evaluate((pick) => window.t.R.replacePlace(window.t.at[pick]), pick);
+        await page.evaluate((n) => void history.go(n), 1 - by);
+        const home = await settled();
+        assert.deepEqual([home.asks, home.asking, home.place, home.address], [2, true, "D", "D"], "still asked, the browser on the file again");
+        await page.evaluate(() => window.t.answer(false));
+        assert.deepEqual(await settled(900), { asks: 2, ...want, length, asking: false });
+        if (first !== "N") await walks(page, settled);
+      });
+    });
+  }
 }

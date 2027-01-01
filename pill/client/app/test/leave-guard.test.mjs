@@ -1850,6 +1850,101 @@ test("#54367 n1: the address shown picked again on the way back takes back a Com
   }
 });
 
+/**
+ * A refused Back of the browser's; as it lands, its step back still to land (an odd `seed`: never taken, as WebKit drops it for
+ * a later one, so each engine comes to a pick), `first` made and `back` more entries gone back.
+ * That one asked, `pick` is made after `wait` ms: with the browser off the file, which it is on again before the answer, or
+ * already on it (`home`). Then a no, and what `check` finds. Says whether it came to that: `pick` made on the file.
+ */
+const pickedWhileAskedAgain = async (R, kind, seed, { first, pick, wait = 3, back = 1, home = false }, check) => {
+  reopened();
+  return clocked(kind, seed, async (clock) => {
+    const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
+    const file = at;
+    const toFile = () => at !== file && history.go(file - at);
+    let asked = 0;
+    let made = false;
+    const off = R.beforeLeave((next) => {
+      if (R.hashOf(next) === R.hashOf(thread("new"))) return true;
+      if (++asked !== 2) return false;
+      return new Promise((r) => {
+        if (home) clock.later(toFile, 1);
+        clock.later(() => {
+          if ((at === file) !== home || R.place().screen.id !== D.screen.id) return;
+          made = true;
+          R.replacePlace(pick(D));
+        }, wait);
+        clock.later(toFile, wait + 20);
+        clock.later(() => r(false), wait + 60);
+      });
+    });
+    history.back();
+    clock.lost = seed % 2;
+    listeners.popstate.push(function once() {
+      listeners.popstate.splice(listeners.popstate.indexOf(once), 1);
+      first();
+      clock.lost = 0;
+      history.go(-back);
+    });
+    await clock.run();
+    off();
+    if (made) check({ D, urls, said: `${kind}, seed ${seed}, ${back} back, picked after ${wait} ms${home ? " on the file" : ""}` });
+    return made;
+  });
+};
+
+test("#54367: a pick kept while a second Back is asked waits behind the moves made before it: never over the screen a go opened, never behind an older one", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const raw = P("prj_1", { kind: "deliverable", id: "del_a", rev: "2" });
+  const N = thread("new");
+  const R = await routeAt("#/");
+  for (const kind of ENGINES) {
+    const made = [0, 0];
+    for (let seed = 1; seed <= 12; seed++) for (const back of [1, 2]) {
+      made[0] += await pickedWhileAskedAgain(R, kind, seed, { first: () => R.go(N), pick: () => compare, back }, ({ urls, said }) => {
+        assert.deepEqual(R.place(), N, `${said}: the screen the go opened stays`);
+        agrees(R, [...urls.slice(0, -1), R.hashOf(N)], said);
+      });
+      made[1] += await pickedWhileAskedAgain(R, kind, seed, { first: () => R.replacePlace(compare), pick: () => raw, back }, ({ D, urls, said }) => {
+        assert.deepEqual(R.place(), raw, `${said}: Compare, then a revision: the latest`);
+        agrees(R, urls.map((u) => (u === R.hashOf(D) ? R.hashOf(raw) : u)), said);
+      });
+    }
+    assert.ok(made.every((n) => n > 0), `${kind}: each came to a pick made while the second Back is asked: ${made}`);
+  }
+});
+
+test("#54367: the address shown picked again while a second Back is asked takes back a Compare that waits, however long it is asked and wherever the browser stands", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const R = await routeAt("#/");
+  // A step back is waited for 200 ms, then given up while a check is on its way.
+  for (const kind of ENGINES) for (const home of [false, true]) for (const wait of [30, 190, 210, 900]) {
+    let made = 0;
+    for (let seed = 1; seed <= 12; seed++) made += await pickedWhileAskedAgain(R, kind, seed, { first: () => R.replacePlace(compare), pick: (D) => D, wait, home }, ({ D, urls, said }) => {
+      assert.deepEqual(R.place(), D, `${said}: the file as it was`);
+      agrees(R, urls, said);
+    });
+    assert.ok(made > 0, `${kind}, ${wait} ms, ${home ? "on" : "off"} the file: came to a pick`);
+  }
+});
+
+test("#54367: a pick made by a guard that says yes at once is not kept for a later no", async () => {
+  const R = await routeAt("#/", { asyncGo: true });
+  for (const p of [C, B, A]) R.go(p);
+  const urls = stack.map((e) => e.url);
+  const yes = R.beforeLeave(() => (R.replacePlace(P("prj_1", { ...A.screen, view: "compare" })), true));
+  history.back();
+  await settleAsync();
+  yes();
+  assert.deepEqual(R.place(), B);
+  const no = R.beforeLeave(() => false);
+  history.back();
+  await settleAsync();
+  no();
+  assert.deepEqual(R.place(), B, "the thread stays");
+  agrees(R, urls, "a later no");
+});
+
 test("#57752 m3: a go queued behind one that steps back is not asked about the file already let go", async () => {
   const N = thread("new");
   const R = await routeAt("#/");
@@ -1890,8 +1985,9 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
           ["go", () => R.go(N)],
           ["Compare", () => pick({ view: "compare" })],
           ["revision", () => pick({ rev: "2" })],
+          ["the file", () => pick({})],
           ["lost", () => void (clock.lost = clock.rand() < 0.5 ? 1 : 4)],
-        ][clock.upTo(6)];
+        ][clock.upTo(7)];
         did.push(`${name}@${t}`);
         clock.later(move, t);
         t += clock.rand() < 0.2 ? 1500 : clock.upTo(8);
