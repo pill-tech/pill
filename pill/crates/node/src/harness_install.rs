@@ -1203,11 +1203,13 @@ enum CutoffOverride {
 
 impl CutoffOverride {
     /// The one npm takes, as `probe` (an [`npm_command`] with
-    /// [`CutoffOverride::Before`]) finds without the network. Any other failure
-    /// is not about the cutoffs, and is left for the run that follows to say.
-    fn taken_by(mut probe: Command) -> CutoffOverride {
-        let refused = output_locked(probe.args(["config", "get", "registry"]))
-            .is_ok_and(|output| !output.status.success() && [&output.stderr, &output.stdout].iter().any(|said| String::from_utf8_lossy(said).contains("cannot be provided when using")));
+    /// [`CutoffOverride::Before`]) finds without the network. Any other failure,
+    /// or no answer within `wait`, is not about the cutoffs, and is left for
+    /// the run that follows to say.
+    fn taken_by(mut probe: Command, wait: Duration) -> CutoffOverride {
+        probe.args(["config", "get", "registry"]);
+        let refused = node_runtime::output_within(probe, wait)
+            .is_some_and(|output| !output.status.success() && [&output.stderr, &output.stdout].iter().any(|said| String::from_utf8_lossy(said).to_ascii_lowercase().contains("cannot be provided when using")));
         if refused { CutoffOverride::MinReleaseAge } else { CutoffOverride::Before }
     }
 
@@ -1321,7 +1323,7 @@ fn npm_install(staging: &Path, npm: &Runtime, asked: &Package<'_>) -> anyhow::Re
     // Where `pack` runs, so with the same `.npmrc`s; `install` keeps to it.
     let mut probe = npm_command(npm, &cache, CutoffOverride::Before);
     probe.current_dir(&pack);
-    let cutoff = CutoffOverride::taken_by(probe);
+    let cutoff = CutoffOverride::taken_by(probe, node_runtime::PROBE_WAIT);
     let mut pack_command = npm_command(npm, &cache, cutoff);
     pack_command.current_dir(&pack).args(["pack", "--json", "--ignore-scripts", &spec]);
     let output = output_locked(&mut pack_command).map_err(|err| anyhow::anyhow!("could not run {}: {err}", npm.npm.display()))?;
@@ -2271,12 +2273,13 @@ mod tests {
     }
 
     /// An npm that refuses `before` beside the person's `min-release-age` is
-    /// given the other override, for all of an install. No other failure is
-    /// taken for that one.
+    /// given the other override, for all of an install, in whatever case it
+    /// says so. No other failure is taken for that one, nor is no answer.
     #[cfg(unix)]
     #[test]
     fn an_npm_that_refuses_one_cutoff_override_is_given_the_other() {
         const REFUSES: &str = "if [ -n \"${npm_config_before-}\" ]; then echo 'npm error --min-release-age cannot be provided when using --before' >&2; exit 1; fi";
+        const SHOUTS: &str = "if [ -n \"${npm_config_before-}\" ]; then echo 'npm ERR! --before Cannot Be Provided When Using --min-release-age'; exit 1; fi";
         const FAILS: &str = "if [ \"$1\" = config ]; then echo 'npm error code EUSAGE' >&2; exit 1; fi";
         const NPM: &str = r#"
 case "$1" in
@@ -2289,7 +2292,7 @@ case "$1" in
         chmod 755 pkg/node_modules/.bin/probe ;;
 esac
 "#;
-        for (first, override_) in [(REFUSES, "unset 0"), (FAILS, "null unset"), ("", "null unset")] {
+        for (first, override_) in [(REFUSES, "unset 0"), (SHOUTS, "unset 0"), (FAILS, "null unset"), ("", "null unset")] {
             let dir = scratch_dir();
             std::fs::write(dir.join("tarball"), "tarball").unwrap();
             let digest = sha512_integrity(&dir.join("tarball")).unwrap();
@@ -2302,12 +2305,19 @@ esac
             let log = std::fs::read_to_string(dir.join("npm.js.log")).unwrap();
             assert_eq!(log.lines().collect::<Vec<_>>(), ["config null unset".to_owned(), format!("pack {override_}"), format!("install {override_}")], "{first}");
         }
-        assert_eq!(CutoffOverride::taken_by(Command::new("/nonexistent/npm")), CutoffOverride::Before, "one that does not start");
+        assert_eq!(CutoffOverride::taken_by(Command::new("/nonexistent/npm"), node_runtime::PROBE_WAIT), CutoffOverride::Before, "one that does not start");
+        // One that hangs is not waited for, though it says the words.
+        let mut hangs = Command::new("/bin/sh");
+        hangs.args(["-c", "echo 'cannot be provided when using' >&2; sleep 300; exit 1"]);
+        let asked = std::time::Instant::now();
+        assert_eq!(CutoffOverride::taken_by(hangs, Duration::from_millis(200)), CutoffOverride::Before, "one that does not answer");
+        assert!(asked.elapsed() < Duration::from_secs(60), "waited {:?}", asked.elapsed());
     }
 
     /// What npm itself makes of it: a package released after the cutoffs in the
     /// person's and the project's `.npmrc`, and in the environment, is packed
-    /// from the registry that `.npmrc` names. Skipped without an npm.
+    /// from the registry that `.npmrc` names. Skipped without an npm, or with
+    /// one before 7, whose `pack` heeds no cutoff.
     #[cfg(unix)]
     #[test]
     fn npm_packs_past_any_release_cutoff_from_the_persons_registry() {
@@ -2318,6 +2328,12 @@ esac
         let runtime = Runtime { node: None, npm, managed: false };
         if !runtime.npm_starts() {
             eprintln!("skipped: {} does not start", runtime.npm.display());
+            return;
+        }
+        let version = output_locked(runtime.npm_command().arg("--version")).unwrap();
+        let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+        if semver::Version::parse(&version).unwrap().major < 7 {
+            eprintln!("skipped: npm {version} packs past a cutoff by itself");
             return;
         }
         let manifest = br#"{"name":"pill-probe","version":"1.0.0"}"#;
@@ -2371,7 +2387,7 @@ esac
                 let (packed, said) = pack(without);
                 assert!(!packed && said.contains("ETARGET"), "the cutoff holds without the override: {said}");
             }
-            let taken = CutoffOverride::taken_by(ours(CutoffOverride::Before));
+            let taken = CutoffOverride::taken_by(ours(CutoffOverride::Before), node_runtime::PROBE_WAIT);
             eprintln!("{cutoff:?} is overridden by {taken:?}");
             if !cutoff.starts_with("min-release-age") {
                 assert_eq!(taken, CutoffOverride::Before, "{cutoff:?}");

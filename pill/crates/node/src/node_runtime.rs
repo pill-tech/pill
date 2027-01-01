@@ -34,9 +34,9 @@ use crate::harness_install::{HARNESS_PINS_JSON, INSTALL_MARKER, TmpGuard};
 pub const NODE_DIR: &str = "_node";
 /// What a Node.js download says it is.
 const USER_AGENT: &str = "pill-node";
-/// How long a `node` found has to say its version. A new binary's first
-/// start waits on the OS's malware scan.
-const PROBE_WAIT: Duration = Duration::from_secs(20);
+/// How long a `node` or `npm` found has to answer a question that needs no
+/// network. A new binary's first start waits on the OS's malware scan.
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(20);
 /// The most an archive may unpack to, and the most entries it may have.
 const UNPACKED_CAP: u64 = 1024 * 1024 * 1024;
 const ENTRIES_CAP: usize = 100_000;
@@ -254,15 +254,22 @@ fn ask(node: &Path) -> Asked {
     real.is_absolute().then_some((version, real))
 }
 
-/// What `command` writes on its output, where it ends well within `wait`;
-/// ended with all it started otherwise.
-fn said_within(mut command: Command, wait: Duration) -> Option<String> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+/// What `command` writes on its output, where it ends well within `wait`
+/// ([`output_within`]).
+fn said_within(command: Command, wait: Duration) -> Option<String> {
+    let output = output_within(command, wait).filter(|output| output.status.success())?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `command`'s status and the end of what it writes, where it ends within
+/// `wait`, well or not; ended with all it started, and none, otherwise.
+pub(crate) fn output_within(mut command: Command, wait: Duration) -> Option<std::process::Output> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = crate::harness_install::spawn_written(&mut command).ok()?;
     let mut ends = crate::connections::Ends::new(Some(child.id()));
-    let said = crate::harness_install::drain(child.stdout.take());
+    let (stdout, stderr) = (crate::harness_install::drain(child.stdout.take()), crate::harness_install::drain(child.stderr.take()));
     let until = std::time::Instant::now() + wait;
     let status = loop {
         match child.try_wait() {
@@ -276,9 +283,10 @@ fn said_within(mut command: Command, wait: Duration) -> Option<String> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    status.filter(std::process::ExitStatus::success)?;
-    let said = said.recv_timeout(Duration::from_secs(2)).ok()?;
-    Some(String::from_utf8_lossy(&said).into_owned())
+    let status = status?;
+    let stdout = stdout.recv_timeout(Duration::from_secs(2)).ok()?;
+    let stderr = stderr.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    Some(std::process::Output { status, stdout, stderr })
 }
 
 // --- the managed one ---------------------------------------------------------
