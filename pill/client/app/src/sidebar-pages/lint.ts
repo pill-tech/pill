@@ -298,9 +298,9 @@ function parse(html: string): Parsed {
 }
 
 /**
- * CSS with its comments blanked out (offsets kept); an unclosed comment runs to the end. One begins nowhere inside a quoted
- * string (`content: '/* x *\/'`, which a line's end closes too) nor at an escaped `/`. The hub's `without_css_comments` reads
- * alike.
+ * CSS with its comments blanked out (offsets and line breaks kept); an unclosed comment runs to the end. One begins nowhere
+ * inside a quoted string (`content: '/* x *\/'`, which a line's end closes too) nor at an escaped `/`. The hub's
+ * `without_css_comments` reads alike.
  */
 function blankComments(css: string): string {
   if (!css.includes("/*")) return css;
@@ -320,7 +320,7 @@ function blankComments(css: string): string {
     } else if (c === "/" && css[i + 1] === "*") {
       const e = css.indexOf("*/", i + 2);
       const stop = e < 0 ? n : e + 2;
-      out += css.slice(from, i) + " ".repeat(stop - i);
+      out += css.slice(from, i) + css.slice(i, stop).replace(/[^\n]/g, " ");
       from = i = stop;
     } else i++;
   }

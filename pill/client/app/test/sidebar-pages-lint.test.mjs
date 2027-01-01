@@ -194,6 +194,7 @@ test("lint: a family beside or behind a var() is held to the kit's, and a symbol
   // Each at its own line.
   assert.deepEqual(lintPage("<main>x</main>\n<script>\nlet a = '\\u2705';\n\nlet b = '\\u{1F680}';</script>").map((x) => [x.rule, x.line]), [["emoji", 3], ["emoji", 5]]);
   assert.deepEqual(lintPage("<style>\n.a\u2705 {\n  --a: '/* \u2705 */'; /* \u2705 */\n}\n/* \u2705 */\n.b { --b: '\\2705'; }</style>").map((x) => [x.rule, x.line]), [["emoji", 2], ["emoji", 3], ["emoji", 6]]);
+  assert.deepEqual(lintPage("<style>.a { /* x\n y */ --a: '\u2705'; }\n.b\u2705 { margin: 0; }</style>").map((x) => [x.rule, x.line]), [["emoji", 2], ["emoji", 3]], "past a comment over lines");
 });
 
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
