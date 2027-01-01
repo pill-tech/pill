@@ -8203,9 +8203,10 @@ fn a_thread_given_no_pill_cua_is_pointed_at_the_ask_that_sets_one_up() {
     assert_eq!(setup_of(&store, &sealed, &away), None, "no machine it reaches");
     assert_eq!(setup_of(&store, &thread, &away).map(|_| ()), Some(()), "one outside the wall is pointed at them");
 
-    // On an Agent-Managed server, which the hub tells of no machine to
-    // drive: nothing, as no ask would give it one. Nor is such a server
-    // ever a machine an ask is pointed at, whatever it says of its driver.
+    // On an Agent-Managed server, which drives no other machine: nothing, as
+    // no ask about one would give it `pill_cua`. Nor is such a server ever a
+    // machine an ask is pointed at, its own threads' included, whatever it
+    // says of its driver.
     let cmd = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
     let shop: pill_proto::ProjectId = made(&send(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Shop".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).output).parse().unwrap();
     let ops = new_thread(&mut store, Some(shop), "Ops");
@@ -8221,7 +8222,7 @@ fn a_thread_given_no_pill_cua_is_pointed_at_the_ask_that_sets_one_up() {
     let server: NodeId = made(&send(&mut store, Actor::Hub, Command::HubNodeJoined(joined)).output).parse().unwrap();
     assert!(store.find::<pill_proto::Node>(server.as_str()).unwrap().unwrap().agent_managed.is_some(), "the premise");
     assert_eq!(setup_of(&store, &ops, &away), before.1, "the premise: elsewhere it is pointed at them");
-    assert_eq!(setup_of(&store, &ops, &server), None, "an ask would give it no `pill_cua` there");
+    assert_eq!(setup_of(&store, &ops, &server), None, "no ask about another machine would give it `pill_cua` there");
     report(&mut store, &server, true);
     configure(&mut store, &server, Some(false), Some(true));
     assert_eq!((setup_of(&store, &ops, &server), setup_of(&store, &ops, &away)), (None, before.1), "never the server itself");

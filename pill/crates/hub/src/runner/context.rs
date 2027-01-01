@@ -3137,8 +3137,8 @@ pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &Node
 /// is answered once it is ready; with no driver (a dev build, a bench) no
 /// ask would, so nothing is said of it. None where `pill_cua` is given (a
 /// machine on with its driver), where the thread may drive no desktop
-/// (`nodes::cua_thread_refusal`), on an Agent-Managed server, or where no
-/// ask would set one up.
+/// (`nodes::cua_thread_refusal`), on an Agent-Managed server (whatever its
+/// own driver), or where no ask would set one up.
 pub(crate) fn computer_use_setup_of(store: &SqliteStore, thread: &ThreadId, node: &NodeId) -> Result<Option<prompt::CuaSetup>, StoreError> {
     let nodes = store.all::<pill_proto::Node>()?;
     let desktop = |n: &pill_proto::Node| n.is_machine() && n.computer_use.as_ref().is_some_and(|status| status.available);
@@ -3148,8 +3148,12 @@ pub(crate) fn computer_use_setup_of(store: &SqliteStore, thread: &ThreadId, node
         return Ok(None);
     }
     let on = nodes.iter().find(|n| &n.id == node);
-    // An Agent-Managed server is told of no machine to drive
-    // (`remote_cua.rs`): no ask would give a thread there `pill_cua`.
+    // An Agent-Managed server drives no other machine (`remote_cua.rs`), so
+    // no ask about one would give a thread there `pill_cua`. An ask about the
+    // server itself would, had it a driver that is turned off: left unsaid on
+    // purpose, as a server is no machine with a desktop of the person's
+    // (`is_machine`). Only the hint is left out: the ask itself is still
+    // taken from a thread there (`asked_machine`).
     if on.is_some_and(|n| n.agent_managed.is_some()) {
         return Ok(None);
     }

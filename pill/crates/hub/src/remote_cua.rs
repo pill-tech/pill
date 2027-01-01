@@ -7,7 +7,9 @@
 //! link that runs its thread (a sandbox's link may name only its own:
 //! `link_scope`), only for a live thread that may write (never one whose
 //! role only reads, or whose role cannot be read), never for a thread in an
-//! Isolated VM or a contact's conversation, only during its turn (open in
+//! Isolated VM or a contact's conversation, never from an Agent-Managed
+//! server (it is told of no machine, and one that names one all the same is
+//! refused), only during its turn (open in
 //! its transcript, or sent to that link while its start is still on the way:
 //! a node sends calls ahead of the pieces of its list; until its start is
 //! written, only while the record has it run ([`Ahead`]); the hub's own turn
@@ -65,6 +67,9 @@ const MOST_IN_FLIGHT: usize = 8;
 pub(crate) const STOPPED: &str = "The person stopped this thread's computer use for this turn: don't try again until they ask.";
 /// What a caller is told of a turn that ended.
 pub(crate) const TURN_ENDED: &str = "this thread's turn has ended: it can call nothing until its next turn";
+/// What an Agent-Managed server is told of any call to another machine: the
+/// same whatever it names, so it learns of no machine by asking.
+const NOT_FROM_A_SERVER: &str = "this thread runs on an Agent-Managed server: no other machine's desktop is driven from there";
 /// What a place is told of a thread it does not run.
 const NOT_HERE: &str = "this thread does not run at this place";
 
@@ -643,6 +648,17 @@ impl Inner {
         Ok(turn)
     }
 
+    /// Whether `place` is an Agent-Managed server, whose threads drive no
+    /// other machine's desktop: as its row in `nodes` says, or with no row
+    /// there (a sandbox's link has none either) as the hub noted it before
+    /// its line was routable ([`super::welcome_mark`]).
+    fn remote_cua_is_server(&self, place: &NodeId, nodes: &[Node]) -> bool {
+        match nodes.iter().find(|n| &n.id == place) {
+            Some(row) => row.agent_managed.is_some(),
+            None => self.managed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(place),
+        }
+    }
+
     async fn remote_cua_forward(&self, caller: &NodeId, mut req: CuaRpcReq) -> Result<(), String> {
         // Only the place that runs the thread calls for it.
         let runs_here = || self.transcripts.view(&req.thread).is_some_and(|v| v.held_by(caller));
@@ -665,6 +681,12 @@ impl Inner {
         }
         if !facts.lets {
             return Err(TURN_ENDED.into());
+        }
+        // An Agent-Managed server is told of no machine to drive: one that
+        // names one all the same is passed on to none, whatever its project's
+        // thread reaches.
+        if self.remote_cua_is_server(caller, &nodes) {
+            return Err(NOT_FROM_A_SERVER.into());
         }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
@@ -723,7 +745,8 @@ impl Inner {
     /// its to that machine would be let through: why not, else. On the
     /// machine that runs it, what may drive no desktop is refused, the rest
     /// that machine's own to weigh; on another, only one whose place reaches
-    /// it and that takes computer use from other places. That machine is then
+    /// it and that takes computer use from other places, and never for a
+    /// thread an Agent-Managed server runs. That machine is then
     /// one its turn drives: what it says of the step is taken, and it is told
     /// as the turn ends. Only in the thread's turn, as its calls are, and
     /// never in one the person stopped.
@@ -753,6 +776,9 @@ impl Inner {
         };
         if self.transcripts.view(thread).is_some_and(|view| view.held_by(target)) {
             return still(&mut self.remote_cua.state()).map_err(Into::into);
+        }
+        if self.remote_cua_is_server(&runner, &nodes) {
+            return Err(NOT_FROM_A_SERVER.into());
         }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
@@ -1025,7 +1051,8 @@ impl Inner {
                 let targets = able.iter().filter(|n| reaching.iter().any(|r| r.covers(&node_reach(&places, &n.id)))).map(|n| info_of(n, &places)).collect();
                 CuaTargets { targets, this: None }
             } else if nodes.iter().any(|n| n.id == link && n.agent_managed.is_some()) {
-                // An Agent-Managed server is told of no machine to drive.
+                // An Agent-Managed server is told of no machine to drive, and
+                // no call of its is passed on (`remote_cua_forward`).
                 CuaTargets { targets: Vec::new(), this: None }
             } else {
                 let targets = able.iter().filter(|n| n.id != link).map(|n| info_of(n, &places)).collect();

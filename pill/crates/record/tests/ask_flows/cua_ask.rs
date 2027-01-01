@@ -675,9 +675,10 @@ fn a_machine_at_no_place_is_named_as_the_hub_reaches_it() {
     assert!(refused.contains("no machine"), "{refused}");
 }
 
-/// An Agent-Managed server is at no place too, and the hub drives none: a
-/// thread that names one, its own project's included, reads what one not
-/// there reads, so nothing tells it which servers another project has.
+/// An Agent-Managed server and a provider's sandbox are at no place too, and
+/// the hub drives neither: a thread that names one, its own project's server
+/// included, reads what one not there reads, so nothing tells it which
+/// servers another project has, nor which sandboxes there are.
 #[test]
 fn a_server_at_no_place_is_no_machine_to_name() {
     let mut w = World::new();
@@ -700,13 +701,24 @@ fn a_server_at_no_place_is_no_machine_to_name() {
     w.ok(w.member(), cmd("agent_node.attach", attach));
     let server: NodeId = made(&w.hub(Command::HubNodeJoined(NodeJoined { digest: digest(9), id: None, name: "ubuntu-1".into(), os: "Ubuntu 24.04".into(), public_key: digest(10) })).unwrap());
     assert!(node(&w, &server).agent_managed.is_some(), "the premise: the Shop's server");
-    assert!(!w.store.all::<Place>().unwrap().iter().any(|p| p.node.as_ref() == Some(&server)), "the premise: at no place");
+
+    w.ok(w.member(), cmd("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })));
+    let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let boxed = pair(&mut w, "bt-9a9a", 3);
+    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None, home: None })).unwrap();
+    let row = node(&w, &boxed);
+    assert!(row.sandbox == Some(boat) && row.agent_managed.is_none() && !row.revoked, "the premise: a provider's sandbox, and no server");
+    for at_none in [&server, &boxed] {
+        assert!(!w.store.all::<Place>().unwrap().iter().any(|p| p.node.as_ref() == Some(at_none)), "the premise: at no place");
+    }
 
     let nowhere: NodeId = "nod_01JD00000000000000000000ZZ".parse().unwrap();
     for thread in [&t, &ops] {
         let missing = w.refused(World::agent(thread), Command::AskRaise(raise(thread, vec![cua_part("cu", Some(&nowhere), &[])]))).to_string();
-        let named = w.refused(World::agent(thread), Command::AskRaise(raise(thread, vec![cua_part("cu", Some(&server), &[])]))).to_string();
-        assert_eq!(named.replace(server.as_str(), "?"), missing.replace(nowhere.as_str(), "?"), "the same words");
+        for (what, at_none) in [("a server", &server), ("a sandbox", &boxed)] {
+            let named = w.refused(World::agent(thread), Command::AskRaise(raise(thread, vec![cua_part("cu", Some(at_none), &[])]))).to_string();
+            assert_eq!(named.replace(at_none.as_str(), "?"), missing.replace(nowhere.as_str(), "?"), "{what}: the same words");
+        }
     }
 }
 

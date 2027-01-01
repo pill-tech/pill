@@ -18,6 +18,10 @@
 //! whoever asked, but the read-only consult of a thread of its own project
 //! that it runs.
 //!
+//! Nor does it drive another machine's desktop
+//! (`itm_01MB6F2D115A8G33NKCSGAFAGG`): told of none, it is refused when it
+//! names one all the same, in the open turn of its own project's thread.
+//!
 //! Run with `cargo test -p pill-hub --test nodes agent_managed_moves::`.
 
 use crate::common;
@@ -31,9 +35,11 @@ use futures_util::{SinkExt, StreamExt};
 use pill_hub::asker::{AskExtra, AskJob, Asked, Choice, JobKind};
 use pill_hub::transcripts::{Host, Meta, Taken};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq};
+use pill_proto::cua::{ComputerUseStatus, CUA_FEATURE};
+use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq, REMOTE_CUA_FEATURE};
 use pill_proto::skills_mcp::{McpProxyReq, MCP_ACCESS_DENIED};
 use pill_proto::transcript::EntryBody;
+use pill_proto::vault::{VAULT_LOGIN_ANYWHERE_FEATURE, VAULT_LOGIN_FILL_FEATURE};
 use pill_proto::wire::{
     AskHarness, Carries, EntryFrame, HarnessAnswer, HarnessState, Hello, HelperFrame, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, ToolCallFrame, TurnOutcome, HOLDS_BACKGROUND_FEATURE, HUB_COMPACT_FEATURE, HUB_MCP_PROXY_FEATURE,
     WIRE_VERSION,
@@ -1080,5 +1086,108 @@ async fn a_thread_on_its_projects_server_consults_read_only_there() {
         .await
         .expect("run, not refused");
     assert_eq!(job.read_only_thread.as_ref(), Some(&ours));
+    w.hub.stop().await;
+}
+
+const FROM_A_SERVER: &str = "this thread runs on an Agent-Managed server: no other machine's desktop is driven from there";
+
+/// `node` dials again, saying `features`.
+async fn dials(hub: &Hub, node: &NodeId, key: &str, features: &[&str]) -> StandIn {
+    let stand = match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node.as_str(), key, None, false, features).await {
+        Greeted::Welcomed(stand, _) => stand,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected_when(hub, node, "its features", |nodes| features.iter().all(|feature| nodes.says(node, feature))).await;
+    stand
+}
+
+/// Begins a turn of `thread` on `node`, and leaves it open.
+async fn begins(node: &mut StandIn, thread: &ThreadId) {
+    let turn = node
+        .until("a turn", |frame| match frame {
+            HubFrame::StartTurn(turn) if &turn.thread == thread => Some(turn.id.clone()),
+            _ => None,
+        })
+        .await;
+    node.applied(&turn).await;
+    node.send(&NodeFrame::Entry(mark_piece(thread, 1, started()))).await;
+    node.until("its start, acknowledged", |frame| acked(frame, thread, 1)).await;
+}
+
+fn desktop_call(thread: &ThreadId, id: &str, target: Option<&str>, op: CuaRpcOp) -> NodeFrame {
+    NodeFrame::CuaRpcReq(CuaRpcReq { req_id: id.into(), thread: thread.clone(), target: target.map(str::to_owned), turn_mark: None, op })
+}
+
+fn click() -> CuaRpcOp {
+    CuaRpcOp::Call { name: "click".into(), arguments: json!({ "x": 10, "y": 20 }) }
+}
+
+/// A server changed to call for a desktop the hub never told it of, in the
+/// open turn of its own project's thread, which reaches that machine: every
+/// call and list of tools is refused, in the same words whichever machine it
+/// names, or none; no login is typed there for that thread; and the machine
+/// is sent nothing. A thread of that project on a machine drives it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_drives_no_machines_desktop_though_its_threads_turn_is_open() {
+    const LAPTOP_KEY: &str = "the-key-the-laptop-was-given-here";
+    let mut w = World::start("amn-desktop").await;
+    let (shop, server, studio) = (w.shop.clone(), w.server.0.clone(), w.studio.0.clone());
+    let mut on_studio = dials(&w.hub, &studio, STUDIO_KEY, &["durable_steer", CUA_FEATURE, REMOTE_CUA_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_LOGIN_ANYWHERE_FEATURE]).await;
+    on_studio.send(&NodeFrame::Cua(ComputerUseStatus { available: true, running: true, generation: 1, ..Default::default() })).await;
+    let laptop: NodeId = IdGen::new().id(4);
+    w.member.done("node.pair", json!({ "id": laptop, "name": "Laptop", "public_key": pill_hub::keys::digest(LAPTOP_KEY) }));
+    let mut on_laptop = dials(&w.hub, &laptop, LAPTOP_KEY, &["durable_steer", REMOTE_CUA_FEATURE]).await;
+    // The laptop is told of the studio; the server of no machine.
+    let told = |frame: &HubFrame| match frame {
+        HubFrame::CuaTargets(told) => Some(told.targets.iter().map(|target| target.node.clone()).collect::<Vec<_>>()),
+        _ => None,
+    };
+    on_laptop.until("the studio's desktop", |frame| told(frame).filter(|targets| targets == std::slice::from_ref(&studio))).await;
+    let mut on_server = dials(&w.hub, &server, SERVER_KEY, &["durable_steer", REMOTE_CUA_FEATURE]).await;
+    assert_eq!(on_server.until("the machines it may drive", told).await, Vec::<NodeId>::new());
+
+    let ours = w.thread("Ours", &shop, json!({ "target": format!("node:{server}") }));
+    w.say(&ours, "Deploy");
+    begins(&mut on_server, &ours).await;
+    for (id, target, op) in [
+        ("by-id", Some(studio.as_str()), click()),
+        ("by-name", Some("Studio"), click()),
+        ("the-one", None, click()),
+        ("not-there", Some("No such machine"), click()),
+        ("itself", Some(server.as_str()), click()),
+        ("tools", Some(studio.as_str()), CuaRpcOp::ListTools),
+    ] {
+        on_server.send(&desktop_call(&ours, id, target, op)).await;
+        let reply = on_server
+            .until("the call's answer", |frame| match frame {
+                HubFrame::CuaRpcReply(reply) if reply.req_id == id => Some(reply.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!((reply.ok, reply.error.as_deref()), (false, Some(FROM_A_SERVER)), "{id}");
+    }
+
+    // Nor is a login its project may use typed on the studio's desktop.
+    w.member.done("secret.save", json!({ "name": "MAC_LOGIN", "kind": "password", "value": json!({ "username": "me", "password": "hunter2-correct", "urls": [] }).to_string() }));
+    w.member.done("secret.set_policy", json!({ "secret": "MAC_LOGIN", "projects": { shop.as_str(): { "mode": "blanket" } } }));
+    let fill = json!({ "login": "MAC_LOGIN", "field": "password", "node": studio, "focused": true });
+    let typed = tokio::time::timeout(QUIET * 10, w.hub.way.send(Actor::Thread { thread: ours.clone() }, None, "secret.login_fill", fill, vec![])).await.expect("refused at once");
+    let refused = typed.expect_err("typed nowhere").to_string();
+    assert!(refused.contains(FROM_A_SERVER), "{refused}");
+
+    // The same call from the project's thread on a machine is passed on, and
+    // is the first the studio was sent.
+    let beside = w.thread("Beside", &shop, json!({ "target": format!("node:{laptop}") }));
+    w.say(&beside, "Deploy");
+    begins(&mut on_laptop, &beside).await;
+    on_laptop.send(&desktop_call(&beside, "passed-on", Some(studio.as_str()), click())).await;
+    let first = on_studio
+        .until("a desktop order", |frame| match frame {
+            HubFrame::CuaRpcReq(req) => Some(Ok(req.thread.clone())),
+            HubFrame::VaultLoginFill(_) => Some(Err("a login")),
+            _ => None,
+        })
+        .await;
+    assert_eq!(first, Ok(beside));
     w.hub.stop().await;
 }
