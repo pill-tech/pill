@@ -255,11 +255,10 @@ const UNREDACTED: &str = concat!("SELECT n, row FROM session INDEXED BY session_
 /// Set as a session's entries are all in, redacted as they were indexed: one
 /// whose title and first message were too is redacted whole from now.
 const REDACTED_WHOLE: &str = "redacted_of = CASE WHEN redacted_of IS -version - 1 THEN version ELSE redacted_of END";
-/// `past_meta`'s key for the rules the store was redacted by, and what they
-/// are now: raised when [`pill_record::redact`] learns to find more, it has
-/// every session looked at again.
+/// `past_meta`'s key for the rules the store was redacted by: where they are
+/// not [`pill_record::redact::rules`], every session is looked at again.
+/// (Once a number kept here by hand, `'1'` then `'2'`.)
 const REDACT_RULES: &str = "redact_rules";
-const REDACT_RULES_NOW: &str = "2";
 
 /// A session from a node that sends no entries: it holds nothing back.
 const NO_BODY: i64 = -1;
@@ -906,7 +905,7 @@ impl Past {
         // Whether every session kept is redacted by the rules as they are:
         // one look-up, by the index the first step makes.
         let by_rules: Option<String> = tx.query_row("SELECT v FROM past_meta WHERE k = ?1", [REDACT_RULES], |r| r.get(0)).optional().map_err(at)?;
-        let unredacted = by_rules.as_deref() != Some(REDACT_RULES_NOW) || {
+        let unredacted = by_rules != Some(pill_record::redact::rules()) || {
             tx.execute_batch(UNREDACTED_INDEX).map_err(at)?;
             tx.prepare(UNREDACTED).and_then(|mut q| q.exists([1])).map_err(at)?
         };
@@ -1127,7 +1126,7 @@ impl Past {
     /// of whichever index holds them. As many as fit in [`MIGRATE_BUDGET`],
     /// one at least; whether none is left. One looked at already is not
     /// looked at again, by this hub or after a restart, unless an older hub
-    /// wrote it since or the rules changed ([`REDACT_RULES_NOW`]).
+    /// wrote it since or the rules changed ([`REDACT_RULES`]).
     pub fn redact_batch(&self, batch: usize) -> Result<bool, String> {
         if !self.unredacted.load(Ordering::Acquire) {
             return Ok(true);
@@ -1136,9 +1135,10 @@ impl Past {
         let began = std::time::Instant::now();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
         let by_rules: Option<String> = tx.query_row("SELECT v FROM past_meta WHERE k = ?1", [REDACT_RULES], |r| r.get(0)).optional().map_err(sql)?;
-        if by_rules.as_deref() != Some(REDACT_RULES_NOW) {
+        let rules = pill_record::redact::rules();
+        if by_rules.as_deref() != Some(rules.as_str()) {
             tx.execute_batch("UPDATE session SET redacted_of = NULL WHERE redacted_of IS NOT NULL;").map_err(sql)?;
-            tx.execute("INSERT OR REPLACE INTO past_meta (k, v) VALUES (?1, ?2)", [REDACT_RULES, REDACT_RULES_NOW]).map_err(sql)?;
+            tx.execute("INSERT OR REPLACE INTO past_meta (k, v) VALUES (?1, ?2)", [REDACT_RULES, rules.as_str()]).map_err(sql)?;
         }
         tx.execute_batch(UNREDACTED_INDEX).map_err(sql)?;
         let legacy = has_table(&tx, "session_words").map_err(sql)?;
@@ -4510,6 +4510,39 @@ mod tests {
             drop(past);
             let past = Past::open_without_background_migration(&path).unwrap();
             assert!(!past.unredacted.load(Ordering::Acquire), "and only once");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The rules a store is kept by are the redactor's own, whatever they are:
+    /// one kept by any others, or by the numbers kept by hand before, is
+    /// looked at again, once, and says the rules it is kept by then.
+    #[test]
+    fn a_store_kept_by_any_other_rules_is_redacted_again() {
+        let now = pill_record::redact::rules();
+        let dir = scratch("redact-rules-now");
+        let path = dir.join("sessions.db");
+        let node: NodeId = IdGen::new().id(1);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        past.take(&node, &frame("s", vec![row("a", 1, "t", "f", 1)], vec![body("a", 1, 0, &["said"], true)])).unwrap();
+        drop(past);
+        for kept_by in ["1", "2", "3-0000000000000000", &format!("{now}0")] {
+            let past = Past::open_without_background_migration(&path).unwrap();
+            while !past.redact_batch(64).unwrap() {}
+            // As the rules before version 4 left it.
+            as_an_older_hub_kept(&past, "Proxmox heron rack password (rack42, pass: Kestrel77): [redacted]");
+            past.conn().execute(&format!("UPDATE session SET redacted_of = {REDACTED}"), []).unwrap();
+            past.conn().execute("INSERT INTO past_meta (k, v) VALUES (?1, ?2)", [REDACT_RULES, kept_by]).unwrap();
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert!(past.unredacted.load(Ordering::Acquire), "{kept_by}");
+            while !past.redact_batch(64).unwrap() {}
+            assert!(!kept(&past).contains(PASTED_PASSWORD), "{kept_by}: {}", kept(&past));
+            let says: String = past.conn().query_row("SELECT v FROM past_meta WHERE k = ?1", [REDACT_RULES], |r| r.get(0)).unwrap();
+            assert_eq!(says, now, "{kept_by}");
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert!(!past.unredacted.load(Ordering::Acquire), "{kept_by}: and only once");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -175,7 +175,7 @@ const DERIVATION_VERSION: u32 = 2;
 /// What this build derives documents by, as `curated_state` keeps it.
 fn stamp() -> String {
     let rows: Vec<String> = BACKFILL_ROWS.iter().map(|(kind, cond)| format!("{}({cond})", kind.as_str())).collect();
-    format!("derived={DERIVATION_VERSION};redacted={}-{:016x};kinds={};rows={}", crate::redact::RULES_VERSION, crate::redact::fingerprint(), KINDS.join(","), rows.join(","))
+    format!("derived={DERIVATION_VERSION};redacted={};kinds={};rows={}", crate::redact::rules(), KINDS.join(","), rows.join(","))
 }
 
 /// The tables of the curated tier, dropped: step 5 makes them again from
@@ -4520,7 +4520,7 @@ mod tests {
     /// what it makes now.
     #[test]
     fn what_a_row_is_indexed_as_changes_only_with_its_version() {
-        const MADE_AT: (u32, u32) = (2, 3);
+        const MADE_AT: (u32, u32) = (2, 4);
         const MADE: &[&str] = &[
             "rule|project|-|-|Count at dawn|at=5|by=-||Count at dawn. Never at dusk.|",
             "role|workspace|-|-|Ruff counter|at=9|by=-||Hand every tally here.|",

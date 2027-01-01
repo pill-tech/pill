@@ -46,7 +46,17 @@ mod logins;
 /// starts as a placeholder and closes none (`${A:+x7…`, `$(x…`, `<x…`), the
 /// one a placeholder gives where its name is not set (`${NAME:-…}`), and what
 /// follows a value longer than what is looked at of one.
-pub(crate) const RULES_VERSION: u32 = 3;
+/// Version 4: the password after a user name in brackets or quotes
+/// (`Password: (root@pam) …`), and one in the brackets between a label and
+/// its mark (`password (rack42, pass: …): …`).
+pub(crate) const RULES_VERSION: u32 = 4;
+
+/// What the rules are now, for whoever keeps redacted text and redacts it
+/// again once they change: [`RULES_VERSION`] and [`fingerprint`]. Memory's
+/// curated index and the hub's store of past sessions both keep this.
+pub fn rules() -> String {
+    format!("{RULES_VERSION}-{:016x}", fingerprint())
+}
 
 /// A stable stamp of the words secrets are told by, as the tables of this
 /// file hold them: another where any of them is changed.
@@ -846,7 +856,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "004b6152f60e031fb7bf1b13ab7ca8d4e98f8a0b1e1f55d360f3119c03d0eaed");
+        const MADE_AT: (u32, &str) = (4, "c5db327cd7485f17ef23719d340a00b8928ac7a4a3bdc1ddb29012af1c64e8a8");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1535,6 +1545,68 @@ mod tests {
         }
     }
 
+    /// A user name in brackets or quotes after a password's label is one all
+    /// the same: the password after it goes too.
+    #[test]
+    fn a_password_after_a_bracketed_user_name_goes_too() {
+        for (text, safe) in [
+            ("Password: (root@pam) Heron88!", "Password: [redacted] [redacted]"),
+            ("Password: [root@pve] Heron88! end", "Password: [redacted] [redacted] end"),
+            ("Password: <root@pam> Heron88!", "Password: [redacted] [redacted]"),
+            ("Password: (root@pve1) Heron88!", "Password: [redacted] [redacted]"),
+            ("Password: (root) Heron88!", "Password: [redacted] [redacted]"),
+            ("Password: (root@pam) / Heron88! end", "Password: [redacted] / [redacted] end"),
+            ("Password: (root / Heron88!) end", "Password: [redacted] / [redacted]) end"),
+            ("Password (root@pam) Heron88!", "Password [redacted] [redacted]"),
+            // Never closed.
+            ("Password (root@pam Heron88!", "Password [redacted] [redacted]"),
+            ("Password [root@pam Heron88!", "Password [redacted] [redacted]"),
+            ("Password <root@pam Heron88!", "Password [redacted] [redacted]"),
+            // In quotes, with its realm.
+            ("Password: \"root@pam\" Heron88!", "Password: \"[redacted]\" [redacted]"),
+            ("Password: `root@pam` Heron88!", "Password: `[redacted]` [redacted]"),
+            ("Password \"root@pam\" Heron88!", "Password \"[redacted]\" [redacted]"),
+            ("Password: (\"root@pam\") Heron88!", "Password: [redacted] [redacted]"),
+            // After a label the value before it took with it.
+            ("Password: Falcon9x,password (root@pam) Heron88!", "Password: [redacted] [redacted] [redacted]"),
+            ("Password: root / Falcon9x,password (root@pam) Heron88!", "Password: [redacted] / [redacted] [redacted] [redacted]"),
+            ("User / password: root / Falcon9x(password (root@pam Heron88!", "User / password: [redacted] / [redacted] [redacted] [redacted]"),
+            ("User / password: root / Falcon9x[password [root@pam Heron88!", "User / password: [redacted] / [redacted] [redacted] [redacted]"),
+            ("User / password: root / Falcon9x<password <root@pam Heron88!", "User / password: [redacted] / [redacted] [redacted] [redacted]"),
+            // What is no user name alone is the password itself.
+            ("User / password: (root@pamKestrel77: Heron88!", "User / password: [redacted]: [redacted]"),
+            ("User / password: root@pve (root@pamKestrel77 end", "User / password: [redacted] [redacted] end"),
+            // Nor is what follows one a password by its place alone.
+            ("Password: (root@pam) for the rack", "Password: [redacted] for the rack"),
+            ("Password: \"root\" rack42-north", "Password: \"[redacted]\" rack42-north"),
+            ("{\"password\": \"root@pam\", \"rack\": \"Kestrel77\"}", "{\"password\": \"[redacted]\", \"rack\": \"Kestrel77\"}"),
+        ] {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
+    /// Brackets between a label and its mark may hold a label of their own:
+    /// what that gives goes, and what comes after the mark.
+    #[test]
+    fn a_password_in_brackets_before_a_labels_mark_goes_too() {
+        for (text, safe) in [
+            ("User / password: root / password (pass: Heron88!): Kestrel77 end", "User / password: [redacted] / password (pass: [redacted]): [redacted] end"),
+            ("password (rack42, pass: Heron88!): Kestrel77", "password (rack42, pass: [redacted]): [redacted]"),
+            ("password (rack42, pass: Heron88!) is Kestrel77", "password (rack42, pass: [redacted]) is [redacted]"),
+            ("password (password: Heron88!): Kestrel77", "password (password: [redacted]): [redacted]"),
+            ("**Password** (pass: Heron88!) | Kestrel77 |", "**Password** (pass: [redacted]) | [redacted] |"),
+            ("token (pass: Heron88!): x7Kq2mP9vR4tY8wZ1aB3cD5e", "token (pass: [redacted]): [redacted]"),
+            ("User (pass: Heron88!): root / Kestrel77! at 192.0.2.10", "User (pass: [redacted]): root / [redacted] at 192.0.2.10"),
+            // Only a note.
+            ("password (rack42): Kestrel77", "password (rack42): [redacted]"),
+            ("password (user: root): Kestrel77", "password (user: root): [redacted]"),
+        ] {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
     /// What a value takes with it may be the next label: what that gives goes
     /// too, after a label's own value and after the password beside a user name,
     /// at any length.
@@ -1608,6 +1680,7 @@ mod tests {
             let _ = secrets(text);
             started.elapsed()
         };
+        let long = "x7".repeat(300);
         for piece in [
             "root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password ", "user:a(", "root:(", "key:(", "pass: “a ", "pw: “a ", "pw: ‘a ", "pw: \"a ", "pw: 'a ",
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
@@ -1616,6 +1689,11 @@ mod tests {
             "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ", "pass: root / <pass ", "pass: root / a,pat: ",
             // With no space, so that each value goes on past what is looked at.
             "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
+            // Brackets before a label's mark, and around a user name.
+            "password (pass: ", "password (pass:", "pass (pass (pass: x1y2z3)): ", "password for pass: a1b2c3 is ", "pass: (root@pam) ", "pass: (root@pam", "pass: \"root@pam\" ",
+            // Each value longer than is looked at, ended by its own mark.
+            &format!("pass={long},"), &format!("pass={long}&"), &format!("pass={long}\""), &format!("pass:{long};"), &format!("user=root,pass={long},"), &format!("token={long},"),
+            &format!("pass={},", "é".repeat(300)),
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));
