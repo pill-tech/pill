@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{migrate_to, user_version, verify_schema, RecordStore, SqliteStore, CURRENT_SCHEMA_VERSION, MIGRATIONS};
+use pill_record::{migrate_to, user_version, verify_schema, CheckInRetention, RecordStore, SqliteStore, CURRENT_SCHEMA_VERSION, MIGRATIONS};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -1343,6 +1343,127 @@ fn a_projectless_helpers_notice_brings_its_own_files_and_never_its_parents_proje
     for file in [&theirs, &own] {
         let refused = w.refused(human.clone(), again(&plain, file));
         assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("deliverables of its own project alone")), "{refused:?}");
+    }
+}
+
+/// A helper outside projects that posts a plain notice, then pins its own
+/// file on it, ends where bringing the file would have put it: the notice
+/// and its pin in no project. Its own files alone do this, by itself alone,
+/// and never on a notice whose project it named, one about a project's
+/// thread, or one the member already pinned that project's files on.
+#[test]
+fn a_projectless_helpers_own_file_pinned_later_takes_its_plain_notice_out_of_the_project() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let parent = w.thread(Some(&p), "Forecast agent");
+    let mut helper = || {
+        let mut create = new_thread(None, "Check the numbers");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        World::agent(&made::<ThreadId>(&w.ok(w.member(), Command::ThreadCreate(create))))
+    };
+    let (helper, sibling) = (helper(), helper());
+    let human = w.member();
+    let d = register(&mut w, Some(&p), "Q3 forecast.xlsx");
+    commit(&mut w, human.clone(), &d, 7);
+    let own = registered_by(&mut w, helper.clone());
+    let pin = |notice: &NoticeId, files: &[&DeliverableId]| Command::DeliverablePinRefs(DeliverablePinRefs { notice: Some(notice.clone()), ask: None, deliverables: files.iter().map(|f| block(f)).collect() });
+    let project_of = |w: &World, notice: &NoticeId| w.store.find::<Notice>(notice.as_str()).unwrap().unwrap().project;
+    let post = |w: &mut World, project: Option<&ProjectId>, thread: Option<&ThreadId>| made::<NoticeId>(&w.ok(helper.clone(), posting("Nothing to change", project, thread, Vec::new(), Vec::new())));
+    let elsewhere = |refused: &Rejected| matches!(refused, Rejected::Invalid { reason } if reason.contains("deliverables of its own project alone"));
+
+    let plain = post(&mut w, None, None);
+    assert_eq!(project_of(&w, &plain), Some(p.clone()));
+    // Not by another helper, nor by its parent; not with its parent's
+    // project's file among them; and taking every pin off moves nothing.
+    assert!(matches!(w.refused(sibling, pin(&plain, &[&own])), Rejected::NotAllowed { .. }));
+    assert!(not_found(&w.refused(helper.clone(), pin(&plain, &[&own, &d]))));
+    assert!(elsewhere(&w.refused(human.clone(), pin(&plain, &[&own]))));
+    w.ok(helper.clone(), pin(&plain, &[]));
+    assert_eq!(project_of(&w, &plain), Some(p.clone()));
+    // Its own: both in no project, and pinned again there.
+    for _ in 0..2 {
+        w.ok(helper.clone(), pin(&plain, &[&own]));
+        let row = w.store.find::<Notice>(plain.as_str()).unwrap().unwrap();
+        assert_eq!((&row.project, row.pinned_deliverables_count, row.pins_rev), (&None, 1, row.rev));
+        let kept = pinned_on(&w, PinSubject::Notice { notice: plain.clone() }).expect("its pin");
+        assert_eq!((&kept.project, &kept.deliverables[0].deliverable), (&None, &own));
+    }
+
+    // Its project named, or about a thread of the project: it stays.
+    for (project, thread) in [(Some(&p), None), (None, Some(&parent))] {
+        let notice = post(&mut w, project, thread);
+        assert!(elsewhere(&w.refused(helper.clone(), pin(&notice, &[&own]))));
+        assert_eq!(project_of(&w, &notice), Some(p.clone()));
+    }
+
+    // The member's pin of the project's file is never replaced by it.
+    let pinned = post(&mut w, None, None);
+    w.ok(human, pin(&pinned, &[&d]));
+    assert!(elsewhere(&w.refused(helper, pin(&pinned, &[&own]))));
+    assert_eq!(project_of(&w, &pinned), Some(p));
+    assert_eq!(pinned_on(&w, PinSubject::Notice { notice: pinned }).expect("the member's").deliverables[0].deliverable, d);
+}
+
+/// What a helper's plain notice is about, and where the helper is now, are
+/// told as it pins. About a thread of no project (itself), the notice
+/// leaves the project. About one that is gone, it stays: a check-in of the
+/// project the hub swept, whose notices the helper still sees, or a thread
+/// the member removed. Nor does a helper since moved into a project take it
+/// out.
+#[test]
+fn a_helpers_plain_notice_stays_when_its_thread_is_gone_or_the_helper_is_in_a_project() {
+    let keep = CheckInRetention { idle_grace: None, kept_for: Some(1), kept_most: None, at_most: 25 };
+    let mut w = World::with(SqliteStore::in_memory().unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep));
+    let p = w.project("Finance");
+    let parent = w.thread(Some(&p), "Forecast agent");
+    let mut create = new_thread(None, "Check the numbers");
+    create.parent = Some(ThreadParent { thread: parent, parent_as: ParentAs::Helper });
+    let thread: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let helper = World::agent(&thread);
+    let own = registered_by(&mut w, helper.clone());
+    let mut create = new_thread(Some(&p), "Check-in");
+    create.origin = Some(ThreadOrigin::Hub { why: "Check-in".into(), hidden: true, scope: None });
+    let worker: ThreadId = made(&w.hub(Command::ThreadCreate(create)).unwrap());
+    let old = w.thread(Some(&p), "Old notes");
+
+    let pin = |notice: &NoticeId| Command::DeliverablePinRefs(DeliverablePinRefs { notice: Some(notice.clone()), ask: None, deliverables: vec![block(&own)] });
+    let row = |w: &World, notice: &NoticeId| w.store.find::<Notice>(notice.as_str()).unwrap().unwrap();
+    let leaves = |w: &World, notice: &NoticeId| w.store.notice_pin_leaves_project(&helper, &row(w, notice), &[block(&own)]).unwrap();
+    let elsewhere = |refused: &Rejected| matches!(refused, Rejected::Invalid { reason } if reason.contains("deliverables of its own project alone"));
+    let [on_itself, on_worker, on_old, on_none] = [Some(&thread), Some(&worker), Some(&old), None].map(|about| made::<NoticeId>(&w.ok(helper.clone(), posting("Nothing to change", None, about, Vec::new(), Vec::new()))));
+    for notice in [&on_itself, &on_worker, &on_old, &on_none] {
+        assert_eq!(row(&w, notice).project, Some(p.clone()), "the premise");
+    }
+
+    assert!(leaves(&w, &on_itself));
+    w.ok(helper.clone(), pin(&on_itself));
+    let left = row(&w, &on_itself);
+    assert_eq!((&left.project, &left.thread, left.pinned_deliverables_count), (&None, &Some(thread.clone()), 1));
+    assert_eq!(pinned_on(&w, PinSubject::Notice { notice: on_itself }).expect("its pin").project, None);
+
+    // Both gone: the swept check-in's notice is still the helper's to pin
+    // on, held to the project; the removed thread's is no notice to it.
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: worker.clone() }));
+    w.ok(w.member(), Command::ThreadRemove(ThreadRemove { thread: old.clone(), only_if_empty: false }));
+    w.pass(10);
+    w.tick();
+    for gone in [&worker, &old] {
+        assert!(w.store.find::<Thread>(gone.as_str()).unwrap().is_none(), "the premise: {gone} is gone");
+    }
+    assert!(!leaves(&w, &on_worker) && !leaves(&w, &on_old));
+    assert!(elsewhere(&w.refused(helper.clone(), pin(&on_worker))));
+    assert!(not_found(&w.refused(helper.clone(), pin(&on_old))));
+
+    // Moved into a project, its file still of none.
+    assert!(leaves(&w, &on_none));
+    let q = w.project("Audit");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread, project: Some(q) }));
+    assert_eq!(w.store.find::<Deliverable>(own.as_str()).unwrap().unwrap().project, None, "the premise");
+    assert!(!leaves(&w, &on_none));
+    w.refused(helper.clone(), pin(&on_none));
+    for notice in [&on_worker, &on_old, &on_none] {
+        assert_eq!(row(&w, notice).project, Some(p.clone()));
+        assert!(pinned_on(&w, PinSubject::Notice { notice: notice.clone() }).is_none());
     }
 }
 
