@@ -299,6 +299,26 @@ impl Model {
         }
     }
 
+    /// What a `prune` beside other threads' let go of, read from the folder
+    /// rather than foretold: `prune` passes over a file whose lock is held
+    /// just then, and a lock is shared by many ids, so another sender's file
+    /// being let go of may send the next oldest in its place. However it
+    /// fell, exactly as many go as are past the quota, never one in `keep`.
+    fn take_prune(&mut self, who: &Sender, keep: &[AttachmentId]) {
+        let quota = att::quota_of(who);
+        let tag = att::owner_tag(who);
+        let made: Vec<usize> = self.alive().filter(|(_, e)| e.kind == Kind::Made && e.owner == tag).map(|(i, _)| i).collect();
+        let bytes: u64 = made.iter().map(|i| self.entries[*i].bytes.len() as u64).sum();
+        assert!(bytes <= quota.bytes, "only the count of files is past its quota here; {}", self.trace());
+        let gone: Vec<usize> = made.iter().copied().filter(|i| att::recall(&self.root, &self.entries[*i].id).is_none()).collect();
+        assert_eq!(gone.len(), made.len().saturating_sub(quota.files), "{tag}: as many go as are past the quota, not {gone:?}; {}", self.trace());
+        for i in gone {
+            assert!(!keep.contains(&self.entries[i].id), "#{i} was to be kept; {}", self.trace());
+            self.entries[i].alive = false;
+            self.log.push(format!("  pruned #{i}"));
+        }
+    }
+
     // ---- what must hold after every step
 
     fn verify(&self, single: bool) {
@@ -844,7 +864,10 @@ fn stale_pieces_go_and_live_ones_stay() {
 
 /// Threads keep, sweep and forget at once, each for its own contact (so
 /// each thread's model is its own), with the pieces sweep running beside
-/// them: once joined, the folder holds exactly what the models say.
+/// them: once joined, the folder holds exactly what the models say. Which
+/// file a prune lets go of is the folder's to say while they run
+/// ([`Model::take_prune`]); once they are done it is the oldest again, one
+/// passed over before among them.
 #[test]
 fn concurrent_keeps_sweeps_and_forgets_leave_no_orphans() {
     const THREADS: usize = 6;
@@ -869,7 +892,7 @@ fn concurrent_keeps_sweeps_and_forgets_leave_no_orphans() {
                         let meta = att::keep_bytes(&m.stores, &bytes, Some("a.txt"), &who, m.now, 1 << 20).unwrap();
                         let id = meta.id.clone();
                         m.push(meta, Kind::Made, att::owner_tag(&who), bytes);
-                        m.expect_prune(&who, &[id]);
+                        m.take_prune(&who, &[id]);
                         if rng.chance(15) {
                             let alive: Vec<usize> = m.alive().map(|(i, _)| i).collect();
                             m.forget(alive[rng.below(alive.len())]);
@@ -892,6 +915,18 @@ fn concurrent_keeps_sweeps_and_forgets_leave_no_orphans() {
             let tag = format!("ctc_t{t}");
             assert!(all.ids_alive_of(Kind::Made, &tag).len() <= CONTACT_QUOTA.files, "{tag} kept past its quota");
         }
+        // Nothing holds a lock now: each sender, filled to its quota and
+        // kept two past it, lets go of its oldest two, in order.
+        all.now += 1_000_000;
+        for t in 0..THREADS {
+            let who = Sender::Contact(format!("ctc_t{t}"));
+            let room = CONTACT_QUOTA.files - all.ids_alive_of(Kind::Made, att::owner_tag(&who)).len();
+            for k in 0..room + 2 {
+                all.keep_made(&who, k, "a.txt", &[]);
+            }
+            assert_eq!(all.ids_alive_of(Kind::Made, att::owner_tag(&who)).len(), CONTACT_QUOTA.files, "{who:?}");
+        }
+        all.verify(true);
     }
 }
 
