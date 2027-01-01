@@ -724,6 +724,59 @@ async fn a_hosted_send_is_held_to_the_approved_draft_and_rewritten() {
     assert!(outward::mcp_gate(Some(&h.hub.way), &h.thread, "google-workspace", key, &schema, &call(json!({ "_pill_outward_draft": named }))).await.unwrap_err().contains("used already"));
 }
 
+/// A new event that names an approved invite and says no guest is that
+/// invite, guests and all, on Google Calendar and Microsoft 365: never made
+/// without them, its draft dropped. One that names a draft it cannot be is
+/// refused, its yes kept; one that names none is the member's alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_event_that_names_an_approved_invite_and_no_guests_is_that_invite() {
+    let h = start_hub("ni-w5-named-event").await;
+    let text = json!({ "type": "string" });
+    let google = json!({ "type": "object", "required": ["summary", "startTime", "endTime"], "properties": {
+        "summary": text, "description": text, "startTime": text, "endTime": text, "timeZone": text, "calendarId": text,
+        "attendees": { "type": "array", "items": { "type": "object", "properties": { "email": text, "optionalAttendee": { "type": "boolean" } } } },
+        "notificationLevel": { "type": "string", "enum": ["NONE", "EXTERNAL_ONLY", "ALL"] } } });
+    let gate = |integration: &'static str, tool: &'static str, mut args: Value, named: Option<Value>| {
+        if let Some(named) = named {
+            args["_pill_outward_draft"] = named;
+        }
+        let schema = if integration == "google-workspace" { google.clone() } else { Value::Null };
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let h = &h;
+        async move { outward::mcp_gate(Some(&h.hub.way), &h.thread, integration, &pill_hub::remote_mcp::token_key(integration, None), &schema, &call).await }
+    };
+    let times = json!([{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }, { "label": "Time zone", "value": "Europe/Tallinn" }]);
+    let own = json!({ "summary": "Focus", "startTime": "2027-01-08T10:00:00", "endTime": "2027-01-08T10:30:00", "timeZone": "Europe/Tallinn" });
+    for (integration, tool, calls, guest) in [
+        ("google-workspace", "create_event", [json!({}), own.clone()], "/params/arguments/attendees/0/email"),
+        ("microsoft-365", "create-calendar-event", [json!({}), json!({ "body": { "subject": "Focus" } })], "/params/arguments/body/attendees/0/emailAddress/address"),
+    ] {
+        let invite = h.raise(email(json!({ "channel": "calendar_invite", "integration_id": integration, "from_label": "Pill Ops", "event_meta": times }))).await;
+        let named = json!({ "ask": invite, "part": "p1" });
+        let early = gate(integration, tool, json!({}), Some(named.clone())).await.unwrap_err();
+        assert!(early.contains("is not answered"), "{integration}: {early}");
+        h.yes(&invite).await;
+        for args in calls {
+            let McpGate::Outward(gated) = gate(integration, tool, args.clone(), Some(named.clone())).await.unwrap() else { panic!("{integration} {args}: not held") };
+            assert_eq!(gated.message.pointer(guest), Some(&json!("alex@supplier.example")), "{integration} {args}: {}", gated.message);
+            assert!(!gated.message.to_string().contains("_pill_outward_draft") && !gated.message.to_string().contains("Focus"), "{integration}: {}", gated.message);
+        }
+        assert!(!h.used(&invite).await, "{integration}: the gate spends nothing");
+
+        let mail = h.raise(email(json!({ "integration_id": integration, "from_label": "Pill Ops" }))).await;
+        h.yes(&mail).await;
+        let why = gate(integration, tool, json!({}), Some(json!({ "ask": mail, "part": "p1" }))).await.unwrap_err();
+        assert!(why.contains("not a calendar invite"), "{integration}: {why}");
+        assert!(!h.used(&mail).await, "{integration}");
+        let why = gate(integration, tool, json!({}), Some(json!({}))).await.unwrap_err();
+        assert!(why.contains("names no `ask`"), "{integration}: {why}");
+
+        assert!(matches!(gate(integration, tool, json!({ "summary": "Focus" }), None).await, Ok(McpGate::Open)), "{integration}: the member's alone");
+        let McpGate::Stripped(blank) = gate(integration, tool, json!({ "summary": "Focus" }), Some(Value::Null)).await.unwrap() else { panic!("{integration}: null names none") };
+        assert_eq!(blank.pointer("/params/arguments"), Some(&json!({ "summary": "Focus" })), "{integration}");
+    }
+}
+
 /// The sender the card shows is the account a hosted server sends as:
 /// where the record knows none, a draft that shows an address is refused;
 /// where it knows one, any other address is. Nothing is spent.
@@ -1232,8 +1285,9 @@ async fn microsoft_365_is_held_to_the_approved_draft() {
     }
     let invite = gate("create-calendar-event", json!({ "body": { "attendees": [{ "emailAddress": { "address": "a@b.example" } }] } })).await.unwrap_err();
     assert!(invite.contains("not a calendar invite"), "{invite}");
-    let McpGate::Stripped(solo) = gate("create-calendar-event", json!({ "body": { "subject": "Focus" } })).await.unwrap() else { panic!("not open") };
-    assert_eq!(solo.pointer("/params/arguments"), Some(&json!({ "body": { "subject": "Focus" } })));
+    // With no guest of its own it is still that draft's, never made without it.
+    let invite = gate("create-calendar-event", json!({ "body": { "subject": "Focus" } })).await.unwrap_err();
+    assert!(invite.contains("not a calendar invite"), "{invite}");
     let McpGate::Outward(gated) = gate("send-mail", json!({ "body": { "Message": { "subject": "Other" } } })).await.unwrap() else { panic!("not held") };
     assert_eq!(gated.message.pointer("/params/arguments/body/Message/subject"), Some(&json!("Terms")));
     assert!(!h.used(&ask).await, "the gate spends nothing");

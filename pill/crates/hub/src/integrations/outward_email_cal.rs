@@ -12,7 +12,8 @@
 //!   hosted server's send or reply, or a new event with attendees, is held
 //!   by [`mcp_gate`] until it names an approved draft, and its arguments
 //!   are then built from that draft and the tool's own schema
-//!   ([`rewrite_args`]). A change to an event already there, or an RSVP, is
+//!   ([`rewrite_args`]). A new event that names one is that invite, whoever
+//!   its own arguments leave out. A change to an event already there, or an RSVP, is
 //!   refused unless it says it tells no one: the card does not show which
 //!   event it is.
 //! - **Microsoft 365** runs on a machine (`stdio_mcp`), so every call of it
@@ -339,6 +340,13 @@ fn notifies(args: &Value) -> bool {
     })
 }
 
+/// Whether the call names an approved draft ([`DRAFT_ARG`]), rightly placed
+/// or not: a new event that does is the invite it approved, its guests the
+/// draft's to say.
+fn names_draft(args: &Value) -> bool {
+    arg_levels(args).iter().any(|map| map.get(DRAFT_ARG).is_some_and(|draft| !draft.is_null()))
+}
+
 /// Whether the call says, in an argument its tool lists, that no one is
 /// told (`notificationLevel: "NONE"`, `sendUpdates: "none"`). Unset is never
 /// that: Google tells every guest by default. One the tool does not list is
@@ -364,7 +372,8 @@ pub fn mail_or_calendar_server(url: &str) -> bool {
 /// What a hosted mail or calendar server's `tools/call` of `tool` with
 /// `args` sends outward, if anything: a send, reply or forward of mail
 /// (creating a draft stays open); a new event with attendees or
-/// notifications (one of the member's alone stays open); and, never sent
+/// notifications, or that names a draft ([`names_draft`]; one of the
+/// member's alone that names none stays open); and, never sent
 /// ([`McpOutward::Unshown`]), an RSVP or any change to an event already
 /// there, unless it says no one is told ([`tells_no_one`]) and adds no one.
 /// `schema` is the tool's own `inputSchema`. Microsoft 365's are classed by
@@ -390,7 +399,7 @@ pub fn classify_mcp(integration: &str, tool: &str, args: &Value, schema: &Value)
         }
         let people = words.iter().any(|w| people_arg(w));
         if !people && any(&["create", "insert", "add", "quick", "import", "new", "schedule", "book"]) {
-            return (has_attendees(args) || notifies(args)).then_some(McpOutward::Invite);
+            return (has_attendees(args) || notifies(args) || names_draft(args)).then_some(McpOutward::Invite);
         }
         let changes = any(&["update", "patch", "edit", "modify", "move", "delete", "remove", "cancel", "reschedule", "set", "change"]);
         if !changes && any(&["get", "list", "search", "find", "read", "fetch", "query", "suggest", "check", "view", "show", "export"]) {
@@ -455,7 +464,7 @@ fn classify_m365(words: &[String], args: &Value) -> Option<McpOutward> {
     // A body given as text, however its key is spelled, goes to Graph as it
     // is, unread here: held.
     let unread = || args.as_object().is_some_and(|args| args.iter().any(|(key, body)| m365_key(key) == "body" && !body.is_object() && says_something(body)));
-    let invites = || (has_attendees(args) || notifies(args) || unread()).then_some(McpOutward::Invite);
+    let invites = || (has_attendees(args) || notifies(args) || names_draft(args) || unread()).then_some(McpOutward::Invite);
     if M365_NEW_EVENTS.contains(&name) {
         return invites();
     }
@@ -2453,6 +2462,26 @@ mod tests {
         assert!(!mail_or_calendar_server("https://people.googleapis.com/mcp/v1"));
         for url in ["https://gmailmcp.googleapis.com/mcp/v1", "https://calendarmcp.googleapis.com/mcp/v1", "https://api.fastmail.com/mcp", "https://drivemcp.googleapis.com.evil.example/mcp"] {
             assert!(mail_or_calendar_server(url), "{url}");
+        }
+    }
+
+    /// A new event that names a draft is the invite it approved, though its
+    /// own arguments say no guest; one that names none is the member's alone.
+    #[test]
+    fn a_new_event_that_names_a_draft_is_an_invite_whoever_it_leaves_out() {
+        let draft = json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1" });
+        let of = |integration: &str, tool: &str, args: &Value| classify_mcp(integration, tool, args, &calendar_create());
+        for (integration, tool) in [(GOOGLE_WORKSPACE, "create_event"), (FASTMAIL, "create_calendar_event"), (MICROSOFT_365, "create-calendar-event"), (MICROSOFT_365, "create-specific-calendar-event"), (MICROSOFT_365, "create-shared-calendar-event")] {
+            for named in [json!({ DRAFT_ARG: draft }), json!({ "summary": "Focus", "attendees": [], "notificationLevel": "NONE", DRAFT_ARG: draft }), json!({ DRAFT_ARG: "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV" }), json!({ "body": { DRAFT_ARG: draft } })] {
+                assert_eq!(of(integration, tool, &named), Some(McpOutward::Invite), "{tool} {named}");
+            }
+            for alone in [json!({}), json!({ "summary": "Focus", "attendees": [] }), json!({ "summary": "Focus", DRAFT_ARG: null })] {
+                assert_eq!(of(integration, tool, &alone), None, "{tool} {alone}");
+            }
+        }
+        // What sends nothing is no send for naming one.
+        for (integration, tool) in [(GOOGLE_WORKSPACE, "list_events"), (GOOGLE_WORKSPACE, "create_draft"), (MICROSOFT_365, "list-calendar-events"), (MICROSOFT_365, "create-draft-email")] {
+            assert_eq!(of(integration, tool, &json!({ DRAFT_ARG: draft })), None, "{tool}");
         }
     }
 
