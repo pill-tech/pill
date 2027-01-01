@@ -102,9 +102,9 @@ before(async () => {
       // A cloud sandbox's port detector asks every new listener for `/`, as localhost. That is not the probe asking.
       if (!req.headers.host?.startsWith("127.0.0.1:")) return res.end();
       const path = req.url.split("?")[0];
-      asked.push({ host: name, method: req.method, path, url: req.url, headers: req.headers });
+      asked.push({ host: name, method: req.method, path, url: req.url, headers: req.headers, socket: req.socket });
       const found = hosts[name][`${req.method} ${path}`];
-      const answer = (typeof found === "function" ? await found() : found) ?? { status: 404, headers: {}, body: "nothing here" };
+      const answer = (typeof found === "function" ? await found(req) : found) ?? { status: 404, headers: {}, body: "nothing here" };
       if (answer.hangUp) return req.socket.destroy();
       if (answer.silent) return;
       res.writeHead(answer.status, answer.headers);
@@ -259,6 +259,112 @@ test("a surface that never answers is told within the timeouts, and the deadline
   assert.ok(performance.now() - started < 5000);
 });
 
+test("a host is asked one thing at a time on a connection its checks share, and the hosts side by side", async () => {
+  const open = {};
+  const most = {};
+  let hostsAtOnce = 0;
+  for (const [host, answers] of Object.entries(hosts)) {
+    for (const [key, answer] of Object.entries(answers)) {
+      answers[key] = async () => {
+        open[host] = (open[host] ?? 0) + 1;
+        most[host] = Math.max(most[host] ?? 0, open[host]);
+        hostsAtOnce = Math.max(hostsAtOnce, Object.values(open).filter(Boolean).length);
+        await sleep(30);
+        open[host]--;
+        return answer;
+      };
+    }
+  }
+  // Connections other tests left open would be taken up again.
+  for (const server of servers) server.closeAllConnections();
+  await sleep(50);
+  assert.deepEqual(found(await probe()), []);
+  assert.deepEqual(most, { relay: 1, downloads: 1, app: 1, secrets: 1, releases: 1 });
+  assert.ok(hostsAtOnce > 1);
+  const connections = Object.fromEntries(Object.keys(most).map((host) => [host, new Set(asked.filter((a) => a.host === host).map((a) => a.socket)).size]));
+  // `fetch` closes one after each HEAD, and the relay is asked three.
+  assert.deepEqual(connections, { relay: 3, downloads: 1, app: 1, secrets: 1, releases: 1 });
+});
+
+test("handshakes slower than half the timeout are waited for, and nothing is called down", async () => {
+  // Each connection's first answer comes only once the connection is this old, which is what its handshake would take.
+  const HANDSHAKE = 700;
+  const opened = new WeakMap();
+  for (const answers of Object.values(hosts)) {
+    for (const [key, answer] of Object.entries(answers)) {
+      answers[key] = async ({ socket }) => {
+        if (!opened.has(socket)) opened.set(socket, performance.now());
+        await sleep(Math.max(0, opened.get(socket) + HANDSHAKE - performance.now()));
+        return answer;
+      };
+    }
+  }
+  for (const server of servers) server.closeAllConnections();
+  await sleep(50);
+  assert.deepEqual(found(await probe({ timeoutMs: 1000, deadlineMs: 3000 })), []);
+  assert.equal(asked.length, 18);
+});
+
+test("a host too slow for its checks to take turns within the deadline has the rest asked at once, none called down unasked", async () => {
+  for (const [key, answer] of Object.entries(hosts.relay)) {
+    hosts.relay[key] = async () => {
+      await sleep(300);
+      return answer;
+    };
+  }
+  // Seven in turn would take 2100.
+  assert.deepEqual(found(await probe({ timeoutMs: 500, deadlineMs: 1900 })), []);
+});
+
+test("after a slow check, one that is down is called down alone, not those behind it", async () => {
+  for (const [key, answer] of Object.entries(hosts.relay)) {
+    hosts.relay[key] = async () => {
+      await sleep(400);
+      return answer;
+    };
+  }
+  const well = production().relay["GET /healthz"];
+  let times = 0;
+  hosts.relay["GET /healthz"] = async () => {
+    if (!times++) return { silent: true };
+    await sleep(700);
+    return well;
+  };
+  hosts.relay["GET /.well-known/apple-app-site-association"] = { silent: true };
+  assert.deepEqual(found(await probe({ timeoutMs: 1000, deadlineMs: 4000 })), ["P0 relay.apple-app-site-association:unreachable"]);
+  assert.equal(times, 2);
+});
+
+test("a page's script has the time its page left it, however slow the host's other checks", async () => {
+  hosts.app["GET /oauth/callback"] = { silent: true };
+  const well = hosts.app["GET /"];
+  let times = 0;
+  hosts.app["GET /"] = async () => {
+    if (!times++) return { silent: true };
+    await sleep(700);
+    return well;
+  };
+  const script = hosts.app["HEAD /assets/index-BRy9KcaM.js"];
+  hosts.app["HEAD /assets/index-BRy9KcaM.js"] = async () => {
+    await sleep(400);
+    return script;
+  };
+  // The page has its answer 2200 in. Asked for only once turns are over, 1000 in, it would have left the script nothing.
+  assert.deepEqual(found(await probe({ timeoutMs: 1000, deadlineMs: 3500 })), ["P0 app.oauth-callback:unreachable"]);
+});
+
+test("a host that is down has every check called down within the deadline", async () => {
+  for (const key of Object.keys(hosts.relay)) hosts.relay[key] = { silent: true };
+  const started = performance.now();
+  const r = await probe({ timeoutMs: 200, deadlineMs: 1500 });
+  assert.ok(performance.now() - started < 3000);
+  assert.deepEqual(
+    found(r).sort(),
+    ["healthz", "apple-app-site-association", "assetlinks", "pair-redirect", "secret-redirect", "downloads-isolated", "hub-connect"].map((name) => `P0 relay.${name}:unreachable`).sort(),
+  );
+  assert.equal(new Set(asked.filter((a) => a.host === "relay").map((a) => a.path)).size, 7);
+});
+
 test("--no-check-release leaves the manifest alone", async () => {
   const r = await probe({ release: false });
   assert.equal(r.ok, true);
@@ -275,7 +381,7 @@ const CF_FETCH_FAILED = async () => {
 
 /**
  * A run at production's own addresses, as the loopback ones are all one host. `fails(surface, nth try at it)` names the error
- * `fetch` gives, or nothing, and then the stand-in answers. The wait before a second try is left out.
+ * `fetch` gives, or nothing, and then the stand-in answers; it may take its time, within the try's own. The wait before a second try is left out.
  */
 async function named(fails, more = {}) {
   const { fetch: real, setTimeout: wait } = globalThis;
@@ -283,7 +389,8 @@ async function named(fails, more = {}) {
   globalThis.setTimeout = (then, ms, ...args) => wait(then, ms === 500 ? 0 : ms, ...args);
   globalThis.fetch = async (url, init) => {
     const [surface, origin] = Object.entries(ORIGINS).find(([, at]) => new URL(url).origin === at);
-    const code = fails(surface, (tries[surface] = (tries[surface] ?? 0) + 1));
+    const code = await fails(surface, (tries[surface] = (tries[surface] ?? 0) + 1));
+    init.signal.throwIfAborted();
     if (code) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) });
     return real(String(url).replace(origin, origins[surface]), init);
   };
@@ -317,6 +424,14 @@ test("every host failing by this machine's own network is one P2, and no surface
     assert.ok(others.length >= 16 && others.every((c) => c.status === "skip" && c.partial), code);
   }
   assert.deepEqual(asked, []);
+});
+
+test("a local error that takes most of the timeout to come is still that error, and the one P2", async () => {
+  const late = async () => {
+    await sleep(700);
+    return "ENOTFOUND";
+  };
+  assert.deepEqual(found(await named(late, { timeoutMs: 1000, deadlineMs: 3000 })), [`P2 ${HOST_NETWORK}`]);
 });
 
 test("different local errors at different hosts are the same one P2, naming each", async () => {
