@@ -5,16 +5,16 @@
 /// node's) and nothing reads it again, yet it counts as the program's memory
 /// for as long as it runs. They are the program file's own, unchanged, so a
 /// page that were read again would only come back from it. How many bytes:
-/// none where there is no such table, or not on Linux. Call it once, first
+/// none where there is no such table, or not on 64-bit Linux. Call it once, first
 /// thing in `main`.
 pub fn release_relocations() -> usize {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     return linux::release();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
     0
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod linux {
     /// `elf.h`'s tags of a relocation table's address and size.
     const DT_RELA: u64 = 7;
@@ -34,6 +34,8 @@ mod linux {
         unsafe extern "C" fn first(info: *mut libc::dl_phdr_info, _size: libc::size_t, out: *mut libc::c_void) -> libc::c_int {
             // SAFETY: the loader hands over its own record of a loaded object,
             // whole for as long as this runs, and `out` is `table`'s `found`.
+            // The dynamic section is read to its end and no further. Nothing
+            // here may panic (it is called from C): no sum is left unchecked.
             unsafe {
                 let info = &*info;
                 if info.dlpi_phdr.is_null() {
@@ -43,25 +45,33 @@ mod linux {
                 let segments = std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize);
                 let Some(dynamic) = segments.iter().find(|s| s.p_type == libc::PT_DYNAMIC) else { return 1 };
                 let (mut at, mut size) = (0usize, 0usize);
-                let mut entry = (base + dynamic.p_vaddr as usize) as *const Dyn;
-                while (*entry).tag != DT_NULL {
-                    match (*entry).tag {
-                        DT_RELA => at = (*entry).value as usize,
-                        DT_RELASZ => size = (*entry).value as usize,
+                let entries = base.wrapping_add(dynamic.p_vaddr as usize) as *const Dyn;
+                for n in 0..dynamic.p_memsz as usize / std::mem::size_of::<Dyn>() {
+                    let entry = &*entries.add(n);
+                    match entry.tag {
+                        DT_NULL => break,
+                        DT_RELA => at = entry.value as usize,
+                        DT_RELASZ => size = entry.value as usize,
                         _ => {}
                     }
-                    entry = entry.add(1);
+                }
+                // No table, or only half said: an address of none would be
+                // taken for the program's own first page.
+                if at == 0 || size == 0 {
+                    return 1;
                 }
                 // glibc writes the address in memory over the file's own, musl
                 // leaves it: either is taken, where a segment nothing writes
                 // to holds all of the table.
                 let holds = |from: usize| {
-                    segments.iter().any(|s| s.p_type == libc::PT_LOAD && s.p_flags & libc::PF_W == 0 && from >= base + s.p_vaddr as usize && from + size <= base + s.p_vaddr as usize + s.p_filesz as usize)
+                    let Some(to) = from.checked_add(size) else { return false };
+                    segments.iter().filter(|s| s.p_type == libc::PT_LOAD && s.p_flags & (libc::PF_R | libc::PF_W) == libc::PF_R).any(|s| {
+                        let start = base.wrapping_add(s.p_vaddr as usize);
+                        from >= start && start.checked_add(s.p_filesz as usize).is_some_and(|end| to <= end)
+                    })
                 };
-                if size > 0 {
-                    if let Some(from) = [at, base + at].into_iter().find(|from| holds(*from)) {
-                        *out.cast::<Option<(usize, usize)>>() = Some((from, size));
-                    }
+                if let Some(from) = [Some(at), base.checked_add(at)].into_iter().flatten().find(|from| holds(*from)) {
+                    *out.cast::<Option<(usize, usize)>>() = Some((from, size));
                 }
             }
             1
@@ -78,7 +88,7 @@ mod linux {
         let (from, size) = table()?;
         // SAFETY: it only reads a number of the system's.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|page| page.is_power_of_two())?;
-        let (start, end) = ((from + page - 1) & !(page - 1), (from + size) & !(page - 1));
+        let (start, end) = (from.checked_add(page - 1)? & !(page - 1), from.checked_add(size)? & !(page - 1));
         (end > start).then(|| (start, end - start))
     }
 
@@ -113,12 +123,12 @@ mod linux {
             // SAFETY: it only reads a number of the system's.
             let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
             // Whether this process holds the page at `start`: its entry's top
-            // bit (`pagemap`, proc(5)).
+            // bit (`pagemap`, proc(5)), a number of this machine's own order.
             let held = |start: usize| {
                 let mut entry = [0u8; 8];
                 let file = std::fs::File::open("/proc/self/pagemap").unwrap();
                 std::os::unix::fs::FileExt::read_exact_at(&file, &mut entry, (start / page * 8) as u64).unwrap();
-                entry[7] & 0x80 != 0
+                u64::from_ne_bytes(entry) & (1 << 63) != 0
             };
             assert!(held(start), "read just now");
             assert_eq!(release(), len);
