@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import { IdbDisk } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
+import type { Locks } from "../src/engine.js";
 import { VERSION } from "../src/frames.js";
 import type { ClientFrame, HubFrame, Row } from "../src/frames.js";
 import type { ToPage } from "../src/protocol.js";
@@ -21,6 +22,8 @@ const A = "itm_0706167696E670000000000001";
 const B = "itm_0706167696E670000000000002";
 /** In the project `OTHER`; the two above are in `PROJECT`. */
 const C = "itm_0706167696E670000000000003";
+/** In `PROJECT`, and not among the tasks the hub sends first. */
+const D = "itm_0706167696E670000000000004";
 
 const task = (id: string): Row => ({ id, project: id === C ? OTHER : PROJECT, state: "open", title: id, closes_on: { kind: "manual" }, holder: { kind: "none" }, rev: 1, created_rev: 1 });
 const TASKS = { t: "rows", reset: ["core", "open"], changes: [A, B, C].map((id) => ({ change: "put", row: { kind: "item", row: task(id) } })) };
@@ -208,10 +211,10 @@ function hubEnd() {
 const upOf = (said: ClientFrame[]) => said.flatMap((f) => (f.t === "cmd" ? [f.id] : f.t === "get" && f.what === "closed_items" ? ["read"] : []));
 
 /** An engine on the real line. `on(n)`: its `n`th dial (from 1), once welcomed. */
-function online(disk?: IdbDisk) {
+function online(disk?: IdbDisk, locks: Locks | null = null) {
   const { dials, socket } = hubEnd();
   const posted: ToPage[] = [];
-  const engine = new Engine({ url: "ws://127.0.0.1:9/feed", token: "t", socket, post: (m) => posted.push(m), locks: null, waitFirst: 10, waitMost: 20, saveEvery: 60_000, ...(disk ? { disk } : {}) });
+  const engine = new Engine({ url: "ws://127.0.0.1:9/feed", token: "t", socket, post: (m) => posted.push(m), locks, waitFirst: 10, waitMost: 20, saveEvery: 60_000, ...(disk ? { disk } : {}) });
   return {
     engine,
     dials,
@@ -357,12 +360,104 @@ test("a kept close whose task is not read yet holds every project's read, and it
 test("a drop of a task the copy does not hold: the read waits for its answer, a refusal too", () => {
   const { engine, read, ask, reads } = rig();
   try {
-    engine.command("c1", "item.drop", { item: "itm_0706167696E670000000000004", note: "Not needed" });
+    engine.command("c1", "item.drop", { item: D, note: "Not needed" });
     ask(1);
     assert.equal(reads(), 0);
     read({ t: "refused", id: "c1", reason: "no", rejected: { why: "refused" } });
     assert.equal(reads(), 1);
   } finally {
+    engine.stop();
+  }
+});
+
+test("the hub sends the task a close waits on: drawn gone at once, and only its own project's reads wait from then on", () => {
+  const sends: Array<[string, object]> = [
+    ["a batch", { t: "rows", from: 0, to: 2, changes: [{ change: "put", row: { kind: "item", row: { ...task(D), rev: 2 } } }] }],
+    ["a catch-up", { t: "rows", changes: [{ change: "put", row: { kind: "item", row: task(D) } }] }],
+  ];
+  for (const [how, rows] of sends) {
+    const { engine, read, close, ask, reads } = rig();
+    try {
+      close("c1", D);
+      ask(1, OTHER);
+      assert.equal(reads(OTHER), 0, `${how}: the task may be of any project`);
+      read(rows);
+      assert.ok(engine.copy.get("item", D), `${how}: the copy has the task`);
+      assert.equal(engine.read("item", D), undefined, `${how}: drawn gone as it comes`);
+      ask(2, OTHER);
+      assert.equal(reads(OTHER), 1, `${how}: the task is known to be of another project`);
+      ask(3);
+      assert.equal(reads(), 0, `${how}: its own project's waits`);
+      read({ t: "done", id: "c1", rev: 5 });
+      assert.deepEqual([reads(OTHER), reads()], [2, 1], how);
+    } finally {
+      engine.stop();
+    }
+  }
+});
+
+/** The device `name`, its outbox's next writing afresh (`replaceOutbox`) held until `letGo`; `writing()`: it was asked for. */
+function heldOutbox(name: string) {
+  const disk = new IdbDisk(name);
+  const replaceOutbox = disk.replaceOutbox.bind(disk);
+  let letGo!: () => void;
+  const gate = new Promise<void>((resolve) => (letGo = resolve));
+  let asked = false;
+  disk.replaceOutbox = (commands) => {
+    asked = true;
+    return gate.then(() => replaceOutbox(commands));
+  };
+  return { disk, letGo, writing: () => asked };
+}
+
+test("a launch whose first read failed: the read waits for the kept close while the outbox is still being written", async () => {
+  await leftWithClose("closed-adopt-launch");
+  const { disk, letGo, writing } = heldOutbox("closed-adopt-launch");
+  disk.loadFirst = () => Promise.reject(new Error("the device could not be read"));
+  const { engine, ask, on } = online(disk);
+  try {
+    void engine.start();
+    const hub = await on(1);
+    await until(() => writing() && upOf(hub.said).length > 0, 5_000, "the kept close sent, the outbox being written");
+    ask(1);
+    assert.deepEqual(upOf(hub.said), ["c1"], "the kept close went; the read waits");
+    hub.say({ t: "done", id: "c1", rev: 5 });
+    assert.deepEqual(upOf(hub.said), ["c1", "read"], "sent once the hub has the close");
+  } finally {
+    letGo();
+    engine.stop();
+  }
+});
+
+test("a tab that takes over: the read waits for the close the other left while the outbox is still being written", async () => {
+  const { disk, letGo, writing } = heldOutbox("closed-adopt-takeover");
+  // Another tab writes, until `take`.
+  let take!: () => void;
+  const gone = new Promise<void>((resolve) => (take = resolve));
+  const locks: Locks = {
+    async request(_name, options, fn) {
+      if (options.ifAvailable) return fn(null);
+      await gone;
+      return fn({});
+    },
+  };
+  const { engine, ask, on } = online(disk, locks);
+  try {
+    void engine.start();
+    const hub = await on(1);
+    hub.say(TASKS);
+    await new IdbDisk("closed-adopt-takeover").putCommand({ n: 9, id: "c9", name: "item.close", args: { item: A, proof: { kind: "manual", note: "Done" } }, made: Date.now() });
+    take();
+    await until(() => writing() && upOf(hub.said).length > 0, 5_000, "the close left sent, the outbox being written");
+    assert.equal(engine.read("item", A), undefined, "drawn gone");
+    ask(1);
+    assert.deepEqual(upOf(hub.said), ["c9"], "the close left went; the read waits");
+    ask(2, OTHER);
+    assert.deepEqual(upOf(hub.said), ["c9", "read"], "another project's does not");
+    hub.say({ t: "done", id: "c9", rev: 5 });
+    assert.deepEqual(upOf(hub.said), ["c9", "read", "read"]);
+  } finally {
+    letGo();
     engine.stop();
   }
 });

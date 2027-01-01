@@ -1017,6 +1017,8 @@ export class Engine {
    * null for a task the copy does not hold, whose project is not known (`rebuildOverlay`).
    */
   private taking = new Map<string, string | null>();
+  /** The tasks those of no known project take: one that comes is drawn gone, and its project known, at once (`changed`). */
+  private takingUnheld = new Set<Place>();
   /** Reads of a project's closed tasks not sent yet (`askClosedItems`): the page's number, and the commands each waits on. */
   private closedReads: Array<{ page: number; project: string; after: Set<string> }> = [];
 
@@ -1422,6 +1424,9 @@ export class Engine {
       this.waiting.push(w);
       this.sendCommand(w);
     }
+    // Drawn before the write is waited for: a read of the closed tasks asked meanwhile waits for these (`taking`).
+    this.rebuildOverlay();
+    this.schedule();
     this.outboxRead = true;
     const written = this.outboxNow();
     await this.disk.replaceOutbox(written);
@@ -1447,7 +1452,6 @@ export class Engine {
         if (!this.writer || !this.outboxPending || this.signedOut !== null) return;
         await this.adoptOutbox();
         this.adoptFails = 0;
-        this.rebuildOverlay();
         this.schedule();
         this.status();
       })
@@ -3194,6 +3198,7 @@ export class Engine {
     const old = this.overlay;
     const next = new Map<Place, Row | null>();
     const taking = new Map<string, string | null>();
+    const unheld = new Set<Place>();
     const get = (kind: string, key: string): Row | undefined => {
       const place = placeOf(kind, key);
       if (next.has(place)) return next.get(place) ?? undefined;
@@ -3230,12 +3235,16 @@ export class Engine {
         // Its task is neither held nor drawn gone by a command before: a relaunch has the outbox before the tasks
         // (`readRest`), and a copy too large waits for the hub to send them.
         const item = (w.args as { item?: unknown } | null)?.item;
-        if (typeof item === "string" && !next.has(placeOf("item", item)) && !this.copy.get("item", item)) taking.set(w.id, null);
+        if (typeof item === "string" && !next.has(placeOf("item", item)) && !this.copy.get("item", item)) {
+          taking.set(w.id, null);
+          unheld.add(placeOf("item", item));
+        }
       }
       for (const e of edits) next.set(placeOf(e.kind, e.key), e.row);
     }
     this.overlay = next;
     this.taking = taking;
+    this.takingUnheld = unheld;
     this.otherCountsOwed = true;
     for (const place of old.keys()) if (!next.has(place) || next.get(place) !== old.get(place)) this.touched.add(place);
     for (const place of next.keys()) if (!old.has(place)) this.touched.add(place);
@@ -3372,7 +3381,7 @@ export class Engine {
     const into = held ? this.held : this.touched;
     for (const place of applied.changed.keys()) {
       into.add(place);
-      if (this.overlay.has(place)) overlaid = true;
+      if (this.overlay.has(place) || this.takingUnheld.has(place)) overlaid = true;
     }
     if (overlaid) this.rebuildOverlay();
   }
@@ -5504,6 +5513,7 @@ export class Engine {
     for (const id of [...this.onlyNowWaits.keys()]) this.endWait(id);
     this.overlay.clear();
     this.taking.clear();
+    this.takingUnheld.clear();
     this.copy.clear();
     this.standOtherCounts(null);
     if (this.sinceStart) this.sinceStart.cleared = true;
