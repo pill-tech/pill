@@ -25,6 +25,10 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 const QUICK: Duration = Duration::from_secs(15);
+/// The longest a command may go unanswered by a hub that still says it is
+/// there: far past what the slowest, `vault.password_change`, hashes for on a
+/// machine under load.
+const ANSWER: Duration = Duration::from_secs(120);
 const HUB: &[(&str, &str)] = &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_TAILSCALE_URL", "off")];
 /// What the refusal says, in the words a person reads.
 const PAIRED: &str = "a device is already paired with this hub";
@@ -67,28 +71,31 @@ impl Screen {
         }
     }
 
-    /// The answer to a command, however long the hub works on it: changing
-    /// the Vault password hashes twice at the hub's own cost, which a machine
-    /// under load may take longer than [`QUICK`] over. Silent that long, the
-    /// hub is asked whether it is there, as a screen asks; it fails one that
-    /// does not say so within as long again.
+    /// The answer to a command, given [`ANSWER`] in all: changing the Vault
+    /// password hashes twice at the hub's own cost, which a machine under
+    /// load may take longer than [`QUICK`] over. Silent that long, the hub is
+    /// asked whether it is there, as a screen asks; it fails one that does
+    /// not say so within as long again.
     async fn answer<T>(&mut self, what: &str, mut wanted: impl FnMut(FeedFrame) -> Option<T>) -> T {
-        let mut asked = false;
-        loop {
-            match self.next(what).await {
-                Some(frame) => {
-                    asked = false;
-                    if let Some(found) = wanted(frame) {
-                        return found;
+        let answered = async {
+            let mut asked = false;
+            loop {
+                match self.next(what).await {
+                    Some(frame) => {
+                        asked = false;
+                        if let Some(found) = wanted(frame) {
+                            return found;
+                        }
+                    }
+                    None if asked => panic!("no {what} in time, nor any word from the hub"),
+                    None => {
+                        self.say(json!({ "t": "ping", "n": self.sent })).await;
+                        asked = true;
                     }
                 }
-                None if asked => panic!("no {what} in time, nor any word from the hub"),
-                None => {
-                    self.say(json!({ "t": "ping", "n": self.sent })).await;
-                    asked = true;
-                }
             }
-        }
+        };
+        tokio::time::timeout(ANSWER, answered).await.unwrap_or_else(|_| panic!("no {what} in time: {} s in all", ANSWER.as_secs()))
     }
 
     /// Signed in with a paired device's token.
