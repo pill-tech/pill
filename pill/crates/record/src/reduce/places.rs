@@ -2127,6 +2127,9 @@ pub(crate) fn sandbox_counted(ctx: &mut Ctx, a: &SandboxCounted) -> R<Output> {
     provider.count = Some(a.count);
     provider.checked_at = Some(now);
     ctx.put(&mut row)?;
+    // Not `SandboxProviderUpdated`, which is a provider's settings or what it
+    // can do: waiting turns and jobs are weighed again at each of those.
+    ctx.emit(EventKind::SandboxProviderCounted, ctx::row_ref(&row), json!({ "provider": a.provider, "count": a.count }));
     Ok(Output::Done)
 }
 

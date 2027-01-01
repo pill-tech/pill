@@ -618,6 +618,41 @@ fn sandbox_providers_show_only_what_they_report() {
     assert_eq!(workspace(&w).sandbox_providers.len(), 1);
 }
 
+/// Each new count moves the revision on to the row's, so screens are told of
+/// it alone. The same count, or one of a provider since removed, moves
+/// nothing.
+#[test]
+fn every_new_sandbox_count_is_told_to_the_screens() {
+    let mut w = World::new();
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
+    let boat = workspace(&w).sandbox_providers[0].id.clone();
+    let counted = |count| Command::HubSandboxCounted(SandboxCounted { provider: boat.clone(), count });
+    // None yet, one more, then none active: 0 is a count too.
+    for count in [3, 4, 0] {
+        w.pass(60_000);
+        let before = w.store.revision();
+        let done = w.hub(counted(count)).unwrap();
+        let row = workspace(&w);
+        assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+        assert!(done.revision > before && row.rev == done.revision && w.store.revision() == row.rev, "{count}: {before:?}, {:?}, {:?}", done.revision, row.rev);
+        assert_eq!((row.sandbox_providers[0].count, row.sandbox_providers[0].checked_at), (Some(count), Some(w.now)));
+        let said: Vec<_> = done.events.iter().map(|e| (e.kind, e.detail.clone())).collect();
+        assert_eq!(said, [(EventKind::SandboxProviderCounted, serde_json::json!({ "provider": boat, "count": count }))]);
+
+        w.pass(60_000);
+        let again = w.hub(counted(count)).unwrap();
+        assert!(matches!(again.output, Output::Skipped { ref reason } if reason == "it is that already"), "{:?}", again.output);
+        assert!(again.events.is_empty() && again.revision == done.revision && w.store.revision() == done.revision);
+        assert_eq!(workspace(&w).rev, done.revision);
+    }
+
+    w.ok(w.member(), Command::SandboxProviderRemove(OnSandboxProvider { provider: boat.clone() }));
+    let before = w.store.revision();
+    let gone = w.hub(counted(5)).unwrap();
+    assert!(matches!(gone.output, Output::Skipped { ref reason } if reason == "no such sandbox provider"), "{:?}", gone.output);
+    assert!(gone.events.is_empty() && w.store.revision() == before);
+}
+
 /// On the tailnet and at an address of the owner's own: a pairing link
 /// goes over the tailnet unless the owner said not to prefer it.
 #[test]
