@@ -7294,10 +7294,12 @@ impl SandboxLinks {
     /// Whether anything goes on in `b`'s sandbox, or is to come back to it,
     /// for its thread or a helper over its link: what keeps it from the
     /// reaper's idle sleep ([`SandboxLinks::reap_now`]: a transfer, a
-    /// sandbox job elsewhere, a job in it, a turn), or work a thread left
-    /// running in the background. Unread: taken as in use.
+    /// sandbox job elsewhere, a job in it, a turn, a member's terminal), or
+    /// work a thread left running in the background. Unread: taken as in
+    /// use. Its shells are asked after first: that may take its node
+    /// seconds, and a job begun meanwhile is then seen.
     async fn in_use(&self, b: &Binding) -> bool {
-        self.has_active_transfer(&b.thread) || self.has_active_job(&b.thread) || self.link_has_active_local_job(b).await || self.link_has_active_turn(b).await || self.link_holds_work(b).await
+        self.link_has_open_shell(b).await || self.has_active_transfer(&b.thread) || self.has_active_job(&b.thread) || self.link_has_active_local_job(b).await || self.link_has_active_turn(b).await || self.link_holds_work(b).await
     }
 
     /// [`SandboxLinks::teardown`], only of the sandbox on `link` when one is
@@ -13905,6 +13907,33 @@ esac
                 assert_eq!(w.state(&thread), BindingState::Running, "making room: {room}");
                 assert!(lines(&w.here.join("stops")).is_empty(), "making room: {room}");
             }
+        }
+
+        /// A project archived keeps a sandbox a member's terminal is open
+        /// in, and one a job was begun in while its node was asked of its
+        /// terminals; with neither, it is let go.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_is_kept_past_its_projects_archive_for_a_terminal_or_a_job_begun_as_it_is_asked_after() {
+            let mut w = World::start("shell-archive").await;
+            let (thread, _) = made_with_shells(&mut w, "exited open").await;
+            assert!(!w.links().teardown_unless_used(&thread).await, "a shell is open");
+            assert_eq!(w.state(&thread), BindingState::Running);
+
+            // Its shell ended a while ago: only the job is left to keep it.
+            std::fs::write(w.here.join("shells"), "exited").unwrap();
+            std::fs::write(w.here.join("list-ms"), "1000").unwrap();
+            w.clock.advance(61_000);
+            let asked = lines(&w.here.join("lists")).len();
+            let begun = async {
+                until("the ask", || lines(&w.here.join("lists")).len() > asked).await;
+                job_row(&w, &thread, "local", "running")
+            };
+            let (let_go, job) = tokio::join!(w.links().teardown_unless_used(&thread), begun);
+            assert!(!let_go, "a job was begun in it");
+            assert_eq!(w.state(&thread), BindingState::Running);
+
+            job_now(&w, &job, "done");
+            assert!(w.links().teardown_unless_used(&thread).await, "nothing goes on in it");
         }
 
         /// A node that does not say what it holds is not put to sleep for

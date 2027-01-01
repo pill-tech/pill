@@ -17,6 +17,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::transcripts::Meta;
 use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::sandbox_tunnel::{b64_decode, b64_encode, GatewayHttpReq};
+use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
 use pill_proto::wire::{Ack, Applied, Carries, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::command::{Command, TurnWanted};
 use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
@@ -329,6 +331,8 @@ async fn sandboxd(here: &Path) -> Sandboxd {
                         .chain(boxes_dir.parent().unwrap().join("consult").exists().then_some(CONSULTS).into_iter().flatten().copied())
                         // `hub-compact`: it runs a compaction of the hub's own, as a real `pill-node` does.
                         .chain(boxes_dir.parent().unwrap().join("hub-compact").exists().then_some(pill_proto::wire::HUB_COMPACT_FEATURE))
+                        // `terminals`: it takes terminals, as a real `pill-node` does.
+                        .chain(boxes_dir.parent().unwrap().join("terminals").exists().then_some(TERMINAL_PTY_FEATURE))
                         .map(str::to_owned)
                         .collect(),
                     node: IdGen::new().id(1),
@@ -405,6 +409,43 @@ impl Conn {
                 self.send(&NodeFrame::Applied(Applied { id, ok: true, error: None, stopped: false, rotated: false })).await;
             }
         }
+    }
+
+    /// From now on says which terminals it holds whenever the hub asks, as
+    /// a sandbox server does: one with its shell running while `open` says
+    /// so, else none. Ends with the link.
+    fn says_its_terminals(mut self, open: Arc<AtomicBool>) {
+        tokio::spawn(async move {
+            loop {
+                let req = match self.next().await {
+                    Ok(HubFrame::Terminal(HubTerminalFrame::List { req })) => req,
+                    Err(why) if why.starts_with("closed") => return,
+                    _ => continue,
+                };
+                let session = TerminalSessionInfo {
+                    id: "pty-1".into(),
+                    node: IdGen::new().id(1),
+                    cwd: "/workspace".into(),
+                    shell: "bash".into(),
+                    cols: 80,
+                    rows: 24,
+                    title: None,
+                    program: None,
+                    busy: false,
+                    exited: false,
+                    exit_code: None,
+                    created_at: 1,
+                    host_replies: true,
+                    clipboard_read: false,
+                };
+                let sessions = open.load(Ordering::Acquire).then_some(session).into_iter().collect();
+                let said = NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Sessions { sessions } });
+                // Its link may close as it answers.
+                if self.socket.send(Message::Text(serde_json::to_string(&said).unwrap())).await.is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Waits for the hub to close the link.
@@ -10758,7 +10799,8 @@ async fn a_sleep_let_go_of_before_its_take_backs_are_answered_ends_its_take_back
 
 /// A project archived with its threads at rest lets go of their sandboxes,
 /// but never of one in use: with a job running in it, a helper's turn open
-/// over its link, or background work its thread left. What runs there goes
+/// over its link, background work its thread left, or a member's terminal
+/// open in it (one that only takes terminals is let go). What runs there goes
 /// on: the job's end is heard and gives back what the job held. Idle then,
 /// each goes to sleep as any does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -10769,9 +10811,15 @@ async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_othe
     let (working, mut conn_working) = ran_once(&mut s, "Runs a job").await;
     let (helped, mut conn_helped) = ran_once(&mut s, "Has a helper").await;
     let (busy, mut conn_busy) = ran_once(&mut s, "Left work running").await;
+    // The last two take terminals: one has none open, the other a shell.
+    std::fs::write(s.here.join("terminals"), "").unwrap();
     let (idle, conn_idle) = ran_once(&mut s, "Idle").await;
-    let boxes = [&conn_working, &conn_helped, &conn_busy].map(|conn| conn.sandbox.clone());
+    let (typed, conn_typed) = ran_once(&mut s, "Has a terminal open").await;
+    let boxes = [&conn_working, &conn_helped, &conn_busy, &conn_typed].map(|conn| conn.sandbox.clone());
     let idle_box = conn_idle.sandbox.clone();
+    let shell_open = Arc::new(AtomicBool::new(true));
+    conn_idle.says_its_terminals(Arc::new(AtomicBool::new(false)));
+    conn_typed.says_its_terminals(shell_open.clone());
 
     // A job of the first's runs, and holds the printer.
     let job = job_on(&mut s.member, &mut conn_working, &working).await;
@@ -10789,7 +10837,7 @@ async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_othe
     let member = &mut s.member;
     wait_for("the background work to be noted", || member.thread(busy.as_str()).0["holds_work"] == true).await;
 
-    for thread in [&working, &helped, &busy, &idle] {
+    for thread in [&working, &helped, &busy, &idle, &typed] {
         s.member.done("thread.move", json!({ "thread": thread, "project": project }));
     }
     s.member.done("project.archive", json!({ "project": project }));
@@ -10799,7 +10847,7 @@ async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_othe
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(lines(&here.join("destroyed")), vec![idle_box], "one in use was destroyed: {boxes:?}");
     let links = s.hub.sandbox_links.clone();
-    for (thread, sandbox) in [&working, &helped, &busy].into_iter().zip(&boxes) {
+    for (thread, sandbox) in [&working, &helped, &busy, &typed].into_iter().zip(&boxes) {
         let b = links.binding(thread).expect("its sandbox is kept");
         assert_eq!((b.state, &b.sandbox_id), (BindingState::Running, sandbox));
         assert!(links.live(thread).is_some(), "its link as it was");
@@ -10823,9 +10871,10 @@ async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_othe
     conn_busy.send(&says(LiveState::Asleep, false)).await;
     let member = &mut s.member;
     wait_for("the background work to be over", || member.thread(busy.as_str()).0["holds_work"] != true).await;
+    shell_open.store(false, Ordering::Release);
     s.hub.settle().await;
     s.clock.advance(120_000);
-    assert_eq!(links.reap_now().await, 3, "each put to sleep once idle");
+    assert_eq!(links.reap_now().await, 4, "each put to sleep once idle");
     assert_eq!(lines(&here.join("destroyed")).len(), 1, "none let go");
 }
 
