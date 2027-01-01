@@ -760,15 +760,21 @@ fn is_packaged_program(parent: &Started, child: &Started) -> bool {
 
 /// Whether a program in `node_modules` is named for a script or for the npm
 /// package the script is in (`docs-mcp` for `@acme/docs-mcp/dist/cli.js`), or
-/// is in the package that holds either's build for one system
+/// is either's build for one system, by its own name
+/// (`docs-mcp/bin/docs-mcp-linux-x64`) or by that of the package it is in
 /// (`docs-mcp-linux-x64/bin/server`).
 fn is_named_for(program: &str, script: &str) -> bool {
+    // Linux says so of one replaced since it started, by an update.
+    let program = program.trim_end_matches(" (deleted)");
     let (name, built_in) = (program_name(program), npm_package(program));
-    let is_build_of = |wanted: &str| {
-        let system = built_in.as_deref().and_then(|package| package.strip_prefix(wanted)?.strip_prefix('-'));
-        system.is_some_and(|system| ["linux", "darwin", "win32", "windows"].iter().any(|os| system.starts_with(os)))
+    let is_build_of = |built: &str, wanted: &str| {
+        let system = built.strip_prefix(wanted).and_then(|rest| rest.strip_prefix('-'));
+        system.is_some_and(|system| ["linux", "darwin", "macos", "win32", "windows"].iter().any(|os| system.starts_with(os)))
     };
-    [Some(program_name(script)), npm_package(script)].into_iter().flatten().any(|wanted| name == wanted || is_build_of(&wanted))
+    [Some(program_name(script)), npm_package(script)]
+        .into_iter()
+        .flatten()
+        .any(|wanted| name == wanted || is_build_of(&name, &wanted) || built_in.as_deref().is_some_and(|package| is_build_of(package, &wanted)))
 }
 
 /// The npm package a file is in, without its scope, in lower case.
@@ -1632,6 +1638,18 @@ mod tests {
             ("node /usr/bin/docs-mcp", "watcher", "/x/node_modules/@acme/watcher/bin/watcher", false),
             ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "watcher", "/x/node_modules/@acme/watcher/bin/watcher", false),
             ("node /x/node_modules/.bin/docs-mcp", "acme", "/x/node_modules/@acme/docs-mcp/bin/acme", false),
+            // Its build for one system, kept in the package itself.
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-linux-x64", "/x/node_modules/docs-mcp/bin/docs-mcp-linux-x64", true),
+            ("node /x/node_modules/docs-mcp/bin/docs-mcp.js", "docs-mcp-darwin-arm64", "/x/node_modules/docs-mcp/bin/docs-mcp-darwin-arm64", true),
+            ("node C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp.js", "docs-mcp-win32-x64.exe", "C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp-win32-x64.exe", true),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "docs-mcp-linux-x64", "/x/node_modules/@acme/docs-mcp/bin/docs-mcp-linux-x64", true),
+            ("node /x/node_modules/.bin/docs-mcp", "server", "/x/node_modules/@acme/docs-mcp-macos-arm64/bin/server", true),
+            ("node /x/node_modules/.bin/docs-mcp", "rg-linux-x64", "/x/node_modules/docs-mcp/vendor/rg-linux-x64", false),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-watcher", "/x/node_modules/docs-mcp/bin/docs-mcp-watcher", false),
+            // Replaced since it started.
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp", "/x/node_modules/docs-mcp/bin/docs-mcp (deleted)", true),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-linux-x64", "/x/node_modules/docs-mcp/bin/docs-mcp-linux-x64 (deleted)", true),
+            ("node /x/node_modules/.bin/docs-mcp", "rg", "/x/node_modules/docs-mcp/vendor/rg (deleted)", false),
             // Past the interpreter's own options.
             ("node --no-warnings --max-old-space-size=512 /x/docs-mcp --stdio", "docs-mcp --stdio", native, true),
             ("bun run /x/docs-mcp --stdio", "docs-mcp --stdio", native, true),
