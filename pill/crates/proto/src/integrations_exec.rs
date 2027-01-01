@@ -10676,19 +10676,28 @@ fn expands_to_path(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// A word over several lines is told it is read joined too, so text such as
 /// `Logfile:` with `/var/log/syslog` on the next line (`file:/var`) has its
 /// way through: a space after the `:`. One refused only for what it is
-/// percent-decoded (`opts` are the switches it was refused under) is told so,
-/// with its own: `./` before a name in the run's folder.
+/// percent-decoded (`opts` are the switches it was refused under), its tabs and
+/// line breaks dropped or not (`%\t2Fetc`), is told so, with its own: `./`
+/// before a name in the run's folder. A single-dash word is not told of `./`:
+/// `-H./styles%2Fmain.html` is refused as `-Hstyles%2Fmain.html` is, and its
+/// value as its own word is the way through.
 pub fn escape_reason(word: &str, opts: EscapeOptions) -> String {
     let mut reason = format!("`{word}` names a path outside this run's own folder: a call from another machine or a sandbox never reaches the host's files");
     let flag = from_flag(word);
-    if flag.starts_with('-') && !flag.starts_with("--") {
+    let single_dash = flag.starts_with('-') && !flag.starts_with("--");
+    if single_dash {
         reason.push_str(". If it is a flag with its value attached, pass a flag's value as its own word (`-R owner/repo`)");
     }
     if word.contains(tab_or_break) {
         reason.push_str(". It holds a tab or a line break, and is also read with those dropped: a line ending in `file:` before one starting with `/` reads as `file:/`. A space after the `:` keeps them apart");
     }
-    if opts.block_coder_paths && percent_decoded(word, Decoding::Once).is_some() && !any_spelling(word, |word| word_escapes(word, opts)) {
-        reason.push_str(". It holds a percent-escape, and is also read with those decoded (`%2F` is `/`). Put `./` before a name in this run's own folder (`./%1d/x.png`)");
+    // Dropping a tab or a line break only ever joins an escape, never splits one.
+    let joined = without_tabs_and_breaks(word);
+    if opts.block_coder_paths && percent_decoded(joined.as_deref().unwrap_or(word), Decoding::Once).is_some() && !any_spelling(word, |word| word_escapes(word, opts)) {
+        reason.push_str(". It holds a percent-escape, and is also read with those decoded (`%2F` is `/`)");
+        if !single_dash {
+            reason.push_str(". Put `./` before a name in this run's own folder (`./%1d/x.png`)");
+        }
     }
     reason
 }
@@ -16845,6 +16854,46 @@ mod tests {
         }
         // Read decoded only where the manifest blocks coder paths.
         assert!(!escape_reason("$HOME%2Fx", opts(true, false, true)).contains(HINT));
+    }
+
+    /// `#99558` M2: a short flag's attached value is told to go as its own
+    /// word, which works, and not to take a `./`, which is refused again.
+    #[test]
+    fn a_short_flags_percent_escaped_value_is_not_told_to_take_a_dot_slash() {
+        const OWN_WORD: &str = "pass a flag's value as its own word";
+        const DECODED: &str = "is also read with those decoded";
+        const DOT_SLASH: &str = "Put `./` before a name";
+        let coder = opts(false, true, false);
+        for (attached, dotted, value) in [("-Hstyles%2Fmain.html", "-H./styles%2Fmain.html", "styles%2Fmain.html"), (" -Hstyles%2Fmain.html", " -H./styles%2Fmain.html", "styles%2Fmain.html"), ("-sHa%2Fb", "-sH./a%2Fb", "a%2Fb")] {
+            assert!(escapes_with(attached, coder) && escapes_with(dotted, coder) && !escapes_with(value, coder), "{attached:?}");
+            let said = escape_reason(attached, coder);
+            assert!(said.contains(OWN_WORD) && said.contains(DECODED) && !said.contains(DOT_SLASH), "{attached:?}: {said}");
+        }
+        // No short flag: `./` is the way through.
+        for (refused, passes) in [("%1d/x.png", "./%1d/x.png"), ("--out=%1d/x.png", "--out=./%1d/x.png")] {
+            assert!(escapes_with(refused, coder) && !escapes_with(passes, coder), "{refused:?}");
+            let said = escape_reason(refused, coder);
+            assert!(!said.contains(OWN_WORD) && said.contains(DECODED) && said.contains(DOT_SLASH), "{refused:?}: {said}");
+        }
+    }
+
+    /// `#99558` M3: an escape a tab or a line break splits is read once those
+    /// are dropped, so a word refused for it is told of both.
+    #[test]
+    fn a_refusal_for_an_escape_a_tab_or_break_splits_says_it_is_read_decoded() {
+        const JOINED: &str = "is also read with those dropped";
+        const DECODED: &str = "is also read with those decoded";
+        let coder = opts(false, true, false);
+        for (refused, passes) in [("%\t2Fetc", "./%\t2Fetc"), ("%2\nFetc", "./%2\nFetc"), ("%\r\n2Fetc", "./%\r\n2Fetc"), ("--css=%\t2Fetc", "--css=./%\t2Fetc"), ("%2\tE%2E/x", "a%2\tE%2E/x")] {
+            assert!(escapes_with(refused, coder) && !escapes_with(passes, coder), "{refused:?}");
+            let said = escape_reason(refused, coder);
+            assert!(said.contains(JOINED) && said.contains(DECODED), "{refused:?}: {said}");
+        }
+        // Refused with no escape decoded, or where none is read decoded.
+        for written in ["/e\ttc/a%\t2Fb", "fi\tle:///etc/%\t41", "/a\tb%zz"] {
+            assert!(escapes_with(written, coder) && !escape_reason(written, coder).contains(DECODED), "{written:?}");
+        }
+        assert!(!escape_reason("%\t2Fetc", EscapeOptions::default()).contains(DECODED));
     }
 
     /// A word full of percent-escapes, nested ones too, is decoded and read
