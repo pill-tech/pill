@@ -2350,14 +2350,13 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   // pill-node's responsible & parent_death tests compile in PillNode.app's Info.plist.
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node"]],
   // Not the built-in integrations as a whole (pill-hub's build.rs carries every manifest in): their
-  // offline audit checks them, and a manifest-only change stays lane C-leaf's (no whole pill-hub suite).
+  // offline audit checks them, and a manifest-only change stays lane C-leaf's (no whole pill-hub suite: a
+  // pill-hub test that needs one reads it at run time, in RUNTIME_READS).
   ["pill/plugins/template-channel/", ["pill/crates/hub", "pill/crates/plugin"]],
   ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/plugin"]],
   ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/jupyter/pill-plugin.json", ["pill/crates/node"]],
-  // pill-hub's files.rs tests compile it in.
-  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/hub"]],
   ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/node"]],
   ["pill/docs/plugins/", ["pill/crates/plugin"]],
@@ -2653,7 +2652,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/pagerduty/", ["pill/crates/plugin/tests/mcp_triggers_w3a.rs"]],
   ["pill/plugins/integrations/pagerduty/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/pandadoc/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
-  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/hub/src/files.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
   ["pill/plugins/integrations/paypal/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
   ["pill/plugins/integrations/pdfcpu/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
   ["pill/plugins/integrations/pendo/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],

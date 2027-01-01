@@ -6083,17 +6083,37 @@ function runtimeReads(text, common = null) {
   return reads.sort((a, b) => a.at - b.at).map(({ path }) => ({ path: normRel(path) }));
 }
 // How a test's `text` names `fn`, a helper in its crate's tests/common/mod.rs, each as a regex's source: by path
-// (`common::root`, `crate::common::root`), and as a `use` of common's brings it in (by name, `as` another, or by `*`
-// unless the text defines a `fn` of that name, which wins).
+// (`common::root`, `crate::common::root`), and as a `use` brings it in, however its tree is nested (by name, `as`
+// another, through `common` itself `as` another, or by `*` unless the text defines a `fn` of that name, which wins).
 function commonCalls(text, fn) {
-  const path = String.raw`(?:(?:crate|self|super)::)*common::`;
-  const calls = [path + fn];
+  const calls = [String.raw`(?:(?:crate|self|super)::)*common::${fn}`];
   const code = blankRust(text);
-  for (const [, tree] of code.matchAll(new RegExp(String.raw`\buse\s+${path}([^;]*);`, "g"))) {
-    for (const m of tree.matchAll(new RegExp(String.raw`(?<![\w:])${fn}\b(?:\s+as\s+(\w+))?`, "g"))) calls.push(m[1] ?? fn);
-    if (/^\s*(?:\{(?:[^{}]*,)?\s*)?\*/.test(tree) && !new RegExp(String.raw`\bfn\s+${fn}\b`).test(code)) calls.push(fn);
+  for (const [, tree] of code.matchAll(/\buse\s+([^;]*);/g)) {
+    for (const { path, as } of useLeaves(tree)) {
+      const named = /^(?:(?:crate|self|super)::)*common(?:::(\w+|\*))?$/.exec(path);
+      if (!named) continue;
+      if (named[1] === undefined) {
+        if (as) calls.push(`${as}::${fn}`);
+      } else if (named[1] === fn) calls.push(as ?? fn);
+      else if (named[1] === "*" && !new RegExp(String.raw`\bfn\s+${fn}\b`).test(code)) calls.push(fn);
+    }
   }
   return [...new Set(calls)];
+}
+// What a `use` tree names, each `{ path, as }` (`as`: its new name, or null): `a::{b::c as d, e::{self, *}}` is
+// a::b::c as d, a::e and a::e::*.
+function useLeaves(tree, prefix = "") {
+  const leaves = [];
+  for (let at = 0; at < tree.length; at++) {
+    const end = scanTo(tree, at, ",");
+    const m = /^((?:\w+\s*::\s*)*)(?:\{([^]*)\}|(\w+|\*)(?:\s+as\s+(\w+))?)$/.exec(tree.slice(at, end).trim());
+    at = end;
+    if (!m) continue; // empty (a trailing comma), or another crate's (`::common`)
+    const path = prefix + m[1].replace(/\s/g, "");
+    if (m[2] !== undefined) leaves.push(...useLeaves(m[2], path));
+    else leaves.push({ path: m[3] === "self" && path ? path.slice(0, -2) : path + m[3], as: m[4] ?? null });
+  }
+  return leaves;
 }
 // Where the block holding `from` closes (its `}`), or the text's end: braces in strings, char literals, raw strings
 // and comments aside.
@@ -6452,6 +6472,11 @@ test("runtimeReads: a path helper in the crate's tests/common/mod.rs, by path, b
     "use super::common::{pill_dir};",
     "use common::*;",
     "use common::{self, *};",
+    "use crate::{common::pill_dir};",
+    "use crate::{\n    common::{allow, pill_dir},\n    other::{thing},\n};",
+    "use {common::*, std::path::Path};",
+    "use common::{a::{b}, *};",
+    "use common::{a::{b}, pill_dir};",
   ]) {
     assert.deepEqual(paths([use, read]), telegram, use);
   }
@@ -6460,8 +6485,9 @@ test("runtimeReads: a path helper in the crate's tests/common/mod.rs, by path, b
   // By path, imported or not; renamed, by its new name alone.
   for (const at of ["common", "crate::common", "super::common"]) assert.deepEqual(paths([`${at}::pill_dir().join("plugins/telegram");`]), telegram, at);
   assert.deepEqual(paths(["use common::pill_dir as root;", 'root().join("plugins/telegram");', 'pill_dir().join("not/ours");']), telegram);
+  for (const use of ["use common as shared;", "use crate::common::{self as shared, allow};"]) assert.deepEqual(paths([use, 'shared::pill_dir().join("plugins/telegram");']), telegram, use);
   // Not taken from common: no import, one of something else, one in a comment, another module's, or no common at all.
-  for (const use of ["", "use common::{allow, scratch};", "// use common::pill_dir;", "use uncommon::pill_dir;", "use common::my_pill_dir;"]) {
+  for (const use of ["", "use common::{allow, scratch};", "// use common::pill_dir;", "use uncommon::pill_dir;", "use common::my_pill_dir;", "use common::{a::{pill_dir}};", "use common::{a::*};", "use crate::{other::pill_dir, common::allow};", "use ::common::pill_dir;"]) {
     assert.deepEqual(paths([use, read]), [], use);
   }
   assert.deepEqual(paths(["use common::*;", read], null), []);
@@ -6933,6 +6959,7 @@ test("a built-in's manifest change plans the tests that name it, lane A aside; o
     ["integrations/nextcloud-files", ["nextcloud_files_integration"]],
     ["integrations/zizmor", ["int1_cyber_builtins", "tier_runtime"]],
     ["integrations/gleif", ["legal_global"]],
+    ["integrations/pandoc", ["files::", "--test integrations", "schema_validation", "whitespace_flag_bypass"]],
     ["integrations/mustang", ["response_file_expansion", "schema_validation"]],
     ["telegram", ["channel_check::", "channels::", "manifest::", "--test telegram"]],
     ["whatsapp", ["channel_check::", "channels::", "manifest::", "--test whatsapp"]],

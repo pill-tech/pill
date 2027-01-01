@@ -9012,7 +9012,7 @@ mod waiting_tests {
         assert!(!files.reaches_integration_unix_sockets(&node), "nor beside a second tier");
         // Its owner is asked to let a tool that names one in from elsewhere
         // only where that would open something.
-        let plain: pill_plugin::integration::IntegrationManifest = serde_json::from_str(include_str!("../../../plugins/integrations/pandoc/pill-plugin.json")).unwrap();
+        let plain: pill_plugin::integration::IntegrationManifest = serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pandoc/pill-plugin.json")).unwrap()).unwrap();
         let mut talks = plain.clone();
         talks.permissions.unix_sockets = vec!["/run/app.sock".into()];
         for (features, lets) in [(&[&base[..], &[SEATBELT, SOCKETS]].concat(), true), (&[&base[..], &[SEATBELT]].concat(), false), (&[&base[..], &[NETNS, SOCKETS]].concat(), false), (&vec![EXEC, PROFILES, CONTAINER], false)] {
