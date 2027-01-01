@@ -363,13 +363,15 @@ mod tests {
         let hub = hub();
         let of = |name: &str| format!("{TOP}/PillNode.app{name}");
         let (app, link, through, real, again) = (of(""), of("/Contents/a"), of("/Contents/a/x"), of("/Contents/real/x"), of("/Contents/b"));
+        let deep = of("/Contents/d/e/up");
         for (why, entries) in [
             ("a link out of the app", vec![(link.as_str(), Symlink, "/etc/passwd")]),
             ("a link out of the app", vec![(link.as_str(), Symlink, "../../pill-hub")]),
             ("a link out of the app", vec![(link.as_str(), Symlink, "../../PillNode.app/Contents/real/x"), (real.as_str(), Regular, "x")]),
+            ("a link out of the app", vec![(real.as_str(), Regular, "x"), (link.as_str(), Symlink, "real"), (again.as_str(), Symlink, "a/../../../pill-hub")]),
             ("a link out of the app", vec![(app.as_str(), Symlink, "app")]),
             // Inside by its words, out through another link, or nowhere.
-            ("leads to nothing in the app", vec![(real.as_str(), Regular, "x"), (link.as_str(), Symlink, "real"), (again.as_str(), Symlink, "a/../../../pill-hub")]),
+            ("leads to nothing in the app", vec![(deep.as_str(), Symlink, "../.."), (again.as_str(), Symlink, "d/e/up/../../pill-hub")]),
             ("leads to nothing in the app", vec![(link.as_str(), Symlink, "gone")]),
             ("leads to nothing in the app", vec![(link.as_str(), Symlink, "a")]),
             ("a link", vec![(link.as_str(), Link, "pill-hub")]),
