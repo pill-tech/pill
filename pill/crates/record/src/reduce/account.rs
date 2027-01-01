@@ -14,7 +14,7 @@ use serde_json::json;
 use pill_proto::api::PILL_ROUTER_NOT_CONNECTED;
 
 use super::{created, named};
-use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, R};
+use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, Stop, R};
 use crate::hub;
 
 /// How long a sign-in waits for the person before it lapses.
@@ -4192,6 +4192,44 @@ pub(crate) fn no_hand_added<'m>(row: &Account, models: impl IntoIterator<Item = 
 /// provider out of its reach: it is told as no source the harness runs on,
 /// word for word, so the name says nothing of whether it exists.
 pub(crate) fn chosen_source(ctx: &Ctx, harness: Option<&str>, model: Option<&str>, source: Option<&str>) -> R<Option<String>> {
+    chosen_source_by(ctx, &ctx.actor, harness, model, source)
+}
+
+/// A source a thread asked for, where it still runs the model and harness
+/// the member picked instead in his edit: weighed as that thread would be
+/// if it named it now ([`chosen_source`]), so one it may not name is none,
+/// as one that does not serve the new pick is. Never refused.
+pub(crate) fn source_still_runs(ctx: &Ctx, asker: Option<&ThreadId>, harness: Option<&str>, model: Option<&str>, source: &str) -> R<Option<String>> {
+    let Some(asker) = asker else { return Ok(None) };
+    match chosen_source_by(ctx, &Actor::Thread { thread: asker.clone() }, harness, model, Some(source)) {
+        Err(Stop::No(_)) => Ok(None),
+        kept => kept,
+    }
+}
+
+/// Refused when `source` is an API provider out of `row`'s reach, or one no
+/// longer there, as no source `harness` runs on: what a thread names is
+/// held to ([`chosen_source`]), and again as the member says yes to what it
+/// asked (`setting::asked_rows_seen`).
+pub(crate) fn source_reached(ctx: &Ctx, row: &Thread, harness: Option<&str>, source: Option<&str>) -> R<()> {
+    let Some(source) = source.map(str::trim) else { return Ok(()) };
+    let Some(provider) = pill_proto::api::api_source_provider(source) else { return Ok(()) };
+    match ctx.get::<Account>(provider)? {
+        Some(account) if super::reach::reaching(ctx, row)?.covers(&account.reach) => Ok(()),
+        _ => invalid(source_not_there(harness, source)),
+    }
+}
+
+/// The words for a source `harness` does not run on, the same whether it is
+/// there or not.
+fn source_not_there(harness: Option<&str>, source: &str) -> String {
+    let shown = source.chars().take(120).collect::<String>();
+    let harness = harness.map_or_else(|| "Its harness".to_owned(), |h| pill_proto::api::harness_display_name(h).to_string());
+    format!("{harness} does not run on `{shown}` now: choose one of its sources (harness.set_sources)")
+}
+
+/// [`chosen_source`], weighed as `by`.
+fn chosen_source_by(ctx: &Ctx, by: &Actor, harness: Option<&str>, model: Option<&str>, source: Option<&str>) -> R<Option<String>> {
     let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
     let shown = source.chars().take(120).collect::<String>();
     if !pill_proto::api::source_key_valid(source) {
@@ -4201,18 +4239,14 @@ pub(crate) fn chosen_source(ctx: &Ctx, harness: Option<&str>, model: Option<&str
         return invalid(format!("only OpenCode and Pi run a model on a source chosen for it (`{shown}`): leave `source` out"));
     };
     let (routing, accounts, pill_router) = toggle_auth(ctx)?;
-    let not_there = || format!("{} does not run on `{shown}` now: choose one of its sources (harness.set_sources)", pill_proto::api::harness_display_name(harness));
-    if let (Some(provider), Actor::Thread { thread }) = (pill_proto::api::api_source_provider(source), &ctx.actor) {
-        let reached = match (ctx.get::<Thread>(thread.as_str())?, accounts.iter().find(|a| a.name == provider)) {
-            (Some(row), Some(account)) => super::reach::reaching(ctx, &row)?.covers(&account.reach),
-            _ => false,
-        };
-        if !reached {
-            return invalid(not_there());
+    if let (Some(_), Actor::Thread { thread }) = (pill_proto::api::api_source_provider(source), by) {
+        match ctx.get::<Thread>(thread.as_str())? {
+            Some(row) => source_reached(ctx, &row, Some(harness), Some(source))?,
+            None => return invalid(source_not_there(Some(harness), source)),
         }
     }
     if !pill_proto::api::active_source_keys(harness, &routing, &accounts).iter().any(|key| key == source) {
-        return invalid(not_there());
+        return invalid(source_not_there(Some(harness), source));
     }
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         if !pill_proto::api::source_runs_model(harness, source, model, &routing, &accounts, pill_router.as_ref()) {

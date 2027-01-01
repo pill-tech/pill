@@ -2665,7 +2665,7 @@ fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, of: ChangeOf, before: String, af
             Ok(Reshown { of: ChangeOf::Routine { routine: Box::new(routine) }, before, after, blocks, kind: "routine" })
         }
         ChangeOf::Setting { command } => {
-            let (command, kind) = setting_edited(ctx, *command, after, proposal)?;
+            let (command, kind) = setting_edited(ctx, ask, at, *command, after, proposal)?;
             let (before, after, blocks) = super::setting::reshown(ctx, ask, at, &command)?;
             Ok(Reshown { of: ChangeOf::Setting { command: Box::new(command) }, before, after, blocks, kind })
         }
@@ -2690,8 +2690,12 @@ fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, of: ChangeOf, before: String, af
 /// a role made or changed, a rule added or changed, or a new project, and
 /// only their fields a person reads. Its id, scope, what a role picks up,
 /// may use or may decide, its fallbacks and how much it asks first are
-/// never touched.
-fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Option<&ProposalPatch>) -> R<(Command, &'static str)> {
+/// never touched. The source it asked for stays with another model or
+/// harness he picks only where it serves that too, as the thread that asked
+/// may name it (`account::source_still_runs`); else it goes, and the thread
+/// is told none is named ([`edited_summary`]).
+fn setting_edited(ctx: &Ctx, ask: &Ask, at: usize, command: Command, after: Option<&str>, proposal: Option<&ProposalPatch>) -> R<(Command, &'static str)> {
+    let asker = super::setting::asking_thread(ask);
     match (command, proposal) {
         (Command::RuleAdd(mut a), _) => {
             a.text = rule_words(after, proposal)?;
@@ -2712,8 +2716,9 @@ fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Op
             }
             match edit.model {
                 Some(Some(model)) => {
-                    if !runs_the_same((&a.model, &a.harness), (&Some(model.model.clone()), &model.harness)) {
-                        a.source = None;
+                    let same = runs_the_same((&a.model, &a.harness), (&Some(model.model.clone()), &model.harness));
+                    if let Some(source) = a.source.take() {
+                        a.source = if same { Some(source) } else { super::account::source_still_runs(ctx, asker.as_ref(), model.harness.as_deref(), Some(&model.model), &source)? };
                     }
                     a.model = Some(model.model);
                     a.harness = model.harness;
@@ -2740,7 +2745,14 @@ fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Op
             let fields = [RoleField::Model, RoleField::Harness, RoleField::Effort];
             match edit.model {
                 Some(Some(model)) => {
-                    if a.source.is_some() {
+                    // The source it names, else, where it left the model and
+                    // harness alone, the one a change to this role before it
+                    // in the same ask puts it on: his pick never takes that
+                    // back unsaid either.
+                    let named = a.source.is_some();
+                    let left_alone = !super::setting::moves_source(&a) && !a.clear.contains(&RoleField::Source);
+                    let before = if !named && left_alone { super::setting::source_before(ask, at, &a.role) } else { None };
+                    if let Some(source) = a.source.take().or(before) {
                         // What the change leaves out is as the role has it.
                         let role: Role = ctx.need(a.role.as_str())?;
                         let asked = |given: &Option<String>, field: RoleField, had: &Option<String>| match given {
@@ -2749,9 +2761,8 @@ fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Op
                         };
                         let was = (asked(&a.model, RoleField::Model, &role.model), asked(&a.harness, RoleField::Harness, &role.harness));
                         let harness = model.harness.clone().or_else(|| role.harness.clone());
-                        if !runs_the_same((&was.0, &was.1), (&Some(model.model.clone()), &harness)) {
-                            a.source = None;
-                        }
+                        let same = named && runs_the_same((&was.0, &was.1), (&Some(model.model.clone()), &harness));
+                        a.source = if same { Some(source) } else { super::account::source_still_runs(ctx, asker.as_ref(), harness.as_deref(), Some(&model.model), &source)? };
                     }
                     a.clear.retain(|f| !fields.contains(f));
                     // Picked with no effort or no speed, it runs at its
@@ -2814,8 +2825,8 @@ fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Op
 }
 
 /// Whether a model and its harness are the ones a source was asked for,
-/// the harness however it is written: the source goes with them, so an
-/// edit to either leaves it out (`role.update` empties it the same way).
+/// the harness however it is written: it stays with them as it was asked
+/// for, and with any other only where it serves that too.
 fn runs_the_same(was: (&Option<String>, &Option<String>), now: (&Option<String>, &Option<String>)) -> bool {
     let harness = |name: &Option<String>| name.as_deref().map(pill_proto::api::harness_id);
     was.0 == now.0 && harness(was.1) == harness(now.1)
@@ -7517,6 +7528,15 @@ fn verbatim(text: &str) -> String {
     format!("the rule, word for word:\n{fence}\n{text}\n{fence}")
 }
 
+/// The source a role's change names, for the asker: as its own call names
+/// one (`api:Moon`), or that it names none.
+fn source_bit(source: Option<&String>) -> String {
+    match source.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(source) => format!("source {}", quoted(&outside_words(source))),
+        None => "no source named".to_owned(),
+    }
+}
+
 /// What a proposal the member edited says now, in a few words, for the
 /// asker: never a place, a repository, a Git account or a folder, which a
 /// member may have added from where the asker does not see.
@@ -7538,6 +7558,10 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
             Command::RoleCreate(a) => {
                 let mut bits = vec![format!("role {}", quoted(&a.name))];
                 bits.extend(model_of(a.model.as_ref(), a.harness.as_ref(), a.effort.as_ref(), a.speed.as_ref()).map(|m| format!("on {m}")));
+                if a.model.is_none() {
+                    bits.push("no model named".to_owned());
+                }
+                bits.push(source_bit(a.source.as_ref()));
                 bits.extend(a.at_once.map(|n| format!("{n} at once")));
                 bits.extend(a.context_window.map(|w| format!("{} context", w.as_str())));
                 bits.extend(a.auto_compact_cold_over.map(|n| format!("compact when idle over {n} tokens")));
@@ -7553,6 +7577,14 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
                 bits.extend(model_of(a.model.as_ref(), a.harness.as_ref(), a.effort.as_ref(), a.speed.as_ref()).map(|m| format!("on {m}")));
                 if a.clear.contains(&RoleField::Model) {
                     bits.push("no model".to_owned());
+                }
+                // A source goes with its model and its harness: said with
+                // either, whether it is named, emptied or dropped in the edit.
+                let emptied = [RoleField::Model, RoleField::Harness, RoleField::Source].iter().any(|f| a.clear.contains(f));
+                if a.source.is_none() && emptied {
+                    bits.push("no source".to_owned());
+                } else if a.source.is_some() || a.model.is_some() || a.harness.is_some() {
+                    bits.push(source_bit(a.source.as_ref()));
                 }
                 bits.extend(a.at_once.map(|n| format!("{n} at once")));
                 if a.clear.contains(&RoleField::AtOnce) {
@@ -8328,7 +8360,7 @@ mod role_change_summary_tests {
     #[test]
     fn a_roles_cold_compaction_mark_is_in_its_summary() {
         let create: RoleCreate = serde_json::from_value(json!({ "scope": { "kind": "workspace" }, "name": "Worker", "auto_compact_cold_over": 60_000 })).unwrap();
-        assert_eq!(said(Command::RoleCreate(create)), "role \u{201c}Worker\u{201d}, compact when idle over 60000 tokens");
+        assert_eq!(said(Command::RoleCreate(create)), "role \u{201c}Worker\u{201d}, no model named, no source named, compact when idle over 60000 tokens");
         let role = "rol_01JD0000000000000000000001";
         let set: RoleUpdate = serde_json::from_value(json!({ "role": role, "auto_compact_cold_over": 80_000 })).unwrap();
         assert!(said(Command::RoleUpdate(set)).ends_with("compact when idle over 80000 tokens"));
@@ -8338,6 +8370,33 @@ mod role_change_summary_tests {
         assert!(said(Command::RoleUpdate(rotates)).ends_with("fresh session when idle over 150000 tokens"));
         let never: RoleUpdate = serde_json::from_value(json!({ "role": role, "clear": ["auto_rotate_over"] })).unwrap();
         assert!(said(Command::RoleUpdate(never)).ends_with("no fresh session by context"));
+    }
+
+    /// A role's source is said as the change names it, with its model and
+    /// its harness, and that it names none where they are and it is not; a
+    /// change to neither says nothing of it.
+    #[test]
+    fn a_roles_source_is_in_its_summary() {
+        let role = "rol_01JD0000000000000000000001";
+        let update = |args: serde_json::Value| {
+            let mut args = args;
+            args["role"] = json!(role);
+            said(Command::RoleUpdate(serde_json::from_value(args).unwrap()))
+        };
+        assert_eq!(update(json!({ "source": "api:Moon" })), "the role, source \u{201c}api:Moon\u{201d}");
+        assert_eq!(update(json!({ "model": "kimi-k3", "harness": "pi", "source": "api:Moon" })), "the role, on kimi-k3 (pi), source \u{201c}api:Moon\u{201d}");
+        assert_eq!(update(json!({ "model": "qwen-4", "harness": "pi" })), "the role, on qwen-4 (pi), no source named");
+        assert_eq!(update(json!({ "clear": ["source"] })), "the role, no source");
+        assert_eq!(update(json!({ "model": "qwen-4", "clear": ["source"] })), "the role, on qwen-4, no source");
+        assert_eq!(update(json!({ "clear": ["model", "harness"] })), "the role, no model, no source");
+        assert_eq!(update(json!({ "at_once": 2 })), "the role, 2 at once");
+        let create = |args: serde_json::Value| {
+            let mut args = args;
+            (args["scope"], args["name"]) = (json!({ "kind": "workspace" }), json!("Worker"));
+            said(Command::RoleCreate(serde_json::from_value(args).unwrap()))
+        };
+        assert_eq!(create(json!({ "model": "kimi-k3", "harness": "pi", "source": "pill_router" })), "role \u{201c}Worker\u{201d}, on kimi-k3 (pi), source \u{201c}pill_router\u{201d}");
+        assert_eq!(create(json!({ "model": "qwen-4", "harness": "pi" })), "role \u{201c}Worker\u{201d}, on qwen-4 (pi), no source named");
     }
 }
 

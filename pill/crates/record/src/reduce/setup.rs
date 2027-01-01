@@ -1774,8 +1774,10 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
 
 /// `row` as `a` would leave it, every field checked as `role.update`
 /// checks it. Writes nothing: [`role_update`] keeps it, and a thread's
-/// change is checked by it before it is asked ([`role_update_checked`]).
-fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
+/// change is checked by it before it is asked ([`role_update_checked`]),
+/// one of several to the same role after those before it too
+/// (`setting::settings_propose`).
+pub(crate) fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
     let empties = |field: RoleField| a.clear.contains(&field);
     let (was_model, was_harness) = (row.model.clone(), row.harness.clone());
     let both = [

@@ -7842,7 +7842,7 @@ fn project_create_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: &str, wh
 
 /// The thread that asked for a setting (to make or change a routine, among
 /// others): the ask's thread, or the thread that raised it.
-fn asking_thread(ask: &Ask) -> Option<ThreadId> {
+pub(crate) fn asking_thread(ask: &Ask) -> Option<ThreadId> {
     ask.thread.clone().or_else(|| match &ask.raised.by {
         Actor::Thread { thread } => Some(thread.clone()),
         _ => None,
@@ -7988,8 +7988,24 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
         _ => {}
     }
     match command {
-        Command::RoleUpdate(a) => role_rows_seen(ctx, row, &mine, a),
-        Command::RoleCreate(a) => role_rows_seen_in(ctx, row, &mine, Some(&a.picks_up), Some(&a.may_use)),
+        // The API provider its source names too, which `chosen_source` holds
+        // to the thread's reach as it asks, and to none as the member's yes
+        // is made.
+        Command::RoleUpdate(a) => {
+            role_rows_seen(ctx, row, &mine, a)?;
+            if a.source.is_none() {
+                return Ok(());
+            }
+            let harness = match &a.harness {
+                Some(harness) => Some(harness.clone()),
+                None => ctx.get::<Role>(a.role.as_str())?.and_then(|role| role.harness),
+            };
+            super::account::source_reached(ctx, row, harness.as_deref(), a.source.as_deref())
+        }
+        Command::RoleCreate(a) => {
+            role_rows_seen_in(ctx, row, &mine, Some(&a.picks_up), Some(&a.may_use))?;
+            super::account::source_reached(ctx, row, a.harness.as_deref(), a.source.as_deref())
+        }
         // Asked in the open, the thread sealed off since: what it hands the
         // project crosses no wall raised meanwhile.
         Command::ProjectCreate(a) => new_project_hands_over(&mine, a),
@@ -8450,6 +8466,8 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
     let mine = super::reach::reaching(ctx, &row)?;
     let mut parts = Vec::with_capacity(a.changes.len());
     let mut settings = Vec::new();
+    // Each role as the changes to it so far would leave it.
+    let mut roles: Vec<Role> = Vec::new();
     for (index, change) in a.changes.iter().enumerate() {
         let (title, mut part) = match &change.change {
             ProposedChange::RoutinePropose(routine) => {
@@ -8467,8 +8485,22 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
             // Its title names its project already.
             ProposedChange::ProjectSetMemory(memory) => memory_part(ctx, &row, memory)?,
             other => {
-                let command = other.command();
-                let role_change = bundle_checked(ctx, &row, &mine, &command)?;
+                let mut command = other.command();
+                // Made together, in order: a source an earlier change puts
+                // the role on is not lost to this one's model or harness.
+                let before = if a.together { source_carried(&mut command, &parts) } else { None };
+                let role_change = match (bundle_checked(ctx, &row, &mine, &command), before) {
+                    (Err(Stop::No(why @ Rejected::Invalid { .. })), Some(source)) => {
+                        return invalid(format!(
+                            "change {}: a change before it puts this role on `{source}`, and it would not run there: {why}. Name its source in this change, or clear it here",
+                            index + 1
+                        ));
+                    }
+                    (checked, _) => checked?,
+                };
+                if let (true, Some((was, _, Command::RoleUpdate(only)))) = (a.together, &role_change) {
+                    role_changed_after(ctx, &mut roles, was, only, index + 1)?;
+                }
                 let command = role_change.as_ref().map_or(command.clone(), |(_, _, only)| only.clone());
                 let project = project_in(ctx, &command)?;
                 let asked = asked_part(ctx, &row, &command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None, placed)?;
@@ -8521,6 +8553,70 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
         }
     }
     Ok(out)
+}
+
+/// The source the changes to `role` among `earlier`, made in order, put it
+/// on: the last one named, until a later one takes it out (names another
+/// model or harness with none, or empties any of the three).
+fn source_asked_before<'a>(earlier: impl Iterator<Item = &'a PartSpec>, role: &RoleId) -> Option<String> {
+    let mut source = None;
+    for spec in earlier {
+        let Some(Command::RoleUpdate(a)) = change(spec) else { continue };
+        if a.role != *role {
+            continue;
+        }
+        if a.source.is_some() || moves_source(a) || a.clear.contains(&RoleField::Source) {
+            source = a.source.clone();
+        }
+    }
+    source
+}
+
+/// Whether a role's change may leave it without the source it is on, by its
+/// model or its harness (`setup::role_updated`).
+pub(crate) fn moves_source(a: &RoleUpdate) -> bool {
+    a.model.is_some() || a.harness.is_some() || a.clear.contains(&RoleField::Model) || a.clear.contains(&RoleField::Harness)
+}
+
+/// The source a change to `role` before part `at` of an ask whose parts go
+/// together puts it on ([`source_asked_before`]), the ones the member said
+/// no to left out.
+pub(crate) fn source_before(ask: &Ask, at: usize, role: &RoleId) -> Option<String> {
+    if !ask.together {
+        return None;
+    }
+    let made = |part: &&Part| part.answer.as_ref().is_none_or(|given| approves(&given.value));
+    source_asked_before(ask.parts.iter().take(at).filter(made).map(|part| &part.spec), role)
+}
+
+/// A bundled change to a role's model or harness that says nothing of its
+/// source, after one in the same bundle that puts it on one: that source is
+/// named in it too, so its part shows it and the yeses, made in order, keep
+/// it. Returns the source so named.
+fn source_carried(command: &mut Command, earlier: &[NewPart]) -> Option<String> {
+    let Command::RoleUpdate(a) = command else { return None };
+    if a.source.is_some() || a.clear.contains(&RoleField::Source) || !moves_source(a) {
+        return None;
+    }
+    a.source = source_asked_before(earlier.iter().map(|part| &part.spec), &a.role);
+    a.source.clone()
+}
+
+/// A bundled change to a role weighed on what the changes to it before leave
+/// (`roles`), as the yeses make them in order: refused now where the yes
+/// would be, though each holds alone. `only`: what it changes.
+fn role_changed_after(ctx: &Ctx, roles: &mut Vec<Role>, was: &Role, only: &RoleUpdate, number: usize) -> R<()> {
+    let at = roles.iter().position(|role| role.id == was.id);
+    let so_far = at.map_or(was, |at| &roles[at]).clone();
+    let will = match super::setup::role_updated(ctx, so_far, only) {
+        Err(Stop::No(why)) if at.is_some() => return invalid(format!("change {number} does not hold once the changes to this role before it are made: {why}")),
+        will => will?,
+    };
+    match at {
+        Some(at) => roles[at] = will,
+        None => roles.push(will),
+    }
+    Ok(())
 }
 
 /// The title of a bundled part's header block.

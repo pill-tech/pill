@@ -949,9 +949,9 @@ fn a_roles_source_alone_is_asked_said_and_applied() {
     let Setup { mut w, launch, reviewer } = setup_sources();
     let worker = w.thread(Some(&launch), "Print quotes");
     let steps = [
-        (json!({ "role": reviewer, "source": "api:Moon" }), "The first that serves its model", "API provider Moon", Some("api:Moon")),
-        (json!({ "role": reviewer, "source": "api:Router" }), "API provider Moon", "API provider Router", Some("api:Router")),
-        (json!({ "role": reviewer, "clear": ["source"] }), "API provider Router", "The first that serves its model", None),
+        (json!({ "role": reviewer, "source": "api:Moon" }), "The first that serves its model", "Moon", Some("api:Moon")),
+        (json!({ "role": reviewer, "source": "api:Router" }), "Moon", "Router", Some("api:Router")),
+        (json!({ "role": reviewer, "clear": ["source"] }), "Router", "The first that serves its model", None),
     ];
     for (args, then, now, kept) in steps {
         let ask = raised(&w.ok(World::agent(&worker), role_update(args.clone())));
@@ -979,7 +979,7 @@ fn a_roles_source_is_said_beside_what_else_changes() {
     assert_eq!(ask.title, "Change the role Reviewer: source and threads at once");
     let (_, was, will) = change_of(&ask);
     assert_eq!(was, "Source: The first that serves its model; Threads at once: No limit");
-    assert_eq!(will, "Source: API provider Moon; Threads at once: 2");
+    assert_eq!(will, "Source: Moon; Threads at once: 2");
     assert_eq!(app_labels(&will), Some(vec!["Source".to_owned(), "Threads at once".to_owned()]));
     assert_eq!(drawn(&ask).iter().map(|(label, ..)| label.as_str()).collect::<Vec<_>>(), ["Source", "Threads at once"]);
 
@@ -987,7 +987,7 @@ fn a_roles_source_is_said_beside_what_else_changes() {
     w.ok(w.member(), role_update(json!({ "role": reviewer, "source": "api:Moon" })));
     let ask = w.role_change_asked(&worker, serde_json::from_value(json!({ "role": reviewer, "model": "kimi-k3" })).unwrap());
     let (_, was, will) = change_of(&ask);
-    assert!(was.contains("Source: API provider Moon") && will.contains("Source: The first that serves its model"), "{was} / {will}");
+    assert!(was.contains("Source: Moon") && will.contains("Source: The first that serves its model"), "{was} / {will}");
 }
 
 /// A new model with the source restated: the ask says the source it would
@@ -1001,7 +1001,7 @@ fn a_source_restated_with_a_new_model_is_said_and_kept() {
     let (_, was, will) = change_of(&ask);
     let labels = ["Model", "Harness", "Source", "Effort", "Speed", "Fallbacks"].map(str::to_owned).to_vec();
     assert_eq!((app_labels(&was), app_labels(&will)), (Some(labels.clone()), Some(labels)), "{was} / {will}");
-    assert!(was.contains("Source: API provider Moon") && will.contains("Source: API provider Moon"), "{was} / {will}");
+    assert!(was.contains("Source: Moon") && will.contains("Source: Moon"), "{was} / {will}");
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     let row = role_row(&w, &reviewer);
     assert_eq!((row.model.as_deref(), row.source.as_deref()), (Some("kimi-k3"), Some("api:Moon")));
@@ -1019,7 +1019,7 @@ fn a_provider_out_of_the_threads_reach_is_not_named_in_its_ask() {
     let worker = w.thread(Some(&launch), "Print quotes");
     let ask = w.role_change_asked(&worker, serde_json::from_value(json!({ "role": reviewer, "source": "api:Router" })).unwrap());
     let (_, was, will) = change_of(&ask);
-    assert_eq!((was.as_str(), will.as_str()), ("Source: An API provider", "Source: API provider Router"));
+    assert_eq!((was.as_str(), will.as_str()), ("Source: An API provider", "Source: Router"));
     assert!(!format!("{:?}", ask.parts[0].blocks).contains("Moon"), "{:?}", ask.parts[0].blocks);
 }
 
@@ -1059,17 +1059,17 @@ fn a_source_restated_with_a_new_harness_is_said_and_kept() {
     let ask = raised(&w.ok(World::agent(&worker), role_update(json!({ "role": reviewer, "harness": "pi", "source": "api:Moon" }))));
     let (command, was, will) = change_of(&ask);
     assert_eq!(command, role_update(json!({ "role": reviewer, "harness": "pi", "source": "api:Moon" })));
-    assert!(was.contains("Source: API provider Moon") && will.contains("Source: API provider Moon"), "{was} / {will}");
+    assert!(was.contains("Source: Moon") && will.contains("Source: Moon"), "{was} / {will}");
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     let row = role_row(&w, &reviewer);
     assert_eq!((row.model.as_deref(), row.harness.as_deref(), row.source.as_deref()), (Some("glm-5.3"), Some("pi"), Some("api:Moon")));
 }
 
-/// The member's edit of a role's change keeps its source where the model and
-/// harness stay as asked, and drops it with either: never refused for a
-/// source he has no way to take out.
+/// The member's edit of a role's change keeps its source where it serves the
+/// model and harness he picks, and drops it where it does not: never refused
+/// for a source he has no way to take out.
 #[test]
-fn an_edited_role_change_keeps_its_source_only_with_its_model_and_harness() {
+fn an_edited_role_change_keeps_its_source_only_where_it_serves_his_pick() {
     let moon = Some("api:Moon");
     // The model with its source restated; then a source with no model named.
     let model = json!({ "model": "kimi-k3", "source": "api:Moon" });
@@ -1079,10 +1079,11 @@ fn an_edited_role_change_keeps_its_source_only_with_its_model_and_harness() {
         (&model, json!({ "model": { "model": "kimi-k3", "effort": "high" } }), (Some("kimi-k3"), Some("opencode"), moon)),
         (&model, json!({ "name": "Second reader", "text": "Reads twice.", "at_once": 3 }), (Some("kimi-k3"), Some("opencode"), moon)),
         (&model, json!({ "model": { "model": "careful", "harness": "the first harness" } }), (Some("careful"), Some("the first harness"), None)),
-        (&model, json!({ "model": { "model": "kimi-k3", "harness": "pi" } }), (Some("kimi-k3"), Some("pi"), None)),
+        (&model, json!({ "model": { "model": "kimi-k3", "harness": "pi" } }), (Some("kimi-k3"), Some("pi"), moon)),
         (&model, json!({ "model": { "model": "qwen-4", "harness": "opencode" } }), (Some("qwen-4"), Some("opencode"), None)),
         (&model, json!({ "clear_model": true }), (None, None, None)),
         (&source, json!({ "model": { "model": "glm-5.3", "harness": "opencode", "effort": "high" } }), (Some("glm-5.3"), Some("opencode"), moon)),
+        (&source, json!({ "model": { "model": "kimi-k3", "harness": "pi" } }), (Some("kimi-k3"), Some("pi"), moon)),
         (&source, json!({ "model": { "model": "careful", "harness": "the first harness" } }), (Some("careful"), Some("the first harness"), None)),
         (&source, json!({ "clear_model": true }), (None, None, None)),
     ];
@@ -1100,18 +1101,36 @@ fn an_edited_role_change_keeps_its_source_only_with_its_model_and_harness() {
         let (command, _, will) = change_of(&ask);
         let Command::RoleUpdate(command) = command else { panic!("a role's change: {command:?}") };
         assert_eq!(command.source.as_deref(), kept, "{asked} edited {edit}");
-        assert_eq!(will.contains("Source: API provider Moon"), kept.is_some(), "{asked} edited {edit}: {will}");
+        assert_eq!(will.contains("Source: Moon"), kept.is_some(), "{asked} edited {edit}: {will}");
         w.ok(w.member(), answer(&ask, AnswerValue::Yes));
         let row = role_row(&w, &reviewer);
         assert_eq!((row.model.as_deref(), row.harness.as_deref(), row.source.as_deref()), (model, harness, kept), "{asked} edited {edit}");
     }
 }
 
-/// A new role's ask the same: its source goes with the model and harness it
-/// was asked for.
+/// Edited back to the model the role has, its source kept as it is too, the
+/// change asks nothing: the edit is refused, and the ask stays as it was.
 #[test]
-fn an_edited_new_role_keeps_its_source_only_with_its_model_and_harness() {
+fn an_edit_back_to_what_the_role_has_is_refused_as_no_change() {
+    let Setup { mut w, launch, reviewer } = setup_harnesses();
+    let worker = w.thread(Some(&launch), "Print quotes");
+    w.ok(w.member(), role_update(json!({ "role": reviewer, "source": "api:Moon" })));
+    let ask = raised(&w.ok(World::agent(&worker), role_update(json!({ "role": reviewer, "model": "kimi-k3", "source": "api:Moon" }))));
+    let patch = json!({ "kind": "change", "proposal": { "kind": "role", "model": { "model": "glm-5.3", "harness": "opencode" } } });
+    let refused = w.refused(w.member(), command("ask.edit", json!({ "ask": ask.id, "part": ask.parts[0].id, "patch": patch })));
+    assert!(refused.to_string().contains("changes nothing"), "{refused}");
+    assert_eq!(change_of(&w.ask(&ask.id)), change_of(&ask));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    let row = role_row(&w, &reviewer);
+    assert_eq!((row.model.as_deref(), row.source.as_deref()), (Some("kimi-k3"), Some("api:Moon")));
+}
+
+/// A new role's ask the same: its source stays only where it serves what the
+/// member picks.
+#[test]
+fn an_edited_new_role_keeps_its_source_only_where_it_serves_his_pick() {
     let cases = [
+        (json!({ "model": { "model": "glm-5.3", "harness": "pi" } }), (Some("glm-5.3"), Some("pi"), Some("api:Moon"))),
         (json!({ "model": { "model": "kimi-k3", "harness": "opencode", "effort": "high" } }), (Some("kimi-k3"), Some("opencode"), Some("api:Moon"))),
         (json!({ "model": { "model": "careful", "harness": "the first harness" } }), (Some("careful"), Some("the first harness"), None)),
         (json!({ "model": { "model": "qwen-4", "harness": "opencode" } }), (Some("qwen-4"), Some("opencode"), None)),
@@ -1136,7 +1155,7 @@ fn an_edited_new_role_keeps_its_source_only_with_its_model_and_harness() {
 /// names the one it had, and in the change itself, never only in the yes.
 #[test]
 fn a_source_emptied_by_what_else_changes_is_never_unsaid() {
-    let (moon, first) = ("API provider Moon", "The first that serves its model");
+    let moon = "Moon";
     for args in [
         json!({ "model": "kimi-k3" }),
         json!({ "harness": "pi" }),
@@ -1153,12 +1172,235 @@ fn a_source_emptied_by_what_else_changes_is_never_unsaid() {
         asked["role"] = json!(reviewer);
         let ask = raised(&w.ok(World::agent(&worker), role_update(asked)));
         let (command, was, will) = change_of(&ask);
+        // A harness with one way in has no first of several to take.
+        let first = if args["harness"] == "the first harness" { "The one its harness runs on" } else { "The first that serves its model" };
         assert!(was.contains(&format!("Source: {moon}")) && will.contains(&format!("Source: {first}")), "{args}: {was} / {will}");
         assert!(drawn(&ask).iter().any(|(label, _, note)| label == "Source" && note == &format!("Was: {moon}")), "{args}: {:?}", drawn(&ask));
         let Command::RoleUpdate(command) = command else { panic!("a role's change: {command:?}") };
         assert!(command.clear.contains(&RoleField::Source), "{args}: {command:?}");
         w.ok(w.member(), answer(&ask, AnswerValue::Yes));
         assert_eq!(role_row(&w, &reviewer).source, None, "{args}");
+    }
+}
+
+/// All the hub has told a thread, in order.
+fn told(w: &World, thread: &ThreadId) -> String {
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    row.queued.iter().filter(|m| m.id.starts_with(pill_record::TOLD)).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// Everything waiting for a thread's next turn, a setting's yes that could
+/// not be done among it, which is not queued as [`told`] reads.
+fn queued(w: &World, thread: &ThreadId) -> String {
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    row.queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// Moon kept to another project, out of reach of a thread in `Spring launch`.
+fn moon_out_of_reach(w: &mut World) {
+    let other = w.project("The office move");
+    let reach = Reach { projects: ProjectReach::Only { projects: vec![other] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Account { account: "Moon".into() }, reach: Some(reach), force: true }));
+}
+
+/// Several changes to roles as one ask of the member, from the Hive.
+fn bundle(changes: &[serde_json::Value], together: bool) -> Command {
+    let changes = changes.iter().map(|change| json!({ "change": change, "why": "The launch needs it" })).collect::<Vec<_>>();
+    let context = "The launch needs its roles set up. Yes changes them as shown; no leaves them as they are.";
+    command("settings.propose", json!({ "title": "Roles for the launch", "context": context, "together": together, "changes": changes }))
+}
+
+/// A change to a role, as one of a bundle.
+fn bundled(role: &RoleId, mut args: serde_json::Value) -> serde_json::Value {
+    args["role"] = json!(role);
+    json!({ "name": "role.update", "args": args })
+}
+
+fn part_command(ask: &Ask, at: usize) -> RoleUpdate {
+    match &ask.parts[at].spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+            Command::RoleUpdate(a) => a.clone(),
+            other => panic!("a role's change: {other:?}"),
+        },
+        other => panic!("a setting: {other:?}"),
+    }
+}
+
+/// The value a part's card draws for a role's source, if it draws one.
+fn source_row(ask: &Ask, at: usize) -> Option<String> {
+    let rows = ask.parts[at].blocks.iter().filter_map(|block| match block {
+        ReviewBlock::Meta(meta) => Some(meta.items.iter()),
+        _ => None,
+    });
+    rows.flatten().find(|item| item.label == "Source").map(|item| item.value.clone())
+}
+
+fn answer_part(ask: &Ask, at: usize, value: AnswerValue) -> Command {
+    let Command::AskAnswer(mut given) = answer(ask, value) else { unreachable!() };
+    given.part = ask.parts[at].id.clone();
+    Command::AskAnswer(given)
+}
+
+/// Another model picked for one part of a bundle, in the member's edit.
+fn pick_in_part(w: &mut World, ask: &Ask, at: usize, model: &str, harness: &str) -> Ask {
+    let patch = json!({ "kind": "change", "proposal": { "kind": "role", "model": { "model": model, "harness": harness } } });
+    w.ok(w.member(), command("ask.edit", json!({ "ask": ask.id, "part": ask.parts[at].id, "patch": patch })));
+    w.ask(&ask.id)
+}
+
+/// The thread that asked is told the source its change was made with after
+/// the member's edit, or that it names none any more.
+#[test]
+fn the_asker_is_told_of_a_source_his_edit_kept_or_dropped() {
+    let cases = [
+        (json!({ "model": "kimi-k3", "harness": "pi" }), "on kimi-k3 (pi), source \u{201c}api:Moon\u{201d}"),
+        (json!({ "model": "qwen-4", "harness": "opencode" }), "on qwen-4 (opencode), no source named"),
+    ];
+    for (pick, said) in cases {
+        let Setup { mut w, launch, reviewer } = setup_harnesses();
+        let worker = w.thread(Some(&launch), "Print quotes");
+        let ask = raised(&w.ok(World::agent(&worker), role_update(json!({ "role": reviewer, "model": "kimi-k3", "source": "api:Moon" }))));
+        let ask = edited(&mut w, &ask, json!({ "model": pick }));
+        w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+        let told = told(&w, &worker);
+        assert!(told.contains(said), "{pick}: {told}");
+
+        // A new role the same.
+        let hive = w.hive(&launch);
+        let args = json!({ "scope": { "kind": "project", "project": launch }, "name": "Research", "model": "kimi-k3", "harness": "opencode", "source": "api:Moon" });
+        let ask = raised(&w.ok(World::agent(&hive), bundle(&[json!({ "name": "role.create", "args": args })], true)));
+        let ask = edited(&mut w, &ask, json!({ "model": pick }));
+        w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+        let told = self::told(&w, &hive);
+        assert!(told.contains(said), "{pick}: {told}");
+    }
+}
+
+/// A provider taken out of the asking thread's reach since it asked is not
+/// kept in the member's edit to another model, though it serves that.
+#[test]
+fn an_edit_never_keeps_a_provider_out_of_the_askers_reach() {
+    let Setup { mut w, launch, reviewer } = setup_harnesses();
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let ask = raised(&w.ok(World::agent(&worker), role_update(json!({ "role": reviewer, "source": "api:Moon" }))));
+    moon_out_of_reach(&mut w);
+    let ask = edited(&mut w, &ask, json!({ "model": { "model": "kimi-k3", "harness": "opencode" } }));
+    assert_eq!(part_command(&ask, 0).source, None);
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    let row = role_row(&w, &reviewer);
+    assert_eq!((row.model.as_deref(), row.source), (Some("kimi-k3"), None));
+}
+
+/// A provider taken out of the asking thread's reach between its ask and the
+/// member's yes: nothing is made, and the thread is told in the words it
+/// reads of a provider that is not there. A role changed and one made alike.
+#[test]
+fn a_yes_never_puts_a_role_on_a_provider_out_of_the_askers_reach_since() {
+    let not_there = "does not run on `api:Moon` now";
+    let Setup { mut w, launch, reviewer } = setup_sources();
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let ask = raised(&w.ok(World::agent(&worker), role_update(json!({ "role": reviewer, "source": "api:Moon" }))));
+    moon_out_of_reach(&mut w);
+    let yes = w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    assert!(events_of(&yes.events, EventKind::RoleUpdated).is_empty());
+    assert_eq!(role_row(&w, &reviewer).source, None);
+    assert_eq!(w.ask(&ask.id).state, AskState::Withdrawn);
+    let heard = queued(&w, &worker);
+    assert!(heard.contains(not_there), "{heard}");
+    // The member's own change is held to no thread's reach.
+    w.ok(w.member(), role_update(json!({ "role": reviewer, "source": "api:Moon" })));
+
+    let Setup { mut w, launch, .. } = setup_sources();
+    let hive = w.hive(&launch);
+    let args = json!({ "scope": { "kind": "project", "project": launch }, "name": "Research", "model": "kimi-k3", "harness": "opencode", "source": "api:Moon" });
+    let ask = raised(&w.ok(World::agent(&hive), bundle(&[json!({ "name": "role.create", "args": args })], true)));
+    moon_out_of_reach(&mut w);
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    assert!(w.store.all::<Role>().unwrap().iter().all(|r| r.name != "Research"), "made on a provider out of its reach");
+    let heard = queued(&w, &hive);
+    assert!(heard.contains(not_there), "{heard}");
+}
+
+/// A source in one change of a bundle and a model in another end the same
+/// in either order: the later one's card shows the source, and the yeses
+/// leave the role on it.
+#[test]
+fn a_bundled_source_is_kept_by_a_new_model_after_it() {
+    let (source, model) = (json!({ "source": "api:Moon" }), json!({ "model": "kimi-k3" }));
+    for changes in [[&source, &model], [&model, &source]] {
+        let Setup { mut w, launch, reviewer } = setup_sources();
+        let hive = w.hive(&launch);
+        let parts = changes.map(|args| bundled(&reviewer, args.clone()));
+        let ask = raised(&w.ok(World::agent(&hive), bundle(&parts, true)));
+        assert_eq!(source_row(&ask, 1).as_deref(), Some("Moon"), "{changes:?}: {:?}", ask.parts[1].blocks);
+        w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        let row = role_row(&w, &reviewer);
+        assert_eq!((row.model.as_deref(), row.source.as_deref()), (Some("kimi-k3"), Some("api:Moon")), "{changes:?}");
+    }
+}
+
+/// Changes to one role that hold alone and not together are refused as they
+/// are proposed, never on the member's yes. One that clears the source, or
+/// bundled apart, or to another role, is asked as it is.
+#[test]
+fn a_bundled_source_that_does_not_serve_the_model_beside_it_is_refused_at_once() {
+    let Setup { mut w, launch, reviewer } = setup_sources();
+    let hive = w.hive(&launch);
+    let (source, model) = (json!({ "source": "api:Moon" }), json!({ "model": "qwen-4" }));
+    let changes = |list: &[&serde_json::Value]| list.iter().map(|args| bundled(&reviewer, (*args).clone())).collect::<Vec<_>>();
+    let before = w.store.all::<Ask>().unwrap().len();
+    let said = w.refused(World::agent(&hive), bundle(&changes(&[&source, &model]), true)).to_string();
+    assert!(said.contains("change 2: a change before it puts this role on `api:Moon`") && said.contains("or clear it here"), "{said}");
+    let said = w.refused(World::agent(&hive), bundle(&changes(&[&model, &source]), true)).to_string();
+    assert!(said.contains("change 2 does not hold once the changes to this role before it are made"), "{said}");
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), before, "nothing is asked");
+
+    // Apart, each is its own: the later yes finds the role changed.
+    let ask = raised(&w.ok(World::agent(&hive), bundle(&changes(&[&source, &model]), false)));
+    assert_eq!((part_command(&ask, 1).source, source_row(&ask, 1)), (None, None));
+    // Another role's model is not on it.
+    let other = w.role("Second reader", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.model = Some("glm-5.3".into());
+        r.harness = Some("opencode".into());
+    });
+    let ask = raised(&w.ok(World::agent(&hive), bundle(&[bundled(&reviewer, source.clone()), bundled(&other, model.clone())], true)));
+    assert_eq!(part_command(&ask, 1).source, None);
+
+    // Cleared there: asked, and the yeses leave none.
+    let cleared = json!({ "model": "qwen-4", "clear": ["source"] });
+    let ask = raised(&w.ok(World::agent(&hive), bundle(&changes(&[&source, &cleared]), true)));
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    let row = role_row(&w, &reviewer);
+    assert_eq!((row.model.as_deref(), row.source), (Some("qwen-4"), None));
+}
+
+/// The member picks another model in a later change of a bundle: a source an
+/// earlier one puts the role on stays where it serves his pick, and is shown
+/// there, whether that change named a model or not. One he said no to is not
+/// brought back by it.
+#[test]
+fn an_edited_later_change_keeps_the_source_of_one_before_it() {
+    let cases = [
+        (json!({ "model": "kimi-k3" }), "glm-5.3", true, Some("api:Moon")),
+        (json!({ "at_once": 2 }), "kimi-k3", true, Some("api:Moon")),
+        (json!({ "at_once": 2 }), "qwen-4", true, None),
+        (json!({ "at_once": 2 }), "kimi-k3", false, None),
+    ];
+    for (later, pick, first, kept) in cases {
+        let Setup { mut w, launch, reviewer } = setup_harnesses();
+        let hive = w.hive(&launch);
+        let parts = [bundled(&reviewer, json!({ "source": "api:Moon" })), bundled(&reviewer, later.clone())];
+        let ask = raised(&w.ok(World::agent(&hive), bundle(&parts, true)));
+        w.ok(w.member(), answer_part(&ask, 0, if first { AnswerValue::Yes } else { AnswerValue::No }));
+        let ask = pick_in_part(&mut w, &ask, 1, pick, "pi");
+        assert_eq!(part_command(&ask, 1).source.as_deref(), kept, "{later} edited to {pick}");
+        assert_eq!(source_row(&ask, 1).as_deref(), kept.map(|_| "Moon"), "{later} edited to {pick}");
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        let row = role_row(&w, &reviewer);
+        assert_eq!((row.model.as_deref(), row.harness.as_deref(), row.source.as_deref()), (Some(pick), Some("pi"), kept), "{later} edited to {pick}");
     }
 }
 

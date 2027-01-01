@@ -633,7 +633,8 @@ fn role_create_fields(args: &Value, named: &dyn Fn(&str) -> Name) -> Option<Vec<
     Some(said)
 }
 
-/// Where OpenCode's or Pi's models come from, in words.
+/// Where OpenCode's or Pi's models come from, in words, as the app's role
+/// page names it (`roles/facts.ts`).
 fn source_words(source: &str) -> String {
     match source {
         "account" => "Account".to_owned(),
@@ -2767,14 +2768,16 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<
     let (was_where, will_where) = (role_where(ctx, was)?, role_where(ctx, will)?);
     // An API provider out of the asking thread's reach goes without its
     // name, as one it may not choose does (`account::chosen_source`).
-    let role_source = |source: Option<&str>| -> String {
-        let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) else { return "The first that serves its model".to_owned() };
+    // With none chosen, a harness on several sources at once takes the first
+    // that serves the model; any other has one way in, and no first.
+    let role_source = |role: &Role| -> String {
+        let Some(source) = role.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            let one_way_in = role.harness.as_deref().map(str::trim).filter(|h| !h.is_empty()).is_some_and(|h| !pill_proto::api::is_multi_source_harness(h));
+            return if one_way_in { "The one its harness runs on" } else { "The first that serves its model" }.to_owned();
+        };
         match pill_proto::api::api_source_provider(source) {
             Some(provider) if sight.as_ref().is_some_and(|mine| !provider_reached(ctx, mine, provider)) => "An API provider".to_owned(),
-            Some(provider) => format!("API provider {provider}"),
-            None if source == pill_proto::api::SOURCE_ACCOUNT => "Its harness's own account".to_owned(),
-            None if source == pill_proto::api::SOURCE_PILL_ROUTER => "pill-router".to_owned(),
-            None => source.to_owned(),
+            _ => source_words(source),
         }
     };
     let field = |role: &Role, label: &str| -> String {
@@ -2787,7 +2790,7 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<
                 _ => "The workspace's default".to_owned(),
             },
             "Harness" => role.harness.clone().unwrap_or_else(|| "The one its model runs in".to_owned()),
-            "Source" => role_source(role.source.as_deref()),
+            "Source" => role_source(role),
             "Effort" => role.effort.clone().unwrap_or_else(|| "Its model's default".to_owned()),
             "Speed" => speed_words(role.speed.as_deref()),
             "Fallbacks" => list(
@@ -2927,7 +2930,7 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<
             ("Where it runs", None) => vec![RoleFact { label: (*label).to_owned(), value: inherited.to_owned(), unset: true }],
             ("Source", _) => vec![RoleFact {
                 label: (*label).to_owned(),
-                value: role_source(role.source.as_deref()),
+                value: role_source(role),
                 unset: role.source.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none(),
             }],
             _ => role_facts(role, label, &named),
