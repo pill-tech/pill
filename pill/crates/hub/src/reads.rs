@@ -17153,8 +17153,8 @@ pub(crate) mod turn_reasons {
         two.starts(&worker);
         kept_then_moved(&mut two, &lab, &open);
         let [lab, open] = [lab, open].map(|provider| ExecTarget::Sandbox { provider });
-        assert_eq!(now_at(&two, &worker), [open.clone()], "the premise: where it runs says nothing of the first");
-        assert_eq!(two.row(&worker).turn_tried, [lab.clone()], "the premise: its turn does");
+        assert_eq!(now_at(&two, &worker), std::slice::from_ref(&open), "the premise: where it runs says nothing of the first");
+        assert_eq!(two.row(&worker).turn_tried, std::slice::from_ref(&lab), "the premise: its turn does");
 
         two.run("item.hold", json!({ "item": item, "holder": { "kind": "agent" }, "note": "its disk is full" }));
         let fenced = two.store.find::<pill_proto::Item>(&item).unwrap().unwrap();
