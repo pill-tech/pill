@@ -2980,7 +2980,8 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
     // Each `(` still open: the word before it, and how many `{` are open
     // around it. Each `{` and `${` still open: what it is, and the `asks`
     // around it.
-    let (mut parens, mut braces): (Vec<(Said, usize)>, Vec<(Brace, usize)>) = (Vec::new(), Vec::new());
+    let mut parens: Vec<(Said, usize)> = Vec::new();
+    let mut braces: Vec<(Brace, usize)> = Vec::new();
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
     let mut i = 0;
