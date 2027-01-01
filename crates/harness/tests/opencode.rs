@@ -1013,8 +1013,8 @@ async fn supervised_plan_run_names_the_plan_agent_and_asks_before_commands() {
     fake.emit(
         "permission.asked",
         json!({
-            "id": "per_1", "sessionID": "ses_test", "action": "bash",
-            "resources": ["rm -rf build"], "metadata": { "command": "rm -rf build" },
+            "id": "per_1", "sessionID": "ses_test", "action": "shell",
+            "resources": ["rm -rf build"],
         }),
     );
     let replies = wait_posts(&fake, "/api/session/ses_test/permission/per_1/reply", 1).await;

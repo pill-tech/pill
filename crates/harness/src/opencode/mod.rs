@@ -5232,9 +5232,9 @@ fn part_delta_events(
 }
 
 /// The approval question for a `permission.asked` request: the command for
-/// `bash` (`metadata.command`), the file for an edit (`metadata.filepath`,
-/// shown relative to the run's directory), else the action and its
-/// resources.
+/// `shell` (its parsed commands are the resources) or `bash`
+/// (`metadata.command`), the file for an edit (`metadata.filepath`, shown
+/// relative to the run's directory), else the action and its resources.
 fn permission_question(props: &Value, dir: Option<&str>) -> UserInputQuestion {
     const AGENT: &str = "OpenCode";
     let permission = props
@@ -5254,7 +5254,7 @@ fn permission_question(props: &Value, dir: Option<&str>) -> UserInputQuestion {
             .and_then(Value::as_str)
     };
     match permission {
-        "bash" => crate::approval::command(
+        "shell" | "bash" => crate::approval::command(
             AGENT,
             &metadata("command").map_or_else(|| patterns.join(" && "), str::to_owned),
         ),
@@ -5379,7 +5379,7 @@ fn oc_tool_call(name: &str, input: &Value) -> ToolCall {
             .map(str::to_owned)
     };
     match name {
-        "bash" => ToolCall::Exec {
+        "shell" | "bash" => ToolCall::Exec {
             command: s(&["command"]).unwrap_or_default(),
             description: s(&["description"])
                 .map(|d| d.trim().to_owned())
@@ -6754,9 +6754,11 @@ fn is_edit_permission(permission: &str) -> bool {
 /// What a restricted mode has opencode ask before, besides file changes in
 /// supervised: commands, the network, and opencode's own server API, which
 /// 2.7.0 allows its Code Mode by default (`fetch("opencode:///api/...")`).
-/// Reaching outside the project (`external_directory`) and a repeated
-/// identical call (`doom_loop`) are opencode's own asks already.
-const ASKED_PERMISSIONS: [&str; 4] = ["bash", "webfetch", "websearch", "opencode_api"];
+/// 2.x asks for a command as `shell`; `bash` is the older name, kept so a
+/// server that still uses it asks too. Reaching outside the project
+/// (`external_directory`) and a repeated identical call (`doom_loop`) are
+/// opencode's own asks already.
+const ASKED_PERMISSIONS: [&str; 5] = ["shell", "bash", "webfetch", "websearch", "opencode_api"];
 
 /// Where the `plan` agent writes its plan: `.opencode/plans/` in a
 /// repository, opencode's data directory otherwise (a path relative to the
@@ -7373,10 +7375,10 @@ http.createServer((req, res) => {
                 config["mcp"]["servers"]["zeron"]["command"],
                 json!(["zeron", "mcp"])
             );
-            let asks_bash = config["permissions"].as_array().is_some_and(|rules| {
-                rules.contains(&json!({"action": "bash", "resource": "*", "effect": "ask"}))
+            let asks_shell = config["permissions"].as_array().is_some_and(|rules| {
+                rules.contains(&json!({"action": "shell", "resource": "*", "effect": "ask"}))
             });
-            assert_eq!(asks_bash, access == AccessMode::Supervised, "{config}");
+            assert_eq!(asks_shell, access == AccessMode::Supervised, "{config}");
         }
     }
 
@@ -7431,9 +7433,9 @@ http.createServer((req, res) => {
                 // Full access passes the run's config through untouched.
                 AccessMode::FullAccess => assert_eq!(config, json!({"model": "keep"})),
                 AccessMode::AutoAcceptEdits => {
-                    assert_eq!((asked("edit"), asked("bash")), (false, true))
+                    assert_eq!((asked("edit"), asked("shell")), (false, true))
                 }
-                AccessMode::Supervised => assert_eq!((asked("edit"), asked("bash")), (true, true)),
+                AccessMode::Supervised => assert_eq!((asked("edit"), asked("shell")), (true, true)),
                 AccessMode::Auto => unreachable!("OpenCode has no auto mode to offer"),
             }
         }

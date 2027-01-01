@@ -1551,6 +1551,18 @@ fn form_answers_key_by_field_with_multiselect_arrays() {
     );
 }
 
+/// 2.x names its command tool `shell`; it is a command like `bash`.
+#[test]
+fn shell_is_typed_as_a_command() {
+    assert_eq!(
+        oc_tool_call("shell", &json!({"command": "bun test"})),
+        ToolCall::Exec {
+            command: "bun test".into(),
+            description: None,
+        }
+    );
+}
+
 /// `bash` keeps the model's own description of the command (opencode's
 /// bash tool asks for one), when it is not blank.
 #[test]
@@ -2272,6 +2284,23 @@ fn permission_questions_name_what_is_asked() {
         question(json!({"action": "bash", "resources": ["git push"]}), None),
         "OpenCode wants to run `git push`. Allow it?"
     );
+    // 2.x: one resource per parsed command, and no `metadata.command`.
+    assert_eq!(
+        question(
+            json!({"action": "shell", "resources": ["cargo build", "git push"]}),
+            None,
+        ),
+        "OpenCode wants to run `cargo build && git push`. Allow it?"
+    );
+    // A command opencode could not parse comes whole, with its reason.
+    assert_eq!(
+        question(
+            json!({"action": "shell", "resources": ["eval \"$X\""],
+                   "metadata": {"reason": "dynamic command"}}),
+            None,
+        ),
+        "OpenCode wants to run `eval \"$X\"`. Allow it?"
+    );
     assert_eq!(
         question(
             json!({"action": "external_directory", "resources": ["/etc/*"],
@@ -2395,6 +2424,8 @@ fn access_config_asks_through_opencode_permission_rules() {
         supervised["permissions"],
         json!([
             rule("read", "*", "allow"),
+            rule("shell", "*", "ask"),
+            rule("shell", "*", "ask"),
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
             rule("websearch", "*", "ask"),
@@ -2419,6 +2450,8 @@ fn access_config_asks_through_opencode_permission_rules() {
     assert_eq!(
         edits["permissions"],
         json!([
+            rule("shell", "*", "ask"),
+            rule("shell", "*", "ask"),
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
             rule("websearch", "*", "ask"),
