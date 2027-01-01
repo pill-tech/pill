@@ -468,10 +468,11 @@ fn a_sandbox_job_for_another_thread_is_asked_unless_by_its_hive() {
     assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&under, "make", JobSandbox::default()))), "asked");
 }
 
-/// A thread whose role only reads never runs a sandbox job unasked: it
-/// would run commands and send its folder over the network.
+/// A thread whose role only reads runs unasked only a throwaway sandbox
+/// job of its own (a new sandbox destroyed once it ends, sending a folder
+/// it may send, nothing pulled back, no secret); one it keeps is asked.
 #[test]
-fn a_sandbox_job_of_a_thread_that_only_reads_is_asked() {
+fn a_sandbox_job_of_a_thread_that_only_reads_is_asked_unless_a_throwaway() {
     let mut w = World::new();
     heavy_provider(&mut w);
     let p = w.project("Web");
@@ -480,10 +481,11 @@ fn a_sandbox_job_of_a_thread_that_only_reads_is_asked() {
         r.reads_only = true;
     });
     let t = w.thread_in(&p, &reader, "Reads");
-    assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", JobSandbox::default()))), "asked");
-    // A folder it may send is no reason to skip the ask (B98).
+    assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", JobSandbox::default()))), "ran");
     let wider = JobSandbox { folder: Some("/srv/other".into()), ..JobSandbox::default() };
-    assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", wider))), "asked");
+    assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", wider))), "ran");
+    let kept = JobSandbox { keep: true, ..JobSandbox::default() };
+    assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", kept))), "asked");
 }
 
 /// A role's own approvals win over the workspace's, either way.

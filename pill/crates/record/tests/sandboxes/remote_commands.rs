@@ -12,6 +12,7 @@ use crate::common;
 
 use common::*;
 use pill_proto::command::*;
+use pill_proto::sandbox_jobs::JobPull;
 use pill_proto::*;
 use pill_record::{RecordStore as _, SqliteStore};
 
@@ -1916,9 +1917,9 @@ fn a_local_command_only_if_allowed_is_refused_where_it_would_be_asked() {
 }
 
 /// A sandbox job sent only if allowed runs where it runs unasked, and is
-/// refused where it would be asked, whether of the member (a sandbox kept, a
-/// thread that only reads) or of the project's Hive: neither is asked, and
-/// no Hive is told.
+/// refused where it would be asked, whether of the member (a sandbox kept, or
+/// files a thread that only reads would pull back) or of the project's Hive:
+/// neither is asked, and no Hive is told.
 #[test]
 fn a_sandbox_job_only_if_allowed_asks_neither_the_member_nor_hive() {
     let mut w = World::new();
@@ -1933,9 +1934,11 @@ fn a_sandbox_job_only_if_allowed_asks_neither_the_member_nor_hive() {
     let job = |thread: &ThreadId, sandbox: &JobSandbox| JobStart { sandbox: Some(sandbox.clone()), ..local(thread, "cargo test --locked") };
 
     runs(&mut w, &worker, &job(&worker, &plain));
+    runs(&mut w, &reads, &job(&reads, &plain));
 
     let kept = JobSandbox { keep: true, ..plain.clone() };
-    for (by, sandbox, hives) in [(&careful, &plain, true), (&worker, &kept, false), (&reads, &plain, false)] {
+    let pulls = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: None }), ..plain.clone() };
+    for (by, sandbox, hives) in [(&careful, &plain, true), (&worker, &kept, false), (&reads, &pulls, false)] {
         let job = job(by, sandbox);
         let why = skipped(&mut w, by, &job);
         // The premise: left out, it is asked, of whom and for what is said.

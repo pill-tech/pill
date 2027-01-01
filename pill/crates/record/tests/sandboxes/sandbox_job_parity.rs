@@ -681,7 +681,7 @@ fn a_job_is_refused_anothers_own_folder_to_send_where_it_names_it_or_only_reads(
             let child = at_home_as(&mut w, World::agent(&parent), role, Some(&folder));
             assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().folder.as_deref(), Some(folder.as_str()), "the premise");
             let own = format!("~/.pill/node/threads/{child}");
-            assert_eq!(tried(&mut w, &child, JobSandbox { upload: false, ..JobSandbox::default() }), let_through(role.is_some()), "{folder}, {role:?}: none sent");
+            assert_eq!(tried(&mut w, &child, JobSandbox { upload: false, ..JobSandbox::default() }), "ran", "{folder}, {role:?}: none sent");
             let member = w.member();
             // Its pull landing in the thread's own folder is held no more
             // than one that brings nothing back.
@@ -711,7 +711,7 @@ fn a_job_is_refused_anothers_own_folder_to_send_where_it_names_it_or_only_reads(
             }
             assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "refused, never asked");
             for named in [own.as_str(), "/srv/data/app"] {
-                assert_eq!(tried(&mut w, &child, JobSandbox { folder: Some(named.into()), ..JobSandbox::default() }), let_through(role.is_some()), "{folder}, {role:?}: {named} sent");
+                assert_eq!(tried(&mut w, &child, JobSandbox { folder: Some(named.into()), ..JobSandbox::default() }), "ran", "{folder}, {role:?}: {named} sent");
             }
         }
     }
@@ -778,13 +778,16 @@ fn only_a_reader_is_refused_an_unnamed_folder_of_anothers_where_its_machine_keep
         for sandbox in [here.clone(), pulls(None, None)] {
             assert_eq!(tried(&mut w, t, sandbox), unnamed, "{folder}, only reads: {only_reads}");
         }
-        assert_eq!(tried(&mut w, t, JobSandbox::default()), unnamed, "{folder}, only reads: {only_reads}, nothing brought back");
-        assert_eq!(tried(&mut w, t, JobSandbox { upload: false, ..JobSandbox::default() }), let_through(*only_reads), "{folder}, only reads: {only_reads}, nothing sent nor brought back");
+        // One that brings nothing back runs, for one that only reads too.
+        let sends_given = if *only_reads && *anothers { "refused" } else { "ran" };
+        assert_eq!(tried(&mut w, t, JobSandbox::default()), sends_given, "{folder}, only reads: {only_reads}, nothing brought back");
+        assert_eq!(tried(&mut w, t, JobSandbox { upload: false, ..JobSandbox::default() }), "ran", "{folder}, only reads: {only_reads}, nothing sent nor brought back");
         // Named, or sent whole, the folder it was given is no more its own.
         let sent = JobSandbox { folder: Some(folder.clone()), ..JobSandbox::default() };
-        for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(None, Some(folder)), pulls(Some(folder), None), sent.clone()] {
+        for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(None, Some(folder)), pulls(Some(folder), None)] {
             assert_eq!(tried(&mut w, t, sandbox), named, "{folder}, only reads: {only_reads}, named");
         }
+        assert_eq!(tried(&mut w, t, sent.clone()), if *anothers { "refused" } else { "ran" }, "{folder}, only reads: {only_reads}, named, nothing brought back");
         if *anothers {
             let said = tried_why(&mut w, t, sent);
             assert!(said.contains("nothing is sent from there") && said.contains("`sandbox.folder`") && said.contains("`upload: false`"), "{said}");
@@ -1465,8 +1468,9 @@ fn pulls(folder: Option<&str>, to: Option<&str>) -> JobSandbox {
     JobSandbox { folder: folder.map(str::to_owned), pull: Some(JobPull { paths: vec!["out".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() }
 }
 
-/// How a job nothing refuses comes out: one of a thread that only reads is
-/// always asked.
+/// How a job that pulls files back, and that nothing refuses, comes out: one
+/// of a thread that only reads is always asked. (Its throwaway job that
+/// pulls nothing back runs, as one of a thread that edits does.)
 fn let_through(only_reads: bool) -> &'static str {
     if only_reads { "asked" } else { "ran" }
 }
@@ -1633,7 +1637,8 @@ fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
         r.reads_only = true;
     });
     let reads = w.thread_in(&web, &reader, "Reads");
-    assert_eq!(why(&mut w, &reads, JobSandbox::default()), "read-only threads require approval for sandbox jobs");
+    assert_eq!(tried(&mut w, &reads, JobSandbox::default()), "ran", "a throwaway of its own");
+    assert_eq!(why(&mut w, &reads, pulls(None, None)), "a read-only thread runs unasked only its own sandbox job, in a new sandbox it does not keep, with no pull and no secrets");
     assert_eq!(why_asked(&w.ok(World::agent(&hive), in_sandbox(&reads, JobSandbox::default()))), "read-only threads require approval for sandbox jobs");
 
     assert_eq!(why(&mut w, &worker, JobSandbox { folder: Some("~/.codex".into()), ..JobSandbox::default() }), "uploading the requested folder is outside the folders this thread may send unasked");

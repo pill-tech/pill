@@ -14,6 +14,7 @@ mod job_place_guard;
 mod machine_reach_turn_started;
 mod queue_sandbox_jobs;
 mod queueing;
+mod readonly_sandbox_jobs;
 mod remote_commands;
 mod sandbox_ephemeral_upload_folder;
 mod sandbox_job_parity;

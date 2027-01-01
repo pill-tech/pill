@@ -5,8 +5,10 @@
 //! (the hub sends it again as its own, under the ask's id, and the record
 //! checks the yes and Hive once more). What is the member's stays his: a
 //! command on a machine, a sandbox already running or kept, a folder not
-//! the thread's own, supervised approvals, a reader, a Hive that only
-//! reads, a contact's conversation, a place kept from the work, another
+//! the thread's own, supervised approvals, a reader's job beyond a
+//! throwaway of its own (kept, reused, pulling files back or given a
+//! secret), any job a Hive that only reads would run for another thread,
+//! a contact's conversation, a place kept from the work, another
 //! project's Hive, and every setting but a job.
 //!
 //! Run with `cargo test -p pill-record --test hive hive_sandbox_jobs::`.
@@ -15,6 +17,7 @@ use crate::common;
 
 use common::*;
 use pill_proto::command::*;
+use pill_proto::sandbox_jobs::JobPull;
 use pill_proto::*;
 use pill_record::RecordStore;
 
@@ -40,6 +43,21 @@ fn running() -> JobSandbox {
 
 fn folder(f: &str) -> JobSandbox {
     JobSandbox { folder: Some(f.into()), ..JobSandbox::default() }
+}
+
+fn pulls() -> JobSandbox {
+    JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: None }), ..JobSandbox::default() }
+}
+
+/// A job in a new sandbox, destroyed once it ends, given a kept secret.
+fn with_secret(thread: &ThreadId) -> Command {
+    match in_sandbox(thread, JobSandbox::default()) {
+        Command::JobStart(mut job) => {
+            job.secrets.insert("API_TOKEN".into(), "api-token".into());
+            Command::JobStart(job)
+        }
+        _ => unreachable!(),
+    }
 }
 
 /// A project with its Hive, a worker Hive started, and a careful worker
@@ -220,7 +238,10 @@ fn hive_runs_a_new_sandbox_job_of_its_own_or_a_thread_under_it_unasked() {
 
 /// A worker's job in a new sandbox that it may not run itself (its own
 /// approvals ask first) is asked of its Hive. Kept, in a sandbox already
-/// running, on its machine, or from a reader: the member's, through Hive.
+/// running, on its machine: the member's, through Hive. A reader runs its
+/// own throwaway job (a new sandbox destroyed once it ends, nothing pulled
+/// back, no secret) unasked; anything more of a reader's, or any of a
+/// supervised reader's, is the member's, through Hive, never Hive's.
 #[test]
 fn only_a_workers_new_sandbox_job_is_asked_of_its_hive() {
     let mut w = World::new();
@@ -238,8 +259,22 @@ fn only_a_workers_new_sandbox_job_is_asked_of_its_hive() {
         r.reads_only = true;
     });
     let reads = w.thread_in(&p, &reader, "Reads");
-    assert_eq!(ask_of(&mut w, &reads, in_sandbox(&reads, JobSandbox::default())), MEMBER, "a reader's is the member's");
-    assert_eq!(ask_of(&mut w, &reads, on_machine(&reads)), MEMBER);
+    let before = asks(&w);
+    let job = created(&w.ok(World::agent(&reads), in_sandbox(&reads, JobSandbox::default())));
+    let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+    assert_eq!((row.by, &row.thread), (Some(World::agent(&reads)), &reads), "a reader's own throwaway job runs as its own");
+    assert_eq!(asks(&w), before, "nothing was asked");
+    for command in [in_sandbox(&reads, kept()), in_sandbox(&reads, running()), in_sandbox(&reads, pulls()), with_secret(&reads), on_machine(&reads)] {
+        assert_eq!(ask_of(&mut w, &reads, command.clone()), MEMBER, "a reader's is the member's: {command:?}");
+    }
+    // A reader whose approvals ask first: the member's, through Hive.
+    let watched = w.role("Watched reader", |r| {
+        r.scope = Scope::Project { project: p.clone() };
+        r.reads_only = true;
+        r.asks_first = Some(AsksFirst::Commands);
+    });
+    let watched = w.thread_in(&p, &watched, "Watched");
+    assert_eq!(ask_of(&mut w, &watched, in_sandbox(&watched, JobSandbox::default())), MEMBER);
     // Nor does Hive run a reader's unasked.
     assert_eq!(ask_of(&mut w, &hive, in_sandbox(&reads, JobSandbox::default())), OWN);
 }
@@ -367,7 +402,9 @@ fn supervised_approvals_leave_jobs_to_the_member() {
 }
 
 /// A Hive that may no longer decide jobs (made to only read) runs none
-/// unasked and is asked of none. A yes it gave before is not started: the
+/// unasked for another thread, nor one of its own beyond a throwaway (a
+/// new sandbox destroyed once it ends, nothing pulled back, no secret),
+/// and is asked of none. A yes it gave before is not started: the
 /// worker is told in its own words to ask again. An ask still open is not
 /// stranded: Hive's yes is refused telling it to answer no with a note,
 /// its no closes the ask, and the worker's new ask reaches the member.
@@ -381,7 +418,12 @@ fn a_hive_that_may_no_longer_decide_leaves_no_ask_stranded() {
     w.ok(World::agent(&hive), answer(&before, AnswerValue::Yes, ""));
     let role = w.project_role(&p, ProjectRole::Hive);
     set_role(&mut w, &role, Some(true), None);
-    assert_eq!(ask_of(&mut w, &hive, in_sandbox(&hive, JobSandbox::default())), OWN);
+    // Its own throwaway job, as any reader's, runs unasked; nothing more.
+    created(&w.ok(World::agent(&hive), in_sandbox(&hive, JobSandbox::default())));
+    for command in [in_sandbox(&careful, JobSandbox::default()), in_sandbox(&hive, kept()), in_sandbox(&hive, pulls()), with_secret(&hive)] {
+        assert_eq!(ask_of(&mut w, &hive, command.clone()), OWN, "{command:?}");
+    }
+    let made = w.store.all::<Job>().unwrap().len();
     // Said yes before: the hub's start is refused, and the worker told.
     let job = kept_job(&w, &before.id);
     let why = match hub_starts(&mut w, &before, job) {
@@ -393,7 +435,7 @@ fn a_hive_that_may_no_longer_decide_leaves_no_ask_stranded() {
     let line = words.lines().rfind(|l| l.contains("did not start")).unwrap_or_else(|| panic!("{words}"));
     assert!(line.contains("you asked Hive for") && line.contains("Hive can no longer decide this job; call `job_start` again and the member will be asked"), "{line}");
     assert!(!line.contains("this thread"), "Hive's words reached the worker: {line}");
-    assert!(w.store.all::<Job>().unwrap().is_empty());
+    assert_eq!(w.store.all::<Job>().unwrap().len(), made, "the yes given before started nothing");
     // Still open: Hive's yes is refused with what to do instead.
     match w.refused(World::agent(&hive), answer(&pending, AnswerValue::Yes, "")) {
         Rejected::NotAllowed { reason } => assert!(reason.contains("answer it `no` with a note"), "{reason}"),

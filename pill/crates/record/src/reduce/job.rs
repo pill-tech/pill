@@ -8,11 +8,13 @@
 //! command, and runs on his yes. A thread's own job in a new sandbox, that
 //! sends a folder it may send (any a task may name but a whole volume or a
 //! folder of logins, for a thread of the owner's; its own, for anyone),
-//! runs unasked when the
-//! thread may do as much itself (it reads and writes, and its approvals ask
-//! nothing first: [`sandbox_unasked_reason`]); a project's Hive runs such a job
-//! for a thread under it so too. A thread under a Hive that may asks Hive
-//! instead of the member for such a job (`setting::asks_member`).
+//! runs unasked when the thread may do as much itself (its approvals ask
+//! nothing first: [`sandbox_unasked_reason`]); one that only reads runs so
+//! only a throwaway job of its own, in a new sandbox destroyed once it ends,
+//! that pulls nothing back and is given no secret. A project's Hive that
+//! reads and writes runs such a job so too for a thread under it that does
+//! not only read. A thread under a Hive that may asks Hive instead of the
+//! member for such a job (`setting::asks_member`).
 //! `job.stop` is the member's, the thread's it runs for, or a thread's over
 //! that one that sees it (across no sealed wall). `hub.job_state` is the
 //! hub's word of what the node or the sandbox did.
@@ -291,8 +293,8 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         // row's says nothing of what is sent, and the machine refuses it,
         // before the job's command runs, where the thread does run in
         // another's. One that only reads is held to the row's, as its pull is
-        // below: its job is always asked of the member, for a pack its
-        // machine would then refuse.
+        // below: its job would run, or be asked of the member, for a pack
+        // its machine would then refuse.
         if sandbox.upload {
             match (sandbox.folder.as_deref(), works_in.as_deref()) {
                 (Some(folder), _) if lands_in_anothers(ctx, &thread, folder)? => return invalid(SENT_FROM_ANOTHERS),
@@ -991,22 +993,24 @@ fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTar
 /// Whether `caller`'s job in a sandbox runs without asking the member. It
 /// runs on no machine of his, but it runs commands and sends a folder over
 /// the network with the provider's key, so it runs unasked only when it
-/// does no more than the caller could do itself: neither the caller nor
-/// the thread it runs for is a contact's conversation, and neither only
-/// reads; the job makes a sandbox of its own and lets it be destroyed once
+/// does no more than the caller could do itself: neither the caller nor the
+/// thread it runs for is a contact's conversation; a Hive's job for another
+/// thread is for one that does not only read; a caller that only reads runs
+/// only its own job, in a new sandbox destroyed once it ends, that pulls
+/// nothing back and is given no secret (a leased one is among `secrets`
+/// too); the job makes a sandbox of its own and lets it be destroyed once
 /// it ends, or keeps it bounded (`ttl_s` of eight hours at most, on
 /// providers each known to end it then, or made by the hub for a screen it
-/// goes with, [`kept_unbounded`]: one kept with
-/// none runs on, and bills, until someone destroys it); or it runs in a
-/// sandbox a job kept that the caller owns ([`owns_kept_sandbox`]), never
-/// one of another thread's or project's; the folder it sends, and the one
-/// it brings files back to, are ones it may send
-/// ([`folder_sent_for_target`]); and the caller's approvals (its role's,
-/// else System > Approvals) ask nothing first ([`asks_nothing_first`]).
-/// The job is the caller's own, or, for a project's Hive, which decides
-/// such jobs for the threads under it, one of a thread under it (one it
-/// answers for, `check`). Anything else is asked, naming what the job
-/// would do.
+/// goes with, [`kept_unbounded`]: one kept with none runs on, and bills,
+/// until someone destroys it); or it runs in a sandbox a job kept that the
+/// caller owns ([`owns_kept_sandbox`]), never one of another thread's or
+/// project's; the folder it sends, and the one it brings files back to, are
+/// ones it may send ([`folder_sent_for_target`]); and the caller's
+/// approvals (its role's, else System > Approvals) ask nothing first
+/// ([`asks_nothing_first`]). The job is the caller's own, or, for a
+/// project's Hive, which decides such jobs for the threads under it, one of
+/// a thread under it (one it answers for, `check`). Anything else is asked,
+/// naming what the job would do.
 ///
 /// None where it runs unasked, else the first thing that holds it, for the
 /// thread that asks to read: one check for both, so what is said is what
@@ -1052,7 +1056,16 @@ pub(crate) fn sandbox_unasked_reason(ctx: &Ctx, caller: &Thread, a: &JobStart, s
     if !own && !is_hive(ctx, caller)? {
         return asked("starting a sandbox job for another thread requires approval");
     }
-    if super::ask::reads_only(ctx, &caller.id)? || (!own && super::ask::reads_only(ctx, &target.id)?) {
+    // A caller that only reads runs unasked no more than a throwaway of
+    // its own: its own job, in a new sandbox destroyed once it ends, that
+    // brings nothing back and is given no secret. A sandbox it keeps or
+    // reuses, files it pulls, or a secret it is given, are asked; so is a
+    // job it would run for another thread, even as a Hive.
+    if super::ask::reads_only(ctx, &caller.id)? {
+        if !own || !sandbox.destroys() || sandbox.pull.is_some() || !a.secrets.is_empty() {
+            return asked("a read-only thread runs unasked only its own sandbox job, in a new sandbox it does not keep, with no pull and no secrets");
+        }
+    } else if !own && super::ask::reads_only(ctx, &target.id)? {
         return asked("read-only threads require approval for sandbox jobs");
     }
     if !upload_unasked(ctx, caller, &target, sandbox)? {
@@ -4351,5 +4364,54 @@ mod tests {
         ] {
             assert_eq!(w.store.thread_sees(viewer, other).unwrap(), sees, "{viewer} sees {other}");
         }
+    }
+
+    /// A thread that only reads, at no folder, whose turn runs in a cloud
+    /// sandbox of its own: its throwaway job runs unasked, but a pull never
+    /// does, not even into that sandbox's workspace or its own folder in
+    /// Pill's state, where a thread that writes pulls unasked.
+    #[test]
+    fn a_reader_pulls_nothing_unasked_even_into_its_own_sandbox_workspace() {
+        use super::{pull_lands_unasked, sandbox_unasked};
+        use pill_proto::command::{JobStart, RoleCreate};
+        use pill_proto::sandbox_jobs::JobPull;
+
+        let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
+        let reader: RoleCreate = serde_json::from_value(serde_json::json!({ "scope": Scope::Workspace, "name": "Reader", "reads_only": true, "text": "" })).unwrap();
+        let applied = store.apply(&Envelope::new(String::from("r1"), Actor::Hub, Command::RoleCreate(reader)), 1_000).unwrap();
+        let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
+        let reader = RoleId::parse(&row.id).unwrap();
+        let pull_to = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["dist".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
+        let job = |sandbox: &JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false };
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.folder = None;
+                row.state = ThreadState::Running;
+                row.running_since = Some(1_000);
+                row.turn_in_sandbox = true;
+                row.turn_sandbox_provider = Some(SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap());
+                row.turn_sandbox_workspace = Some("/srv/custom-sbx/workspace".into());
+                ctx.put(&mut row).unwrap();
+                let writer: Thread = ctx.need(thread.as_str()).unwrap();
+                let own = format!("~/.pill/node/threads/{thread}/out");
+                let pulls = [pull_to(Some("/srv/custom-sbx/workspace/out")), pull_to(Some(own.as_str())), pull_to(None)];
+                for pull in &pulls {
+                    assert!(pull_lands_unasked(ctx, &writer, pull).unwrap(), "the premise: {pull:?} lands where it may write");
+                    assert!(sandbox_unasked(ctx, &writer, &job(pull), pull).unwrap(), "the premise: a writer's runs unasked: {pull:?}");
+                }
+                let mut row = writer.clone();
+                row.role = Some(reader.clone());
+                ctx.put(&mut row).unwrap();
+                let reads: Thread = ctx.need(thread.as_str()).unwrap();
+                assert!(crate::reduce::ask::reads_only(ctx, &reads.id).unwrap(), "the premise: it only reads");
+                let throwaway = JobSandbox::default();
+                assert!(sandbox_unasked(ctx, &reads, &job(&throwaway), &throwaway).unwrap(), "its throwaway job runs unasked");
+                for pull in &pulls {
+                    assert!(!sandbox_unasked(ctx, &reads, &job(pull), pull).unwrap(), "a reader's pull is asked: {pull:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }
