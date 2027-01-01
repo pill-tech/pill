@@ -1945,7 +1945,9 @@ function githubRepo(url) {
 // user, port, query or fragment, and is either a GitHub release of the
 // manifest's own upstream_repo or under a release address this integration
 // was audited with (OFFICIAL_DOWNLOADS: the vendor's own host, or a mirror's
-// GitHub releases), compared by origin and path, never by text prefix.
+// GitHub releases), compared by origin and path, never by text prefix. On
+// GitHub exactly a tag and a file follow that address: without the tag, its
+// provenance would be looked up on no release, and read as `none`.
 function downloadProblem(manifest, url) {
   let u;
   try {
@@ -1968,7 +1970,9 @@ function downloadProblem(manifest, url) {
   }
   for (const prefix of OFFICIAL_DOWNLOADS[manifest.id] ?? []) {
     const p = new URL(prefix);
-    if (u.origin === p.origin && u.pathname.startsWith(p.pathname)) return null;
+    if (u.origin !== p.origin || !u.pathname.startsWith(p.pathname)) continue;
+    if (p.origin !== 'https://github.com' || /^[^/]+\/[^/]+$/.test(u.pathname.slice(p.pathname.length))) return null;
+    other = `is not a tag and a file under ${prefix}`;
   }
   return other ?? "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
 }
@@ -6079,6 +6083,18 @@ async function selfTest() {
     ['a file of the mirror outside its releases', 'https://github.com/pill-tech/pill-browserskill/raw/main/bsk.zip'],
     ['the mirror over http', bskMirror.replace('https:', 'http:')],
   ]) ok(downloadProblem(bsk, url) !== null, `${what} is refused`);
+  const bskReleases = 'https://github.com/pill-tech/pill-browserskill/releases/download/';
+  const linkCli = { id: 'dev.pill.stripe-link', upstream_repo: 'https://github.com/stripe/link-cli' };
+  const linkReleases = 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%40';
+  ok(downloadProblem(linkCli, `${linkReleases}1.7.1/link-cli-linux-x64`) === null, 'a tag that holds a slash, under its audited address');
+  for (const [what, m, url] of [
+    ['a mirror file with no tag', bsk, `${bskReleases}bsk.zip`],
+    ['a mirror file with an empty tag', bsk, `${bskReleases}/bsk.zip`],
+    ['a mirror tag with no file', bsk, `${bskReleases}cli-v0.7.1-pill.1/`],
+    ['a mirror file a folder too deep', bsk, `${bskReleases}cli-v0.7.1-pill.1/x/bsk.zip`],
+    ["the mirror's release address alone", bsk, bskReleases],
+    ['a slashed tag with no version', linkCli, `${linkReleases}/link-cli-linux-x64`],
+  ]) ok(downloadProblem(m, url)?.startsWith('is not a tag and a file under '), `${what} is refused (${downloadProblem(m, url)})`);
   // The shipped manifest: Windows from the mirror (upstream's program there
   // needs the Visual C++ Redistributable), every other platform from upstream.
   const bskPath = join(ROOT, 'your-browser', 'pill-plugin.json');
@@ -7348,6 +7364,32 @@ async function selfTest() {
     ok(p.assets.map((a) => a.status).join() === 'sigstore_asset,sigstore_asset,none', `upstream's checksum signature never covers a mirror's file (${JSON.stringify(p.assets)})`);
     p = await look(mixed(), two({ mirror: () => no(500) }));
     ok(p.status === 'unknown' && p.assets.map((a) => a.status).join() === 'none,none,unknown', `an unread mirror leaves only its own file unknown (${JSON.stringify(p.assets)})`);
+    // Files on several releases: `held` is each one's file names, by
+    // `<repo>@<tag>`. Nothing is attested, so the release's own files decide.
+    const spread = (held, sidecar = () => no(500)) => async (url) => {
+      asked.push(url);
+      if (url.includes('/attestations/')) return no(404);
+      if (url.startsWith('https://github.com/')) return sidecar(url);
+      const from = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\?/.exec(url)?.[1];
+      return from ? yes(Object.entries(held).filter(([k]) => k.startsWith(`${from}@`)).map(([k, names]) => ({ tag_name: k.slice(from.length + 1), assets: names.map((name) => ({ name })) }))) : no(500);
+    };
+    const pair = (windows) => gh({ download_urls: { linux_x86_64: `${at}tool-linux.tar.gz`, windows_x86_64: windows }, sha256: { linux_x86_64: SHA, windows_x86_64: SHA2 } });
+    const signedWin = ['tool-win.zip', 'tool-win.zip.sigstore.json'];
+    p = await look(pair('https://github.com/m/tool-mirror/releases/download/v1.0.0/tool-win.zip'), spread({ 'o/tool@v1.0.0': ['tool-linux.tar.gz'], 'm/tool-mirror@v1.0.0': signedWin }));
+    ok(p.assets.map((a) => a.status).join() === 'none,sigstore_asset' && !p.errors.length, `the same tag in two repositories is two releases (${JSON.stringify(p)})`);
+    p = await look(pair('https://github.com/o/tool/releases/download/v1.0.1/tool-win.zip'), spread({ 'o/tool@v1.0.0': ['tool-linux.tar.gz'], 'o/tool@v1.0.1': signedWin }));
+    ok(p.assets.map((a) => a.status).join() === 'none,sigstore_asset' && on('windows_x86_64').tag === 'v1.0.1' && !p.errors.length, `two tags in one repository are two releases (${JSON.stringify(p)})`);
+    // A sidecar whose name says nothing is read from the release it is on.
+    asked = [];
+    p = await look(pair(`${mirrorAt}tool-win.zip`), spread({ 'o/tool@v1.0.0': ['tool-linux.tar.gz'], 'm/tool-mirror@v1.0.0-m.1': ['tool-win.zip', 'multiple.intoto.jsonl'] }, (url) => (url === `${mirrorAt}multiple.intoto.jsonl` ? jsonl(bundle(slsa, [SHA2]))() : no(404))));
+    ok(p.assets.map((a) => a.status).join() === 'none,sigstore_asset' && on('windows_x86_64').sidecars.join() === 'multiple.intoto.jsonl' && asked.filter((u) => u.startsWith('https://github.com/')).join() === `${mirrorAt}multiple.intoto.jsonl`, `a mirror's unnamed sidecar is read from the mirror's release (${JSON.stringify(p)})`);
+    // Upstream is not on GitHub: a mirror's file is looked up on the mirror,
+    // and one on the vendor's own host has no repository to ask.
+    const away = gh({ download_urls: { windows_x86_64: `${mirrorAt}tool-win.zip`, linux_x86_64: 'https://get.example.com/tool.tar.gz' }, sha256: { windows_x86_64: SHA2, linux_x86_64: SHA } });
+    away.manifest.upstream_repo = 'https://gitlab.com/o/tool';
+    asked = [];
+    p = await look(away, spread({ 'm/tool-mirror@v1.0.0-m.1': signedWin }));
+    ok(p.status === 'unknown' && p.assets.map((a) => a.status).join() === 'sigstore_asset,unknown' && p.errors.join() === 'linux_x86_64 is on get.example.com, with no GitHub repository to look it up in' && asked.length > 0 && asked.every((u) => u.startsWith('https://api.github.com/repos/m/tool-mirror/')), `a file with no GitHub repository is unknown, and never asked for (${JSON.stringify(p)} ${asked.join(' ')})`);
     const lab = vendor();
     lab.manifest.upstream_repo = 'https://gitlab.com/o/tool';
     ok((await look(lab, down)).status === 'not_applicable', 'a release outside GitHub has no GitHub attestations to ask for');

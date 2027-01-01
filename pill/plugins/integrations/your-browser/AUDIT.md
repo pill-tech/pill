@@ -1,6 +1,6 @@
 # Your Browser (BrowserSkill) — integration audit
 
-Audit record for the built-in `dev.pill.your-browser` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-14, and re-audited 2026-12-28 for `0.7.1` (see "What 0.7.1 changed") and for what keeps one profile out of another's sessions (see "Sessions across profiles"). With this integration, agents work inside the member's own logged-in Chrome or Edge through Tencent's BrowserSkill extension and its local helper `bsk`. It sits beside **Web Browser** (Agent Browser, the agent's own separate browser) on the Web shelf.
+Audit record for the built-in `dev.pill.your-browser` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-14, re-pinned on 2026-12-27 to Pill's static build for Windows (see "Windows: Pill's static build"), and re-audited 2026-12-28 for `0.7.1` (see "What 0.7.1 changed") and for what keeps one profile out of another's sessions (see "Sessions across profiles"). With this integration, agents work inside the member's own logged-in Chrome or Edge through Tencent's BrowserSkill extension and its local helper `bsk`. It sits beside **Web Browser** (Agent Browser, the agent's own separate browser) on the Web shelf.
 
 ## Upstream
 
@@ -40,7 +40,9 @@ Upstream's Windows program imports `VCRUNTIME140.dll` and the `api-ms-win-crt-*`
 - **Provenance:** the archive has a GitHub build attestation (SLSA provenance v1) naming that workflow and tag, and its SHA-256 matches the release's `SHA256SUMS.txt` and the digest GitHub reports.
 - **Not Authenticode-signed:** upstream's `bsk.exe` is signed by Tencent Technology (Shenzhen) Company Limited; a rebuild cannot carry that signature, and Pill's has none. The pinned SHA-256 and the attestation are what vouch for it.
 - **Run on Windows 11:** the build job runs `bsk.exe --version` and `--help` on `windows-latest`, and `0.7.1` has been run on no other Windows yet. `0.6.0`'s build, made the same way, was run on 2026-12-27 as a standard user on a PC without the Visual C++ runtime: Pill installed it, found Chrome and Edge, started its service and put the pairing link on that PC's clipboard. No extension was paired, so a call into a browser is still untried there. `bsk` will not start its service from inside a Windows job that forbids breakaway, which a Task Scheduler task runs in: Pill started that way cannot pair a browser.
+- **Kept as published:** the mirror's tag ruleset `30691849` is active on `cli-v*-pill.*` and blocks deleting, moving and force-pushing those tags, with no bypass. Since 2027-01-01 the mirror also publishes immutable releases, whose files and tag cannot change. `cli-v0.6.0-pill.1` and `cli-v0.7.1-pill.1` came out before that, so whoever can write to the mirror could still replace their files: the pinned SHA-256 is what refuses a changed download.
 - **Updating:** a new version needs a new build in the mirror first. Upstream's own Windows archive goes back in only once it imports no C runtime.
+- **Rebuilding the same version:** the node keeps each install in a folder named by `install.version` alone. If the program is already there, it links it again and does not compare it with the pinned SHA-256, which is checked only on download. So a `-pill.2` build pinned under the same `install.version` would reach new installs only. To replace a Windows build that has shipped, raise `install.version`, or first make the node check a kept install against the pin.
 
 ## What 0.7.1 changed
 
