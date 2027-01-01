@@ -326,7 +326,11 @@ pub fn assemble(html: &str, kit: u32, nonce: &str, hello: &str) -> String {
 /// a helper or an icon of kit 3's it reaches only as it runs
 /// (`pill.ui[name]`, `ICON[state]`) fails here, not there.
 fn boot(hello: &str, kit: u32) -> String {
-    BOOT.replace("%HELLO%", hello).replace("%KIT%", &kit.min(KIT).to_string()).replace("%ICONS%", &pill_proto::SIDEBAR_PAGE_ICONS.len().to_string())
+    let collections = serde_json::to_string(&crate::sidebar_page_bridge::allowed_record_collection_names()).unwrap_or_else(|_| "[]".into());
+    BOOT.replace("%HELLO%", hello)
+        .replace("%KIT%", &kit.min(KIT).to_string())
+        .replace("%ICONS%", &pill_proto::SIDEBAR_PAGE_ICONS.len().to_string())
+        .replace("%COLLECTIONS%", &collections)
 }
 
 /// The bootstrap, first in the frame (S3's `bootFrame`, shaped for a check):
@@ -348,9 +352,19 @@ fn boot(hello: &str, kit: u32) -> String {
 /// takes), and arguments the frame's port cannot clone (a function, a node
 /// anywhere else) are refused first, in `frame.ts`'s words (`takes plain
 /// data`): a call it would refuse is a rejection here too, so a page that
-/// leaves one unhandled is refused. Every `subscribe` throws `frame.ts`'s
-/// `TypeError` without a callback (`store.subscribe(key, cb)` takes one
-/// key's changes); `auth`, `contract`, `clipboard` and `badge` are all there.
+/// leaves one unhandled is refused. Each call looks only at the arguments
+/// `frame.ts` forwards (`pill.menu(items, cb)` sends `items` alone), and
+/// `pill.data` reads only the collections the app's host does (`viewHost.ts`
+/// `COLLECTIONS`, the hub's `ALLOWED_RECORD_COLLECTIONS`, written in as
+/// `%COLLECTIONS%`). Every `subscribe` throws `frame.ts`'s `TypeError`
+/// without a callback (`store.subscribe(key, cb)` takes one key's changes,
+/// `data.subscribe(collection, cb)` the empty query), and its arguments the
+/// port cannot clone throw as `frame.ts`'s `send` throws them. A `data` feed
+/// the app would refuse is told to its callback as the bridge tells it
+/// (`{ error: { code, message } }`, later), and one whose query is malformed
+/// (the bridge's own refusal, wrong in every app) fails the check too: a
+/// collection the host does not read is `bad_args` as well, and does not.
+/// `auth`, `contract`, `clipboard` and `badge` are all there.
 /// `client/app/test/sidebar-views-sdk-parity.test.mjs` runs this stub and
 /// the app's own frame and bridge on the same calls.
 /// Before any of the page runs it also marks `<html>` with the frame's
@@ -370,6 +384,7 @@ var ch=new MessageChannel(),port=ch.port1;
 var post=MessagePort.prototype.postMessage.bind(port);
 var make=doc.createElement.bind(doc);
 var send=function(m){try{post(m);}catch(e){}};
+var later=win.setTimeout.bind(win);
 var listen=function(on,type,fn,opts){on.addEventListener(type,fn,opts);};
 win.parent.postMessage({pill:"%HELLO%",t:"hello"},"*",[ch.port2]);
 var cut=function(v){var s;try{s=(v&&typeof v==="object"&&typeof v.message==="string")?((typeof v.name==="string"?v.name:"Error")+": "+v.message):Str(v);}catch(e){s="(an error that could not be read)";}return s.length>500?s.slice(0,500):s;};
@@ -510,7 +525,9 @@ var clone=typeof win.structuredClone==="function"?win.structuredClone.bind(win):
 var plain=function(e){var t;try{t=e&&typeof e==="object"&&typeof e.message==="string"?(typeof e.name==="string"?e.name:"Error")+": "+e.message:Str(e);}catch(x){t="(an error that could not be read)";}return t.length>200?t.slice(0,200)+"…":t;};
 var isStr=function(v,most){return typeof v==="string"&&v.length>0&&v.length<=(most||512);};
 var isObj=function(v){return !!v&&typeof v==="object"&&!isArr(v);};
-var checked=function(m,f){return function(){var a=from(arguments);return new Prom(function(ok){if(clone){try{clone(a);}catch(e){throw new Err("pill: "+m+" takes plain data ("+plain(e)+")");}}ok(f(a,function(what){var e=new Err("pill."+m+": expected "+what);define(e,"code",{__proto__:null,value:"bad_args",enumerable:true});throw e;}));});};};
+var badOf=function(m){return function(what){var e=new Err("pill."+m+": expected "+what);define(e,"code",{__proto__:null,value:"bad_args",enumerable:true});throw e;};};
+var checked=function(m,n,f){return function(){var a=from(arguments);if(a.length>n)a.length=n;return new Prom(function(ok){if(clone){try{clone(a);}catch(e){throw new Err("pill: "+m+" takes plain data ("+plain(e)+")");}}ok(f(a,badOf(m)));});};};
+var refused=function(m,f){var bad=badOf(m),wrong=false;try{f(function(what){wrong=true;bad(what);});return null;}catch(e){return {code:Str(e&&typeof e.code==="string"?e.code:"failed"),message:Str(e&&e.message),wrong:wrong};}};
 var objOr=function(v,bad){return v===undefined?{}:isObj(v)?v:bad("an object");};
 var str=function(v,what,most,bad){return isStr(v,most)?v:bad(what);};
 var only=function(o,allowed,what,bad){keys(o).forEach(function(k){if(allowed.indexOf(k)<0)bad(what+" with only "+allowed.map(function(x){return "`"+x+"`";}).join(", ")+" (not `"+k+"`)");});};
@@ -533,53 +550,54 @@ var i=input===undefined||input===null?{}:isObj(input)?input:null;if(!i)return fa
 var opts=o===undefined?{}:isObj(o)?o:null;if(!opts||keys(opts).some(function(k){return k!=="key"&&k!=="expectedRev";}))return false;
 var key=opts.key===undefined?undefined:token(opts.key),rev=opts.expectedRev===undefined?undefined:token(opts.expectedRev);if(key===null||rev===null)return false;
 return op!=="list"?key!==undefined&&rev!==undefined:key===undefined&&rev===undefined;};
-var follow=function(m,cb){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");return function(){};};
-var toast=checked("toast",function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
+var follow=function(m,a,cb,why){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");if(clone)clone(a);var on=true;if(why){if(why.wrong)send({t:"error",kind:"rejection",message:cut(new Err(why.message))});later(function(){if(on)cb({error:{code:why.code,message:why.message}});},0);}return function(){on=false;};};
+var COLLECTIONS=%COLLECTIONS%;
+var dataOf=function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);if(COLLECTIONS.indexOf(a[0])<0){var e=new Err("pill.data reads "+COLLECTIONS.join(", "));define(e,"code",{__proto__:null,value:"bad_args",enumerable:true});throw e;}};
+var toast=checked("toast",2,function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
 var Elem=typeof win.Element==="function"?win.Element:null,boxOf=Elem&&Elem.prototype.getBoundingClientRect;
 var anchored=function(given){if(KIT<3||!Elem||!boxOf||!given||typeof given!=="object"||isArr(given))return given;var {anchor,...rest}=given;if(!(anchor instanceof Elem))return given;var r=rapply(boxOf,anchor,[]);return r.width>0&&r.height>0?{...rest,anchor:{x:r.left,y:r.top,w:r.width,h:r.height}}:rest;};
-var menu=checked("menu",function(a,bad){var given=a[0];if(isObj(given)){only(given,["items","anchor"],"{ items }",bad);given=given.items;}
+var menu=checked("menu",1,function(a,bad){var given=a[0];if(isObj(given)){only(given,["items","anchor"],"{ items }",bad);given=given.items;}
 if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu items");var some=false;given.forEach(function(it){if(KIT>=3&&it==="-")return;var i=isObj(it)?it:bad("menu items as { id, label }");str(i.id,"a menu item id",80,bad);str(i.label,"a menu item label",80,bad);some=true;});if(!some)bad("a menu with an item to choose");return null;});
 var datasetOf=function(a,bad){return {name:str(a[0],"an action name",128,bad),state:"never-ran"};};
-var dataFeed=checked("data.subscribe",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return null;});
 var pill=freeze({kit:KIT,
 ready:function(){if(readied)return;readied=true;send({t:"ready"});},
 dirty:function(){},saved:function(){},
-call:checked("call",function(a,bad){var t=str(a[0],"a tool name",64,bad);if(!/^[a-z][a-z0-9_.]*$/.test(t))bad("a tool name (letters, digits, `_` and `.`)");objOr(none(a[1])?{}:a[1],bad);return null;}),
-data:freeze({list:checked("data.list",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return [];}),
-subscribe:function(collection,q,cb){var stop=follow("data",cb);dataFeed(collection,q);return stop;}}),
-files:freeze({list:checked("files.list",function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return [];}),
-read:checked("files.read",function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return null;}),
-pick:checked("files.pick",function(a,bad){var o=objOr(none(a[0])?{}:a[0],bad);only(o,["accept","multiple"],"options",bad);if(o.accept!==undefined&&!(isArr(o.accept)&&o.accept.every(function(x){return isStr(x,128);})))bad("`accept` as a list of types");return [];})}),
-actions:freeze({cached:checked("actions.cached",datasetOf),
-run:checked("actions.run",function(a,bad){datasetOf(a,bad);objOr(none(a[1])?{}:a[1],bad);return {state:"ran",data:null,ms:0};}),
-subscribe:function(name,cb){return follow("actions",cb);}}),
-store:freeze({get:checked("store.get",function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return {key:key,value:null,entry_rev:0,rev:0};}),
-set:checked("store.set",function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(none(a[2])?{}:a[2],bad);only(o,["expectedRev","scope"],"options",bad);if(o.expectedRev!==undefined&&!(typeof o.expectedRev==="number"&&Num.isInteger(o.expectedRev)&&o.expectedRev>=0))bad("`expectedRev` as a revision number");var scope=scopeOf(o,bad);return {kind:"sidebar_page_store",page:"spg_smoke",key:key,entry_rev:1,scope:scope||"page"};}),
-"delete":checked("store.delete",function(a,bad){str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return null;}),
-subscribe:function(a,b){return follow("store",typeof a==="string"&&a.length>0&&typeof b==="function"?b:a);}}),
-auth:freeze({status:checked("auth.status",function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
-connect:checked("auth.connect",function(a,bad){var p=provider(a[0],bad);var o=none(a[1])?{}:a[1];if(!isObj(o))bad("{ kind, scope?, label?, loginUrl?, hint? }");only(o,["kind","scope","label","loginUrl","hint"],"options",bad);
+call:checked("call",2,function(a,bad){var t=str(a[0],"a tool name",64,bad);if(!/^[a-z][a-z0-9_.]*$/.test(t))bad("a tool name (letters, digits, `_` and `.`)");objOr(none(a[1])?{}:a[1],bad);return null;}),
+data:freeze({list:checked("data.list",2,function(a,bad){dataOf(a,bad);return [];}),
+subscribe:function(collection,q,cb){var a=[collection,typeof q==="function"||none(q)?{}:q];return follow("data",a,typeof q==="function"?q:cb,refused("data.subscribe",function(bad){dataOf(a,bad);}));}}),
+files:freeze({list:checked("files.list",2,function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return [];}),
+read:checked("files.read",2,function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return null;}),
+pick:checked("files.pick",1,function(a,bad){var o=objOr(none(a[0])?{}:a[0],bad);only(o,["accept","multiple"],"options",bad);if(o.accept!==undefined&&!(isArr(o.accept)&&o.accept.every(function(x){return isStr(x,128);})))bad("`accept` as a list of types");return [];})}),
+actions:freeze({cached:checked("actions.cached",1,datasetOf),
+run:checked("actions.run",2,function(a,bad){datasetOf(a,bad);objOr(none(a[1])?{}:a[1],bad);return {state:"ran",data:null,ms:0};}),
+subscribe:function(name,cb){return follow("actions",[name],cb);}}),
+store:freeze({get:checked("store.get",2,function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return {key:key,value:null,entry_rev:0,rev:0};}),
+set:checked("store.set",3,function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(none(a[2])?{}:a[2],bad);only(o,["expectedRev","scope"],"options",bad);if(o.expectedRev!==undefined&&!(typeof o.expectedRev==="number"&&Num.isInteger(o.expectedRev)&&o.expectedRev>=0))bad("`expectedRev` as a revision number");var scope=scopeOf(o,bad);return {kind:"sidebar_page_store",page:"spg_smoke",key:key,entry_rev:1,scope:scope||"page"};}),
+"delete":checked("store.delete",2,function(a,bad){str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return null;}),
+subscribe:function(a,b,c){var keyed=typeof a==="string"&&a.length>0&&typeof b==="function";return follow("store",keyed?(c===undefined?[]:[c]):(b===undefined?[]:[b]),keyed?b:a);}}),
+auth:freeze({status:checked("auth.status",2,function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
+connect:checked("auth.connect",2,function(a,bad){var p=provider(a[0],bad);var o=none(a[1])?{}:a[1];if(!isObj(o))bad("{ kind, scope?, label?, loginUrl?, hint? }");only(o,["kind","scope","label","loginUrl","hint"],"options",bad);
 if(AUTH_KINDS.indexOf(o.kind)<0)bad("`kind` as \"api_key\", \"bearer\", \"oauth\" or \"cookies\"");var scope=authScope(o,bad);
 if(o.label!==undefined)str(o.label,"`label` as 1 to 60 characters",60,bad);if(o.loginUrl!==undefined)https(o.loginUrl,bad);if(o.hint!==undefined)str(o.hint,"`hint` as 1 to 200 characters",200,bad);return status(p,scope);}),
-disconnect:checked("auth.disconnect",function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
-subscribe:function(p,opts,cb){return follow("auth",typeof opts==="function"?opts:cb);}}),
+disconnect:checked("auth.disconnect",2,function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
+subscribe:function(p,opts,cb){return typeof opts==="function"?follow("auth",[p],opts):follow("auth",opts===undefined?[p]:[p,opts],cb);}}),
 contract:freeze({call:function(slot,op,input,opts){return Prom.resolve(freeze(contractOk(slot,op,input,opts)?{ok:false,code:"unavailable"}:{ok:false,code:"invalid"}));},
-subscribe:function(slot,listener){if(typeof listener!=="function")throw new TypeErr("pill: contract.subscribe needs a callback");return function(){};}}),
-"export":freeze({csv:checked("export.csv",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ filename, rows }");only(o,["filename","rows"],"{ filename, rows }",bad);str(o.filename,"a filename",200,bad);if(!csvRows(o.rows))bad("`rows` as a list of at most 200000 lists, or of objects naming their columns");return null;})}),
-clipboard:freeze({write:checked("clipboard.write",function(a,bad){var t=a[0];if(!(typeof t==="string"&&t.length>0&&t.length<=262144&&utf8(t)<=262144))bad("text of 1 byte to 256 KiB");return true;})}),
+subscribe:function(slot,listener){if(typeof listener!=="function")throw new TypeErr("pill: contract.subscribe needs a callback");return follow("contract",[slot],listener);}}),
+"export":freeze({csv:checked("export.csv",1,function(a,bad){var o=isObj(a[0])?a[0]:bad("{ filename, rows }");only(o,["filename","rows"],"{ filename, rows }",bad);str(o.filename,"a filename",200,bad);if(!csvRows(o.rows))bad("`rows` as a list of at most 200000 lists, or of objects naming their columns");return null;})}),
+clipboard:freeze({write:checked("clipboard.write",1,function(a,bad){var t=a[0];if(!(typeof t==="string"&&t.length>0&&t.length<=262144&&utf8(t)<=262144))bad("text of 1 byte to 256 KiB");return true;})}),
 route:freeze({get:gives(function(){return {};}),
-set:checked("route.set",function(a,bad){var p=isObj(a[0])?a[0]:bad("route params as an object");var names=keys(p);if(names.length>32)bad("at most 32 route keys (not "+names.length+")");names.forEach(function(k){var v=p[k];if(!/^[A-Za-z0-9_-]{1,40}$/.test(k))bad("route keys of letters, digits, `_` and `-`");if(typeof v!=="string"&&typeof v!=="number"&&typeof v!=="boolean")bad("route values as strings");});return null;}),
-subscribe:function(cb){return follow("route",cb);}}),
-open:checked("open",function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);if(t.kind==="url"){linkUrl(t.id,bad);bad("a tap or a key press in the View behind each web page it opens");}str(t.id,"an id",200,bad);return null;}),
+set:checked("route.set",1,function(a,bad){var p=isObj(a[0])?a[0]:bad("route params as an object");var names=keys(p);if(names.length>32)bad("at most 32 route keys (not "+names.length+")");names.forEach(function(k){var v=p[k];if(!/^[A-Za-z0-9_-]{1,40}$/.test(k))bad("route keys of letters, digits, `_` and `-`");if(typeof v!=="string"&&typeof v!=="number"&&typeof v!=="boolean")bad("route values as strings");});return null;}),
+subscribe:function(cb){return follow("route",[],cb);}}),
+open:checked("open",1,function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);if(t.kind==="url"){linkUrl(t.id,bad);bad("a tap or a key press in the View behind each web page it opens");}str(t.id,"an id",200,bad);return null;}),
 menu:function(items){return menu(anchored(items));},
-confirm:checked("confirm",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
-select:checked("select",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
+confirm:checked("confirm",1,function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
+select:checked("select",1,function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
 toast:function(message,action){return action===undefined?toast(Str(message)):toast(Str(message),action);},
-badge:freeze({set:checked("badge.set",function(a,bad){var o=isObj(a[0])?a[0]:bad("a badge as { count?, tone?, icon?, label? }");only(o,["count","tone","icon","label"],"a badge",bad);
+badge:freeze({set:checked("badge.set",1,function(a,bad){var o=isObj(a[0])?a[0]:bad("a badge as { count?, tone?, icon?, label? }");only(o,["count","tone","icon","label"],"a badge",bad);
 if(o.count!==undefined&&!(typeof o.count==="number"&&Num.isInteger(o.count)&&o.count>=0&&o.count<=999999))bad("`count` as a whole number from 0 to 999999");if(o.tone!==undefined&&o.tone!=="attention"&&o.tone!=="neutral")bad("`tone` as \"attention\" or \"neutral\"");
 if(o.icon!==undefined){if(o.tone==="neutral")bad("no `icon` in a neutral badge");str(o.icon,"`icon` as one of pill.icons",40,bad);if(ROW.indexOf(o.icon)<0)bad("`icon` as one of the "+ROW.length+" sidebar icons ("+ROW.join(", ")+")");}if(o.label!==undefined)str(o.label,"`label` as 1 to 80 characters",80,bad);return null;}),
-clear:checked("badge.clear",function(a,bad){return null;})}),
-discuss:checked("discuss",function(a,bad){var words=function(v,what,most,bad){str(v,what,most,bad);if(!String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"").trim())bad(what);};var o=isObj(a[0])?a[0]:bad("a brief as { title, subject?, kind?, facts?, instruction?, prompt?, context? }");only(o,["title","subject","kind","facts","instruction","prompt","context"],"a brief",bad);
+clear:checked("badge.clear",0,function(a,bad){return null;})}),
+discuss:checked("discuss",1,function(a,bad){var words=function(v,what,most,bad){str(v,what,most,bad);if(!String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"").trim())bad(what);};var o=isObj(a[0])?a[0]:bad("a brief as { title, subject?, kind?, facts?, instruction?, prompt?, context? }");only(o,["title","subject","kind","facts","instruction","prompt","context"],"a brief",bad);
 words(o.title,"`title` as 1 to 120 characters",120,bad);if(o.subject!==undefined)words(o.subject,"`subject` as 1 to 120 characters",120,bad);if(o.kind!==undefined)words(o.kind,"`kind` as 1 to 40 characters",40,bad);
 if(o.facts!==undefined){if(!(isArr(o.facts)&&o.facts.length<=12))bad("`facts` as at most 12 [label, value] pairs");o.facts.forEach(function(p){if(!(isArr(p)&&p.length===2))bad("each fact as a [label, value] pair");words(p[0],"fact labels and values of 1 to 160 characters",160,bad);words(p[1],"fact labels and values of 1 to 160 characters",160,bad);});}
 if(o.instruction!==undefined)words(o.instruction,"`instruction` as 1 to 1000 characters",1000,bad);if(o.prompt!==undefined)words(o.prompt,"`prompt` as 1 to 200 characters",200,bad);if(o.context!==undefined)words(o.context,"`context` as 1 to 8000 characters",8000,bad);return null;}),
@@ -1964,7 +1982,7 @@ mod tests {
         assert!(newer.starts_with("<!doctype html><html lang=\"en\" data-kit=\"3\" data-mode=\"light\"><head>"), "{newer}");
         assert!(BOOT.contains("var pill=freeze({kit:KIT,") && doc.contains("var KIT=2;") && newer.contains("var KIT=3;"));
         for doc in [&doc, &newer] {
-            assert!(!doc.contains("%KIT%") && !doc.contains("%ICONS%") && !doc.contains("%HELLO%"));
+            assert!(!doc.contains("%KIT%") && !doc.contains("%ICONS%") && !doc.contains("%HELLO%") && !doc.contains("%COLLECTIONS%"));
         }
     }
 
@@ -2021,6 +2039,34 @@ mod tests {
         assert!(types.contains(&format!("export const KIT_VERSION = {KIT};")), "the kit version is S3's");
     }
 
+    /// How many arguments `frame.ts` forwards for `call`: the most its
+    /// `call("<call>", [...])` array (or either of a ternary's) holds.
+    fn forwarded(frame: &str, call: &str) -> usize {
+        let open = format!("call(\"{call}\", ");
+        let from = frame.find(&open).unwrap_or_else(|| panic!("frame.ts calls {call}")) + open.len();
+        let line = &frame[from..from + frame[from..].find('\n').unwrap()];
+        let mut most = 0;
+        let (mut depth, mut count, mut inside) = (0usize, 0usize, false);
+        for c in line.chars() {
+            match c {
+                '[' if depth == 0 => (depth, count, inside) = (1, 0, false),
+                '[' | '(' | '{' => depth += 1,
+                ']' if depth == 1 => {
+                    most = most.max(count + usize::from(inside));
+                    depth = 0;
+                }
+                ']' | ')' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 1 => {
+                    count += 1;
+                    inside = false;
+                }
+                c if depth == 1 && !c.is_whitespace() => inside = true,
+                _ => {}
+            }
+        }
+        most
+    }
+
     /// The stub's `window.pill` is S3's whole SDK, checked as S3 checks it:
     /// every call the bridge answers (`types.ts` `CALLS`) is a checked call
     /// here, every feed (`FEEDS`) throws `frame.ts`'s own `TypeError`
@@ -2047,11 +2093,16 @@ mod tests {
                 // itself), and a route read checks nothing.
                 "contract.call" => assert!(BOOT.contains("contract:freeze({call:function(slot,op,input,opts){return Prom.resolve(freeze(contractOk(slot,op,input,opts)?{ok:false,code:\"unavailable\"}:{ok:false,code:\"invalid\"}));}")),
                 "route.get" => assert!(BOOT.contains("route:freeze({get:gives(function(){return {};})")),
-                "toast" => assert!(BOOT.contains("var toast=checked(\"toast\",")),
-                "actions.cached" => assert!(BOOT.contains("cached:checked(\"actions.cached\",datasetOf)")),
-                call => assert!(BOOT.contains(&format!("checked(\"{call}\",function(a,bad){{")), "the stub checks {call}"),
+                "toast" => assert!(BOOT.contains("var toast=checked(\"toast\",2,")),
+                "actions.cached" => assert!(BOOT.contains("cached:checked(\"actions.cached\",1,datasetOf)")),
+                call => {
+                    // Looking at what `frame.ts` forwards alone: its arity.
+                    let n = forwarded(&frame, call);
+                    assert!(BOOT.contains(&format!("checked(\"{call}\",{n},function(a,bad){{")), "the stub checks {call}'s {n} arguments");
+                }
             }
         }
+        assert!(BOOT.contains("var checked=function(m,n,f){return function(){var a=from(arguments);if(a.length>n)a.length=n;"));
         // The bridge's refusal, as the frame hears it: `pill.<call>: expected
         // <what>`, its code `bad_args`.
         assert!(bridge.contains("throw new Refusal(\"bad_args\", `expected ${what}`)") && bridge.contains("message: `pill.${m}: ${err.message}`"));
@@ -2062,17 +2113,27 @@ mod tests {
         assert!(BOOT.contains("var clone=typeof win.structuredClone===\"function\"?win.structuredClone.bind(win):null;"));
         // Feeds: `frame.ts`'s own throw, for each of them.
         assert!(frame.contains("if (typeof cb !== \"function\") throw new TypeErr(`pill: ${m}.subscribe needs a callback`);"));
-        assert!(BOOT.contains("var follow=function(m,cb){if(typeof cb!==\"function\")throw new TypeErr(\"pill: \"+m+\".subscribe needs a callback\");return function(){};};"));
+        assert!(BOOT.contains("var follow=function(m,a,cb,why){if(typeof cb!==\"function\")throw new TypeErr(\"pill: \"+m+\".subscribe needs a callback\");if(clone)clone(a);"));
+        // What the port cannot clone of a feed's arguments throws as `send` does.
+        assert!(frame.contains("feeds.set(id, cb as (v: unknown) => void);\n    send({ t: \"sub\", id, m, a });"));
         assert!(frame.contains("throw new TypeErr(\"pill: contract.subscribe needs a callback\")") && BOOT.contains("throw new TypeErr(\"pill: contract.subscribe needs a callback\")"));
         for feed in list("FEEDS") {
             assert!(bridge.contains(&format!("case \"{feed}\"")), "bridge.ts follows {feed}");
-            if feed != "contract" {
-                assert!(BOOT.contains(&format!("follow(\"{feed}\",")), "the stub's {feed}.subscribe checks its callback");
-            }
+            assert!(BOOT.contains(&format!("follow(\"{feed}\",")), "the stub's {feed}.subscribe checks its callback and arguments");
         }
+        // `pill.data` reads the app host's collections alone: a list
+        // rejects, a feed is told, in `viewHost.ts`'s words and by its code.
+        let host = std::fs::read_to_string(at.join("../views/viewHost.ts")).unwrap();
+        assert!(host.contains("if (!COLLECTIONS.includes(collection)) throw new QueryRefused(`pill.data reads ${COLLECTIONS.join(\", \")}`);"));
+        assert!(host.contains("class QueryRefused extends Error {\n  readonly code = \"bad_args\";\n}"));
+        assert!(BOOT.contains("if(COLLECTIONS.indexOf(a[0])<0){var e=new Err(\"pill.data reads \"+COLLECTIONS.join(\", \"));define(e,\"code\",{__proto__:null,value:\"bad_args\",enumerable:true});throw e;}"));
+        // Only what the bridge itself refuses of a feed fails the check.
+        assert!(BOOT.contains("f(function(what){wrong=true;bad(what);});return null;") && BOOT.contains("if(why.wrong)send("));
+        assert!(boot("ab", KIT).contains(&format!("var COLLECTIONS={};", serde_json::to_string(&crate::sidebar_page_bridge::allowed_record_collection_names()).unwrap())));
         // The forgiving forms, as both take them.
         for (ts, boot) in [
-            ("if (typeof a === \"string\" && a.length > 0 && typeof b === \"function\") {", "follow(\"store\",typeof a===\"string\"&&a.length>0&&typeof b===\"function\"?b:a)"),
+            ("if (typeof a === \"string\" && a.length > 0 && typeof b === \"function\") {", "var keyed=typeof a===\"string\"&&a.length>0&&typeof b===\"function\";"),
+            ("typeof query === \"function\" ? follow(\"data\", [collection, {}], query)", "var a=[collection,typeof q===\"function\"||none(q)?{}:q];return follow(\"data\",a,typeof q===\"function\"?q:cb,"),
             ("only(a[0], [\"items\", \"anchor\"], \"{ items }\")", "only(given,[\"items\",\"anchor\"],\"{ items }\",bad)"),
             ("const label = o.confirm === undefined ? o.confirmLabel : o.confirm;", "var label=o.confirm===undefined?o.confirmLabel:o.confirm;"),
         ] {
@@ -2080,7 +2141,7 @@ mod tests {
             assert!(BOOT.contains(boot), "the stub does not say: {boot}");
         }
         assert!(frame.contains("clipboard: freeze({ write: (text: unknown) => call(\"clipboard.write\", [text]) })"));
-        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",", "subscribe:function(p,opts,cb){return follow(\"auth\",typeof opts===\"function\"?opts:cb);}"] {
+        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",0,", "subscribe:function(p,opts,cb){return typeof opts===\"function\"?follow(\"auth\",[p],opts):follow(\"auth\",opts===undefined?[p]:[p,opts],cb);}"] {
             assert!(BOOT.contains(surface), "{surface}");
         }
         // A rule between a menu's groups is kit 3's, and is no item.

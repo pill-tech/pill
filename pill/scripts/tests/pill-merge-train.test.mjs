@@ -6467,8 +6467,10 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "rust: tests pill-hub (--test oauth_broker_cli)",
     "rust: reads pill-hub (--test channels --test nodes)",
   ]);
-  // A reader gone from the tree reads nothing (viewHost.ts's reader, sidebar_page_bridge.rs, is not in it here).
-  assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard"]);
+  // A reader gone from the tree reads nothing (catalog.ts's reader, integrations/tests/catalog.rs, is not in it here).
+  assert.deepEqual(names(["pill/client/app/src/settings/integrations/catalog.ts"]).filter((n) => n.startsWith("rust:")), []);
+  // viewHost.ts: its reader in the tree alone (sidebar_page_smoke.rs; sidebar_page_bridge.rs and sidebar_pages.rs are not in it here).
+  assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard", "rust: reads pill-hub (--lib sidebar_page_smoke::)"]);
   // Not a runtime read: the app's other files plan no Rust.
   assert.deepEqual(names(["pill/client/app/src/main.ts"]), ["pill/client/app: build"]);
 });

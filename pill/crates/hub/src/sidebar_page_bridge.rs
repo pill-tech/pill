@@ -630,6 +630,12 @@ fn row_collection_name(collection: &RowCollection) -> String {
     serde_json::to_value(collection).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
+/// [`ALLOWED_RECORD_COLLECTIONS`] by name, in order: what `pill.data` reads
+/// (the publish smoke check's stub refuses any other, as the app does).
+pub(crate) fn allowed_record_collection_names() -> Vec<String> {
+    ALLOWED_RECORD_COLLECTIONS.iter().map(row_collection_name).collect()
+}
+
 /// [`ALLOWED_RECORD_COLLECTIONS`] as the guide and a refusal say them:
 /// each name in backticks, in order, comma-separated.
 pub(crate) fn allowed_record_collections_said() -> String {

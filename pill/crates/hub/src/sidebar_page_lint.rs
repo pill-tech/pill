@@ -108,13 +108,13 @@ pub fn fix_of(rule: &str, kit: u32) -> &'static str {
         "position-fixed" => "no `position: fixed`: put actions in `.u-actionbar`, which the host keeps above the keyboard and safe areas",
         "viewport-height" => "no `100vh`: the page is one scroll container the host sizes",
         "inline-handler" => "no inline `on…=` handlers or `javascript:` URLs: add listeners in your page's <script>",
-        "eval" => "no `eval` or `new Function`: the page's CSP refuses them",
+        "eval" => "no `eval`, `new Function` or string timers (`setTimeout(\"…\")`): the page's CSP refuses them",
         "external-url" => "no external URLs, refreshes or `location` moves: inline assets as `data:` URIs, read data through `pill.call`, `pill.data` or `pill.actions`, and open Pill with `pill.open`. An `open(…)` that is not Pill's reads as the browser's: if the page has an `open` or a `pill` of its own, give it another name",
         "empty" => "send the whole page: one pre-bundled `index.html`",
         "size" => "a page's bundle holds at most 2 MiB: inline less, or read data through a dataset",
         "script-src" => "no `<script src>` or SVG `<script href>`: inline every script in the page",
         "stylesheet-link" => "no `<link rel=\"stylesheet\">`: the kit is loaded for you; put the page's own styles in a `<style>`",
-        "embed" => "no `<iframe>`, `<frame>`, `<object>` or `<embed>`: a page is one document",
+        "embed" => "no `<iframe>`, `<frame>`, `<object>`, `<embed>`, `<fencedframe>` or `<base>`: a page is one document",
         "icon" if kit >= 3 => "a `<pill-icon>` names one of the kit's icons (`icons` and `kit_icons` in `sidebar_page_guide`)",
         "icon" => "a `<pill-icon>` names one of the page icons (`sidebar_page_guide`)",
         "clipboard-api" => "no `navigator.clipboard`: the View's frame has an opaque origin, so the browser refuses `writeText` and `readText`; copy with `pill.clipboard.write(text)`",
@@ -281,6 +281,9 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
         found.at("size", 0, &format!("{} bytes", html.len()));
     } else {
         let regions = regions(html);
+        if !regions.iter().any(|region| has_content(region, html)) {
+            found.at("empty", 0, &html.trim().chars().take(120).collect::<String>());
+        }
         // Scripts share one global scope: a `pill` of the page's own in any
         // of them may be what another calls.
         let own = regions.iter().any(|region| region.kind == Kind::Script && own_pill(&html[region.start..region.end]));
@@ -304,6 +307,7 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                 }
                 Kind::Text => {
                     emoji(&mut found, text, region.start);
+                    emoji_references(&mut found, text, region.start);
                     kit2.text(&mut found, text);
                 }
             }
@@ -564,6 +568,51 @@ pub(crate) fn regions(html: &str) -> Vec<Region> {
     out
 }
 
+/// The elements that are no content of their own: a page of only these
+/// (with no text), comments, a doctype and whitespace is empty, as the
+/// app's lint's `FRAME_TAGS` reads it.
+const FRAME_TAGS: &[&str] = &["html", "head", "body", "meta", "title"];
+
+/// Whether a region holds anything of a page: a style or a script, any
+/// element but the document's frame, or text. What a `<title>` or a
+/// `<textarea>` holds is none by itself: the tag, in the markup before it,
+/// says.
+fn has_content(region: &Region, html: &str) -> bool {
+    let text = &html[region.start..region.end];
+    match region.kind {
+        Kind::Comment | Kind::Text => false,
+        Kind::Style | Kind::Script => true,
+        Kind::Markup => {
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] != b'<' {
+                    if !bytes[i].is_ascii_whitespace() {
+                        return true;
+                    }
+                    i += 1;
+                    continue;
+                }
+                let next = bytes.get(i + 1).copied().unwrap_or(b' ');
+                // A doctype, an end tag, a processing instruction: to its `>`.
+                if matches!(next, b'!' | b'?' | b'/') {
+                    i = text[i..].find('>').map_or(bytes.len(), |end| i + end + 1);
+                    continue;
+                }
+                if !next.is_ascii_alphabetic() {
+                    return true;
+                }
+                let name = text[i + 1..tag_name_end(bytes, i)].to_ascii_lowercase();
+                if !FRAME_TAGS.contains(&name.as_str()) {
+                    return true;
+                }
+                i = tag_end(text, i).min(bytes.len()).max(i + 1);
+            }
+            false
+        }
+    }
+}
+
 /// Every emoji in `text`.
 fn emoji(found: &mut Found, text: &str, base: usize) {
     for (at, c) in text.char_indices() {
@@ -656,9 +705,21 @@ pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Every emoji `text` writes as a character reference (`&#x2705;`), which is
+/// drawn as one too.
+fn emoji_references(found: &mut Found, text: &str, base: usize) {
+    for (at, _) in text.match_indices("&#") {
+        let reference: String = text[at..].chars().take(12).collect();
+        if html_unescape(&reference).chars().next().is_some_and(|c| c != '&' && is_emoji(c) && c != '\u{200D}' && c != '\u{FE0F}') {
+            found.at("emoji", base + at, &reference[..reference.find(';').map_or(reference.len(), |end| end + 1)]);
+        }
+    }
+}
+
 /// The markup between the page's styles and scripts: its tags and text.
 fn markup(found: &mut Found, text: &str, base: usize) {
     emoji(found, text, base);
+    emoji_references(found, text, base);
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -682,7 +743,7 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
     let name = inner[..name_end].to_ascii_lowercase();
     match name.as_str() {
         "h1" => found.at("h1", base, "<h1>"),
-        "iframe" | "frame" | "frameset" | "object" | "embed" | "applet" | "portal" => found.at("embed", base, &format!("<{name}>")),
+        "iframe" | "frame" | "frameset" | "object" | "embed" | "applet" | "portal" | "fencedframe" | "base" => found.at("embed", base, &format!("<{name}>")),
         "lineargradient" | "radialgradient" => found.at("gradient", base, &format!("<{}>", &inner[..name_end])),
         _ => {}
     }
@@ -1043,7 +1104,67 @@ fn radius_word(word: &str) -> bool {
 /// Whether a font family is the kit's: a token, or one that inherits.
 fn family_ok(value: &str) -> bool {
     let value = value.trim().trim_end_matches("!important").trim();
-    value.starts_with("var(") || matches!(value, "inherit" | "initial" | "unset" | "revert")
+    value.starts_with("var(") || value.split(',').all(family_name_ok)
+}
+
+/// One family of a list: the kit's own (by token or by name), a generic
+/// family, or a CSS-wide keyword, quoted or not, as the app's lint's
+/// `FAMILY_OK` reads it.
+fn family_name_ok(name: &str) -> bool {
+    let name = name.trim();
+    let name = ['"', '\''].iter().find_map(|q| name.strip_prefix(*q).and_then(|n| n.strip_suffix(*q))).unwrap_or(name).trim().to_ascii_lowercase();
+    name.starts_with("var(")
+        || matches!(
+            name.as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "instrument sans" | "jetbrains mono" | "ui-sans-serif" | "ui-monospace" | "system-ui" | "sans-serif" | "monospace"
+        )
+}
+
+/// A `font:` shorthand's word that is no family: a size, a line height, a
+/// weight or a style (the app's lint's `FONT_WORD`).
+fn font_word(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    let digits = lower.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if digits.len() < lower.len() && digits.chars().all(|c| c.is_ascii_lowercase() || c == '%') {
+        return true;
+    }
+    let stretch = ["ultra-", "extra-", "semi-"].iter().find_map(|p| lower.strip_prefix(p)).unwrap_or(&lower);
+    let size = ["xx-", "x-"].iter().find_map(|p| lower.strip_prefix(p)).unwrap_or(&lower);
+    matches!(stretch, "condensed" | "expanded")
+        || matches!(size, "small" | "large")
+        || matches!(
+            lower.as_str(),
+            "normal" | "italic" | "oblique" | "bold" | "bolder" | "lighter" | "small-caps" | "medium" | "larger" | "smaller" | "xxx-large" | "inherit" | "initial" | "unset" | "revert" | "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
+        )
+}
+
+/// Whether a `font:` shorthand names only the kit's families: each quoted
+/// family, and what is left of each comma part once its sizes and
+/// keywords go (the app's lint's `fontShorthandOk`). One with a `var()`
+/// is left to the token checks.
+fn font_shorthand_ok(value: &str) -> bool {
+    let value = value.trim().trim_end_matches("!important").trim();
+    if value.contains("var(") {
+        return true;
+    }
+    let mut rest = String::with_capacity(value.len());
+    // Even parts are outside quotes, odd ones a quoted family.
+    let mut inside = false;
+    for part in value.split(['"', '\'']) {
+        if inside {
+            if !family_name_ok(part) {
+                return false;
+            }
+            rest.push(' ');
+        } else {
+            rest.push_str(part);
+        }
+        inside = !inside;
+    }
+    rest.split(',').all(|part| {
+        let family: Vec<&str> = part.split(|c: char| c.is_whitespace() || c == '/').filter(|w| !w.is_empty() && !font_word(w)).collect();
+        family.is_empty() || family_name_ok(&family.join(" "))
+    })
 }
 
 /// A stylesheet, or a `style` attribute (`inline`: its declarations alone).
@@ -2051,11 +2172,13 @@ fn viewport_heights(lower: &str) -> Vec<(usize, &str)> {
 fn declaration(found: &mut Found, prop: &str, value: &str, written: &str, at: usize) {
     let prop = unprefixed(prop);
     let trimmed = value.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
+    // Families are read as written: `value` has its quoted names blanked.
+    let families = written.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
     match prop {
         "box-shadow" | "text-shadow" if trimmed != "none" => found.at("shadow", at, &format!("{prop}: {}", written.trim())),
         "position" if trimmed == "fixed" => found.at("position-fixed", at, "position: fixed"),
-        "font-family" if !family_ok(&trimmed) => found.at("font", at, &format!("font-family: {}", written.trim())),
-        "font" if !trimmed.contains("var(") && !family_ok(&trimmed) => found.at("font", at, &format!("font: {}", written.trim())),
+        "font-family" if !family_ok(&families) => found.at("font", at, &format!("font-family: {}", written.trim())),
+        "font" if !font_shorthand_ok(&families) => found.at("font", at, &format!("font: {}", written.trim())),
         _ => {}
     }
     let radius = prop == "border-radius" || (prop.starts_with("border-") && prop.ends_with("-radius"));
@@ -2110,6 +2233,10 @@ fn global_name(bytes: &[u8], at: usize, len: usize) -> bool {
 /// The words before a URL in a script that load or call it. An `open(` does
 /// too, but Pill's own ([`loads`]).
 const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", "import(", "importscripts", "src", "href", "url(", "action", "location", "srcset"];
+
+/// The calls whose string is a selector: an id that reads as hex
+/// (`querySelector('#bad')`) is not a color.
+const SELECTS: &[&str] = &["queryselector(", "queryselectorall(", "closest(", "matches("];
 
 /// The properties a color literal in a script paints with.
 const PAINTS: &[&str] = &["color", "fill", "stroke", "background", "fillstyle", "strokestyle", "bordercolor", "outlinecolor"];
@@ -2411,6 +2538,16 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
             found.at("eval", base + at, "eval");
         }
     }
+    // A timer given a string runs it as code (`setTimeout("go()", 10)`).
+    for timer in ["setTimeout", "setInterval"] {
+        for (at, _) in text.match_indices(timer) {
+            let boundary = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_' || bytes[at - 1] == b'$');
+            let call = text[at + timer.len()..].trim_start();
+            if boundary && call.strip_prefix('(').is_some_and(|args| args.trim_start().starts_with(['"', '\'', '`'])) {
+                found.at("eval", base + at, timer);
+            }
+        }
+    }
     for (at, _) in text.match_indices("Function") {
         if global_name(bytes, at, "Function".len()) && text[at + "Function".len()..].trim_start().starts_with('(') {
             found.at("eval", base + at, "Function(");
@@ -2442,6 +2579,13 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
     // part of it that navigates set, or told to reload, assign or replace.
     for (at, _) in text.match_indices("location") {
         if !global_name(bytes, at, "location".len()) {
+            continue;
+        }
+        // A name of the script's own (`let location = …`), as the app's
+        // lint's `ownLocation` reads it.
+        let declared = text[..at].trim_end();
+        let word = declared.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).next().unwrap_or_default();
+        if matches!(word, "let" | "const" | "var") {
             continue;
         }
         let rest = text[at + "location".len()..].trim_start();
@@ -2495,9 +2639,14 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
         if lower_value.contains("@font-face") {
             found.at("font", base + at, "@font-face");
         }
-        // A color literal: one that is a color whole, or one a paint
-        // property is set to.
-        let whole = value.starts_with('#') && color_in(value).is_some_and(|(o, c)| o == 0 && c.len() == value.len());
+        // A color literal: one that is a color whole (never a selector's
+        // id, `querySelector('#bad')`), or one a paint property is set to.
+        let selector = || {
+            let said = before(text, at, 40);
+            let call = said.trim_end_matches(['"', '\'', '`']).trim_end();
+            SELECTS.iter().any(|name| call.ends_with(name))
+        };
+        let whole = value.starts_with('#') && color_in(value).is_some_and(|(o, c)| o == 0 && c.len() == value.len()) && !selector();
         let function = COLOR_FUNCTIONS.iter().any(|f| lower_value.starts_with(f));
         let named = NAMED_COLORS.contains(&lower_value.as_str()) && PAINTS.iter().any(|p| before(text, at, 40).replace(['-', '_'], "").contains(p));
         if whole || function || named {
@@ -3140,6 +3289,48 @@ mod tests {
         assert_eq!((kit_needed(GOOD, 3), kit3_sign(GOOD)), (2, None));
     }
 
+    /// The app's own `ok` and `bad` pages (read by
+    /// `sidebar-pages-lint.test.mjs` too): every bad page found under its
+    /// rule with a line and a fix, every good page clean. The two linters
+    /// are held to one suite; [`kit2_fixtures_are_found_at_the_same_lines`]
+    /// and the tests after it read the rest of the file.
+    #[test]
+    fn the_apps_shared_fixtures_lint_the_same_here() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        let field = |f: &serde_json::Value, key: &str| f[key].as_str().unwrap_or_else(|| panic!("a fixture's `{key}`: {f}")).to_owned();
+        let good = fixtures["ok"].as_array().unwrap();
+        assert!(!good.is_empty());
+        // Every drift at once, not the first alone.
+        let mut drift = Vec::new();
+        for f in good {
+            let (name, html) = (field(f, "name"), field(f, "html"));
+            let found = lint(&html);
+            if !found.is_empty() {
+                drift.push(format!("{name}: should pass clean, found {found:?}"));
+            }
+        }
+        let mut covered = std::collections::BTreeSet::new();
+        for f in fixtures["bad"].as_array().unwrap() {
+            let (name, rule, html) = (field(f, "name"), field(f, "rule"), field(f, "html"));
+            assert!(RULES.contains(&rule.as_str()), "{name}: `{rule}` is a rule");
+            let found = lint(&html);
+            match found.iter().find(|issue| issue.rule == rule) {
+                Some(it) => {
+                    assert!(it.line >= 1, "{name}");
+                    assert!(!fix_of(it.rule, pill_proto::SIDEBAR_PAGE_KIT_VERSION).starts_with("see "), "{name}: {rule} says how to fix it");
+                }
+                None => drift.push(format!("{name}: expected {rule}, found {found:?}")),
+            }
+            covered.insert(rule);
+        }
+        assert!(drift.is_empty(), "the hub's lint and the app's fixtures disagree:\n{}", drift.join("\n"));
+        // Every rule from before Kit 2 but `size` (2 MiB is not a fixture)
+        // has a bad page; Kit 2's and `customize` have lists of their own.
+        for rule in RULES[..19].iter().filter(|r| **r != "size") {
+            assert!(covered.contains(*rule), "a bad fixture for {rule}");
+        }
+    }
+
     #[test]
     fn every_rule_refuses_what_it_names() {
         let cases: &[(&str, &str)] = &[
@@ -3151,6 +3342,7 @@ mod tests {
             ("<div style=\"color: white\">x</div>", "raw-color"),
             ("<svg><rect fill=\"#fff\"/></svg>", "raw-color"),
             ("<script>ctx.fillStyle = '#333';</script>", "raw-color"),
+            ("<script>const brand = '#bad'; select('#fff');</script>", "raw-color"),
             ("<script>el.style.color = 'orange';</script>", "raw-color"),
             ("<style>.a { box-shadow: 0 1px 2px var(--u-line); }</style>", "shadow"),
             ("<script>el.style.boxShadow = '0 0 4px';</script>", "shadow"),
@@ -3165,6 +3357,13 @@ mod tests {
             ("<script>el.style.borderRadius = '3px';</script>", "radius"),
             ("<style>@font-face { font-family: X; src: url(data:font/woff2;base64,AA); }</style>", "font"),
             ("<style>body { font-family: Inter, sans-serif; }</style>", "font"),
+            ("<style>body { font: 600 13px Inter, sans-serif; }</style>", "font"),
+            ("<script>window.setTimeout('go()', 10); setInterval(`tick()`, 5);</script>", "eval"),
+            ("<base href=\"/\"><main>x</main>", "embed"),
+            ("<p>Done &#x2705;</p>", "emoji"),
+            ("<title>Done &#x2705;</title><main>x</main>", "emoji"),
+            ("<!doctype html>\n<html><head><title>Board</title><meta charset=\"utf-8\"></head><body>\n<!-- soon --></body></html>", "empty"),
+            ("<style>body { font: 400 1em/1.4 \"Comic Sans MS\"; }</style>", "font"),
             ("<p>Shipped \u{1F680}</p>", "emoji"),
             ("<button title=\"Done \u{2705}\">x</button>", "emoji"),
             ("<script>toast('Saved \u{1F389}');</script>", "emoji"),
@@ -3250,6 +3449,11 @@ mod tests {
             "<input name=\"one\" aria-label=\"One\" data-on=\"x\" content=\"onboarding\">",
             // The SDK's own copy, a clipboard of the page's own, and the API named in text.
             "<script>pill.clipboard.write(url); myNavigator.clipboard.writeText(1); navigator.clipboardy.writeText(2); navigator.clipboard.writeTextual(3);</script><p>navigator.clipboard.writeText is refused</p>",
+            // The kit's fonts by name, in a list or a `font:` shorthand.
+            "<style>.e { font: 600 13px \"Instrument Sans\", sans-serif; } .f { font-family: 'JetBrains Mono', monospace; } h2 { font: inherit; } .g { font: italic bold 12px/30px system-ui; }</style>",
+            // An id that reads as hex, where a selector names it (the app's
+            // shared fixtures say the same).
+            "<script>document.querySelector('#bad').hidden = true; document.querySelectorAll( \"#add\" ); el.closest(`#cafe`); el.matches('#fff');</script>",
         ] {
             assert_eq!(rules(html), Vec::<&str>::new(), "{html}");
         }
