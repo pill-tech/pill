@@ -791,6 +791,8 @@ struct UnderWay {
 struct LeftBy {
     command: String,
     by_agent: bool,
+    /// The very row: another may come in under its id once it is gone.
+    row: QueuedRowKey,
 }
 
 struct ClaimedSend {
@@ -6660,23 +6662,21 @@ impl DocHost {
         };
         let commands = handle.doc.read_commands().unwrap_or_default();
         sessions.forget_cancelled_row(&handle.chat_id, row_id, |command| {
-            self.command_over(&commands, command).is_some()
+            self.command_over(&commands, command)
         });
     }
 
     /// Whether a command is over, as `commands` say or the processed ledger
-    /// does; then, whether it may have left its message in the queue
-    /// ([`was_held`]).
-    fn command_over(&self, commands: &[SessionCommandEntry], command_id: &str) -> Option<bool> {
+    /// does.
+    fn command_over(&self, commands: &[SessionCommandEntry], command_id: &str) -> bool {
         match commands.iter().find(|c| c.id == command_id) {
-            Some(c) if c.status != SessionCommandStatus::Pending => {
-                Some(was_held(c.resolution.as_deref()))
-            }
+            Some(c) if c.status != SessionCommandStatus::Pending => true,
             // Run by relay, its row still pending: over once it is claimed
-            // and no longer executing. How it ended is not said.
-            _ => (self.inner.store.is_processed(command_id).unwrap_or(false)
-                && !lock(&self.inner.executing).contains(command_id))
-            .then_some(true),
+            // and no longer executing.
+            _ => {
+                self.inner.store.is_processed(command_id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(command_id)
+            }
         }
     }
 
@@ -6757,7 +6757,10 @@ impl DocHost {
         let mut rows = lock(&handle.left_rows);
         if let Some(left) = rows.remove(&was.id) {
             // (Another row's under the old id stay with it.)
-            let (own, others): (Vec<_>, Vec<_>) = left.into_iter().partition(|sent| sent.by_agent == by_agent);
+            let (mut own, others): (Vec<_>, Vec<_>) = left.into_iter().partition(|sent| sent.by_agent == by_agent);
+            for sent in own.iter_mut().filter(|sent| sent.row == was) {
+                sent.row = now.clone();
+            }
             for (id, left) in [(&now.id, own), (&was.id, others)] {
                 if !left.is_empty() {
                     rows.insert(id.clone(), left);
@@ -6837,6 +6840,35 @@ impl DocHost {
             })
             .map(|sent| sent.id)
             .collect()
+    }
+
+    /// Whether `row` may be the one `command_id` left in the queue, and not
+    /// another message's that has the same id. Under `under_way`, as a row
+    /// goes by a new id there ([`Self::rename_row`]).
+    fn may_have_left(&self, handle: &ChatDocHandle, row: &QueuedMessage, command_id: &str) -> bool {
+        let key = row.key();
+        let noted: Vec<bool> = lock(&handle.left_rows)
+            .values()
+            .flatten()
+            .filter(|left| left.command == command_id)
+            .map(|left| left.row == key)
+            .collect();
+        if !noted.is_empty() {
+            return noted.contains(&true);
+        }
+        if self.left_by(handle, &row.id, row_said(handle, row).by_agent).iter().any(|command| command == command_id) {
+            return true;
+        }
+        // A command cut short by a restart, or run by relay before one, may
+        // have left a row with neither a note nor an outcome to say so. That
+        // row has the command's own time, and this host put it there.
+        let commands = handle.doc.read_commands().unwrap_or_default();
+        let sent_at = commands.iter().find(|sent| sent.id == command_id).map(|sent| sent.issued_at).or_else(|| {
+            let relayed = lock(&handle.relayed_prompts);
+            relayed.iter().find(|sent| sent.command_id == command_id).map(|sent| sent.issued_at)
+        });
+        // (Nothing known of the command: it may be its row.)
+        sent_at.is_none_or(|at| row.issued_at == at && row.issued_by == self.inner.config.device_id)
     }
 
     /// Take the id `entry`'s message goes under, in one look with whether it
@@ -7450,7 +7482,6 @@ impl DocHost {
         }
         // Claim BEFORE executing (the drain's own mark-before-execute rule).
         let marked = self.inner.store.mark_processed(&entry.id);
-        let mut held = false;
         let result = match marked {
             Err(err) => Err(err.into()),
             Ok(false) => Ok("duplicate"),
@@ -7468,10 +7499,9 @@ impl DocHost {
                         self.await_earlier_controls(&handle, &entry.id).await;
                     }
                     match self.execute(&sessions, &handle, &entry).await {
-                        Ok((_, resolution)) => {
+                        Ok(_) => {
                             #[cfg(test)]
                             self.at_seam(CancelSeam::Executed);
-                            held = was_held(resolution.as_deref());
                             Ok("executed")
                         }
                         Err(err) => Err(err),
@@ -7481,7 +7511,7 @@ impl DocHost {
         };
         lock(&self.inner.executing).remove(&entry.id);
         // Over, though its row may not say so for a while yet.
-        self.spend_cancel_mark(&sessions, &handle, &entry.id, held);
+        self.spend_cancel_mark(&sessions, &handle, &entry.id);
         result
     }
 
@@ -8081,7 +8111,7 @@ impl DocHost {
             );
         }
         if let Some(sessions) = self.sessions() {
-            self.spend_cancel_mark(&sessions, handle, command_id, was_held(resolution));
+            self.spend_cancel_mark(&sessions, handle, command_id);
         }
     }
 
@@ -8092,39 +8122,47 @@ impl DocHost {
     /// is sent again under the same id.
     ///
     /// Kept where something of the message is still to be dispatched, which
-    /// takes the mark itself: a revival of it, or its row in the queue. A send
-    /// `held` for the turn's end ([`Self::hold_until_turn_end`]) goes from
+    /// takes the mark itself: a revival of it, or its own row in the queue
+    /// ([`Self::may_have_left`]). Another message's row under the same id is no
+    /// reason to: nobody stopped it, and the mark would drop it. A send
+    /// held for the turn's end ([`Self::hold_until_turn_end`]) goes from
     /// there, and one queued only after the Stop had cleared the held ones
     /// ([`Self::cancel_held_sends`]) has nothing but its mark to stop it. A
     /// row taken out unsent takes its mark with it. One being delivered now is
-    /// in the queue no longer, its dispatch perhaps yet to look: its mark
-    /// goes once that delivery is over. Not kept for one a dying run left
-    /// behind, to be sent again: that a Stop came since is told by the Stops
-    /// counted ([`SessionsEngine::count_user_stop`]).
+    /// in the queue no longer ([`UnderWay`]), its dispatch perhaps yet to
+    /// look: its mark goes once that delivery is over, however the command
+    /// ended. Another's delivery is not waited for: the mark could drop what
+    /// goes out next. Not kept for one a dying run left behind, to be sent
+    /// again: that a Stop came since is told by the Stops counted
+    /// ([`SessionsEngine::count_user_stop`]).
     fn spend_cancel_mark(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         command_id: &str,
-        held: bool,
     ) {
         let chat_id = &handle.chat_id;
-        let Some(message_id) = sessions.cancelled_with_command(chat_id, command_id) else {
-            return;
+        let (message_id, queued, leaving) = {
+            // One look: its row goes by no new id meanwhile, mark and all, nor
+            // from the queue to its delivery.
+            let under_way = lock(&handle.under_way);
+            let Some(message_id) = sessions.cancelled_with_command(chat_id, command_id) else {
+                return;
+            };
+            let own = |row: &QueuedMessage| row.id == message_id && self.may_have_left(handle, row, command_id);
+            let queued = handle.doc.read_queue().map_or(true, |rows| rows.iter().any(own));
+            let leaving = under_way.row.as_ref().is_some_and(own);
+            (message_id, queued, leaving)
         };
-        let queued = handle
-            .doc
-            .read_queue()
-            .map_or(true, |rows| rows.iter().any(|row| row.id == message_id));
         if queued || sessions.reviving_message(chat_id, &message_id) {
             return;
         }
-        if held && handle.drain_lock.try_lock().is_err() {
+        if leaving {
             let (host, sessions, handle, command_id) =
                 (self.clone(), sessions.clone(), handle.clone(), command_id.to_owned());
             self.spawn_worker(async move {
                 drop(handle.drain_lock.lock().await);
-                host.spend_cancel_mark(&sessions, &handle, &command_id, false);
+                host.spend_cancel_mark(&sessions, &handle, &command_id);
             });
             return;
         }
@@ -8165,8 +8203,8 @@ impl DocHost {
             return;
         };
         for (command_id, _) in prompts {
-            if let Some(held) = self.command_over(&commands, command_id) {
-                self.spend_cancel_mark(sessions, handle, command_id, held);
+            if self.command_over(&commands, command_id) {
+                self.spend_cancel_mark(sessions, handle, command_id);
             }
         }
     }
@@ -8696,7 +8734,8 @@ impl DocHost {
                 *row == item.id
                     || queue.iter().chain(&under_way.row).any(|queued| queued.id == *row)
             });
-            let by = LeftBy { command: send.command, by_agent: item.by_agent };
+            let row = there.first().filter(|_| !clash).map_or_else(|| item.key(), |row| row.key());
+            let by = LeftBy { command: send.command, by_agent: item.by_agent, row };
             left.entry(item.id.clone()).or_default().push(by);
         }
         if !there.is_empty() && !clash {
@@ -13311,12 +13350,14 @@ mod sent_message_tests {
                 lock(&rig.host().inner.executing).insert(id.into());
                 rig.send(&Rig::agents(Rig::run(id, "m-1", "HELD")));
             }
+            let row = QueuedMessage { by_agent, ..Rig::row("m-1", "HELD", &[]) };
             if left.starts_with("as noted") {
-                lock(&rig.handle.left_rows).insert("m-1".into(), vec![LeftBy { command: "c-1".into(), by_agent: true }]);
+                let by = LeftBy { command: "c-1".into(), by_agent: true, row: row.key() };
+                lock(&rig.handle.left_rows).insert("m-1".into(), vec![by]);
             } else {
                 rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
             }
-            rig.handle.doc.push_queued(&QueuedMessage { by_agent, ..Rig::row("m-1", "HELD", &[]) }).unwrap();
+            rig.handle.doc.push_queued(&row).unwrap();
             let row = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
             assert_ne!(row.id, "m-1", "{left}");
             let renamed: Vec<String> = lock(&rig.handle.renamed_sends).iter().map(|(sent, _)| sent.clone()).collect();
@@ -13813,23 +13854,159 @@ mod sent_message_tests {
 
     /// A held row out of the queue may be on its way to its dispatch, which
     /// has yet to look for the mark: it is left until that delivery is over,
-    /// then goes.
+    /// then goes. So too where the command's outcome is that it was cut short.
     #[tokio::test]
     async fn a_held_row_being_delivered_keeps_its_mark_until_it_is() {
-        let rig = Rig::new();
-        let _held_back = rig.handle.command_drain_lock.lock().await;
-        rig.send(&Rig::run("c-1", "m-1", "first"));
-        assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
-        let delivering = rig.handle.drain_lock.lock().await;
-        rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
+        for (status, resolution) in [
+            (SessionCommandStatus::Applied, Some(HELD_FOR_TURN)),
+            (SessionCommandStatus::Rejected, Some("interrupted before completion")),
+        ] {
+            let rig = Rig::new();
+            let held_back = rig.handle.command_drain_lock.lock().await;
+            rig.pause().await;
+            let first = Rig::run("c-1", "m-1", "first");
+            rig.send(&first);
+            let own = QueuedMessage {
+                issued_by: rig.host().inner.config.device_id.clone(),
+                issued_at: first.issued_at,
+                ..Rig::row("m-1", "first", &[])
+            };
+            rig.handle.doc.push_queued(&own).unwrap();
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+            let drain = rig.handle.drain_lock.lock().await;
+            let delivering = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
+            rig.host().resolve_command(&rig.handle, "c-1", status, resolution);
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert!(rig.marked("c-1"), "{status:?}: its dispatch may yet look");
+            drop(delivering);
+            drop(drain);
+            rig.until("the mark goes", || !rig.marked("c-1")).await;
+            drop(held_back);
+            rig.close().await;
         }
-        assert!(rig.marked("c-1"), "its dispatch may yet look");
-        drop(delivering);
-        rig.until("the mark goes", || !rig.marked("c-1")).await;
-        drop(_held_back);
+    }
+
+    /// Another's delivery under way is none of a stopped command's: its mark
+    /// goes at once, not after, when it could drop what goes out next.
+    #[tokio::test]
+    async fn a_stopped_commands_mark_never_waits_for_anothers_delivery() {
+        for id in ["m-1", "m-2"] {
+            let rig = Rig::new();
+            let held_back = rig.handle.command_drain_lock.lock().await;
+            rig.pause().await;
+            rig.send(&Rig::run("c-1", "m-1", "first"));
+            rig.handle.doc.push_queued(&Rig::row(id, "THEIRS", &[])).unwrap();
+            let drain = rig.handle.drain_lock.lock().await;
+            let delivering = rig.host().take_row(&rig.handle, &rig.key(id)).unwrap().unwrap();
+            // Over by relay, its row still pending: how it ended is not said.
+            rig.host().inner.store.mark_processed("c-1").unwrap();
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+            assert!(!rig.marked("c-1"), "{id}: spent at once");
+            drop(delivering);
+            drop(drain);
+            drop(held_back);
+            rig.close().await;
+        }
+    }
+
+    /// A stopped command that left no row is over while another message waits
+    /// in the queue under its id: nobody stopped that one, and it goes out.
+    /// So where the Stop comes as the command is over already, by relay, its
+    /// row still pending. (On one thread: on more, a drain may find that row
+    /// before the Stop does, and resolve it as cut short.)
+    #[tokio::test]
+    async fn a_stopped_command_that_left_no_row_never_drops_anothers_under_its_id() {
+        for relayed in [false, true] {
+            let rig = Rig::new();
+            // (A queue row starts a run only as the one before it was.)
+            rig.says("by row", "c-0", "m-0", "before").await;
+            let held_back = rig.handle.command_drain_lock.lock().await;
+            rig.pause().await;
+            rig.send(&Rig::run("c-1", "m-1", "first"));
+            rig.handle.doc.push_queued(&Rig::row("m-1", "THEIRS", &[])).unwrap();
+            if relayed {
+                rig.host().inner.store.mark_processed("c-1").unwrap();
+            }
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+            if !relayed {
+                assert!(rig.marked("c-1"), "the premise");
+                rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, None);
+            }
+            let marked = rig.marked("c-1");
+            drop(held_back);
+            rig.host().drain_commands(&rig.handle).await;
+            rig.handle.queue_paused.store(false, Ordering::Release);
+            rig.host().drain_queue(&rig.handle).await;
+            rig.until("theirs is out of the queue", || !rig.queued("m-1")).await;
+            rig.never_told("first", "stopped").await;
+            let (told, state) = (rig.was_told("THEIRS"), rig.state());
+            assert_eq!((told, marked), (1, false), "relayed: {relayed}: nobody stopped it: {state}");
+            rig.close().await;
+        }
+    }
+
+    /// Nor does one whose row has gone out since: what waits under its id now
+    /// is another's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_command_whose_row_is_gone_never_drops_anothers_under_its_id() {
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+        rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+        let held = rig.host().ingest_relayed_command(CHAT, Rig::steer("c-2", "m-2", "second")).await;
+        assert_eq!(held.unwrap(), "executed");
+        assert!(rig.queued("m-2"), "the premise");
+        assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
+        rig.until("its row goes out", || rig.was_told("second") == 1 && !rig.core.sessions.turn_in_flight(CHAT)).await;
+        rig.pause().await;
+        rig.handle.doc.push_queued(&Rig::row("m-2", "THEIRS", &[])).unwrap();
+        {
+            // (As another row's drain may: it is not to be waited for.)
+            let _draining = rig.handle.drain_lock.lock().await;
+            rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap();
+            assert!(!rig.marked("c-2"), "spent at once: {}", rig.state());
+        }
+        rig.handle.queue_paused.store(false, Ordering::Release);
+        rig.host().drain_queue(&rig.handle).await;
+        rig.until("theirs is out of the queue", || !rig.queued("m-2")).await;
+        rig.until("its turn is over", || !rig.core.sessions.turn_in_flight(CHAT)).await;
+        rig.says("by row", "c-last", "m-last", "the last of it").await;
+        assert_eq!(rig.was_told("THEIRS"), 1, "nobody stopped it: {}", rig.state());
         rig.close().await;
+    }
+
+    /// A stopped command's own row keeps the mark, and is dropped by it, where
+    /// no outcome says that it was held: run by relay, its row yet to sync or
+    /// still pending, and since a restart not noted either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_own_row_is_dropped_though_no_outcome_says_it_was_held() {
+        for (lands, noted) in [(false, true), (true, true), (false, false), (true, false)] {
+            let what = format!("its row lands: {lands}, noted: {noted}");
+            let rig = Rig::new();
+            rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+            rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+            let second = Rig::steer("c-2", "m-2", "second");
+            assert_eq!(rig.host().ingest_relayed_command(CHAT, second.clone()).await.unwrap(), "executed");
+            assert!(rig.queued("m-2"), "{what}: the premise");
+            if !noted {
+                lock(&rig.handle.left_rows).clear();
+                lock(&rig.handle.relayed_prompts).clear();
+            }
+            if lands {
+                rig.send(&second);
+            }
+            // (Landed, it may be found cut short by now, and be over.)
+            if !rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap() {
+                rig.core.sessions.cancel_sent_command(CHAT, "c-2", "m-2");
+                rig.host().spend_cancel_mark(&rig.core.sessions, &rig.handle, "c-2");
+            }
+            assert!(rig.marked("c-2"), "{what}: its row's to take");
+            assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
+            rig.until("the row went", || !rig.queued("m-2") && !rig.marked("c-2")).await;
+            rig.never_told("second", &what).await;
+            rig.close().await;
+        }
     }
 }
 
