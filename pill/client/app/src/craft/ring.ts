@@ -53,15 +53,18 @@ export class Ring {
   }
   /**
    * Brings one in, the short way round; the one in front already stays there, and a ring going round by itself stops on
-   * it. Whether that changed anything: nothing does while it is in the hand.
+   * it. With less motion that ring stands still, wherever it was: it is square to the front at once, and goes on from
+   * there no more. Whether that changed anything: nothing does while it is in the hand.
    */
   pick(id: string): boolean {
     const i = RING.findIndex((f) => f.id === id);
     if (i < 0 || this.held) return false;
     if (i === this.front) {
-      const turning = this.drift > 0;
-      if (turning) this.stop();
-      return turning;
+      // it goes round by itself, or would but for less motion
+      const loose = this.drift > 0;
+      if (loose) this.stop();
+      if (loose && less()) this.angle.set(this.angle.to);
+      return loose;
     }
     const by = ((((i - this.front) % N) + N + N / 2) % N) - N / 2;
     this.step(by);

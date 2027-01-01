@@ -37,7 +37,7 @@ uniform vec3 uInk[CAPS];      // the imprint's colour
 uniform sampler2D uPrint;
 uniform float uPrintRows;
 uniform vec3 uGround;     // the surface the page draws it on (linear)
-uniform float uDark;      // 1 on a dark surface
+uniform float uDark;      // 0 on a light surface, 1 on a dark one, 2 on a dark one as a small picture (gLit)
 uniform float uFloor;     // the floor its shadow falls on
 uniform float uShade;     // how strong that shadow is
 uniform float uSweep;     // a band of light crossing it, -1..1 (off outside)

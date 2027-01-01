@@ -80,7 +80,7 @@ export function RingStage(props: RingProps): JSX.Element {
       },
       hide: (on) => cv && (cv.style.visibility = on ? "hidden" : ""),
       pick: (id) => {
-        // at rest there already, or in the hand that is bringing it: nothing to do
+        // taken already, at rest or on its way, or in the hand that is bringing it: nothing to do
         if (!ring.pick(id)) return;
         touched = false;
         stage?.wake();
