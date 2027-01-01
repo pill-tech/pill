@@ -1331,9 +1331,9 @@ async function goingPage(where = browser, path = "/") {
   const view = async (name) => (await own.$(`#${name} iframe`)).contentFrame();
   // To a page that never answers in time: only the View's own `leave` can end it, never a third load.
   const leaves = async (name) => (await view(name)).evaluate((to) => void setTimeout(() => (location.href = to), 0), `${base}/hang`);
-  const endedByLeave = async (name, what, ms = 4000) => {
+  const endedByLeave = async (name, what, ms = 4000, detail = "the page left for another document") => {
     const s = await until(async () => ((await at(name)).faults.length ? at(name) : null), ms, `${what}: the View to be ended`);
-    assert.deepEqual(s.faults, [{ kind: "navigation", detail: "the page left for another document" }], what);
+    assert.deepEqual(s.faults, [{ kind: "navigation", detail }], what);
     assert.deepEqual([s.alive, s.framed, s.loads], [false, false, 2], `${what}: gone, before anything else loaded`);
   };
   const stays = async (name, what) => {
@@ -1529,7 +1529,7 @@ test("16e. a View that navigates on the excuse a cancelled dialog left, then han
         }, [`${base.replace("127.0.0.1", "localhost")}/endless?wait=${wait}`, hang]);
         await until(() => hits.beat > 0, wait + 5000, `${what}: the other page to show`);
         await stays("v", `${what}: nothing but the vouch can tell`);
-        await endedByLeave("v", what, 9000);
+        await endedByLeave("v", what, 9000, "the page stopped answering: it hung, or its frame went to another document");
         await sleep(500);
         const beats = hits.beat;
         await sleep(1000);
