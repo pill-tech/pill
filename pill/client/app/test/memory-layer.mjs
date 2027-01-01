@@ -16,7 +16,7 @@ export const CODEX = { harness: "Codex", installed: true, sessions: folder("~/.c
 export const OPENCODE = { harness: "opencode", installed: true, sessions: folder("~", 9) };
 export const machine = (harnesses = [CLAUDE, CODEX, OPENCODE], more = {}) => ({ node: NODE.studio, name: "Studio", connected: true, harnesses, ...more });
 
-const script = ({ machines, answers, fails, local, late, held, cut }) => `(() => {
+const script = ({ machines, answers, fails, local, late, held, cut, uploaded }) => `(() => {
   const M = (window.__mem = { machines: ${J(machines)}, sent: [], state: {}, refuse: [], throws: false, here: ${!late}, lists: ${!held}, watchers: new Set() });
   let say, let_;
   const said = new Promise((r) => (say = r));
@@ -34,6 +34,8 @@ const script = ({ machines, answers, fails, local, late, held, cut }) => `(() =>
   M.arrive = () => ((M.here = true), M.tell());
   /** The harnesses' list comes in, and with it the last of the rows every screen reads. */
   M.list = () => ((M.lists = true), M.tell());
+  /** With \`held\`, after \`list\`: the copy is emptied under the page, as when the hub sends its rows over again. */
+  M.empty = () => ((M.lists = false), M.tell());
   if (${cut}) {
     const W = window.Worker;
     const dead = "self.WebSocket = class extends EventTarget { constructor() { super(); this.readyState = 0; setTimeout(() => { this.readyState = 3; const e = new CloseEvent('close', { code: 1006 }); this.onerror?.(new Event('error')); this.onclose?.(e); this.dispatchEvent(e); }, 20); } send() {} close() {} };";
@@ -78,7 +80,7 @@ const script = ({ machines, answers, fails, local, late, held, cut }) => `(() =>
       M.watchers.add(say);
       say();
     }
-    p.read = (name, args) => (name === "memory.detect" ? said.then(() => { if (${fails}) throw new Error("no answer"); return { machines: M.machines, uploaded: 0, format: {} }; }) : read0(name, args));
+    p.read = (name, args) => (name === "memory.detect" ? said.then(() => { if (${fails}) throw new Error("no answer"); return { machines: M.machines, uploaded: ${Number(uploaded)}, format: {} }; }) : read0(name, args));
     p.send = (name, args, opts) => {
       if (name !== "source.add" && name !== "source.rescan") return send0(name, args, opts);
       if (M.throws) throw new Error("not sent");
@@ -94,8 +96,9 @@ const script = ({ machines, answers, fails, local, late, held, cut }) => `(() =>
  * Every page loaded from now on finds these. `answers` false: the machines say so only at `__mem.answer()`. `local`: the
  * machine this computer is, said by the workspace's row, which with `late` comes in only at `__mem.arrive()`. `held`: the
  * harnesses' list comes in only at `__mem.list()`. `cut`: no line to the hub ever opens, over what this device kept.
+ * `uploaded`: how many sessions were uploaded by hand.
  */
-export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false, local = "", late = false, held = false, cut = false } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails, local, late, held, cut }) });
+export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false, local = "", late = false, held = false, cut = false, uploaded = 0 } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails, local, late, held, cut, uploaded }) });
 /** The page loaded again, all of it in place before any screen that reads it is drawn: `hash` is gone to after. */
 export async function reload(app, { hash = "", query = "" } = {}) {
   await app.send("Page.navigate", { url: "about:blank" });

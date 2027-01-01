@@ -376,14 +376,18 @@ test("On your machines waits for the harnesses' list, still Looking, so no harne
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "onboarding_memory_import" });
   const app = await openApp({ bare: true, signal: t.signal });
   let layer = null;
-  /** A page where the machines say `how`, on Memory, with everything "On your machines" has drawn kept in `__drawn`. */
+  /** A page where the machines say `how`, on Memory, with everything "On your machines" has drawn kept in `__drawn`, and "Imported" in `__imported`. */
   const open = async (how) => {
     if (layer) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: layer });
     ({ identifier: layer } = await sessionsIn(app, { machines: [machine([CLAUDE, orca])], ...how }));
     await reload(app);
     await app.run(`(() => {
       window.__drawn = [];
+      window.__imported = [];
       const look = () => {
+        const i = document.querySelector('.mmy section[data-sec-name="Imported"]');
+        const has = i && ([...i.querySelectorAll('.us-row-n')].map((n) => n.textContent.trim()).join() || (i.querySelector('.us-none')?.textContent.trim() ?? ''));
+        if (i && has !== window.__imported.at(-1)) window.__imported.push(has);
         const s = document.querySelector('.mmy .mmdt');
         if (!s) return;
         const now = JSON.stringify({ rows: [...s.querySelectorAll('li .us-row')].map((r) => r.textContent.trim()), action: s.querySelector('.us-sec-a')?.textContent.trim(), says: s.querySelector('[role=status]')?.textContent.trim(), empty: s.querySelector('.us-none')?.textContent.trim() ?? '' });
@@ -397,6 +401,7 @@ test("On your machines waits for the harnesses' list, still Looking, so no harne
   };
   const drawn = async () => (await app.run("window.__drawn")).map((x) => JSON.parse(x));
   const last = async () => (await drawn()).at(-1);
+  const imported = () => app.run("window.__imported");
   const settled = async (what) => {
     await app.until(`(() => { const d = JSON.parse(window.__drawn.at(-1)); return d.action === 'Look again' && (d.rows.length > 0 || !!d.empty); })()`, 15_000).catch(async (e) => assert.fail(`${what}: ${e.message}: ${J(await drawn())}`));
     return last();
@@ -406,26 +411,50 @@ test("On your machines waits for the harnesses' list, still Looking, so no harne
     shipped(app.hub);
     await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
 
+    step("the machines not asked: why is said, the list in or not, and never that nothing is imported");
+    await open({ held: true, fails: true });
+    assert.equal((await settled("not asked")).empty, "Couldn't look");
+    await app.run("window.__mem.list()");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await last()).empty, "Couldn't look");
+    assert.deepEqual(await imported(), [""]);
+
+    step("sessions uploaded and nothing else: counted once the machines answer, never first said to be none");
+    await open({ answers: false, uploaded: 3 });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(await imported(), [""]);
+    await app.run("window.__mem.answer()");
+    assert.deepEqual((await settled("uploads only")).rows, known);
+    assert.deepEqual(await imported(), ["", "Uploaded"]);
+
     step("the list held back 2 s: Looking, and no row");
     await open({ held: true });
     await new Promise((r) => setTimeout(r, 2000));
     assert.deepEqual(await last(), { rows: [], action: "Looking", says: "Looking", empty: "" });
+    assert.deepEqual(await imported(), [""], "not said that nothing is imported before it is known");
     step("the list in: each row whole from its first draw");
     await app.run("window.__mem.list()");
     assert.deepEqual((await settled("the list in")).rows, known);
     const first = (await drawn()).filter((d) => d.rows.length);
     assert.deepEqual(first[0].rows, known, "the first rows drawn are right");
     assert.ok(!J(await drawn()).includes("Not installed"), J(await drawn()));
+    assert.deepEqual(await imported(), ["", "Nothing imported yet"]);
+
+    step("the copy emptied under the page: Looking with no row, then every row whole again");
+    const whole = (await drawn()).length;
+    await app.run("window.__mem.empty()");
+    await app.until(`JSON.parse(window.__drawn.at(-1)).action === 'Looking'`, 15_000);
+    assert.deepEqual(await last(), { rows: [], action: "Looking", says: "Looking", empty: "" });
+    assert.equal((await imported()).at(-1), "");
+    await app.run("window.__mem.list()");
+    assert.deepEqual((await settled("the list in again")).rows, known);
+    for (const d of (await drawn()).slice(whole)) assert.ok(!d.rows.length || J(d.rows) === J(known), J(d));
 
     step("one imported: the others stay, never Looking again for the source that came");
     const before = (await drawn()).length;
     await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import Claude from Studio"]').click(), true)`);
     await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === 2 && /Claude/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 15_000);
     for (const d of (await drawn()).slice(before)) assert.ok(d.rows.length >= 2 && d.action === "Look again", J(d));
-
-    step("the machines not asked: why is said, the list in or not");
-    await open({ held: true, fails: true });
-    assert.equal((await settled("not asked")).empty, "Couldn't look");
 
     step("no line to the hub, over the copy this device kept: the rows are there");
     await open({ cut: true });

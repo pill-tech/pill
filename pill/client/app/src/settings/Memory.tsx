@@ -748,6 +748,8 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
   const away = (node: unknown, name?: unknown) => awayWord(machineHealth(health(), { id: node, name }));
   const listed = () => found().length > 0 || unseen().length > 0;
   const uploaded = () => Number(d.detected()?.uploaded ?? 0);
+  // That nothing is imported is said once it is known: the sources are in, and the machines' answer, which counts the uploads.
+  const importedIn = () => listsIn() && !!d.detected();
   createEffect(sources, (list) => {
     setSourceNames(Object.fromEntries(list.map((s) => [sourceKey(s), str(s.name) || str(s.path)])));
   });
@@ -780,7 +782,7 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
         </Show>
       </LSection>
       <LSection find="Imported" name={t("memory.memory.imported")} action={{ label: t("memory.memory.uploadSessions2"), onPress: () => props.go("memory", ["upload"]) }}>
-        <Show when={sources().length || uploaded() || notSent()} fallback={<LEmpty text={t("memory.memory.nothingImportedYet")} />}>
+        <Show when={sources().length || uploaded() || notSent()} fallback={<Show when={importedIn()}><LEmpty text={t("memory.memory.nothingImportedYet")} /></Show>}>
           <LRows>
             <For each={sources()} keyed={(s) => sourceKey(s)}>
               {(s) => <LRow name={str(s().name) || str(s().path)} value={progress(s(), away(s().node))} fault={stateOf(s(), away(s().node)).bad} onOpen={() => props.go("memory", ["source", sourceKey(s())])} detailKey={`memory:${sourceKey(s())}`} />}
