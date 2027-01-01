@@ -1,4 +1,4 @@
-// The `:has()` shapes that stall a streaming reply, read from the stylesheets themselves.
+// The selector shapes that stall a streaming reply or a dragged row, read from the stylesheets themselves.
 //
 // Blink keys `:has()` invalidation on the rightmost compound of the selector a `:has()` sits left of. When that
 // compound names no class or id (`> *`, `> :not(.x)`, `> :first-child`, `[role=button]`, `svg`, `b`, `dt`…), every
@@ -13,6 +13,9 @@
 //   3. no `[aria-busy]` left of a combinator unless the rule's rightmost compound names a class or an id. Blink keeps one
 //      set per attribute of what a change to it may restyle, whatever class stands beside it: `.x[aria-busy] > span`
 //      restyles every span under any element that turns busy, a whole list being read again among them.
+//   4. no `~` after a compound that names no class, id or attribute (`input:checked ~ .x`). Blink has one set for all of
+//      those, asked of every element put in or moved, whatever it is: each row an Overview drag passed had what such rules
+//      reach (every icon, every `b`) restyled in all the rows after it, half of the drag's style time, for an ask's options.
 // A subject `:has()` (`.x:has(.y)`, `.x:has(.y)::before`) is fine: it is the class/id it is attached to that is keyed.
 // The frame is one element under several names (`.scr.pd.app.r27`, App.tsx), all of them held to rule 2, and a `:has()`
 // counts wherever it sits in a compound: bare, or inside `:not()`, `:is()`, `:where()` or `:nth-child(… of …)`.
@@ -250,6 +253,55 @@ test("no [aria-busy] left of a combinator unless the rule's rightmost compound n
   assert.deepEqual(bad, [], `${bad.length} [aria-busy] rules whose rightmost compound is a tag, attribute, * or pseudo-class only: any list that turns busy restyles every such node in it. Key the rightmost compound on a class`);
   for (const s of ['.a[aria-busy="true"] > span:first-child', "[aria-busy] b", ".a:has(> .b[aria-busy=true]) > :is(p, .c)", ".a:not([aria-busy]) > *"]) assert.equal(busyUnkeyed(s), true, s);
   for (const s of ['.a[aria-busy="true"] > .b', ".a[aria-busy=true]", "span[aria-busy]::after", ".a[aria-busy] > span.b", ".a > span"]) assert.equal(busyUnkeyed(s), false, s);
+});
+
+/** A compound names a class, an id or an attribute: at its top level, or in an `:is()` / `:where()` whose every alternative's
+ *  subject does. */
+function saysName(compound) {
+  return parts(compound).some((p) => {
+    if (/^[.#[]/.test(p)) return true;
+    const m = fn(p);
+    if (!m || !["is", "where", "matches"].includes(m[1].toLowerCase())) return false;
+    const alts = list(m[2]);
+    return alts.length > 0 && alts.every((alt) => saysName(compounds(alt).at(-1) ?? ""));
+  });
+}
+
+/** A complex selector has a `~` after a compound that names no class, id or attribute. Looks inside `:is()`, `:where()` and
+ *  `:not()` as well. */
+export function siblingUnnamed(sel) {
+  const before = splitTop(sel, (c) => c === "~").slice(0, -1);
+  return before.some((s) => !saysName(compounds(s).at(-1) ?? "")) || compounds(sel).some((c) => parts(c).some((p) => { const m = fn(p); return !!m && inner(m).some(siblingUnnamed); }));
+}
+
+/** The ones kept, all in `@media (forced-colors: active)`: a browser out of High Contrast never asks them. */
+const HIGH_CONTRAST = new Set([
+  "design/high-contrast-later.css  .sel.pd-sel > select:disabled ~ :is(.sel-v, .ic)",
+  "design/stepper.css  .nst :is(.nst-b[data-disabled], .nst-b:disabled, input:disabled, input:disabled ~ .nst-v)",
+  'onboarding/onboarding.css  .onb .onb-hx .sel.pd-sel.pd-sel.pd-sel>select:is(:disabled,[aria-disabled="true"])~.sel-v',
+  'onboarding/onboarding.css  .onb .onb-hx .sel>select:is(:disabled,[aria-disabled="true"])~.ic',
+]);
+
+test("no ~ after a compound that names no class, id or attribute", () => {
+  const bad = [], kept = new Set();
+  let siblings = 0;
+  for (const file of sheets(SRC)) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
+      if (!sel.includes("~")) continue;
+      siblings++;
+      if (!siblingUnnamed(sel)) continue;
+      const key = `${relative(SRC, file)}  ${sel.replace(/\s+/g, " ").trim()}`;
+      if (HIGH_CONTRAST.has(key)) kept.add(key);
+      else bad.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  }
+  assert.ok(siblings > 100, `the scan finds the ~ rules: ${siblings}`);
+  assert.deepEqual(bad, [], `${bad.length} rules every moved row restyles the rows after it for. Name what stands before the ~: a class, or \`:where([type])\` on an input, which weighs nothing`);
+  assert.deepEqual([...HIGH_CONTRAST].filter((k) => !kept.has(k)), [], "a kept rule that no longer exists: drop it from HIGH_CONTRAST");
+  // What the options' rules are named by is there to be found.
+  assert.match(readFileSync(join(SRC, "asks/Options.tsx"), "utf8"), /<label class="aop-o"[^\n]*>\s*<input type=\{props\.several \? "checkbox" : "radio"\}/);
+  for (const s of ["input:checked ~ .a", ".a > input:checked~.b::before", "* ~ .a", ".a > :first-child ~ .b .c", ".a :is(.b, input:disabled ~ .c)", "select:is(:disabled, [a]) ~ .b", ".a ~ li ~ .b"]) assert.equal(siblingUnnamed(s), true, s);
+  for (const s of ["input:where([type]):checked ~ .a", ".a ~ .b", ".a:hover ~ *", ":is(.a, [b]) ~ .c", "input:checked + .a", 'td[a~="b"]::after', "li > .a:not(.b) ~ .c > b"]) assert.equal(siblingUnnamed(s), false, s);
 });
 
 /** The compounds of a selector that hold a `:has()` and stand left of a combinator: Blink marks each element one is asked

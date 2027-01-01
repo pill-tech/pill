@@ -25,9 +25,26 @@ const step = (what) => console.log(`step: ${what}`);
 const LI = (id) => `.led li[data-row-id="${id}"]`;
 const GRIP = (id) => `${LI(id)} .led-grip`;
 const RANKED = `[...document.querySelectorAll('.led li[data-ranked]')].map((li) => li.dataset.rowId)`;
-// A list's whole length scrolled by a drag held at its edge: about 7 s, and with every CPU busy 17 to 33 s. A frame counts for
-// 50 ms at most (drag.ts, `edgeScroll`), so what a slow frame takes past that is lost to the scroll, not made up.
+// A list's whole length scrolled by a drag held at its edge: up about 7 s, and with every CPU busy 17 to 33 s; down about 3 s,
+// and 11 to 26 s. A frame counts for 50 ms at most (drag.ts, `edgeScroll`), so what a slow frame takes past that is lost to
+// the scroll, not made up.
 const SELF_SCROLL_MS = 60_000;
+// So how long it takes says nothing of its speed on a busy machine. What does is how far each step went for the time its frame
+// counts for: each is kept here as it is made (`scrollTop` set on what scrolls), with its frame's time.
+const STEPS = (body) => `(() => { const s = ${body}, top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop'); window.__steps = []; Object.defineProperty(s, 'scrollTop', { configurable: true, get() { return top.get.call(this); }, set(v) { const from = top.get.call(this); top.set.call(this, v); window.__steps.push([document.timeline.currentTime, Math.abs(top.get.call(this) - from)]); } }); return true; })()`;
+/** The speed of the steps since `__steps` was last emptied, in px for a 60 Hz frame. The last, cut short by the list's end, is left out. */
+const speedOf = (steps) => {
+  let far = 0, time = 0;
+  for (let i = 1; i < steps.length - 1; i++) far += steps[i][1], time += Math.min(steps[i][0] - steps[i - 1][0], 50);
+  return (far / time) * (1000 / 60);
+};
+/** Holds the edge scroll to `px` for a 60 Hz frame, within a tenth (a step is a whole number of px). */
+const atSpeed = async (app, px, what) => {
+  const steps = await app.run(`window.__steps.slice()`), speed = speedOf(steps);
+  console.log(`${what}: ${speed.toFixed(2)} px a frame over ${steps.length} steps, ${px.toFixed(2)} wanted`);
+  assert.ok(steps.length >= 20, `${what}: scrolled in steps: ${steps.length}`);
+  assert.ok(Math.abs(speed / px - 1) <= 0.1, `${what}: ${speed.toFixed(2)} px a 60 Hz frame, ${px.toFixed(2)} wanted`);
+};
 const READY = (n) => `document.querySelectorAll('.led li[data-ranked]').length === ${n}`;
 const WATCH = `(() => { const p = __pill.the(); if (p.__sent) return p.__sent.length = 0, true; const send = p.send.bind(p); p.__sent = []; p.send = (name, args, opts) => (name.startsWith('outcome.') && p.__sent.push([name, args]), send(name, args, opts)); return true; })()`;
 const SENT = `__pill.the().__sent.length`;
@@ -303,6 +320,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
       await app.until(READY(n), 20_000);
       await app.run(WATCH);
       const body = `document.querySelector('${f.small ? ".main.po" : ".po > .pj-gl"}')`;
+      await app.run(STEPS(body));
       if (small) await app.run(`(document.querySelector(${J(LI(order[3]))}).scrollIntoView({ block: 'center' }), true)`), await sleep(200);
       const stood = await app.run(`${body}.scrollTop`);
       const grip = await point(app, GRIP(order[4])), to = await point(app, LI(order[1]));
@@ -345,7 +363,10 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
       await sleep(200);
       const g3 = await point(app, GRIP(far)), edge = await app.run(`${body}.getBoundingClientRect().top + 6`);
       await finger(app, g3, { x: g3.x, y: edge }, { end: null, steps: 16 });
+      await app.run(`(window.__steps.length = 0, true)`);
       await app.until(`${body}.scrollTop === 0`, SELF_SCROLL_MS);
+      // 6px in from the edge, of the 36 it starts at: 30/36 of the 14px a frame right at it.
+      await atSpeed(app, (14 * 30) / 36, `${f.name}, up`);
       await touch(app, "touchMove", { x: g3.x, y: edge - 2 });
       await sleep(80);
       await touch(app, "touchEnd", null);
@@ -360,7 +381,10 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
       if (small) await app.run(`(document.querySelector(${J(LI(down))}).scrollIntoView({ block: 'center' }), true)`), await sleep(200);
       const g6 = await point(app, GRIP(down)), foot = await app.run(`(document.querySelector('.u-dock')?.getBoundingClientRect().top + 30) || ${body}.getBoundingClientRect().bottom - 4`);
       await finger(app, g6, { x: g6.x, y: foot }, { end: null, steps: 16 });
+      await app.run(`(window.__steps.length = 0, true)`);
       await app.until(`${RANKED}.indexOf(${J(down)}) >= 39`, SELF_SCROLL_MS);
+      // A phone's finger is past the edge, over the dock: all of the 14px. A tablet's is 4px in from it: 32/36.
+      await atSpeed(app, small ? 14 : (14 * 32) / 36, `${f.name}, down`);
       await touch(app, "touchEnd", null);
       await sleep(200);
       const went = (await app.run(RANKED)).indexOf(down);

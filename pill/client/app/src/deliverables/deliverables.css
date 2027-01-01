@@ -642,7 +642,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-clear{position:absolute;inset-inline-end:6px;top:50%;display:grid;place-items:center;width:20px;height:20px;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:inherit;opacity:.6;translate:0 -50%;cursor:pointer}
 .dlv-clear>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 @media (hover:hover){.dlv-clear:hover{opacity:1}}
-input:placeholder-shown~.dlv-clear{display:none}
+input:where([type]):placeholder-shown~.dlv-clear{display:none}
 :is(.dlv,.dlv-filter-q) input[type=search]:has(~.dlv-clear){padding-inline-end:28px}
 
 /* ------------------------------------------------------------------------------------------------ the foot (7) */

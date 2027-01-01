@@ -229,6 +229,9 @@ test("beside the Inbox, expanded and back: the same view, its pick, its comment 
     const scroller = `(() => { let e = ${LIST}?.querySelector('.akn-l'); while (e && !(e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement; return e; })()`;
     await sleep(400);
     await app.run(`(${view(id)}.querySelectorAll('fieldset.aop label.aop-o > input')[1].click(), true)`);
+    // The pick's own look: its ring filled, its tick out, no other's.
+    const marks = await app.run(`[...${view(id)}.querySelectorAll('fieldset.aop .aop-m')].map((m) => [getComputedStyle(m.querySelector('.ic')).visibility, getComputedStyle(m, '::before').backgroundColor !== 'rgba(0, 0, 0, 0)']).slice(0, 3)`);
+    assert.deepEqual(marks, [["hidden", false], ["visible", true], ["hidden", false]], "the picked option alone is marked");
     await app.run(`(() => { const f = ${view(id)}.querySelector('.akb textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, 'After lunch'); f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     const top = await app.run(`(() => { const s = ${scroller}; s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2); ${view(id)}.__was = true; ${LIST}.__was = true; return s.scrollTop; })()`);
     assert.ok(top > 0, "the list scrolls");

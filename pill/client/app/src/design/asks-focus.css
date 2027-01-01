@@ -447,7 +447,7 @@
 .bd .akq .aop-m{margin-top:3px}
 /* A chosen option keeps the page's reading face (asks-fixes.css gives a chosen option the 13px name face, which outranks
    the page's): picking one no longer shrinks its words from 15 to 13, nor lifts its line 2px off the mark. */
-.bd .akq .aop .aop-o>input:checked~:where(.aop-t) .aop-l>b{font:var(--u-t-read);font-weight:600}
+.bd .akq .aop .aop-o>input:where([type]):checked~:where(.aop-t) .aop-l>b{font:var(--u-t-read);font-weight:600}
 .bd .akq .aop-c{color:var(--u-text);font:var(--u-t-read)}
 .bd .akq-er{margin:0;color:var(--u-fault);font:var(--u-t-ui);scroll-margin:12px}
 .bd .akq-new{animation:akq-in .18s ease-out}

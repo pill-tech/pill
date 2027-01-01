@@ -362,7 +362,7 @@ describe("the Deliverable Surface under a finger", () => {
     // The sprite's own cross (`FieldClear`), in the field's ink, there only while the field holds words.
     assert.match(read("deliverables/adapters/shared.tsx"), /export function FieldClear\(\)[\s\S]*?tabindex=\{-1\}\s*aria-hidden="true"[\s\S]*?<Glyph i="i-x" \/>/);
     assert.match(surface, /\n\.dlv-clear\{[^}]*color:inherit;opacity:\.6;/);
-    assert.match(surface, /\ninput:placeholder-shown~\.dlv-clear\{display:none\}/);
+    assert.match(surface, /\ninput:where\(\[type\]\):placeholder-shown~\.dlv-clear\{display:none\}/);
     // Under a finger it is larger to press.
     const coarse = surface.slice(surface.indexOf("@media (pointer:coarse){"));
     assert.match(coarse, /\n {2}\.dlv-clear\{inset-inline-end:2px;width:32px;height:32px\}/);
