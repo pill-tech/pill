@@ -16,6 +16,14 @@
 // (`for (;;)`): its observer never runs, its leave guard is gone with the wipe, and a document that never finishes loading
 // fires no `load`. Nothing is said at all, so silence is what tells: a frame is asked to vouch for as long as it lives
 // (`watchUnload`, its `watch`). One that hangs in its page's first task may not even be heard to open its port.
+//
+// That process is every sandboxed frame's of the app, not one's: Chromium groups them by site, and the app has one. So a
+// page that hangs holds up the others too, and taking its frame away does not free them: the process runs on, and takes
+// each new frame in, until the last in it is gone. Nothing a page can ask for parts them: each already has an opaque
+// origin of its own, `Origin-Agent-Cluster` is only a hint (it leaves them together), and grouping by document is a flag
+// of the browser's. So a frame held up is as silent as the one that hung, and is ended the same way (`SILENT`), which
+// empties the process for the next; and as neither can be told from the other, `SILENT` never says the page left, and an
+// html-view ended by it keeps the reader's note and choices.
 
 /** What the guard says over the frame's port. */
 export type GuardWord = "loaded" | "reset";
