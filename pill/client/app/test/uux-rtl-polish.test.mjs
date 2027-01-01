@@ -442,46 +442,59 @@ test("Show less beside Showing all M: the token gives way first and whole, and W
   assert.doesNotMatch(raw, /The tray is physical|Physical, as the end inset is/, "nor that the tray or the frame is");
 });
 
-test("every swipe or hover tray (`>.ra`) in the app's sheets rests on the row's end by the words' direction: no physical left or right, but the long swipe's mirrored pair (itm_01MABWK50YHF71B67JRMC12ECK P2-1)", () => {
+/** A selector's subject: its last compound, past its last top-level combinator (`li:has(> .wk) .ra:hover` is `.ra:hover`). */
+const subject = (m) => {
+  let depth = 0, at = 0;
+  for (let i = 0; i < m.length; i++) {
+    if ("([".includes(m[i])) depth++;
+    else if (")]".includes(m[i])) depth--;
+    else if (depth === 0 && /[\s>+~]/.test(m[i])) at = i + 1;
+  }
+  return m.slice(at);
+};
+/** Whether a selector's subject is a row's tray (`.ra`) itself, however it is reached (`li>.ra`, `li .ra`) or qualified
+ *  (`.ra.ra`, `.ra:hover`, `.ra:is([dir=rtl] *)`, `:is(.ra,.wk)`): never something in it (`.ra .ib`, `.ra::after`) nor a
+ *  row that has or lacks one (`li:has(.ra)`, `:not(.ra)`). */
+const isTray = (m) => {
+  let own = "";
+  const sub = subject(m);
+  if (/::|:(?:before|after)\b/.test(sub)) return false;
+  for (let i = 0; i < sub.length; i++) {
+    if (sub[i] === "[") i = sub.indexOf("]", i);
+    else if (sub[i] === "(") {
+      const [inside, end] = group(sub, i);
+      if (/:(?:is|where)$/.test(own) && members(inside).some(isTray)) return true;
+      i = end - 1;
+    } else own += sub[i];
+  }
+  return /\.ra(?![\w-])/.test(own);
+};
+
+test("a tray is known as a rule's subject however it is reached or qualified, and never by what is in it", () => {
+  for (const m of ["li>.ra", "li > .ra.ra", ".u-list li .ra", "li>.ra:hover", "li>.ra:is([dir=rtl],[dir=rtl] *)", "li>.ra[data-x='a b']", "li .ra.open:not(:empty)", "li>:is(.tr-at,.ra)", "li>:where(.wk, .x>.ra)"])
+    assert.ok(isTray(m), m);
+  for (const m of ["li>.ra .ib", "li>.ra>button", "li>.ra::after", "li .ra:before", "li:has(>.ra)", "li>:not(.ra)", "li>.ra+.x", "li>.rail", "li>.ra-x", "li>.x:is(.ra *)"])
+    assert.ok(!isTray(m), m);
+});
+
+test("every swipe or hover tray (`.ra`) in the app's sheets rests on the row's end by the words' direction: no physical left or right, but the long swipe's mirrored pair (itm_01MABWK50YHF71B67JRMC12ECK P2-1)", () => {
   const SRC = resolve(here, "../src");
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(resolve(d, e.name)) : e.name.endsWith(".css") ? [resolve(d, e.name)] : []));
-  /** A selector list's members, split at its top-level commas only (`:is(a,b)` is one). */
-  const members = (s) => {
-    const out = [];
-    let depth = 0, cur = "";
-    for (const ch of s) {
-      if (ch === "(") depth++;
-      else if (ch === ")") depth--;
-      if (ch === "," && depth === 0) {
-        out.push(cur.trim());
-        cur = "";
-      } else cur += ch;
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  // The tray itself is the subject (`li…>.ra`, `.ra.ra.ra`), never something in it (`>.ra .ib`, `>.ra::after`).
-  const TRAY = />\s*\.ra(?:\.ra)*$/;
   // The long swipe: Settle takes the whole room, its left edge following the finger, and right to left its right edge.
   const LONG = new Set([
     "design/settle-touch.css .bd .app li[data-sw-full]>.ra.ra.ra.ra.ra",
     "design/swipe-row.css .bd .app li[data-sw-full]:is([dir=rtl],[dir=rtl] *)>.ra.ra.ra.ra.ra.ra",
   ]);
-  const sides = (body) =>
-    body
-      .split(";")
-      .map((d) => d.trim())
-      .filter((d) => /^(?:left|right)\s*:/.test(d) || (/^inset\s*:/.test(d) && words(d.replace(/^inset\s*:/, "").replace(/!important/, "")).length > 1));
   let trays = 0;
   const bad = [];
   const long = new Set();
   for (const f of walk(SRC)) {
     const name = relative(SRC, f).split("\\").join("/");
     for (const [s, b] of rules(flat(readFileSync(f, "utf8")), /./)) {
-      const hit = members(s).filter((m) => TRAY.test(m));
+      const hit = members(s).filter(isTray);
       if (!hit.length) continue;
       trays++;
-      const found = sides(b);
+      const found = physical(b);
       if (!found.length) continue;
       const keys = hit.map((m) => `${name} ${m}`);
       if (keys.every((k) => LONG.has(k))) keys.forEach((k) => long.add(k));

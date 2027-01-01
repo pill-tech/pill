@@ -1051,10 +1051,16 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
       await app.until(`!!${li}?.querySelector('.ra .stl') && !!${li}.querySelector('.ags-at')`, 40_000);
-      for (const dir of ["ltr", "rtl"]) {
+      // Idle, then with an ask of its own open: its longest state word, which leaves the title and the pills the least room.
+      for (const [word, dir] of ["Idle", "Waiting on you"].flatMap((w) => [[w, "ltr"], [w, "rtl"]])) {
         const rtl = dir === "rtl";
+        const asking = word !== "Idle";
+        if (asking && dir === "ltr") {
+          await step(`${what}: an ask raised on the row`);
+          cmdAs(app.hub, "ask.raise", { thread: id, title: "Send the checklist", context: "The checklist is ready and the release waits on it.", parts: [{ kind: "approve", action: "Send the checklist", does: "One message", where: "The release channel", undo: "Recall it" }] }, id);
+        }
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
-        await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 20_000);
+        await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)} && ${li}.querySelector(':scope > .ags-w')?.textContent.trim() === ${J(word)}`, 20_000);
         await app.run(reveal(li));
         await sleep(1200);
         const now = activityNow(li, rtl);
@@ -1062,20 +1068,20 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
         const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
         /** `px` in from the row's end, where the finger is put down. */
         const from = (px) => (rtl ? b.left + px : b.right - px);
-        await step(`${what} ${dir}: swiped open`);
+        await step(`${what} ${dir}, ${word}: swiped open`);
         const rest = await app.run(now);
         assert.equal(rest.at, true, `a time on its second line: ${J(rest)}`);
         assert.equal(rest.pin, what === "phone" ? null : true, `Pin at the row's end off the phone alone: ${J(rest)}`);
         await swipeAt(app, li, from(160), way * 150);
         const open = await app.run(now);
-        console.log(`agents ${what} ${dir} ${J({ rest, open })}`);
-        await picture(app, `6-${what === "phone" ? "phone" : "tablet"}-ink-${dir}-agents-open`);
+        console.log(`agents ${what} ${dir} ${word} ${J({ rest, open })}`);
+        await picture(app, `6-${what === "phone" ? "phone" : "tablet"}-ink-${dir}-agents-open${asking ? "-asking" : ""}`);
         assert.ok(rest.start >= 8 && Math.abs(open.start - rest.start) <= 1, `the title stayed where it stood: ${J({ rest, open })}`);
         assert.ok(open.w >= 120 && open.cut && open.how === "ellipsis" && open.clear >= 4, `its start legible, cut before the pills: ${J(open)}`);
-        assert.ok(open.word && open.wordShown && open.wordClear >= 4, `the state word whole, clear of the pills: ${J(open)}`);
+        assert.ok(open.word === word && open.wordShown && open.wordClear >= 4, `the state word whole, clear of the pills: ${J(open)}`);
         assert.equal(open.h, rest.h, "the row keeps its height");
         await shutRow(app);
-        await step(`${what} ${dir}: a long swipe held: the title still starts there, with the state word's room, and Pin's`);
+        await step(`${what} ${dir}, ${word}: a long swipe held: the title still starts there, with the state word's room, and Pin's`);
         const finger = await swipeAt(app, li, from(6), way * Math.round(b.width * 0.69), { hold: true });
         await app.until(`${li}?.dataset.swFull !== undefined`, 3000);
         const full = await app.run(now);
@@ -1087,7 +1093,7 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
         await finger.back(way * 14);
         await finger.lift();
         await app.until(`!document.querySelector('li[data-sw]')`, 3000);
-        console.log(`agents ${what} ${dir} full ${J({ before, full, across })}`);
+        console.log(`agents ${what} ${dir} ${word} full ${J({ before, full, across })}`);
         assert.ok(Math.abs(full.start - rest.start) <= 1 && full.w >= 60 && !full.wordShown && !full.pin, `held long, the title alone: ${J(full)}`);
         assert.ok(full.w > before.w, `the title gains room as the mark is crossed: ${J({ before, full })}`);
         // (18px: the tray's 6, and Settle's pill standing in from it.)
