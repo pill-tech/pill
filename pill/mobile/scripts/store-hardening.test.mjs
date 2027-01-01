@@ -2427,7 +2427,9 @@ test("a leaked secret is named by the first file that holds it, in the same orde
   assert.equal(clean.stdout + clean.stderr, "");
 });
 
-// The one test that reads the signatures for real: CI, which installs a JDK for it, never passes by leaving it out.
+// The one test that reads the signatures for real: with CI set it fails without a JDK, never passes by leaving it out. ci.yml
+// installs one if there is none. pill-merge-train.mjs sets CI=1 too but installs none: where it verifies has to have keytool and
+// jarsigner already.
 test("both signed jars of the index are read by the JDK itself: their signature, their signer and its dates", { skip: !process.env.CI && (noPublisher || noJdk) }, (t) => {
   assert.ok(!noPublisher && !noJdk, `CI has to run this test: ${noPublisher || noJdk}`);
   const key = repoKey("repo");

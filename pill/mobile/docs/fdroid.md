@@ -59,6 +59,9 @@ with no other company's logo in them (gate `V1-03`):
 | `images/phoneScreenshots/1.png`, `2.png`, ... | as taken |
 | `images/sevenInchScreenshots/`, `images/tenInchScreenshots/` | as taken |
 
+Give each screenshot in a folder a name of its own before the extension: `1.png` and `2.jpg`, never `1.png` and `1.jpg`. The script
+adds a hash after that name, so two that share it are put in order by their hashes.
+
 ## Phase 1: our own repository
 
 `https://fdroid.pill.dev/repo`, static files in the Cloudflare R2 bucket `fdroid-pill-dev` (Western Europe) behind that domain. Not
