@@ -3805,13 +3805,21 @@ mod tests {
     /// script's, a pair of surrogates as one.
     #[test]
     fn an_escaped_emoji_is_told_once_as_it_is_written() {
-        let linted = check(
-            "<style>/* \\2705 */\n.a::before { content: \"\u{e9} \\2705 x\\25b6\\FE0F\"; }\n.b::before { content: \"\u{2705}\"; }</style>\n<p style=\"--a:'\\2705'; --b:'\u{1F680}'\">x</p>\n<script>// \\u2705\nlet s = '\u{e9}\\u{1F680} \\uD83D\\uDE80\\\\u2705';</script>",
-        );
-        let mut told: Vec<(usize, &str)> = linted.issues.iter().map(|issue| (issue.line, issue.found.as_str())).collect();
-        told.sort_unstable();
-        assert_eq!(told, [(2, "\\25b6\\FE0F"), (2, "\\2705"), (3, "\u{2705}"), (4, "\\2705"), (4, "\u{1F680}"), (6, "\\uD83D\\uDE80"), (6, "\\u{1F680}")]);
-        assert!(linted.issues.iter().all(|issue| issue.rule == "emoji"));
+        // Two pages: five of a rule are told of each.
+        for (html, expected) in [
+            (
+                "<style>/* \\2705 */\n.a::before { content: \"\u{e9} \\2705 x\\25b6\\FE0F\"; }\n.b::before { content: \"\u{2705}\"; }</style>\n<p style=\"--a:'\\2705'; --b:'\u{1F680}'\">x</p>",
+                vec![(2, "\\25b6\\FE0F"), (2, "\\2705"), (3, "\u{2705}"), (4, "\\2705"), (4, "\u{1F680}")],
+            ),
+            ("<script>// \\u2705\nlet s = '\u{e9}\\u{1F680} \\uD83D\\uDE80\\\\u2705';</script>", vec![(2, "\\uD83D\\uDE80"), (2, "\\u{1F680}")]),
+        ] {
+            let linted = check(html);
+            let mut told: Vec<(usize, &str)> = linted.issues.iter().map(|issue| (issue.line, issue.found.as_str())).collect();
+            told.sort_unstable();
+            assert_eq!(told, expected);
+            assert_eq!(linted.total, expected.len(), "each once");
+            assert!(linted.issues.iter().all(|issue| issue.rule == "emoji"));
+        }
     }
 
     /// The Pull requests View, whole, as its own test in the app lints it
