@@ -19517,8 +19517,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         tokio::spawn(async move { jobs.pull(&node, &thread, &job, &path, size, &sha, &to, &mut stop).await })
     }
 
+    /// How a pull ended. The minute only ends one that hangs: a busy machine
+    /// can take over ten seconds to read a small file.
     async fn pulled(handle: Pulled) -> Result<(), Option<String>> {
-        tokio::time::timeout(Duration::from_secs(10), handle).await.expect("the pull ended").unwrap()
+        tokio::time::timeout(Duration::from_secs(60), handle).await.expect("the pull ended").unwrap()
     }
 
     /// Waits until `done` holds.
@@ -19865,28 +19867,41 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// The time an archive's read has starts once its turn comes: a pull
     /// that waited longer than that for its turn still reads, while one
-    /// whose read itself takes longer fails.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// whose read itself takes longer fails. The clock is moved by hand past
+    /// a time no busy machine uses up in a read, and longer than [`pulled`]
+    /// waits, so that a read given its time again is seen.
+    #[tokio::test]
     async fn pull_wait_for_a_turn_is_not_counted_in_pull_within() {
+        const WITHIN: Duration = Duration::from_secs(600);
+        async fn past_within() {
+            tokio::time::pause();
+            tokio::time::advance(WITHIN + Duration::from_secs(1)).await;
+            tokio::time::resume();
+        }
         let w = World::new("pull-within").await;
         let node: NodeId = IdGen::new().id(7);
         let data = noise(1000, 51);
         let pieces = Arc::new(Pieces {
             files: HashMap::from([("a.tar".to_owned(), data.clone()), ("slow.tar".to_owned(), data.clone())]),
-            slow: HashMap::from([("slow.tar".to_owned(), Duration::from_millis(900))]),
+            slow: HashMap::from([("slow.tar".to_owned(), WITHIN * 10)]),
             ..Pieces::default()
         });
-        let jobs = reading_within(&w, &pieces, Duration::from_millis(600));
+        let jobs = reading_within(&w, &pieces, WITHIN);
         let lane = jobs.pull_gate(&node, PullLane::Small);
         let held = lane.sem.clone().acquire_many_owned(SMALL_PULLS_PER_NODE as u32).await.unwrap();
         let (_stop, stop) = watch::channel(false);
         let (_, queued) = pull_going(&jobs, &node, "a.tar", &data, w.dir.join("a.tar"), stop.clone());
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        until("it waits its turn", || lane.waiting.load(Ordering::Acquire) == 1).await;
+        past_within().await;
         assert!(!queued.is_finished(), "it waits its turn");
+        assert!(pieces.orders_of("a.tar").is_empty(), "nothing is read before its turn");
         drop(held);
         assert_eq!(pulled(queued).await, Ok(()), "its wait for a turn is not counted");
         assert!(std::fs::read(w.dir.join("a.tar")).unwrap() == data);
         let (_, slow) = pull_going(&jobs, &node, "slow.tar", &data, w.dir.join("slow.tar"), stop);
+        until("the slow one is read", || pieces.active(&node) == 1).await;
+        assert!(!slow.is_finished(), "its time is not up");
+        past_within().await;
         let got = pulled(slow).await;
         assert!(matches!(&got, Err(Some(why)) if why.contains("reading it from its machine took more than")), "{got:?}");
         assert_eq!(lane.sem.available_permits(), SMALL_PULLS_PER_NODE, "its turn is given back");

@@ -388,6 +388,34 @@ mod tests {
         use super::super::*;
         use crate::keys::os_store::SecretTool;
 
+        /// A store that counts what it is asked, however little of it a
+        /// stand-in stopped at the end of its time got to note.
+        struct Counted<'a> {
+            tool: &'a SecretTool,
+            reads: std::cell::Cell<usize>,
+            stores: std::cell::Cell<usize>,
+        }
+
+        impl Keystore for Counted<'_> {
+            fn name(&self) -> &'static str {
+                self.tool.name()
+            }
+
+            fn locate(&self, data: &Path) -> String {
+                self.tool.locate(data)
+            }
+
+            fn read(&self, data: &Path) -> Result<Option<Kek>, String> {
+                self.reads.set(self.reads.get() + 1);
+                self.tool.read(data)
+            }
+
+            fn store(&self, data: &Path, key: &Kek, held: &KeyLock) -> Result<Kek, String> {
+                self.stores.set(self.stores.get() + 1);
+                self.tool.store(data, key, held)
+            }
+        }
+
         /// Keeps what it is given, and finds it again.
         const KEEPS: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -652,7 +680,9 @@ exit 64
             // Its time spent, it is not asked again.
             let again = tool.read(&mock.data).unwrap_err();
             assert!(again.contains("no answer"), "{again}");
-            assert_eq!(calls(&mock, "lookup"), 1);
+            // None at all where the machine was too busy for it to note its
+            // call before it was stopped.
+            assert!(calls(&mock, "lookup") <= 1, "{:?}", mock.file("argv"));
         }
 
         #[test]
@@ -660,15 +690,20 @@ exit 64
             let mock = Mock::new("hangsonce", HANGS);
             let budget = Duration::from_millis(800);
             let tool = SecretTool { timeout: budget, ..mock.tool() };
+            let store = Counted { tool: &tool, reads: Default::default(), stores: Default::default() };
+            let held = KeyLock::take(&mock.data).unwrap();
             let started = std::time::Instant::now();
-            let made = resolve(&mock.data, true, &tool, Some("1")).unwrap();
+            let made = resolve_in(&mock.data, true, None, Some(&store), Some("1"), &held).unwrap();
             let took = started.elapsed();
             assert_eq!(read_file(&mock.master()).unwrap().to_hex(), made.to_hex());
             // One wait, not one for the read and one more to keep it: the
             // store is not asked to keep a key once it could not be read.
+            // Counted, not timed: how long past its budget the wait ends is
+            // the machine's load, and so is whether the stand-in got to note
+            // its call before it was stopped.
             assert!(took >= budget, "{took:?}");
-            assert!(took < budget * 2, "waited twice: {took:?}");
-            assert_eq!(calls(&mock, "lookup"), 1);
+            assert_eq!((store.reads.get(), store.stores.get()), (1, 0), "asked to read, and to keep");
+            assert!(calls(&mock, "lookup") <= 1, "{:?}", mock.file("argv"));
             assert_eq!(calls(&mock, "store"), 0);
         }
 
