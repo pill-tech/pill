@@ -6,7 +6,9 @@
 //     chips and its scroll stand, and what is put in next still goes where the caret last stood;
 //   - with a finger, a pasted text's Remove, its toast's Undo and its chip's x never focus the words either;
 //   - opened from a keyboard, or on a screen with a mouse or a trackpad, the words take the focus back, the caret (or
-//     the selection, whichever way it was made) where it was.
+//     the selection, whichever way it was made) where it was;
+//   - on a tablet with a mouse or a trackpad, they take it a frame after the press and never within it: with no keyboard
+//     attached, which no page can tell, iPadOS raises its own for a focus given within a press (#78414).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -46,8 +48,17 @@ test("raisesKeyboard: a field, on a finger's screen, not opened by a key; nothin
     assert.equal(F.openedByKey(), false, "a software keyboard's composed key is not one");
     pointer(true, true);
     assert.equal(F.raisesKeyboard(editor), false, "an iPad with its trackpad");
+    assert.equal(F.pressRaisesKeyboard(editor), true, "but within the press it could, no keyboard being attached");
+    assert.equal(F.pressRaisesKeyboard(input), true, "an input too");
+    assert.equal(F.pressRaisesKeyboard(button), false, "a button raises nothing");
+    on.keydown({ keyCode: 13 });
+    assert.equal(F.pressRaisesKeyboard(editor), false, "closed by a key: a keyboard is at hand");
+    on.pointerdown();
+    pointer(true, false);
+    assert.equal(F.pressRaisesKeyboard(editor), true, "a finger alone");
     pointer(false, true);
     assert.equal(F.raisesKeyboard(editor), false, "a desktop");
+    assert.equal(F.pressRaisesKeyboard(editor), false, "a desktop, within the press");
   } finally {
     globalThis.window = had.window;
     globalThis.matchMedia = had.matchMedia;
@@ -96,6 +107,31 @@ test("holdUndo: Undo pressed while the focus is on its way back to a field is ta
     to = words;
     letGo();
     assert.equal(press(), false, "let go");
+  } finally {
+    Object.assign(globalThis, had);
+  }
+});
+
+test("focusNow: on a tablet with a mouse, a field waits for the press to be past; a button, or a desktop's field, does not", async () => {
+  const had = { window: globalThis.window, document: globalThis.document, matchMedia: globalThis.matchMedia, HTMLSelectElement: globalThis.HTMLSelectElement };
+  const on = {};
+  const body = {};
+  const pointer = (coarse, hover) => (globalThis.matchMedia = (q) => ({ matches: q.includes("coarse") ? coarse : hover }));
+  Object.assign(globalThis, { window: { addEventListener: (type, fn) => (on[type] = fn) }, document: { body, activeElement: body }, HTMLSelectElement: class {} });
+  try {
+    const F = await load("shell/focusBack");
+    const words = { isContentEditable: true, isConnected: true, closest: () => null };
+    const button = { matches: () => false, isConnected: true, closest: () => null };
+    on.pointerdown?.();
+    for (const [what, coarse, hover, el, inPress, past] of [
+      ["a tablet with a mouse, the words", true, true, words, false, true],
+      ["a tablet with a mouse, a button", true, true, button, true, true],
+      ["a finger alone, the words", true, false, words, false, false],
+      ["a desktop, the words", false, true, words, true, true],
+    ]) {
+      pointer(coarse, hover);
+      assert.deepEqual([F.focusNow(el), F.focusNow(el, false)], [inPress, past], what);
+    }
   } finally {
     Object.assign(globalThis, had);
   }
@@ -239,6 +275,63 @@ test("with a finger: Done on a chip's picture, and a pasted text's Cancel, never
     await app.until(`!!${EDITOR}`, 15_000);
     await tap(app, ".pm-sheet .pm-no");
     await app.until(`!${EDITOR} && document.activeElement === ${FIELD}`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * Says of every focus the words take from here on whether it came within a press. A click's own dispatch ends with the
+ * window's last listener; what its listeners queued as microtasks runs before the next task, so a message posted there
+ * closes the press after both.
+ */
+const watchPress = `(() => {
+  window.__took = [];
+  if (window.__pressWatched) return true;
+  window.__pressWatched = true;
+  let inPress = false;
+  const over = new MessageChannel();
+  over.port1.onmessage = () => (inPress = false);
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) window.addEventListener(type, () => { inPress = true; over.port2.postMessage(0); }, true);
+  document.addEventListener('focusin', (e) => { if (e.target === ${FIELD}) window.__took.push(inPress ? 'in the press' : 'after it'); }, true);
+  return true;
+})()`;
+
+test("on an iPad with a mouse: what closes gives the words the focus back after the press, never within it", { timeout: 180_000 }, async (t) => {
+  const app = await drafted(t, { width: 1180, height: 820, chrome: TRACKPAD_FLAGS });
+  const chips = `document.querySelectorAll('.th #msg .ich').length`;
+  const UNDO = ".u-toast-item:not([data-leaving]) .u-toast-a[data-undo], .u-toast-item:not([data-leaving]) .u-toast-a";
+  const back = async (what, done) => {
+    await app.until(done, 10_000);
+    await app.until(`document.activeElement === ${FIELD}`, 5_000);
+    await sleep(300);
+    const took = await app.run(`window.__took`);
+    assert.ok(took.length > 0 && took.every((w) => w === "after it"), `${what}: ${J(took)}`);
+  };
+  try {
+    assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches && matchMedia('(any-hover: hover)').matches`), true, "a tablet with a mouse");
+    for (const [what, chip, shown, close] of [
+      ["the picture's Done", PICTURE, OVERLAY, ".dlo .dlo-done"],
+      ["the pasted text's Cancel", PASTE, EDITOR, ".pm-sheet .pm-no"],
+      ["the pasted text's Remove", PASTE, EDITOR, ".pm-sheet .pm-rm"],
+    ]) {
+      await app.run(select(7));
+      await sleep(100);
+      await click(app, chip);
+      await app.until(`!!${shown}`, 15_000);
+      await sleep(300);
+      await app.run(watchPress);
+      await click(app, close);
+      await back(what, `!${shown}`);
+    }
+    await app.run(`(document.activeElement.blur(), true)`);
+    await app.run(watchPress);
+    await click(app, UNDO);
+    await back("the toast's Undo", `${chips} === 2`);
+    // What is typed next goes into the words.
+    await app.run(select(7));
+    await app.send("Input.insertText", { text: "HERE" });
+    assert.match(await app.run(`${FIELD}.value`), /^Chips: HERE/);
   } finally {
     await app.close();
   }

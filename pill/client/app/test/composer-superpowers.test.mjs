@@ -883,7 +883,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.until(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.includes('Paste removed'))`, 5_000).catch((e) => fail(e, "the Paste removed toast"));
     await app.run(undo);
     await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text 45 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the chip back by the toast's Undo"));
-    assert.equal(await app.run(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.includes('Undo unavailable'))`), false, "the Undo applied");
+    assert.equal(await app.run(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.toLowerCase().includes('undo unavailable'))`), false, "the Undo applied");
   } finally {
     await app.close();
   }

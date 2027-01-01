@@ -33,6 +33,11 @@ export function isTouchOnlyPointer(mm: MatchMedia | undefined = globalThis.match
   return mm(COARSE).matches && !mm(ANY_HOVER).matches;
 }
 
+/** Whether the main pointer is a finger, whatever else is attached: a tablet, with or without a mouse, trackpad or keyboard. */
+export function isTouchFirstPointer(mm: MatchMedia | undefined = globalThis.matchMedia): boolean {
+  return typeof mm === "function" && mm(COARSE).matches;
+}
+
 /** Whether the only pointer is a finger, following it as it changes (a trackpad joined or taken off). */
 export function useTouchOnlyPointer(): () => boolean {
   const [touchOnly, setTouchOnly] = createSignal(isTouchOnlyPointer(), { ownedWrite: true });

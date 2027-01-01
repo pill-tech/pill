@@ -5,7 +5,7 @@
 // caret where it stood, said here rather than left to the browser: Safari was seen to start the words at their first
 // letter (#66306); Chrome puts the caret back itself.
 
-import { isTouchOnlyPointer } from "../thread/composerKeys";
+import { isTouchFirstPointer, isTouchOnlyPointer } from "../thread/composerKeys";
 import { letterIs } from "./letterIs";
 import { typingIn } from "./typing";
 
@@ -33,6 +33,14 @@ const isField = (el: HTMLElement): boolean => el.isContentEditable === true || (
 /** Whether focusing `el` would raise the software keyboard: a field, on a screen whose only pointer is a finger. */
 export const raisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !byKey && isField(el) && isTouchOnlyPointer();
 
+/**
+ * Whether focusing `el` within the press under way could raise the software keyboard. A tablet with a mouse or a
+ * trackpad hovers, so `raisesKeyboard` lets its fields have the focus back; but nothing tells a page whether a keyboard
+ * came with it, and with none iPadOS raises its own for a focus given within a press. Given a frame later it raises none
+ * (seen in an iPad simulator, by tap; one already up stays up), and by WebKit's source an attached keyboard still types.
+ */
+export const pressRaisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !byKey && isField(el) && isTouchFirstPointer();
+
 /** Whether nothing has the focus: the page's body, where it falls as what held it is taken off the page. */
 export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
 
@@ -49,9 +57,11 @@ export const focusAdrift = (place: Element | null | undefined): boolean => {
 /**
  * Whether `el` may take the focus back at once, within the press that closed what was over it: nothing else has it and
  * its page has let it go. Not where that would open something by itself, which iOS does for a focus given within a tap:
- * the software keyboard for a field, its menu for a `<select>`. Those wait for the next frame.
+ * the software keyboard for a field, its menu for a `<select>`. Those wait for the next frame. `inPress` is false where
+ * the press is frames past already: a field is then refused only where it never takes the focus back.
  */
-export const focusNow = (el: HTMLElement): boolean => focusLost() && el.isConnected && !el.closest("[inert]") && !(el instanceof HTMLSelectElement) && !raisesKeyboard(el);
+export const focusNow = (el: HTMLElement, inPress = true): boolean =>
+  focusLost() && el.isConnected && !el.closest("[inert]") && !(el instanceof HTMLSelectElement) && !(inPress ? pressRaisesKeyboard(el) : raisesKeyboard(el));
 
 /**
  * Keeps ⌘Z / Ctrl+Z for the field `to()` names while the focus is still on its way back to it: pressed with nothing
@@ -78,10 +88,22 @@ export function focusSpot(el: HTMLElement | null): FocusSpot | null {
   return { el, caret, byKey: keyLast };
 }
 
-/** The focus back where it was, its caret with it; never where that would raise the software keyboard. */
+/**
+ * The focus back where it was, its caret with it; never where that would raise the software keyboard. A frame on where
+ * only the press under way would (`pressRaisesKeyboard`), unless the focus has gone somewhere by then.
+ */
 export function giveFocusBack(spot: FocusSpot | null): void {
-  if (!spot || !spot.el.isConnected || spot.el.closest("[inert]") || raisesKeyboard(spot.el, spot.byKey)) return;
-  const { el, caret } = spot;
+  if (!spot || raisesKeyboard(spot.el, spot.byKey)) return;
+  if (!pressRaisesKeyboard(spot.el)) return putBack(spot);
+  const letGo = holdUndo(() => spot.el);
+  requestAnimationFrame(() => {
+    letGo();
+    if (focusLost() || document.activeElement!.closest("[inert]")) putBack(spot);
+  });
+}
+
+function putBack({ el, caret }: FocusSpot): void {
+  if (!el.isConnected || el.closest("[inert]")) return;
   el.focus({ preventScroll: true });
   if (!caret || !el.contains(caret.range.commonAncestorContainer)) return;
   const { startContainer, startOffset, endContainer, endOffset } = caret.range;

@@ -28,7 +28,7 @@ export function FootSheet(props: {
     props.onClose();
     await released(to);
     leaving = false;
-    if (to && focusNow(to)) to.focus({ preventScroll: true });
+    if (to && focusNow(to, false)) to.focus({ preventScroll: true });
   };
   createEffect(
     () => props.open,

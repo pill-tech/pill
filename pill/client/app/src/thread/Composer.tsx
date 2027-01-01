@@ -103,7 +103,7 @@ import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/whatsNewState";
 import { holdReload } from "../shell/unsaved";
-import { focusLost, openedByKey, raisesKeyboard } from "../shell/focusBack";
+import { focusLost, openedByKey, pressRaisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
 import { openSystem } from "../settings/state";
 import { useAuthOf } from "../settings/accountsRead";
@@ -1963,21 +1963,28 @@ export function Composer(props: {
     pasteOpenNow = false;
     setPasteOpen(null);
     // As soon as the sheet has let the page go, the caret with it: before any key can come. The sheet hands it the focus
-    // too (`returnTo`), and goes on trying where the page was not let go yet. A frame on where a finger closed what a key
-    // opened: a focus given within its press is what raises the software keyboard.
+    // too (`returnTo`), and goes on trying where the page was not let go yet. A frame on where a press closed it on a
+    // phone or a tablet: a focus given within the press is what raises the software keyboard.
     const back = pasteBack();
     if (!back) return;
-    if (raisesKeyboard(back)) requestAnimationFrame(() => field?.focus(true));
+    if (pressRaisesKeyboard(back)) requestAnimationFrame(() => field?.focus(true));
     else queueMicrotask(() => field?.focus(true));
   };
   /**
    * A paste's change taken back from its toast. The button pressed goes with the toast, so the words take the focus in
-   * its place: never from anything else that has it, nor where that would raise the software keyboard.
+   * its place: never from anything else that has it, nor where that would raise the software keyboard (on a tablet with a
+   * mouse, a frame on: `pressRaisesKeyboard`).
    */
   const undoPaste = (undo: () => boolean) => () => {
     if (undo()) sync();
     else toast(t("composer.paste.noUndo"));
-    if ((!touchOnly() || openedByKey()) && (focusLost() || document.activeElement?.closest(TOAST_HOST))) field?.focus(true);
+    if (touchOnly() && !openedByKey()) return;
+    const back = () => {
+      if (focusLost() || document.activeElement?.closest(TOAST_HOST)) field?.focus(true);
+    };
+    const to = field?.element();
+    if (to && pressRaisesKeyboard(to)) requestAnimationFrame(back);
+    else back();
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
   const sync = () => {
