@@ -1838,8 +1838,9 @@ fn harness(socket: &Path, vm: &str, mut args: HarnessArgs, argv: Vec<String>) ->
         pictures.sweep();
     }
     let loopback_egress = special.as_ref().filter(|special| special.loopback).map(|_| wire::LoopbackEgress::default());
-    // Bound before it starts: its driver may ask at once. Nothing is taken
-    // there until its server is told what it must know first.
+    // Bound before it starts, so one that cannot be starts nothing. Its driver
+    // is told of it once it has started, and let in once its server is told what
+    // it must know first.
     let server = match special.as_mut().and_then(|special| special.serves.take()).map(|serves| Server::listen(&runtime, socket, vm, serves)).transpose() {
         #[cfg(windows)]
         Ok(server) => server.map(|server| {
@@ -2100,6 +2101,7 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, signals: Signals,
             Some((wire::STARTED, _)) if waits_for_egress => return Err(OLD_AGENT.to_owned()),
             Some((wire::STARTED, _)) => {
                 if let Some(server) = server.take() {
+                    server.say_where();
                     tokio::spawn(server.serve());
                 }
                 if let Some((started, input)) = started.take() {
@@ -2113,6 +2115,9 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, signals: Signals,
             Some((wire::NOT_FOUND, _)) if started.is_some() => return Ok(not_started()),
             // After it started, the harness has had its input.
             Some((wire::NOT_FOUND, _)) => return Err("pill: the Isolated VM said its harness was not there after it started".into()),
+            // Before it started there is nothing of its own to pass on, and a
+            // line here could name another port to its driver than its server's.
+            Some((exec::STDOUT, _)) if server.is_some() => {}
             Some((exec::STDOUT, body)) => {
                 let mut out = std::io::stdout().lock();
                 let _ = match says.as_mut() {
@@ -2159,10 +2164,13 @@ fn through_the_proxy(env: &mut std::collections::BTreeMap<String, String>, certi
     env.insert("PILL_VM_EGRESS_CA".to_owned(), certificate.to_owned());
 }
 
-/// A harness that is a server on the guest's loopback, whose driver dials the
-/// port it chose on this machine's: each connection there goes on to the guest's.
+/// A harness that is a server on the guest's loopback, whose driver dials a port
+/// of this machine's (the one it asked for, or the free one it is told of): each
+/// connection there goes on to the guest's.
 struct Server {
-    listener: std::net::TcpListener,
+    listener: tokio::net::TcpListener,
+    /// The port it is bound to.
+    port: u16,
     socket: std::path::PathBuf,
     vm: String,
     told: super::guest::Serves,
@@ -2174,12 +2182,31 @@ struct Server {
 /// How long the server has to answer that it is ready, once it started.
 const SERVER_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long it waits after a connection it could not take (no descriptor left,
+/// one its driver gave up on) before it takes the next.
+const ACCEPT_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl Server {
     fn listen(runtime: &tokio::runtime::Runtime, socket: &Path, vm: &str, told: super::guest::Serves) -> Result<Self, String> {
         let _in = runtime.enter();
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, told.port)).map_err(|err| format!("port {} of this machine, where its driver reaches it, is taken ({err})", told.port))?;
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, told.port)).map_err(|err| match told.port {
+            0 => format!("this machine gave no free port for its driver to reach it at ({err})"),
+            port => format!("port {port} of this machine, where its driver reaches it, is taken ({err})"),
+        })?;
         listener.set_nonblocking(true).map_err(|err| err.to_string())?;
-        Ok(Self { listener, socket: socket.to_owned(), vm: vm.to_owned(), told, #[cfg(windows)] paths: None })
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(|err| err.to_string())?;
+        let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+        Ok(Self { listener, port, socket: socket.to_owned(), vm: vm.to_owned(), told, #[cfg(windows)] paths: None })
+    }
+
+    /// Tells its driver where it is, as OpenCode says it, and before anything of
+    /// the guest's is passed on: its driver dials the first port it is told, with
+    /// the run's password (`zeron_harness::opencode`'s `read_port`). The guest's
+    /// own line names a port of the guest's, and what runs there could name any of
+    /// this machine's.
+    fn say_where(&self) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "server listening on http://127.0.0.1:{}", self.port).and_then(|()| out.flush());
     }
 
     /// A connection to it in the guest.
@@ -2193,7 +2220,9 @@ impl Server {
         }
     }
 
-    /// Tells the server its sign-in, if it has one, then lets its driver in.
+    /// Tells the server its sign-in, if it has one, then lets its driver in, for as
+    /// long as the run lasts: its driver was told this port, and let go of it could
+    /// be another program's.
     async fn serve(self) {
         if let Some(credential) = &self.told.credential
             && let Err(why) = self.sign_in(credential).await
@@ -2201,8 +2230,11 @@ impl Server {
             // Its driver is let in all the same, and says what the server does.
             eprintln!("pill: the Isolated VM: {why}");
         }
-        let Ok(listener) = tokio::net::TcpListener::from_std(self.listener) else { return };
-        while let Ok((mut driver, _)) = listener.accept().await {
+        loop {
+            let Ok((mut driver, _)) = self.listener.accept().await else {
+                tokio::time::sleep(ACCEPT_AGAIN).await;
+                continue;
+            };
             let (socket, vm, port) = (self.socket.clone(), self.vm.clone(), self.told.inside);
             #[cfg(windows)]
             let paths = self.paths.clone();
