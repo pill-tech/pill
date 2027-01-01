@@ -2702,13 +2702,13 @@ impl Sandboxes {
         let refused = |code: &str, message: String| PluginError { code: Some(code.into()), message, transport: false, leaked: false };
         let sandbox = sandbox_id(sandbox).map_err(|why| refused("invalid_input", why))?;
         let (program, env, _) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
-        if !crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar {
-            return Err(refused("unsupported", format!("{} takes no archive whole now (`upload-tar`)", provider.name)));
-        }
         if !tar_dest_ok(tar.dest) {
             return Err(refused("invalid_input", "an archive is unpacked under a full path in the sandbox, with no `..`".into()));
         }
-        let called = crate::sandbox_daemon::upload_tar(provider.id.as_str(), &program, &env, sandbox, tar, within).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        let Some(sent) = crate::sandbox_daemon::upload_tar(provider.id.as_str(), &program, &env, sandbox, tar, within).await else {
+            return Err(refused("unsupported", format!("{} takes no archive whole now (`upload-tar`)", provider.name)));
+        };
+        let called = sent.called.map_err(|why| PluginError::transport(redact_token(&why)))?;
         tar_uploaded(called).map_err(|e| PluginError { message: redact_token(&e.message), ..e })
     }
 
@@ -9813,7 +9813,10 @@ async fn paced<T>(step: impl std::future::Future<Output = T>, what: &str, stop: 
 /// may hold is noted first (`noted`, [`Upload::note_start`]), and the files
 /// an earlier folder left there are removed before the archive is unpacked,
 /// as [`unpack_first`] does. A failure that may pass is tried again as a
-/// piece's is ([`upload_part`]). Each try is one of the hub's bulk uploads
+/// piece's is ([`upload_part`]), but of a call that asked whether a provider
+/// that hung works again ([`crate::sandbox_daemon::TarSent::unproven`]): the
+/// job's time is not spent on finding out, and its folder goes in pieces. The
+/// next job's asks in its place. Each try is one of the hub's bulk uploads
 /// ([`acquire_bulk_upload`]) only while it is sent, never as it waits to be
 /// tried again.
 #[allow(clippy::too_many_arguments)]
@@ -9851,16 +9854,14 @@ async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, uplo
     loop {
         // Before its time is counted: the wait is none of it.
         let bulk = acquire_bulk_upload(run, Some(size), stop, until, pace).await?;
-        // Another's may have hung meanwhile: in pieces then, as if it had
-        // before this one came.
-        if !crate::sandbox_daemon::takes(&run.provider_id, &run.program, &run.env).upload_tar {
-            return Ok(None);
-        }
         let seen = pace.now().retries;
         let within = pace.ends.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
-        let called = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
+        let sent = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
         drop(bulk);
-        let (why, transient) = match called {
+        // Another's may have hung meanwhile: in pieces then, as if it had
+        // before this one came.
+        let Some(sent) = sent else { return Ok(None) };
+        let (why, transient) = match sent.called {
             Ok(called) if called.code == Some(0) && !called.leaked => match tar_uploaded(called) {
                 Ok(done) if done.bytes == size => {
                     (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", size as f64 / (1024.0 * 1024.0)));
@@ -9874,6 +9875,10 @@ async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, uplo
             Ok(called) => (said(WHAT, &called, hidden), Trouble::of_called(&called).transient()),
             Err(why) => (format!("{WHAT}: {why}"), Trouble::of_unanswered(&why).transient()),
         };
+        if transient && sent.unproven {
+            (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: {}; sending it in pieces instead\n", first_line_told(&why, hidden)));
+            return Ok(None);
+        }
         if tries >= UPLOAD_PART_TRIES || !transient {
             let why = if tries > 1 { format!("{why} (tried {tries} times)") } else { why };
             return Err(if transient { Came::transient_failed(why) } else { Came::failed(why) });
@@ -21493,6 +21498,42 @@ esac
         let (ends, ()) = tokio::join!(futures_util::future::join_all(together.iter().map(|(run, seen)| run_into(run, no_stop(), None, seen))), others);
         assert!(ends.iter().all(|end| end.state == JobState::Done), "{ends:?}");
         assert_eq!((ended(), lines(&dir.0.join("tars")).len(), takes()), (together.len(), 2, true));
+    }
+
+    /// The job that asks a hung provider again, refused in a way that may
+    /// pass, sends its folder in pieces at once, never whole a second time.
+    /// The next job's asks anew, and is sent whole.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_refused_as_it_asks_a_hung_provider_again_goes_in_pieces() {
+        let (dir, _, mut sandboxes, provider) = lab(true, true).await;
+        let quick = crate::sandbox_daemon::Times { tar_least: Duration::ZERO, tar_pass_over: Duration::from_millis(500), ..Default::default() };
+        sandboxes.daemons = Arc::new(crate::sandbox_daemon::DaemonPool::with_times(quick).with_bulk_uploads(Arc::clone(&sandboxes.bulk_uploads)));
+        std::fs::write(dir.0.join("tar-slow"), "").unwrap();
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
+            run.folder = Some(small_archive(&dir.0));
+            runs.push(run);
+        }
+        UPLOAD_WITHIN_FOR.lock().unwrap().push((runs[0].job.clone(), Duration::from_secs(4)));
+        let takes = || crate::sandbox_daemon::takes(&runs[0].provider_id, &runs[0].program, &runs[0].env).upload_tar;
+        let tars = || lines(&dir.0.join("tars")).len();
+        let (hung, _) = run_seen(&runs[0], no_stop(), None).await;
+        assert_eq!((hung.state, tars(), takes()), (JobState::Failed, 1, false), "{hung:?}");
+        until("the pause is over", takes).await;
+
+        std::fs::write(dir.0.join("tar-says"), "sandbox_unresponsive").unwrap();
+        std::fs::remove_file(dir.0.join("tar-slow")).unwrap();
+        let (end, seen) = run_seen(&runs[1], no_stop(), None).await;
+        assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
+        assert!(seen.text(Stderr).contains("; sending it in pieces instead\n") && !seen.text(Stderr).contains("; trying again"), "{}", seen.all());
+        assert_eq!((tars(), takes()), (2, true), "whole but once, and the next may ask");
+
+        std::fs::remove_file(dir.0.join("tar-says")).unwrap();
+        let (end, seen) = run_seen(&runs[2], no_stop(), None).await;
+        assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
+        assert_eq!((tars(), seen.text(Stderr).contains("in pieces")), (3, false), "{}", seen.all());
     }
 
     /// A folder of one piece never waits behind the hub's bulk uploads, sent

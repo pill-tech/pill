@@ -303,7 +303,8 @@ fn route_of(key: &Key) -> Option<(Arc<DaemonPool>, Takes)> {
 /// One `upload_tar` under way: whether it hung is noted for its provider's
 /// next ([`DaemonPool::hung`]), as it ends or is let go of.
 struct TarCall {
-    of: Option<(Weak<DaemonPool>, Key)>,
+    pool: Weak<DaemonPool>,
+    key: Key,
     began: Instant,
     within: Duration,
     /// The least it had to be given for its running out of time to count.
@@ -316,28 +317,40 @@ struct TarCall {
 }
 
 impl TarCall {
-    fn begin(provider: &str, program: &Path, secrets: &[(String, String)], archive: &Path, within: Duration) -> TarCall {
-        let (key, began) = (Key::of(provider, program, secrets), Instant::now());
-        let pool = route_of(&key).map(|(pool, _)| pool);
+    /// None where its plugin takes no archive now ([`takes`]): nothing is to
+    /// be sent. That is asked, and the one that asks a hung one again told
+    /// apart, under one lock: of any that come together as a pause ends, one
+    /// alone is sent.
+    fn begin(provider: &str, program: &Path, secrets: &[(String, String)], archive: &Path, within: Duration) -> Option<TarCall> {
+        let key = Key::of(provider, program, secrets);
+        let (pool, _) = route_of(&key).filter(|(_, takes)| takes.upload_tar)?;
         let mib = std::fs::metadata(archive).map_or(0, |meta| u32::try_from(meta.len().div_ceil(1024 * 1024)).unwrap_or(u32::MAX));
-        let least = pool.as_ref().map_or(Duration::MAX, |pool| pool.times.tar_least.saturating_add(TAR_PER_MIB.saturating_mul(mib)));
+        let least = pool.times.tar_least.saturating_add(TAR_PER_MIB.saturating_mul(mib));
+        let of = Stamp::of(&key.program);
         let mut asks_until = None;
-        if let Some(hung) = pool.as_ref().map(|pool| held(&pool.hung)).as_mut().and_then(|hung| hung.get_mut(&key)).filter(|hung| hung.again_at <= began) {
+        let mut hung = held(&pool.hung);
+        // Read under the lock: one that waited for it sees what is so now.
+        let began = Instant::now();
+        if let Some(hung) = hung.get_mut(&key).filter(|hung| hung.of == of) {
+            if began < hung.again_at {
+                return None;
+            }
             // The one that asks whether it works again: no other waits on it.
             hung.again_at = began + within;
             asks_until = Some(hung.again_at);
         }
-        TarCall { of: pool.map(|pool| (Arc::downgrade(&pool), key)), began, within, least, asks_until, done: false }
+        drop(hung);
+        Some(TarCall { pool: Arc::downgrade(&pool), key, began, within, least, asks_until, done: false })
     }
 }
 
 impl Drop for TarCall {
     fn drop(&mut self) {
-        let Some((pool, key)) = self.of.take() else { return };
-        let Some(pool) = pool.upgrade() else { return };
+        let Some(pool) = self.pool.upgrade() else { return };
+        let key = &self.key;
         let mut hung = held(&pool.hung);
         if self.done {
-            hung.remove(&key);
+            hung.remove(key);
             return;
         }
         // A plugin told its time answers a little before it is up: nearly all
@@ -346,20 +359,20 @@ impl Drop for TarCall {
         if self.within < self.least || now.duration_since(self.began) < self.within.mul_f64(0.9) {
             // It says nothing, so the next asks in its place; not before a
             // pause another's hanging began meanwhile is over.
-            if let Some(hung) = hung.get_mut(&key).filter(|hung| Some(hung.again_at) == self.asks_until) {
+            if let Some(hung) = hung.get_mut(key).filter(|hung| Some(hung.again_at) == self.asks_until) {
                 hung.again_at = now;
             }
             return;
         }
         let of = Stamp::of(&key.program);
-        let times = match hung.get(&key).filter(|hung| hung.of == of) {
+        let times = match hung.get(key).filter(|hung| hung.of == of) {
             Some(before) if before.counted > self.began => before.times,
             Some(before) => before.times.saturating_add(1),
             None => 1,
         };
         let wait = pool.times.tar_pass_over.saturating_mul(1u32 << (times - 1).min(16)).min(TAR_PASSED_OVER_MOST);
         eprintln!("pill-hub: {} upload-tar spent all {} s it had: what would be sent so is sent over exec for {} s", key.program.display(), self.within.as_secs(), wait.as_secs());
-        hung.insert(key, Hung { times, counted: now, again_at: now + wait, of });
+        hung.insert(key.clone(), Hung { times, counted: now, again_at: now + wait, of });
     }
 }
 
@@ -1333,14 +1346,31 @@ async fn call_holding(provider: &str, program: &Path, args: &[&str], secrets: &[
     sandboxes::call_env(program, args, secrets, &plain, left, stdin).await
 }
 
+/// How an `upload_tar` that was sent went.
+#[derive(Debug)]
+pub(crate) struct TarSent {
+    pub(crate) called: Result<Called, String>,
+    /// Whether it asked, for all of its provider's, if one that hung works
+    /// again, and came to no unpacked archive: that it works is still to be
+    /// shown, by the next sent.
+    pub(crate) unproven: bool,
+}
+
 /// Runs a plugin's `upload-tar` (v1.7) of an archive, by its daemon where
-/// the provider keeps one. The daemon reads a file of its own ([`Staged`]),
+/// the provider keeps one. None, with nothing sent, where the plugin takes no
+/// archive now ([`TarCall::begin`]), however lately [`takes`] said it did. The daemon reads a file of its own ([`Staged`]),
 /// there until it answers whatever becomes of the caller, or of `tar`'s. One
 /// that hangs has the provider's next passed over for a while ([`takes`]).
 /// Takes no place among the hub's bulk uploads: whoever calls it holds one
 /// ([`BulkUploadLimiter`]).
-pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
-    let mut call = TarCall::begin(provider, program, secrets, tar.archive, within);
+pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Option<TarSent> {
+    let mut call = TarCall::begin(provider, program, secrets, tar.archive, within)?;
+    let called = call_tar(provider, program, secrets, sandbox, tar, within).await;
+    call.done = called.as_ref().is_ok_and(|called| called.code == Some(0));
+    Some(TarSent { called, unproven: call.asks_until.is_some() && !call.done })
+}
+
+async fn call_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
     let keep = match takes(provider, program, secrets).daemon {
         true => Some(Arc::new(Staged::of(tar.archive).await.map_err(|err| format!("the archive could not be read: {err}"))?)),
         false => None,
@@ -1352,9 +1382,7 @@ pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(Strin
         args.extend(["--sha256", sha256]);
     }
     let plain = [(TIMEOUT_VAR, within.as_secs().max(1).to_string())];
-    let called = call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await;
-    call.done = called.as_ref().is_ok_and(|called| called.code == Some(0));
-    called
+    call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await
 }
 
 /// Whether a plugin's daemon starts and answers a `ping` (`pill-hub plugin
@@ -1588,6 +1616,21 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
 
         async fn sh(&self, line: &str) -> Result<Called, String> {
             self.call(&["exec", "--", "sb-1", "sh", "-c", line], SOON, None).await
+        }
+
+        /// An archive sent where none is passed over.
+        async fn send(&self, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
+            upload_tar(&self.provider, &self.plugin, &self.secrets, "sb-1", tar, within).await.expect("not passed over").called
+        }
+
+        /// An `upload_tar` of an archive of no size, begun and not sent.
+        fn begin(&self, within: Duration) -> Option<TarCall> {
+            TarCall::begin(&self.provider, &self.plugin, &self.secrets, &self.dir.join("none.tar"), within)
+        }
+
+        /// One that has all of its time and no answer.
+        fn hang(&self) {
+            drop(self.begin(Duration::ZERO).expect("not passed over"));
         }
 
         fn put(&self, name: &str, text: &str) {
@@ -2151,7 +2194,7 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         assert!(std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(lab.dir.join("src")).arg("a.txt").status().unwrap().success());
         let size = std::fs::metadata(&archive).unwrap().len();
         let tar = TarUpload { archive: &archive, dest: &dest, compression: TarCompression::Gzip, sha256: None };
-        let send = || upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, SOON);
+        let send = || lab.send(&tar, SOON);
         let done = send().await.unwrap();
         assert_eq!((done.code, &done.out["bytes_uploaded"]), (Some(0), &json!(size)));
         assert_eq!(std::fs::read_to_string(Path::new(&dest).join("a.txt")).unwrap(), "a");
@@ -2220,7 +2263,7 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
             let (archive, dest) = (lab.dir.join("a.tar"), lab.dir.join("boxes/sb-1/w").to_string_lossy().into_owned());
             assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&lab.dir).arg("pill-sandbox-lab").status().unwrap().success());
             let tar = TarUpload { archive: &archive, dest: &dest, compression: TarCompression::None, sha256: None };
-            let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+            let send = |within| lab.send(&tar, within);
             let now = || takes(&lab.provider, &lab.plugin, &lab.secrets);
             let times = || held(&lab.pool.hung).values().map(|hung| hung.times).collect::<Vec<_>>();
             let waits = || held(&lab.pool.hung).values().map(|hung| hung.again_at.duration_since(hung.counted)).next().unwrap();
@@ -2248,10 +2291,11 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
             lab.put("tar-says", "network");
             assert_eq!(send(SOON).await.unwrap().code, Some(1));
             assert_eq!((now(), times()), (plain, vec![1]), "daemon {daemon}");
-            // One that began within a pause ends none of it.
+            // Within a pause nothing is sent, and it goes on.
             held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now() + SOON);
-            assert_eq!(send(GIVEN * 2).await.unwrap().code, Some(1));
-            assert!(!now().upload_tar, "the pause goes on");
+            let sent = lab.lines("tars").len();
+            assert!(upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, GIVEN * 2).await.is_none());
+            assert_eq!((now().upload_tar, lab.lines("tars").len()), (false, sent));
             lab.lift("tar-says");
             over();
             assert!(tokio::time::timeout(GIVEN * 2 - Duration::from_millis(100), send(GIVEN * 2)).await.is_err());
@@ -2267,6 +2311,48 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         }
     }
 
+    /// However many come together as a hung provider's pause ends, one alone
+    /// is sent there, and the next once that one says nothing.
+    #[test]
+    fn of_uploads_that_begin_together_one_alone_asks_again() {
+        let lab = Lab::new("tar-together", Times { tar_least: Duration::ZERO, ..Times::default() });
+        lab.hang();
+        assert!(lab.begin(SOON).is_none());
+        let together = std::sync::Barrier::new(8);
+        for round in 0..100 {
+            held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now());
+            // Each kept until all have begun: none asks in another's place.
+            let begun: Vec<Option<TarCall>> = std::thread::scope(|s| {
+                let each: Vec<_> = (0..8).map(|_| s.spawn(|| { together.wait(); lab.begin(SOON) })).collect();
+                each.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            let asks: Vec<_> = begun.iter().flatten().map(|call| call.asks_until.is_some()).collect();
+            assert_eq!(asks, [true], "round {round}");
+        }
+    }
+
+    /// One that asks a hung provider again and ends with no answer leaves the
+    /// pause that another's hanging began meanwhile as it is.
+    #[test]
+    fn one_that_asks_again_ends_no_pause_begun_since() {
+        let lab = Lab::new("tar-since", Times { tar_least: Duration::ZERO, ..Times::default() });
+        let again_at = || held(&lab.pool.hung).values().map(|hung| hung.again_at).next().unwrap();
+        let given = Duration::from_millis(50);
+        // On its way since before any was known to hang.
+        let late = lab.begin(given).unwrap();
+        lab.hang();
+        held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now());
+        let asks = lab.begin(SOON).unwrap();
+        assert_eq!(asks.asks_until, Some(again_at()));
+        std::thread::sleep(given);
+        drop(late);
+        let pause = again_at();
+        assert_ne!(asks.asks_until, Some(pause), "a pause of its own");
+        drop(asks);
+        assert_eq!(again_at(), pause);
+        assert!(lab.begin(SOON).is_none() && !takes(&lab.provider, &lab.plugin, &lab.secrets).upload_tar);
+    }
+
     /// Too little time for its archive says nothing of a provider, nor does
     /// a refusal: the next is sent whole there as well.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2275,7 +2361,7 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         let archive = lab.dir.join("a.tar");
         lab.put("a.tar", "a");
         let tar = TarUpload { archive: &archive, dest: "/w", compression: TarCompression::None, sha256: None };
-        let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+        let send = |within| lab.send(&tar, within);
         lab.put("tar-slow", "");
         assert!(send(Duration::from_secs(1)).await.is_err());
         lab.lift("tar-slow");
