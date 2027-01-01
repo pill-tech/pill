@@ -898,6 +898,16 @@ impl Engine {
         self.runtime.core().sessions.turn_started_ms(chat)
     }
 
+    /// [`Engine::turn_began`] of the turn now running in `chat`, where it is
+    /// the one that the session its journal says started at `seq` is for.
+    /// `None` when none is running, or that session's turn is over: the
+    /// journal says an end after it, so what runs now is another.
+    pub fn turn_began_by(&self, chat: &str, seq: u64) -> Option<i64> {
+        // Before the journal is read: a turn that begins meanwhile is not it.
+        let began = self.turn_began(chat)?;
+        (!ended_since(&self.journals, chat, seq)).then_some(began)
+    }
+
     /// Whether a harness takes a message in the middle of a turn, between
     /// two of its steps. The others take one only between turns, and the
     /// engine itself keeps a message for them until the turn ends.
@@ -1495,6 +1505,14 @@ pub fn journal_tail_in(journals: &std::path::Path, chat: &str) -> Option<Option<
     }
     let journal = zeron_engine::RunJournal::open(journals).ok()?;
     journal.last_event(chat).ok().map(|last| last.map(|(seq, _)| seq))
+}
+
+/// Whether `chat`'s journal in `journals` says a turn ended after `seq`. One
+/// that cannot be read says none did.
+fn ended_since(journals: &std::path::Path, chat: &str, seq: u64) -> bool {
+    let Ok(journal) = zeron_engine::RunJournal::open(journals) else { return false };
+    let Ok(events) = journal.events_rev(chat) else { return false };
+    events.map_while(Result::ok).take_while(|(at, _)| *at > seq).any(|(_, event)| matches!(event, zeron_proto::AgentEvent::Done { .. }))
 }
 
 /// Removes the journals (and their marks) of `chats`, before the engine is
@@ -2541,6 +2559,24 @@ mod tests {
         let options = Options { data_dir: dir.0.join("engine"), port, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
         let engine = Engine::start(options, Arc::new(Plain), Arc::new(Open)).await;
         (dir, engine)
+    }
+
+    /// Whether a turn's end came after a session's start is what its chat's
+    /// own journal says past that start, and no other chat's.
+    #[test]
+    fn a_turn_ended_since_is_one_the_chats_journal_says_ended_after() {
+        let dir = Folder(std::env::temp_dir().join(format!("pill-engine-ended-since-{}", uuid::Uuid::new_v4())));
+        let journal = zeron_engine::RunJournal::open(&dir.0).unwrap();
+        let text = |text: &str| zeron_proto::AgentEvent::TextDelta { text: text.into() };
+        let done = || zeron_proto::AgentEvent::Done { status: zeron_proto::DoneStatus::Interrupted, result: None, error: None, session_id: None };
+        assert!(!ended_since(&dir.0, "stopped", 0), "none written");
+        let began = journal.append("stopped", &text("one")).unwrap();
+        assert!(!ended_since(&dir.0, "stopped", began), "still to end");
+        let ended = journal.append("stopped", &done()).unwrap();
+        let next = journal.append("stopped", &text("two")).unwrap();
+        assert!(ended_since(&dir.0, "stopped", began));
+        assert!(!ended_since(&dir.0, "stopped", ended) && !ended_since(&dir.0, "stopped", next), "the next turn's is still to come");
+        assert!(!ended_since(&dir.0, "moved-to", 0), "another chat's says nothing");
     }
 
     /// The port agents are told is a real one, and this engine answers on it

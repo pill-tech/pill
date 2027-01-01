@@ -4639,6 +4639,8 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         if renamed.is_some() {
             node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref())?;
         }
+        // A stop not answered yet is of a turn before it.
+        node.threads.asks_turn(&row.thread, &message_id);
         threads::note(node, &row.thread, threads::Note::TurnWaits { message: message_id.clone(), turn_id: turn_id.clone() });
     }
     let given = send_message(node, &row, message, known, &mut stopped).await;
@@ -5741,8 +5743,8 @@ async fn interrupt(node: &Arc<Node>, order: ThreadOrder) -> anyhow::Result<()> {
         crate::handoff::end_drains_of(node, &row.thread).await;
     }
     let turn = stop::before(node, &row);
-    if turn.is_some() {
-        node.threads.ask_stop(&row.thread);
+    if let Some(turn) = &turn {
+        node.threads.ask_stop(&row.thread, &row.chat, turn.began());
     }
     // A harness waiting on one of the hub's tools before it settles the
     // stop is answered at once, not when the call's time is up.
@@ -5757,12 +5759,14 @@ async fn interrupt(node: &Arc<Node>, order: ThreadOrder) -> anyhow::Result<()> {
     }
     // With no run left, the turn stopped may have no end to come, and a
     // session that starts from here is a later run's. Read before the look
-    // for a run, so nothing of a later one is counted in.
+    // for a run, so nothing of a later one is counted in. One that outlasted
+    // the wait for its end may have none either, once a later run has its
+    // place: told then by when the turn running began, as it was asked for.
     let journal = node.engine.journal_tail(&row.chat);
     if let Some(journal) = journal
         && !node.engine.has_process(&row.chat)
     {
-        node.threads.stop_over(&row.thread, journal.unwrap_or(0));
+        node.threads.stop_over(&row.thread, &row.chat, journal.unwrap_or(0));
     }
     threads::note(node, &row.thread, threads::Note::Look);
     // Stopped means the turn and everything the turn started.
@@ -5811,8 +5815,8 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
     node.lanes.made(&order.thread, None);
     let row = row_of(node, &order.thread)?;
     threads::ensure(node, &row.thread);
-    if node.engine.turn_began(&row.chat).is_some() {
-        node.threads.ask_stop(&row.thread);
+    if let Some(began) = node.engine.turn_began(&row.chat) {
+        node.threads.ask_stop(&row.thread, &row.chat, began);
     }
     cancel_tool_calls(node, &row.thread);
     node.shared.cua.turn_ended(&row.thread);
@@ -13907,7 +13911,7 @@ mod tests {
             let live: Vec<_> = node.live_turns().unwrap().into_iter().map(|live| (live.thread, live.turn, live.running)).collect();
             assert_eq!(live, [(thread.clone(), Some("m1".to_owned()), true)], "run {ran}: its hello says it runs");
             if !cut {
-                node.threads.ask_stop(thread);
+                node.threads.ask_stop(thread, &row.chat, node.engine.turn_began(&row.chat).unwrap());
             }
             assert!(node.engine.end_processes(&row.chat).await.unwrap(), "run {ran}: ended under it");
             for _ in 0..400 {

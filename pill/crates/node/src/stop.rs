@@ -52,6 +52,13 @@ pub struct Turn {
     commands: Vec<String>,
 }
 
+impl Turn {
+    /// When it began ([`crate::engine::Engine::turn_began`]).
+    pub fn began(&self) -> i64 {
+        self.began
+    }
+}
+
 /// Note the turn that is about to be stopped. `None` when no turn runs.
 /// From here until the clearing up is done the thread is given no message:
 /// one that is held for it would otherwise begin the next turn the moment

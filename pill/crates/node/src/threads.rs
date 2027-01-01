@@ -382,6 +382,24 @@ pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i6
     began
 }
 
+/// A stop the hub asked of a thread's turn ([`Threads::ask_stop`]).
+#[derive(Clone, PartialEq, Eq)]
+struct StopAsked {
+    /// The engine's chat the turn ran in: where a journal stands says nothing
+    /// of another chat's.
+    chat: String,
+    /// When that turn began, as the engine says it. Another run that takes
+    /// its place began later.
+    began: i64,
+    /// Where the chat's run journal stood once the stop was over and the
+    /// engine had no run of the thread left ([`Threads::stop_over`]). None
+    /// where the stopped run outlasted the wait for its end.
+    over: Option<u64>,
+    /// The messages asked for since, each to begin a turn of its own
+    /// ([`Threads::asks_turn`]).
+    since: Vec<String>,
+}
+
 pub struct Threads {
     tasks: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Note>>>,
     /// How long each thread's turn may be quiet, when its turn said so.
@@ -421,10 +439,8 @@ pub struct Threads {
     /// it stands.
     kept_for_step: Mutex<HashSet<ThreadId>>,
     /// Threads whose running turn the hub asked to stop, until the turn's end
-    /// is read, or a later run's start ([`Threads::session_started`]). With
-    /// it, where the run journal stood once the stop was over and the engine
-    /// had no run of the thread left ([`Threads::stop_over`]).
-    stop_asked: Mutex<HashMap<ThreadId, Option<u64>>>,
+    /// is read, or a later run's start ([`Threads::session_started`]).
+    stop_asked: Mutex<HashMap<ThreadId, StopAsked>>,
     /// The rules each thread's last turn was given to say on every turn
     /// (`StartTurn::turn_rules`): a steer that starts the next turn itself,
     /// after the last one ended, says them too.
@@ -726,33 +742,89 @@ impl Threads {
         self.turn_rules.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned().unwrap_or_default()
     }
 
-    /// The hub asked for the thread's running turn to stop.
-    pub fn ask_stop(&self, thread: &ThreadId) {
-        self.stops_asked().insert(thread.clone(), None);
+    /// The hub asked for the thread's running turn to stop: the one in the
+    /// engine's `chat` that began at `began` ([`engine::Engine::turn_began`]).
+    /// Asked again of the same turn, what was asked for since stays so.
+    pub fn ask_stop(&self, thread: &ThreadId, chat: &str, began: i64) {
+        let mut stops = self.stops_asked();
+        let since = stops.remove(thread).filter(|asked| asked.chat == chat && asked.began == began).map(|asked| asked.since).unwrap_or_default();
+        stops.insert(thread.clone(), StopAsked { chat: chat.to_owned(), began, over: None, since });
     }
 
-    /// The stop asked of the thread is over and the engine has no run of it
-    /// left, its journal's last event being `journal`. The stopped turn's end
-    /// may still be read, or come after `journal`; but it may never come: a
-    /// start retry the stop overtook journals none once a newer run has the
-    /// chat.
-    pub fn stop_over(&self, thread: &ThreadId, journal: u64) {
-        if let Some(over) = self.stops_asked().get_mut(thread) {
-            *over = Some(journal);
+    /// The stop asked of the thread is over and the engine has no run of its
+    /// `chat` left, that chat's journal's last event being `journal`. The
+    /// stopped turn's end may still be read, or come after `journal`; but it
+    /// may never come: a start retry the stop overtook journals none once a
+    /// newer run has the chat. Nothing where the stop was of another chat.
+    pub fn stop_over(&self, thread: &ThreadId, chat: &str, journal: u64) {
+        if let Some(asked) = self.stops_asked().get_mut(thread).filter(|asked| asked.chat == chat) {
+            asked.over = Some(journal);
         }
     }
 
-    /// A session of the thread started, as its journal's event `seq` says.
-    /// After a stop was over, it is a later run's: the stopped turn has no
-    /// end to come, and the next end is not one the hub asked for. Whether it
-    /// was so.
-    fn session_started(&self, thread: &ThreadId, seq: u64) -> bool {
-        let mut asked = self.stops_asked();
-        let later = asked.get(thread).is_some_and(|over| over.is_some_and(|journal| seq > journal));
+    /// `message` is about to be given to the engine to begin a turn of its
+    /// own: a stop no end has answered yet is of a turn before it
+    /// ([`Threads::asked_since_stop`]).
+    pub fn asks_turn(&self, thread: &ThreadId, message: &str) {
+        if let Some(asked) = self.stops_asked().get_mut(thread)
+            && !asked.since.iter().any(|since| since == message)
+        {
+            asked.since.push(message.to_owned());
+        }
+    }
+
+    /// A session of the thread started in `chat`, as that chat's journal's
+    /// event `seq` says. Where it is a later run's than the one the hub asked
+    /// to stop, the stopped turn has no end to come, and the next end is not
+    /// one the hub asked for. Whether it was so.
+    ///
+    /// It is a later run's in another chat, whose journal counts by itself;
+    /// after the stop was over with no run left; or, where the stopped run
+    /// outlasted the wait for its end, once another has its place. `running`,
+    /// asked only then: when the turn now running began, where that is the
+    /// turn the event starts ([`engine::Engine::turn_began_by`]).
+    fn session_started(&self, thread: &ThreadId, chat: &str, seq: u64, running: impl FnOnce() -> Option<i64>) -> bool {
+        let Some(asked) = self.stops_asked().get(thread).cloned() else { return false };
+        let later = asked.chat != chat
+            || match asked.over {
+                Some(journal) => seq > journal,
+                None => running().is_some_and(|began| began != asked.began),
+            };
         if later {
-            asked.remove(thread);
+            self.forget_stop(thread, &asked);
         }
         later
+    }
+
+    /// The messages asked for since the hub asked for the thread's turn to
+    /// stop, where the end that `chat`'s journal says at `seq`, no turn being
+    /// open, is that stopped turn's: theirs are still to begin, and it is not
+    /// their end. None where none was asked for since.
+    ///
+    /// A run the engine stopped says it was `interrupted`, and nothing once
+    /// another has its place. Any other end that comes after the stop was
+    /// over is a later turn's, which nobody asked to stop: the stop goes.
+    fn asked_since_stop(&self, thread: &ThreadId, chat: &str, seq: u64, interrupted: bool) -> Vec<String> {
+        let Some(asked) = self.stops_asked().get(thread).cloned().filter(|asked| !asked.since.is_empty()) else { return Vec::new() };
+        if asked.chat == chat && (interrupted || asked.over.is_some_and(|journal| seq <= journal)) {
+            return asked.since;
+        }
+        self.forget_stop(thread, &asked);
+        Vec::new()
+    }
+
+    /// Whether `message` was asked for since the hub asked for the thread's
+    /// turn to stop, and no end has answered that yet.
+    fn waits_behind_stop(&self, thread: &ThreadId, message: &str) -> bool {
+        self.stops_asked().get(thread).is_some_and(|asked| asked.since.iter().any(|since| since == message))
+    }
+
+    /// The stop `asked` goes, unless another was asked for meanwhile.
+    fn forget_stop(&self, thread: &ThreadId, asked: &StopAsked) {
+        let mut stops = self.stops_asked();
+        if stops.get(thread) == Some(asked) {
+            stops.remove(thread);
+        }
     }
 
     /// Whether the hub asked for the thread's turn to stop, and no end has
@@ -765,7 +837,7 @@ impl Threads {
         self.stops_asked().remove(thread).is_some()
     }
 
-    fn stops_asked(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Option<u64>>> {
+    fn stops_asked(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, StopAsked>> {
         self.stop_asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -3690,7 +3762,15 @@ impl Senders for Who<'_> {
     }
 
     fn session_started(&self, seq: u64) -> bool {
-        self.node.threads.session_started(self.thread, seq)
+        self.node.threads.session_started(self.thread, self.chat, seq, || self.node.engine.turn_began_by(self.chat, seq))
+    }
+
+    fn asked_since_stop(&self, seq: u64, interrupted: bool) -> Vec<String> {
+        self.node.threads.asked_since_stop(self.thread, self.chat, seq, interrupted)
+    }
+
+    fn waits_behind_stop(&self, message: &str) -> bool {
+        self.node.threads.waits_behind_stop(self.thread, message)
     }
 
     fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
@@ -4513,6 +4593,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             first.turn_error = more.turn_error;
                             first.turn_began = more.turn_began;
                             first.turn_stop_asked = more.turn_stop_asked;
+                            first.next_asked = more.next_asked;
                         }
                         first.context = more.context.or(first.context);
                         first
@@ -4564,8 +4645,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 node.shared.end_lazy_note_credit(&thread);
                 // A Codex Security hosted scan's sealed runs, told to the hub.
                 crate::codex_security_scan::turn_ended(node, &row);
-                // The turn's `post` checkpoint, where its `pre` was taken.
-                crate::checkpoints::post_turn(&row, ended_at.unwrap_or(0));
+                // The turn's `post` checkpoint, where its `pre` was taken. Once
+                // the next turn was asked for, the one open is that turn's.
+                if !batch.next_asked {
+                    crate::checkpoints::post_turn(&row, ended_at.unwrap_or(0));
+                }
                 // A turn that ended with no action: what it freed begins the next.
                 Threads::flag(&node.threads.kept_for_step, &thread, false);
             }
@@ -4578,6 +4662,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             }
             if matches!(batch.turn_end, Some(TurnEnd::Stopped | TurnEnd::Cut)) {
                 *holding = settle_after_stop(node, &row).await;
+                // The hub started its next turn before this end was read:
+                // what is kept is for that one, as it would have been.
+                if batch.next_asked {
+                    give_kept(node, &row).await;
+                }
             } else {
                 if batch.turn_end == Some(TurnEnd::Failed) {
                     // The engine gives its queue at once after a failed turn too.
@@ -4737,35 +4826,129 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
 mod stop_asked {
     use super::*;
 
+    /// The chat a thread's turn is stopped in, and when that turn began.
+    const CHAT: &str = "chat";
+    const BEGAN: i64 = 100;
+
+    fn threads() -> (Threads, ThreadId) {
+        (Threads::new(), pill_proto::IdGen::new().id(1))
+    }
+
+    /// Not asked: the journal's place says whose start it is.
+    fn unasked() -> Option<i64> {
+        panic!("the engine is asked only where the stopped run outlasted its stop")
+    }
+
     /// A stop is the next end's, whatever the journal says before it, until
     /// it is over: then a session that starts is a later run's, and takes the
     /// stop with it. One said before the stop was over, read late, does not,
     /// nor does the journal's word on a turn stopped since.
     #[test]
     fn a_stop_goes_with_the_first_session_to_start_once_it_is_over() {
-        let threads = Threads::new();
-        let thread: ThreadId = pill_proto::IdGen::new().id(1);
-        threads.stop_over(&thread, 3);
+        let (threads, thread) = threads();
+        threads.stop_over(&thread, CHAT, 3);
         assert!(!threads.stop_pending(&thread), "none asked: none over");
 
-        threads.ask_stop(&thread);
-        assert!(!threads.session_started(&thread, 5));
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        assert!(!threads.session_started(&thread, CHAT, 5, || Some(BEGAN)));
         assert!(threads.stop_pending(&thread), "the turn stopped as it started");
-        threads.stop_over(&thread, 6);
-        assert!(!threads.session_started(&thread, 6));
+        threads.stop_over(&thread, CHAT, 6);
+        assert!(!threads.session_started(&thread, CHAT, 6, unasked));
         assert!(threads.take_stop_asked(&thread), "its own start, read late: its end is still the stop's");
         assert!(!threads.take_stop_asked(&thread), "taken once");
 
-        threads.ask_stop(&thread);
-        threads.stop_over(&thread, 6);
-        assert!(threads.session_started(&thread, 7));
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        threads.stop_over(&thread, CHAT, 6);
+        assert!(threads.session_started(&thread, CHAT, 7, unasked));
         assert!(!threads.take_stop_asked(&thread), "a later run's start: its end is its own");
 
-        threads.ask_stop(&thread);
-        threads.stop_over(&thread, 6);
-        threads.ask_stop(&thread);
-        assert!(!threads.session_started(&thread, 7));
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        threads.stop_over(&thread, CHAT, 6);
+        threads.ask_stop(&thread, CHAT, BEGAN + 50);
+        assert!(!threads.session_started(&thread, CHAT, 7, || Some(BEGAN + 50)));
         assert!(threads.take_stop_asked(&thread), "the later run stopped too");
+    }
+
+    /// A stopped run that outlasts the wait for its end is never over by the
+    /// journal's place. Its stop is still its own end's while it goes on, or
+    /// while that end is unread; once another run has the chat, that run's
+    /// start takes the stop with it, and its end is its own.
+    #[test]
+    fn a_stop_the_stopped_run_outlasts_goes_with_the_run_that_takes_its_place() {
+        let (threads, thread) = threads();
+        // Its own start, said late; and one whose end the journal has already.
+        for running in [Some(BEGAN), None] {
+            threads.ask_stop(&thread, CHAT, BEGAN);
+            assert!(!threads.session_started(&thread, CHAT, 7, || running), "{running:?}");
+            assert!(threads.take_stop_asked(&thread), "{running:?}: its end is the stop's");
+        }
+
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        assert!(threads.session_started(&thread, CHAT, 7, || Some(BEGAN + 5_000)), "another run has its place");
+        assert!(!threads.stop_pending(&thread) && !threads.take_stop_asked(&thread), "its end is its own");
+
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        threads.ask_stop(&thread, CHAT, BEGAN + 5_000);
+        assert!(!threads.session_started(&thread, CHAT, 7, || Some(BEGAN + 5_000)));
+        assert!(threads.take_stop_asked(&thread), "that one stopped as well");
+    }
+
+    /// Each chat's journal counts by itself: where a stop was over in the one
+    /// the thread left says nothing of a start in the one it moved to, which
+    /// is a later run's however low its number.
+    #[test]
+    fn a_stop_over_in_one_chat_is_not_another_chats() {
+        for seq in [1, 6, 7] {
+            let (threads, thread) = threads();
+            threads.ask_stop(&thread, CHAT, BEGAN);
+            threads.stop_over(&thread, CHAT, 6);
+            assert!(threads.session_started(&thread, "moved-to", seq, unasked), "{seq}");
+            assert!(!threads.take_stop_asked(&thread), "{seq}: its end is its own");
+        }
+        // The same chat's own, read late, leaves it; another chat's stop over
+        // does not make it over.
+        let (threads, thread) = threads();
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        threads.stop_over(&thread, "moved-to", 2);
+        assert!(!threads.session_started(&thread, CHAT, 5, || Some(BEGAN)));
+        threads.stop_over(&thread, CHAT, 6);
+        assert!(!threads.session_started(&thread, CHAT, 6, unasked));
+        assert!(threads.take_stop_asked(&thread));
+    }
+
+    /// The stopped turn's end leaves what was asked for since to begin. An
+    /// end that cannot be the stopped turn's takes the stop with it, and a
+    /// stop of the newer turn is that turn's alone.
+    #[test]
+    fn what_was_asked_for_since_a_stop_is_not_ended_by_it() {
+        let asked = |over: Option<u64>| {
+            let (threads, thread) = threads();
+            threads.asks_turn(&thread, "m1");
+            threads.ask_stop(&thread, CHAT, BEGAN);
+            if let Some(over) = over {
+                threads.stop_over(&thread, CHAT, over);
+            }
+            assert!(threads.asked_since_stop(&thread, CHAT, 5, true).is_empty() && !threads.waits_behind_stop(&thread, "m1"), "none since");
+            threads.asks_turn(&thread, "m2");
+            threads.asks_turn(&thread, "m2");
+            assert!(threads.waits_behind_stop(&thread, "m2") && !threads.waits_behind_stop(&thread, "m1"));
+            (threads, thread)
+        };
+        for (over, seq, interrupted, stopped) in [(None, 7, true, true), (Some(6), 7, true, true), (Some(6), 6, false, true), (Some(6), 7, false, false), (None, 7, false, false)] {
+            let what = format!("over: {over:?}, seq: {seq}, interrupted: {interrupted}");
+            let (threads, thread) = asked(over);
+            assert_eq!(threads.asked_since_stop(&thread, CHAT, seq, interrupted), if stopped { vec!["m2"] } else { vec![] }, "{what}");
+            assert_eq!(threads.take_stop_asked(&thread), stopped, "{what}");
+        }
+        let (threads, thread) = asked(None);
+        assert!(threads.asked_since_stop(&thread, "moved-to", 1, true).is_empty() && !threads.stop_pending(&thread), "another chat's end");
+        // Asked again of the same turn, and then of the newer one.
+        let (threads, thread) = asked(Some(6));
+        threads.ask_stop(&thread, CHAT, BEGAN);
+        assert_eq!(threads.asked_since_stop(&thread, CHAT, 7, true), ["m2"]);
+        threads.ask_stop(&thread, CHAT, BEGAN + 5_000);
+        assert!(threads.asked_since_stop(&thread, CHAT, 7, true).is_empty());
+        assert!(threads.take_stop_asked(&thread), "the newer turn's own stop");
     }
 }
 
@@ -7577,7 +7760,7 @@ mod held_across_a_move {
             hold(&node, thread, members("S", None)).await;
             note(&node, thread, Note::Held);
             if asked {
-                node.threads.ask_stop(thread);
+                node.threads.ask_stop(thread, &row.chat, node.engine.turn_began(&row.chat).unwrap());
             }
             assert!(node.engine.stop_turn(&row.chat).await.unwrap(), "{what}: the turn runs");
             until(&format!("{what}: its end settles"), async || node.threads.for_next_turn(thread)).await;
