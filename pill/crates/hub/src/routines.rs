@@ -723,6 +723,12 @@ fn for_routine(report: &RoutineWatchReport, subscribed: bool) -> RoutineWatchRep
     }
 }
 
+/// Whether a routine is on, yet its row says its watcher is stopped: it has
+/// just begun, or its health began afresh as it changed or was turned on.
+fn said_stopped(routine: &pill_proto::Routine) -> bool {
+    routine.state == RoutineState::On && routine.watch.as_ref().is_none_or(|watch| matches!(watch.status, pill_proto::RoutineWatchStatus::Stopped))
+}
+
 /// Integrations' triggers as they run, and under which id each does.
 #[derive(Default)]
 struct Fans {
@@ -750,7 +756,8 @@ struct Seated {
     /// What each node is sent.
     sent: Sent,
     /// How each routine stands whose node says nothing of it: one that began,
-    /// or stopped, listening to a trigger that runs on.
+    /// or stopped, listening to a trigger that runs on, or whose health the
+    /// record began afresh while it did.
     reports: Reports,
     /// What each subscription that joined a trigger in trouble waits for.
     waits: Vec<(String, NodeId, String)>,
@@ -816,8 +823,10 @@ impl Fans {
     /// it is under, while a routine that listened to it is there
     /// (`existing`): once back, it goes on from the one state its node has
     /// ([`Seat::goes_on_for`]), by itself where another came to the same
-    /// trigger meanwhile ([`Fans::apart`]).
-    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, shares: impl Fn(&NodeId) -> bool, mut mark: impl FnMut() -> String) -> Seated {
+    /// trigger meanwhile ([`Fans::apart`]). `resync`: the routines that are on
+    /// and whose row says stopped ([`said_stopped`]): each is told again how
+    /// its trigger stands, if that runs on as it was.
+    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, resync: &HashSet<RoutineId>, shares: impl Fn(&NodeId) -> bool, mut mark: impl FnMut() -> String) -> Seated {
         let mut together: BTreeMap<String, Vec<Wanted>> = BTreeMap::new();
         let mut alone: Vec<Wanted> = Vec::new();
         for one in wanted {
@@ -835,6 +844,9 @@ impl Fans {
         for one in alone {
             let Some(spec) = one.alone else { continue };
             let fan = fan_after(was.get(&spec.routine).filter(|fan| fan.key == one.key), one.key, one.host.clone(), &spec, vec![one.listener]);
+            if let Some(report) = fan.report.as_ref().filter(|report| resync.contains(&spec.routine) && !matches!(report, RoutineWatchReport::Stopped { .. })) {
+                out.reports.push((spec.routine.clone(), for_routine(report, false)));
+            }
             running.insert(spec.routine.clone(), fan);
             out.sent.push((one.host, spec));
         }
@@ -929,13 +941,18 @@ impl Fans {
                 spec.fingerprint = sha256_hex(&format!("{}\n{}", spec.fingerprint, serde_json::to_string(&seat.adopt).unwrap_or_default()));
             }
             let fan = fan_after(ran_as, key, host.clone(), &spec, listeners);
+            // One that goes on as it was says nothing anew: a routine that
+            // joined it, or whose row says stopped since it changed (how long
+            // it gathers, say, or its filter, which the node is not told of),
+            // is told how it stands. That it stopped is never told again.
+            if let Some(report) = fan.report.as_ref().filter(|report| !matches!(report, RoutineWatchReport::Stopped { .. })) {
+                let anew = |one: &Listener, id: &RoutineId| resync.contains(id) || joined.iter().any(|new| new.is(one));
+                let told = fan.listeners.iter().filter_map(|one| one.routine().filter(|id| anew(one, id)));
+                out.reports.extend(told.map(|id| (id.clone(), for_routine(report, fan.subscribed()))));
+            }
             for one in joined {
-                match (&one, &fan.report) {
-                    // One that goes on as it was says nothing anew: who joined
-                    // it is told how it stands.
-                    (Listener::Routine { id, .. }, Some(report)) => out.reports.push((id.clone(), for_routine(report, fan.subscribed()))),
-                    (Listener::Subscription { id, .. }, Some(RoutineWatchReport::Failed { error: why, .. } | RoutineWatchReport::Waiting { reason: why, .. })) => out.waits.push((id.clone(), host.clone(), why.clone())),
-                    _ => {}
+                if let (Listener::Subscription { id, .. }, Some(RoutineWatchReport::Failed { error: why, .. } | RoutineWatchReport::Waiting { reason: why, .. })) = (&one, &fan.report) {
+                    out.waits.push((id.clone(), host.clone(), why.clone()));
                 }
                 // A routine that listens through another's id has no use for
                 // what it kept by itself: read on from there one day, it would
@@ -2319,7 +2336,8 @@ impl Worker {
         // machine, provider and trigger, whatever leases read it.
         listening.extend(self.view_refresh(&rows, &connected).await);
         let existing: HashSet<RoutineId> = routines.iter().map(|routine| routine.id.clone()).collect();
-        let (sent, reports, forget) = self.seat(listening, &held, &existing, &connected);
+        let resync: HashSet<RoutineId> = routines.iter().filter(|routine| said_stopped(routine)).map(|routine| routine.id.clone()).collect();
+        let (sent, reports, forget) = self.seat(listening, &held, &existing, &resync, &connected);
         for (node, spec) in sent {
             want.entry(node).or_default().push(spec);
         }
@@ -2369,7 +2387,9 @@ impl Worker {
             self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report: RoutineWatchReport::Waiting { node, reason } })).await;
         }
         for (routine, node, why) in broken {
-            if self.said_broken.get(&routine) == Some(&why) {
+            // Said once, and again once its row no longer says it: it began
+            // afresh as the routine changed.
+            if self.said_broken.get(&routine) == Some(&why) && !resync.contains(&routine) {
                 continue;
             }
             self.said_broken.insert(routine.clone(), why.clone());
@@ -2384,7 +2404,8 @@ impl Worker {
             self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report })).await;
         }
         // What its node will not say of a routine that began, or stopped,
-        // listening to a trigger that runs on for others.
+        // listening to a trigger that runs on for others, or that changed in
+        // what its node is not told of.
         for (routine, report) in reports {
             if self.said_waiting.contains_key(&routine) || self.said_broken.contains_key(&routine) {
                 continue;
@@ -2544,7 +2565,7 @@ impl Worker {
     /// nodes stood when this began, and keeps what came of it: what goes to
     /// each node, what is to be said of routines whose node will not, and
     /// what each is to forget once it has what goes to it.
-    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports, Vec<(NodeId, RoutineId)>) {
+    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, resync: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports, Vec<(NodeId, RoutineId)>) {
         let offered = self.subscriptions.is_some();
         let shares = |node: &NodeId| offered && (runs_in_hub(node) || connected.iter().any(|(id, now)| id == node && says(now, INTEGRATION_TRIGGER_SHARED_FEATURE)));
         let (boot, n) = (self.boot.clone(), &mut self.n);
@@ -2552,7 +2573,7 @@ impl Worker {
             *n += 1;
             format!("shared@{boot}.{n}")
         };
-        let seated = self.fans.seat(wanted, held, existing, shares, mark);
+        let seated = self.fans.seat(wanted, held, existing, resync, shares, mark);
         for (node, spec) in &seated.sent {
             if self.fans.running.get(&spec.routine).is_some_and(|fan| fan.listens(&spec.routine)) {
                 self.trigger_hosts.insert(spec.routine.clone(), node.clone());
@@ -4784,11 +4805,13 @@ mod tests {
         n: u32,
         /// The routines there are, on or off.
         existing: HashSet<RoutineId>,
+        /// Those that are on, whose rows say stopped.
+        resync: HashSet<RoutineId>,
     }
 
     impl Default for Table {
         fn default() -> Self {
-            Table { fans: Fans::default(), n: 0, existing: [R1, R2, R3].map(id).into() }
+            Table { fans: Fans::default(), n: 0, existing: [R1, R2, R3].map(id).into(), resync: HashSet::new() }
         }
     }
 
@@ -4807,7 +4830,7 @@ mod tests {
                 *n += 1;
                 format!("shared@{n}")
             };
-            let mut out = self.fans.seat(wanted, &HashSet::new(), &self.existing, |_| true, mark);
+            let mut out = self.fans.seat(wanted, &HashSet::new(), &self.existing, &self.resync, |_| true, mark);
             let ids: HashSet<&RoutineId> = out.sent.iter().map(|(_, spec)| &spec.routine).collect();
             assert_eq!(ids.len(), out.sent.len(), "no two under one id");
             // What is kept is under one id, once.
@@ -4824,7 +4847,7 @@ mod tests {
         }
 
         fn nobody(&mut self) -> Seated {
-            let out = self.fans.seat(Vec::new(), &HashSet::new(), &self.existing, |_| true, || unreachable!("nobody to run it for"));
+            let out = self.fans.seat(Vec::new(), &HashSet::new(), &self.existing, &self.resync, |_| true, || unreachable!("nobody to run it for"));
             assert!(out.sent.is_empty() && self.fans.seats.values().all(|seat| seat.stopped && seat.routines.iter().any(|routine| self.existing.contains(routine))));
             out
         }
@@ -4948,6 +4971,71 @@ mod tests {
                 assert_eq!(hears.is_some(), was == R2, "{was}: by what it ran as");
             }
         }
+    }
+
+    /// A routine whose row says stopped while its trigger runs on as it was is
+    /// told how that stands: it alone, nothing forgotten for it, and never
+    /// that it stopped.
+    #[test]
+    fn a_routine_that_changed_beside_others_is_told_again_how_its_trigger_stands() {
+        let waits = || RoutineWatchReport::Waiting { node: Some(id(A)), reason: "store is locked".into() };
+        let crashes = || RoutineWatchReport::Failed { node: id(A), error: "store is locked".into(), parked: false };
+        let two: &[Who] = &[Rtn(R1, ""), Rtn(R2, "")];
+        let three: &[Who] = &[Rtn(R1, ""), Rtn(R2, ""), Sub("isb_1", false)];
+        for (who, says, told) in [
+            (two, runs(), Some(runs())),
+            (two, waits(), Some(waits())),
+            (two, crashes(), Some(crashes())),
+            // Beside a subscription a failure is no crash of the routine's.
+            (three, crashes(), Some(waits())),
+            (three, gave_up(), Some(waits())),
+            (three, runs(), Some(runs())),
+            (two, RoutineWatchReport::Stopped { reason: None }, None),
+        ] {
+            let mut t = Table::default();
+            let (before, out) = t.listen(who);
+            assert!(out.reports.is_empty(), "its node has said nothing yet");
+            t.resync = [id(R2)].into();
+            assert!(t.listen(who).1.reports.is_empty(), "nor since");
+            t.says(says.clone());
+            // Nobody's row says stopped: nobody is told anything.
+            t.resync.clear();
+            let (same, out) = t.listen(who);
+            assert_eq!((&same, out.reports.len(), out.waits.len(), out.forget.len()), (&before, 0, 0, 0), "{says:?}");
+            t.resync = [id(R2)].into();
+            let (same, out) = t.listen(who);
+            assert_eq!(same, before, "{says:?}: not started again for it");
+            assert_eq!(out.reports, told.map(|report| (id(R2), report)).into_iter().collect::<Vec<_>>(), "{says:?}");
+            assert!(out.waits.is_empty() && out.forget.is_empty() && out.seats.is_empty(), "{says:?}: nothing else comes of it");
+        }
+
+        // One that joins is told once, though its row says stopped too; and
+        // never that what it joined had stopped.
+        for (says, told) in [(runs(), vec![(id(R2), runs())]), (RoutineWatchReport::Stopped { reason: None }, Vec::new())] {
+            let mut t = Table::default();
+            t.listen(&[Rtn(R1, ""), Sub("isb_1", false)]);
+            t.says(says);
+            t.resync = [id(R2)].into();
+            let (_, out) = t.listen(three);
+            assert_eq!((out.reports, out.forget), (told, vec![(id(A), id(R2))]));
+        }
+
+        // By itself on a machine that shares none, the same.
+        let mut fans = Fans::default();
+        let mut alone = |says: Option<RoutineWatchReport>, resync: &[&str]| {
+            if let Some(says) = says {
+                fans.running.get_mut(&id(R1)).unwrap().report = Some(says);
+            }
+            let resync: HashSet<RoutineId> = resync.iter().map(|one| id(one)).collect();
+            let out = fans.seat(vec![wants(Rtn(R1, ""))], &HashSet::new(), &[id(R1)].into(), &resync, |_| false, || unreachable!("it has an id"));
+            assert!(out.sent.len() == 1 && out.forget.is_empty());
+            out.reports
+        };
+        assert!(alone(None, &[R1]).is_empty(), "its node has said nothing yet");
+        assert!(alone(Some(runs()), &[]).is_empty());
+        assert_eq!(alone(None, &[R1]), [(id(R1), runs())]);
+        assert_eq!(alone(Some(gave_up()), &[R1]), [(id(R1), gave_up())]);
+        assert!(alone(Some(RoutineWatchReport::Stopped { reason: None }), &[R1]).is_empty());
     }
 
     /// Two routines on one trigger, the newer one's id kept since the older
@@ -5535,6 +5623,45 @@ mod tests {
             let ([why, _], _) = w.spoiled(Unread::PROFILES, "github", looks(&mut worker)).await;
             assert!(why.contains("could not be read"), "{turn}: {why}");
             assert_eq!(row().await, (RoutineState::On, why), "{turn}");
+        }
+        w.end().await;
+    }
+
+    /// A routine whose trigger does not run says why again once it changed in
+    /// what has no bearing on that, and only then: it never stays stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routine_whose_trigger_is_refused_says_why_again_once_it_changed() {
+        use crate::integrations::tests::UnreadHub;
+        use pill_proto::RoutineWatchStatus;
+        let w = UnreadHub::new("trigger-refused-changed", &["github"]).await;
+        let when = |debounce: u64| serde_json::json!({ "kind": "integration_trigger", "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened", "debounce_ms": debounce });
+        let routine = serde_json::json!({
+            "scope": { "kind": "project", "project": w.project },
+            "name": "Refused",
+            "when": when(1_000),
+            "does": { "kind": "turn", "text": "Look." },
+        });
+        let id: RoutineId = w.owner("routine", "routine.create", routine).await.parse().unwrap();
+        // Its profile is given still, so it may be changed: the machine that
+        // keeps it is gone.
+        w.owner("unpaired", "node.revoke", serde_json::json!({ "node": w.node })).await;
+        let hub = &w.hub;
+        // As the hub's own routines leave it, once they saw all there is.
+        let row = async || {
+            hub.routines.settle().await;
+            let id = id.clone();
+            hub.record.read(move |store| store.find::<pill_proto::Routine>(id.as_str())).await.unwrap().unwrap()
+        };
+        let refused = |row: &pill_proto::Routine| row.state == RoutineState::On && matches!(&row.watch.as_ref().expect("it watches").status, RoutineWatchStatus::Waiting { node: None, reason } if reason.contains("no longer paired"));
+        let first = row().await;
+        assert!(refused(&first), "the premise: {:?} {:?}", first.state, first.watch);
+        for debounce in [5_000, 9_000] {
+            w.owner(&format!("changed-{debounce}"), "routine.update", serde_json::json!({ "routine": id, "when": when(debounce) })).await;
+            let changed = row().await;
+            assert!(refused(&changed), "{debounce}: {:?} {:?}", changed.state, changed.watch);
+            // Said, it is not said again.
+            hub.routines.view_watches_changed();
+            assert_eq!(row().await.rev, changed.rev, "{debounce}: said once");
         }
         w.end().await;
     }

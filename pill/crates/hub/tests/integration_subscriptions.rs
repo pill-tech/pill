@@ -307,6 +307,22 @@ impl World {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+
+    /// How a routine's watcher stands, whole, and how often that was said.
+    fn standing(&mut self, routine: &str) -> (Value, usize) {
+        let row = self.rows("routine").into_iter().find(|r| r["id"] == routine).expect("the routine");
+        (row["watch"]["status"].clone(), events_of(&self.member.events(), "routine.watch_changed", routine).len())
+    }
+
+    /// The studio is told nothing of what it runs: no watcher starts, stops
+    /// or changes, and nothing kept is forgotten.
+    async fn untouched(&mut self, what: &str) {
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Ok(frame) = self.studio.next(until.saturating_duration_since(Instant::now())).await {
+            assert!(!matches!(&frame, HubFrame::RoutineWatchSync(_)), "{what}: {frame:?}");
+            assert!(!matches!(&frame, HubFrame::Integration(order) if matches!(order.op, IntegrationOp::TriggerStateClear { .. })), "{what}: {frame:?}");
+        }
+    }
 }
 
 /// What a message is of (its second line), and the ids of the events in it.
@@ -402,6 +418,99 @@ async fn one_watcher_serves_routines_and_subscriptions_and_no_filter_costs_anoth
     let left = w.one_watch("the last routine alone", |s| s.integration.as_ref().is_some_and(|r| !r.shared)).await;
     assert_eq!(left.routine.as_str(), all);
     assert_eq!(left.integration.unwrap().adopt, from);
+}
+
+/// A routine changed in what its node is not told of (how long it gathers,
+/// whether it does, its filter) while it shares a trigger: the watcher runs on
+/// untouched, and its row says so again. The one beside it is told nothing,
+/// and events still reach them both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_changed_beside_another_still_says_its_shared_watcher_runs() {
+    let mut w = World::open("isb-changed").await;
+    w.connect("github", "work").await;
+    let (one, two) = (w.routine("One", prs(None)), w.routine("Two", prs(None)));
+    let shared = w.one_watch("the one watcher, for them both", |s| s.integration.as_ref().unwrap().shared).await;
+    w.stands(&shared, RoutineWatchReport::Running { node: w.studio_id.parse().unwrap(), started_at: T0 }).await;
+    for routine in [&one, &two] {
+        w.stands_as(routine, "running").await;
+    }
+    w.hub.settle().await;
+    // What joining it had its node forget is over.
+    while w.studio.next(Duration::from_millis(300)).await.is_ok() {}
+
+    let with = |field: &str, value: Value| {
+        let mut when = prs(None);
+        when[field] = value;
+        when
+    };
+    // The one whose id it runs under, and the other.
+    for (changed, beside) in [(&two, &one), (&one, &two)] {
+        for (what, when) in [("how long", with("debounce_ms", json!(5_000))), ("whether", with("coalesce", json!(false))), ("its filter", prs(Some(by("author.login", "ada"))))] {
+            let (before, other) = (w.standing(changed), w.standing(beside));
+            assert_eq!(before.0, json!({ "state": "running", "node": w.studio_id, "started_at": T0 }), "the premise");
+            w.member.done("routine.update", json!({ "routine": changed, "when": when }));
+            w.stands_as(changed, "running").await;
+            w.hub.settle().await;
+            assert_eq!(w.standing(changed), (before.0, before.1 + 1), "{what}: as it runs, said once");
+            assert_eq!(w.standing(beside), other, "{what}: nothing is said of the other");
+        }
+    }
+    w.untouched("each change").await;
+
+    w.member.done("routine.update", json!({ "routine": two, "when": prs(None) }));
+    w.stands_as(&two, "running").await;
+    w.say(&shared, &[("1", pr("ada")), ("2", pr("eve"))]).await;
+    assert_eq!(w.set_off(&one, 1).await, ["1"], "by the filter it has now");
+    assert_eq!(w.set_off(&two, 2).await, ["1", "2"]);
+}
+
+/// The same for a shared trigger in trouble: the routine waits again, for what
+/// it waited for, though a failure beside a subscription is never its own; and
+/// nothing more is said to the subscription.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_changed_while_its_shared_watcher_is_in_trouble_waits_again() {
+    let mut w = World::open("isb-changed-waits").await;
+    w.connect("github", "work").await;
+    let routine = w.routine("One", prs(None));
+    w.one_watch("the routine's alone", |s| s.routine.as_str() == routine).await;
+    let thread = w.thread("Waits on Ada", json!({}));
+    let id = w.subscribe(&thread, json!({ "integration": "github", "trigger": "prs.opened", "filter": by("author.login", "ada"), "debounce_ms": 0 })).await;
+    let shared = w.one_watch("shared", |s| s.integration.as_ref().unwrap().shared).await;
+    let node: pill_proto::NodeId = w.studio_id.parse().unwrap();
+    // The subscription as the hub keeps it, whole.
+    let kept = |w: &World| -> String {
+        let conn = rusqlite::Connection::open(w.scratch.dir.join("hub/integration_subscriptions.sqlite")).unwrap();
+        conn.query_row("SELECT body FROM subscriptions WHERE id = ?1", [&id], |row| row.get(0)).unwrap()
+    };
+    for (n, report) in [
+        RoutineWatchReport::Waiting { node: Some(node.clone()), reason: "no room for it yet".into() },
+        RoutineWatchReport::Failed { node: node.clone(), error: "the network is down".into(), parked: false },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let why = if n == 0 { "no room for it yet" } else { "the network is down" };
+        w.stands(&shared, report).await;
+        let by = Instant::now() + Duration::from_secs(20);
+        while w.standing(&routine).0["reason"] != why {
+            assert!(Instant::now() < by, "{why}: {}", w.standing(&routine).0);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        w.hub.settle().await;
+        let (before, subscription) = (w.standing(&routine), kept(&w));
+        assert_eq!(before.0["state"], "waiting", "the premise");
+        assert!(subscription.contains(why), "the premise: {subscription}");
+        let mut when = prs(None);
+        when["debounce_ms"] = json!(5_000 + n);
+        w.member.done("routine.update", json!({ "routine": routine, "when": when }));
+        w.stands_as(&routine, "waiting").await;
+        w.hub.settle().await;
+        assert_eq!(w.standing(&routine), (before.0, before.1 + 1), "{why}: said again, once");
+        assert_eq!(kept(&w), subscription, "{why}: nothing more is said to the subscription");
+    }
+    w.untouched("each change").await;
+    w.never_told_more(&thread, 0).await;
+    assert_eq!(w.live(&thread).await, [id]);
 }
 
 /// A machine that cannot share a trigger runs each routine's by itself, as it
