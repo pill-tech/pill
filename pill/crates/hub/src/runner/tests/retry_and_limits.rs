@@ -4595,7 +4595,7 @@ fn a_steer_folded_into_a_held_run_again_rides_on_its_unread_message() {
     // The run again made from it with the person's steer, and its file.
     // Run again on a line (Telegram, say) the peer's message never came by.
     let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "Count the links\n\nSkip the docs".into(), attachments: vec![kept("plan.pdf", "application/pdf", 10, None)], via: Some("telegram".into()), ..unread.clone() };
-    steered_put(&mut steered, &me, &again.id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&agent, &person]) });
+    steered_put(&mut steered, &me, &again.id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&agent, &person]), ..Default::default() });
     // Before: once the run again is let go, nothing of the person's is left.
     assert!(!person_waits_in(&bare, &[], Some((&unread, &folded_in(&SteeredIds::new(), &unread))), None, &[]), "the peer's message alone");
     unread_with_run_again(&mut steered, &me, &mut unread, &again);
@@ -4666,7 +4666,7 @@ fn a_parked_held_run_again_leaves_its_folded_steer_on_the_message_put_back() {
     let flight = |held: bool| InFlight { turn: None, message: unread.clone(), requeued: None, held, requeues: 0, since_seq: 0 };
     let noted = |id: &str| {
         let mut steered = SteeredIds::new();
-        steered_put(&mut steered, &me, id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&agent, &person]) });
+        steered_put(&mut steered, &me, id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&agent, &person]), ..Default::default() });
         steered
     };
     // Parked, held: the steer and whose it was ride on the unread message.
@@ -4780,14 +4780,14 @@ fn an_opened_files_word_kept_on_disk_is_taken_up_as_it_was_marked() {
         let kept: KeptRetry = serde_json::from_value(on_disk).unwrap();
         let message = parked_unread(Some(&kept), Some("trn_1")).expect("its own turn").message;
         let mut steered = SteeredIds::new();
-        note_restored(&mut steered, &me, &message);
+        note_restored(&mut steered, &me, &message, Vec::new());
         (message.opened_file, steered_noted(&steered, &me, &message.id).cloned())
     };
     assert_eq!(taken_up(&word), (true, None));
 
     let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "[opened: a.png]\n\nMore".into(), opened_file: false, ..word.clone() };
     let mut steered = SteeredIds::new();
-    let noted = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&Actor::Hub, &owner()]) };
+    let noted = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&Actor::Hub, &owner()]), ..Default::default() };
     steered_put(&mut steered, &me, &again.id, noted.clone());
     let mut unread = word.clone();
     unread_with_run_again(&mut steered, &me, &mut unread, &again);

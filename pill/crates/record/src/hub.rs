@@ -10645,16 +10645,27 @@ const REVOKED_WHY_CHARS: usize = 240;
 
 /// `evicted`'s claim on `item` was taken from it by someone else (taken
 /// back, handed on, or its lapsed lease taken over by another thread; a
-/// lapse alone is [`notify_lease_lapsed`]'s): it is told at
-/// once, steered into its running turn or queued for its next, to stop its
-/// work on the item ([`queue_told`]). Told only while that word reaches a
-/// turn that may act on it: the thread is at work
-/// ([`crate::check_in_ops::thread_active_work`]), a real turn of its waits
-/// in its queue, or an open blocking ask resumes it. A thread asleep, warm,
-/// parked or failed with nothing in flight is never woken for it (its
-/// item's fence refuses its stale word later), nor one archived or gone,
-/// nor the thread acting itself. Never told across a sealed wall: a thread
-/// that no longer sees the item hears nothing of it.
+/// lapse alone is [`notify_lease_lapsed`]'s): it is told at once to stop its
+/// work on the item, as far as that word reaches a turn that may act on it.
+///
+/// - Something of it is in flight beside a turn of its own
+///   ([`crate::check_in_ops::work_beside_turn`]), a turn of its is still to
+///   reach a node ([`turn_to_come`]), a real message waits in its queue
+///   ([`real_message_waits`]), or an open blocking ask resumes it: told
+///   durably, steered into its running turn or queued for its next
+///   ([`queue_told`]).
+/// - Only a turn its node has: told for that turn alone
+///   ([`tell_turn_alone`]). The record may still read a turn as running
+///   whose end is on its way from the node; a durable word that missed it
+///   would start the thread again (a worker stopped at a usage limit,
+///   straight back into the limit).
+/// - Neither: never woken for it, whether asleep, warm, parked or failed,
+///   though a message its failed turn put back rests in its queue. Its
+///   item's fence refuses its stale word later.
+///
+/// Nor is one archived or gone told, nor the thread acting itself. Never
+/// told across a sealed wall: a thread that no longer sees the item hears
+/// nothing of it.
 ///
 /// An opening its first turn failed on before it was handed over is no
 /// such turn, and is taken off its queue first ([`drop_failed_opening`]).
@@ -10702,15 +10713,15 @@ fn drop_failed_opening(ctx: &mut Ctx, mut thread: Thread) -> R<(Thread, bool)> {
 }
 
 /// Tells `thread` its claim on `item` was taken, where that word reaches a
-/// turn that may act on it ([`notify_claim_revoked`]).
+/// turn that may act on it, and durably only where something of the thread
+/// outlives the turn it runs ([`notify_claim_revoked`]).
 fn tell_claim_revoked(ctx: &mut Ctx, item: &Item, thread: &Thread, why: &str) -> R<()> {
     if !Viewer::thread(ctx, thread)?.sees_item(ctx, item)? {
         return Ok(());
     }
-    let reaches = crate::check_in_ops::thread_active_work(ctx, thread)?.is_some()
-        || thread.queued.iter().any(|m| !m.id.starts_with(crate::reduce::run::FAILED) && waits(thread, m) && !rests_at_failed_opening(thread, m))
-        || blocked_by(ctx, &thread.id)?.is_some();
-    if !reaches {
+    let outlives_its_turn =
+        turn_to_come(thread) || real_message_waits(thread) || crate::check_in_ops::work_beside_turn(ctx, thread)?.is_some() || blocked_by(ctx, &thread.id)?.is_some();
+    if !outlives_its_turn && thread.state != ThreadState::Running {
         return Ok(());
     }
     let line = format!(
@@ -10719,7 +10730,68 @@ fn tell_claim_revoked(ctx: &mut Ctx, item: &Item, thread: &Thread, why: &str) ->
         crate::check_in::cut(&item.title, crate::check_in_ops::TITLE_CHARS),
         crate::check_in::cut(why, REVOKED_WHY_CHARS)
     );
-    queue_told(ctx, &thread.id, &line)
+    if outlives_its_turn {
+        return queue_told(ctx, &thread.id, &line);
+    }
+    // As [`queue_told`] has it: an archived project's threads are told
+    // nothing, and a routine's run's word never makes another's turn that
+    // run's (invariant 9). There it would wait for a turn of its own, which
+    // nothing here is worth starting.
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    if project_archived(ctx, thread)? || (mark.is_some() && mark != thread.turn_routine) {
+        return Ok(());
+    }
+    tell_turn_alone(ctx, thread, &line)
+}
+
+/// Whether a turn of `thread` is still to reach a node, so none of its ends
+/// can be on its way from there, and it runs later whatever it is told
+/// meanwhile:
+///
+/// - It waits for room with something to run ([`admit_in`] starts any such
+///   thread, and lets go of a wait with neither a turn nor a message): a
+///   turn carried over from a cut or a sandbox's wait, or a message, one its
+///   failed turn put back too.
+/// - It runs to the record, the message it takes still in its queue: no node
+///   has that yet (its machine is away, its sandbox boots, it waits for a
+///   lease), and a steer only for the turn would be dropped.
+fn turn_to_come(thread: &Thread) -> bool {
+    match thread.state {
+        ThreadState::Queued => thread.turn.is_some() || !thread.queued.is_empty(),
+        ThreadState::Running => thread.may_take().is_some_and(|taking| thread.queued.iter().any(|m| m.id == taking)),
+        _ => false,
+    }
+}
+
+/// Whether a message that asks for a turn of its own waits in `thread`'s
+/// queue, a line the hub told it and a steer folded back among them: that
+/// turn runs after the one it runs now, if any. None its failed turn put
+/// back, nor any resting with a failed opening
+/// ([`rests_at_failed_opening`]).
+fn real_message_waits(thread: &Thread) -> bool {
+    thread.queued.iter().any(|m| !m.id.starts_with(crate::reduce::run::FAILED) && waits(thread, m) && !rests_at_failed_opening(thread, m))
+}
+
+/// Whether `text` tells a thread that claims of its were taken
+/// ([`notify_claim_revoked`]), and nothing else: the head of what it is told,
+/// then one or more lines each of a claim. Someone's words that only quote
+/// it are never taken for it.
+pub fn tells_claim_revoked(text: &str) -> bool {
+    let Some(told) = text.trim().strip_prefix(TOLD_HEAD).and_then(|rest| rest.strip_prefix('\n')) else { return false };
+    told.lines().all(|line| line.strip_prefix("- ").is_some_and(|said| said.starts_with(CLAIM_REVOKED_HEAD)))
+}
+
+/// Tells the turn `thread` runs now `line`, and nothing after it
+/// (`ephemeral: true`), never as [`queue_told`] tells: a steer that misses
+/// its turn is dropped, where a durable one would be folded into the
+/// thread's queue and start it again. Nor is it ever queued behind what the
+/// thread was told before and has not read yet, which would run it later all
+/// the same. Nothing done when no turn runs.
+fn tell_turn_alone(ctx: &mut Ctx, thread: &Thread, line: &str) -> R<()> {
+    let id = format!("{TOLD}{}", ctx.ids.ulid(ctx.now));
+    let text = format!("{TOLD_HEAD}\n- {line}");
+    crate::reduce::run::steer_running(ctx, thread, &id, &text, &Actor::Hub, json!({ "ephemeral": true }))?;
+    Ok(())
 }
 
 /// What a thread whose lease lapsed is told, before its item.
@@ -10734,13 +10806,10 @@ pub(crate) const LEASE_LAPSED_HEAD: &str = "Lease lapsed: ";
 /// lease timed out. Never the thread acting itself, one archived or gone,
 /// nor across a sealed wall.
 ///
-/// Told only for that turn (`ephemeral: true`), never as [`queue_told`]
-/// tells: the record may still read a turn as running whose end is on its
-/// way from the node. A steer that misses its turn is then dropped, where a
-/// durable one would be folded into the thread's queue and start it again
-/// (a worker stopped at a usage limit, straight back into the limit). Nor
-/// is it ever queued behind what the thread was told before and has not
-/// read yet, which would run it later all the same.
+/// Told only for that turn ([`tell_turn_alone`]): the record may still read
+/// a turn as running whose end is on its way from the node, and a word that
+/// outlived it would start the thread again (a worker stopped at a usage
+/// limit, straight back into the limit).
 pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId) -> R<()> {
     if ctx.actor.thread() == Some(thread) {
         return Ok(());
@@ -10757,10 +10826,7 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
         item.id,
         crate::check_in::cut(&item.title, crate::check_in_ops::TITLE_CHARS)
     );
-    let id = format!("{TOLD}{}", ctx.ids.ulid(ctx.now));
-    let text = format!("{TOLD_HEAD}\n- {line}");
-    crate::reduce::run::steer_running(ctx, &row, &id, &text, &Actor::Hub, json!({ "ephemeral": true }))?;
-    Ok(())
+    tell_turn_alone(ctx, &row, &line)
 }
 
 /// What a Hive check-in is told (and what any thread is told of the answers

@@ -11325,7 +11325,9 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
 /// message from another agent), when a turn of it runs now: steered into
 /// that turn, never queued behind it. Durable (`ephemeral: false`): a steer
 /// whose turn ends before it arrives goes into the thread's next message.
-/// `extra` adds its fields to the event's detail. False, and nothing done,
+/// `extra` adds its fields to the event's detail, over those set here: with
+/// `ephemeral: true` the steer is only for that turn, dropped if it misses
+/// it (`hub::tell_turn_alone`). False, and nothing done,
 /// when no turn runs: the caller queues it as before.
 pub(crate) fn steer_running(ctx: &mut Ctx, row: &Thread, message: &str, text: &str, by: &Actor, extra: serde_json::Value) -> R<bool> {
     steer_running_as(ctx, row, message, text, by, by, extra)

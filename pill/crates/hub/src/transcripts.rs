@@ -447,6 +447,11 @@ fn deserialize_resume_kind_lossy<'de, D: serde::Deserializer<'de>>(from: D) -> R
 /// from before they were, or as its node went away holding none (a lease
 /// may have lapsed in the moments before): its thread's last claim ending
 /// since then fences it.
+///
+/// `turn_words`: what its carry-on (`text` with `held`, else the one
+/// `queued`) says of claims taken that was told only for the turn (the
+/// runner's `Steered::turn_words`). None kept: all it says of them reads as
+/// told durably.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRecovery {
     #[serde(default)]
@@ -479,6 +484,8 @@ pub struct PendingRecovery {
     pub unstarted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claims: Option<Vec<(pill_proto::ItemId, u64)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_words: Vec<String>,
 }
 
 fn no_wakes(wakes: &u8) -> bool {
@@ -494,7 +501,9 @@ fn no_wakes(wakes: &u8) -> bool {
 /// runs it with that message, never with the carry-on in its place.
 /// `streak_since`: since when its runs have stopped one after another with
 /// nothing written of their own; a row kept before it was said reads as
-/// `since` ([`KeptRetry::streak_since`]).
+/// `since` ([`KeptRetry::streak_since`]). `turn_words`: what `unread` says of
+/// claims taken that was told only for the turn, as
+/// [`PendingRecovery::turn_words`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeptRetry {
     pub turn: String,
@@ -508,6 +517,8 @@ pub struct KeptRetry {
     pub unread: Option<pill_proto::QueuedMessage>,
     #[serde(default)]
     pub requeues: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_words: Vec<String>,
 }
 
 impl KeptRetry {
@@ -524,7 +535,9 @@ impl KeptRetry {
 /// it again or puts it back, as one that was up does (`Runner::in_flight`).
 /// `requeues`: how many times it was put back already. `since_seq`: the last
 /// piece of the thread's transcript as it was handed. Once its turn is held,
-/// it is kept with the hold instead ([`KeptRetry::unread`]).
+/// it is kept with the hold instead ([`KeptRetry::unread`]). `turn_words`:
+/// what it says of claims taken that was told only for the turn, as
+/// [`PendingRecovery::turn_words`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeptInFlight {
     pub turn: String,
@@ -533,6 +546,8 @@ pub struct KeptInFlight {
     pub requeues: u8,
     #[serde(default)]
     pub since_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_words: Vec<String>,
 }
 
 /// A change to what the hub knows of a thread that does not come from a
@@ -15412,7 +15427,7 @@ mod tests {
         let (store, _out, _marks) = store(&dir, &node);
         hand(&store, &node, vec![text(&thread, 1, 1, false, "working")]).await;
         let unread: pill_proto::QueuedMessage = serde_json::from_value(serde_json::json!({ "id": "m1", "text": "Count the files", "by": { "kind": "hub" }, "at": 1 })).unwrap();
-        let kept = KeptRetry { turn: "trn_a".into(), seq: 5, attempts: 7, since: 1_000, streak: Some(30_000), until: 61_000, unread: Some(unread), requeues: 1 };
+        let kept = KeptRetry { turn: "trn_a".into(), seq: 5, attempts: 7, since: 1_000, streak: Some(30_000), until: 61_000, unread: Some(unread), requeues: 1, turn_words: vec!["A claim was taken".into()] };
         store.set_durable(&thread, Meta::Retry(Some(Box::new(kept.clone())))).await;
         assert_eq!(store.view(&thread).unwrap().retry, Some(kept.clone()));
         drop(store);
@@ -15425,6 +15440,7 @@ mod tests {
         // One kept before it said what was unread reads as none unread.
         let old: KeptRetry = serde_json::from_str(r#"{"turn":"trn_a","seq":5,"attempts":2,"since":1,"until":2}"#).unwrap();
         assert_eq!((old.unread.is_none(), old.requeues, old.streak_since()), (true, 0, 1), "its streak from its first hold");
+        assert!(old.turn_words.is_empty(), "nothing it says is known to be only for its turn");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -15441,7 +15457,7 @@ mod tests {
         hand(&store, &node, vec![mark(&thread, 1, started())]).await;
         assert_eq!(store.view(&thread).unwrap().in_flight, None);
         let message: pill_proto::QueuedMessage = serde_json::from_value(serde_json::json!({ "id": "m1", "text": "Count the files", "by": { "kind": "hub" }, "at": 1, "in_transcript": true })).unwrap();
-        let kept = KeptInFlight { turn: "trn_a".into(), message, requeues: 1, since_seq: 7 };
+        let kept = KeptInFlight { turn: "trn_a".into(), message, requeues: 1, since_seq: 7, turn_words: vec!["A claim was taken".into()] };
         store.set_durable(&thread, Meta::InFlight(Some(Box::new(kept.clone())))).await;
         assert_eq!(store.view(&thread).unwrap().in_flight.as_deref(), Some(&kept));
         drop(store);

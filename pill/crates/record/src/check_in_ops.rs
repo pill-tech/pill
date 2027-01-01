@@ -1047,8 +1047,9 @@ pub(crate) const BATCH_START: &str = "batch_start";
 
 /// What keeps a claim's thread at work while no turn of its own may run:
 /// the one answer the idle sweep, a reclaim, the digest's stalled claims
-/// and `item.hold` ([`claim_kept_by`]), and a role's room and a revocation
-/// notice ([`thread_active_work`]) all read.
+/// and `item.hold` ([`claim_kept_by`]), and a role's room
+/// ([`thread_active_work`]) all read. A revocation notice reads it with the
+/// thread's own turn left out ([`work_beside_turn`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActiveWork {
     /// It runs a turn, or waits for room to run one.
@@ -1123,11 +1124,23 @@ pub(crate) fn thread_active_work(ctx: &Ctx, thread: &Thread) -> R<Option<ActiveW
     active_work_within(ctx, thread, &mut seen, 0)
 }
 
+/// What keeps `thread` at work beside a turn of its own, if anything:
+/// [`thread_active_work`] with the turn it runs, or waits for room to run,
+/// left out. What is still under way once that turn is over.
+pub(crate) fn work_beside_turn(ctx: &Ctx, thread: &Thread) -> R<Option<ActiveWork>> {
+    let mut seen = std::collections::HashSet::from([thread.id.clone()]);
+    work_beside_turn_within(ctx, thread, &mut seen, 0)
+}
+
 fn active_work_within(ctx: &Ctx, thread: &Thread, seen: &mut std::collections::HashSet<ThreadId>, depth: usize) -> R<Option<ActiveWork>> {
     seen.insert(thread.id.clone());
     if matches!(thread.state, ThreadState::Running | ThreadState::Queued) {
         return Ok(Some(ActiveWork::Running));
     }
+    work_beside_turn_within(ctx, thread, seen, depth)
+}
+
+fn work_beside_turn_within(ctx: &Ctx, thread: &Thread, seen: &mut std::collections::HashSet<ThreadId>, depth: usize) -> R<Option<ActiveWork>> {
     if thread.state == ThreadState::Archived {
         return Ok(None);
     }

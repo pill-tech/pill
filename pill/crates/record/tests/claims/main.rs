@@ -10,6 +10,7 @@ mod common;
 mod blocking_ask_leases;
 mod claim_for_self;
 mod claim_liveness_and_revocation;
+mod claim_revoked_turn_only;
 mod claim_waits_and_placing;
 mod close_by_hand;
 mod cross_project_awareness;

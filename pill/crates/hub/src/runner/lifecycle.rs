@@ -2795,7 +2795,7 @@ impl Runner {
     /// is kept with the message's id, for [`Runner::unsee_project_pulse`].
     ///
     /// A held turn's run again (an `AGAIN` id) is kept under the message
-    /// it runs again with, as a hold, [`Runner::keep_unanswered`] and
+    /// it runs again with, as a hold, [`Runner::keep_unanswered_as`] and
     /// [`Runner::cut_requeued`] name it, so each of them takes it back.
     pub(super) fn project_pulse_taken(&mut self, thread: &ThreadId, message: &str) {
         if let Some(note) = self.project_pulses_pending.remove(message) {
@@ -2830,15 +2830,11 @@ impl Runner {
     /// an account signed in, the routing, a node), so it never runs round in
     /// a loop; put back once at most (`requeues`), then let go with a
     /// notice so the messages behind it run. `key` names this failure.
-    pub(super) async fn keep_unanswered(&mut self, thread: &ThreadId, message: &QueuedMessage, requeues: u8, key: &str) -> bool {
-        self.keep_unanswered_as(thread, message, requeues, key, false).await
-    }
-
-    /// [`Runner::keep_unanswered`]; `watched`: its turn failed on a limit or
-    /// a provider outage its harness's watch waits out, which resumes it
-    /// with this message. Such a message is kept however often a probe of
-    /// the outage fails, never counted as put back nor let go: it waits,
-    /// refused, for the watch.
+    ///
+    /// `watched`: its turn failed on a limit or a provider outage its
+    /// harness's watch waits out, which resumes it with this message. Such
+    /// a message is kept however often a probe of the outage fails, never
+    /// counted as put back nor let go: it waits, refused, for the watch.
     ///
     /// Back in its queue, or let go with its notice, nothing is kept of it
     /// on disk ([`Runner::let_go_unread`]): its turn's end, one the record
@@ -3061,6 +3057,11 @@ impl Runner {
     /// the hub's, and stays refused otherwise: what it says is never
     /// deleted. A running turn then ends, interrupted, saying why; a thread
     /// with none running gives up its place ([`Runner::fence_waiting_end`]).
+    ///
+    /// What any of those was told durably of claims taken, its ask, its job
+    /// or a message behind it still to come back to, is no part of the pickup
+    /// let go: queued as the hub's own line ([`Runner::queue_claims_told`]),
+    /// its next turn reads it.
     pub(super) async fn fence_pickup(&mut self, thread: &ThreadId, why: &str) {
         self.clear_resume_wait(thread);
         // What was steered in meanwhile and kept goes into its carry-on
@@ -3069,9 +3070,13 @@ impl Runner {
         // its queue) is queued as the hub puts a message back, so its being
         // queued asks for no turn (R2-P2-1 b).
         self.drain_kept_held(thread).await;
+        // What its message put back is, read before what is noted of it goes
+        // with the carry-ons in its queue.
+        let put_back = self.in_flight.get(thread).and_then(|flight| Some(QueuedMessage { id: flight.requeued.clone()?, ..flight.message.clone() }));
+        let (pure, told) = put_back.map_or((false, None), |head| (self.is_pure_run_again(thread, &head), self.claims_told(thread, &head)));
         // Before what is kept on disk is let go: it says whose words were
         // folded in, and which carry-on is the hub's.
-        Box::pin(self.forget_pickup(thread, Forget::Fence)).await;
+        let mut told_any = Box::pin(self.forget_pickup(thread, Forget::Fence)).await;
         // Someone else's words queued on their own while it waited (a
         // peer's steer kept, or folded into its queue as its turn could not
         // take it), and no hold written for them (the hub's carry-on was
@@ -3091,12 +3096,18 @@ impl Runner {
         // ([`unread_with_run_again`]), and noted under its head since.
         self.forget_in_flight(thread);
         if let Some(flight) = self.in_flight.remove(thread) {
-            match flight.requeued {
-                Some(head) if self.is_pure_run_again(thread, &QueuedMessage { id: head.clone(), ..flight.message.clone() }) => self.dequeue_pure_head(thread, head).await,
-                Some(head) => {
+            if let Some(head) = flight.requeued {
+                // Queued already where it was one of those carry-ons.
+                let told = match told {
+                    Some(told) => self.queue_claims_told(thread, &head, told).await,
+                    None => false,
+                };
+                told_any |= told;
+                if pure || told {
+                    self.dequeue_pure_head(thread, head).await;
+                } else {
                     self.refused.insert(thread.clone(), head);
                 }
-                None => {}
             }
         }
         // Its place in line for a resource goes before its turn ends (so
@@ -3105,7 +3116,13 @@ impl Runner {
         Box::pin(self.let_go_of_resources(thread, true)).await;
         match self.thread(thread).await {
             Some(row) if row.state == ThreadState::Running => self.fence_resumed_end(thread, &row, why).await,
-            Some(row) if row.state != ThreadState::Archived => self.fence_waiting_end(thread, &row, why).await,
+            Some(row) if row.state != ThreadState::Archived => {
+                self.fence_waiting_end(thread, &row, why).await;
+                // No turn ends here to ask for the next.
+                if told_any {
+                    Box::pin(self.want(thread)).await;
+                }
+            }
             _ => eprintln!("pill-hub: thread {thread}'s pickup is let go: {why}"),
         }
     }
@@ -5268,7 +5285,31 @@ impl Runner {
                     let kept_kind = view.resumed.and_then(|kept| kept.kind);
                     let crashed = reconcile_carry_on_is_crash(view.outcome, kept_kind, view.error.as_deref());
                     let kind = reconcile_resume_kind(kept_kind, view.error.as_deref());
-                    let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
+                    // Kept on disk for this turn ([`Runner::hold_pickup`]):
+                    // it says what followed its prompt there, a claim
+                    // taken since with it, as theirs whose words were
+                    // folded in, and is checked by the claims it was
+                    // bound to before it is handed, as it was to be
+                    // before the restart. One handed already is not: its
+                    // node may run it, so it is told, never fenced
+                    // ([`Runner::restore_held`]). Its prompt is still told
+                    // by the kind kept, never by the words kept.
+                    let held = view.pending_recovery.as_deref().filter(|pending| pending.held && pending.seq == view.ended_seq && row.turn.as_ref().is_some_and(|turn| turn.as_str() == pending.turn));
+                    if let Some(by) = held.and_then(|pending| pending.by.as_ref()) {
+                        self.mark_steered(&row.id, &format!("{AGAIN}{}", view.ended_seq), true, Folded::of([&Actor::Hub, by]));
+                    }
+                    if let Some(pending) = held {
+                        self.note_turn_words(&row.id, &format!("{AGAIN}{}", view.ended_seq), pending.turn_words.clone());
+                    }
+                    let handed_before = sent_parts(&view.sent).1 == format!("{AGAIN}{}", view.ended_seq);
+                    if let Some(claims) = held.filter(|pending| !handed_before && pickup_fenceable(pending)).and_then(|pending| pending.claims.clone()) {
+                        self.resume_epochs.entry(row.id.clone()).or_insert(crate::limit_watch::ResumeEpoch { seq: view.ended_seq, turn: None, claims, carry_on: false });
+                    }
+                    let words = if crashed { self.config.carry_on.as_str() } else { run_again_words(kind, &self.config) };
+                    let text = match held.and_then(|pending| pending.text.as_deref()) {
+                        Some(kept) => led_by(words, kept, &self.carry_ons()),
+                        None => words.to_owned(),
+                    };
                     let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
                     self.again.insert(row.id.clone(), message);
                 }

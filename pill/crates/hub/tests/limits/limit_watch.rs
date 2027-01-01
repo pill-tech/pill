@@ -1442,7 +1442,8 @@ async fn fix4c_a_held_carry_on_on_a_fenced_worker_is_dropped_not_requeued() {
 /// A stand-in for pill-router's grant broker: answers each lease with the
 /// next of `answers` (the last again once they run out), any report with
 /// ok, and a look at what it can do (`GET /v1/capabilities`, the hub's as
-/// it starts) with not found, so the look never takes a lease's answer.
+/// it starts) with not found, so the look never takes a lease's answer. An
+/// answer's `__delay_ms` is waited before it is given.
 async fn grant_router(answers: Vec<(u16, serde_json::Value)>) -> String {
     grant_router_of(std::sync::Arc::new(std::sync::Mutex::new(answers.into()))).await
 }
@@ -1482,7 +1483,7 @@ async fn grant_router_of(answers: GrantAnswers) -> String {
                     read.extend_from_slice(&chunk[..n]);
                 }
                 let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
-                let (status, answer) = if path.ends_with("/feedback") {
+                let (status, mut answer) = if path.ends_with("/feedback") {
                     (200, json!({ "ok": true, "locked": true }))
                 } else if head.starts_with("GET ") {
                     (404, json!({}))
@@ -1490,6 +1491,9 @@ async fn grant_router_of(answers: GrantAnswers) -> String {
                     let mut answers = answers.lock().unwrap();
                     if answers.len() > 1 { answers.pop_front().unwrap() } else { answers.front().cloned().unwrap_or((500, json!({}))) }
                 };
+                if let Some(delay) = answer.as_object_mut().and_then(|answer| answer.remove("__delay_ms")).and_then(|ms| ms.as_u64()) {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
                 let answer = answer.to_string();
                 let reply = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
                 let _ = stream.write_all(reply.as_bytes()).await;
@@ -3832,6 +3836,125 @@ async fn a_restart_resumes_a_hidden_thread_whose_run_again_found_no_account() {
     let (mut client, mut node) = restarted(&mut hub, node, &node_id, &key).await;
     assert!(!said_not_watched_again(&hub, &thread), "{}", hub.log_tail());
     carries_on(&mut client, &mut node, &thread, 3).await;
+}
+
+/// A worker of two claims loses one while its turn, which wrote, is held at
+/// its account's limit: its run again says so, only for that turn, and stops
+/// at the next account's limit unread. The run after that finds no account
+/// left to lease. Its limit watch has the worker, so the word is kept for it:
+/// nothing runs meanwhile, and once an account is leased the worker is
+/// resumed told so, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_again_refused_a_lease_is_resumed_by_its_watch_told_of_the_claim_it_lost() {
+    const QUOTA: &str = "429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 2h32m0s.";
+    const REVOKED: &str = "Claim revoked: ";
+    let answers = GrantAnswers::default();
+    answers.lock().unwrap().extend([leased("ag-1"), leased("ag-2"), no_account("no eligible account")]);
+    let url = grant_router_of(answers.clone()).await;
+    let scratch = Scratch::new("limit-watch-again-refused-claim-taken");
+    // Tried again after each limit, a moment later: time to take the claim.
+    // The hub's interval too: a turn is held for its tries at that interval.
+    let env = [leasing(&url), vec![("PILL_HUB_RETRY_TRIES", "4"), ("PILL_HUB_RETRY_MS", "3000"), ("PILL_HUB_RETRY_LEAST_MS", "3000"), ("PILL_HUB_RETRY_MOST_MS", "3000")]].concat();
+    let hub = HubProcess::start(&scratch.dir, &env);
+    let mut client = hub.client();
+    client.harness("antigravity");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "antigravity" }));
+    let tid = thread_id(&worker);
+    claimed_by(&mut client, &worker, "Count the folders");
+    let item = claimed_by(&mut client, &worker, "Count the files");
+    client.done("thread.send", json!({ "thread": worker, "text": ASKED }));
+    let first = turn_of(&mut node, &tid, QUICK).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Counting them now."))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, failed(QUOTA)))).await;
+    wait("the turn held at its end", QUICK, || (client.thread(&worker).1["retry"]["seq"] == 3).then_some(()));
+    client.done("item.hold", json!({ "item": item, "holder": { "kind": "outside", "who": "Reviewer" } }));
+
+    let told = format!("{REVOKED}your claim on `{item}` (Count the files) was taken: ");
+    let again = turn_of(&mut node, &tid, QUICK).await;
+    assert!(again.message.id.starts_with("again-retry-") && again.message.text.contains(&told), "the premise: its run again says so: {:?}", again.message);
+    run(&mut node, &tid, &again, 4, failed(QUOTA)).await;
+    let row = at_rest(&mut client, &worker);
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("every Antigravity account it could lease is at a usage limit")), "the premise: refused a lease: {row}");
+    no_turn_of(&mut node, &tid, Duration::from_millis(3_000)).await;
+
+    *answers.lock().unwrap() = [leased("ag-3")].into();
+    let resumed = turn_of(&mut node, &tid, Duration::from_secs(30)).await;
+    let said = format!("{}\n{}", resumed.message.context.as_deref().unwrap_or_default(), resumed.message.text);
+    assert!(said.contains(&told) && said.matches(REVOKED).count() == 1, "told once: {said}");
+    run(&mut node, &tid, &resumed, 6, ended(TurnOutcome::Completed)).await;
+    completed_with_nothing_queued(&mut client, &worker);
+    no_turn_of(&mut node, &tid, Duration::from_millis(2_500)).await;
+}
+
+/// A worker of two claims loses one while its turn is held at its account's
+/// limit, and its run again, which says so, asks for an account to lease. A
+/// member stops it with the last of those asks (`asks`, as the broker
+/// answers each) not answered yet: nothing of the turn is on a node, so it
+/// is the answer that ends it, `refused` a lease. The stop holds: its limit
+/// watch never has the thread, and nothing runs though an account can be
+/// leased from then on.
+async fn a_stopped_run_again_refused_a_lease_is_never_resumed(name: &str, mut asks: Vec<(u16, serde_json::Value)>, refused: &str) {
+    const QUOTA: &str = "429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 2h32m0s.";
+    let answers = GrantAnswers::default();
+    // Time to stop it before the last ask is answered.
+    asks.last_mut().unwrap().1["__delay_ms"] = json!(3_000);
+    answers.lock().unwrap().extend([vec![leased("ag-1")], asks, vec![leased("ag-3")]].concat());
+    let url = grant_router_of(answers.clone()).await;
+    let scratch = Scratch::new(name);
+    // Time to take the claim before the run again. The limit watch of a turn
+    // held for a lease asks the broker too: its first look comes after the
+    // last ask is answered (about 9 s from the first hold), so it never takes
+    // an answer meant for the turn.
+    let env = [leasing(&url), vec![("PILL_HUB_RETRY_TRIES", "2"), ("PILL_HUB_RETRY_MS", "3000"), ("PILL_HUB_RETRY_LEAST_MS", "3000"), ("PILL_HUB_RETRY_MOST_MS", "3000"), ("PILL_HUB_LIMIT_WATCH_MS", "13000")]].concat();
+    let hub = HubProcess::start(&scratch.dir, &env);
+    let mut client = hub.client();
+    client.harness("antigravity");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "antigravity" }));
+    let tid = thread_id(&worker);
+    claimed_by(&mut client, &worker, "Count the folders");
+    let item = claimed_by(&mut client, &worker, "Count the files");
+    client.done("thread.send", json!({ "thread": worker, "text": ASKED }));
+    let first = turn_of(&mut node, &tid, QUICK).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Counting them now."))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, failed(QUOTA)))).await;
+    wait("the turn held at its end", QUICK, || (client.thread(&worker).1["retry"]["seq"] == 3).then_some(()));
+    client.done("item.hold", json!({ "item": item, "holder": { "kind": "outside", "who": "Reviewer" } }));
+
+    // Only what is leased after them is left to answer: the last is asked.
+    wait("the last ask for a lease", Duration::from_secs(30), || (answers.lock().unwrap().len() == 1).then_some(()));
+    client.done("thread.interrupt", json!({ "thread": worker }));
+    node.until("the stop", |frame| matches!(frame, HubFrame::Interrupt(order) if order.thread == tid).then_some(())).await;
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: stopped, and its turn not over yet");
+    let row = wait("the lease refused for good", Duration::from_secs(30), || {
+        let (row, _) = client.thread(&worker);
+        (row["state"] != "running").then_some(row)
+    });
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains(refused)), "the premise: refused a lease: {row}");
+
+    // Past the watch's first look.
+    no_turn_of(&mut node, &tid, Duration::from_millis(16_000)).await;
+    assert!(!hub.log_text().contains(&format!("thread {tid} stopped at a limit on")), "its watch has it: {}", hub.log_tail());
+    let (row, _) = client.thread(&worker);
+    assert!(nothing_queued(&row), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_run_again_left_no_account_to_lease_is_never_resumed() {
+    a_stopped_run_again_refused_a_lease_is_never_resumed("limit-watch-again-stopped-no-account", vec![no_account("no eligible account")], "every Antigravity account it could lease is at a usage limit").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_run_again_whose_lease_tries_are_spent_is_never_resumed() {
+    let down = || (502, json!({ "error": { "message": "upstream down" } }));
+    a_stopped_run_again_refused_a_lease_is_never_resumed("limit-watch-again-stopped-tries-spent", vec![down(), down(), down()], "could not be leased").await;
 }
 
 /// B44: a thread stopped at a limit, sent on by its watch and taken out of

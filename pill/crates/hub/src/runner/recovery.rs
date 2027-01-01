@@ -423,6 +423,29 @@ pub(super) fn hub_prompt_rest_for(text: &str, prompts: &[&str], include_legacy: 
     Some(words.join("\n\n").trim_matches(breaks).trim_end().to_owned())
 }
 
+/// `rest` ([`hub_prompt_rest`]) in two: what else it says, and its
+/// paragraphs that only tell of claims taken
+/// ([`pill_record::tells_claim_revoked`]). Either is empty with none.
+pub(super) fn claims_told_apart(rest: &str) -> (String, String) {
+    let (told, words): (Vec<&str>, Vec<&str>) = rest.split("\n\n").partition(|said| pill_record::tells_claim_revoked(said));
+    (words.join("\n\n"), told.join("\n\n"))
+}
+
+/// `rest` ([`hub_prompt_rest`]) with none of `words`, each a paragraph of it
+/// told only for a turn ([`Steered::turn_words`]), taken out once for each:
+/// the same words told durably as well stay.
+pub(super) fn without_turn_words(rest: &str, words: &[String]) -> String {
+    let mut words: Vec<&str> = words.iter().map(|word| word.trim()).collect();
+    let taken = |said: &&str| match words.iter().position(|word| *word == said.trim()) {
+        Some(at) => {
+            words.swap_remove(at);
+            false
+        }
+        None => true,
+    };
+    rest.split("\n\n").filter(taken).collect::<Vec<_>>().join("\n\n")
+}
+
 /// The hub's words a message may start with: `prompts`, trimmed, and
 /// [`LEGACY_CARRY_ONS`] too only with `include_legacy`; the longest first,
 /// never an empty one.
@@ -441,6 +464,17 @@ pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> 
     let said = text.trim_start();
     let prompt = known_carry_ons(&prompts, true).into_iter().find(|prompt| said.starts_with(prompt))?;
     Some(text.len() - said.len() + prompt.len())
+}
+
+/// `kept`, a carry-on kept on disk, with `words` for the hub's prompt it
+/// starts with ([`leading_carry_on`]) and all that follows it as it was: as
+/// it is when it starts with none of `prompts` (one set otherwise since), so
+/// nothing it says is lost.
+pub(super) fn led_by(words: &str, kept: &str, prompts: &[String]) -> String {
+    match leading_carry_on(kept, prompts) {
+        Some(end) => format!("{words}{}", &kept[end..]),
+        None => kept.to_owned(),
+    }
 }
 
 /// The hub's carry-ons, as `config` says them ([`Runner::carry_ons`]): what
@@ -502,10 +536,13 @@ fn file_came(event: &Event) -> bool {
     event.detail["opened_file"].as_bool() == Some(true)
 }
 
-/// The first of `folded`'s senders who is not the hub: whose words were
-/// folded into a carry-on (M1).
-fn sender_of(folded: &Folded) -> Option<Actor> {
-    folded.senders.iter().find(|by| !matches!(by, Actor::Hub)).cloned()
+/// Whose words were folded into a carry-on (M1), as the one sender kept of
+/// them: the first of `folded`'s senders who is a person ([`is_person`]),
+/// whoever wrote before them, for a person's words are never fenced away;
+/// else the first who is not the hub.
+pub(super) fn sender_of(folded: &Folded) -> Option<Actor> {
+    let person = folded.senders.iter().find(|by| is_person(by));
+    person.or_else(|| folded.senders.iter().find(|by| !matches!(by, Actor::Hub))).cloned()
 }
 
 /// Why a message parked for its cloud sandbox was let go past its time to
@@ -1294,8 +1331,12 @@ impl Runner {
                 }
                 Box::pin(self.stop_drops_cut_head(thread, event.detail["turn"].as_str())).await;
             }
-            EventKind::ThreadArchived => Box::pin(self.forget_pickup(thread, Forget::Leave)).await,
-            EventKind::ThreadParked => Box::pin(self.forget_pickup(thread, Forget::Park)).await,
+            EventKind::ThreadArchived => {
+                Box::pin(self.forget_pickup(thread, Forget::Leave)).await;
+            }
+            EventKind::ThreadParked => {
+                Box::pin(self.forget_pickup(thread, Forget::Park)).await;
+            }
             EventKind::ThreadUnarchived => Box::pin(self.finish_kept(thread)).await,
             EventKind::ThreadMessageQueued | EventKind::ThreadQueuedCancelled | EventKind::TurnStarted => {
                 Box::pin(self.someone_acted(thread, event)).await;
@@ -1580,10 +1621,25 @@ impl Runner {
     /// files, tags or channel they came with. Past a parked pickup's time
     /// ([`Forget::Expiry`]), with no hold, words the record refused to queue
     /// stay in their carry-on, in the queue.
-    pub(super) async fn forget_pickup(&mut self, thread: &ThreadId, why: Forget) {
+    ///
+    /// Fenced, or its project stopped, nobody stopped the thread itself: what
+    /// a carry-on was told of claims taken is no one's words to hold. Told
+    /// only for its turn ([`Steered::turn_words`]), it goes with the hub's
+    /// own; told durably, it is queued as the hub's line, held by nothing of
+    /// its own ([`Runner::queue_claims_told`]), for its next turn. True where
+    /// such a line was queued: a fence asks for that turn.
+    pub(super) async fn forget_pickup(&mut self, thread: &ThreadId, why: Forget) -> bool {
         let prompts = self.carry_ons();
         let (sent, pending) = self.transcripts.view(thread).map(|view| (sent_parts(&view.sent).1.to_owned(), view.pending_recovery)).unwrap_or_default();
         let hold = why != Forget::Expiry;
+        let apart = matches!(why, Forget::Fence | Forget::Park);
+        // What a carry-on says after the hub's words, and what it was told
+        // durably of claims taken, where that is queued apart.
+        let words_in = |text: &str, turn_words: &[String]| {
+            let rest = hub_prompt_rest(text, &prompts)?;
+            Some(if apart { claims_told_apart(&without_turn_words(&rest, turn_words)) } else { (rest, String::new()) })
+        };
+        let mut told_any = false;
         // Only what is needed of the row: a whole one held across the awaits
         // below makes this future (and its poll) needlessly large.
         let (current, queued, archived) = Box::pin(self.thread(thread)).await.map(|row| (row.turn.as_ref().map(|turn| turn.to_string()), row.queued, row.state == ThreadState::Archived)).unwrap_or_default();
@@ -1603,8 +1659,10 @@ impl Runner {
             if ours && !self.again_handed(thread) {
                 if let Some(gone) = self.again.remove(thread) {
                     let senders = self.folded_in(thread, &gone);
-                    self.clear_steered(thread, &gone.id);
-                    if let Some(rest) = hub_prompt_rest(&gone.text, &prompts).filter(|rest| !rest.is_empty()) {
+                    let turn_words = self.clear_steered(thread, &gone.id).map(|noted| noted.turn_words).unwrap_or_default();
+                    let (rest, told) = words_in(&gone.text, &turn_words).unwrap_or_default();
+                    let rest = self.tell_claims_apart(thread, &gone.id, rest, told, &mut told_any).await;
+                    if !rest.is_empty() {
                         let by = sender_of(&senders).or_else(|| kept_by(&gone.id, true)).unwrap_or(Actor::Hub);
                         carried = Some(QueuedMessage { text: rest, by, in_transcript: false, ..gone });
                     }
@@ -1613,12 +1671,13 @@ impl Runner {
         } else if let Some(on_disk) = pending.as_deref().filter(|pending| (pending.held && current.as_deref() == Some(pending.turn.as_str())) || (pending.kept && pending.queued.is_none())) {
             let id = format!("{AGAIN}{}", on_disk.seq);
             let handed = sent == id;
-            let rest = match &on_disk.text {
-                Some(text) if on_disk.held => hub_prompt_rest(text, &prompts),
-                Some(text) => Some(text.clone()),
-                None => None,
+            let (rest, told) = match &on_disk.text {
+                Some(text) if on_disk.held && !handed => words_in(text, &on_disk.turn_words).unwrap_or_default(),
+                Some(text) if !handed => (text.clone(), String::new()),
+                _ => Default::default(),
             };
-            if let Some(rest) = rest.filter(|rest| !rest.is_empty() && !handed) {
+            let rest = self.tell_claims_apart(thread, &id, rest, told, &mut told_any).await;
+            if !rest.is_empty() {
                 let by = on_disk.by.clone().unwrap_or(Actor::Hub);
                 carried = Some(QueuedMessage { text: rest, by, ..recovery_message(id, String::new(), self.clock.now()) });
             }
@@ -1629,8 +1688,13 @@ impl Runner {
         let mut ours_queued: Vec<(String, bool)> = Vec::new();
         let turn = current;
         for queued in queued.iter().filter(|queued| is_hub_carry_on(queued, &prompts)) {
-            let rest = hub_prompt_rest(&queued.text, &prompts).unwrap_or_default();
             let senders = self.folded_in(thread, queued);
+            // What was told only for its turn, noted in memory, or kept on
+            // disk with it by a hub restarted since.
+            let noted = self.turn_words(thread, &queued.id);
+            let kept_with = pending.as_deref().filter(|pending| noted.is_empty() && pending.queued.as_deref() == Some(queued.id.as_str())).map(|pending| pending.turn_words.clone());
+            let (rest, told) = words_in(&queued.text, &kept_with.unwrap_or(noted)).unwrap_or_default();
+            let rest = self.tell_claims_apart(thread, &queued.id, rest, told, &mut told_any).await;
             ours_queued.push((queued.id.clone(), !rest.is_empty()));
             if !rest.is_empty() {
                 let by = sender_of(&senders).or_else(|| kept_by(&queued.id, false)).unwrap_or(Actor::Hub);
@@ -1727,6 +1791,23 @@ impl Runner {
                 }
             }
         }
+        told_any
+    }
+
+    /// `told`, what the carry-on `of` of `thread`'s was told durably of
+    /// claims taken, queued as a line of its own
+    /// ([`Runner::queue_claims_told`]; `told_any` says so), and what is left
+    /// of the carry-on to keep: `rest`, with `told` still after it only where
+    /// the record did not take the line, so it is never lost.
+    async fn tell_claims_apart(&mut self, thread: &ThreadId, of: &str, rest: String, told: String, told_any: &mut bool) -> String {
+        if told.is_empty() {
+            return rest;
+        }
+        if Box::pin(self.queue_claims_told(thread, of, told.clone())).await {
+            *told_any = true;
+            return rest;
+        }
+        if rest.is_empty() { told } else { format!("{rest}\n\n{told}") }
     }
 
     /// The end `thread`'s pickup was made from, while the hub holds it in
@@ -1799,7 +1880,7 @@ impl Runner {
                 folded = Folded::of([&by]);
                 words.by = by;
             }
-            steered_put(&mut self.again_steered, thread, &words.id, Steered { summary: None, folded });
+            steered_put(&mut self.again_steered, thread, &words.id, Steered { summary: None, folded, ..Default::default() });
             let id = format!("{REQUEUE_PARKED}{thread}:superseded:{}", words.id);
             // Queued already by a hub stopped in between: not queued twice.
             if Box::pin(self.requeue(thread, id.clone(), &words, true, false)).await.is_none() && !Box::pin(self.recorded(id)).await {
@@ -1852,6 +1933,7 @@ impl Runner {
         if let Some(by) = &pending.by {
             self.mark_steered(&row.id, &id, true, Folded::of([&Actor::Hub, by]));
         }
+        self.note_turn_words(&row.id, &id, pending.turn_words.clone());
         // The turn that overtook it over for the record: so is its end, even
         // where the hub was killed before that was written down. Left, it
         // would be read as the end of the turn that runs next.
@@ -1891,7 +1973,7 @@ impl Runner {
     /// the row read and the requeue) reads as taken all the same, so its
     /// words are taken as queued and lost with the carry-on: a narrow race,
     /// not told apart here. False when it cannot be read.
-    async fn recorded(&self, id: String) -> bool {
+    pub(super) async fn recorded(&self, id: String) -> bool {
         self.record.read_fast(move |store| store.recorded(&id)).await.unwrap_or(false)
     }
 
@@ -2174,7 +2256,7 @@ impl Runner {
             Some(epoch) => epoch.claims.clone(),
             None => self.open_claims_of(thread).await,
         };
-        let pending = PendingRecovery { turn: turn.to_string(), seq, at: self.clock.now(), why: why.to_owned(), held: true, text: Some(carry.text), by, claims: Some(claims), ..Default::default() };
+        let pending = PendingRecovery { turn: turn.to_string(), seq, at: self.clock.now(), why: why.to_owned(), held: true, turn_words: self.turn_words(thread, &carry.id), text: Some(carry.text), by, claims: Some(claims), ..Default::default() };
         self.transcripts.set_durable(thread, Meta::PendingRecovery(Some(Box::new(pending)))).await;
     }
 
@@ -2198,7 +2280,7 @@ impl Runner {
             return;
         };
         let turn = Box::pin(self.thread(thread)).await.and_then(|row| row.turn).map(|turn| turn.to_string()).unwrap_or_default();
-        let pending = PendingRecovery { turn, seq, at: self.clock.now(), why: "its carry-on waits for room".into(), folded: true, queued: Some(queued), by: Some(by), ..Default::default() };
+        let pending = PendingRecovery { turn, seq, at: self.clock.now(), why: "its carry-on waits for room".into(), folded: true, turn_words: self.turn_words(thread, &queued), queued: Some(queued), by: Some(by), ..Default::default() };
         self.transcripts.set_durable(thread, Meta::PendingRecovery(Some(Box::new(pending)))).await;
     }
 
@@ -2247,6 +2329,12 @@ impl Runner {
             }
         }
         let text = pending.text.clone().unwrap_or_else(|| self.config.carry_on.clone());
+        // Whose words were folded into it, noted again (M1): what waits on a
+        // person is never fenced, though this run stops before it is read.
+        if let Some(by) = &pending.by {
+            self.mark_steered(&row.id, &id, true, Folded::of([&Actor::Hub, by]));
+        }
+        self.note_turn_words(&row.id, &id, pending.turn_words.clone());
         self.again.insert(row.id.clone(), recovery_message(id, text, self.clock.now()));
         eprintln!("pill-hub: thread {}'s carry-on, kept on disk, is handed again after a restart", row.id);
         Pickup::Again
@@ -2397,6 +2485,7 @@ impl Runner {
                     parked: true,
                     queued: Some(carry.id.clone()),
                     by: by.or_else(|| before.as_ref().and_then(|before| before.by.clone())),
+                    turn_words: Some(self.turn_words(thread, &carry.id)).filter(|noted| !noted.is_empty()).or_else(|| same.map(|pending| pending.turn_words.clone())).unwrap_or_default(),
                     wakes: before.as_ref().map_or(0, |before| before.wakes),
                     claims,
                     ..Default::default()
@@ -3567,6 +3656,21 @@ mod tests {
         assert!(is_hub_carry_on(&recovery_message("r".into(), format!("{pickup}\n\nShip it"), 0), &prompts));
     }
 
+    /// A carry-on kept on disk is led by the prompt it is told by now, and
+    /// loses nothing that followed the one it was kept with.
+    #[test]
+    fn a_kept_carry_on_changes_its_prompt_and_nothing_else() {
+        let pickup = crate::config::RECOVERY_PICKUP_PROMPT;
+        let prompts = [pickup.to_owned(), MCP_INIT_AGAIN.to_owned(), String::new()];
+        let note = format!("{WITHDRAWN_ASKS_HEADER}\n- `ask_01ARZ3NDEKTSV4RRFFQ69G5FA1` \u{2014} May I tag the release?");
+        let said = format!("\n\n{note}\n\nClaim revoked: count the files\n\n    let x = 1;");
+        assert_eq!(led_by(MCP_INIT_AGAIN, pickup, &prompts), MCP_INIT_AGAIN, "a bare one");
+        assert_eq!(led_by(MCP_INIT_AGAIN, &format!("{pickup}{said}"), &prompts), format!("{MCP_INIT_AGAIN}{said}"), "all that followed it");
+        assert_eq!(led_by(pickup, &format!("{pickup}{said}"), &prompts), format!("{pickup}{said}"), "the same prompt: as it was");
+        let unknown = format!("A prompt set before.{said}");
+        assert_eq!(led_by(pickup, &unknown, &prompts), unknown, "one it does not know is kept whole");
+    }
+
     /// P1-1: what a cut's carry-on says of the asks it withdrew is the
     /// hub's: never kept as someone's words, on a stop, a leave, a fence or
     /// an expiry, wherever it stands; someone's words around it are kept as
@@ -3611,6 +3715,39 @@ mod tests {
         assert_eq!(rest(format!("{pickup}\n\n{quoted}")).as_deref(), Some(quoted.as_str()), "quoting it is someone's");
         assert_eq!(rest(jobs.clone()), None, "never a carry-on by itself");
         assert!(is_hub_carry_on(&recovery_message("recover-1".into(), format!("{pickup}\n\n{jobs}"), 0), &prompts));
+    }
+
+    /// What a carry-on was told durably of claims taken is told apart from
+    /// someone's words beside it, which stay as written; words that only
+    /// quote it are someone's.
+    #[test]
+    fn what_a_carry_on_says_of_claims_taken_is_told_apart() {
+        let pickup = crate::config::RECOVERY_PICKUP_PROMPT;
+        let taken = "What happened:\n- Claim revoked: your claim on `itm_01ARZ3NDEKTSV4RRFFQ69G5FA1` (Count the files) was taken: Mine now. Stop your work on it now.";
+        let apart = |text: String| claims_told_apart(&hub_prompt_rest(&text, &[pickup.to_owned()]).expect("a carry-on"));
+        let pair = |words: &str, told: &str| (words.to_owned(), told.to_owned());
+        assert_eq!(apart(pickup.to_owned()), pair("", ""), "a bare one");
+        assert_eq!(apart(format!("{pickup}\n\n{taken}")), pair("", taken));
+        assert_eq!(apart(format!("{pickup}\n\n{taken}\n\n{taken}")), pair("", &format!("{taken}\n\n{taken}")), "two claims");
+        assert_eq!(apart(format!("{pickup}\n\nShip it\n\n    now\n\n{taken}")), pair("Ship it\n\n    now", taken), "a steer folded in first");
+        let quoted = format!("Why was I told \"{taken}\"?");
+        assert_eq!(apart(format!("{pickup}\n\n{quoted}")), pair(&quoted, ""));
+    }
+
+    /// What was told only for a turn is taken out of a carry-on word for
+    /// word, once for each time it was told so; the same words told durably
+    /// stay, as does anything else.
+    #[test]
+    fn only_what_was_told_for_a_turn_is_taken_out_of_a_carry_on() {
+        let taken = |title: &str| format!("What happened:\n- Claim revoked: your claim on `itm_01ARZ3NDEKTSV4RRFFQ69G5FA1` ({title}) was taken: Mine now. Stop your work on it now.");
+        let (files, folders) = (taken("Count the files"), taken("Count the folders"));
+        let without = |rest: &str, words: &[&String]| without_turn_words(rest, &words.iter().map(|word| (*word).clone()).collect::<Vec<_>>());
+        assert_eq!(without(&files, &[&files]), "");
+        assert_eq!(without(&format!("{files}\n\n{folders}"), &[&folders, &files]), "", "two claims, both only for it");
+        assert_eq!(without(&format!("{files}\n\n{folders}"), &[&files]), folders, "the other told durably");
+        assert_eq!(without(&format!("{files}\n\n{files}"), &[&files]), files, "the same words told both ways");
+        assert_eq!(without(&files, &[]), files, "none known to be only for a turn");
+        assert_eq!(without(&format!("{files}\n\nShip it\n\n    now"), &[&files]), "Ship it\n\n    now");
     }
 
     /// B69 FU3: a stop's let-go of a run again's put-back head spares only

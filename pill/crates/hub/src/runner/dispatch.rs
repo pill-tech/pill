@@ -1225,6 +1225,10 @@ pub(super) enum Refusal {
     /// A real refusal: a notice says why, and the message waits, refused,
     /// until something changes.
     Told,
+    /// [`Refusal::Told`], at a limit its harness's watch waits out
+    /// ([`Runner::keeps_watched_at_limit`]): the watch resumes the thread with
+    /// the message, which is kept for it whatever it says.
+    Watched,
     /// A start that did not fail, so nothing is said: one the hub's own stop
     /// cut short, whose message runs once the thread is taken up again; or one
     /// refused as its thread was moved off the cloud sandbox it was being
@@ -2013,6 +2017,8 @@ impl Runner {
         let mut steered = false;
         // Whose words go into it: the hub's note first, then each folded in.
         let mut senders = Folded::of([&Actor::Hub]);
+        // What of it was told only for its turn ([`Steered::turn_words`]).
+        let mut turn_words = Vec::new();
         match self.again.remove(thread) {
             Some(folded) if matches!(folded.by, Actor::Outside { .. }) => behind = Some(folded),
             Some(folded) => {
@@ -2022,7 +2028,7 @@ impl Runner {
                 steered |= self.holds_others(thread, &folded);
                 senders.join_all(&self.folded_in(thread, &folded));
                 // Taken into this one: its own summary goes with it.
-                self.clear_steered(thread, &folded.id);
+                turn_words.extend(self.clear_steered(thread, &folded.id).map(|noted| noted.turn_words).unwrap_or_default());
                 if !coalesced {
                     text = format!("{text}\n\n{}", folded.text);
                 }
@@ -2037,8 +2043,13 @@ impl Runner {
         // it and where, and its files: it goes into the thread's next
         // message of its own, right after the carry-on, with all that is
         // kept after it.
+        // What it was told of claims taken from it while its node was away
+        // goes ahead of them, into the carry-on alone: that runs whatever it
+        // says ([`Runner::on_retry`] does the same).
+        let revoked = self.kept_revocations(thread, Some(turn.as_str()));
+        turn_words.extend(revoked.iter().map(|told| told.text.clone()));
         let (plain, channel) = split_plain(self.kept_steers(thread));
-        for steer in plain {
+        for steer in revoked.into_iter().chain(plain) {
             steered |= !matches!(steer.by, Actor::Hub);
             senders.join(&steer.by);
             text = format!("{text}\n\n{}", steer.text);
@@ -2048,6 +2059,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
+        self.note_turn_words(thread, &format!("{AGAIN}{seq}"), turn_words);
         let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
@@ -2305,12 +2317,26 @@ impl Runner {
                         }
                         None => self.lease_refused_why(&thread, err.to_string()),
                     };
-                    self.fail_turn(&thread, &message, &why).await;
-                    if let Some(limit) = limit {
+                    let stopped = self.stop_asked_now(&thread).await;
+                    let watched = limit.is_some() && self.keeps_watched_at_limit(&thread).await;
+                    self.fail_turn_as(&thread, &message, &why, if watched { Refusal::Watched } else { Refusal::Told }).await;
+                    // Not one a person stopped. Any other goes to the watch,
+                    // kept on it or not: past its automatic resumes, that
+                    // lets it go and says so.
+                    if let Some(limit) = limit.filter(|_| !stopped) {
                         self.watch_stopped(&thread, 0, &limit.reason, true, Some(limit.at)).await;
                     }
                 }
             }
+        }
+    }
+
+    /// Whether a stop was asked for the turn `thread` runs now. Read before
+    /// that turn is ended, which forgets the stop (#5178 P2-2).
+    async fn stop_asked_now(&self, thread: &ThreadId) -> bool {
+        self.stop_asked.contains_key(thread) && {
+            let turn = self.thread(thread).await.and_then(|row| row.turn);
+            stop_asked_for(self.stop_asked.get(thread), turn.as_ref())
         }
     }
 
@@ -2348,9 +2374,14 @@ impl Runner {
             self.lease_held.remove(thread);
             self.lease_wait_said.remove(thread);
             let why = format!("Antigravity's account could not be leased: {why} (asked {} times over {}s)", attempts - 1, held_for / 1_000);
-            self.fail_turn(thread, message, &why).await;
-            // No capacity to lease is a limit like any other: watched.
-            self.watch_stopped(thread, 0, &why, true, None).await;
+            // No capacity to lease is a limit like any other: watched, unless
+            // a person stopped it.
+            let stopped = self.stop_asked_now(thread).await;
+            let watched = self.keeps_watched_at_limit(thread).await;
+            self.fail_turn_as(thread, message, &why, if watched { Refusal::Watched } else { Refusal::Told }).await;
+            if !stopped {
+                self.watch_stopped(thread, 0, &why, true, None).await;
+            }
             return;
         }
         let most = Duration::from_millis(self.config.retry_most_ms);
@@ -5867,7 +5898,7 @@ impl Runner {
         let before = self.refused.get(thread).cloned();
         self.fail_turn(thread, message, why).await;
         // A held turn's run again is put back in the queue under another id,
-        // and refused by that one ([`Runner::keep_unanswered`]).
+        // and refused by that one ([`Runner::keep_unanswered_as`]).
         if let Some(head) = self.refused.get(thread).filter(|head| *head == message || before.as_ref() != Some(*head)).cloned() {
             self.runs_refused.insert(thread.clone(), RunsRefused { head, kind });
         }
@@ -6737,7 +6768,8 @@ impl Runner {
         self.fail_turn_as(thread, message, why, Refusal::Told).await
     }
 
-    /// [`Runner::fail_turn`], told (`Refusal::Told`) or not: a start the
+    /// [`Runner::fail_turn`], told (`Refusal::Told`, or `Refusal::Watched`
+    /// where its harness's watch resumes the thread) or not: a start the
     /// hub's own stop cut short (`Refusal::Quiet`) failed at nothing, so
     /// its turn ends Interrupted, no notice says it could not start, and its
     /// message is not refused: it runs once the thread is taken up again.
@@ -6754,7 +6786,12 @@ impl Runner {
         // A held turn's run again: its message left the queue on the first
         // try, so it is put back (once), never lost with the carry-on.
         // What it carried (the message, and the answers and steers joined
-        // into the run again) is what is put back.
+        // into the run again) is what is put back. One that says nothing but
+        // that claims were taken, told for that turn alone, goes with the
+        // turn instead ([`Runner::tells_turn_alone`]): put back, it would
+        // start the thread again. Kept for a watch all the same, which runs
+        // the thread again whatever it says: that run is told.
+        let watched = refusal == Refusal::Watched;
         self.forget_in_flight(thread);
         let held = self.in_flight.remove(thread).filter(|flight| flight.held && message.starts_with(AGAIN));
         let mut still_queued = true;
@@ -6768,12 +6805,16 @@ impl Runner {
             Some(flight) if quiet => {
                 let carried = if self.again.get(thread).is_some_and(|again| again.id == message) { self.again.remove(thread) } else { None };
                 let mut back = carried.unwrap_or(flight.message);
-                Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
-                self.unsee_project_pulse(thread, &back.id);
-                let failed = flight.requeues > 0;
-                if let Some(head) = self.requeue(thread, format!("requeue-stopped-here:{thread}:{message}"), &back, true, failed).await {
-                    if failed {
-                        self.requeue_tries.insert(head, (thread.clone(), flight.requeues));
+                if self.tells_turn_alone(thread, &back) {
+                    self.let_go_turn_words(thread, &back);
+                } else {
+                    Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
+                    self.unsee_project_pulse(thread, &back.id);
+                    let failed = flight.requeues > 0;
+                    if let Some(head) = self.requeue(thread, format!("requeue-stopped-here:{thread}:{message}"), &back, true, failed).await {
+                        if failed {
+                            self.requeue_tries.insert(head, (thread.clone(), flight.requeues));
+                        }
                     }
                 }
                 None
@@ -6787,9 +6828,16 @@ impl Runner {
                 // Refused by its node, it may have been written there all the
                 // same; refused before it was handed, it never was.
                 let mut back = carried.unwrap_or(flight.message);
-                Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
-                still_queued = self.keep_unanswered(thread, &back, flight.requeues, &format!("{turn}:{message}")).await;
-                Some(FAILED_QUEUED)
+                if !watched && self.tells_turn_alone(thread, &back) {
+                    // Nothing waits: the notice says only why it could not
+                    // start.
+                    self.let_go_turn_words(thread, &back);
+                    None
+                } else {
+                    Box::pin(self.note_shown(thread, flight.since_seq, &mut back)).await;
+                    still_queued = self.keep_unanswered_as(thread, &back, flight.requeues, &format!("{turn}:{message}"), watched).await;
+                    Some(FAILED_QUEUED)
+                }
             }
             // Never handed: it waits where it waited, the queue's head or
             // the hub's run again, refused until something changes. Cut

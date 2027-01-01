@@ -582,7 +582,8 @@ pub(super) enum FencedHead {
     /// It left the queue for good, or is refused until someone acts.
     Settled,
     /// Someone's message waits behind it already, and lets go of it as one
-    /// that came later would: it runs, that message after it.
+    /// that came later would: it runs, that message after it. Or it left the
+    /// queue, and what it told durably of claims taken waits there.
     LetGo,
 }
 
@@ -628,7 +629,22 @@ pub(super) fn person_waits_in(row: &Thread, queued: &[Folded], in_flight: Option
 /// unread message that is (a carry-on of the hub's, `folded-`, too) goes
 /// with a fenced turn ([`Runner::fence_held`]); any other is put back.
 pub(super) fn pure_run_again_content(prompts: &[&str], message: &QueuedMessage, folded: &Folded) -> bool {
-    matches!(message.by, Actor::Hub) && message.via.is_none() && message.attachments.is_empty() && hub_prompt_rest_for(&message.text, prompts, false).is_some_and(|rest| rest.is_empty()) && folded.senders.iter().all(|by| matches!(by, Actor::Hub))
+    hubs_rest(prompts, message, folded).is_some_and(|rest| rest.is_empty())
+}
+
+/// What `message` says after the hub's run-again prompts it starts with,
+/// where all of it is the hub's own: as [`pure_run_again_content`] has it,
+/// which is one with nothing after them. None for any other message.
+fn hubs_rest(prompts: &[&str], message: &QueuedMessage, folded: &Folded) -> Option<String> {
+    let hubs = matches!(message.by, Actor::Hub) && message.via.is_none() && message.attachments.is_empty() && folded.senders.iter().all(|by| matches!(by, Actor::Hub));
+    hub_prompt_rest_for(&message.text, prompts, false).filter(|_| hubs)
+}
+
+/// What `message`, the hub's own ([`hubs_rest`]), tells of claims taken
+/// after its run-again prompts, where it says nothing else. None where it
+/// says none of it, or anything more.
+pub(super) fn claims_told_alone(prompts: &[&str], message: &QueuedMessage, folded: &Folded) -> Option<String> {
+    hubs_rest(prompts, message, folded).filter(|rest| rest.split("\n\n").all(pill_record::tells_claim_revoked))
 }
 
 /// Whether `head`, a message a failed turn put back (`failed-`), is a pure
@@ -1523,13 +1539,22 @@ impl Runner {
     /// stopped by a person, and not resumed by the watch as often as it may
     /// be already.
     pub(super) async fn keeps_watched(&mut self, thread: &ThreadId, error: Option<&str>) -> bool {
-        if error.and_then(stop_kind_of).is_none() || self.limit_watch.resumes_of(thread) >= crate::limit_watch::MOST_AUTO_RESUMES {
+        if error.and_then(stop_kind_of).is_none() {
             return false;
         }
         // An outage probe past the window its thread was first stopped in
         // is let go by the watch ([`crate::limit_watch::LimitWatch::stop_limited`]).
         let now = self.clock.now();
         if error.is_some_and(outage_stop) && self.limit_watch.anchor_of(thread).is_some_and(|anchor| anchor.expires_at <= now) {
+            return false;
+        }
+        self.keeps_watched_at_limit(thread).await
+    }
+
+    /// [`Runner::keeps_watched`] of a turn known to have failed at a limit,
+    /// whatever its error says ([`Runner::watch_stopped`] told `limited`).
+    pub(super) async fn keeps_watched_at_limit(&mut self, thread: &ThreadId) -> bool {
+        if self.limit_watch.resumes_of(thread) >= crate::limit_watch::MOST_AUTO_RESUMES {
             return false;
         }
         let Some((row, _)) = self.watched_harness(thread).await else { return false };
@@ -2020,18 +2045,49 @@ impl Runner {
     }
 
     /// Whether `message` of `thread`'s is a pure run-again prompt of the
-    /// hub's ([`pure_run_again`]), by the notes the hub keeps of it.
+    /// hub's ([`pure_run_again`]), by the notes the hub keeps of it: what it
+    /// was told only for its turn is no more than that
+    /// ([`Runner::without_its_turns`]).
     pub(super) fn is_pure_run_again(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
         let prompts = self.run_again_prompts();
-        pure_run_again(&prompts, message, &self.folded_in(thread, message))
+        pure_run_again(&prompts, &self.without_its_turns(thread, message), &self.folded_in(thread, message))
     }
 
     /// Whether `message` of `thread`'s is a pure run-again prompt of the
     /// hub's whatever its id ([`pure_run_again_content`]), by the notes the
-    /// hub keeps of it.
+    /// hub keeps of it, as [`Runner::is_pure_run_again`] has it.
     pub(super) fn is_pure_run_again_content(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
         let prompts = self.run_again_prompts();
-        pure_run_again_content(&prompts, message, &self.folded_in(thread, message))
+        pure_run_again_content(&prompts, &self.without_its_turns(thread, message), &self.folded_in(thread, message))
+    }
+
+    /// `message` of `thread`'s with none of what it was told of claims taken
+    /// only for its turn ([`Steered::turn_words`]). What it was told durably
+    /// of them, or is not noted as only for its turn, stays.
+    pub(super) fn without_its_turns(&self, thread: &ThreadId, message: &QueuedMessage) -> QueuedMessage {
+        QueuedMessage { text: without_turn_words(&message.text, &self.turn_words(thread, &message.id)), ..message.clone() }
+    }
+
+    /// What `message` of `thread`'s, a run-again prompt of the hub's, was
+    /// told durably of claims taken, where it says nothing else
+    /// ([`claims_told_alone`]): its thread is told that by a line of its own
+    /// where the run again is let go ([`Runner::queue_claims_told`]).
+    pub(super) fn claims_told(&self, thread: &ThreadId, message: &QueuedMessage) -> Option<String> {
+        let prompts = self.run_again_prompts();
+        claims_told_alone(&prompts, &self.without_its_turns(thread, message), &self.folded_in(thread, message))
+    }
+
+    /// `told`, what a run again of `thread`'s let go (`of`, its message's
+    /// id) was told durably of claims taken, queued as the hub's own line,
+    /// as a steer that misses its turn is ([`Runner::fold`]): behind what
+    /// the hub put back, ahead of the rest. Nothing holds it: the thread's
+    /// next turn reads it. Its being queued lifts no refusal, nor asks for
+    /// that turn ([`REQUEUE_FAILED`]): whoever let the run again go does.
+    /// Once for each `of`, and false only where the record did not take it.
+    pub(super) async fn queue_claims_told(&mut self, thread: &ThreadId, of: &str, told: String) -> bool {
+        let id = format!("{REQUEUE_FAILED}claims-told:{thread}:{of}");
+        let line = recovery_message(format!("claims-told-{of}"), told, self.clock.now());
+        Box::pin(self.requeue(thread, id.clone(), &line, false, false)).await.is_some() || Box::pin(self.recorded(id)).await
     }
 
     /// A fenced worker's failed message (one a failed turn put back at the
@@ -2045,11 +2101,17 @@ impl Runner {
     /// writes to the thread or its own ask is answered. Where someone's
     /// message waits behind it already ([`someone_behind`]), that has been
     /// done: its refusal goes, and the caller has its turn asked for
-    /// ([`Runner::settle_fenced`]; at the hub's start, the reconcile).
+    /// ([`Runner::settle_fenced`]; at the hub's start, the reconcile). So
+    /// it has where the prompt tells durably of claims taken: it leaves, and
+    /// that waits as a line of its own ([`Runner::queue_claims_told`]).
     pub(super) async fn settle_fenced_head(&mut self, row: &Thread) -> FencedHead {
         let Some(head) = row.queued.first().filter(|head| head.id.starts_with(pill_record::FAILED)) else { return FencedHead::None };
         let thread = row.id.clone();
-        if !self.is_pure_run_again(&thread, head) {
+        let told = match self.claims_told(&thread, head) {
+            Some(told) => self.queue_claims_told(&thread, &head.id, told).await,
+            None => false,
+        };
+        if !told && !self.is_pure_run_again(&thread, head) {
             if someone_behind(row) {
                 self.unrefuse(&thread);
                 return FencedHead::LetGo;
@@ -2067,6 +2129,9 @@ impl Runner {
         let turn = row.turn.as_ref().map(ToString::to_string);
         let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.clone() });
         let _ = self.record.hub(queued_sent_id(&thread, turn.as_deref(), &head), sent).await;
+        if told {
+            return FencedHead::LetGo;
+        }
         FencedHead::Settled
     }
 
@@ -3229,6 +3294,23 @@ mod tests {
         assert!(!pure_run_again_content(&prompts, &noted, &Folded::of([&Actor::Hub, &member])), "a member's words folded in");
         let older = recovery_message("failed-req-4".into(), "Continue where you left off.".into(), 0);
         assert!(!pure_run_again_content(&prompts, &older, &hub_only), "an older hub's carry-on is none of these prompts");
+
+        // What a run again says of the claims taken: no part of a pure one.
+        // What was told only for its turn is taken out before it is asked.
+        let taken = "What happened:\n- Claim revoked: your claim on `itm_01ARZ3NDEKTSV4RRFFQ69G5FA1` (Count the files) was taken: Mine now. Stop your work on it now.";
+        let lapsed = "What happened:\n- Lease lapsed: your lease on `itm_01ARZ3NDEKTSV4RRFFQ69G5FA1` (Count the files) lapsed.";
+        let again = |rest: &str| recovery_message("failed-req-7".into(), format!("{}\n\n{rest}", config.retry_text), 0);
+        let told = |message: &QueuedMessage, folded: &Folded| claims_told_alone(&prompts, message, folded);
+        assert!(!pure_run_again_content(&prompts, &again(taken), &hub_only), "a claim taken");
+        assert_eq!(told(&again(taken), &hub_only).as_deref(), Some(taken), "a claim taken");
+        let two = format!("{taken}\n\n{taken}");
+        assert_eq!(told(&again(&two), &hub_only), Some(two), "two, one after the other");
+        assert_eq!(told(&again(&format!("{taken}\n\nShip it")), &hub_only), None, "a steer after it");
+        assert_eq!(told(&again(&format!("{taken}\n- An answer came")), &hub_only), None, "what else it was told");
+        assert_eq!(told(&again(lapsed), &hub_only), None, "nor any other line");
+        assert_eq!(told(&again(taken), &Folded::of([&Actor::Hub, &member])), None, "a member's words folded in");
+        assert_eq!(told(&recovery_message("failed-req-8".into(), taken.into(), 0), &hub_only), None, "with no prompt of the hub's before it");
+        assert_eq!(told(&recovery_message("failed-req-9".into(), carry_on.clone(), 0), &hub_only), None, "a bare carry-on tells none");
 
         let bare = recovery_message("again-2".into(), carry_on.clone(), 0);
         assert!(coalesces_run_again(&prompts, carry_on, None, &bare, true), "a bare carry-on is one with the next");

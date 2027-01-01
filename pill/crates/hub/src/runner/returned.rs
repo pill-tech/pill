@@ -212,7 +212,7 @@ impl Runner {
         match &result {
             Ok(applied) => {
                 if let Some(queued) = queued_as(applied) {
-                    steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone() });
+                    steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone(), ..Default::default() });
                 }
             }
             Err(Rejected::IdReused { .. }) => eprintln!("pill-hub: message {id} thread {thread}'s node handed back again was queued already"),

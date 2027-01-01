@@ -73,7 +73,7 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     let (agent_of, other_agent) = (Actor::Thread { thread: peer }, Actor::Thread { thread: third });
     let routine = Actor::Routine { routine: ids.id(4) };
     let named = SenderNames { member: Some("Rowan".into()), ..SenderNames::default() };
-    let noted = |summary: Option<&'static str>, senders: &[&Actor]| Steered { summary, folded: Folded::of(senders.iter().copied()) };
+    let noted = |summary: Option<&'static str>, senders: &[&Actor]| Steered { summary, folded: Folded::of(senders.iter().copied()), ..Default::default() };
     let tag = |by: &Actor, noted: &Steered| sender_message_context(by, &me, "Your last turn was cut short: go on.\n\nStop", None, Some(noted), &named, SentWhen::default()).unwrap();
 
     // A carry-on with the member's queued words: they are his, said so.
@@ -121,11 +121,11 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     // What is noted goes with the id it waits under, and is forgotten
     // when there is nothing worth noting.
     let mut steered = SteeredIds::new();
-    steered_put(&mut steered, &me, "folded-1", Steered { summary: folded_summary(&runs[0]), folded: runs[0].folded.clone() });
+    steered_put(&mut steered, &me, "folded-1", Steered { summary: folded_summary(&runs[0]), folded: runs[0].folded.clone(), ..Default::default() });
     steered_move(&mut steered, &me, "folded-1", "failed-2");
     assert!(steered_noted(&steered, &me, "failed-2").is_some_and(|noted| noted.folded.mixed()));
     assert_eq!(steered_of(&steered, &me, "failed-2"), None, "no summary: the list tells it as its sender's");
-    steered_put(&mut steered, &me, "failed-2", Steered { summary: None, folded: Folded::of([&owner()]) });
+    steered_put(&mut steered, &me, "failed-2", Steered { summary: None, folded: Folded::of([&owner()]), ..Default::default() });
     assert!(steered.is_empty(), "{steered:?}");
     // A summary set later keeps whose words were noted.
     steered_put(&mut steered, &me, "again-1", noted(None, &[&Actor::Hub, &owner()]));
@@ -5431,7 +5431,7 @@ fn an_opened_files_word_taken_up_again_holds_nobody_elses_until_his_join_it() {
     assert!(!others_held(&steered, &thread, &queued("again-1", Actor::Hub, None)));
     // His words joined it: said by what is noted for it, whatever its id.
     let joined = QueuedMessage { opened_file: false, ..word };
-    note_restored(&mut steered, &thread, &joined);
+    note_restored(&mut steered, &thread, &joined, Vec::new());
     assert!(others_held(&steered, &thread, &joined));
 }
 

@@ -992,6 +992,13 @@ pub(super) fn kept_unread(view: &ThreadView, turn: &pill_proto::TurnId) -> Optio
     held.or_else(|| view.in_flight.as_deref().filter(|kept| kept.turn == turn.as_str()).map(|kept| flight(&kept.message, false, kept.requeues, kept.since_seq)))
 }
 
+/// What the message [`kept_unread`] reads says of claims taken that was told
+/// only for its turn, as kept with it ([`Steered::turn_words`]).
+pub(super) fn kept_turn_words(view: &ThreadView, turn: &pill_proto::TurnId) -> Vec<String> {
+    let held = view.retry.as_ref().filter(|kept| kept.turn == turn.as_str() && kept.unread.is_some()).map(|kept| kept.turn_words.clone());
+    held.or_else(|| view.in_flight.as_deref().filter(|kept| kept.turn == turn.as_str()).map(|kept| kept.turn_words.clone())).unwrap_or_default()
+}
+
 /// A held turn's unread message (`message`) taken up again from disk after
 /// a restart ([`KeptRetry::unread`]). It was marked as it left the queue
 /// ([`QueuedMessage::taken`]), so `opened_file` alone says what it is: the
@@ -1000,10 +1007,16 @@ pub(super) fn kept_unread(view: &ThreadView, turn: &pill_proto::TurnId) -> Optio
 /// words are in it was noted in memory alone, so it is noted again here
 /// (`steered`), or what reads whose words it holds ([`Runner::folded_in`],
 /// [`Runner::holds_others`]) would go by the id.
-pub(super) fn note_restored(steered: &mut SteeredIds, thread: &ThreadId, message: &QueuedMessage) {
-    if !message.opened_file && *message.word() != message.by {
-        let folded = Folded::of([&Actor::Hub, &message.by]);
-        steered_put(steered, thread, &message.id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded });
+///
+/// So is what it says of claims taken that was told only for its turn
+/// (`turn_words`, kept with it): with none, all it says was told durably.
+pub(super) fn note_restored(steered: &mut SteeredIds, thread: &ThreadId, message: &QueuedMessage, turn_words: Vec<String>) {
+    let (summary, folded) = match !message.opened_file && *message.word() != message.by {
+        true => (Some(RESUMED_WITH_QUEUED), Folded::of([&Actor::Hub, &message.by])),
+        false => (None, Folded::of([message.word()])),
+    };
+    if summary.is_some() || !turn_words.is_empty() {
+        steered_put(steered, thread, &message.id, Steered { summary, folded, turn_words });
     }
 }
 
@@ -3316,6 +3329,7 @@ impl Runner {
             (false, None, None) => backoff(Duration::from_millis(self.config.retry_ms), most, attempts, thread.as_str()).min(Duration::from_millis(left)).max(least),
         };
         let (unread, requeues) = self.in_flight.get(thread).filter(|flight| flight.held).map_or((None, 0), |flight| (Some(flight.message.clone()), flight.requeues));
+        let turn_words = unread.as_ref().map(|message| self.turn_words(thread, &message.id)).unwrap_or_default();
         let error_kept: String = error.chars().take(2_000).collect();
         // Held again: the claims it held when first held, and any it took
         // as it ran again, so each is kept alive while it waits.
@@ -3325,7 +3339,7 @@ impl Runner {
         };
         self.retrying.insert(thread.clone(), Retrying { seq, attempts, since, streak, held: true, rotated, error: error_kept, gated: None, stopped_at: now, claims });
         let until = now.saturating_add(wait.as_millis().min(i64::MAX as u128) as Millis);
-        self.transcripts.set(thread, Meta::Retry(Some(Box::new(KeptRetry { turn, seq, attempts, since, streak: Some(streak), until, unread, requeues }))));
+        self.transcripts.set(thread, Meta::Retry(Some(Box::new(KeptRetry { turn, seq, attempts, since, streak: Some(streak), until, unread, requeues, turn_words }))));
         self.handed.remove(thread);
         if rotated {
             eprintln!("pill-hub: thread {thread} is moved to another account after its turn failed ({error}); trying again in {}s (attempt {attempts})", wait.as_secs());
@@ -3571,6 +3585,8 @@ impl Runner {
         // Whose words go into it: the unread message's (or the hub's note),
         // then each folded in.
         let mut senders = unread.as_ref().map_or_else(|| Folded::of([&Actor::Hub]), |message| self.folded_in(&thread, message));
+        // What of it was told only for its turn ([`Steered::turn_words`]).
+        let mut turn_words = unread.as_ref().map(|message| self.turn_words(&thread, &message.id)).unwrap_or_default();
         match folded {
             // Never mixed into someone else's words, and someone outside's
             // never into the hub's or another's: it waits behind them.
@@ -3588,7 +3604,7 @@ impl Runner {
                 let theirs = self.folded_in(&thread, &folded);
                 words_join(&mut opened_file, &mut by, &theirs);
                 senders.join_all(&theirs);
-                self.clear_steered(&thread, &folded.id);
+                turn_words.extend(self.clear_steered(&thread, &folded.id).map(|noted| noted.turn_words).unwrap_or_default());
                 if !coalesced {
                     text = format!("{text}\n\n{}", folded.text);
                     attached = pill_proto::joined_attached(attached, folded.attached);
@@ -3603,6 +3619,11 @@ impl Runner {
         // What a line brought in keeps where it came from and its files, in
         // a message of its own right after this one ([`Runner::cut_as`]).
         // What no line brought joins this one, unless it is someone else's.
+        // What it was told of claims taken from it while it was held goes
+        // ahead of them, into this run alone: never folded into its queue,
+        // so never said behind someone outside's words either.
+        let revoked = self.kept_revocations(&thread, row.turn.as_ref().map(|turn| turn.as_str()));
+        turn_words.extend(revoked.iter().map(|told| told.text.clone()));
         let (plain, mut channel) = split_plain(self.kept_steers(&thread));
         if outside {
             channel = plain.into_iter().chain(channel).collect();
@@ -3610,7 +3631,7 @@ impl Runner {
             // Onto several threads' messages taken together, each says whose
             // it is: with no line of its own it would read as the last's.
             let several = self.joins_several(&thread);
-            for steer in plain {
+            for steer in revoked.into_iter().chain(plain) {
                 steered |= !matches!(steer.by, Actor::Hub);
                 senders.join(&steer.by);
                 words_join(&mut opened_file, &mut by, &Folded::of([&steer.by]));
@@ -3629,6 +3650,7 @@ impl Runner {
         let turn = row.turn.as_ref().map(|turn| turn.to_string()).unwrap_or_default();
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
+        self.note_turn_words(&thread, &id, turn_words);
         // Shown by the try before in these very words: not shown again.
         let in_transcript = unread.as_ref().is_some_and(|said| said.in_transcript && said.text == text && said.attachments == attachments);
         let mut message = match &unread {
@@ -3679,7 +3701,11 @@ impl Runner {
     /// A held turn of a worker whose claims all settled or were taken back
     /// while it waited, no person's words waiting on it
     /// ([`Runner::resume_fenced`]), ends here, interrupted, never run again;
-    /// what was kept for it goes into the thread's next message.
+    /// what was kept for it goes into the thread's next message, but what it
+    /// was told of its claims taken only for this turn
+    /// ([`is_turns_revocation`]): that goes with the turn, and never starts
+    /// the thread again. What it was told durably of them waits in its queue
+    /// as the hub's own line ([`Runner::queue_claims_told`]).
     pub(super) async fn fence_held(&mut self, thread: &ThreadId, seq: u64) {
         self.retrying.remove(thread);
         // No person's words in it ([`Runner::person_waits`]). The message
@@ -3693,15 +3719,34 @@ impl Runner {
         // again folded someone's steer into, taken by its node and failed
         // unread again: the steer rides on it ([`unread_with_run_again`]),
         // so it is no pure prompt, and a person's never lets it be fenced.
-        let pure = self.in_flight.get(thread).filter(|flight| flight.held).is_none_or(|flight| self.is_pure_run_again_content(thread, &flight.message));
-        if pure {
-            self.in_flight.remove(thread);
-        } else {
-            self.give_back_unread(thread, &format!("{seq}:fenced"), true).await;
-        }
-        // Nor what it would have been run again with.
+        let unread = self.in_flight.get(thread).filter(|flight| flight.held).map(|flight| flight.message.clone());
+        let told = unread.as_ref().and_then(|message| Some((message.id.clone(), self.claims_told(thread, message)?)));
+        // What of it waits in the queue from here on: what it was told
+        // durably, by its own line, or all of it, given back. Nothing where
+        // it goes with the turn.
+        let said = match (told, unread) {
+            (Some((id, told)), _) if self.queue_claims_told(thread, &id, told.clone()).await => {
+                self.in_flight.remove(thread);
+                told
+            }
+            (_, Some(message)) if !self.is_pure_run_again_content(thread, &message) => {
+                self.give_back_unread(thread, &format!("{seq}:fenced"), true).await;
+                message.text
+            }
+            _ => {
+                self.in_flight.remove(thread);
+                String::new()
+            }
+        };
+        // Nor what it would have been run again with, but what that alone was
+        // told durably of claims taken: never what waits by `said` already.
         if self.again.get(thread).is_some_and(|message| message.id.starts_with(&format!("{AGAIN}retry-"))) {
             if let Some(gone) = self.again.remove(thread) {
+                let (_, told) = claims_told_apart(&self.without_its_turns(thread, &gone).text);
+                let told: Vec<&str> = told.split("\n\n").filter(|told| !told.is_empty() && !said.contains(told)).collect();
+                if !told.is_empty() {
+                    self.queue_claims_told(thread, &gone.id, told.join("\n\n")).await;
+                }
                 self.clear_steered(thread, &gone.id);
             }
         }
@@ -3832,7 +3877,8 @@ impl Runner {
             self.let_go_unread(thread);
             return;
         }
-        note_restored(&mut self.again_steered, thread, &flight.message);
+        let turn_words = row.turn.as_ref().map(|turn| kept_turn_words(&view, turn)).unwrap_or_default();
+        note_restored(&mut self.again_steered, thread, &flight.message, turn_words);
         self.in_flight.insert(thread.clone(), flight);
     }
 
@@ -3893,7 +3939,8 @@ impl Runner {
             let last = self.thread(thread).await.and_then(|row| row.last_turn).map(|last| last.turn.to_string());
             flight = parked_unread(view.as_ref().and_then(|view| view.retry.as_ref()), last.as_deref());
             if let Some(flight) = &flight {
-                note_restored(&mut self.again_steered, thread, &flight.message);
+                let turn_words = view.as_ref().and_then(|view| view.retry.as_ref()).map(|kept| kept.turn_words.clone()).unwrap_or_default();
+                note_restored(&mut self.again_steered, thread, &flight.message, turn_words);
             }
         }
         // What its run again carried, not handed to its node or not
@@ -3911,7 +3958,7 @@ impl Runner {
                         self.clear_steered(thread, &gone.id);
                         let prompts: Vec<String> = self.run_again_prompts().iter().map(|prompt| (*prompt).to_owned()).collect();
                         if let Some((words, folded)) = parked_run_again_words(&prompts, &gone, &senders).filter(|_| !pure) {
-                            steered_put(&mut self.again_steered, thread, &words.id, Steered { summary: None, folded });
+                            steered_put(&mut self.again_steered, thread, &words.id, Steered { summary: None, folded, ..Default::default() });
                             parked_steer = Some(words);
                         }
                     }
@@ -4080,7 +4127,9 @@ impl Runner {
     pub(super) fn keep_unread(&self, thread: &ThreadId) {
         let Some(flight) = self.in_flight.get(thread).filter(|flight| flight.held) else { return };
         let Some(mut kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
-        if kept.unread.as_ref() != Some(&flight.message) || kept.requeues != flight.requeues {
+        let turn_words = self.turn_words(thread, &flight.message.id);
+        if kept.unread.as_ref() != Some(&flight.message) || kept.requeues != flight.requeues || kept.turn_words != turn_words {
+            kept.turn_words = turn_words;
             kept.unread = Some(flight.message.clone());
             kept.requeues = flight.requeues;
             self.transcripts.set(thread, Meta::Retry(Some(Box::new(kept))));
@@ -4094,6 +4143,7 @@ impl Runner {
     pub(super) fn forget_unread(&self, thread: &ThreadId) {
         let Some(mut kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
         if kept.unread.take().is_some() {
+            kept.turn_words.clear();
             self.transcripts.set(thread, Meta::Retry(Some(Box::new(kept))));
         }
     }
@@ -4106,7 +4156,7 @@ impl Runner {
     pub(super) fn keep_in_flight(&self, thread: &ThreadId) {
         let Some(flight) = self.in_flight.get(thread).filter(|flight| !flight.held && flight.requeued.is_none()) else { return };
         let Some(turn) = &flight.turn else { return };
-        let kept = crate::transcripts::KeptInFlight { turn: turn.to_string(), message: flight.message.clone(), requeues: flight.requeues, since_seq: flight.since_seq };
+        let kept = crate::transcripts::KeptInFlight { turn: turn.to_string(), message: flight.message.clone(), requeues: flight.requeues, since_seq: flight.since_seq, turn_words: self.turn_words(thread, &flight.message.id) };
         if self.transcripts.view(thread).is_none_or(|view| view.in_flight.as_deref() != Some(&kept)) {
             self.transcripts.set(thread, Meta::InFlight(Some(Box::new(kept))));
         }
@@ -4157,12 +4207,21 @@ impl Runner {
     /// What is kept of it on disk goes once it waits there, and stays only
     /// where the record did not take it back
     /// ([`Runner::keep_unanswered_as`]).
+    ///
+    /// One that only says claims were taken, told for that turn alone
+    /// ([`Runner::tells_turn_alone`]), is let go instead: put back, it would
+    /// start the thread again. Kept for the watch all the same, which runs
+    /// the thread again whatever it says: that run is told.
     pub(super) async fn put_back_unanswered(&mut self, thread: &ThreadId, seq: u64, message: &QueuedMessage, how: Option<wire::TurnEnd>, error: Option<&str>) {
         let flight = self.in_flight.remove(thread);
         let requeues = flight.as_ref().map_or(0, |flight| flight.requeues);
         let turn = self.thread(thread).await.and_then(|row| row.turn).map(|turn| turn.to_string()).unwrap_or_default();
         let watched = how != Some(wire::TurnEnd::Stopped) && self.keeps_watched(thread, error).await;
         match flight.and_then(|flight| flight.requeued) {
+            Some(head) if !watched && self.tells_turn_alone(thread, &QueuedMessage { id: head.clone(), ..message.clone() }) => {
+                self.dequeue_put_back(thread, head, Some(turn)).await;
+                self.let_go_unread(thread);
+            }
             // Put back already for a run once more that could not be cut: it
             // waits there, counted as put back.
             Some(head) => {
@@ -4171,24 +4230,43 @@ impl Runner {
                 self.refused.insert(thread.clone(), head);
                 self.let_go_unread(thread);
             }
+            None if !watched && self.tells_turn_alone(thread, message) => self.let_go_turn_words(thread, message),
             None => {
                 self.keep_unanswered_as(thread, message, requeues, &format!("{turn}:{seq}"), watched).await;
             }
         }
     }
 
+    /// `message` of `thread`'s, its turn failed for good, or its run again
+    /// refused or cut short before it began ([`Runner::fail_turn_as`]), and
+    /// told nothing but what was for that turn alone
+    /// ([`Runner::tells_turn_alone`]), goes with it: in no queue, nor kept on
+    /// disk. What else its turn was handed is told the next one again, as for
+    /// a carry-on of the hub's own.
+    pub(super) fn let_go_turn_words(&mut self, thread: &ThreadId, message: &QueuedMessage) {
+        self.unsee_project_pulse(thread, &message.id);
+        self.clear_steered(thread, &message.id);
+        self.let_go_unread(thread);
+        eprintln!("pill-hub: thread {thread}'s turn ended before it read that a claim of its was taken; that was only for that turn, and goes with it");
+    }
+
     /// A held turn that waited past the hub's longest time fails with
     /// `why`, where it is seen. The message its harness never read goes back
     /// at the head of its queue (once), as for any turn that failed before
-    /// its harness wrote anything, and what was kept for it goes into the
-    /// thread's next message.
+    /// its harness wrote anything, or goes with the turn
+    /// ([`Runner::put_back_unanswered`]), and what was kept for it goes into
+    /// the thread's next message.
     pub(super) async fn give_up_held(&mut self, thread: &ThreadId, seq: u64, why: String) {
         // The claims it held when first held go with it to its watch.
         let (stopped_at, claims) = self.retrying.remove(thread).map(|held| (held.stopped_at, held.claims)).unzip();
         // Held at a limit or an outage its harness's watch waits out: the
         // message is kept for the watch, never let go.
         let watched = self.keeps_watched(thread, Some(why.as_str())).await;
-        self.give_back_unread(thread, &format!("{seq}:waited"), watched).await;
+        let unread = self.in_flight.get(thread).filter(|flight| flight.held).map(|flight| flight.message.clone());
+        match unread.filter(|message| !watched && self.tells_turn_alone(thread, message)) {
+            Some(message) => self.let_go_turn_words(thread, &message),
+            None => self.give_back_unread(thread, &format!("{seq}:waited"), watched).await,
+        }
         self.drain_kept(thread).await;
         self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Failed, error: Some(why.clone()) });
         self.end_turn(thread, format!("turn-ended:{thread}:held-waited:{seq}"), HowEnded::Failed, Some(why.clone())).await;

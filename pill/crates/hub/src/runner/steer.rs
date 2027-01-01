@@ -18,10 +18,11 @@ pub enum Order {
         mentions: Vec<pill_proto::TurnMention>,
         /// What the agent is told of them, read when the record took it.
         context: Option<String>,
-        /// Only for the turn it was sent into (the registry's reminder): a
-        /// steer whose turn has ended is dropped, never folded into the
-        /// thread's next message. Every other steer (a member's, an ask's
-        /// answer, a wake) is durable, and is folded.
+        /// Only for the turn it was sent into (the registry's reminder, a
+        /// lapsed lease, a claim taken from a thread with nothing in flight
+        /// but that turn): a steer whose turn has ended is dropped, never
+        /// folded into the thread's next message. Every other steer (a
+        /// member's, an ask's answer, a wake) is durable, and is folded.
         ephemeral: bool,
         /// The channel it came in on, when a line brought it, and its files.
         channel: ChannelSteer,
@@ -703,6 +704,11 @@ pub(super) fn joined_anew(message: &mut QueuedMessage, run: &FoldRun) {
 pub(crate) struct Steered {
     pub summary: Option<&'static str>,
     pub folded: Folded,
+    /// What it says of claims taken that was told only for its turn
+    /// ([`is_turns_revocation`]), each as it was told: the same words told
+    /// durably read no differently. Kept on disk with a message its harness
+    /// never read; what is not noted here reads as told durably.
+    pub turn_words: Vec<String>,
 }
 
 /// What [`Runner::again_steered`] holds: by thread, by message id, what is
@@ -735,7 +741,7 @@ pub(super) fn steered_set(steered: &mut SteeredIds, thread: &ThreadId, id: &str,
 /// Notes all of `noted` for the message `id` of `thread`'s, in place of
 /// what was; nothing worth noting forgets it.
 pub(super) fn steered_put(steered: &mut SteeredIds, thread: &ThreadId, id: &str, noted: Steered) {
-    if noted.summary.is_none() && !noted.folded.mixed() {
+    if noted.summary.is_none() && !noted.folded.mixed() && noted.turn_words.is_empty() {
         steered_clear(steered, thread, id);
         return;
     }
@@ -942,6 +948,15 @@ pub(crate) fn is_line_steer(order: &Order) -> bool {
 /// folded into the thread's next message, never lost.
 pub(super) fn is_durable_steer(order: &Order) -> bool {
     matches!(order, Order::Steer { ephemeral: false, .. })
+}
+
+/// Whether `order` tells a turn, and only that turn, that a claim of its
+/// thread's was taken ([`pill_record::tells_claim_revoked`]). Kept while the
+/// turn is held after a limit or its node is away, for its run again alone
+/// ([`Runner::kept_revocations`]), or added to that where it is made already
+/// ([`Runner::tell_run_again`]); never folded into the thread's queue.
+pub(super) fn is_turns_revocation(order: &Order) -> bool {
+    matches!(order, Order::Steer { by: Actor::Hub, text, ephemeral: true, .. } if pill_record::tells_claim_revoked(text))
 }
 
 /// Whether a node whose connection reads `speaks` may be sent `order`:
@@ -1219,15 +1234,25 @@ impl Runner {
         };
         // A turn held after a limit runs nowhere: a steer only for it is
         // dropped, and any other is kept, unsent (and on disk), for the
-        // message the turn is run again with ([`Runner::on_retry`]).
+        // message the turn is run again with ([`Runner::on_retry`]). So is
+        // the word that a claim of its was taken: run again on the claims it
+        // has left, it must not take the one it lost up again.
         if let Order::Steer { ephemeral, .. } = &order {
             if self.retrying.get(&thread).is_some_and(|r| r.held) {
-                if !*ephemeral {
+                if !*ephemeral || is_turns_revocation(&order) {
                     self.orders.keep(turn.as_deref(), &order);
                     self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
                 }
                 return;
             }
+        }
+        // Its run again is made and no node has it yet: the word that a claim
+        // was taken goes into that, whichever turn it was told (the one cut,
+        // or the one the record runs since). Kept, it would hold back what
+        // comes after it, a stop too; dropped, the run would take the item
+        // up again.
+        if !self.again_handed(&thread) && Box::pin(self.tell_run_again(&thread, &order)).await {
+            return;
         }
         // A compaction of the hub's own runs ahead of the turn's message
         // ([`compaction`]): a steer never goes into its `/compact`. It waits
@@ -1851,6 +1876,24 @@ impl Runner {
             // this was taken: an end written that is not accounted for yet.
             let end_untold = !shown && view.as_ref().is_some_and(|view| view.ended_seq > view.told_seq);
             let may_be_over = !named && (!handed_here || end_untold);
+            // Held after a limit, by what the hub holds of it: what is on disk
+            // stays there while the turn runs again, until it ends. Only a hub
+            // that restarted, and has yet to take the hold up, goes by the
+            // disk: the turn it was kept for still running, on no node, and
+            // nothing newer shown than the end it was held from.
+            let held = match self.retrying.get(&thread) {
+                Some(retrying) => retrying.held,
+                None => {
+                    !named
+                        && !begun_here
+                        && running.is_some()
+                        && view.as_ref().is_some_and(|view| {
+                            !view.turn_open
+                                && view.ended_seq > view.told_seq
+                                && view.retry.as_ref().is_some_and(|kept| Some(kept.turn.as_str()) == running.as_deref() && view.ended_seq == kept.seq)
+                        })
+                }
+            };
             // A compaction this hub does not hold (it restarted since it was
             // handed, or the line it went out on dropped) is held again before
             // anything is sent or folded, its start heard yet or not: what a
@@ -1947,6 +1990,19 @@ impl Runner {
                         None
                     };
                     again.push((kept, mode));
+                    continue;
+                }
+                // Its turn is held after a limit, on no node: the word that
+                // a claim was taken stays kept for its run again
+                // ([`Runner::kept_revocations`]).
+                if held && !kept.sent && is_turns_revocation(&kept.order) && (kept.turn.is_none() || kept.turn == running) {
+                    again.push((kept, None));
+                    continue;
+                }
+                // Its run again was handed and never begun there: sent again,
+                // it says so. A node that has it still does it once, as it was.
+                if !kept.sent && (kept.turn.is_none() || kept.turn == running) && Box::pin(self.tell_run_again(&thread, &kept.order)).await {
+                    self.orders.done(&crate::orders::frame_id(&kept.order));
                     continue;
                 }
                 // Folded into the next message, or a stop with nothing left
@@ -2101,6 +2157,96 @@ impl Runner {
         late
     }
 
+    /// What `thread`'s turn `turn` was told of claims taken from it while it
+    /// was held or its node was away ([`is_turns_revocation`]), taken out for
+    /// its run again ([`Runner::on_retry`], [`Runner::cut_as`]). Whatever else
+    /// lets go of what is kept (the turn fenced, stopped or given up) drops
+    /// them, as any steer only for its turn. One kept for an earlier turn is
+    /// dropped too.
+    pub(super) fn kept_revocations(&mut self, thread: &ThreadId, turn: Option<&str>) -> Vec<Late> {
+        let Some(kept) = self.kept.remove(thread) else { return Vec::new() };
+        let (told, rest): (Vec<_>, Vec<_>) = kept.into_iter().partition(|kept| !kept.sent && is_turns_revocation(&kept.order));
+        if !rest.is_empty() {
+            self.kept.insert(thread.clone(), rest);
+        }
+        let mut late = Vec::new();
+        for kept in told {
+            self.orders.done(&crate::orders::frame_id(&kept.order));
+            if kept.turn.is_some() && kept.turn.as_deref() != turn {
+                continue;
+            }
+            if let Order::Steer { text, mentions, by, id, channel, .. } = kept.order {
+                late.push(Late { text, mentions, by, id, channel });
+            }
+        }
+        late
+    }
+
+    /// Adds `order`, the word that a claim of `thread`'s was taken
+    /// ([`is_turns_revocation`]), to the run again the hub holds for it
+    /// ([`Runner::again`]: a held turn's, a cut one's), which runs whatever it
+    /// says: nothing is queued, and nothing more is run for it. True once it
+    /// is there. False for any other order, with no run again held, while a
+    /// turn is open on its node (that one is told), and for someone outside's
+    /// message, which the hub's words never go into.
+    async fn tell_run_again(&mut self, thread: &ThreadId, order: &Order) -> bool {
+        let Order::Steer { text, by, channel, .. } = order else { return false };
+        if !is_turns_revocation(order) || !self.again.get(thread).is_some_and(|again| !matches!(again.by, Actor::Outside { .. })) {
+            return false;
+        }
+        // A compaction open there runs ahead of it, and is told nothing.
+        if !self.compacting.contains_key(thread) && self.transcripts.view(thread).is_some_and(|view| view.turn_open) {
+            return false;
+        }
+        // Onto several threads' messages taken together, it says whose it is
+        // ([`Runner::on_retry`]).
+        let words = match self.joins_several(thread) {
+            true => self.joined_words(thread, vec![(by.clone(), channel.sent_at, text.clone())]).await,
+            false => text.clone(),
+        };
+        let Some(again) = self.again.get_mut(thread) else { return false };
+        again.text = format!("{}\n\n{words}", again.text);
+        again.attached = pill_proto::joined_attached(again.attached, channel.attached);
+        again.in_transcript = false;
+        if !again.via_parts.is_empty() {
+            again.forget_channel_parts();
+        }
+        let again = again.clone();
+        let mut folded = self.folded_in(thread, &again);
+        folded.join(by);
+        let summary = self.steered_summary(thread, &again.id);
+        let mut turn_words = self.turn_words(thread, &again.id);
+        turn_words.push(text.clone());
+        steered_put(&mut self.again_steered, thread, &again.id, Steered { summary, folded, turn_words });
+        // Handed before and never begun, with words in it already: the
+        // message kept in case its harness never reads it says so too.
+        if let Some(flight) = self.in_flight.get_mut(thread).filter(|flight| !flight.held && flight.message.id == again.id) {
+            flight.message.text = again.text.clone();
+            flight.message.in_transcript = false;
+            self.keep_in_flight(thread);
+        }
+        self.keep_again_words(thread).await;
+        true
+    }
+
+    /// `thread`'s carry-on as it reads now, more words told in it, where a
+    /// cut's is kept on disk until its node begins it
+    /// ([`Runner::hold_pickup`]): a hub restarted first loses none of them.
+    /// Its words and whose they are alone change there, never the claims it
+    /// is fenced by (`hold_pickup` would read those it has left). One kept as
+    /// a person's stays theirs, whoever's words join it.
+    async fn keep_again_words(&mut self, thread: &ThreadId) {
+        let Some(again) = self.again.get(thread).cloned() else { return };
+        let on_disk = self.transcripts.view(thread).and_then(|view| view.pending_recovery).filter(|pending| pending.held && again.id == format!("{AGAIN}{}", pending.seq));
+        let Some(mut pending) = on_disk else { return };
+        if let Some(by) = sender_of(&self.folded_in(thread, &again)).filter(|by| is_person(by) || !pending.by.as_ref().is_some_and(is_person)) {
+            pending.by = Some(by);
+        }
+        pending.turn_words = self.turn_words(thread, &again.id);
+        pending.text = Some(again.text);
+        self.transcripts.set_durable(thread, Meta::PendingRecovery(Some(pending))).await;
+    }
+
     /// What was kept unsent behind a durable steer that went out, once that
     /// one is answered ([`Runner::kept_steers`], [`Runner::send_kept`]), or
     /// for a turn its node was only now handed
@@ -2208,9 +2354,44 @@ impl Runner {
     /// more than the hub's own prompts: someone else's words
     /// ([`Runner::holds_others`]), files, or any words that are none of those
     /// prompts. What is noted of whose words it holds is gone after a restart;
-    /// what it says is not.
+    /// what it says is not. What it says of claims taken is among them, told
+    /// durably or only for its turn: a run again that fails unread is told it
+    /// again. Only one that fails for good lets go of what was told for its
+    /// turn alone ([`Runner::tells_turn_alone`]).
     pub(super) fn carries_words(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
         self.holds_others(thread, message) || !message.attachments.is_empty() || hub_prompt_rest_for(&message.text, &self.run_again_prompts(), true).is_none_or(|rest| !rest.is_empty())
+    }
+
+    /// Whether `message`, a run again of `thread`'s its harness never read,
+    /// says nothing but the hub's own prompts and that claims were taken,
+    /// each told only for the turn ([`Steered::turn_words`]). Once that turn
+    /// failed for good, with no watch to resume it, nobody is left to tell:
+    /// put back in its queue it would start the thread again. What was told
+    /// durably of a claim, or is not known to be only for the turn, is never
+    /// let go.
+    pub(super) fn tells_turn_alone(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
+        let words = self.turn_words(thread, &message.id);
+        !words.is_empty()
+            && !self.holds_others(thread, message)
+            && message.attachments.is_empty()
+            && hub_prompt_rest_for(&message.text, &self.run_again_prompts(), true).is_some_and(|rest| without_turn_words(&rest, &words).is_empty())
+    }
+
+    /// What is noted of the message `id` of `thread`'s as told only for its
+    /// turn ([`Steered::turn_words`]).
+    pub(super) fn turn_words(&self, thread: &ThreadId, id: &str) -> Vec<String> {
+        self.noted(thread, id).map(|noted| noted.turn_words.clone()).unwrap_or_default()
+    }
+
+    /// Notes `words` of the message `id` of `thread`'s as told only for its
+    /// turn, beside all that is noted for it.
+    pub(super) fn note_turn_words(&mut self, thread: &ThreadId, id: &str, words: Vec<String>) {
+        if words.is_empty() {
+            return;
+        }
+        let mut noted = self.noted(thread, id).cloned().unwrap_or_default();
+        noted.turn_words.extend(words);
+        steered_put(&mut self.again_steered, thread, id, noted);
     }
 
     /// The summary noted for the message `id` of `thread`'s that holds
@@ -2221,11 +2402,12 @@ impl Runner {
 
     /// Notes, for the carry-on `id` made for `thread`, whether it holds
     /// someone else's words folded into the hub's (`steered`: its summary
-    /// says so) and whose words it holds (`folded`). Only that id: another
+    /// says so) and whose words it holds (`folded`), and nothing else
+    /// ([`Runner::note_turn_words`] goes after it). Only that id: another
     /// message of the thread's keeps what was noted for it.
     pub(super) fn mark_steered(&mut self, thread: &ThreadId, id: &str, steered: bool, folded: Folded) {
         let summary = steered.then_some(RESUMED_WITH_QUEUED);
-        steered_put(&mut self.again_steered, thread, id, Steered { summary, folded });
+        steered_put(&mut self.again_steered, thread, id, Steered { summary, folded, turn_words: Vec::new() });
     }
 
     /// All that is noted for the message `id` of `thread`'s.
@@ -2476,7 +2658,8 @@ impl Runner {
     /// long (blocked by an ask, its project paused, no room), loses none of
     /// it. It is a member's when a member sent one of them: its turn then
     /// waits for a person. Only a cut or held turn's carry-on (`again`)
-    /// takes them in memory, as that message is run next anyway.
+    /// takes them itself, as that message is run next anyway: kept on disk
+    /// with it where it is ([`Runner::keep_again_words`]).
     pub(super) async fn fold(&mut self, thread: &ThreadId, steers: Vec<Late>) {
         Box::pin(self.fold_as(thread, steers, "")).await;
     }
@@ -2546,7 +2729,9 @@ impl Runner {
         let theirs = self.again.get(thread).is_some_and(|message| matches!(message.by, Actor::Outside { .. }));
         if unhanded_again && !theirs {
             let several = self.joins_several(thread);
+            let mut joined = false;
             while let Some(mut run) = runs.next_if(|run| run.plain) {
+                joined = true;
                 if several {
                     run.text = self.joined_words(thread, std::mem::take(&mut run.said)).await;
                 }
@@ -2557,7 +2742,8 @@ impl Runner {
                     let mut senders = self.folded_in(thread, again);
                     senders.join_all(&run.folded);
                     let summary = if run.others { Some(RESUMED_WITH_QUEUED) } else { self.steered_summary(thread, &id) };
-                    steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders });
+                    let turn_words = self.turn_words(thread, &id);
+                    steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders, turn_words });
                 }
                 if let Some(message) = self.again.get_mut(thread) {
                     words_join(&mut message.opened_file, &mut message.by, &run.folded);
@@ -2578,6 +2764,9 @@ impl Runner {
                     // A member's files sent from the app go with his words.
                     message.attachments.extend(run.channel.attachments);
                 }
+            }
+            if joined {
+                Box::pin(self.keep_again_words(thread)).await;
             }
         }
         // A turn held after a limit is run again with `again`: what no line
@@ -2626,7 +2815,7 @@ impl Runner {
                 // Several senders' words in it: whose they are is noted.
                 Ok(applied) => {
                     if let Some(queued) = queued_as(&applied) {
-                        steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone() });
+                        steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone(), ..Default::default() });
                     }
                 }
                 // Folded already under this very id (named by the steers
@@ -2765,7 +2954,8 @@ impl Runner {
         // whose words it holds is noted.
         let id = message.id.clone();
         let summary = if runs.iter().any(|run| run.others) { Some(RESUMED_WITH_QUEUED) } else { steered_of(&self.again_steered, thread, &id) };
-        steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders });
+        let turn_words = steered_noted(&self.again_steered, thread, &id).map(|noted| noted.turn_words.clone()).unwrap_or_default();
+        steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders, turn_words });
         // Made from the first run, it keeps that run's parts while its
         // words are that run's alone; anything else's words make them no
         // longer tell it.

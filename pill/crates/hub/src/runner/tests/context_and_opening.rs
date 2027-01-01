@@ -88,7 +88,7 @@ fn a_message_says_who_wrote_it_member_agent_or_system() {
     // A folded steer of the hub's with someone else's words in it says so.
     // A carry-on noted with only its summary (a hub restarted since
     // knows no more) is told by it.
-    let summed = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::default() };
+    let summed = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::default(), ..Default::default() };
     assert_eq!(tag(&Actor::Hub, "Your last turn was cut short: carry on.\n\nShip it", None, Some(&summed), &none), Some(system("Thread was resumed with queued message")));
     // One naming the thread itself is the hub's, from before it said so.
     assert_eq!(tag(&Actor::Thread { thread: me.clone() }, "Your wake wak_1 fired: check CI", None, None, &none), Some(system("Scheduled wake fired")));
@@ -7691,7 +7691,7 @@ fn another_threads_message_says_when_it_was_sent_and_whose_it_is() {
 
     // Run again, whose words it holds is noted: the same threads' are said
     // the same, someone else's joined onto them as several senders'.
-    let noted = |senders: Vec<Actor>| Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of(&senders) };
+    let noted = |senders: Vec<Actor>| Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of(&senders), ..Default::default() };
     let again = |noted: Steered| sender_message_context(&lead, &me, "Go", None, Some(&noted), &names, SentWhen::of(&message, sent)).unwrap();
     assert_eq!(again(noted(message.coalesced_from.clone())), combined);
     let mut joined = message.coalesced_from.clone();
