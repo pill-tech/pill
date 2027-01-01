@@ -4342,6 +4342,13 @@ impl SessionsEngine {
         self.inner.reviving(chat_id, message_id)
     }
 
+    /// For tests: a revival of `message_id` is on its way, and never comes.
+    #[cfg(test)]
+    pub(crate) fn expect_revival(&self, chat_id: &str, message_id: &str) {
+        let revival = Revival { message_id: message_id.to_owned(), continuation: None };
+        lock(&self.inner.revivals).insert(chat_id.to_owned(), revival);
+    }
+
     /// The queue row of `message_id` was taken out unsent: no dispatch takes
     /// the marks a Stop left on it, and they go, or they would drop the
     /// message sent again later under the same id. Only those of commands
