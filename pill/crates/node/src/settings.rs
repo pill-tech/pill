@@ -2797,7 +2797,7 @@ fn render_file(
     // Never for a harness given them with each run (Claude Code, Muse Code).
     if let Some(mcp) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|mcp| mcp_path(harness, mcp) == file.path.trim() && !harness_tools::servers_given_by_run(&harness.harness)) {
         let place = place.display().to_string();
-        body = harness_tools::merge_written(mcp, &body, &harness_tools::shaped(mcp, targets), &Default::default(), &place)
+        body = harness_tools::merge_written(mcp, &body, &harness_tools::shaped_for(&harness.harness, mcp, targets), &Default::default(), &place)
             .map(|(body, _)| body)
             .map_err(|why| format!("{}: {why}", file.path))?;
     }
@@ -4654,19 +4654,21 @@ mod tests {
         assert_eq!(codex["mcp_servers"]["github"]["command"].as_str(), Some("gh-mcp"));
         let args: Vec<&str> = codex["mcp_servers"]["github"]["args"].as_array().unwrap().iter().filter_map(|arg| arg.as_str()).collect();
         assert_eq!(args, ["--root", "/a folder"]);
+        assert_eq!(codex["mcp_servers"]["github"]["env"]["PILL_TOOL_SERVER"].as_str(), Some("1"), "told from what a turn starts");
         assert_eq!(codex["mcp_servers"]["docs"]["url"].as_str(), Some("https://docs.example/mcp"));
+        assert!(codex["mcp_servers"]["docs"].get("env").is_none(), "Codex takes no env for one at an address");
         assert!(codex["mcp_servers"].get("broken").is_none(), "a command line that cannot be read is left out");
         assert!(!homes.join("codex/config.toml").exists(), "nothing of a mode's settings in Codex's shared home (B126-FU)");
 
         let opencode = read_json("opencode/.modes/api/xdg/config/opencode/opencode.json");
         assert!(!homes.join("opencode/xdg/config/opencode/opencode.json").exists(), "nothing of a mode's settings in OpenCode's shared home (P1-4)");
         assert_eq!(opencode["provider"]["pill"]["options"]["baseURL"], "http://hub:1/v1");
-        assert_eq!(opencode["mcp"]["github"], json!({ "type": "local", "command": ["gh-mcp", "--root", "/a folder"], "enabled": true }));
+        assert_eq!(opencode["mcp"]["github"], json!({ "type": "local", "command": ["gh-mcp", "--root", "/a folder"], "enabled": true, "environment": { "PILL_TOOL_SERVER": "1" } }));
         assert_eq!(opencode["mcp"]["docs"], json!({ "type": "remote", "url": "https://docs.example/mcp", "enabled": true }));
 
         let antigravity = read_json("antigravity/.gemini/config/mcp_config.json");
         assert_eq!(antigravity["mcpServers"], json!({
-            "github": { "command": "gh-mcp", "args": ["--root", "/a folder"] },
+            "github": { "command": "gh-mcp", "args": ["--root", "/a folder"], "env": { "PILL_TOOL_SERVER": "1" } },
             "docs": { "serverUrl": "https://docs.example/mcp" },
         }));
         // Muse Code starts none its settings name: its runs are given them, one

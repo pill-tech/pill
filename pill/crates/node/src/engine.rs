@@ -1967,6 +1967,12 @@ impl Hooked {
             let headers = server.headers.into_iter().filter(|(name, _)| !crate::node::SECRET_VARS.iter().any(|secret| secret.eq_ignore_ascii_case(name))).collect();
             zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env, url: server.url, headers }
         }));
+        // Every server the harness starts is told from what its turns start,
+        // and a launcher passes that on to the server it starts: a Stop
+        // leaves it be ([`crate::process::left_by_turn`]).
+        for server in request.mcp.iter_mut().chain(&mut request.extra_mcp).filter(|server| server.url.is_none()) {
+            server.env.insert(crate::process::TOOL_SERVER.to_owned(), "1".to_owned());
+        }
         // A server reached over HTTP goes only to a harness whose CLI speaks
         // HTTP MCP itself (Claude Code): every other driver would spell it
         // as a command to start, an empty one, and Pi would hand its headers
@@ -3903,6 +3909,9 @@ print('accepted', flush=True)";
         }
         assert_eq!(request.env["KEEP"], "1");
         assert_eq!(request.extra_mcp.last().map(|server| server.env["KEEP"].as_str()), Some("1"));
+        // Told from what the turn starts; the harness itself is not.
+        assert_eq!(request.extra_mcp.last().map(|server| server.env[crate::process::TOOL_SERVER].as_str()), Some("1"));
+        assert!(!request.env.contains_key(crate::process::TOOL_SERVER));
     }
 
     const PREPARE_CHILD: &str = "PILL_PREPARE_PROCESS_CHILD";

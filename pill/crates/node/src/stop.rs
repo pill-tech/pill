@@ -94,7 +94,8 @@ pub fn after(node: &Arc<Node>, row: ThreadRow, turn: Turn) {
 async fn left(node: &Arc<Node>, row: &ThreadRow, turn: &Turn) -> Vec<process::Started> {
     let thread = row.thread.to_string();
     let own = std::env::current_exe().ok();
-    let servers: Vec<String> = node.shared.tool_servers.iter().map(|server| server.command.clone()).collect();
+    let mut servers: Vec<Vec<String>> = node.shared.tool_servers.iter().map(|server| std::iter::once(&server.command).chain(&server.args).cloned().collect()).collect();
+    servers.extend(crate::harness_tools::command_lines(&node.shared.settings()));
     let began_s = (turn.began / 1000).max(0) as u64;
     tokio::task::spawn_blocking(move || {
         process::left_by_turn(&process::of_thread(&thread), std::process::id() as i32, began_s, own.as_deref(), &servers)
@@ -264,7 +265,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn what_a_stopped_turn_left_is_given_its_grace_first() {
         // A pid that is no process: nothing is ended, but the grace is kept.
-        let gone = process::Started { pid: i32::MAX - 7, parent: None, started_s: 0, command: "gone".into(), exe: None };
+        let gone = process::Started { pid: i32::MAX - 7, parent: None, started_s: 0, command: "gone".into(), words: Vec::new(), exe: None, tool_server: false };
         let began = tokio::time::Instant::now();
         let ended = end_left(&[gone], Duration::from_secs(10)).await;
         assert!(began.elapsed() >= Duration::from_secs(10), "{:?}", began.elapsed());
@@ -294,14 +295,14 @@ mod tests {
 
     #[test]
     fn a_shell_and_the_command_it_ran_are_named_once() {
-        let started = |pid: i32, parent: i32, command: &str| process::Started { pid, parent: Some(parent), started_s: 1, command: command.to_owned(), exe: None };
+        let started = |pid: i32, parent: i32, command: &str| process::Started { pid, parent: Some(parent), started_s: 1, command: command.to_owned(), words: Vec::new(), exe: None, tool_server: false };
         let found = [started(10, 1, "sh -c long"), started(11, 10, "long"), started(12, 1, "another"), started(13, 1, "gone by itself")];
         assert_eq!(tops(&found, &[10, 11, 12], &[]), ["sh -c long", "another"]);
         assert!(tops(&found, &[], &[]).is_empty());
     }
 
     fn process(pid: i32, parent: Option<i32>, command: &str) -> process::Started {
-        process::Started { pid, parent, started_s: 0, command: command.to_owned(), exe: None }
+        process::Started { pid, parent, started_s: 0, command: command.to_owned(), words: Vec::new(), exe: None, tool_server: false }
     }
 
     /// A command that gave a secret to keep is known sealed, so what is left

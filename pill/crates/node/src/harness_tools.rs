@@ -355,6 +355,37 @@ pub fn shaped(file: &McpFile, targets: &[(String, Target)]) -> Map<String, Value
     servers
 }
 
+/// [`shaped`] for `harness`, each server that is a command told apart from
+/// what a turn starts by its environment ([`crate::process::TOOL_SERVER`]),
+/// where the harness's file says one under a name known here.
+pub fn shaped_for(harness: &str, file: &McpFile, targets: &[(String, Target)]) -> Map<String, Value> {
+    let mut servers = shaped(file, targets);
+    let key = match pill_proto::api::harness_id(harness).as_str() {
+        "antigravity" | "codex" | "codex-security" | "pi" => "env",
+        "opencode" => "environment",
+        _ => return servers,
+    };
+    for (name, _) in targets.iter().filter(|(_, target)| matches!(target, Target::Command { .. })) {
+        if let Some(Value::Object(server)) = servers.get_mut(name)
+            && let Value::Object(env) = server.entry(key).or_insert_with(|| json!({}))
+        {
+            env.insert(crate::process::TOOL_SERVER.to_owned(), json!("1"));
+        }
+    }
+    servers
+}
+
+/// The command lines of the node's MCP servers that are on, every thread's
+/// and a project's, each as its words: what a harness starts one by.
+pub fn command_lines(settings: &Settings) -> Vec<Vec<String>> {
+    let on = settings.mcp_servers.iter().filter(|server| server.on);
+    on.filter_map(|server| match parse_target(&server.target) {
+        Ok(Target::Command { command, args }) => Some(std::iter::once(command).chain(args).collect()),
+        _ => None,
+    })
+    .collect()
+}
+
 /// `text` with `servers` under the file's key: each name in `owned` (what
 /// was written last time) is taken out first. Each of the file's `defaults`
 /// not at its top yet is put there; everything else is left as it is. Where
@@ -1012,7 +1043,7 @@ pub fn servers_given_by_run(harness: &str) -> bool {
 }
 
 fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths, record: &mut Record, creating: bool) -> Result<(), String> {
-    let servers = if servers_given_by_run(harness) { Map::new() } else { shaped(file, &targets(settings)) };
+    let servers = if servers_given_by_run(harness) { Map::new() } else { shaped_for(harness, file, &targets(settings)) };
     let path = paths.write_target(harness, &file.path)?;
     let place = path.display().to_string();
     let key = format!("mcp:{place}");
@@ -6020,6 +6051,28 @@ pub(crate) mod tests {
         let mut servers = Map::new();
         servers.insert("pill".into(), json!({"command": "pill-mcp", "args": []}));
         servers
+    }
+
+    /// A command is marked where its harness's file says an environment, and
+    /// only there: a key a harness does not know may have it refuse the file.
+    #[test]
+    fn a_server_in_a_harness_file_is_marked_as_a_tool_server() {
+        let stdio = file("json", "mcpServers", json!({"command": "{command}", "env": {"KEPT": "1"}}), Some(json!({"url": "{url}"})));
+        let targets = [("gh".to_owned(), Target::Command { command: "gh-mcp".into(), args: vec![] }), ("docs".to_owned(), Target::Address("https://docs.example/mcp".into()))];
+        for (harness, key) in [("antigravity", "env"), ("codex", "env"), ("pi", "env"), ("opencode", "environment")] {
+            let servers = shaped_for(harness, &stdio, &targets);
+            assert_eq!(servers["gh"][key][crate::process::TOOL_SERVER], "1", "{harness}");
+            assert_eq!(servers["gh"]["env"]["KEPT"], "1", "{harness}");
+            assert_eq!(servers["docs"], json!({"url": "https://docs.example/mcp"}), "{harness}");
+        }
+        assert_eq!(shaped_for("another", &stdio, &targets), shaped(&stdio, &targets));
+    }
+
+    #[test]
+    fn the_command_lines_of_the_nodes_servers_are_read_as_words() {
+        let server = |name: &str, target: &str, on: bool| pill_proto::McpServer { name: name.into(), target: target.into(), on, projects: Vec::new() };
+        let settings = Settings { mcp_servers: vec![server("a", r#"npx -y "a b""#, true), server("b", "https://docs.example/mcp", true), server("c", "off", false), server("d", r#"x "unclosed"#, true)], ..Settings::default() };
+        assert_eq!(command_lines(&settings), [["npx", "-y", "a b"]]);
     }
 
     #[test]
