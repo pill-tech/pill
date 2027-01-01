@@ -73,7 +73,7 @@ import { UPLOADED_REVISION_SUMMARY, heldEditsSummary, type UnreturnedEditsSummar
 import { markEditsReturned, returnedRevision } from "./returnedEdits";
 import type { Actor, DeliverableCommandName, HeldEditsRecord, DeliverableNoteRecord, DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, ThreadId } from "./types";
 import { DELIVERABLE_COMMANDS, aboutPlace } from "./types";
-import { FileClose, FileLead, FileCount, focusStep, placeAmong, stepsDrawn, useStepKeys } from "./FileSteps";
+import { FileClose, FileLead, FileCount, focusStep, placeAmong, stepFocused, stepsDrawn, useStepKeys, type FileSiblings, type HeldStep } from "./FileSteps";
 import { deliverableBrief, fileBrief, seedNewDraft } from "./threadBrief";
 import { OWN_DRAFTS_MOST, mergeRevisions, ownDrafts, withOwnDrafts } from "./startFacts";
 import { LOCAL_AUTHOR, bridgeSendCommand, bridgedNotes, noteSinkKey, replyKeyOf, type DeliverableNoteSink } from "./noteSinkBridge";
@@ -219,7 +219,7 @@ export interface DeliverableViewProps
  * up what a file is), over what is said of it: the sidebar's toggle, `×` and the steps, and its name, each where the
  * surface's own bar has it (wiki ux/deliverable-navigation).
  */
-export function DeliverableStateShell(props: Pick<DeliverableViewProps, "placement" | "appSidebar" | "onClose" | "closeLabel" | "siblings"> & { name: string; children: JSX.Element }): JSX.Element {
+export function DeliverableStateShell(props: Pick<DeliverableViewProps, "placement" | "appSidebar" | "onClose" | "closeLabel" | "siblings"> & { name: string; onStepLeft?: (step: HeldStep) => void; children: JSX.Element }): JSX.Element {
   const panel = () => props.placement === "panel";
   let shell: HTMLDivElement | undefined;
   let bar: HTMLElement | undefined;
@@ -232,6 +232,11 @@ export function DeliverableStateShell(props: Pick<DeliverableViewProps, "placeme
       if (was) focusStep(bar, was, untrack(() => props.siblings));
     },
   );
+  // A step the reader has the focus on as this bar goes: said to the host, for the bar that takes its place.
+  onCleanup(() => {
+    const on = stepFocused(bar);
+    if (on) props.onStepLeft?.(on);
+  });
   useStepKeys(() => shell, () => (panel() ? null : props.siblings), step);
   return (
     <div class="dlv-state-shell" data-placement={props.placement} ref={(el: HTMLDivElement) => (shell = el)}>
@@ -1372,6 +1377,24 @@ export function DeliverableView(props: DeliverableViewProps) {
     props.onPhase?.(ph);
   });
 
+  /** The step that had the focus in the bar standing in, as it went: the file's own bar puts it back (a plain open too). */
+  let stepLeft: HeldStep | null = null;
+  const siblings = createMemo((): FileSiblings | null | undefined => {
+    const among = props.siblings;
+    return (
+      among && {
+        ...among,
+        // Where the focus was last is newer than the step the file was reached by; a pointer's still goes to the name.
+        heldStep: (done) => {
+          const by = among.heldStep?.(done) ?? null;
+          const left = stepLeft;
+          if (done) stepLeft = null;
+          return by?.by === "pointer" ? by : (left ?? by);
+        },
+      }
+    );
+  });
+
   /**
    * Opening, cancelled or failed: the state under the surface's own bar, so the way out and the way along the files are
    * where they will be once the file is drawn. A card has no bar: its state alone.
@@ -1388,7 +1411,8 @@ export function DeliverableView(props: DeliverableViewProps) {
             // No surface is drawn yet: there is no close step to run.
             onClose={props.onClose}
             closeLabel={props.closeLabel}
-            siblings={props.siblings}
+            siblings={siblings()}
+            onStepLeft={(step) => (stepLeft = step)}
           >
             {stateBody()}
           </DeliverableStateShell>
@@ -1463,7 +1487,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         canShowBeside={props.canShowBeside}
         onSaid={props.onSaid}
         sidebarPin={props.sidebarPin}
-        siblings={props.siblings}
+        siblings={siblings()}
         appSidebar={props.appSidebar}
         onToggleSidebarPin={props.onToggleSidebarPin}
         onRestore={props.onRestore}

@@ -211,6 +211,30 @@ test("a mouse: every host's bar, and what a step does there", { skip, timeout: 9
       await app.until(`location.hash === ${J(dir)} && !document.querySelector(".fx-read")`, 10_000);
     });
 
+    await t.test("Files: a step focused while what the file is is looked up keeps the focus in the file's own bar", async () => {
+      await go({ kind: "files", node: n.node, path: n.dir }, null);
+      const row = (f) => `document.querySelector(${J(`.fx-t [data-path$="/${f}"] .fx-n`)})`;
+      // The folder whole again: it may still be filtered from before.
+      await app.until(`!!document.querySelector(".fx-find input")`, 30_000);
+      await app.run(`((f) => { f.value = ""; return f.dispatchEvent(new Event("input", { bubbles: true })); })(document.querySelector(".fx-find input"))`);
+      await app.until(`!!${row("take-02.txt")} && !document.querySelector(".dlv-bar")`, 30_000);
+      // Focused as soon as it is drawn: that bar goes in a moment.
+      await app.run(`(() => {
+        window.__took = false;
+        const look = new MutationObserver(() => {
+          const step = document.querySelector('.fx-read .dlv-state-shell [data-step="1"]:not(:disabled)');
+          step?.focus();
+          if (step && document.activeElement === step) (window.__took = true), look.disconnect();
+        });
+        look.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
+        ${row("take-02.txt")}.click();
+        return true;
+      })()`);
+      await shows("take-02.txt", "panel");
+      assert.equal(await app.run("window.__took"), true, "focused in the bar standing in");
+      await app.until(`${focus} === "1"`, 5_000).catch(async () => assert.fail(`the focus is on ${await app.run(focus)}`));
+    });
+
     await t.test("beside its thread: the steps at the start, Close at the end; Expanded, × closes it and the thread has nothing beside it", async () => {
       await go({ kind: "thread", id: w.thread });
       const card = `.dlc[data-deliverable=${J(w.files.md.deliverable)}]`;

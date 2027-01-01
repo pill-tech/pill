@@ -125,6 +125,13 @@ export function FileLead(props: { onClose?: () => void; closeLabel?: string; sib
 /** Focus nobody holds: on the page itself, on the box the file stands in (the Overlay as it opens), or on a step just switched off. */
 const loose = (on: Element | null, bar: Node): boolean => !on || on === document.body || on.contains(bar) || on.matches("[data-step]:disabled");
 
+/** The step of `bar` that has the focus, as a key's, for the bar that takes this one's place; null where none has. */
+export function stepFocused(bar: HTMLElement | null | undefined): HeldStep | null {
+  const on = pageFocus();
+  const dir = bar && on && bar.contains(on) ? on.getAttribute("data-step") : null;
+  return dir ? { dir: dir === "1" ? 1 : -1, by: "key" } : null;
+}
+
 /**
  * The focus put in `bar` after a step: by a key, on the button pressed (the other one at an end of the walk); by a
  * pointer, on the file's name, so the file come to is read out. Never taken from where the reader has moved since.

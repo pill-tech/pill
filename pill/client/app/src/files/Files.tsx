@@ -48,7 +48,7 @@ import { Ic, str } from "../ui";
 import { ReadStopped } from "../attach/transfer";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { DeliverableStateShell, DeliverableView } from "../deliverables/DeliverableView";
-import { stepHold, type FileSiblings, type StepBy, type StepDir } from "../deliverables/FileSteps";
+import { stepHold, type FileSiblings, type HeldStep, type StepBy, type StepDir } from "../deliverables/FileSteps";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { useExpandedFocus } from "../deliverables/expandedFocus";
 import { placementCloses } from "../deliverables/surfaceModel";
@@ -778,6 +778,14 @@ export function Files(): JSX.Element {
     };
   });
 
+  /**
+   * A step that had the focus while the file was looked up: put back in the file's own bar. Never once the reader is
+   * closed or on another file, nor over a pointer's step to this one.
+   */
+  const stepLeft = (path: string, step: HeldStep) => {
+    if (untrack(fileAt) === path && fileStep.heldFor(path)(false)?.by !== "pointer") fileStep.put(step.dir, step.by, path);
+  };
+
   // ---------------------------------------------------------------- a row's own actions (Files Wave 3b)
   // A file's Download and Show in Finder / Explorer / Files, a folder's Show in…, each from its row without opening it.
   // The desktop's sit at the row's end, in view on hover, on focus within the row, and always under a finger; the
@@ -1244,7 +1252,7 @@ export function Files(): JSX.Element {
       when={readerAs(s) ? `${readerAs(s)!.key}#${readerMount()}` : null}
       keyed
       fallback={
-        <DeliverableStateShell placement={placementIn(onPhone)} name={s.name} appSidebar={focus.appSidebar()} onClose={closeReader} closeLabel={t("filesScreen.closeFile")} siblings={siblings()}>
+        <DeliverableStateShell placement={placementIn(onPhone)} name={s.name} appSidebar={focus.appSidebar()} onClose={closeReader} closeLabel={t("filesScreen.closeFile")} siblings={siblings()} onStepLeft={(step) => stepLeft(s.path, step)}>
           <Skeleton lines={5} />
         </DeliverableStateShell>
       }

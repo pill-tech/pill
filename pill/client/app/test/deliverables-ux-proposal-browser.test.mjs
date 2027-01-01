@@ -814,3 +814,41 @@ test("the stepper: a file two threads share keeps the reader's list, the keyboar
     await app.close();
   }
 });
+
+test("a file opened plainly: a step focused while it opens keeps the focus in its own bar, and the next key is that step's", { skip, timeout: 300_000 }, async ({ signal }) => {
+  const t = await world("stable", signal);
+  const { app, w } = t;
+  try {
+    cmd(app.hub, "thread.create", { ...(w.project ? { project: w.project } : { project: null }), title: "Opened plainly", harness: "claude-code" });
+    const thread = rows(app.hub, "thread").find((x) => x.title === "Opened plainly").id;
+    const [first, second, third] = ["First.md", "Second.md", "Third.md"].map((name) => registerKept(app.hub, { project: w.project, thread, name, mime: "text/markdown", bytes: Buffer.from(`# ${name}\n`) }));
+    await sleep(500);
+    const open = (id, n) => app.until(`location.hash.includes(${J(id)}) && !!document.querySelector(${J(`${MAIN} .dla-md-body`)}) && document.querySelector(".dlv-sibs-n")?.textContent === ${J(n)}`, 20_000);
+    const focus = `(document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName)`;
+    for (const [way, to, n] of [["Next file", third, "3 / 3"], ["Previous file", first, "1 / 3"]]) {
+      // From its thread, whose files are read once their cards are drawn: the bar standing in has the steps as it is drawn.
+      await t.go({ kind: "thread", id: thread });
+      await app.until(`!!document.querySelector(".dlc[data-deliverable]") && !document.querySelector(${J(`.dlv-state-shell, ${MAIN}`)})`, 20_000);
+      // That bar goes in a moment: its step takes the focus as soon as it is drawn, however fast the file opens.
+      await app.run(`(() => {
+        window.__took = false;
+        const look = new MutationObserver(() => {
+          const step = document.querySelector('.dlv-state-shell [aria-label=${J(way)}]:not(:disabled)');
+          step?.focus();
+          if (step && document.activeElement === step) (window.__took = true), look.disconnect();
+        });
+        look.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
+        return true;
+      })()`);
+      await t.go({ kind: "deliverable", id: second });
+      await open(second, "2 / 3");
+      assert.equal(await app.run("window.__took"), true, `${way}: focused in the bar standing in`);
+      assert.equal(await t.there(".dlv-state-shell"), false, "which is gone");
+      await app.until(`${focus} === ${J(way)}`, 5_000).catch(async () => assert.fail(`${way}: the focus is on ${await app.run(focus)}`));
+      await t.key("Enter");
+      await open(to, n);
+    }
+  } finally {
+    await app.close();
+  }
+});
