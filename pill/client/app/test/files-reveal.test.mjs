@@ -271,6 +271,6 @@ test("a file on a thread's cloud sandbox link is never offered Files or a pin: o
 
 test("beside a thread, a file's Files address (Open in Files, Expanded there, Pin to sidebar) is held to a paired machine", () => {
   const src = code(read("thread/Thread.tsx"));
-  assert.match(src, /const machines = useRowsLoaded\("node", \(\) => \(\{ kind: "node" \}\)\);/);
+  assert.match(src, /const machines = useSharedRows\("node"\);/);
   assert.match(src, /return at && pairedMachine\(at\.node, machines\.rows\(\), machines\.loaded\(\)\) \? at : null;/);
 });

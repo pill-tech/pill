@@ -7011,7 +7011,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
            */
           let was: Beside | null = null;
           const b = (): Beside => (was = beside() ?? was)!;
-          const machines = useRowsLoaded("node", () => ({ kind: "node" }));
+          const machines = useSharedRows("node");
           /**
            * A machine's file's address in Files: none while its path is the thread's own (`out/index.html`) and the
            * thread's folder is not known here (its node chose one). Files can't read such a path; the thread can. None
