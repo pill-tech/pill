@@ -267,8 +267,8 @@ pub(super) struct LastTextRun {
     /// The run's complete lines from the one before the last that opened
     /// agy's failed reply stream, outside a code fence
     /// ([`zeron_proto::opens_stream_chunk_error`]), each with its line
-    /// break; `None` with no such line, or once they run past [`LINE_CAP`]
-    /// ([`Self::trailing_stream_error`]).
+    /// break; `None` with no such line, or once they run past twice
+    /// [`LINE_CAP`], the line before counted ([`Self::trailing_stream_error`]).
     stream_error: Option<String>,
 }
 
@@ -2319,7 +2319,8 @@ mod tests {
         for (reply, said) in [
             (format!("I rebased on the delta.{raw}"), raw),
             (format!("I rebased on the del{raw}\r\n"), raw),
-            (format!("First.\n\nDone.{HEAD}"), HEAD),
+            (format!("First.\n\nDone.{raw}"), raw),
+            (format!("变基完成{raw}"), raw),
             (format!("I rebased.\n\n{raw}\n"), raw),
             (format!("{long}Then I{raw}"), raw),
             (format!("{long}{raw}"), raw),
@@ -2337,6 +2338,10 @@ mod tests {
             format!("It said:\n{raw}"),
             format!("The last turn died on this.\n{}", raw.replace("\r\n", "\n")),
             format!("The last turn died on this.\n\n{HEAD}"),
+            format!("First.\n\nDone.{HEAD}"),
+            format!("Done.{}", raw.replace("\r\n", "\n")),
+            format!("上一轮失败的错误是{HEAD}"),
+            format!("ข้อผิดพลาดคือ{HEAD}\r\n"),
             format!("> Done.\n{raw}"),
             format!("The log.\n```\nDone.{raw}"),
             format!("The log.\n```\n{raw}\n```"),

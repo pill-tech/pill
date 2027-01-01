@@ -2279,11 +2279,13 @@ const CONTENT_POLICY_FOLLOW_UP: &str = "please provide a response that complies 
 const BLOCK_REASON_WORDS: usize = 12;
 
 /// The words, lowercase, Google names a reason for a block with, its codes
-/// split at `_` and `-` (`PROHIBITED_CONTENT`, `IMAGE_SAFETY`, `SPII`): a
-/// reason holds one at least ([`is_block_reason`]).
+/// split at `_` and `-` (`PROHIBITED_CONTENT`, `IMAGE_SAFETY`, `SPII`,
+/// `MODEL_ARMOR`): a reason holds one at least ([`is_block_reason`]).
 const BLOCK_REASON_SAID: &[&str] = &[
+    "armor",
     "blocked",
     "blocklist",
+    "civic",
     "copyright",
     "dangerous",
     "explicit",
@@ -2304,10 +2306,13 @@ const BLOCK_REASON_SAID: &[&str] = &[
     "unsafe",
 ];
 
-/// The words, lowercase, a reason joins [`BLOCK_REASON_SAID`] with.
+/// The words, lowercase, a reason joins [`BLOCK_REASON_SAID`] with, the
+/// rest of Google's codes among them (`HARM_CATEGORY_HATE_SPEECH`,
+/// `CIVIC_INTEGRITY`): none is a reason alone.
 const BLOCK_REASON_JOINS: &[&str] = &[
-    "a", "and", "by", "candidate", "content", "due", "filter", "filters", "for", "google", "image", "in", "input", "is", "of", "or",
-    "output", "prompt", "reason", "request", "response", "speech", "the", "to", "was",
+    "a", "and", "by", "candidate", "category", "content", "due", "filter", "filters", "for", "google", "harm", "image", "in", "input",
+    "integrity", "is", "model", "of", "or", "output", "prompt", "reason", "reasons", "request", "response", "settings", "speech", "the",
+    "to", "was",
 ];
 
 /// Whether `why` (lowercase, trimmed), what follows the colon of agy's
@@ -2319,15 +2324,16 @@ const BLOCK_REASON_JOINS: &[&str] = &[
 /// Otherwise an agent may have written it, so only a short clause of
 /// Google's own words is one ([`BLOCK_REASON_SAID`], [`BLOCK_REASON_JOINS`]:
 /// `the prompt is blocked due to safety.`, `recitation`,
-/// `prohibited_content`), its full stop optional and no other punctuation.
-/// Any word of an agent's own account (`fixed`, `done`, `this is a false
-/// positive`) rules it out. A reason missed here ends the turn as answered.
+/// `prohibited_content`), its full stop optional and no other punctuation,
+/// however many spaces between them. Any word of an agent's own account
+/// (`fixed`, `done`, `this is a false positive`) rules it out. A reason
+/// missed here ends the turn as answered.
 fn is_block_reason(why: &str, genuine: bool) -> bool {
     if genuine {
         return why.contains(char::is_alphanumeric);
     }
     let clause = why.strip_suffix('.').unwrap_or(why);
-    let words: Vec<&str> = clause.split([' ', '_', '-']).collect();
+    let words: Vec<&str> = clause.split([' ', '_', '-']).filter(|word| !word.is_empty()).collect();
     words.len() <= BLOCK_REASON_WORDS
         && words.iter().any(|word| BLOCK_REASON_SAID.contains(word))
         && words.iter().all(|word| BLOCK_REASON_SAID.contains(word) || BLOCK_REASON_JOINS.contains(word))
@@ -3374,9 +3380,11 @@ pub fn opens_stream_chunk_error(line: &str) -> bool {
 /// words, so it is agy's only where all of these hold:
 ///
 /// - it touches the prose, no space or break between (`…on the
-///   delta.Agent execution error: …`), or it opens a line of its own and
-///   carries header lines ending in `\r\n`, as HTTP sends them and no agent
-///   writes them;
+///   delta.Agent execution error: …`), or it opens a line of its own;
+/// - it carries header lines ending in `\r\n`, as HTTP sends them and no
+///   agent writes them. Touching the prose is no proof without them: a
+///   script with no spaces (Chinese, Japanese, Thai) runs an agent's own
+///   words straight into the error it reports;
 /// - the prose before it ends the agent's own words ([`inline_prose_ends`]:
 ///   never `It said:`, an open quote or code span), on no quoted line;
 /// - it is outside a code fence, with nothing after it;
@@ -3386,11 +3394,11 @@ fn split_trailing_stream_error(text: &str) -> Option<(&str, &str)> {
     // It holds agy's wrapper once, however often Go says the rest.
     let at = text.to_ascii_lowercase().rfind(&AGENT_EXECUTION_ERROR_SAID.to_ascii_lowercase())?;
     let said = bare_invalid_stream_chunk(&text[at..])?;
-    let line_start = text[..at].rfind('\n').map_or(0, |end| end + 1);
-    let glued = line_start < at;
-    if !glued && !said.contains("\r\n") {
+    if !said.contains("\r\n") {
         return None;
     }
+    let line_start = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let glued = line_start < at;
     if text[..line_start].split('\n').filter(|line| is_code_fence_line(line)).count() % 2 == 1 {
         return None;
     }
@@ -6737,6 +6745,15 @@ mod turn_silence_tests {
             format!("The response was blocked by content safety filters.\n{FOLLOW_UP}"),
             "response blocked by content safety filters: IMAGE_SAFETY".into(),
             "Response blocked by content safety filters: SPII.".into(),
+            // Google's other codes and phrases, and a doubled space.
+            "response blocked by content safety filters: HARM_CATEGORY_HATE_SPEECH".into(),
+            "response blocked by content safety filters: HARM_CATEGORY_DANGEROUS_CONTENT".into(),
+            "response blocked by content safety filters: HARM_CATEGORY_CIVIC_INTEGRITY".into(),
+            "response blocked by content safety filters: CIVIC_INTEGRITY".into(),
+            "response blocked by content safety filters: MODEL_ARMOR".into(),
+            "Response blocked by content safety filters: The prompt is blocked due to safety settings.".into(),
+            "Agent execution error: response blocked by content safety filters: The response was blocked for safety reasons.".into(),
+            "Response blocked by content safety filters: The prompt is  blocked due to  safety.".into(),
             // Both of agy's own lines: its reason in any words.
             both("The prompt is blocked due to: SAFETY"),
             both("The prompt is blocked due to safety (HARM_CATEGORY_DANGEROUS_CONTENT)."),
@@ -6771,6 +6788,14 @@ mod turn_silence_tests {
             "Response blocked by content safety filters: the prompt was blocked and the merge is done".into(),
             "Response blocked by content safety filters: the prompt".into(),
             "Response blocked by content safety filters: the response.".into(),
+            // Words of Google's codes that name no reason alone.
+            "Response blocked by content safety filters: the model.".into(),
+            "Response blocked by content safety filters: model settings".into(),
+            "Response blocked by content safety filters: harm category".into(),
+            "Response blocked by content safety filters: integrity".into(),
+            "Response blocked by content safety filters: I changed the safety settings.".into(),
+            "Response blocked by content safety filters:  fixed.".into(),
+            "Response blocked by content safety filters: _ - .".into(),
             // One of agy's own lines is no proof: a punctuated reason is
             // read with both alone (the wrapper alone: below).
             format!("Response blocked by content safety filters: The prompt is blocked due to: SAFETY\n{FOLLOW_UP}"),
@@ -7991,7 +8016,7 @@ mod turn_silence_tests {
         for (text, prose, said) in [
             (format!("I rebased on the delta.{STREAM_502}"), "I rebased on the delta.", STREAM_502),
             (format!("I rebased on the del{STREAM_502}\r\n"), "I rebased on the del", STREAM_502),
-            (format!("Done.{BARE}"), "Done.", BARE),
+            (format!("变基完成{STREAM_502}"), "变基完成", STREAM_502),
             (format!("First.\n\nThen the tests.{STREAM_502}"), "First.\n\nThen the tests.", STREAM_502),
             (format!("I rebased.\n{STREAM_502}"), "I rebased.", STREAM_502),
             (format!("I rebased.\r\n\r\n{STREAM_502}\n\n"), "I rebased.", STREAM_502),
@@ -8021,6 +8046,15 @@ mod turn_silence_tests {
             // An agent's lines end in no `\r`, or it gives the first alone.
             format!("The last turn died on this.\n{}", STREAM_502.replace("\r\n", "\n")),
             format!("The last turn died on this.\n\n{BARE}"),
+            // Nor glued: a script with no spaces runs into what it reports.
+            format!("Done.{BARE}"),
+            format!("Done.{BARE}\r\n"),
+            format!("Done.{}", STREAM_502.replace("\r\n", "\n")),
+            format!("上一轮失败的错误是{BARE}"),
+            format!("前回のエラーは{BARE}"),
+            format!("지난 턴의 오류는{BARE}"),
+            format!("ข้อผิดพลาดคือ{BARE}"),
+            format!("上一轮失败的错误是{}", STREAM_502.replace("\r\n", "\n")),
             // Fenced, open or closed, or right below a fence.
             format!("The log.\n```\n{STREAM_502}\n```"),
             format!("The log.\n```\nDone.{STREAM_502}"),
