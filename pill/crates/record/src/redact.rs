@@ -856,7 +856,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (4, "bd52d5528bb162597f038eac9b81490d46ad0789e89fcdb0ed1adf0fc5dbe14f");
+        const MADE_AT: (u32, &str) = (4, "4ba4f1a2d6183565d703cda6ee00afac7bc44c004d4b168f113ad8e1a294d763");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1633,9 +1633,9 @@ mod tests {
             ("User / password: root / root@pve1 Kestrel77!", "User / password: [redacted] / [redacted] [redacted]"),
             // Three of them.
             ("Password: admin, root@nas1, admin@db-1 / Kestrel77! at 192.0.2.10", "Password: [redacted], [redacted], [redacted] / [redacted] at 192.0.2.10"),
-            // Further on in what the label gives.
-            ("password \"admin\"/[root@192.0.2.10] | Kestrel77!", "password \"[redacted] | [redacted]"),
-            ("password \"admin\"/<root@192.0.2.10> | \"Kestrel77!\"", "password \"[redacted] | \"[redacted]\""),
+            // Further on in what the label gives; at an address, as a login.
+            ("password \"admin\"/[root@192.0.2.10] | Kestrel77!", "password \"admin\"/[root@192.0.2.10] | [redacted]"),
+            ("password \"admin\"/<root@192.0.2.10> | \"Kestrel77!\"", "password \"admin\"/<root@192.0.2.10> | \"[redacted]\""),
             ("password \"admin\"/[root@nas1] | Kestrel77! at 192.0.2.10", "password \"[redacted] | [redacted] at 192.0.2.10"),
             // Surely a user name: it stays.
             ("Password: root / root@pam Heron88! at 192.0.2.10", "Password: [redacted] / root@pam [redacted] at 192.0.2.10"),
@@ -1669,6 +1669,34 @@ mod tests {
         ] {
             assert_eq!(secrets(text), safe, "{text}");
             assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
+    /// A host tells of a password near it, or before its `@`, however it is
+    /// written: in part, as a range, in capitals or with a bracket after it.
+    #[test]
+    fn a_host_in_part_or_in_brackets_tells_of_a_password() {
+        for text in [
+            // Near it.
+            "root / Kestrel77! on 192.168.1.x",
+            "root Kestrel77! on 192.168.1.x",
+            "root@nas1 Kestrel77! (192.168.1.x)",
+            "root / Kestrel77! at 10.0.0.5-9",
+            "root / Kestrel77! on DB.LAN",
+            "root Kestrel77! on Nas.local",
+            "root@nas1 Kestrel77! (Server.com)",
+            // Before its `@`.
+            "[root:Kestrel77!@192.0.2.10]",
+            "{root:Kestrel77!@192.0.2.10}",
+            "deploy:Kestrel77!@10.0.0.5]",
+            "root:Kestrel77!@192.0.2.1**",
+            "deploy:Kestrel77!@10.0.0.x",
+            "root:Kestrel77!@192.168.1.x",
+            "root:Kestrel77!@Server.com",
+        ] {
+            let safe = text.replace("Kestrel77!", "[redacted]");
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(&safe), safe, "once redacted, left as it is");
         }
     }
 

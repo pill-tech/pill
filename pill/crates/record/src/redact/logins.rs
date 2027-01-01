@@ -1441,10 +1441,16 @@ fn unwrapped(who: &str) -> &str {
 }
 
 /// Whether an account's name is surely that alone: what is after its `@` is
-/// one of [`REALMS`] or a host, in lower case. In `root@pamKestrel77`,
-/// `Admin@123` and `(root@BlueSkyHorse)` it may be a password's.
+/// one of [`REALMS`], an address in digits or a host's name in lower case. In
+/// `root@pamKestrel77`, `Admin@123` and `(root@S3cr3t.com)` it may be a
+/// password's. Stricter than [`ipv4`] and [`host_name`] are: those tell that a
+/// password is near, and there `192.168.1.x` and `[…@192.0.2.10]` count.
 fn plain(who: &str) -> bool {
-    who.split_once('@').is_none_or(|(_, realm)| REALMS.contains(&realm) || ipv4(realm.as_bytes()) || host_name(realm.as_bytes()))
+    who.split_once('@').is_none_or(|(_, realm)| {
+        let run = realm.as_bytes();
+        let only = |more: fn(&u8) -> bool| run.iter().all(|b| b.is_ascii_digit() || *b == b'.' || more(b));
+        REALMS.contains(&realm) || (only(|_| false) && ipv4(run)) || (only(|b| b.is_ascii_lowercase() || *b == b'-') && host_name(run))
+    })
 }
 
 /// White space on a line.
@@ -1496,16 +1502,16 @@ fn ipv4(run: &[u8]) -> bool {
     let mut parts = 0;
     run.split(|&b| b == b'.').all(|part| {
         parts += 1;
-        (1..=3).contains(&part.len()) && part.iter().all(u8::is_ascii_digit)
+        (1..=3).contains(&part.len())
     }) && parts == 4
 }
 
-/// Whether a run is a host's name with a domain: letters in lower case,
-/// digits, `.` and `-` alone ([`HOST_ENDS`]).
+/// Whether a run of letters, digits, `.` and `-` (lower case) is a host's
+/// name with a domain ([`HOST_ENDS`]).
 fn host_name(run: &[u8]) -> bool {
     let run = run.strip_suffix(b".").unwrap_or(run);
     let Some(dot) = run.iter().rposition(|&b| b == b'.') else { return false };
-    dot > 0 && run.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')) && HOST_ENDS.iter().any(|end| end.as_bytes() == &run[dot + 1..])
+    dot > 0 && HOST_ENDS.iter().any(|end| end.as_bytes() == &run[dot + 1..])
 }
 
 /// Whether what follows an `@` is a host: an address, a name with a
