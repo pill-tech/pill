@@ -315,15 +315,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
    * An address's bytes: held on this device, read from there; else through `sharedPdfBytes`, so the view and Compare
    * share one GET of each address. Only this view's own address (`allowRemint`) is minted again when its ticket ran
    * out: never Compare's other side, whose address this host doesn't mint. The address minted again is read through the
-   * cache too, so the view opening it next shares that one GET.
+   * cache too, so the view opening it next shares that one GET. `signal`: whoever asked no longer wants it (an open or a
+   * diff the fresh address has superseded): nothing more is read for them.
    */
   /** Whole reads of a PDF read by range over pill.link (Compare, Edit): let go once the view is. */
   const wholeReads = new AbortController();
   onCleanup(() => wholeReads.abort());
-  const readBytesFor = async (url: string, allowRemint: boolean): Promise<Uint8Array> => {
+  const readBytesFor = async (url: string, allowRemint: boolean, signal: AbortSignal = wholeReads.signal): Promise<Uint8Array> => {
     // Held on this device (a Blob, or a PDF read by range over pill.link): read whole only now (Compare, Edit), from the
     // blocks it keeps and on, let go with the view (`wholeReads`); one larger than the engine opens is refused unread.
-    const held = await readHeldPdfBytes(url, wholeReads.signal);
+    const held = await readHeldPdfBytes(url, signal);
     if (held) return held;
     try {
       return await sharedPdfBytes.read(url, () => fetchWhole(url));
@@ -332,8 +333,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       if (!allowRemint || !readRanOut(status) || !host?.remintFileUrl || !isTicketAddress(url) || !guard.take(untrack(shownView))) throw e;
       const again = await host.remintFileUrl();
       if (!again) throw e;
+      // Superseded while it was minted: whoever opens the fresh address reads it.
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       // The file may be read over pill.link by now: its fresh address is then held on this device, and never fetched.
-      const moved = await readHeldPdfBytes(again, wholeReads.signal);
+      const moved = await readHeldPdfBytes(again, signal);
       if (moved) return moved;
       if (!isTicketAddress(again)) throw e;
       return sharedPdfBytes.read(again, () => fetchWhole(again));
@@ -342,9 +345,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   let task: ReturnType<Pdfjs["getDocument"]> | undefined;
   /** The range reads of a PDF read over pill.link (`localRangeOf`): let go with the document. */
   let heldReads: AbortController | null = null;
+  /**
+   * Ends the document open now: nothing it still reads lands or is said, and its shared bytes are let go. Run as it is
+   * closed, never as its address changes: one that reads on from a fresh address goes on saying what it reads.
+   */
+  let endOpen: (() => void) | null = null;
   const close = () => {
     const t = task;
     task = undefined;
+    endOpen?.();
+    endOpen = null;
     // Every part still being read is let go: nothing it read lands.
     reader?.abort();
     reader = null;
@@ -356,6 +366,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   onCleanup(close);
   /** The view last opened: an address re-minted for the same view keeps the page. */
   let opened: string | null = null;
+  /** Counts the views opened from their start (never an address re-minted, nor a save made here): a note's page is gone to once in each. */
+  let viewing = 0;
+  /** The document drawn is the staged edits' (`editBytes`) of the view open now, not the revision's own. */
+  let editDrawn = false;
   /** The address as words: a memo, so a record read again (a new object, the same address) never opens the file again. */
   const fileUrl = createMemo(() => props.fileUrl);
   createEffect(
@@ -382,13 +396,22 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         void sharedPdfBytes.read(url, () => Promise.resolve(own)).catch(() => undefined);
         return () => keep();
       }
+      const v = untrack(shownView);
+      // Staged edits are drawn, and the same view's address changed: they stay on screen, whole in memory already. Only
+      // the revision under them is let go, with any part of it that was lost.
+      if (url && editDrawn && v === opened) {
+        close();
+        setPartLost(null);
+        return;
+      }
       close();
+      editDrawn = false;
       setDoc(null);
       setOutline([]);
       setFailed(null);
       setPartLost(null);
-      const v = untrack(shownView);
       if (v !== opened) {
+        viewing++;
         setPage(0);
         setHits(null);
       }
@@ -398,6 +421,12 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       // An inline card never Edits or Compares, and stays mounted near the viewport: it holds nothing.
       const release = localFileOf(url) || localRangeOf(url) || untrack(() => props.placement) === "inline" ? null : sharedPdfBytes.retain(url);
       let live = true;
+      const superseded = new AbortController();
+      endOpen = () => {
+        live = false;
+        superseded.abort();
+        release?.();
+      };
       pdfjs()
         .then((p) => {
           if (!live) return null;
@@ -436,7 +465,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           // shared bytes, one GET of each address for every view of it. A ticket that ran out is minted again once. A
           // Compare side recorded as larger than the engine opens is never read whole: it is read by range, as any view.
           if ((untrack(() => props.placement) === "compare" && !isOversizedPdfRevision(untrack(() => props.revision))) || sharedPdfBytes.has(url)) {
-            return readBytesFor(url, true).then((shared) =>
+            return readBytesFor(url, true, superseded.signal).then((shared) =>
               openAfterTeardowns(() => {
                 if (!live) return null;
                 // A copy: pdf.js hands its buffer to its worker, and the shared bytes stay whole for Compare and Edit.
@@ -467,7 +496,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         .then(
           (d) => {
             if (!live || !d) return;
-            setDoc(d);
+            // An edit staged while this opened is drawn already: it stays, never the revision over it.
+            if (!editDrawn) setDoc(d);
             void outlineOf(d).then((o) => {
               if (!live) return;
               setOutline(o);
@@ -480,10 +510,6 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             setFailed(name === "PasswordException" ? t("deliverables.pdf.thisPdfIsLockedWithA") : name === "InvalidPDFException" ? t("deliverables.pdf.thisFileIsntAPdfThis") : t("deliverables.pdf.thisPdfCouldntBeOpened"));
           },
         );
-      return () => {
-        live = false;
-        release?.();
-      };
     },
   );
 
@@ -692,12 +718,18 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   };
 
   // ---------------------------------------------------------------- notes
-  // A chosen note goes to its page, once the document is open (a note chosen before it opened is shown when it does).
+  // A chosen note goes to its page, once the document is open (a note chosen before it opened is shown when it does), and
+  // once only: the same view opened again, or an edit drawn, leaves the reader on the page they turned to.
+  let wentTo: string | null = null;
   createEffect(
     () => [props.selectedNoteId, doc()] as const,
     ([id, d]) => {
-      const m = id && d ? notes().find((x) => x.note.id === id) : undefined;
-      if (m && d && m.sel.page_index < d.numPages) setPage(m.sel.page_index);
+      if (!id) return void (wentTo = null);
+      const to = `${viewing}|${id}`;
+      if (!d || to === wentTo) return;
+      wentTo = to;
+      const m = notes().find((x) => x.note.id === id);
+      if (m && m.sel.page_index < d.numPages) setPage(m.sel.page_index);
     },
   );
   const go = (i: number) => setPage(Math.max(0, Math.min(pages() - 1, i)));
@@ -882,7 +914,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     page,
     go,
     scale: zoom,
-    readBytes: (url) => readBytesFor(url, url === untrack(fileUrl)),
+    readBytes: (url, signal) => readBytesFor(url, url === untrack(fileUrl), signal),
     showBytes: (b) => setEditBytes(b),
   });
   // A tool that doesn't work on words lets the words chosen go.
@@ -988,6 +1020,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   createEffect(editBytes, (bytes) => {
     if (!bytes) return;
     let live = true;
+    const of = viewing;
     void pdfjs()
       .then((p) =>
         openAfterTeardowns(() => {
@@ -997,6 +1030,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             if (!live) return void destroyTask(t);
             const before = editTask;
             editTask = t;
+            // Staged on a view since left for another: never taken for that one's edits.
+            editDrawn = of === viewing;
             setDoc(d);
             if (untrack(page) >= d.numPages) setPage(Math.max(0, d.numPages - 1));
             // The document drawn before is let go once the new one has drawn.

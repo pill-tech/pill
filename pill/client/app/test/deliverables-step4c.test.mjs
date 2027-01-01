@@ -413,11 +413,13 @@ window.fetch = (input: any, init?: any) => {
   fetched.push(typeof input === "string" ? input : (input.url ?? String(input)));
   return pageFetch(input, init);
 };
-/** A file held here as one read by range over pill.link is: \`asked\` counts the blocks read of it. */
+/** A file held here as one read by range over pill.link is: \`asked\` counts the blocks read of it, \`whole\` its reads whole. */
 async function overRelay(path: string) {
   const bytes = new Uint8Array(await (await pageFetch(path)).arrayBuffer());
-  const log = { asked: 0 };
+  const log = { asked: 0, whole: 0 };
   const range = new RelayRangeSource(async (from: number, n: number) => (log.asked++, { bytes: bytes.slice(from, from + n), size: bytes.length }));
+  const readAll = range.readAll.bind(range);
+  range.readAll = (...a: any[]) => (log.whole++, (readAll as any)(...a));
   return { log, url: holdLocalRange(range, () => range.close()) };
 }
 
@@ -429,8 +431,9 @@ const rev = (id: string, seq: number) => ({ id, deliverable: "del_t", seq, state
  * instead, the adapter told of it well before the host's answer (\`first: "the view"\`) or well after. Every fresh address is the same kind as the first (\`/hang/…\` never answers,
  * \`/gone/…\` is 404 for good, \`/err/…\` is 500).
  */
-function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: number; placement?: "compare"; moved?: { url: string; first: "the view" | "the reader" } } = {}) {
+function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: number; placement?: "compare"; moved?: { url: string; first: "the view" | "the reader" }; notes?: any[]; selected?: string; compareWith?: string } = {}) {
   const [url, setUrl] = createSignal(first);
+  const [selected, setSelected] = createSignal<string | null>(opts.selected ?? null);
   const [revision, setRevision] = createSignal<any>(rev("rev_1", 1));
   const log = { remints: 0 };
   const base = first.replace(/\\d+$/, "");
@@ -469,9 +472,10 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
           theme="light"
           dimPaper={false}
           readOnly={false}
-          notes={[]}
-          selectedNoteId={null}
+          notes={opts.notes ?? []}
+          selectedNoteId={selected()}
           activeSelection={null}
+          compareWith={opts.compareWith ? { revision: rev("rev_0", 0) as any, fileUrl: opts.compareWith } : null}
           onSelectAnchor={() => {}}
           onNoteSelect={() => {}}
           onSaveStateChange={() => {}}
@@ -485,6 +489,7 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
     url,
     el,
     setUrl,
+    setSelected,
     nextRevision: () => setRevision(rev("rev_2", 2)),
     dispose: () => {
       dispose();
@@ -1192,9 +1197,79 @@ describe("P1-N1: the adapters in Chrome", () => {
       const out = { words: words(), remints: t.log.remints, fetched: [...__t.fetched], notice: t.el.querySelector(".dla-notice-t")?.textContent ?? null };
       t.dispose();
       __t.dropLocalFile(r.url);
+      return { ...out, whole: r.log.whole };
+    })()`);
+    // Read whole once: the open the fresh address superseded reads nothing more.
+    assert.deepEqual(s, { words: "Page 1", remints: 1, fetched: ["/long/c1"], notice: null, whole: 1 });
+  });
+
+  test("Compare's diff, its ticket run out as the file moved to pill.link: the diff the fresh address superseded reads nothing more", async () => {
+    h.longGone.add("/long/d1");
+    const s = await page.run(`(async () => {
+      const r = await __t.overRelay("/long/whole");
+      const t = __t.mount("pdf", "/long/d1", { placement: "compare", compareWith: "/long/other", moved: { url: r.url, first: "the view" } });
+      const words = () => (t.el.querySelector(".textLayer")?.textContent ?? "").trim();
+      const end = Date.now() + 15000;
+      while ((words() !== "Page 1" || r.log.whole < 2) && Date.now() < end) await __sleep(50);
+      // Past the host's answer, which the superseded reads wait on.
+      await __sleep(1000);
+      const out = { words: words(), remints: t.log.remints, whole: r.log.whole };
+      t.dispose();
+      __t.dropLocalFile(r.url);
       return out;
     })()`);
-    assert.deepEqual(s, { words: "Page 1", remints: 1, fetched: ["/long/c1"], notice: null });
+    // The view's own read and the diff's: none for what the fresh address superseded.
+    assert.deepEqual(s, { words: "Page 1", remints: 1, whole: 2 });
+  });
+
+  test("a PDF that reads on from a fresh address still says a part it lost, and Try again reads it", async () => {
+    const words = `(window.__p.el.querySelector(".textLayer")?.textContent ?? "").trim()`;
+    const next = `__press(window.__p, "Next page")`;
+    await page.run(`(window.__p = __t.mount("pdf", "/long/l1"), true)`);
+    try {
+      await page.until(`${words} === "Page 1"`);
+      await page.run(next);
+      await page.until(`${words} === "Page 2"`);
+      h.longGone.add("/long/l1");
+      await page.run(next);
+      await page.until(`${words} === "Page 3"`);
+      assert.deepEqual(await page.run(`({ remints: window.__p.log.remints, url: window.__p.url(), lost: !!window.__p.el.querySelector(".dla-lost") })`), { remints: 1, url: "/long/l2", lost: false });
+      // The fresh address refused at once: none is minted again so soon, and the part is lost.
+      h.longGone.add("/long/l2");
+      await page.run(next);
+      await page.until(`!!window.__p.el.querySelector(".dla-lost")`);
+      h.longGone.delete("/long/l2");
+      await page.run(`__press(window.__p, "Try again")`);
+      await page.until(`${words} === "Page 4"`);
+      assert.deepEqual(await page.run(`({ remints: window.__p.log.remints, lost: !!window.__p.el.querySelector(".dla-lost") })`), { remints: 1, lost: false });
+    } finally {
+      await page.run(`(window.__p.dispose(), true)`);
+    }
+  });
+
+  test("a PDF opened again on the same view stays on the page turned to, a note still chosen; another note chosen goes to its page", async () => {
+    const words = `(window.__p.el.querySelector(".textLayer")?.textContent ?? "").trim()`;
+    const next = `__press(window.__p, "Next page")`;
+    await page.run(`(async () => {
+      const note = (n, page_index) => ({ id: "dnt_" + n, number: n, deliverable: "del_t", revision: "rev_1", selector: { kind: "page", page_index }, body: "Note " + n, author: { kind: "hub" }, status: "open", batch_state: "sent", remap_state: "exact", created_at: n, updated_at: n, rev: n, created_rev: n });
+      window.__r = await __t.overRelay("/long/whole");
+      window.__p = __t.mount("pdf", "/long/n1", { notes: [note(1, 2), note(2, 0)], selected: "dnt_1", moved: { url: window.__r.url, first: "the view" } });
+      return true;
+    })()`);
+    try {
+      // Chosen before the file opened: its page first.
+      await page.until(`${words} === "Page 3"`);
+      await page.run(next);
+      await page.until(`${words} === "Page 4"`);
+      h.longGone.add("/long/n1");
+      await page.run(next);
+      await page.until(`${words} === "Page 5"`);
+      assert.equal(await page.run(`window.__p.url() === window.__r.url`), true, "opened again from the relay");
+      await page.run(`(window.__p.setSelected("dnt_2"), true)`);
+      await page.until(`${words} === "Page 1"`);
+    } finally {
+      await page.run(`(window.__p.dispose(), __t.dropLocalFile(window.__r.url), true)`);
+    }
   });
 
   test("a PDF answered 500: never re-minted, the error at once", async () => {

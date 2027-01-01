@@ -141,6 +141,8 @@ import { pdfAdapter } from ${J(resolve(SRC, "deliverables/adapters/PdfAdapter.ts
 import { PdfEngineClient } from ${J(resolve(SRC, "deliverables/pdf/pdfClient.ts"))};
 import { OfficeWasmClient } from ${J(resolve(SRC, "deliverables/office/wasmClient.ts"))};
 import { mayStart } from ${J(resolve(SRC, "shell/swipeBack.ts"))};
+import { holdLocalRange } from ${J(resolve(SRC, "deliverables/localBytes.ts"))};
+import { RelayRangeSource } from ${J(resolve(SRC, "files/relayRange.ts"))};
 import sprite from ${J(`${resolve(SRC, "design/sprite.svg")}?raw`)};
 
 const ME = { kind: "member", member: "mem_1" };
@@ -159,6 +161,10 @@ function mount(o: any) {
   const r = { id: "rev_2", deliverable: "del_pdf", seq: 2, state: "committed", parents: ["rev_1"], actor: AGENT, summary: "Drafted", created_at: 0, byte_size: 1000 };
   const r1 = { id: "rev_1", deliverable: "del_pdf", seq: 1, state: "committed", parents: [], actor: AGENT, summary: "First draft", created_at: 0, byte_size: 900 };
   const log = { saved: [] as any[] };
+  const [url, setUrl] = createSignal("/f/contract.pdf");
+  /** \`gate\`: every save waits to land until \`land()\`. */
+  let land = () => {};
+  const gate = o.gate ? new Promise<void>((r) => (land = r)) : null;
   const saveSink = {
     save: async (blob: Blob, info: any) => {
       const b = new Uint8Array(await blob.arrayBuffer());
@@ -167,7 +173,11 @@ function mount(o: any) {
       log.saved.push({ b64: btoa(s), info });
       // \`hold\`: a save that never lands (a line that dropped), so the journal keeps what was staged.
       if (o.hold) return new Promise<never>(() => {});
-      return { version: "rev_" + (2 + log.saved.length) };
+      const version = "rev_" + (2 + log.saved.length);
+      await gate;
+      // The host takes the save's revision in place, at an address of its own.
+      if (gate) setTimeout(() => (setRev({ ...r, id: version, seq: 2 + log.saved.length, parents: [rev().id] }), setUrl("/f/" + version + ".pdf")), 0);
+      return { version };
     },
   };
   // The records as signals: \`reread()\` is the hub reading them again (new objects, the same ids and addresses).
@@ -191,7 +201,7 @@ function mount(o: any) {
       <DeliverableSurface
         deliverable={dl()}
         revision={rev()}
-        fileUrl="/f/contract.pdf"
+        fileUrl={url()}
         placement={o.placement}
         theme={o.theme}
         me={ME}
@@ -210,7 +220,13 @@ function mount(o: any) {
     ),
     host,
   );
-  return { el, log, reread, setBefore, dispose: () => (dispose(), el.remove()) };
+  /** The same revision at another address: read by range over pill.link from now on. */
+  const toRelay = async () => {
+    const bytes = new Uint8Array(await (await fetch("/f/contract.pdf")).arrayBuffer());
+    const range = new RelayRangeSource(async (from: number, n: number) => ({ bytes: bytes.slice(from, from + n), size: bytes.length }));
+    setUrl(holdLocalRange(range, () => range.close()));
+  };
+  return { el, log, reread, setBefore, toRelay, land: () => land(), url, dispose: () => (dispose(), el.remove()) };
 }
 
 // The app's icons, in the page as main.tsx puts them: the surface's tools and the PDF's own row are drawn, not blank.
@@ -439,6 +455,37 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     assert.equal(i.form_fields.find((f) => f.name === "name")?.value, "Ada Lovelace");
     assert.ok(!Buffer.from(bytes).toString("latin1").includes("SECRET-42"));
     assert.deepEqual(page.said.filter((s) => !/favicon|ResizeObserver/.test(s)), []);
+    await page.run(`window.__m.dispose(); true`);
+  });
+
+  test("staged edits stay drawn when the same revision's address changes, and when their save lands after", async () => {
+    const { page } = h;
+    const readout = `(document.querySelector(".dla-pdf .dla-readout")?.textContent ?? "")`;
+    const at = `({ of: ${readout}.match(/of \\d+/)?.[0] ?? null, notice: document.querySelector(".dla-notice-t")?.textContent ?? null, ink: window.__ink() > 0 })`;
+    await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", gate: true }); true`);
+    await page.until("window.__pageDrawn()");
+    await page.until(`!!document.querySelector(".pdfe-toggle")`);
+    await page.run(`document.querySelector(".pdfe-toggle").click()`);
+    await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+    await page.run(`window.__btn("Add a blank page").click()`);
+    await page.until(`${readout}.includes("of 2")`, 30_000);
+    await page.run(`window.__btn("Previous page").click()`);
+    await page.until(`window.__ink() > 0`);
+    // The address the file is read from moves to pill.link, its save not landed yet.
+    await page.run(`window.__m.toRelay().then(() => true)`);
+    await page.until(`window.__m.url().startsWith("local:range-")`);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true }, "the edited document is still the one drawn");
+    // The save lands, its revision taken in place: the document on screen still turns its pages.
+    await page.until(`window.__m.log.saved.length === 1`);
+    await page.run(`window.__m.land(); true`);
+    await page.until(`window.__m.url() === "/f/rev_3.pdf"`);
+    await page.run(`window.__btn("Next page").click()`);
+    await page.until(`window.__ink() === 0`);
+    await page.run(`window.__btn("Previous page").click()`);
+    await page.until(`window.__ink() > 0`);
+    assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true });
+    assert.equal(SERVED.get("/f/rev_3.pdf") ?? 0, 0, "its own save is never read again");
     await page.run(`window.__m.dispose(); true`);
   });
 

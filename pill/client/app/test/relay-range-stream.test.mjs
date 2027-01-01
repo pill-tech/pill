@@ -947,7 +947,7 @@ test("PdfAdapter opens a range read through pdf.js's range transport, its first 
   assert.match(src, /range: rangeTransport\(p, heldRangeReader\(ranged, ctl\), size, block0\.slice\(\),/);
   assert.match(src, /read: \(begin: number, end: number\) => range\.readRange\(begin, end, ctl\.signal\)/);
   assert.match(src, /heldReads\?\.abort\(\);/, "let go with the document");
-  assert.match(src, /const held = await readHeldPdfBytes\(url, wholeReads\.signal\);\s*if \(held\) return held;/, "Compare and Edit read it whole only then (size-guarded, #40215), let go with the view");
+  assert.match(src, /signal: AbortSignal = wholeReads\.signal\)[\s\S]*?const held = await readHeldPdfBytes\(url, signal\);\s*if \(held\) return held;/, "Compare and Edit read it whole only then (size-guarded, #40215), let go with the view");
   assert.match(src, /onCleanup\(\(\) => wholeReads\.abort\(\)\);/);
 });
 

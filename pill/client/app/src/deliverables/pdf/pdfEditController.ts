@@ -95,8 +95,8 @@ export interface PdfEditHostView {
   go: (page: number) => void;
   /** CSS pixels a point of the page is drawn at now. */
   scale: Accessor<number>;
-  /** The bytes at an address, through `sharedPdfBytes` (only the view's own stream address that ran out is minted again). */
-  readBytes: (url: string) => Promise<Uint8Array>;
+  /** The bytes at an address, through `sharedPdfBytes` (only the view's own stream address that ran out is minted again); `signal`: no longer wanted. */
+  readBytes: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
   /** Draws these bytes in place of the revision's (null: back to the revision's). */
   showBytes: (bytes: Uint8Array | null) => void;
 }
@@ -1424,7 +1424,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     void Promise.all([assertHeldPdfFits(other, stop.signal), assertHeldPdfFits(mine, stop.signal)])
       .then(() => {
         if (stale || disposed) throw new DOMException("Aborted", "AbortError");
-        return Promise.all([view.readBytes(other), view.readBytes(mine)]);
+        return Promise.all([view.readBytes(other, stop.signal), view.readBytes(mine, stop.signal)]);
       })
       // Gone or keyed anew while reading: the engine is never asked for a diff nothing will show.
       .then(([before, after]) => (stale || disposed ? null : engineOf().diff(before, after)))

@@ -900,12 +900,12 @@ describe("Compare read again: wiring", () => {
     assert.equal([...a.matchAll(/sharedPdfBytes\.retain\(/g)].length, 2, "the view retains in two places");
     assert.match(a, /const keep = sharedPdfBytes\.retain\(url\);\s*void sharedPdfBytes\.read\(url, \(\) => Promise\.resolve\(own\)\)/);
     assert.match(a, /release\?\.\(\);/);
-    assert.match(a, /readBytesFor\(url, true\)\.then\(\(shared\) =>\s*openAfterTeardowns\(\(\) => \{[\s\S]*?const buf = shared\.slice\(\);\s*task = p\.getDocument\(\{ data: buf,/);
+    assert.match(a, /readBytesFor\(url, true, superseded\.signal\)\.then\(\(shared\) =>\s*openAfterTeardowns\(\(\) => \{[\s\S]*?const buf = shared\.slice\(\);\s*task = p\.getDocument\(\{ data: buf,/);
     assert.match(a, /getDocument\(\{ data: bytes\.slice\(\),/);
     assert.match(a, /return await sharedPdfBytes\.read\(url, \(\) => fetchWhole\(url\)\);/);
     assert.match(a, /if \(!allowRemint \|\| /, "a remint only for the view's own address");
     assert.match(a, /return sharedPdfBytes\.read\(again, \(\) => fetchWhole\(again\)\);/);
-    assert.match(a, /readBytes: \(url\) => readBytesFor\(url, url === untrack\(fileUrl\)\),/, "Compare's other side is never minted again");
+    assert.match(a, /readBytes: \(url, signal\) => readBytesFor\(url, url === untrack\(fileUrl\), signal\),/, "Compare's other side is never minted again");
     assert.doesNotMatch(a, /readWhole\(/);
     // pdf.js refuses a document on its shared worker port while a task is torn down: every teardown is tracked, and
     // every document waits for them.
@@ -945,7 +945,7 @@ describe("Compare read again: wiring", () => {
     assert.match(a, /return r\.open\(\)\.then\(\(src\) =>\s*openAfterTeardowns\(\(progressed\) => \{\s*if \(!live \|\| r\.aborted\) return null;/);
     // Compare's side, and an address whose whole bytes are held, open from the shared bytes: one GET of each address.
     // A Compare side recorded as larger than the engine opens is read by range instead, never whole.
-    assert.match(a, /if \(\(untrack\(\(\) => props\.placement\) === "compare" && !isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) \|\| sharedPdfBytes\.has\(url\)\) \{\s*return readBytesFor\(url, true\)/);
+    assert.match(a, /if \(\(untrack\(\(\) => props\.placement\) === "compare" && !isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) \|\| sharedPdfBytes\.has\(url\)\) \{\s*return readBytesFor\(url, true, superseded\.signal\)/);
   });
 });
 
@@ -1881,10 +1881,10 @@ describe("#39958 PDF Edit and Compare over a pill.link relay (local:range-N)", (
   test("PdfAdapter's readBytesFor reads what is held here through readHeldPdfBytes, never readAll of its own", () => {
     const a = code("adapters/PdfAdapter.tsx");
     assert.match(a, /import \{ createPdfEditController, isOversizedPdfRevision, readHeldPdfBytes, sharedPdfBytes \} from "\.\.\/pdf\/pdfEditController";/);
-    const start = a.indexOf("const readBytesFor = async (url: string, allowRemint: boolean)");
+    const start = a.indexOf("const readBytesFor = async (url: string, allowRemint: boolean, signal: AbortSignal = wholeReads.signal)");
     assert.ok(start > 0, "readBytesFor is there");
     const body = a.slice(start, a.indexOf("\n  };", start));
-    assert.match(body, /const held = await readHeldPdfBytes\(url, wholeReads\.signal\);\s*if \(held\) return held;/);
+    assert.match(body, /const held = await readHeldPdfBytes\(url, signal\);\s*if \(held\) return held;/);
     assert.ok(body.indexOf("readHeldPdfBytes(") < body.indexOf("sharedPdfBytes.read("), "what is held here comes before any GET");
     assert.doesNotMatch(body, /readAll\(|localFileOf\(|localRangeOf\(/, "no whole read of its own");
     // The view still opens a large relay PDF by range (`probe` and its parts), never through the size guard.
@@ -2349,10 +2349,10 @@ describe("#39958 PDF Edit and Compare over a pill.link relay (local:range-N)", (
     assert.match(c, /compareWith\?: \{ revision\?: \{ byte_size\?: number \| null \} \| null; fileUrl: string \} \| null;/);
     assert.match(c, /if \(!live && !isReadablePdfUrl\(url\)\) return void setNotice\("This file's address can't be opened"\);\s*(\/\/[^\n]*\n\s*)*if \(!live && isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) return void setNotice\(PDF_SESSION_WORDS\.tooLarge\);\s*setPhase\("opening"\);/);
     assert.match(c, /const \[other, mine\] = JSON\.parse\(key\) as \[string, string\];\s*(\/\/[^\n]*\n\s*)*if \(isOversizedPdfRevision\(untrack\(\(\) => props\.compareWith\?\.revision\)\) \|\| isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) \{\s*props\.onCompareChanges\?\.\(null\);\s*return;\s*\}\s*const relOther = sharedPdfBytes\.retain\(other\);/);
-    assert.match(c, /void Promise\.all\(\[assertHeldPdfFits\(other, stop\.signal\), assertHeldPdfFits\(mine, stop\.signal\)\]\)\s*\.then\(\(\) => \{\s*if \(stale \|\| disposed\) throw new DOMException\("Aborted", "AbortError"\);\s*return Promise\.all\(\[view\.readBytes\(other\), view\.readBytes\(mine\)\]\);\s*\}\)/);
+    assert.match(c, /void Promise\.all\(\[assertHeldPdfFits\(other, stop\.signal\), assertHeldPdfFits\(mine, stop\.signal\)\]\)\s*\.then\(\(\) => \{\s*if \(stale \|\| disposed\) throw new DOMException\("Aborted", "AbortError"\);\s*return Promise\.all\(\[view\.readBytes\(other, stop\.signal\), view\.readBytes\(mine, stop\.signal\)\]\);\s*\}\)/);
     assert.match(c, /stale = true;\s*relOther\(\);\s*relMine\(\);\s*stop\.abort\(\);/);
     const a = code("adapters/PdfAdapter.tsx");
-    assert.match(a, /if \(\(untrack\(\(\) => props\.placement\) === "compare" && !isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) \|\| sharedPdfBytes\.has\(url\)\) \{\s*return readBytesFor\(url, true\)/);
+    assert.match(a, /if \(\(untrack\(\(\) => props\.placement\) === "compare" && !isOversizedPdfRevision\(untrack\(\(\) => props\.revision\)\)\) \|\| sharedPdfBytes\.has\(url\)\) \{\s*return readBytesFor\(url, true, superseded\.signal\)/);
   });
 });
 
