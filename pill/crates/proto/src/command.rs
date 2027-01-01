@@ -646,7 +646,7 @@ pub struct ProjectSetCheckInLedger {
     /// Till answered; whole list, `[]` clears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_asks: Option<Vec<CheckInPendingAskInput>>,
-    /// By `key`; `[]` clears (declined: member only). `applied`: fixed;
+    /// Upserted by `key`; `[]` clears (declined: member only). `applied`: fixed;
     /// `proposed`: owner ask waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efficiency_marks: Option<Vec<CheckInEfficiencyMarkInput>>,
@@ -666,7 +666,7 @@ pub struct CheckInEfficiencyMarkInput {
     /// `[a-z0-9._/-]`, <=48.
     pub key: String,
     pub status: CheckInEfficiencyStatus,
-    /// <=120 chars.
+    /// <=120.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
     #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
@@ -683,9 +683,9 @@ pub struct CheckInEfficiencyMarkInput {
 #[schemars(inline)]
 pub struct CheckInHoldInput {
     pub item: ItemId,
-    /// Named why, not caution; <=240 chars.
+    /// Named why, not caution; <=240.
     pub reason: String,
-    /// What releases it once true; <=240 chars.
+    /// What releases it once true; <=240.
     pub recheck_condition: String,
     /// Its close ends the hold; left out on renewal: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -704,7 +704,7 @@ pub struct CheckInHoldInput {
 #[schemars(inline)]
 pub struct CheckInPendingAskInput {
     pub ask: AskId,
-    /// <=160 chars.
+    /// <=160.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
     #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
@@ -871,6 +871,7 @@ pub struct ItemDecideOverlap {
 /// How the hub runs a project's check-ins and dispatch: only the fields
 /// named change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectSetCheckInPolicy {
     /// Left out by a thread: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8640,7 +8641,7 @@ commands! {
     "project.archive" => ProjectArchive(OnProject), Anyone, None, "Archive a project. Check impact first with `lifecycle_preflight`. Confirm via `ask_raise` before archiving existing records (even if told \"go\"); skip only for a throwaway you just created.";
     "project.set_target" => ProjectSetTarget(ProjectSetTarget), Member, None, "Set where a project's threads run (`sandbox:<provider>`; `sandbox:auto` or `sandbox:<provider>,<provider>,...` for sandboxes tried in order; `vm:<node>` or `node:<node>`), unless a thread names its own; or none, for where the workspace's new runs start. A node is named only where its place reaches the project.";
     "project.set_vm_network" => ProjectSetVmNetwork(ProjectSetVmNetwork), Member, None, "Set how a project's threads' Isolated VMs reach the network (`on`, `lan`, `tailnet`), unless a thread names its own; or none, for the node's default. It only narrows the node's default.";
-    "project.set_check_in_ledger" => ProjectSetCheckInLedger(ProjectSetCheckInLedger), Anyone, None, "What Hive carries between check-ins: holds, commitments, asks, efficiency marks; long text cut, stale holds skipped. The member or its Hive.";
+    "project.set_check_in_ledger" => ProjectSetCheckInLedger(ProjectSetCheckInLedger), Anyone, None, "What Hive carries between check-ins: holds, commitments, `pending_asks`, efficiency marks; long text cut, stale holds skipped. The member or its Hive.";
     "project.set_check_in_policy" => ProjectSetCheckInPolicy(ProjectSetCheckInPolicy), Anyone, None, "Set a project's check-in policy: lane WIP limits (new starts only; claims already over one stay until they end or are reclaimed), nudge and reclaim timers, stale-item days (0 turns a timer off), micro check-ins, stale-work pushes, path-exempt roles. Only the fields named change. The member or its Hive.";
     "project.set_notifications" => ProjectSetNotifications(crate::notifications::ProjectSetNotifications), Member, None, "Set whether a project notifies the member (`can_notify`, *Can notify you*) and whether its agents may ping him with `notify_user` (`agent_pings_enabled`). Only the fields named change. A thread's call is asked of the member, and his alone to answer.";
     "card.set_public_links" => CardSetPublicLinks(crate::cards::CardSetPublicLinks), Member, None, "Turn a project's (or, with no `project`, the member's own Assistant's) blanket approval for public pill.link card shares on or off: on, its agents make a card a public link without asking each time. A thread's call applies at once on the member's direct word; else, or from an Isolated VM, he is asked, his alone to answer.";
@@ -9443,6 +9444,74 @@ mod tests {
         assert_eq!(a.pending_asks.unwrap()[0].note, "");
         assert_eq!(a.efficiency_marks, Some(Vec::new()), "`[]` kept: it clears");
         assert!(a.commitments.is_none(), "left out stays left out");
+    }
+
+    /// `project.set_check_in_policy` refuses a key it does not know, naming
+    /// the ones it does (a misnamed field would be dropped, and the rest of
+    /// the call kept as if whole); every key it knows, `null` and its
+    /// clearing value among them, still reads and is written back the same.
+    #[test]
+    fn check_in_policy_refuses_unknown_keys() {
+        let project = "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let role = "rol_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let read = |args: Value| command("project.set_check_in_policy", args);
+        let every = serde_json::json!({
+            "project": project,
+            "lane_limits": { "hot": 1 },
+            "nudge_idle_mins": 30,
+            "reclaim_idle_mins": 120,
+            "reclaim_after_check_ins": 3,
+            "stale_item_days": 14,
+            "micro_check_ins": false,
+            "failed_reclaim_mins": 10,
+            "reactive_stale_work": false,
+            "path_conflict_exempt_roles": [role],
+            "event_coalesce_secs": 60,
+            "route_item_events_to_owner": false,
+            "stale_work_idle_wakes": "all",
+            "empty_micro_backoff_mins": 20,
+        });
+        let keys: Vec<&String> = every.as_object().unwrap().keys().collect();
+
+        // The schema names these keys and no other: one added to the
+        // command is added here too.
+        let spec = registry().into_iter().find(|spec| spec.name == "project.set_check_in_policy").expect("the command");
+        let (mut named, mut wanted): (Vec<&String>, Vec<&String>) = (spec.args["properties"].as_object().unwrap().keys().collect(), keys.clone());
+        named.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(named, wanted);
+        assert_eq!(spec.args["additionalProperties"], false, "{}", spec.args);
+
+        for (args, unknown) in [
+            (serde_json::json!({ "lanes": { "hot": 1 } }), "lanes"),
+            (serde_json::json!({ "project": project, "nudge_idle_mins": 30, "reclaim_mins": 60 }), "reclaim_mins"),
+            (serde_json::json!({ "max_dispatch_per_tick": 16 }), "max_dispatch_per_tick"),
+            (serde_json::json!({ "commitments": null }), "commitments"),
+        ] {
+            let direct = serde_json::from_value::<ProjectSetCheckInPolicy>(args.clone()).expect_err(unknown).to_string();
+            for error in [read(args).expect_err(unknown).to_string(), direct] {
+                assert!(error.contains(&format!("unknown field `{unknown}`")), "{error}");
+                for key in &keys {
+                    assert!(error.contains(&format!("`{key}`")), "{key} named: {error}");
+                }
+            }
+        }
+
+        let taken = |args: &Value| match read(args.clone()) {
+            Ok(Command::ProjectSetCheckInPolicy(a)) => a,
+            other => panic!("{args}: {other:?}"),
+        };
+        // Each key set, all together and alone, is written back as sent.
+        assert_eq!(serde_json::to_value(taken(&every)).unwrap(), every);
+        for (key, value) in every.as_object().unwrap() {
+            let alone = serde_json::json!({ key.as_str(): value });
+            assert_eq!(serde_json::to_value(taken(&alone)).unwrap(), alone, "{key}");
+            let null = serde_json::json!({ key.as_str(): null });
+            assert_eq!(taken(&null), ProjectSetCheckInPolicy::default(), "{key}: `null` is left out");
+        }
+        let cleared = serde_json::json!({ "lane_limits": {}, "nudge_idle_mins": 0, "micro_check_ins": false, "path_conflict_exempt_roles": [] });
+        assert_eq!(serde_json::to_value(taken(&cleared)).unwrap(), cleared, "a clearing value is kept: it names its field");
+        assert_eq!(taken(&serde_json::json!({})), ProjectSetCheckInPolicy::default(), "left to the record to refuse");
     }
 
     /// A ledger row sent back as it was read is taken: what the hub alone

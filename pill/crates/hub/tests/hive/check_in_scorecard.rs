@@ -220,6 +220,24 @@ async fn a_hive_reads_its_check_in_state_and_keeps_its_ledger_within_its_compart
     let state = read(&mut hive, "project.check_in_state", json!({})).unwrap();
     assert_eq!(state["ledger"]["pending_asks"][0]["ask"], ours.as_str(), "{state}");
 
+    // The policy's keys the same way: an unknown one refused, naming the
+    // ones it has, even beside one it knows; a call naming none refused; a
+    // sealed project's is no project at all, whatever the call names.
+    let launch_id = ProjectId::parse(&launch).unwrap();
+    let policy = policy_of(&hub, &launch_id).await;
+    for args in [json!({ "lanes": { "print": 1 } }), json!({ "nudge_idle_mins": 30, "lanes": { "print": 1 } })] {
+        let unknown = hive.cmd("project.set_check_in_policy", args).expect_err("an unknown key");
+        assert!(unknown.to_string().contains("lanes") && unknown.to_string().contains("lane_limits"), "{unknown}");
+    }
+    let nothing = hive.cmd("project.set_check_in_policy", json!({})).expect_err("a call naming no field");
+    assert_eq!(nothing["rejected"]["why"], "invalid", "{nothing}");
+    assert!(nothing.to_string().contains("empty_micro_backoff_mins"), "{nothing}");
+    for args in [json!({ "project": sealed_project }), json!({ "project": sealed_project, "nudge_idle_mins": 30 })] {
+        let walled = hive.cmd("project.set_check_in_policy", args).expect_err("a sealed project's policy");
+        assert_eq!(walled["rejected"]["why"], "not_found", "{walled}");
+    }
+    assert_eq!(policy_of(&hub, &launch_id).await, policy, "left as it was");
+
     // Let go of in the ledger and handed on with a note, the item is noted,
     // not placeable: counted apart, said on the ready line, and left out of
     // a page of the placeable ones alone.
@@ -459,6 +477,12 @@ async fn ledger_of(hub: &Hub, project: &ProjectId) -> CheckInLedger {
     hub.record.read(move |store| Ok(store.find::<Project>(id.as_str())?.expect("the project").check_in_ledger)).await.unwrap()
 }
 
+/// The project's check-in policy as the record keeps it.
+async fn policy_of(hub: &Hub, project: &ProjectId) -> CheckInPolicy {
+    let id = project.clone();
+    hub.record.read(move |store| Ok(store.find::<Project>(id.as_str())?.expect("the project").check_in_policy)).await.unwrap()
+}
+
 /// The next turn the hub hands the node, for a project check-in.
 async fn check_in_turn(hub: &Hub, node: &mut StandIn) -> StartTurn {
     loop {
@@ -544,12 +568,22 @@ async fn a_check_in_turn_is_scored_with_the_calls_it_made_as_it_ends() {
     let after = ledger_of(&hub, &project_id).await;
     assert_eq!((after.pending_asks.len(), after.pending_asks[0].ask.as_str()), (1, ask.as_str()), "{after:?}");
     assert_eq!(after.commitments, before.commitments, "kept");
+    // The policy's tool the same: an unknown key, beside a known one too,
+    // and a call naming no field change nothing.
+    let policy = policy_of(&hub, &project_id).await;
+    let unknown = tool_refused(&mut node, "c7", &check_in, "project_set_check_in_policy", json!({ "nudge_idle_mins": 30, "reclaim_mins": 60 })).await;
+    assert!(unknown.contains("reclaim_mins") && unknown.contains("reclaim_idle_mins"), "{unknown}");
+    let nothing = tool_refused(&mut node, "c8", &check_in, "project_set_check_in_policy", json!({})).await;
+    assert!(nothing.contains("name at least one field of the policy to set") && nothing.contains("empty_micro_backoff_mins"), "{nothing}");
+    assert_eq!(policy_of(&hub, &project_id).await, policy, "left as it was");
+    tool(&mut node, "c9", &check_in, "project_set_check_in_policy", json!({ "nudge_idle_mins": 30, "idempotency_key": "nudge-sooner" })).await;
+    assert_eq!(policy_of(&hub, &project_id).await, CheckInPolicy { nudge_idle_mins: Some(30), ..policy });
     node.send(&NodeFrame::Entry(mark_piece(&check_in, 2, ended(TurnOutcome::Completed)))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &check_in, 2)).await;
 
     let cards = scorecards(&hub, &project_id, 1).await;
     let card = &cards[0];
-    assert_eq!((&card.thread, card.tool_calls, card.read_calls, card.outcome.as_str()), (&check_in, 6, 2, "completed"), "{card:?}");
+    assert_eq!((&card.thread, card.tool_calls, card.read_calls, card.outcome.as_str()), (&check_in, 9, 2, "completed"), "{card:?}");
     assert_eq!((card.free_slots_before, card.free_slots_after), (0, 0), "{card:?}");
 
     // The next check-in fails: scored as failed, with no calls.
@@ -797,4 +831,18 @@ async fn a_worker_reads_its_projects_check_in_state_but_never_writes_its_ledger(
         hub.record.read(move |store| Ok(store.find::<Project>(launch.as_str())?.unwrap().check_in_ledger.commitments)).await.unwrap()
     };
     assert!(kept.is_empty(), "nothing refused was kept: {kept:?}");
+}
+
+/// The Hive's two check-in writes say in their schemas that no other key is
+/// taken, within what each may cost to send.
+#[test]
+fn the_ledger_and_policy_tools_refuse_unknown_keys_within_their_budget() {
+    let all: Vec<_> = pill_hub::tools::offered(None).into_iter().map(|(tool, _)| tool).collect();
+    for (name, most) in [("project_set_check_in_ledger", 2_048), ("project_set_check_in_policy", 2_624)] {
+        let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("no tool {name}"));
+        assert_eq!(tool.input["additionalProperties"], false, "{name}: {}", tool.input);
+        let sent = serde_json::to_vec(&json!({ "name": tool.name, "description": tool.description, "input": tool.input })).unwrap().len();
+        eprintln!("CHECK-IN-WRITE {name}: {sent} B");
+        assert!(sent <= most, "{name}: {sent} B over {most}");
+    }
 }

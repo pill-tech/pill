@@ -1118,8 +1118,13 @@ fn a_stored_policy_with_the_retired_dispatch_cap_reads_and_drops_it() {
     assert_eq!(read.check_in_policy.nudge_idle_mins, Some(30));
     let rewritten = serde_json::to_value(&read).unwrap();
     assert_eq!(rewritten["check_in_policy"], json!({ "nudge_idle_mins": 30 }), "dropped on the next write");
-    // A caller still sending it alone names no field of the policy.
-    assert!(matches!(policy(&mut w, World::agent(&hive), json!({ "max_dispatch_per_tick": 16 })), Err(Rejected::Invalid { .. })));
+    // A caller still sending it is refused as it is read, alone or beside
+    // a field the policy has; one naming no field is refused by the record.
+    for args in [json!({ "max_dispatch_per_tick": 16 }), json!({ "max_dispatch_per_tick": 16, "nudge_idle_mins": 30 })] {
+        let why = serde_json::from_value::<Command>(json!({ "name": "project.set_check_in_policy", "args": args })).expect_err("a retired key").to_string();
+        assert!(why.contains("unknown field `max_dispatch_per_tick`"), "{why}");
+    }
+    assert!(matches!(policy(&mut w, World::agent(&hive), json!({})), Err(Rejected::Invalid { .. })));
 }
 
 // ------------------------------------------------------------ fix round

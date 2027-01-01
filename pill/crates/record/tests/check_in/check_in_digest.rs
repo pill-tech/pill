@@ -4061,6 +4061,104 @@ fn a_ledger_call_naming_no_field_is_refused_after_who_may_keep_it() {
     assert!(project_row(&w, &project).check_in_ledger.efficiency_marks.is_empty());
 }
 
+/// A policy call naming no field would change nothing: refused, naming
+/// every field it could name, with nothing recorded. Who may set the
+/// policy, and which projects a caller is kept from, are settled first, so
+/// each is refused just as it would be with a field named. A clearing
+/// value (`0`, `false`, `{}`, `[]`) names its field.
+#[test]
+fn a_policy_call_naming_no_field_is_refused_after_who_may_set_it() {
+    let mut w = World::new();
+    let (project, hive, _, workhorse) = launch(&mut w);
+    let empty = |project: Option<&ProjectId>| ProjectSetCheckInPolicy { project: project.cloned(), ..Default::default() };
+    let naming = |project: Option<&ProjectId>| ProjectSetCheckInPolicy { nudge_idle_mins: Some(30), ..empty(project) };
+    let sets = |w: &World| w.store.events_of_kinds(&RowRef::new(RowKind::Project, project.as_str()), &[EventKind::ProjectCheckInPolicySet]).unwrap().len();
+
+    // Every field, each at a value that clears it or turns it off.
+    let fields: Vec<(&str, ProjectSetCheckInPolicy)> = vec![
+        ("lane_limits", ProjectSetCheckInPolicy { lane_limits: Some(Default::default()), ..Default::default() }),
+        ("nudge_idle_mins", ProjectSetCheckInPolicy { nudge_idle_mins: Some(0), ..Default::default() }),
+        ("reclaim_idle_mins", ProjectSetCheckInPolicy { reclaim_idle_mins: Some(0), ..Default::default() }),
+        ("reclaim_after_check_ins", ProjectSetCheckInPolicy { reclaim_after_check_ins: Some(0), ..Default::default() }),
+        ("stale_item_days", ProjectSetCheckInPolicy { stale_item_days: Some(0), ..Default::default() }),
+        ("micro_check_ins", ProjectSetCheckInPolicy { micro_check_ins: Some(false), ..Default::default() }),
+        ("failed_reclaim_mins", ProjectSetCheckInPolicy { failed_reclaim_mins: Some(0), ..Default::default() }),
+        ("reactive_stale_work", ProjectSetCheckInPolicy { reactive_stale_work: Some(false), ..Default::default() }),
+        ("path_conflict_exempt_roles", ProjectSetCheckInPolicy { path_conflict_exempt_roles: Some(Vec::new()), ..Default::default() }),
+        ("event_coalesce_secs", ProjectSetCheckInPolicy { event_coalesce_secs: Some(0), ..Default::default() }),
+        ("route_item_events_to_owner", ProjectSetCheckInPolicy { route_item_events_to_owner: Some(false), ..Default::default() }),
+        ("stale_work_idle_wakes", ProjectSetCheckInPolicy { stale_work_idle_wakes: Some(Default::default()), ..Default::default() }),
+        ("empty_micro_backoff_mins", ProjectSetCheckInPolicy { empty_micro_backoff_mins: Some(0), ..Default::default() }),
+    ];
+
+    let was = project_row(&w, &project).check_in_policy;
+    for (who, named) in [(World::agent(&hive), None), (World::agent(&hive), Some(&project)), (w.member(), Some(&project))] {
+        let (rev, set) = (w.store.revision(), sets(&w));
+        let refused = w.refused(who, Command::ProjectSetCheckInPolicy(empty(named)));
+        let Rejected::Invalid { reason } = &refused else { panic!("{refused:?}") };
+        assert!(reason.starts_with("name at least one field of the policy to set"), "{reason}");
+        for (field, _) in &fields {
+            assert!(reason.contains(&format!("`{field}`")), "{field} named: {reason}");
+        }
+        assert_eq!(w.store.revision(), rev, "nothing recorded");
+        assert_eq!(sets(&w), set, "no policy event");
+    }
+    assert_eq!(project_row(&w, &project).check_in_policy, was, "the policy as it was");
+
+    // Refused as a call naming a field would be: a worker, another
+    // project's Hive, an outsider to a sealed project, a straddler, a
+    // project that is not.
+    let worker = w.thread_in(&project, &workhorse, "A worker");
+    let other = w.project("Autumn launch");
+    let other_hive = w.hive(&other);
+    let vault = w.project("Client A");
+    let compartment: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A's".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(compartment) }));
+    let vault_hive = w.hive(&vault);
+    // A straddler: this project's Hive role, under a sealed project's thread.
+    let vault_talk = w.thread(Some(&vault), "Clause review");
+    let straddler: ThreadId = made(
+        &w.hub(Command::ThreadCreate(ThreadCreate {
+            role: Some(w.project_role(&project, ProjectRole::Hive)),
+            origin: Some(ThreadOrigin::Hub { why: "a handoff".into(), hidden: false, scope: None }),
+            parent: Some(ThreadParent { thread: vault_talk, parent_as: ParentAs::Helper }),
+            ..new_thread(Some(&project), "Spring launch Hive, from Client A")
+        }))
+        .unwrap(),
+    );
+    let ghost: ProjectId = "prj_01JD0000000000000000000000".parse().unwrap();
+    for (who, named, what) in [
+        (World::agent(&worker), None, "a worker of the project"),
+        (World::agent(&worker), Some(&project), "a worker naming the project"),
+        (World::agent(&other_hive), Some(&project), "another project's Hive"),
+        (World::agent(&other_hive), Some(&vault), "an outsider to a sealed project"),
+        (World::agent(&vault_hive), Some(&project), "a sealed project's Hive naming another"),
+        (World::agent(&straddler), None, "a straddler"),
+        (World::agent(&straddler), Some(&project), "a straddler naming the project"),
+        (World::agent(&hive), Some(&ghost), "a project that is not"),
+        (w.member(), Some(&ghost), "the member naming a project that is not"),
+    ] {
+        let rev = w.store.revision();
+        let nothing = w.refused(who.clone(), Command::ProjectSetCheckInPolicy(empty(named)));
+        let named_field = w.refused(who, Command::ProjectSetCheckInPolicy(naming(named)));
+        assert!(matches!(nothing, Rejected::NotAllowed { .. } | Rejected::NotFound { .. }), "{what}: {nothing:?}");
+        assert_eq!(nothing, named_field, "{what}: refused alike");
+        assert_eq!(w.store.revision(), rev, "{what}: nothing recorded");
+    }
+
+    // Each field alone is a call, whatever its value, by the Hive and the
+    // member, and says which field it set.
+    for (field, call) in fields {
+        for (who, project) in [(World::agent(&hive), None), (w.member(), Some(&project))] {
+            let set = sets(&w);
+            w.ok(who, Command::ProjectSetCheckInPolicy(ProjectSetCheckInPolicy { project: project.cloned(), ..call.clone() }));
+            assert_eq!(sets(&w), set + 1, "{field}: a policy event");
+        }
+        let events = w.store.events_of_kinds(&RowRef::new(RowKind::Project, project.as_str()), &[EventKind::ProjectCheckInPolicySet]).unwrap();
+        assert!(events.iter().any(|event| event.detail["changed"] == serde_json::json!([field])), "{field}: {events:?}");
+    }
+}
+
 // ------------------------------------------------------- asks to refresh
 
 /// The asks the digest names as due a refresh now, its row and its words

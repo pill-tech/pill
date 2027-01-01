@@ -651,7 +651,7 @@ pub(crate) const HIVE_SEAT_RULE: &str = "Your part: this project's Hive and mana
 /// Where the Hive keeps what it held and why between check-ins: said
 /// beside its seat rule (which names no tool, so `fit` never cuts it)
 /// whenever it may call the ledger, listed or not (`fit_reachable`).
-pub(crate) const HIVE_LEDGER_RULE: &str = "Holds, commitments, asks: `project_set_check_in_ledger`. Batch: `item_batch`. Limits/timers: `project_set_check_in_policy`.";
+pub(crate) const HIVE_LEDGER_RULE: &str = "Holds, commitments, `pending_asks`: `project_set_check_in_ledger`. Batch: `item_batch`. Limits/timers: `project_set_check_in_policy`.";
 
 /// What a thread doing focused work in a role is told of its part: an
 /// owner fork it meets is a `choice` ask (AB-3A).
@@ -2779,6 +2779,10 @@ fn owner_asks_text(channel: &str) -> String {
 /// header the node puts around every opening are counted
 /// ([`OPENING_FRAME_CHARS`], [`paid`]), so each ceiling rises by exactly
 /// those 343, keeping the headroom it had. No prompt changes for it.
+///
+/// Ledger wording (itm_01MA5RDQ2WCWF00G9EX4YFGKXF): [`HIVE_LEDGER_RULE`]
+/// names the ledger's `pending_asks` field, not "asks" (+10, the Hive's
+/// alone). No ceiling moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)];
 
@@ -2956,7 +2960,7 @@ pub(crate) mod tests {
         "reads_only", "chart", "table", "html-view", "pill-attached", "rules", "playbooks/", "kind: way", "origin", "collection: routines", "scope: workspace", "id", "choice",
         "[id: ...]", "reply_to", "choices", "message_ids", "collection: connections", "context", "[name](path)", "![name](path)", "use_when",
         "read_only: true", "blocking: false", "claim_item", "project: \"all\"", "project", "parent: {thread, as: \"helper\"}", "model",
-        "holder: member", "claim: {}", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend", "ttl_secs", "max_events",
+        "holder: member", "claim: {}", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend", "ttl_secs", "max_events", "pending_asks",
     ];
 
     /// Every tool offered: what a thread of work with the full list is.
@@ -3141,6 +3145,18 @@ pub(crate) mod tests {
         assert!(project_brief_text(&[], &[], Seat::Hive, &hive).contains(&ledger), "the Hive's brief says the ledger rule");
         let worker = Exposed::held(catalog(), &AssistantCaller::Worker { drafts_outward: false });
         assert!(!project_brief_text(&[], &[], Seat::Worker, &worker).contains("project_set_check_in_ledger"), "a worker's brief never says it");
+    }
+
+    /// The Hive is told the ledger's ask field by its own name: a key the
+    /// ledger does not know is refused, so "asks" alone cost it a call.
+    #[test]
+    fn the_hive_ledger_rule_names_the_pending_asks_field() {
+        assert!(HIVE_LEDGER_RULE.starts_with("Holds, commitments, `pending_asks`: `project_set_check_in_ledger`."), "{HIVE_LEDGER_RULE}");
+        let ledger = crate::tools::offered(None).into_iter().map(|(tool, _)| tool).find(|tool| tool.name == "project_set_check_in_ledger").expect("the ledger's tool");
+        assert!(ledger.input["properties"].get("pending_asks").is_some(), "the field it names: {}", ledger.input);
+        let hive = Exposed::held(catalog(), &AssistantCaller::Hive);
+        assert_eq!(fit_reachable(HIVE_LEDGER_RULE, &hive), HIVE_LEDGER_RULE, "said whole to the Hive");
+        assert!(project_brief_text(&[], &[], Seat::Hive, &hive).contains(HIVE_LEDGER_RULE));
     }
 
     /// Every seat is told its own part in informing the other projects it

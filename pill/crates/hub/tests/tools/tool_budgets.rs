@@ -703,8 +703,9 @@ mod budget {
         // Hive check-in coalescing (#51636 Wave B, 2026-12-24, Home Sandbox
         // Heavy 2): the window between event check-ins, owner routing, which
         // stale work wakes idle threads, and the pause after empty ones, a
-        // line each. The Hive's alone and never core. Was under 2 KB.
-        ("project_set_check_in_policy", 2624), // 2571
+        // line each. The Hive's alone and never core. Was under 2 KB. Then
+        // `additionalProperties: false`: an unknown key is refused.
+        ("project_set_check_in_policy", 2624), // 2600
         // Cloud Sandboxes capacity limits (#73311, itm_01MAKDJZM0GTH0KSJ7ER5YV92Y):
         // `max_sandboxes` and `max_threads` alongside main's per-provider
         // sizing fields (`max_size`, `max_vcpu`, `max_ram_gb`); lazy tool,

@@ -296,8 +296,12 @@ pub(crate) fn set_policy(ctx: &mut Ctx, a: &ProjectSetCheckInPolicy) -> R<Output
         policy.path_conflict_exempt_roles = exempt_roles(ctx, &project.id, roles)?;
         changed.push("path_conflict_exempt_roles");
     }
+    // Last, after who may set it: a caller it is not theirs to set is
+    // refused alike whatever it names.
     if changed.is_empty() {
-        return invalid("name at least one field of the policy to set");
+        return invalid(
+            "name at least one field of the policy to set: `lane_limits`, `nudge_idle_mins`, `reclaim_idle_mins`, `reclaim_after_check_ins`, `stale_item_days`, `micro_check_ins`, `failed_reclaim_mins`, `reactive_stale_work`, `path_conflict_exempt_roles`, `event_coalesce_secs`, `route_item_events_to_owner`, `stale_work_idle_wakes`, or `empty_micro_backoff_mins`",
+        );
     }
     project.check_in_policy = policy;
     ctx.put(&mut project)?;
