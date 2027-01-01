@@ -711,13 +711,16 @@ test("Inbox: the guard's measure reads true layout first (moves stopped), calls 
   assert.equal((source("asks/MobileInbox.tsx").match(/<ul class="mbi-l" data-reflow="">/g) ?? []).length, 3, "Asks, Notices and Requests");
 });
 
-test("Windowed: record() measures true layout before the reflow; a whole list moves only when its keys changed", () => {
+test("Windowed: record() measures true layout before the reflow; a whole list moves only when its keys changed, or to hold its focused row", () => {
   const w = source("shell/window.tsx");
   const i = w.indexOf("const measure = () => {");
   const body = w.slice(i, w.indexOf("const soon = ", i));
   assert.ok(body.indexOf("reflow.sample();") < body.indexOf("record()"), "moves stopped before record");
   assert.ok(body.lastIndexOf("reflowNow();") > body.indexOf("record()"), "the reflow after record");
-  assert.match(body, /if \(list && keysReflowed !== props\.keys\) \{\s*reflow\.sample\(\);\s*reflowNow\(\);/);
+  const wholeList = body.slice(body.indexOf("if (!list || whole()) {"), body.indexOf("reflow.sample();", body.indexOf("reflowNow();")));
+  assert.match(wholeList, /if \(!list \|\| \(!focus && keysReflowed === props\.keys\)\) return;\s*reflow\.sample\(\);/, "no row focused: the same keys move nothing");
+  assert.match(wholeList, /const focus = list\?\.getBoundingClientRect\(\)\.height \? focusedRow\(\) : null;\s*if \(!focus \|\| anchor\?\.key !== keyOf\(focus\)\) anchor = null;/, "only the focused row is held, and only while it is laid out");
+  assert.match(wholeList, /reflow\.sample\(\);\s*if \(focus\) \{\s*if \(stale\) resolve\(\);\s*hold\(\);\s*pick\(viewOf\(\)\);\s*\}\s*reflowNow\(\);\s*return;/, "a focused row: held from true layout, then the reflow");
   assert.match(w, /reflow\.commit\(rows, props\.keys\);/, "the whole list's keys: a scroll's window is never a move");
 });
 
