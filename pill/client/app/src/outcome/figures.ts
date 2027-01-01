@@ -166,7 +166,10 @@ export function due(lists: readonly string[], askedAt: ReadonlyMap<string, numbe
 /** Lists read at once: enough to be quick, few enough that what else the screen asks is not kept waiting. */
 export const READS = 4;
 
-/** Reads each of `lists`, in order, `READS` at a time, until `going` says no. One that fails is tried again after the rest, twice at most. */
+/** How often a list that fails is read in all, before it is given up on. */
+export const TRIES = 3;
+
+/** Reads each of `lists`, in order, `READS` at a time, until `going` says no. One that fails is tried again after the rest (`TRIES`). */
 export async function readInOrder(lists: readonly string[], read: (list: string) => Promise<void>, going: () => boolean): Promise<void> {
   const queue = lists.map((list) => ({ list, tries: 0 }));
   const next = async (): Promise<void> => {
@@ -174,7 +177,7 @@ export async function readInOrder(lists: readonly string[], read: (list: string)
       try {
         await read(q.list);
       } catch {
-        if (++q.tries < 3) queue.push(q);
+        if (++q.tries < TRIES) queue.push(q);
       }
     }
   };

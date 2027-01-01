@@ -15,7 +15,8 @@ const solidUrl = pathToFileURL(join(dirname(require.resolve("solid-js/package.js
 const { createRoot, createSignal, flush } = await import(solidUrl);
 
 const clock = (globalThis.__clock = { now: 1_000, every: new Set() });
-globalThis.__line = { link: () => 1, lineReady: () => true, workingSetActive: () => true };
+const [link, setLink] = createSignal(1);
+globalThis.__line = { link, lineReady: () => true, workingSetActive: () => true };
 const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
 globalThis.window = new EventTarget();
 globalThis.document = page;
@@ -35,15 +36,16 @@ const settle = async () => {
   }
 };
 const names = (n) => Array.from({ length: n }, (_, i) => `o${i}`);
-/** The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. */
-async function counting(n, { fails = () => false } = {}) {
-  let asks = [], rev = 0;
+/** The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. `takes`: ms a page takes. */
+async function counting(n, { fails = () => false, takes = 0 } = {}) {
+  let asks = [], rev = 0, at = clock.now;
   const [lists] = createSignal(names(n));
   const [held] = createSignal(new Map());
   let counts;
   const dispose = createRoot((d) => {
     counts = useCounts(lists, held, async (list) => {
       asks.push(list);
+      clock.now += takes;
       if (fails(list)) throw new Error("busy");
       return { rows: [], total: 5, rev: ++rev, hasMore: false };
     });
@@ -51,13 +53,15 @@ async function counting(n, { fails = () => false } = {}) {
   });
   await settle();
   const taken = () => asks.splice(0);
+  const pass = (ms) => void (clock.now = at += ms);
   return {
     first: taken(),
     counts: () => counts(),
-    /** `ms` later, with the clock's own reading if `tick`, or a look back at the window. */
+    /** `ms` after the last of these, with the clock's own reading if `tick`, a new line, or a look back at the window. */
     async after(ms, how = "tick") {
-      clock.now += ms;
+      pass(ms);
       if (how === "tick") for (const f of [...clock.every]) f();
+      else if (how === "line") setLink((n) => n + 1);
       else window.dispatchEvent(new Event("focus"));
       await settle();
       return taken();
@@ -98,14 +102,14 @@ test("a project of many is read a share a minute, every list in its turn, and wh
   c.dispose();
 });
 
-test("on a slow line no list is read again before five minutes, by the clock or on a look back; off it, within the minute", async () => {
+test("on a slow line no list is read again before the fifth minute, by the clock or on a look back; off it, within the minute", async () => {
   L.showLowBandwidth({ mode: "on" });
   try {
     const c = await counting(5);
     assert.deepEqual(c.first, names(5), "the numbers are read all the same");
     for (let i = 0; i < 4; i++) assert.deepEqual(await c.after(60_000), [], `minute ${i + 1}`);
-    assert.deepEqual(await c.after(30_000, "focus"), []);
-    assert.deepEqual(await c.after(30_000), names(5), "the fifth");
+    assert.deepEqual(await c.after(20_000, "focus"), []);
+    assert.deepEqual(await c.after(40_000), names(5), "the fifth");
     assert.deepEqual(await c.after(60_000), []);
     L.showLowBandwidth({ mode: "off" });
     await settle();
@@ -132,3 +136,86 @@ test("a list whose page never came is tried again within the minute, on a slow l
     L.showLowBandwidth(null);
   }
 });
+
+/** `run` with the line taken as a slow one. */
+const slowly = async (run) => {
+  L.showLowBandwidth({ mode: "on" });
+  try {
+    await run();
+  } finally {
+    L.showLowBandwidth(null);
+  }
+};
+
+test("where every page is refused, a minute still tries no more lists than its share, each list in its turn", async () => {
+  let busy = true;
+  const c = await counting(150, { fails: () => busy });
+  assert.equal(c.first.length, 450, "three tries each at first");
+  const seen = new Set();
+  for (let i = 0; i < 3; i++) {
+    const asks = await c.after(60_000);
+    assert.equal(new Set(asks).size, 60, `minute ${i + 1}`);
+    assert.equal(asks.length, 180);
+    for (const l of asks) seen.add(l);
+  }
+  assert.equal(seen.size, 150, "none is left out");
+  busy = false;
+  for (let i = 0; i < 3; i++) await c.after(60_000);
+  assert.equal(c.counts().size, 150, "and every number is in once the hub answers");
+  c.dispose();
+});
+
+test("on a slow line whose pages take a while, every list is still read again by the fifth minute", () =>
+  slowly(async () => {
+    const c = await counting(5, { takes: 2_000 });
+    assert.deepEqual(c.first, names(5));
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 4; i++) assert.deepEqual(await c.after(60_000), [], `minute ${i + 1}`);
+      assert.deepEqual(await c.after(60_000), names(5), "the fifth");
+    }
+    c.dispose();
+  }));
+
+test("on a slow line a known number whose reading again failed is tried again within the minute", () =>
+  slowly(async () => {
+    let busy = false;
+    const c = await counting(3, { fails: (l) => busy && l === "o1" });
+    for (let i = 0; i < 4; i++) await c.after(60_000);
+    busy = true;
+    assert.equal((await c.after(60_000)).filter((l) => l === "o1").length, 3, "three tries");
+    assert.equal(c.counts().get("o1").total, 5, "the last number stands");
+    assert.deepEqual(await c.after(10_000, "focus"), [], "not at once");
+    busy = false;
+    assert.deepEqual(await c.after(50_000), ["o1"]);
+    assert.deepEqual(await c.after(60_000), [], "read: it waits with the others again");
+    c.dispose();
+  }));
+
+test("a line that comes back reads every list again; a slow one only those with no number, or whose time has come", async () => {
+  const well = await counting(5);
+  assert.deepEqual(await well.after(1_000, "line"), names(5));
+  well.dispose();
+  await slowly(async () => {
+    let busy = true;
+    const c = await counting(5, { fails: (l) => busy && l === "o1" });
+    busy = false;
+    assert.deepEqual(await c.after(1_000, "line"), ["o1"], "no number yet");
+    for (let i = 0; i < 4; i++) assert.deepEqual(await c.after(30_000, "line"), [], `line ${i + 1}`);
+    assert.deepEqual(await c.after(160_000, "line"), ["o0", "o2", "o3", "o4", "o1"], "their minutes are out, the longest unread first");
+    c.dispose();
+  });
+});
+
+test("on a slow line that goes while lists are read again, those it took with it are read within the minute", () =>
+  slowly(async () => {
+    let drops = false;
+    const gone = () => (setLink((n) => n + 1), flush(), (drops = false), true);
+    const c = await counting(3, { fails: (l) => drops && l === "o1" && gone() });
+    for (let i = 0; i < 4; i++) await c.after(60_000);
+    drops = true;
+    assert.deepEqual(await c.after(60_000), ["o0", "o1", "o2"], "the one not come to yet is read on the new line");
+    assert.deepEqual(await c.after(10_000, "line"), []);
+    assert.deepEqual(await c.after(50_000), ["o0", "o1"], "its page came too late, or never");
+    assert.deepEqual(await c.after(60_000), []);
+    c.dispose();
+  }));
