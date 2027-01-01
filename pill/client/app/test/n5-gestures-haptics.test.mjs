@@ -737,6 +737,7 @@ test("swipe back wiring (#45371): the shell peeks only for a Back to the phone's
   const keep = source("shell/sidebarScroll.ts");
   assert.match(keep, /new ResizeObserver\(put\)/, "told a moment before it is laid out: put back as it is, before that frame is painted");
   assert.doesNotMatch(keep, /requestAnimationFrame\(/, "never its layout read each frame under a moving pane");
+  assert.match(keep, /const keep = \(\) => \{\s*if \(el && !letGo && showing\?\.visible\) memory\.save\(showing\.key, seenOf\(el\)\);\s*\};/, "never while it is being put back, nor while hidden");
   assert.match(keep, /const capture = \(\) => \{[^}]*if \(!peeking\(\)\) keep\(\);\s*\};/, "a list only peeked at is never kept as where it was left");
   assert.match(keep, /if \(stood !== null && !glimpsed && \(now !== stood \|\| peeked\)\) keep\(\);/, "nor as the peek ends, landed or let go");
   assert.equal(keep.match(/(?<!const )\bkeep\(\)/g).length, 2, "and nothing else keeps it");
