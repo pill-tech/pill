@@ -64,6 +64,10 @@
 //!   printed, it moves nothing. The
 //!   record refuses a second ask too, and one that cannot be read is no
 //!   word that nobody was asked: nothing is raised or written then.
+//!   Nor is one raised of a request a thread had cancelled and Link has not said
+//!   is over, by a look at it alone ([`CalledOff`]): the thread is told that its
+//!   cancel is not confirmed. That is kept across a restart, and goes by the
+//!   request the call named, however little of its print can be read.
 //! - **Its payment is its thread's** ([`Payer`]): another thread that brings
 //!   word of a request tells its ask, and says so on that thread's payment, as
 //!   that thread and by where it stands alone, and is named the payment only
@@ -104,6 +108,7 @@
 //!   owner (`0600`, under umask `077`).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -145,6 +150,13 @@ const RUN_MS: u64 = 30_000;
 /// that keeps its Link account: that one connects again on its own, and Link
 /// can be asked nothing before it does.
 const RESUME_WITHIN: Duration = Duration::from_secs(60);
+/// How long a thread's cancel that Link did not confirm is remembered
+/// ([`CalledOff`]), in ms: longer than Link keeps a request open.
+const CALLED_OFF_FOR: Millis = 24 * 60 * 60 * 1000;
+/// The most of them remembered at once: past that, the oldest is let go.
+const CALLED_OFF_MOST: usize = 512;
+/// Where they are kept, in the hub's folder.
+const CALLED_OFF_FILE: &str = "stripe_link_called_off.json";
 /// The longest nickname a wallet keeps.
 pub const NICKNAME_MOST: usize = 80;
 /// The longest error said of a wallet.
@@ -566,6 +578,13 @@ impl SpendRequest {
         matches!(self.status.as_str(), "pending_approval" | "requires_action")
     }
 
+    /// No status was printed, but the page or the step it is approved on was
+    /// (`--filter-output id,approval_url`): it may wait on the member. One
+    /// printed with neither says nothing of that.
+    fn may_be_on_member(&self) -> bool {
+        !self.status_said && (self.approval_url.is_some() || self.next_action.is_some())
+    }
+
     /// Reads an amount said with no currency in the one its ask is in: a
     /// check that leaves the currency out says the amount in Stripe's units
     /// all the same.
@@ -804,6 +823,74 @@ pub struct SpendWatchRegistry {
     /// them was being carried out, as read there, that their asks could not be
     /// made to keep ([`through_after_no`]): for what comes of that no to say.
     let_through: Mutex<HashMap<String, SpendRequest>>,
+}
+
+/// The requests a thread had cancelled that Link has not said are over, and
+/// since when: a later look that finds one waiting asks nobody to pay it.
+/// Forgotten once Link says it is over, once a thread asks for it anew, or
+/// [`CALLED_OFF_FOR`] after its last cancel. The hub's own note, in a file of
+/// its own ([`CALLED_OFF_FILE`]) and never the record's, so a restart asks for
+/// none of them again. One that cannot be written is remembered in memory.
+pub(crate) struct CalledOff {
+    path: PathBuf,
+    since: Mutex<HashMap<String, Millis>>,
+}
+
+impl CalledOff {
+    pub(crate) fn open(data: &Path) -> Self {
+        let path = data.join(CALLED_OFF_FILE);
+        let read = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(err) => Err(err.to_string()),
+        };
+        let since = read.unwrap_or_else(|err| {
+            eprintln!("pill-hub: the Stripe Link requests cancelled before were not read from {}: {err}", path.display());
+            HashMap::new()
+        });
+        CalledOff { path, since: Mutex::new(since) }
+    }
+
+    /// Whether one cancelled at `since` is remembered yet. One from past `now`
+    /// (the clock was set back) is so no longer than any other.
+    fn fresh(since: Millis, now: Millis) -> bool {
+        now.saturating_sub(since).saturating_abs() < CALLED_OFF_FOR
+    }
+
+    /// Whether a thread's cancel of `id` is still to be confirmed.
+    fn has(&self, id: &str, now: Millis) -> bool {
+        self.since.lock().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|since| Self::fresh(*since, now))
+    }
+
+    /// `id` was cancelled just now, and Link has not said it is over.
+    fn note(&self, id: &str, now: Millis) {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        since.retain(|_, since| Self::fresh(*since, now));
+        while since.len() >= CALLED_OFF_MOST && !since.contains_key(id) {
+            let Some(oldest) = since.iter().min_by_key(|(_, since)| **since).map(|(id, _)| id.clone()) else { break };
+            since.remove(&oldest);
+        }
+        since.insert(id.to_owned(), now);
+        self.write(&since);
+    }
+
+    /// `id` is over, or a thread asks for it anew.
+    fn forget(&self, id: &str) {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        if since.remove(id).is_some() {
+            self.write(&since);
+        }
+    }
+
+    /// Written whole, through a file of its own renamed over the last.
+    fn write(&self, since: &HashMap<String, Millis>) {
+        let tmp = self.path.with_extension("tmp");
+        let bytes = serde_json::to_vec(since).map_err(|err| err.to_string());
+        let written = bytes.and_then(|bytes| std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path)).map_err(|err| err.to_string()));
+        if let Err(err) = written {
+            eprintln!("pill-hub: the Stripe Link requests cancelled were not noted at {}: {err}", self.path.display());
+        }
+    }
 }
 
 impl SpendWatchRegistry {
@@ -1058,7 +1145,8 @@ pub fn registry() -> &'static SpendWatchRegistry {
 /// `pill_hold` when Link's own words are not to be gone by: why its yes is none here (held, taken back, not to be
 /// confirmed, or denied in Inbox), why a request waiting on the
 /// member could not be put to them, or that a cancel was not heard to take
-/// ([`SPEND_CANCEL_UNCONFIRMED`]). A cancel raises no ask. Nothing for any other call, no more than
+/// ([`SPEND_CANCEL_UNCONFIRMED`]). A cancel raises no ask, nor does a
+/// `retrieve` after one that was not heard to take ([`CalledOff`]). Nothing for any other call, no more than
 /// that `pill_hold` for one whose words may be the thread's own
 /// ([`is_links_word`], [`named_hold`]), and nothing when it failed: what follows
 /// never fails the run.
@@ -1082,6 +1170,19 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     let _turn = line.lock().await;
     // An ask raised by a call dropped before its answer is found too.
     way.record.barrier().await;
+    // What a thread had cancelled is not put to the member again for a mere
+    // look at it, though Link still says it waits: only a call that asks for it
+    // anew (`update`, `request-approval`) does that.
+    let called_off = match call {
+        SpendCall::Cancel => true,
+        SpendCall::Retrieve => way.link_called_off.has(&request.id, way.clock.now()),
+        _ => false,
+    };
+    if !called_off || spend_settles(&request.status) == Some(false) {
+        way.link_called_off.forget(&request.id);
+    } else if call == SpendCall::Cancel {
+        way.link_called_off.note(&request.id, way.clock.now());
+    }
     let asked = match asked_about(way, thread, &request.id).await {
         Ok(asked) => asked,
         // It may be asked about already, held or denied: nothing is raised
@@ -1109,6 +1210,10 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         registry().forget(&request.id);
         if request.went_through() {
             extra.insert("pill_hold".into(), json!(DENIED_IN_INBOX));
+        } else if call == SpendCall::Cancel && spend_settles(&request.status) != Some(false) && !over_at_link(way, &ask).await {
+            // The hub's own try, below, says what came of it on their ask alone.
+            // Where that says Link ended it already, there is nothing to confirm.
+            extra.insert("pill_hold".into(), json!(SPEND_CANCEL_UNCONFIRMED));
         }
         if spend_settles(&request.status) == Some(false) {
             let merchant = request.merchant_name.clone();
@@ -1163,9 +1268,9 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // is still said to wait is older than it.
     let answered = asked.answered.as_ref().filter(|_| asked.open.is_none()).map(|(ask, _)| ask.clone());
     let unasked = asked.open.is_none() && answered.is_none();
-    // Nor is one raised of a cancel, whatever it printed: what it was to end is
-    // not asked for.
-    let raises = unasked && call != SpendCall::Cancel;
+    // Nor is one raised of a cancel, or after one, whatever was printed: what it
+    // was to end is not asked for.
+    let raises = unasked && !called_off;
     // What the thread's own call printed of a yes or a cancel is gone by only
     // whole, and so is what an ask is to be raised from: else the hub looks
     // for itself, and until it could, nothing is told to anyone.
@@ -1181,6 +1286,11 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // What waits, told short, may still be news to its ask (an `update`'s other
     // amount), and with nobody following it no later look would bring that.
     let short = short || (open.is_some() && kept.is_none() && request.partly_waits());
+    // Printed with the page to approve it on and no status, it may wait on the
+    // member, and nobody was asked. So may one put to them by this very call,
+    // however little of it was printed.
+    let hinted = unasked && !request.status_said && (call == SpendCall::RequestApproval || request.may_be_on_member());
+    let short = short || hinted;
     if short || late || unproven {
         match look(way, profile, planned, node, &request.id).await {
             Ok(seen) => (request, looked) = (seen, true),
@@ -1189,7 +1299,12 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
                 unseen = true;
             }
         }
+        if spend_settles(&request.status) == Some(false) {
+            way.link_called_off.forget(&request.id);
+        }
     }
+    // It waits on the member, or may: nobody could say where it stands.
+    let may_wait = request.on_member() || (hinted && !request.status_said);
     // The card and merchant known of it before, for its payment as `whose`:
     // never another thread's.
     let known = |whose: &ThreadId| kept.as_ref().filter(|w| w.payer.thread == *whose).map(|w| (w.card_label.clone(), w.merchant.clone())).unwrap_or_default();
@@ -1235,7 +1350,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         }
         // One waiting on the member that they could not be asked about is
         // never left unsaid.
-        None => (None, None, if yes { request.unknown() } else { (raises && request.on_member()).then(|| request.unknown().unwrap_or(NOT_ASKED)) }),
+        None => (None, None, if yes { request.unknown() } else { (raises && may_wait).then(|| request.unknown().unwrap_or(NOT_ASKED)) }),
     };
     if let Some(ask) = &ask {
         extra.insert("pill_ask_id".into(), json!(ask));
@@ -1244,16 +1359,16 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     if let (Some(Told::Denied), Some(ask), true) = (told, &ask, request.went_through()) {
         through_after_no(way, ask, &request.id, &request).await;
     }
-    // A cancel Link was not heard to take, with no ask open to say what comes of
-    // it: the thread is told, or it would take the payment for cancelled and make
-    // another. It is no yes held, so its payment and its follow go on by `hold`.
-    let uncancelled = call == SpendCall::Cancel && matches!(told, None | Some(Told::Answered | Told::Gone)) && spend_settles(&request.status) != Some(false);
-    // That the yes it printed is none says more than that nobody could be asked.
-    let taken_back = told.is_none() && printed_yes && !yes;
-    if uncancelled {
-        extra.insert("pill_hold".into(), json!(SPEND_CANCEL_UNCONFIRMED));
-    } else if let Some(hold) = hold.or(denied).filter(|_| !taken_back) {
-        extra.insert("pill_hold".into(), json!(hold));
+    // That the yes it printed is none is said already: that says more than that
+    // nobody could be asked, or that a cancel is not confirmed.
+    let taken_back = printed_yes && (unseen || !yes);
+    // An ask withdrawn holds nothing: what cannot be read of a yes is said as it
+    // is where nobody was asked. Not of one printed short that Link could not be
+    // asked about: what it left out is not unreadable.
+    let unread = if told == Some(Told::Gone) && yes && !taken_back { request.unknown() } else { None };
+    let held = hold.or(denied).or(unread).filter(|_| told.is_some() || !printed_yes || yes);
+    if let Some(held) = held {
+        extra.insert("pill_hold".into(), json!(held));
     }
     // Said only once it is known what the ask made of it: a yes held there,
     // or not taken yet, is none here either. Nor does what is still said to
@@ -1306,7 +1421,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     let outward = if !matches!(kept_as_is, Ok(None)) || stands || anothers || (unseen && (late || unproven || open.is_some() || answered.is_some())) {
         kept_as_is.ok().flatten().map(|id| (id, None))
     } else {
-        let confirmed = !(told == Some(Told::Refused) && yes) && !unread_yes(told, &request) && hold.is_none_or(|_| request.on_member() && told.is_none());
+        let confirmed = !(told == Some(Told::Refused) && yes) && !unread_yes(told, &request) && hold.is_none_or(|_| may_wait && told.is_none());
         let said_before = kept.as_ref().and_then(|w| w.said.as_deref());
         // Refused to the first of two for good, it is kept as refused only once it is
         // not the other's to write either: what is owed is owed until then.
@@ -1417,6 +1532,8 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // is followed for that alone, its ask answered or none: but the member's no
     // is carried out from their answer, and an ask withdrawn is over.
     let asks_on = (waits || untaken) && ask.is_some();
+    // Whether what comes of the request wakes this thread.
+    let mut wakes = false;
     let over = matches!(told, Some(Told::Denied | Told::Gone));
     let pays_on = !over && registry().get(&request.id).is_some_and(|w| w.outward_owed && w.live() && w.ask == about);
     if asks_on || (outward_untaken && !over) {
@@ -1466,7 +1583,8 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         // wait on the member again at the next look, and wakes nobody then.
         let mine = asked.mine || ask != open;
         if asks_on {
-            extra.insert("pill_auto_resume".into(), json!(followed && mine && hold.is_none()));
+            wakes = followed && mine && hold.is_none();
+            extra.insert("pill_auto_resume".into(), json!(wakes));
         }
     } else if !pays_on {
         registry().forget(&request.id);
@@ -1475,37 +1593,78 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         // bring it.
         registry().pass_payer(&request.id, about.as_ref(), payer);
     }
+    // A cancel Link was not heard to take, and nothing that wakes this thread with
+    // what comes of it: the thread is told, or it would take the payment for
+    // cancelled and make another. So it is by a look at the request after, while
+    // that waits still and nobody is asked. Why a yes is none here, or that the
+    // member said no, says more, and is said alone.
+    let unheard = match call {
+        SpendCall::Cancel => !wakes,
+        _ => matches!(told, None | Some(Told::Gone)) && !printed_yes && says_it_waits(&request),
+    };
+    if called_off && unheard && !taken_back && held.is_none() && spend_settles(&request.status) != Some(false) {
+        extra.insert("pill_hold".into(), json!(SPEND_CANCEL_UNCONFIRMED));
+    }
     extra
 }
 
 /// Why the request a call of `thread`'s named is not to be gone by, where what
 /// its run printed is no word of Link's ([`is_links_word`]): the member said no
-/// to it in Inbox, a yes of Link's is held on its ask, or that could not be
-/// read. Only the record is read, in the request's turn: nothing the run printed
-/// is weighed, and nothing is written, asked or followed for it. None for one
+/// to it in Inbox, a yes of Link's is held on its ask, that could not be read, or
+/// a cancel of it is not confirmed. Only the record is read, in the request's
+/// turn: nothing the run printed is weighed, and nothing is written to the record,
+/// asked or followed for it. But the call itself ran: that it cancelled the
+/// request, or asked for it anew, is remembered ([`CalledOff`]). None for one
 /// held for nothing, or never asked about; `create` names none yet.
 async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[String]) -> Option<&'static str> {
     let id = named_request(argv).filter(|id| call != SpendCall::Create && SpendLink::id_ok(id))?;
     let line = registry().line(id);
     let _turn = line.lock().await;
     way.record.barrier().await;
+    if matches!(call, SpendCall::Update | SpendCall::RequestApproval) {
+        way.link_called_off.forget(id);
+    }
     let asked = match asked_about(way, thread, id).await {
         Ok(asked) => asked,
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request's asks were not read: {err}");
+            if call == SpendCall::Cancel {
+                way.link_called_off.note(id, way.clock.now());
+            }
             return Some(ASKS_UNREAD);
         }
     };
+    // Answered through Link, or known to be over there: its ask says how it
+    // ended, and a cancel of it leaves nothing to confirm.
+    let ended = match asked.denied.as_ref().or(asked.open.as_ref()) {
+        Some((ask, _)) => over_at_link(way, ask).await,
+        None => asked.answered.is_some(),
+    };
+    if call == SpendCall::Cancel && !ended {
+        way.link_called_off.note(id, way.clock.now());
+    }
     if asked.denied.is_some() {
         return Some(DENIED_IN_INBOX);
     }
-    let ask = asked.open.map(|(ask, _)| ask).or_else(|| registry().get(id).filter(Watch::live).and_then(|w| w.ask))?;
-    match as_it_stands(way, &ask).await {
-        (Told::Denied, _) => Some(DENIED_IN_INBOX),
-        // Not read just now: no word that nothing is held there.
-        (Told::Refused, _) => Some(ASKS_UNREAD),
-        (_, hold) => hold,
-    }
+    let ask = asked.open.map(|(ask, _)| ask).or_else(|| registry().get(id).filter(Watch::live).and_then(|w| w.ask));
+    let told = match &ask {
+        Some(ask) => match as_it_stands(way, ask).await {
+            (Told::Denied, _) => return Some(DENIED_IN_INBOX),
+            // Not read just now: no word that nothing is held there.
+            (Told::Refused, _) => return Some(ASKS_UNREAD),
+            (_, Some(hold)) => return Some(hold),
+            (told, None) => told,
+        },
+        None => Told::Gone,
+    };
+    let unconfirmed = !ended
+        && match call {
+            SpendCall::Cancel => true,
+            // While somebody is asked, their ask says how it stands.
+            SpendCall::Retrieve => told == Told::Gone && way.link_called_off.has(id, way.clock.now()),
+            _ => false,
+        };
+    unconfirmed.then_some(SPEND_CANCEL_UNCONFIRMED)
 }
 
 /// Names a request's outward action to `thread` (`pill_outward_id`), if it may
@@ -2493,6 +2652,9 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     }
     let watch = &Watch { borrowed: borrowed || watch.borrowed, ..watch.clone() };
     let last = spend_settles(&request.status);
+    if last == Some(false) {
+        way.link_called_off.forget(id);
+    }
     let through = request.went_through();
     if !through {
         registry().lapses(id, watch.ask.as_ref(), request.expires_at);
@@ -3881,6 +4043,43 @@ mod tests {
         drop(first);
         registry.line("lsrq_3");
         assert_eq!(registry.lines.lock().unwrap().len(), 1, "a line nobody waits in is let go");
+    }
+
+    /// The requests cancelled with no word from Link: read back by a hub that
+    /// starts again, at most [`CALLED_OFF_MOST`] of them, the oldest let go
+    /// first, and none past its day. A file that is not one is as none.
+    #[test]
+    fn cancels_with_no_word_are_kept_in_the_hubs_folder_and_never_without_end() {
+        let dir = std::env::temp_dir().join(format!("pill-called-off-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_900_000_000_000;
+        let kept = CalledOff::open(&dir);
+        assert!(!kept.has("lsrq_0", now));
+        for n in 0..CALLED_OFF_MOST {
+            kept.note(&format!("lsrq_{n}"), now + n as Millis);
+        }
+        // Cancelled again, the first is the newest: the next one new takes the
+        // place of the second.
+        let later = now + CALLED_OFF_MOST as Millis;
+        kept.note("lsrq_0", later);
+        kept.note("lsrq_new", later);
+        let again = CalledOff::open(&dir);
+        for kept in [&kept, &again] {
+            assert_eq!(kept.since.lock().unwrap().len(), CALLED_OFF_MOST);
+            assert_eq!(["lsrq_0", "lsrq_1", "lsrq_2", "lsrq_new"].map(|id| kept.has(id, later)), [true, false, true, true]);
+            assert!(!kept.has("lsrq_0", later + CALLED_OFF_FOR), "a day on");
+            assert!(kept.has("lsrq_0", now - 1) && !kept.has("lsrq_0", later - CALLED_OFF_FOR), "the clock set back");
+        }
+        again.forget("lsrq_0");
+        assert!(!CalledOff::open(&dir).has("lsrq_0", later));
+        again.note("lsrq_last", later + CALLED_OFF_FOR);
+        assert_eq!(again.since.lock().unwrap().len(), 1, "those past their day are let go");
+        std::fs::write(dir.join(CALLED_OFF_FILE), "{ not json").unwrap();
+        let none = CalledOff::open(&dir);
+        assert!(!none.has("lsrq_last", later));
+        none.note("lsrq_last", later);
+        assert!(CalledOff::open(&dir).has("lsrq_last", later), "written over");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The registry follows each request once, at most

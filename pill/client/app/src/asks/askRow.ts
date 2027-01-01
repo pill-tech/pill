@@ -118,9 +118,12 @@ const moved = new Map<string, Set<() => void>>();
 
 /** A check asked here (a denied spend looked at again in Link) may have changed what the record says of `ask`, which the copy
  *  does not hold: a screen showing that record reads it again, what it shows staying meanwhile. A hub that tells the line a
- *  closed ask moved on says so itself (below, where the copy says it is gone again); this is for one that does not. */
-export function askMoved(ask: string): void {
+ *  closed ask moved on says so itself (below, where the copy says it is gone again); this is for one that does not. One read
+ *  is all of theirs, and the caller's: the record as it is now, none where it could not be read in time. */
+export function askMoved(ask: string): Promise<Row | null> {
+  const heard = inTime(fetchAsk(ask, "fresh"));
   for (const told of [...(moved.get(ask) ?? [])]) told();
+  return heard;
 }
 
 /** The hub's record of an ask: `null` when there is none the member may see. */
@@ -151,6 +154,15 @@ export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null>
 /** The longest a press waits to hear how the record stands: a line that is up and slow holds nothing back longer. */
 const HEARD_MS = 3_000;
 
+/** What a read of the record says: none where it could not be read in time. */
+async function inTime(read: Promise<Row | null>): Promise<Row | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), HEARD_MS)));
+  const row = await Promise.race([read.catch(() => null), late]);
+  clearTimeout(timer);
+  return row;
+}
+
 /**
  * An open ask's parts as the hub's record has them: which there are, which are required, when each is asked, and their
  * answers. One answered, taken out or made optional a moment ago elsewhere may not have reached the copy, and it can be
@@ -159,10 +171,7 @@ const HEARD_MS = 3_000;
  * None when the ask is no longer open there, or the record could not be read in time.
  */
 export async function partsHeard(id: string, parts: () => readonly Row[]): Promise<Row[] | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), HEARD_MS)));
-  const row = await Promise.race([fetchAsk(id, "fresh").catch(() => null), late]);
-  clearTimeout(timer);
+  const row = await inTime(fetchAsk(id, "fresh"));
   if (!row || str(row.state) !== "open") return null;
   const mine = new Map(parts().map((p) => [str(p.id), p] as const));
   return ((row.parts as Row[] | undefined) ?? []).map((r) => {
@@ -356,7 +365,8 @@ export function useAskRow(id: Accessor<string>): AskRow {
       const untold = onAnswerTaken(k, told);
       const screens = moved.get(k) ?? new Set<() => void>();
       const reread = () => {
-        if (current === k && !untrack(live) && !untrack(settling)) load(k, "fresh", true);
+        // The read just begun for it (`askMoved`), not one more.
+        if (current === k && !untrack(live) && !untrack(settling)) load(k, "again", true);
       };
       moved.set(k, screens.add(reread));
       const stop = the().watchRow("ask", k, (row, pending) => {

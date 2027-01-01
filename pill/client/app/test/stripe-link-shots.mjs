@@ -11,11 +11,13 @@
 //   4. The sign-in sheet for another Link account: the two scope switches (payments alone, then both on).
 //   5. Inbox and the thread: a spend waiting for approval in Link, one that needs a browser step-up and one an
 //      identity (SSN) step-up (`requires_action`), one Link approved in a currency that could not be read, held, and one
-//      denied here that Link let through all the same, one Link approved for another amount, and one of those Link is back at
-//      the asked terms of. The pending, held, changed and denied ones carry the hub's own title and Why. Then answered ones
+//      denied here that Link let through all the same, one Link approved for another amount, one of those Link is back at
+//      the asked terms of, and one on its way (`submitted`) past its approval's time. The pending, held, changed and denied ones carry the hub's own title and Why. Then answered ones
 //      (denied, cancelled, expired), two denied that Link has not said it cancelled (one that only waited, one it had
 //      approved), and the notices of the denied one Link did not cancel, in the Inbox and open, and of the one not
-//      confirmed. Last, those two in their thread, and an answered one there.
+//      confirmed. Last, those two in their thread, and an answered one there. The one on its way is pictured in the Inbox's
+//      list too, with what a check of it says in passing, on a phone's card at 360px, and on a phone in each Chinese beside
+//      the held one.
 //      And what a cancel tried again from there says in passing (this hub's own answer: Link is not reached).
 //   6. Those notices, in the list and open, each with its way to the ask; the one on a page of its own on a phone of 360 too.
 //   7. Inbox History, where one denied and not confirmed as cancelled still says so.
@@ -32,7 +34,8 @@
 // PILL_HUB_DEMO_SEATS=1);
 // the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
 // `integration.wallet_list` answer by a stand-in on the sync worker's line (no Link account is ever reached), as
-// integrations-wave-b-shots.mjs gives the member's own plugin.
+// integrations-wave-b-shots.mjs gives the member's own plugin. So is the answer to `integration.spend_check`, for the
+// toast after it.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -120,7 +123,8 @@ function walletOf(personal, business) {
   };
 }
 
-/** The sync worker's answer to `integration.wallet_list`, stood in (a profile asked for alone: that one). */
+/** The sync worker's answer to `integration.wallet_list`, stood in (a profile asked for alone: that one), and to a spend's check
+ *  while `__checkSays` names where Link has it. */
 const WALLET_STUB = (wallet) => `(() => {
   const wallet = ${J(wallet)};
   const reqs = new Map();
@@ -144,6 +148,10 @@ const WALLET_STUB = (wallet) => `(() => {
       try {
         if (m && m.op === "get" && m.ask && m.ask.what === "read" && m.ask.name === "integration.wallet_list") reqs.set(m.req, m.ask.args || {});
       } catch {}
+      if (m?.op === "cmd" && m.name === "integration.spend_check" && globalThis.__checkSays) {
+        const output = { kind: "integration_spend_checked", approval_status: globalThis.__checkSays, settled: false };
+        return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: { id: m.id, ok: true, rev: 0, output } } })), 50);
+      }
       return super.postMessage(m, ...rest);
     }
   };
@@ -165,6 +173,9 @@ const HELD_TITLE = "Pay 86.00 USD to Lakeside Print";
 
 /** The title of one held for other terms, that Link is back at the asked ones of. */
 const CHANGED_BACK_TITLE = "Pay 45.00 USD to Mill Road Bakery";
+
+/** The title of one Link let through that is not paid yet, its approval's time past. */
+const ON_ITS_WAY_TITLE = "Pay 72.00 USD to Kiln Street Ceramics";
 
 /** What the hub says on a spend ask, in its own words (`stripe_link.rs`), so the pictures are of them: its Why, why a yes is
  *  held, and why one it denied is not over. */
@@ -273,6 +284,12 @@ function seed(app) {
       context: WHY,
       parts: [{ ...base, vendor: "Mill Road Bakery", item: "Breakfast for the crew", amount: 4500, approval_url: "https://app.link.com/spend-requests/lsrq_2Bb5Example", spend_request_id: "lsrq_2Bb5Example", expires_at: Date.now() + 16 * 60_000, approval_status: "requires_action", next_action: CHANGED_BACK }],
     }, thread, true);
+    tryCmd(hub, "ask on its way", "ask.raise", {
+      thread,
+      title: ON_ITS_WAY_TITLE,
+      context: WHY,
+      parts: [{ ...base, vendor: "Kiln Street Ceramics", item: "Twelve cups", amount: 7200, approval_url: "https://app.link.com/spend-requests/lsrq_5Gh9Example", spend_request_id: "lsrq_5Gh9Example", expires_at: Date.now() - 60_000, approval_status: "submitted" }],
+    }, thread, true);
     tryCmd(hub, "ask pending", "ask.raise", {
       thread,
       title: "Pay 480.00 USD to Example Events",
@@ -345,6 +362,7 @@ function seed(app) {
     for (const a of rows(hub, "ask")) {
       if (a.title === "Pay 210.00 USD to Quayside Signs") asks.changed = a.id;
       if (a.title === CHANGED_BACK_TITLE) asks.changedBack = a.id;
+      if (a.title === ON_ITS_WAY_TITLE) asks.onItsWay = a.id;
       if (a.title === HELD_TITLE) asks.held = a.id;
       if (a.title === "Pay 480.00 USD to Example Events") asks.pending = a.id;
       if (a.title === "Pay 140.00 USD to Corner Catering") asks.denied = a.id;
@@ -479,7 +497,7 @@ async function walk(app, tag, w) {
   } else missed.push(`4-setup-scope-${tag}: no Add another Link account`);
 
   // 5. Inbox: the spend asks on their own pages, then the thread's cards.
-  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity], ["5-inbox-spend-held", w.asks.held], ["5-inbox-spend-denied", w.asks.denied], ["5-inbox-spend-changed", w.asks.changed], ["5-inbox-spend-changed-back", w.asks.changedBack], ...(w.asks.ended ?? [])]) {
+  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity], ["5-inbox-spend-held", w.asks.held], ["5-inbox-spend-denied", w.asks.denied], ["5-inbox-spend-changed", w.asks.changed], ["5-inbox-spend-changed-back", w.asks.changedBack], ["5-inbox-spend-submitted", w.asks.onItsWay], ...(w.asks.ended ?? [])]) {
     if (!id) {
       missed.push(`${name}-${tag}: the ask was not raised`);
       continue;
@@ -494,6 +512,35 @@ async function walk(app, tag, w) {
   if (await press(app, ".main.akv .spa", "Cancel again")) await shot(app, "5-inbox-cancel-again-toast", `[...document.querySelectorAll('.u-toast-card')].some((t) => t.getClientRects().length && t.textContent.includes('Not confirmed yet'))`, tag);
   else missed.push(`5-inbox-cancel-again-toast-${tag}: no Cancel again to press`);
   await app.until(`!document.querySelector('.u-toast-card')`, 15_000).catch(() => {});
+  // What a check of the one on its way says in passing.
+  if (w.asks.onItsWay) {
+    await app.run(`(location.hash = ${J(`#/inbox/${w.asks.onItsWay}`)}, globalThis.__checkSays = "submitted", true)`);
+    await app.until(`!!document.querySelector('.main.akv .spa[data-status="submitted"]')`, 15_000).catch(() => {});
+    if (await press(app, ".main.akv .spa", "Check status")) await shot(app, "5-inbox-spend-check-toast", `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes('Payment submitted'))`, tag);
+    else missed.push(`5-inbox-spend-check-toast-${tag}: no Check status`);
+    await app.run(`(globalThis.__checkSays = null, true)`);
+    await app.until(`!document.querySelector('.u-toast-card')`, 20_000).catch(() => {});
+  }
+  // In Chinese, on a phone: the one on its way, and the one held in a currency that could not be read.
+  if (tag.startsWith("phone")) {
+    for (const [locale, lang] of [["zh-CN", "zh-Hans"], ["zh-TW", "zh-Hant"], ["en", "en"]]) {
+      // Changed as a member changes it, on another page: an ask already open keeps its "Why" in the language it opened in.
+      await app.run(`(location.hash = "#/", true)`);
+      await app.until(`!document.querySelector('.main.akv')`, 10_000).catch(() => {});
+      cmd(app.hub, "member.set_ui_prefs", { locale });
+      try {
+        await app.until(`document.documentElement.lang === ${J(lang)}`, 15_000);
+      } catch {
+        missed.push(`5-inbox-spend-${locale}-${tag}: the page is not in it`);
+        continue;
+      }
+      if (locale === "en") break;
+      for (const [name, id] of [["submitted", w.asks.onItsWay], ["held", w.asks.held]]) {
+        await app.run(`(location.hash = ${J(`#/inbox/${id}`)}, true)`);
+        await shot(app, `5-inbox-spend-${name}-${locale}`, `!!document.querySelector('.main.akv .spa[data-status="${name === "held" ? "requires_action" : "submitted"}"]')`, tag);
+      }
+    }
+  }
   await go(app, { kind: "needs" });
   // The held ask's row is what this picture is for: its group is opened where it starts folded (a tablet), and the picture
   // is taken only once the row's title, and its "Check in Link" where a row draws its answer, are on screen.
@@ -502,6 +549,11 @@ async function walk(app, tag, w) {
   await app.run(`(() => { const b = [...(${list}?.querySelectorAll('button[aria-expanded="false"]') ?? [])].find((b) => b.textContent.trim().startsWith('Non-blocking')); b?.click(); return !!b; })()`);
   const onScreen = (words) => `[...(${list}?.querySelectorAll('*') ?? [])].some((e) => { if (e.children.length || e.textContent.trim() !== ${J(words)}) return false; const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })`;
   await shot(app, "5-inbox-list", [HELD_TITLE, ...(tag.startsWith("desktop") ? [] : ["Check in Link"])].map(onScreen).join(" && "), tag);
+  // And the row of the one on its way, further down: past the first five a group shows, so the group is shown whole.
+  await app.run(`(() => { const e = [...(${list}?.querySelectorAll('button.lk.sa.num') ?? [])].find((e) => /^Show \\d+/.test(e.textContent.trim())); e?.click(); return !!e; })()`);
+  await app.until(`[...(${list}?.querySelectorAll('*') ?? [])].some((e) => !e.children.length && e.textContent.trim() === ${J(ON_ITS_WAY_TITLE)})`, 10_000).catch(() => {});
+  await app.run(`(() => { const e = [...(${list}?.querySelectorAll('*') ?? [])].find((e) => !e.children.length && e.textContent.trim() === ${J(ON_ITS_WAY_TITLE)}); e?.scrollIntoView({ block: 'center' }); return !!e; })()`);
+  await shot(app, "5-inbox-list-submitted", [ON_ITS_WAY_TITLE, ...(tag.startsWith("desktop") ? [] : ["Payment submitted"])].map(onScreen).join(" && "), tag);
   // The notice of the denied one, in the list (a phone's Notices tab) and open.
   if (w.asks.notice) {
     const row = `document.querySelector('.main.akn [data-notice-id="${w.asks.notice}"]')`;
@@ -573,6 +625,14 @@ async function walk(app, tag, w) {
       await shot(app, name, `(() => { const e = document.querySelector(${J(selector)}); const r = e?.getBoundingClientRect(); if (!r?.height) return false; if (r.top < innerHeight / 2 && r.bottom > innerHeight / 2) return true; const c = e.closest('.spa').getBoundingClientRect(), v = e.closest('.msgs')?.getBoundingClientRect(); return !!v && c.top >= v.top && c.bottom <= v.bottom; })()`, tag);
     };
     await card("5-thread-spend-pending", '.spa[data-request-id="lsrq_1NqP7Example"]');
+    await card("5-thread-spend-submitted", '.spa[data-request-id="lsrq_5Gh9Example"]');
+    if (tag.startsWith("phone")) {
+      for (const width of [360, 390]) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 0, mobile: true });
+        await app.until(`innerWidth === ${width}`, 5_000);
+        if (width !== 390) await card(`5-thread-spend-submitted-${width}`, '.spa[data-request-id="lsrq_5Gh9Example"]');
+      }
+    }
     await card("5-thread-spend-held", '.spa[data-request-id="lsrq_4Tt6Example"]');
     for (const [, , , request, name] of UNSURE_IN_THREAD) await card(name, `.spa[data-request-id="${request}"] .spa-step`);
     await card("5-thread-spend-answered", `.spa[data-request-id="${IN_THREAD[1]}"][data-status="denied"]`);

@@ -155,30 +155,42 @@ export function linkSpendTitled(spec: unknown, title: string): boolean {
   return line(title) === line([...`Pay ${sum} ${currency} to ${vendor}`].slice(0, TITLE_MOST).join(""));
 }
 
-/** The statuses that end a request: nothing more comes of it. */
-export const SETTLED = new Set(["approved", "denied", "expired", "cancelled", "canceled", "completed", "settled", "failed"]);
+/** The statuses that end a request: nothing more comes of it. The hub's own (`ask.rs` `spend_settles`), and no other. */
+export const SETTLED = new Set(["approved", "completed", "succeeded", "denied", "declined", "rejected", "expired", "cancelled", "canceled", "failed"]);
 
 /** Whether a status ends the request. */
 export const settled = (status: string): boolean => SETTLED.has(status);
+
+/** Link let it through and has not said how it ended: sent (`submitted`), or paid with that word still to come (`settled`).
+ *  Nothing is left to approve, and its approval's lapse is none of its own (the hub follows it past that, `stripe_link.rs`
+ *  `on_its_way`). */
+export const onItsWay = (status: string): boolean => status === "submitted" || status === "settled";
 
 const WORDS: Record<string, string> = {
   get created() { return t("inbox.spend.created"); },
   get pending_approval() { return t("inbox.spend.waiting"); },
   get requires_action() { return t("inbox.spend.verify"); },
   get approved() { return t("inbox.approved"); },
+  get submitted() { return t("inbox.spend.submitted"); },
   get completed() { return t("inbox.spend.completed"); },
+  get succeeded() { return t("inbox.spend.completed"); },
   get settled() { return t("inbox.spend.settled"); },
   get denied() { return t("inbox.lease.denied"); },
+  get declined() { return t("inbox.spend.declined"); },
+  get rejected() { return t("inbox.spend.rejected"); },
   get expired() { return t("inbox.expired"); },
   get cancelled() { return t("inbox.spend.cancelled"); },
   get canceled() { return t("inbox.spend.cancelled"); },
   get failed() { return t("inbox.w.failed"); },
 };
 
+/** The endings with no payment that nobody asked for. */
+const FAULTS = new Set(["denied", "declined", "rejected", "expired", "failed"]);
+
 /** A status as its chip says it; a fault where it ended without a payment. */
 export function statusWord(status: string): { word: string; fault: boolean } {
   const w = WORDS[status] ?? (status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ") : t("inbox.spend.waiting"));
-  return { word: w, fault: status === "denied" || status === "expired" || status === "failed" };
+  return { word: w, fault: FAULTS.has(status) };
 }
 
 /** Why a yes from Link is none here, in the hub's own words (`stripe_link.rs`): its currency or its amount could not be read,
@@ -200,13 +212,13 @@ export const approvedInLink = (x: Pick<LinkSpend, "status">): boolean => x.statu
 export const SPEND_PART_HEADING = (): string => t("inbox.spend.heading");
 /** The same, once Link approved it and Pill could not take that as a yes. */
 export const HELD_PART_HEADING = (): string => t("inbox.spend.heldHeading");
-/** The same, answered or its ask dismissed: nothing is left to approve, whichever way it went. */
+/** The same, answered, its ask dismissed or its payment on its way: nothing is left to approve, whichever way it goes. */
 export const DONE_PART_HEADING = (): string => t("inbox.spend.doneHeading");
 /** A Link spend's heading: approve it while it waits, check it in Link while its yes is held (after a no too, till Link
- *  cancels it), and only what it is once answered, or once its ask was dismissed or withdrawn (`state`). */
+ *  cancels it), and only what it is once answered, on its way, or once its ask was dismissed or withdrawn (`state`). */
 export const spendHeading = (part: unknown, state?: unknown): string => {
   const x = readSpendPart(part);
-  return uncancelled(x) && approvedInLink(x) ? HELD_PART_HEADING() : o(part).answer || state === "withdrawn" ? DONE_PART_HEADING() : SPEND_PART_HEADING();
+  return uncancelled(x) && approvedInLink(x) ? HELD_PART_HEADING() : o(part).answer || state === "withdrawn" || onItsWay(x.status) ? DONE_PART_HEADING() : SPEND_PART_HEADING();
 };
 
 /** Time left, as a clock: `4:05`, `1:02:09`; `Expired` once it ran out; none with no end. */
@@ -224,15 +236,15 @@ export function countdown(expiresAt: number | null, now: number): string {
 export const howOften = (v: string): string => OFTEN[v] ?? (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, " ") : "");
 const OFTEN: Readonly<Record<string, string>> = { get once() { return t("inbox.spend.once"); }, get daily() { return t("inbox.spend.daily"); }, get weekly() { return t("inbox.spend.weekly"); }, get monthly() { return t("inbox.spend.monthly"); }, get yearly() { return t("inbox.spend.yearly"); } };
 
-/** The endings that paid, or may yet: a yes. */
-export const PAID = new Set(["approved", "completed", "settled"]);
+/** The statuses that paid, or may yet: a yes. */
+export const PAID = new Set(["approved", "completed", "succeeded", "settled"]);
 
 /** What an answered part says: how its request ended, where that is what was answered, else the answer itself. A no never reads
  *  as approved, whatever Link said last, nor as waiting: one in words is a no too (`memberDenied`). */
 export function answeredStatus(part: unknown, spec: LinkSpend): string {
   const ans = o(o(part).answer);
   const v = memberDenied(part) ? "no" : s(o(ans.value).kind);
-  if (settled(spec.status) && (v === "no" ? !PAID.has(spec.status) : v !== "yes" || PAID.has(spec.status))) return spec.status;
+  if ((settled(spec.status) || PAID.has(spec.status)) && (v === "no" ? !PAID.has(spec.status) : v !== "yes" || PAID.has(spec.status))) return spec.status;
   return v === "yes" ? "approved" : v === "no" ? "denied" : spec.status;
 }
 

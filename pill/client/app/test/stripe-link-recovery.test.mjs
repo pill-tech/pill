@@ -22,12 +22,26 @@ const REQUEST = "lsrq_9RecoverExample";
 /** The icon beside the toast that says `words`. */
 const iconBeside = (app, words) => app.run(`[...document.querySelectorAll('.u-toast-card')].find((t) => t.textContent.includes(${J(words)}))?.querySelector('.u-toast-ic use')?.getAttribute('href')?.split('#').pop() ?? null`);
 
-/** While `__link` is set, a check answers with it, or, where it `fails`, that it could not be done, with no reason; once one has answered `over`, the record's ask holds no reason any more: a
- *  read asked before that, as the check before it asks for, still says what was so. One that `waits` answers when the test
- *  calls `__answer`. */
+/** While `__link` is set, a check answers with it (`status` and `settled`, where it names them), or, where it `fails`, that it
+ *  could not be done, with no reason; once one has answered `over`, the record's ask holds no reason any more, and once one has
+ *  answered `through`, that Link let it through: a read asked before that, as the check before it asks for, still says what was
+ *  so. One that `waits` answers when the test calls `__answer`. The record's own reads are counted (`__reads`): the next `holds`
+ *  of them are never answered (`__heldReads`), and while it is `unread`, none is. `__moves(spec)`: the ask the copy holds moves
+ *  on, as the hub's line says it. */
 const LINK_STUB = `(() => {
-  const reads = new Set();
-  let over = false;
+  const reads = new Map();
+  let left = "";
+  const held = new Map();
+  let moved = null, rev = 0;
+  const ours = (row) => row?.parts?.some?.((p) => p.spec?.spend_request_id === ${J(REQUEST)});
+  const now = (row) => ({ ...row, parts: row.parts.map((p) => (p.spec?.spend_request_id === ${J(REQUEST)} ? { ...p, spec: { ...p.spec, ...moved } } : p)) });
+  globalThis.__reads = 0;
+  globalThis.__heldReads = 0;
+  globalThis.__moves = (spec) => {
+    moved = { ...moved, ...spec };
+    for (const { from, value } of [...held.values()]) from.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [{ ...value, value: now(value.value) }], rev } }));
+    return held.size;
+  };
   const Real = globalThis.Worker;
   globalThis.__checks = [];
   globalThis.__answers = 0;
@@ -36,24 +50,41 @@ const LINK_STUB = `(() => {
       super(...a);
       this.addEventListener("message", (ev) => {
         const d = ev.data;
-        if (d?.op !== "reply" || !reads.delete(d.req)) return;
+        if (ev.isTrusted && d?.op === "values") {
+          rev = d.rev;
+          for (const v of d.values) {
+            if (!ours(v.value)) continue;
+            held.set(v.sub, { from: this, value: { ...v } });
+            if (moved) v.value = now(v.value);
+          }
+        }
+        const then = d?.op === "reply" ? reads.get(d.req) : undefined;
+        if (!then) return;
+        reads.delete(d.req);
         for (const row of d.value?.rows ?? []) for (const p of row.parts ?? []) {
           if (p.spec?.spend_request_id !== ${J(REQUEST)}) continue;
-          p.spec.approval_status = "canceled";
-          delete p.spec.next_action;
+          p.spec.approval_status = then === "over" ? "canceled" : "requires_action";
+          if (then === "over") delete p.spec.next_action;
+          else p.spec.next_action = { kind: "not_cancelled", display_message: "Check the payment in Link." };
         }
       });
     }
     postMessage(m, ...rest) {
-      if (m?.op === "get" && m.ask?.name === "record.rows" && over) reads.add(m.req);
+      if (m?.op === "get" && m.ask?.name === "record.rows") {
+        if (left) reads.set(m.req, left);
+        globalThis.__reads++;
+        const link = globalThis.__link;
+        if (link?.holds) return void (link.holds--, globalThis.__heldReads++);
+        if (link?.unread) return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "reply", req: m.req, failed: "the hub is busy" } })), 50);
+      }
       if (m?.op === "cmd" && m.name === "ask.answer") globalThis.__answers++;
       if (m?.op === "cmd" && m.name === "integration.spend_check") {
         globalThis.__checks.push(m.args);
         const says = globalThis.__link;
         if (says) {
-          const output = { kind: "integration_spend_checked", spend_request_id: ${J(REQUEST)}, approval_status: says.over ? "canceled" : "requires_action", settled: !!says.over };
+          const output = { kind: "integration_spend_checked", spend_request_id: ${J(REQUEST)}, approval_status: says.status ?? (says.over ? "canceled" : "requires_action"), settled: says.settled ?? !!says.over };
           const answer = () => {
-            if (says.over) over = true;
+            if (says.over || says.through) left = says.over ? "over" : "through";
             const answer = says.fails ? { id: m.id, ok: false, code: "failed", reason: "" } : { id: m.id, ok: true, rev: 0, output };
             this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer } }));
           };
@@ -214,6 +245,18 @@ for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 
       assert.equal((await toasts()).some((words) => words.includes("Checked") || words.includes("Cancelled")), false, "nobody could cancel it");
       assert.deepEqual(await buttons(), shown);
 
+      // Known now to have been let through: the check's answer reads the same, and the toast goes by the ask as it left it.
+      await app.until(`![...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes("Not confirmed yet"))`, 20_000);
+      await app.run(`(globalThis.__link = { through: true }, true)`);
+      await app.until(`![...${spa}.querySelectorAll('.spa-acts .u-btn')].at(-1).disabled`, 15_000);
+      assert.ok(await press());
+      await app.until(says("Not cancelled"), 15_000);
+      assert.equal(await iconBeside(app, "Not cancelled"), "i-warn", "no tick beside a payment that still stands");
+      assert.equal((await toasts()).some((words) => words.includes("Not confirmed yet")), false, "Link gave its word");
+      await app.until(`/Not cancelled/.test(${spa}?.textContent ?? '')`, 15_000);
+      assert.deepEqual(await buttons(), ["Open in Link*", "Cancel again"]);
+      await app.until(`!${says("Not cancelled")}`, 20_000);
+
       // Cancelled there now.
       await app.run(`(globalThis.__link = { over: true }, true)`);
       await app.until(`![...${spa}.querySelectorAll('.spa-acts .u-btn')].at(-1).disabled`, 15_000);
@@ -221,12 +264,153 @@ for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 
       await app.until(says("Cancelled"), 15_000);
       assert.equal(await iconBeside(app, "Cancelled"), "i-check", "it is over");
       await app.until(`!!${spa} && !${spa}.querySelector('button')`, 15_000);
-      assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [2, 0], "two checks, and no second answer");
+      assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [3, 0], "three checks, and no second answer");
     } finally {
       await app.close();
     }
   });
 }
+
+// One Link let through that is not over yet, its approval's time long past: followed still, it is neither expired, nor to be
+// approved, nor denied (Link cancels none there), on its page and on its thread's card. One that only waits is all of them.
+for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]]) {
+  test(`a spend on its way is never called expired, nor to be approved again (${view})`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ width, height, plugins: true, signal: t.signal });
+    try {
+      const hub = app.hub;
+      if (view === "phone") await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const project = app.world.projects[0];
+      cmd(hub, "thread.create", { project, title: "Book the lunch" });
+      const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
+      for (const [approval_status, request, heading, chips, buttons] of [
+        ["submitted", "lsrq_9SentExample", "Spend in Link", ["Payment submitted"], ["Open in Link", "Check status"]],
+        ["settled", "lsrq_9SettledExample", "Spend in Link", ["Settled"], ["Open in Link", "Check status"]],
+        ["pending_approval", "lsrq_9LapsedExample", "Approve this spend in Link", ["Waiting for approval", "Expired"], ["Approve in Link*", "Check status", "Deny"]],
+      ]) {
+        const title = `Pay 140.00 USD, ${approval_status}`;
+        const spec = { id: "spend", kind: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status, expires_at: Date.now() - 60_000 };
+        execFileSync(HUB, ["cmd", "ask.raise", J({ thread, title, context: "This thread asked to pay with Stripe Link.", parts: [spec], blocking: false }), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+        const ask = rows(hub, "ask").find((a) => a.title === title).id;
+        const drawn = (spa) => app.run(`[[...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim()), [...${spa}.querySelectorAll('.spa-acts .u-btn')].map((b) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : '')).filter((w) => !/^(Open thread|Dismiss)/.test(w))]`);
+        await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
+        const page = `document.querySelector('.main.akv .spa[data-request-id="${request}"]')`;
+        await app.until(`!!${page}?.querySelector('.spa-acts .u-btn')`, 30_000);
+        assert.equal(await app.run(`document.querySelector('.main.akv .akv-q').textContent.trim()`), heading);
+        assert.deepEqual(await drawn(page), [chips, buttons], approval_status);
+        await app.run(`__pill.go({ project: ${J(project)}, screen: ${J({ kind: "thread", id: thread })} })`);
+        const card = `document.querySelector('.spa.spa-inl[data-request-id="${request}"]')`;
+        await app.until(`!!${card}?.querySelector('.spa-acts .u-btn')`, 30_000);
+        assert.deepEqual(await drawn(card), [chips, buttons], `${approval_status}, its card`);
+        // The card is a phone's narrowest place for them: its two share a row there.
+        if (view !== "phone" || buttons.length !== 2) continue;
+        for (const wide of [360, 390]) {
+          await app.send("Emulation.setDeviceMetricsOverride", { width: wide, height, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerWidth === ${wide}`, 5_000);
+          const at = await app.run(`(() => { const c = ${card}.getBoundingClientRect(); return [...${card}.querySelectorAll('.spa-acts .u-btn')].slice(0, 2).map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), r.left >= c.left && r.right <= c.right]; }); })()`);
+          assert.deepEqual(at, [[at[0][0], true], [at[0][0], true]], `${approval_status}: one row at ${wide}px`);
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// The page is never opened again in between: what a check said while it only waited is no word on what the hub says after.
+test("a spend checked while it waited is drawn as sent once it is, on the page left open", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  try {
+    const hub = app.hub;
+    cmd(hub, "thread.create", { project: app.world.projects[0], title: "Book the lunch" });
+    const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
+    const title = "Pay 140.00 USD to Corner Catering";
+    const spec = { id: "spend", kind: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: `https://app.link.com/spend-requests/${REQUEST}`, spend_request_id: REQUEST, approval_status: "pending_approval", expires_at: Date.now() - 60_000 };
+    execFileSync(HUB, ["cmd", "ask.raise", J({ thread, title, context: "This thread asked to pay with Stripe Link.", parts: [spec], blocking: false }), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    const ask = rows(hub, "ask").find((a) => a.title === title).id;
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINK_STUB });
+    await app.send("Page.navigate", { url: "about:blank" });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${ask}` });
+    const spa = `document.querySelector('.main.akv .spa[data-request-id="${REQUEST}"]')`;
+    await app.until(`!!${spa}?.querySelector('.spa-acts .u-btn')`, 30_000);
+    const drawn = () => app.run(`[document.querySelector('.main.akv .akv-q').textContent.trim(), [...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim()), [...${spa}.querySelectorAll('.spa-acts .u-btn')].map((b) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : ''))]`);
+    const press = async () => {
+      await app.until(`[...${spa}.querySelectorAll('.spa-acts .u-btn')].some((b) => b.textContent.trim() === 'Check status' && !b.disabled)`, 15_000);
+      await app.run(`([...${spa}.querySelectorAll('.spa-acts .u-btn')].find((b) => b.textContent.trim() === 'Check status').click(), true)`);
+    };
+    const says = (words) => `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes(${J(words)}))`;
+    const waiting = ["Approve this spend in Link", ["Waiting for approval", "Expired"], ["Approve in Link*", "Check status", "Deny"]];
+    assert.deepEqual(await drawn(), waiting);
+    await app.run(`(globalThis.__same = ${spa}, globalThis.__link = { status: "pending_approval", settled: false }, true)`);
+    await press();
+    await app.until(says("Waiting for approval"), 15_000);
+    assert.deepEqual(await drawn(), waiting, "as it was");
+
+    for (const [approval_status, word] of [["submitted", "Payment submitted"], ["settled", "Settled"]]) {
+      assert.ok(await app.run(`__moves(${J({ approval_status })})`), "the page holds the ask");
+      await app.until(`${spa}?.dataset.status === ${J(approval_status)}`, 15_000);
+      assert.deepEqual(await drawn(), ["Spend in Link", [word], ["Open in Link", "Check status"]], approval_status);
+    }
+    assert.ok(await app.run(`globalThis.__same.isConnected && globalThis.__same === ${spa}`), "the same card all along");
+
+    // Link's last word on it, as a check hears it before the ask does.
+    await app.run(`(globalThis.__link = { status: "succeeded", settled: true }, true)`);
+    await press();
+    await app.until(says("Completed"), 15_000);
+    assert.equal(await app.run(`${spa}.querySelector('.spa-amount .u-chip').textContent.trim()`), "Completed");
+  } finally {
+    await app.close();
+  }
+});
+
+// A check after a no reads the record once, for the page and for what it says of it; where that read is slow or fails, it goes
+// by what the page shows by then, which the hub's line may have told meanwhile.
+test("a check whose read of the ask is slow or fails never says what the page no longer does", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  try {
+    const hub = app.hub;
+    cmd(hub, "thread.create", { project: app.world.projects[0], title: "Book the lunch" });
+    const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
+    const ask = raised(hub, thread, "Pay 140.00 USD to Corner Catering", REQUEST, "terms_changed");
+    cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+    await notHeard(hub, ask);
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINK_STUB });
+    await app.send("Page.navigate", { url: "about:blank" });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${ask}` });
+    const spa = `document.querySelector('.main.akv .spa[data-request-id="${REQUEST}"]')`;
+    const check = `[...(${spa}?.querySelectorAll('.spa-acts .u-btn') ?? [])].at(-1)`;
+    const said = (words) => `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes(${J(words)}))`;
+    const press = async (link) => {
+      await app.until(`!!${check} && !${check}.disabled && !document.querySelector('.u-toast-card')`, 30_000);
+      await app.run(`(globalThis.__link = ${J(link)}, globalThis.__reads = 0, ${check}.click(), true)`);
+    };
+    await app.until(`/Cancellation not confirmed/.test(${spa}?.textContent ?? '')`, 30_000);
+
+    await press({});
+    await app.until(said("Not confirmed yet"), 15_000);
+    assert.equal(await app.run(`globalThis.__reads`), 1, "read once");
+
+    await press({ unread: true });
+    await app.until(said("Not confirmed yet"), 15_000);
+    assert.match(await app.run(`${spa}.textContent`), /Cancellation not confirmed/, "as the page says still");
+
+    // Its read never comes back; the hub says meanwhile that Link let the payment through, and the page with it.
+    await press({ holds: 1 });
+    await app.until(`globalThis.__heldReads === 1`, 15_000);
+    execFileSync(HUB, ["cmd", "hub.ask_spend_status", J({ ask, spend_request_id: REQUEST, approval_status: "requires_action", next_action: { kind: "not_cancelled", display_message: "Check the payment in Link." } }), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    await app.until(`/Not cancelled/.test(${spa}?.textContent ?? '') && !!document.querySelector('.u-toast-card')`, 15_000);
+    assert.deepEqual(await app.run(`[${said("Not cancelled")}, ${said("Not confirmed yet")}]`), [true, false], "never what the page showed before it");
+
+    // And again, where the hub says meanwhile that it is over: nothing is left of it to be said to stand.
+    await press({ holds: 1 });
+    await app.until(`globalThis.__heldReads === 2`, 15_000);
+    execFileSync(HUB, ["cmd", "hub.ask_spend_status", J({ ask, spend_request_id: REQUEST, approval_status: "canceled" }), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    await app.until(`!!${spa} && !${spa}.querySelector('button') && !!document.querySelector('.u-toast-card')`, 15_000);
+    assert.deepEqual(await app.run(`[${said("Checked")}, ${said("Not cancelled")}, ${said("Not confirmed yet")}]`), [true, false, false], "nor that one over still stands");
+    assert.notEqual(await iconBeside(app, "Checked"), "i-warn");
+  } finally {
+    await app.close();
+  }
+});
 
 test("a denied spend's open page says what Link did as the hub hears it, and the Inbox says one was not cancelled until it is", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
@@ -365,6 +549,8 @@ test("a denied spend whose cancel Link has not confirmed is checked again, and t
     // Over at Link, told as the hub does: of one that only waited, by their own no alone.
     for (const [request, vendor, held, buttons, words, over, last] of [
       ["lsrq_9WaitedExample", "Northwind Rentals", false, ["Cancel again"], ["Denied", "Cancellation not confirmed"], "denied", "Denied"],
+      ["lsrq_9DeclinedExample", "Harbor Hotels", false, ["Cancel again"], ["Denied", "Cancellation not confirmed"], "declined", "Declined"],
+      ["lsrq_9RejectedExample", "Mill Road Bakery", false, ["Cancel again"], ["Denied", "Cancellation not confirmed"], "rejected", "Rejected"],
       ["lsrq_9ApprovedExample", "Lakeside Print", true, ["Open in Link", "Cancel again"], ["Denied", "Approved in Link", "Cancellation not confirmed"], "canceled", "Cancelled"],
     ]) {
       const title = `Pay 86.00 USD to ${vendor}`;
@@ -388,6 +574,8 @@ test("a denied spend whose cancel Link has not confirmed is checked again, and t
       assert.equal(await app.run(`${spa}.querySelector('.spa-step-m')?.textContent.trim() ?? ''`), held ? "Link approved 95.00 USD." : "", "what Link approved, and nothing of a new request");
       if (!held) {
         const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-card')].map((t) => t.textContent)`);
+        // What the check of the one before said is gone first: it is no word on this one, whose record would move on too soon.
+        await app.until(`!document.querySelector('.u-toast-card')`, 30_000);
         assert.ok(await app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel again'); b?.click(); return !!b; })()`));
         await app.until(`[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes('Not confirmed'))`, 15_000);
         assert.ok(!(await toasts()).some((words) => words.includes("Checked")), "never said to be checked where Link gave no word");
@@ -397,9 +585,9 @@ test("a denied spend whose cancel Link has not confirmed is checked again, and t
       seat("hub.ask_spend_status", { ask, spend_request_id: request, approval_status: over });
       await app.until(`!!${spa} && !${spa}.querySelector('button') && !${spa}.querySelector('.spa-step')`, 15_000);
       assert.deepEqual((await drawn())[1], [last]);
-      if (last === "Denied") {
+      if (last !== "Cancelled") {
         const red = await app.run(`(() => { const chip = ${spa}.querySelector('.spa-amount .u-chip'); const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; chip.append(p); const said = [getComputedStyle(chip).color, getComputedStyle(p).color]; p.remove(); return said; })()`);
-        assert.equal(red[0], red[1], "alone, their no is the fault's red");
+        assert.equal(red[0], red[1], "alone, it is the fault's red");
       }
       assert.deepEqual(notices().map((n) => n.past), held ? [true] : []);
     }

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -274,7 +274,7 @@ test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW() });
   assert.equal(R.LINK_HELD_ROW(), "Check in Link");
   const view = code("asks/SpendApprovalPart.tsx");
-  assert.ok(view.includes('held() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD()"), "never asks to approve again what Link approved");
+  assert.ok(view.includes('held() || paying() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD()"), "never asks to approve again what Link approved");
   assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !held\(\) &&/, "no clock runs hidden on it");
   assert.match(view, /held = \(\) => !answer\(\) && heldYes\(\{ status: status\(\), next: x\(\)\.next \}\)/, "by what a check just said, before the row itself moves on");
   assert.match(view, /answer\(\) \? uncancelled\(x\(\)\) : !settled\(status\(\)\)/, "why it is held stays after a no");
@@ -373,15 +373,74 @@ test("a check says what it found, and never an ending the ask did not take", () 
   assert.equal(S.cancelledWord("requires_action", false, { unconfirmed: false }), "Not cancelled");
   for (const st of ["canceled", "cancelled"]) assert.equal(S.cancelledWord(st, true, { unconfirmed: true }), "Cancelled");
   // Over before the cancel came: in the word the card is about to show.
-  for (const [st, says] of [["denied", "Denied"], ["expired", "Expired"], ["failed", "Failed"]]) assert.equal(S.cancelledWord(st, true, { unconfirmed: true }), says, st);
-  for (const st of ["approved", "completed", "settled", ""]) assert.equal(S.cancelledWord(st, true, null), "Checked", `never a yes after a no: ${st}`);
+  for (const [st, says] of [["denied", "Denied"], ["declined", "Declined"], ["rejected", "Rejected"], ["expired", "Expired"], ["failed", "Failed"]]) assert.equal(S.cancelledWord(st, true, { unconfirmed: true }), says, st);
+  for (const st of ["approved", "completed", "succeeded", "settled", ""]) assert.equal(S.cancelledWord(st, true, null), "Checked", `never a yes after a no: ${st}`);
+  for (const st of ["requires_action", "denied"]) assert.equal(S.cancelledWord(st, false, null), "Checked", "nothing left of it by then: never that it still stands");
   assert.match(view, /const failed = answer\(\) \? "Not sent" : "Not checked";\s*return void setWhy\(plainWords\(a\.reason, failed\) \|\| failed\);/, "a cancel that did not go out is not sent, as a Deny");
-  assert.match(view, /done = a\.output\.settled !== false;\s*const said = !answer\(\) \? checkedWord\(st, done\) : cancelledWord\(st, done, x\(\)\.next\);/);
-  assert.match(view, /toast\(\{ text: said, icon: answer\(\) && !done \? "i-warn" : undefined \}\)/, "no tick beside a cancel not known to have worked");
+  // Which of the two it is comes from the ask read again after the check, never from what the card showed before it.
+  assert.match(view, /heard = answer\(\) \? askMoved\(ask\) : null;\s*const done = a\.output\.settled !== false;\s*const next = heard && !done \? await nextHeard\(heard, part\) : null;\s*setBusy\(""\);\s*const word = !heard \? checkedWord\(said, done\) : cancelledWord\(said, done, next\);/);
+  assert.match(view, /return now \? readSpendPart\(now\)\.next : x\(\)\.next;/, "not read: as the card shows it by then");
+  const rows = code("asks/askRow.ts");
+  assert.match(rows, /function askMoved\(ask: string\)[^]*?fetchAsk\(ask, "fresh"\)/, "read afresh");
+  assert.match(rows, /const reread = \(\) => \{[^]*?load\(k, "again", true\)/, "one read, the page's and the check's");
+  assert.match(view, /toast\(\{ text: word, icon: next \? "i-warn" : undefined \}\)/, "no tick beside a cancel not known to have worked");
   // After a no the same button cancels it at Link again, and says that it does.
   assert.match(view, /\{answer\(\) \? "Cancel again" : "Check status"\}/);
   assert.match(view, /<Spin label=\{answer\(\) \? "Cancelling" : "Checking"\} \/>/);
   assert.equal(view.match(/checkedWord\(/g).length, 1, "Link's word is said by a check of an ask still open alone");
+});
+
+test("a payment on its way is neither to approve nor expired, and is still checked", () => {
+  for (const [status, word] of [["submitted", "Payment submitted"], ["settled", "Settled"]]) {
+    const spec = { ...SPEND, approval_status: status, expires_at: 1 };
+    assert.deepEqual(S.statusWord(status), { word, fault: false });
+    assert.ok(S.onItsWay(status) && !S.settled(status), `${status}: the ask waits on`);
+    assert.equal(S.spendHeading({ spec }), "Spend in Link");
+    assert.deepEqual(R.rowAnswer({ parts: [{ id: "p1", required: true, spec }] }, () => ({})), { ok: false, why: word }, "its row says where it stands, and asks nothing");
+    assert.equal(S.checkedWord(status, false), word);
+  }
+  for (const status of ["pending_approval", "requires_action", "approved", "succeeded", "expired", ""]) assert.ok(!S.onItsWay(status), status);
+  const view = code("asks/SpendApprovalPart.tsx");
+  assert.match(view, /<Show when=\{!paying\(\) \|\| busy\(\) === "deny"\}>\s*<Btn [^\n]*deny\(e\)\}>\s*Deny/, "Link cancels none that is on its way");
+  assert.match(view, /paying = \(\) => !answer\(\) && onItsWay\(status\(\)\)/, "by what a check just said, too");
+  assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !paying\(\) &&/);
+  assert.match(view, /left = \(\) => \([^\n]*\|\| paying\(\) \? "" : countdown/);
+});
+
+test("a status ends a request here where the hub's own settles its ask, and nowhere else", () => {
+  const rs = readFileSync(new URL("../../../crates/proto/src/ask.rs", import.meta.url), "utf8");
+  const settles = /pub fn spend_settles[^]*?\n\}/.exec(rs)[0];
+  const arm = (yes) => [...new RegExp(`((?:"[a-z]+"(?: \\| )?)+) => Some\\(${yes}\\)`).exec(settles)[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+  const [paid, not] = [arm(true), arm(false)];
+  assert.deepEqual([...S.SETTLED].sort(), [...paid, ...not].sort());
+  const answered = (kind, status) => S.answeredStatus({ answer: { value: { kind } } }, S.readLinkSpend({ ...SPEND, approval_status: status }));
+  for (const status of paid) assert.deepEqual([S.statusWord(status).fault, answered("yes", status), answered("no", status)], [false, status, "denied"], status);
+  for (const status of not) assert.deepEqual([answered("yes", status), answered("no", status)], ["approved", status], status);
+  assert.deepEqual(not.filter((status) => !S.statusWord(status).fault).sort(), ["canceled", "cancelled"], "a cancel is what somebody asked for");
+  assert.deepEqual(["succeeded", "declined", "rejected"].map((status) => S.statusWord(status).word), ["Completed", "Declined", "Rejected"]);
+  assert.deepEqual([S.checkedWord("succeeded", true), S.checkedWord("declined", true), S.checkedWord("declined", false)], ["Completed", "Declined", "Checked"], "never an ending the ask did not take");
+});
+
+test("why a yes is held, and where a spend stands, is said in each language", async () => {
+  const [Current, Approval, Step, Simplified, Traditional] = await loadMany(["i18n/current", "asks/spendApproval", "asks/spendStep", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"], {
+    "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__words[locale]?.[namespace];",
+  });
+  const Spend = { ...Approval, ...Step };
+  globalThis.__words = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+  let locale = "en";
+  Current.localeReadBy(() => locale);
+  const each = (say) => ["en", "zh-CN", "zh-TW"].map((l) => ((locale = l), say()));
+  assert.deepEqual(each(() => Spend.actionWord("not_cancelled")), ["Not cancelled", "未取消", "未取消"]);
+  assert.deepEqual(each(() => Spend.actionWord("currency_unreadable")), ["Currency unreadable", "无法读取货币", "無法讀取幣別"]);
+  assert.deepEqual(each(() => Spend.actionWord("amount_unreadable")), ["Amount unreadable", "无法读取金额", "無法讀取金額"]);
+  assert.deepEqual(each(() => Spend.statusWord("submitted").word), ["Payment submitted", "付款已提交", "付款已送出"]);
+  assert.deepEqual(each(() => Spend.statusWord("succeeded").word), ["Completed", "已完成", "已完成"]);
+  assert.deepEqual(each(() => Spend.statusWord("declined").word), ["Declined", "已拒绝", "已拒絕"]);
+  assert.deepEqual(each(() => Spend.statusWord("rejected").word), ["Rejected", "已驳回", "已駁回"]);
+  for (const status of [...Spend.SETTLED, "submitted", "settled"]) for (const said of each(() => Spend.statusWord(status).word).slice(1)) assert.match(said, /^\p{Script=Han}+$/u, status);
+  // Every reason the hub holds one for has words of its own, so none is ever said in English there.
+  for (const kind of [...Spend.HELD_KINDS, "cancel_unconfirmed"]) for (const said of each(() => Spend.actionWord(kind)).slice(1)) assert.match(said, /^\p{Script=Han}+$/u, kind);
+  locale = "en";
 });
 
 test("status chips, the clock and the step-up", () => {
@@ -441,7 +500,7 @@ test("no yes in Pill approves a Link spend: the A key, a row's tick and the page
   assert.ok(!part.includes('"Request ID"'), "Link's own request id is never a row a person reads");
   assert.match(part, /data-request-id=\{x\(\)\.requestId \|\| undefined\}/, "kept on the section for tests and inspection");
   assert.match(part, /kind=\{verifying\(\) \? "pri" : undefined\}/, "verification is the primary action while Link waits on it");
-  assert.match(part, /kind=\{verifying\(\) \? undefined : "pri"\}/, "Approve in Link steps down then");
+  assert.match(part, /kind=\{verifying\(\) \|\| paying\(\) \? undefined : "pri"\}/, "Approve in Link steps down then, and for one on its way");
   assert.match(part, /createEffect\(ticking, \(on\) => \{\s*if \(!on\) return;/, "the clock ticks only while open, unsettled and with an end");
   assert.match(part, /answerFelt\(ask, part, \{ kind: "no" \}, expectRev\(ask, part\)\)/, "Deny answers no");
   assert.doesNotMatch(part, /value: \{ kind: "yes" \}/, "nothing here answers yes");

@@ -29,7 +29,7 @@ import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
-import { amountWords, answeredStatus, approvedInLink, countdown, heldYes, howOften, readSpendPart, settled, spendHeading, statusWord, uncancelled } from "./spendApproval";
+import { amountWords, answeredStatus, approvedInLink, countdown, heldYes, howOften, onItsWay, readSpendPart, settled, spendHeading, statusWord, uncancelled } from "./spendApproval";
 import { HELD_WORD, actionWord, cancelledWord, checkedWord, heldWord, resumesChip, stepMessage } from "./spendStep";
 import { useParked } from "../thread/parked";
 import "../design/stripe-link.css";
@@ -67,11 +67,23 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   const pid = () => str(props.part.id);
   const x = createMemo(() => readSpendPart(props.part));
   const answer = () => props.part.answer as Row | undefined;
-  /** What a check said last, until the row itself moves on. */
-  const [checked, setChecked] = createSignal("");
-  const status = () => (answer() ? answeredStatus(props.part, x()) : checked() && !settled(x().status) ? checked() : x().status);
+  /** Where the record has this request, for a check to be held against. */
+  const stands = createMemo(() => {
+    const spec = (props.part.spec ?? {}) as Row;
+    return JSON.stringify([askId(), pid(), x().requestId, x().status, spec.next_action ?? null]);
+  });
+  /** What a check said last, until the row itself moves on (`of`: as it stood when that was asked). */
+  const [checked, setChecked] = createSignal<{ said: string; of: string } | null>(null);
+  const status = () => {
+    if (answer()) return answeredStatus(props.part, x());
+    const last = checked();
+    return last && last.of === stands() && !settled(x().status) ? last.said : x().status;
+  };
   /** Approved in Link and held here: its page is only looked at, and no clock runs on it. */
   const held = () => !answer() && heldYes({ status: status(), next: x().next });
+  /** Let through, its end still to come: no clock runs on it either, its page is only there to look at, and Link takes no
+   *  cancel of it, so there is no Deny. */
+  const paying = () => !answer() && onItsWay(status());
   const word = () => (held() ? { word: HELD_WORD(), fault: false } : statusWord(status()));
   /** The step above the actions: one Link waits on, or why its yes is held. After a no it says that Link did not cancel the
    *  request, or has not said, till the hub hears that it did: the payment may still go through. */
@@ -81,14 +93,14 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   // Written in the effect below as it starts ticking (as `AskCard`'s clock is), so its first second is never stale.
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
   const parked = useParked();
-  const ticking = createMemo(() => !parked() && !answer() && !settled(status()) && !held() && x().expiresAt !== null);
+  const ticking = createMemo(() => !parked() && !answer() && !settled(status()) && !held() && !paying() && x().expiresAt !== null);
   createEffect(ticking, (on) => {
     if (!on) return;
     setNow(Date.now());
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   });
-  const left = () => (answer() || settled(status()) || held() ? "" : countdown(x().expiresAt, now()));
+  const left = () => (answer() || settled(status()) || held() || paying() ? "" : countdown(x().expiresAt, now()));
   /** A step-up Link waits on, with its page: verification is then the one primary action. */
   const verifying = createMemo(() => (!answer() && status() === "requires_action" && x().next?.url ? x().next : null));
   /** Approve in Link beside it only where it opens a page of its own; then never the primary. */
@@ -105,22 +117,36 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     if (busy()) return;
     setBusy("check");
     setWhy("");
-    const a = await spendCheck({ ask: askId(), request: x().requestId || undefined });
-    setBusy("");
+    const [ask, part, of] = [askId(), pid(), stands()];
+    const a = await spendCheck({ ask, request: x().requestId || undefined });
+    // Another's by now: this says nothing of that one.
+    if (askId() !== ask || pid() !== part) return void setBusy("");
     if (!a.ok) {
+      setBusy("");
       // After a no it was a cancel that did not go out, as a Deny that did not.
       const failed = answer() ? t("asks.notSent") : t("asks.link.notChecked");
       return void setWhy(plainWords(a.reason, failed) || failed);
     }
-    const st = str(a.output.approval_status).toLowerCase();
-    if (st) setChecked(st);
+    const said = str(a.output.approval_status).toLowerCase();
+    if (said) setChecked({ said, of });
     // Answered, the ask is read from the hub's record, which an older hub never says has moved.
-    if (answer()) askMoved(askId());
+    const heard = answer() ? askMoved(ask) : null;
     const done = a.output.settled !== false;
-    // One still not known to be cancelled is said to be just that: Link may not have been reached at all.
-    const said = !answer() ? checkedWord(st, done) : cancelledWord(st, done, x().next);
+    // One still not known to be cancelled is said to be just that: Link may not have been reached at all. The answer says the
+    // same of one Link is now known to have let through, so which it is is read from the ask, as the check left it.
+    const next = heard && !done ? await nextHeard(heard, part) : null;
+    setBusy("");
+    const word = !heard ? checkedWord(said, done) : cancelledWord(said, done, next);
     // A cancel not known to have worked is no success: the tick is for one that is over.
-    toast({ text: said, icon: answer() && !done ? "i-warn" : undefined });
+    toast({ text: word, icon: next ? "i-warn" : undefined });
+  };
+
+  /** What is left of a denied spend as the hub's record has it now (`heard`). Where that could not be read, as the card shows
+   *  it by then: it may have been told meanwhile, and what it showed before the check is no word of now. */
+  const nextHeard = async (heard: Promise<Row | null>, part: string) => {
+    const parts = ((await heard)?.parts as Row[] | undefined) ?? [];
+    const now = parts.find((p) => str(p.id) === part);
+    return now ? readSpendPart(now).next : x().next;
   };
 
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
@@ -270,14 +296,16 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
           <div class="spa-acts">
             <Show when={props.live}>
               <Show when={approveUrl()}>
-                <Btn kind={verifying() ? undefined : "pri"} icon="i-open" onClick={() => open(approveUrl())}>
-                  {held() ? t("asks.link.open") : t("asks.link.approve")}
+                <Btn kind={verifying() || paying() ? undefined : "pri"} icon="i-open" onClick={() => open(approveUrl())}>
+                  {held() || paying() ? t("asks.link.open") : t("asks.link.approve")}
                 </Btn>
               </Show>
               <CheckStatus />
-              <Btn aria-busy={busy() === "deny" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void deny(e)}>
-                {t("asks.w.deny")}
-              </Btn>
+              <Show when={!paying() || busy() === "deny"}>
+                <Btn aria-busy={busy() === "deny" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void deny(e)}>
+                  {t("asks.w.deny")}
+                </Btn>
+              </Show>
             </Show>
             {props.trail}
           </div>

@@ -17,9 +17,10 @@ export const checkedWord = (status: string, done: boolean): string => (status &&
 export const stillUnconfirmed = (done: boolean, next: Pick<NextAction, "unconfirmed"> | null): boolean => !done && !!next?.unconfirmed;
 
 /** What a cancel tried again after a no came to, in passing. Over (`done`): how it ended with no payment, in the word its card
- *  is about to show (`Cancelled`, `Expired`, `Denied`). Never a yes, which is only checked. Not over: what is known of it. */
+ *  is about to show (`Cancelled`, `Expired`, `Denied`). Never a yes, which is only checked. Not over: what is known of it,
+ *  and only checked where nothing is left of it (no `next`): its card moved on meanwhile. */
 export const cancelledWord = (status: string, done: boolean, next: Pick<NextAction, "unconfirmed"> | null): string =>
-  stillUnconfirmed(done, next) ? t("inbox.notConfirmedYet") : !done ? t("inbox.spend.notCancelled") : settled(status) && !PAID.has(status) ? statusWord(status).word : t("inbox.spend.checked");
+  stillUnconfirmed(done, next) ? t("inbox.notConfirmedYet") : !done && next ? t("inbox.spend.notCancelled") : done && settled(status) && !PAID.has(status) ? statusWord(status).word : t("inbox.spend.checked");
 
 /** What Link approved, where a step starts with that (`SpendLink::approved_sum`): the hub says it only where it is not what
  *  was asked for. */
@@ -38,6 +39,8 @@ const ACTIONS: Record<string, string> = {
   get use_stripe_sdk() { return t("inbox.spend.cardCheck"); },
   get three_d_secure() { return t("inbox.spend.cardCheck"); },
   get "3ds"() { return t("inbox.spend.cardCheck"); },
+  get currency_unreadable() { return t("inbox.spend.currencyUnread"); },
+  get amount_unreadable() { return t("inbox.spend.amountUnread"); },
   get terms_changed() { return t("inbox.spend.changed"); },
   get not_cancelled() { return t("inbox.spend.notCancelled"); },
   get [CANCEL_UNCONFIRMED]() { return t("inbox.spend.unconfirmed"); },

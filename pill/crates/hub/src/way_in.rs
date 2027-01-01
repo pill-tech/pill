@@ -122,6 +122,9 @@ pub struct WayIn {
     /// Threads' live subscriptions to integrations' triggers: kept in
     /// `<data>/integration_subscriptions.sqlite`, never the record's.
     pub(crate) subscriptions: Arc<crate::integrations::subscriptions::Subscriptions>,
+    /// The Stripe Link requests threads cancelled that Link has not said are
+    /// over: kept in `<data>/stripe_link_called_off.json`, never the record's.
+    pub(crate) link_called_off: crate::integrations::stripe_link::CalledOff,
     /// The product features this hub offers, `feat:<id>` each: the very list
     /// its welcome says ([`crate::Config::resolve_advertised_features`],
     /// worked out once as the hub starts).

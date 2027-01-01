@@ -9,7 +9,7 @@ import { APPROVABLE, choicesOf, optionLabel, recommendationOf } from "./quick";
 import type { QuickStep } from "./quick";
 import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
-import { heldYes, isLinkSpendPart, readLinkSpend } from "./spendApproval";
+import { heldYes, isLinkSpendPart, onItsWay, readLinkSpend, statusWord } from "./spendApproval";
 import { preflightRowWords } from "./preflightRow";
 import { CARD_SAVE_ROW, UNLOCK_ROW, isCardSavePart, takesVaultPassword } from "./vaultLocked";
 import { isCardApprovalPart } from "./cardApprovalKind";
@@ -219,7 +219,11 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     if (pluginAsked(p) === "approve") return PLUGIN_ROW();
     // Rewritten since the member read it, and not looked at since: nothing on it is ticked unseen.
     if (h.changed) return REWRITTEN_ROW();
-    if (k === "spend" && isLinkSpendPart(p)) return heldYes(readLinkSpend(p.spec)) ? LINK_HELD_ROW() : LINK_SPEND_ROW();
+    if (k === "spend" && isLinkSpendPart(p)) {
+      const x = readLinkSpend(p.spec);
+      // On its way, nothing is asked of them: where it stands.
+      return onItsWay(x.status) ? statusWord(x.status).word : heldYes(x) ? LINK_HELD_ROW() : LINK_SPEND_ROW();
+    }
     if (k === "connect") return CONNECT_ROW();
     if (k === "private") return t("inbox.row.noRec");
     const st = stagedValue(p, h, all);
