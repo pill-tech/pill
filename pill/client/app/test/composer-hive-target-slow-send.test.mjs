@@ -235,7 +235,7 @@ test("roles not read yet: neither the header nor the composer says where its pro
   // A screen that has just opened reads its roles anew: the header's ExecWhere draws nothing until they are in (for a
   // thread with a role, or a just-sent discussion), never the project's place in Hive's stead.
   const badgeSrc = readFileSync(resolve(here, "../src/thread/ExecBadge.tsx"), "utf8");
-  assert.match(badgeSrc, /const \{ rows: roles, loaded: rolesLoaded \} = useRowsLoaded\("role", /);
+  assert.match(badgeSrc, /const \{ rows: roles, loaded: rolesLoaded \} = useSharedRows\("role"\);/);
   // Residual M1: one rule for what is not read yet (`execWhereLocation`), the roles and a row still held cut alike.
   assert.match(badgeSrc, /execWhereLocation\(\{ thread: props\.thread, role: role\(\), item: props\.item, .*rolesLoaded: env\.rolesLoaded\?\.\(\) \}\)/);
   const locSrc = readFileSync(resolve(here, "../src/thread/execLocation.ts"), "utf8");

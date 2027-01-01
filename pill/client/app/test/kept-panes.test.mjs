@@ -237,9 +237,13 @@ test("rows from a copy kept from before are whole at once, and loaded only when 
   gone();
 });
 
-test("no pane, composer or picker watches one of those lists on its own", () => {
-  for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts"])
-    assert.doesNotMatch(source(file), /useRows(?:Loaded|In)?\("(?:role|harness|account|compartment|node)"/, file);
+test("no pane, composer or picker, nor a part a pane draws, watches one of those lists on its own", () => {
+  for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts", "thread/ExecBadge.tsx", "thread/VerificationCard.tsx"])
+    assert.doesNotMatch(source(file), /useRows(?:Loaded|In|Answered)?\(\s*"(?:role|harness|account|compartment|node)"/, file);
+  // The parts drawn in a pane, each list they read: from the shared watch.
+  const reads = (file) => [...source(file).matchAll(/useSharedRows\("(\w+)"\)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(reads("thread/ExecBadge.tsx"), ["node", "role"]);
+  assert.deepEqual(reads("thread/VerificationCard.tsx"), ["account", "role"]);
 });
 
 // ── Kept by thread ──────────────────────────────────────────────────────────────────────────────────────────────────

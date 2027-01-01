@@ -7,11 +7,12 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
-import { useHealth, useRow, useRows, useRowsLoaded, useWholeThread } from "../sync";
+import { useHealth, useRow, useWholeThread } from "../sync";
 import { Ic, str } from "../ui";
 import { effectiveThreadRole, execWhereLocation, hasMultipleTargetsFromRows, sameLocation, showExecIndicator, targetWords } from "./execLocation";
 import type { AgentManagedAt, ExecLocation } from "./execLocation";
 import { FailoverBadge } from "./FailoverBadge";
+import { useSharedRows } from "./sharedRows";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/composer";
 
@@ -36,8 +37,8 @@ export const ExecEnvContext = createContext<ExecEnv | null>(null);
 /** The rows read once for a screen; a list of tasks shares them through `ExecEnvContext`. */
 export function makeExecEnv(): ExecEnv {
   const m = useModel();
-  const nodes = useRows("node", () => ({ kind: "node" }));
-  const { rows: roles, loaded: rolesLoaded } = useRowsLoaded("role", () => ({ kind: "role" }));
+  const nodes = useSharedRows("node").rows;
+  const { rows: roles, loaded: rolesLoaded } = useSharedRows("role");
   const health = useHealth();
   const offline = createMemo(() => {
     const ps = (health()?.places as Row[] | undefined) ?? [];

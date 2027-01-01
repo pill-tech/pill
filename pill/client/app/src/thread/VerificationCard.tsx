@@ -21,6 +21,7 @@ import { routingRead } from "../settings/sourcesOn";
 import { buildResendCommand, messageThatOpened, sendResume } from "./moveResume";
 import { useParked } from "./parked";
 import { droppedHere } from "./pending";
+import { useSharedRows } from "./sharedRows";
 import { holdSignIn } from "./signInHold";
 import type { Turn } from "./blocks";
 import { cardDone, heldVerification, markCard, reconnectedSince, verificationOverAt, verifyStep } from "./verification";
@@ -46,10 +47,10 @@ export default function VerificationCard(props: {
   onSent: () => void;
   onGone: () => void;
 }): JSX.Element {
-  const accounts = useRows("account", () => ({ kind: "account", order: [{ field: "name" }] }));
+  const accounts = useSharedRows("account").rows;
   const signIns = useRows("sign_in", () => ({ kind: "sign_in" }));
   const workspace = useRows("workspace", () => ({ kind: "workspace" }));
-  const roles = useRows("role", () => ({ kind: "role", order: [{ field: "name" }] }));
+  const roles = useSharedRows("role").rows;
   const card = () => `${props.thread}:${props.turn.ended ?? props.turn.key}`;
   const done = () => cardDone(card());
   // On an account of a pool's (pill-router's), none of this is the member's to do: the hub moves on to another. Nor is
