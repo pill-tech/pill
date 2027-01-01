@@ -498,12 +498,12 @@ function swallowClickNear(x: number, y: number): void {
 }
 
 /**
- * The folded column's strip on the window's inline-start edge (the left, right to left the right): pull it out, click or tap it, or press Enter on it. A tab sits
- * on it, docked to the edge, and follows a pull a little before the column opens. A finger's tap may drift more than a
- * mouse's click (`pullSlop`) and opens at its release (`isTouchTap`: never a vertical swipe or a long press), its
- * trailing click taken back (`swallowClickNear`); a finger's short pull or flick opens the column at its kept width
- * (`touchPullOpens`). A mouse's and a pen's press stay as they were: a click opens. Marked `data-no-swipe-back`, so the
- * edge's swipe back (`swipeBack.ts`) never takes a pull from it.
+ * The folded column's strip on the window's inline-start edge (the left, right to left the right): pull it out, click
+ * or tap it, or press Enter on it. A tab sits on it, docked to the edge, and follows a pull a little before the column
+ * opens. A finger's tap may drift more than a mouse's click (`pullSlop`) and opens at its release (`isTouchTap`: never a
+ * vertical swipe or a long press), its trailing click taken back (`swallowClickNear`); a finger's short pull or flick
+ * opens the column at its kept width (`touchPullOpens`). A mouse's and a pen's press stay as they were: a click opens.
+ * Marked `data-no-swipe-back`, so the edge's swipe back (`swipeBack.ts`) never takes a pull from it.
  */
 function Pull(): JSX.Element {
   let startX = 0;

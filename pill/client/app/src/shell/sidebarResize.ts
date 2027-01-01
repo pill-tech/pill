@@ -115,8 +115,9 @@ export function edgeDrag(proposed: number, viewportWidth: number, sides = 0): Ed
 }
 
 /**
- * What a pull from the folded column's edge shows now: open once far enough in, its inline-end (inward) edge under the pointer
- * (past the rail and the grid's gap after it), else still folded. `clientX` is measured inward from the strip's own start edge (`pullX`).
+ * What a pull from the folded column's edge shows now: open once far enough in, its inline-end (inward) edge under the
+ * pointer (past the rail and the grid's gap after it), else still folded. `clientX` is measured inward from the strip's
+ * own start edge (`pullX`).
  */
 export function edgePull(clientX: number, viewportWidth: number, sides = 0): { open: boolean; width: number } {
   if (clientX >= EXPAND_X_THRESHOLD) return { open: true, width: clampSidebarWidth(clientX - RAIL_W - sidebarGap(viewportWidth), viewportWidth, sides) };
@@ -183,7 +184,10 @@ export function pullX(clientX: number, strip: { left: number; right: number }, v
   return clientX - Math.max(0, strip.left);
 }
 
-/** How far the strip's tab follows a pull `dx` inward (from the strip's start edge): damped, never past `PULL_NUDGE_MAX`, never backward. */
+/**
+ * How far the strip's tab follows a pull `dx` inward (from the strip's start edge): damped, never past `PULL_NUDGE_MAX`,
+ * never backward.
+ */
 export function pullNudge(dx: number): number {
   if (!(dx > 0)) return 0;
   return Math.round(PULL_NUDGE_MAX * (1 - Math.exp(-dx / 48)) * 10) / 10;
