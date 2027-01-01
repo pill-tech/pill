@@ -9,8 +9,8 @@
 //! reach and its program beside it, so it is installed as any package from
 //! a folder is.
 //!
-//! Run with `cargo test -p pill-hub --test channels replies:: -- --include-ignored`
-//! once `pill-sendblue` is built beside the hub's program.
+//! Run as CONTRIBUTING.md says, which builds `pill-sendblue` beside the hub's
+//! program first.
 
 use crate::common;
 
@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use common::*;
 use pill_plugin::manifest::Package;
-use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolsOrder, TurnOutcome};
-use pill_proto::PluginSource;
+use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, ToolCallFrame, TurnOutcome};
+use pill_proto::{PluginSource, ThreadId};
 use serde_json::{json, Value};
 
 const QUICK: Duration = Duration::from_secs(20);
@@ -159,21 +159,19 @@ fn turn_of(frame: &HubFrame) -> Option<StartTurn> {
     }
 }
 
-/// The connections a thread's tools let it name.
-fn connections_in(tools: &ToolsOrder) -> Vec<String> {
-    fn find(value: &Value) -> Option<&Value> {
-        match value {
-            Value::Object(map) if map.get("pattern").and_then(Value::as_str).is_some_and(|pattern| pattern.starts_with("^con_")) => Some(value),
-            Value::Object(map) => map.values().find_map(find),
-            Value::Array(items) => items.iter().find_map(find),
+/// The connections `thread` is offered, each by its name and id: what the hub
+/// says when the thread names one that is not there. No tool lists them.
+async fn connections_offered(node: &mut StandIn, thread: &ThreadId, call: &str) -> String {
+    let arguments = json!({ "connection": "con_00000000000000000000000000" });
+    node.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.into(), thread: thread.clone(), tool: "connection_test".into(), arguments, at: now_ms() })).await;
+    let result = node
+        .until("the refusal of a connection that is not there", |frame| match frame {
+            HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),
             _ => None,
-        }
-    }
-    let test = tools.tools.iter().find(|tool| tool.name == "connection_test").expect("connection_test is offered");
-    let schema = find(&test.input).expect("it names a connection");
-    let mut ids: Vec<String> = schema["enum"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    ids.sort();
-    ids
+        })
+        .await;
+    let refused = result.error.unwrap_or_else(|| panic!("no such connection: {}", result.content));
+    refused.lines().last().unwrap_or_default().to_owned()
 }
 
 fn rows(client: &mut Client, kind: &str) -> Vec<Value> {
@@ -239,16 +237,7 @@ async fn a_thread_answers_on_the_channel_its_message_came_in_on_by_sending() {
     // He texts his line: over the stream, a turn of his assistant thread.
     wait("the event stream, open", QUICK, || (streams.opened() >= 1).then_some(()));
     streams.event(&json!({ "content": "What is on today?", "is_outbound": false, "number": HIS, "message_handle": "m1", "service": "iMessage" }));
-    let mut tools = None;
-    let turn = node
-        .until("his message as a turn", |frame| {
-            if let HubFrame::Tools(order) = frame {
-                tools = Some(order.clone());
-            }
-            turn_of(frame)
-        })
-        .await;
-    assert_eq!(connections_in(&tools.expect("the thread's tools")), std::slice::from_ref(&notes), "the line's inbox, offered in the line's thread alone");
+    let turn = node.until("his message as a turn", turn_of).await;
     let workspace = rows(&mut client, "workspace").remove(0);
     assert_eq!(turn.thread.as_str(), workspace["assistant_thread"].as_str().unwrap());
     assert!(serde_json::to_string(&turn.message).unwrap().contains("What is on today?"));
@@ -265,6 +254,8 @@ async fn a_thread_answers_on_the_channel_its_message_came_in_on_by_sending() {
     let id = turn.thread.clone();
     node.send(&NodeFrame::Entry(mark_piece(&id, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&id, 2, 1, false, "Looking."))).await;
+    let offered = connections_offered(&mut node, &id, "c0").await;
+    assert_eq!(offered, format!("The connections offered to this thread: `Notes email` ({notes})."), "the line's inbox, offered in the line's thread alone");
     let call = NodeFrame::ToolCall(ToolCallFrame { call: "c1".into(), thread: id.clone(), tool: "channel_send".into(), arguments: json!({ "messages": ["Two things: the call at 3, and the banners."] }), at: now_ms() });
     node.send(&call).await;
     let result = node.until("the send's result", |frame| match frame {
@@ -282,17 +273,10 @@ async fn a_thread_answers_on_the_channel_its_message_came_in_on_by_sending() {
     // A thread of the project is offered its own inbox, not the line's.
     let launched = client.created("thread.create", json!({ "title": "Launch mail", "project": launch, "harness": "a-harness" }));
     client.done("thread.send", json!({ "thread": launched, "text": "Read the launch mail" }));
-    let mut tools = None;
-    let other = node
-        .until("the project's turn", |frame| {
-            if let HubFrame::Tools(order) = frame {
-                tools = Some(order.clone());
-            }
-            turn_of(frame).filter(|turn| turn.thread.as_str() == launched)
-        })
-        .await;
+    let other = node.until("the project's turn", |frame| turn_of(frame).filter(|turn| turn.thread.as_str() == launched)).await;
     node.applied(&other.id).await;
-    assert_eq!(connections_in(&tools.expect("the thread's tools")), std::slice::from_ref(&work));
+    let offered = connections_offered(&mut node, &other.thread, "c2").await;
+    assert_eq!(offered, format!("The connections offered to this thread: `Work email` ({work})."));
     // Written in the app, it is not marked as from any channel.
     assert_eq!(other.message.text, "Read the launch mail");
     assert_eq!(other.message.context.as_deref(), Some("[From Its owner (member)]"), "only who wrote it, no channel");
