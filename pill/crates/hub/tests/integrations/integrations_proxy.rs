@@ -3531,6 +3531,11 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
     assert_eq!((fact(&ask, "Command"), fact(&ask, "Checksum")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
+    // Never by a row's tick (a batch of the one ask): refused, still in test.
+    let tick = json!({ "answers": [{ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } }], "through": "web" });
+    let refused = refusal(w.client.cmd("ask.answer_many", tick).unwrap_err());
+    assert!(refused.contains("approved on its own ask"), "{refused}");
+    assert_eq!(plugins(&w)[0]["state"], "test");
     answer(&w, &ask).await.unwrap().unwrap();
     assert_eq!(plugins(&w)[0]["state"], "ok");
     // His own screen names no hash; one it does name is held to.

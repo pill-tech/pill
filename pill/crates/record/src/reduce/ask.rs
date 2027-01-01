@@ -4922,7 +4922,21 @@ fn kept_each<'a>(files: impl IntoIterator<Item = &'a StoredFile>, kept: &[Attach
     Ok(())
 }
 
-/// Several answers in one step. All of them stand, or none does.
+/// Why a custom plugin's approval is refused from a row's tick
+/// ([`plugin_yes_in_passing`]). An app that has no words of its own for it
+/// opens the ask and says to try again, which there is taken.
+const PLUGIN_YES_IN_PASSING: &str = "a custom plugin is approved on its own ask, opened, once what it may do is read: answer that ask by itself (`ask.answer`)";
+
+/// Whether `one` is a yes to a custom plugin's approval still open in
+/// `ask`. Given among several answers it comes from a row's tick or a
+/// sweep: the opened ask, which has that one part, sends `ask.answer`.
+fn plugin_yes_in_passing(ask: &Ask, one: &OneAnswer) -> bool {
+    ask.state == AskState::Open && matches!(one.value, AnswerValue::Yes) && ask.part(&one.part).is_some_and(|part| part.answer.is_none() && part.spec.approves_plugin())
+}
+
+/// Several answers in one step. All of them stand, or none does, but for
+/// the asks left to the member: what "Take all" never takes, and a custom
+/// plugin's approval in a sweep of several asks.
 pub(crate) fn answer_many(ctx: &mut Ctx, a: &AskAnswerMany) -> R<Output> {
     not_a_views(ctx, "ask.answer_many")?;
     let member = members_or_assistants(ctx, "ask.answer_many", None)?;
@@ -4948,6 +4962,18 @@ pub(crate) fn answer_many(ctx: &mut Ctx, a: &AskAnswerMany) -> R<Output> {
         if !asks.contains_key(&one.ask) {
             let ask: Ask = ctx.need(one.ask.as_str())?;
             if ask.outside_or_deleting() {
+                left.push(one.ask.clone());
+                continue;
+            }
+            // The assistant's yes to one is refused below, in its own words.
+            if assistant.is_none() && a.answers.iter().any(|given| given.ask == one.ask && plugin_yes_in_passing(&ask, given)) {
+                // An app sends an ask it is told was left again, part by
+                // part (`ask.answer`), which is the opened ask's own yes. A
+                // tick sends its one ask alone: refused, so nothing is sent
+                // again and the ask opens instead.
+                if a.answers.iter().all(|given| given.ask == one.ask) {
+                    return conflict(PLUGIN_YES_IN_PASSING);
+                }
                 left.push(one.ask.clone());
                 continue;
             }

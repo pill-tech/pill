@@ -4336,6 +4336,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   **Technical details**, pinned to the file as it was read. What the agent
   says of where the plugin came from is said as its own word. Approving
   always means opening the ask: its row in the list has no tick.
+  The hub holds to that whatever app answers: a yes sent among several
+  answers (`ask.answer_many`) never approves a plugin.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in
   Settings with an error and why, as an MCP server or command-line tool as

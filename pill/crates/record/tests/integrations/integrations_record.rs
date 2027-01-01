@@ -2525,6 +2525,68 @@ fn a_threads_ask_for_a_plugin_says_all_it_runs() {
     assert_eq!(group_of(&blocks, ""), [("From", "a repo\nWritten by Scout", "According to the agent."), ("Machine", "Studio", ""), ("File", "  ~/w/pill-plugin.json", "")]);
 }
 
+/// Approving a custom plugin always means opening its ask (the owner's word,
+/// 26 Dec 2026), whatever app answers: a row's tick, its one ask in a batch,
+/// is refused, never left for the app to send again part by part; a sweep of
+/// several asks leaves it and answers the others; and the yes on the opened
+/// ask (`ask.answer`) approves it. Adding one in test is ticked and swept.
+#[test]
+fn a_plugin_is_approved_on_its_opened_ask_alone_never_by_a_tick_or_a_sweep() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let raised = |w: &mut World, command: Command| -> AskId {
+        let Output::Raised { ask } = w.ok(World::agent(&home), command).output else { panic!("asked, not applied") };
+        ask.id.clone()
+    };
+    let approval = raised(&mut w, plugin_approve(preview(&studio, everything())));
+    let add = raised(&mut w, plugin_add(&studio, preview(&studio, everything())));
+    let many = |answers: &[(&AskId, &str)]| -> Command {
+        let answers: Vec<_> = answers.iter().map(|(ask, value)| serde_json::json!({ "ask": ask, "part": "p1", "value": { "kind": value } })).collect();
+        Command::AskAnswerMany(serde_json::from_value(serde_json::json!({ "answers": answers, "through": "web" })).unwrap())
+    };
+    let one = |ask: &AskId, value: &str| Command::AskAnswer(serde_json::from_value(serde_json::json!({ "ask": ask, "part": "p1", "value": { "kind": value }, "through": "web" })).unwrap());
+    let stands = |w: &World, ask: &AskId| {
+        let row = w.ask(ask);
+        row.state == AskState::Open && row.parts[0].answer.is_none()
+    };
+
+    // A tick: refused, and nothing is given.
+    let refused = w.refused(w.member(), many(&[(&approval, "yes")]));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("on its own ask")), "{refused:?}");
+    assert!(stands(&w, &approval));
+
+    // A sweep, wherever the approval stands in it: left, the others taken.
+    let swept = w.ok(w.member(), many(&[(&approval, "yes"), (&add, "yes")]));
+    assert_eq!(swept.output, Output::Batch { answered: 1, left: 1, left_asks: vec![approval.clone()] });
+    assert!(stands(&w, &approval));
+    assert_eq!(w.ask(&add).state, AskState::Answered);
+
+    // Adding one in test is still ticked.
+    let again = raised(&mut w, plugin_add(&studio, None));
+    let ticked = w.ok(w.member(), many(&[(&again, "yes")]));
+    assert_eq!(ticked.output, Output::Batch { answered: 1, left: 0, left_asks: Vec::new() });
+
+    // The yes on the opened ask approves it, and says so if ticked after.
+    w.ok(w.member(), one(&approval, "yes"));
+    let row = w.ask(&approval);
+    assert_eq!(row.state, AskState::Answered);
+    assert!(row.parts[0].answer.as_ref().is_some_and(|given| given.value == AnswerValue::Yes));
+    let late = w.refused(w.member(), many(&[(&approval, "yes")]));
+    assert!(matches!(&late, Rejected::Conflict { reason } if reason.contains("already answered")), "{late:?}");
+
+    // A no lets nothing in: taken wherever it is given.
+    let declined = raised(&mut w, plugin_approve(None));
+    w.ok(w.member(), many(&[(&declined, "no")]));
+    assert_eq!(w.ask(&declined).state, AskState::Answered);
+
+    // His assistant's yes is refused as ever, in a batch too.
+    let assistant = owners_assistant(&mut w);
+    let his = raised(&mut w, plugin_approve(None));
+    let refused = w.refused(World::agent(&assistant), many(&[(&his, "yes")]));
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("member's own to approve")), "{refused:?}");
+}
+
 /// What a thread says of where a plugin came from is said as its claim; what
 /// the hub filled in for one that said nothing is not said at all, and a fact
 /// the hub does not know is left out.

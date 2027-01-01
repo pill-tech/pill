@@ -2158,6 +2158,14 @@ impl PartSpec {
         matches!(self, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. })
     }
 
+    /// A custom plugin's approval (`integration.plugin_approve`): what it
+    /// may do is read on its opened ask before the yes, never passed by a
+    /// row's tick or a sweep. Adding one in test is not one: no agent can
+    /// use it yet.
+    pub fn approves_plugin(&self) -> bool {
+        matches!(self, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if matches!(**command, crate::Command::IntegrationPluginApprove(_)))
+    }
+
     /// What the part lacks, in the words of the refusal. Empty when it can
     /// be answered.
     pub fn missing(&self) -> Vec<String> {
@@ -3616,7 +3624,9 @@ impl Ask {
     /// the `outside` or `irreversible` gate (among others or alone), an approval that deletes
     /// something, or computer use to set up on a machine (answered by
     /// itself once the machine is ready). The member answers each of these
-    /// himself.
+    /// himself. A custom plugin's approval is held back too, but apart
+    /// ([`PartSpec::approves_plugin`]): a tick's batch of it is refused,
+    /// not left.
     pub fn outside_or_deleting(&self) -> bool {
         self.all_gates().iter().any(|gate| matches!(*gate, "outside" | "irreversible"))
             || self.parts.iter().any(|p| match &p.spec {
