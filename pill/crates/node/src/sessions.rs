@@ -3921,6 +3921,7 @@ mod tests {
     /// session of the open format, its copy not placed now: as an older node
     /// left one that was archived.
     fn gone_on_in(data: &Path, folder: &Path) -> (Sessions, Continued) {
+        std::fs::create_dir_all(data).unwrap();
         let sessions = Sessions::open(data).unwrap();
         let copy = data.join("sessions/thr_open/past.jsonl");
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
