@@ -16,8 +16,8 @@ export const CODEX = { harness: "Codex", installed: true, sessions: folder("~/.c
 export const OPENCODE = { harness: "opencode", installed: true, sessions: folder("~", 9) };
 export const machine = (harnesses = [CLAUDE, CODEX, OPENCODE], more = {}) => ({ node: NODE.studio, name: "Studio", connected: true, harnesses, ...more });
 
-const script = ({ machines, answers, fails, local, late }) => `(() => {
-  const M = (window.__mem = { machines: ${J(machines)}, sent: [], state: {}, refuse: [], throws: false, here: ${!late}, watchers: new Set() });
+const script = ({ machines, answers, fails, local, late, held, cut }) => `(() => {
+  const M = (window.__mem = { machines: ${J(machines)}, sent: [], state: {}, refuse: [], throws: false, here: ${!late}, lists: ${!held}, watchers: new Set() });
   let say, let_;
   const said = new Promise((r) => (say = r));
   /** The machines say what they have. */
@@ -32,6 +32,15 @@ const script = ({ machines, answers, fails, local, late }) => `(() => {
   M.set = (state) => (Object.assign(M.state, state), M.tell());
   /** The workspace's row comes in: which machine is this computer. */
   M.arrive = () => ((M.here = true), M.tell());
+  /** The harnesses' list comes in, and with it the last of the rows every screen reads. */
+  M.list = () => ((M.lists = true), M.tell());
+  if (${cut}) {
+    const W = window.Worker;
+    const dead = "self.WebSocket = class extends EventTarget { constructor() { super(); this.readyState = 0; setTimeout(() => { this.readyState = 3; const e = new CloseEvent('close', { code: 1006 }); this.onerror?.(new Event('error')); this.onclose?.(e); this.dispatchEvent(e); }, 20); } send() {} close() {} };";
+    // What the page says before the worker's own script is in is kept for it.
+    const late = (url) => dead + "const q = []; const keep = (e) => q.push(e); self.addEventListener('message', keep); import(" + JSON.stringify(url) + ").then(() => { self.removeEventListener('message', keep); for (const e of q) self.dispatchEvent(new MessageEvent('message', { data: e.data, ports: [...e.ports] })); });";
+    window.Worker = function (url, opts) { return new W(URL.createObjectURL(new Blob([late(new URL(url, location.href).href)], { type: "text/javascript" })), opts); };
+  }
   const merge = (kind, r) => kind === "workspace" && ${J(local)} ? (M.here && r ? { ...r, local_node: ${J(local)} } : null) : (kind === "source" && r && M.state[r.path] ? { ...r, state: { kind: M.state[r.path], ...(M.state[r.path] === "failed" ? { reason: "x" } : {}) } } : r);
   const wait = setInterval(() => {
     const p = window.__pill?.the?.();
@@ -47,6 +56,28 @@ const script = ({ machines, answers, fails, local, late }) => `(() => {
       const stop = watch0(kind, key, (r, pending) => fn(merge(kind, r), pending || waits()));
       return () => (M.watchers.delete(w), stop());
     };
+    if (!M.lists) {
+      // A copy still short of its core rows, as on a device's first load: the list is empty, and the status says so.
+      const list0 = p.list.bind(p), watchList0 = p.watchList.bind(p);
+      const list = (spec) => (spec.kind === "harness" && !M.lists ? [] : list0(spec));
+      p.list = list;
+      p.watchList = (spec, fn) => {
+        if (spec.kind !== "harness") return watchList0(spec, fn);
+        const w = () => fn(list(spec) ?? []);
+        M.watchers.add(w);
+        const stop = watchList0(spec, w);
+        return () => (M.watchers.delete(w), stop());
+      };
+      let real = p.status;
+      const short = (s) => (M.lists || !s ? s : { ...s, core: false });
+      Object.defineProperty(p, "status", { configurable: true, get: () => short(real), set: (s) => (real = s) });
+      const told = [...p.statusListeners];
+      p.statusListeners.clear();
+      for (const fn of told) p.statusListeners.add((s) => fn(short(s)));
+      const say = () => { for (const fn of told) fn(short(real)); };
+      M.watchers.add(say);
+      say();
+    }
     p.read = (name, args) => (name === "memory.detect" ? said.then(() => { if (${fails}) throw new Error("no answer"); return { machines: M.machines, uploaded: 0, format: {} }; }) : read0(name, args));
     p.send = (name, args, opts) => {
       if (name !== "source.add" && name !== "source.rescan") return send0(name, args, opts);
@@ -61,9 +92,10 @@ const script = ({ machines, answers, fails, local, late }) => `(() => {
 
 /**
  * Every page loaded from now on finds these. `answers` false: the machines say so only at `__mem.answer()`. `local`: the
- * machine this computer is, said by the workspace's row, which with `late` comes in only at `__mem.arrive()`.
+ * machine this computer is, said by the workspace's row, which with `late` comes in only at `__mem.arrive()`. `held`: the
+ * harnesses' list comes in only at `__mem.list()`. `cut`: no line to the hub ever opens, over what this device kept.
  */
-export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false, local = "", late = false } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails, local, late }) });
+export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false, local = "", late = false, held = false, cut = false } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails, local, late, held, cut }) });
 /** The page loaded again, all of it in place before any screen that reads it is drawn: `hash` is gone to after. */
 export async function reload(app, { hash = "", query = "" } = {}) {
   await app.send("Page.navigate", { url: "about:blank" });

@@ -9,7 +9,7 @@
 import { For, Show, createEffect, createMemo, createRoot, runWithOwner, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { read, send, useHealth, useRows, useRowsLoaded } from "../sync";
+import { copyWhole, read, send, useHealth, useRows, useRowsIn, useRowsLoaded } from "../sync";
 import { useModel } from "../model";
 import { Ic, Pg, str } from "../ui";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
@@ -727,16 +727,23 @@ function FoundRow(props: { r: Found; now: RowNow; many: boolean; extra: boolean;
 /** The page "Memory": its first sentence, then Index, Search, On your machines and Imported. */
 function MemoryPage(props: { go: GoTo }): JSX.Element {
   const d = useDetect();
-  const sources = useRows("source", () => ({ kind: "source", order: [{ field: "name" }] }));
-  const harnesses = useRows("harness", () => ({ kind: "harness" }));
+  const sourcesIn = useRowsIn("source", () => ({ kind: "source", order: [{ field: "name" }] }));
+  const sources = sourcesIn.rows;
+  const harnesses = useRowsIn("harness", () => ({ kind: "harness" }));
   // The same rows as the setup guide's Memory step, with the folders besides each harness's own, where the hub offers it.
   const extra = () => hasFeature("onboarding_memory_import");
-  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
-  const first = () => (hubIsThisComputer() ? str(workspaces()[0]?.local_node) : "");
-  const all = createMemo(() => foundRows((d.detected()?.machines ?? []) as Row[], harnesses(), { extra: extra(), first: first() }));
+  const workspaces = useRowsIn("workspace", () => ({ kind: "workspace" }));
+  const first = () => (hubIsThisComputer() ? str(workspaces.rows()[0]?.local_node) : "");
+  // What the machines hold is named, offered and put in order by these lists: until they are in, a harness the hub knows
+  // would say "Not installed", and a folder in Memory already be offered again. In once, a row added later holds nothing
+  // up; only a copy emptied does.
+  const listsIn = createMemo((was?: boolean): boolean => copyWhole() && (!!was || (harnesses.loaded() && sourcesIn.loaded() && (!hubIsThisComputer() || workspaces.loaded()))));
+  const machines = () => (listsIn() ? (d.detected()?.machines ?? []) : []);
+  const looking = () => d.looking() || (!!d.detected() && !d.why() && !listsIn());
+  const all = createMemo(() => foundRows(machines() as Row[], harnesses.rows(), { extra: extra(), first: first() }));
   const found = createMemo(() => all().map((r) => ({ r, now: rowNow(r, sources(), extra()) })).filter((x) => x.now.state === "new"));
-  const unseen = createMemo(() => (d.detected()?.machines ?? []).filter((m) => m.error && !(m.harnesses ?? []).length));
-  const many = createMemo(() => severalMachines((d.detected()?.machines ?? []) as Row[]));
+  const unseen = createMemo(() => machines().filter((m) => m.error && !(m.harnesses ?? []).length));
+  const many = createMemo(() => severalMachines(machines() as Row[]));
   const health = useHealth();
   const away = (node: unknown, name?: unknown) => awayWord(machineHealth(health(), { id: node, name }));
   const listed = () => found().length > 0 || unseen().length > 0;
@@ -756,13 +763,13 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
       {/* "Looking" is said by the action that looks (K21): the button stays where it is, the focus with it, drawn as a
           quiet status while it waits (UX-25, memory.css), never a dimmed button. Its live region is always there, empty
           until it looks, so a screen reader hears it start. The empty line waits for what it finds. */}
-      <LSection find="On your machines" name={t("memory.memory.machines")} class="mmdt" action={{ label: t("memory.memory.lookAgain"), busy: d.looking() ? t("memory.memory.looking") : undefined, onPress: () => void d.load(true) }}>
+      <LSection find="On your machines" name={t("memory.memory.machines")} class="mmdt" action={{ label: t("memory.memory.lookAgain"), busy: looking() ? t("memory.memory.looking") : undefined, onPress: () => void d.load(true) }}>
         <span class="sr" role="status">
-          {d.looking() ? t("memory.memory.looking") : ""}
+          {looking() ? t("memory.memory.looking") : ""}
         </span>
         <Show
           when={listed()}
-          fallback={<Show when={!d.looking()}><LEmpty text={d.why() || (all().length ? t("memory.memory.nothingNewFound") : t("memory.memory.noPastSessionsFound"))} /></Show>}
+          fallback={<Show when={!looking()}><LEmpty text={d.why() || (all().length ? t("memory.memory.nothingNewFound") : t("memory.memory.noPastSessionsFound"))} /></Show>}
         >
           <LRows label={t("memory.memory.pastSessionsFound")}>
             <For each={found()} keyed={(f) => f.r.key}>

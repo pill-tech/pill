@@ -203,8 +203,6 @@ test("Memory: a found harness folder imported with a tap, files checked before u
     assert.doesNotMatch(rowText, /2 sessions/);
 
     step("Import sends source.add with the harness's own format, and the row says how far it has read");
-    // Import comes with the harnesses' list, after the rows.
-    await app.until(`!!document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]')`, 15_000);
     await app.run(`document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]').click()`);
     // Imported, the folder leaves "On your machines" for "Imported", its row saying how far it has read.
     const imported = `[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Claude')`;
@@ -341,7 +339,7 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       await openSettings(app, "memory");
       const list = () => app.run(`[...document.querySelectorAll('.mmy .mmdt li .us-row')].map((r) => [r.querySelector('.us-row-n').textContent.trim(), r.querySelector('.us-row-s')?.textContent.trim() ?? '', (r.querySelector('.us-row-v') ?? r.querySelector('button'))?.textContent.trim() ?? ''])`);
       const shows = async (want) => {
-        // The words themselves waited for: the rows are drawn before the harnesses' list is in, and named by it once it is.
+        // The words themselves waited for: what is put in Memory leaves the list as the hub says so.
         for (const until = Date.now() + 15_000; Date.now() < until && J((await list()).map(([n, l]) => [n, l])) !== J(want); ) await new Promise((r) => setTimeout(r, 50));
         assert.deepEqual((await list()).map(([n, l]) => [n, l]), want);
       };
@@ -355,8 +353,6 @@ test("On your machines: each harness's own folder where the hub offers no more; 
         await app.until(`/Claude/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 10_000);
         await shows([["ChatGPT", "Studio, 112 sessions"], ["Claude", "Studio, 412 sessions"], devin]);
       }
-      // Import comes with the harnesses' list, which the names here may not have waited for.
-      await app.until(`!!document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]')`, 15_000);
       await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]').click(), true)`);
       const paths = offered ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : ["~/.codex/sessions"];
       await app.until(`window.__mem.sent.length === ${paths.length} && !document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]')`, 10_000);
@@ -368,6 +364,86 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
       else process.env.PILL_DEMO_HUB_ENV = had;
     }
+  }
+});
+
+test("On your machines waits for the harnesses' list, still Looking, so no harness the hub knows is said not installed; and never for ever", async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { CLAUDE, CODEX, folder, machine, reload, sessionsIn } = await import("./memory-layer.mjs");
+  const { cmd, shipped } = await import("./deliverables-seed.mjs");
+  const orca = { ...CODEX, sessions_extra: [folder("~/.config/orca/x/sessions", 38, { via: "Orca" })] };
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "onboarding_memory_import" });
+  const app = await openApp({ bare: true, signal: t.signal });
+  let layer = null;
+  /** A page where the machines say `how`, on Memory, with everything "On your machines" has drawn kept in `__drawn`. */
+  const open = async (how) => {
+    if (layer) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: layer });
+    ({ identifier: layer } = await sessionsIn(app, { machines: [machine([CLAUDE, orca])], ...how }));
+    await reload(app);
+    await app.run(`(() => {
+      window.__drawn = [];
+      const look = () => {
+        const s = document.querySelector('.mmy .mmdt');
+        if (!s) return;
+        const now = JSON.stringify({ rows: [...s.querySelectorAll('li .us-row')].map((r) => r.textContent.trim()), action: s.querySelector('.us-sec-a')?.textContent.trim(), says: s.querySelector('[role=status]')?.textContent.trim(), empty: s.querySelector('.us-none')?.textContent.trim() ?? '' });
+        if (now !== window.__drawn.at(-1)) window.__drawn.push(now);
+      };
+      new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true });
+      return true;
+    })()`);
+    await openSettings(app, "memory");
+    await app.until(`window.__drawn.length > 0`, 15_000);
+  };
+  const drawn = async () => (await app.run("window.__drawn")).map((x) => JSON.parse(x));
+  const last = async () => (await drawn()).at(-1);
+  const settled = async (what) => {
+    await app.until(`(() => { const d = JSON.parse(window.__drawn.at(-1)); return d.action === 'Look again' && (d.rows.length > 0 || !!d.empty); })()`, 15_000).catch(async (e) => assert.fail(`${what}: ${e.message}: ${J(await drawn())}`));
+    return last();
+  };
+  const known = ["ClaudeStudio, 412 sessionsImport", "ChatGPTStudio, 112 sessionsImport", "ChatGPTStudio, Orca, 38 sessionsImport"];
+  try {
+    shipped(app.hub);
+    await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
+
+    step("the list held back 2 s: Looking, and no row");
+    await open({ held: true });
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.deepEqual(await last(), { rows: [], action: "Looking", says: "Looking", empty: "" });
+    step("the list in: each row whole from its first draw");
+    await app.run("window.__mem.list()");
+    assert.deepEqual((await settled("the list in")).rows, known);
+    const first = (await drawn()).filter((d) => d.rows.length);
+    assert.deepEqual(first[0].rows, known, "the first rows drawn are right");
+    assert.ok(!J(await drawn()).includes("Not installed"), J(await drawn()));
+
+    step("one imported: the others stay, never Looking again for the source that came");
+    const before = (await drawn()).length;
+    await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import Claude from Studio"]').click(), true)`);
+    await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === 2 && /Claude/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 15_000);
+    for (const d of (await drawn()).slice(before)) assert.ok(d.rows.length >= 2 && d.action === "Look again", J(d));
+
+    step("the machines not asked: why is said, the list in or not");
+    await open({ held: true, fails: true });
+    assert.equal((await settled("not asked")).empty, "Couldn't look");
+
+    step("no line to the hub, over the copy this device kept: the rows are there");
+    await open({ cut: true });
+    // ChatGPT's own folder alone: the folders besides are offered once the hub has said it takes them, and it is not heard.
+    assert.deepEqual((await settled("no line")).rows, [known[1]]);
+    assert.notEqual(await app.run("__pill.the().status.line"), "open");
+    assert.ok(!J(await drawn()).includes("Not installed"), J(await drawn()));
+
+    step("a hub with no harness at all: said as it is, never Looking for ever");
+    for (const h of rows(app.hub, "harness")) cmd(app.hub, "harness.remove", { harness: h.name });
+    assert.equal(rows(app.hub, "harness").length, 0);
+    await open({});
+    await app.until(`/Not installed/.test(window.__drawn.at(-1))`, 15_000);
+    assert.equal((await settled("no harness")).rows.length, 2);
+  } finally {
+    await app.close();
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
   }
 });
 

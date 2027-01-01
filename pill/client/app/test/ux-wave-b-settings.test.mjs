@@ -194,11 +194,11 @@ test("UX-25: Memory's Auto model is named in words, and Looking is a quiet statu
   assert.match(mem, /`Auto uses \$\{modelWords\(p\.model, m\.models\(\)\)\}`/);
   assert.doesNotMatch(mem, /`Auto uses \$\{p\.model\}/);
   // P2-4: Look again stays mounted while it looks (K21: the focus stays on it), its busy word drawn quietly.
-  assert.match(mem, /action=\{\{ label: "Look again", busy: d\.looking\(\) \? "Looking" : undefined, onPress: \(\) => void d\.load\(true\) \}\}/);
+  assert.match(mem, /action=\{\{ label: "Look again", busy: looking\(\) \? "Looking" : undefined, onPress: \(\) => void d\.load\(true\) \}\}/);
   assert.doesNotMatch(mem, /action=\{d\.looking\(\) \? undefined/, "never unmounted while it looks");
   assert.doesNotMatch(mem, /mm-look/);
   // The live region is always mounted, empty until it looks.
-  assert.match(mem, /<span class="sr" role="status">\s*\{d\.looking\(\) \? "Looking" : ""\}\s*<\/span>/);
+  assert.match(mem, /<span class="sr" role="status">\s*\{looking\(\) \? "Looking" : ""\}\s*<\/span>/);
   const css = source("design/memory.css");
   const quiet = css.match(/\.mmdt>\.us-sec-h>\.us-sec-a\[aria-busy="true"\],\s*\.mmdt>\.us-row\.us-add\[aria-busy="true"\]\{([^}]*)\}/);
   assert.ok(quiet, "the busy action's quiet rule");
