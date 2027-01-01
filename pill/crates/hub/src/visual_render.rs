@@ -1265,9 +1265,17 @@ pub(crate) const THUMB_PX_MOST: u32 = 2048;
 /// (the png crate's own limits hold a row and its side chunks, not the
 /// image). While one is made, tiny-skia holds the decoded rows and its RGBA
 /// copy together: 4 bytes a pixel for RGBA (the one buffer), 7 for RGB
-/// (about 168 MiB at this bound), 5 for grey; besides the kept file, read
-/// whole (at most 20 MiB).
+/// (about 168 MiB at this bound), 5 for grey; besides the file itself, held
+/// whole (a kept file at most 20 MiB, a deliverable at most
+/// [`crate::deliverables::BYTES_MOST`], 64 MiB).
 const THUMB_SOURCE_PIXELS_MOST: u64 = 24 << 20;
+
+/// Whether a PNG of this size has few enough pixels to be made smaller
+/// ([`THUMB_SOURCE_PIXELS_MOST`]): one that has not is never told to be
+/// asked for smaller.
+pub(crate) fn thumbnail_decodes(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= THUMB_SOURCE_PIXELS_MOST
+}
 
 /// A PNG made smaller, each pixel the average of those it stands for: its
 /// bytes, width and height. `contain`: the whole picture, no wider or taller
@@ -1284,7 +1292,7 @@ pub fn thumbnail(png: &[u8], max_px: u32, fit: pill_proto::visual::PictureFit) -
     }
     let width = u32::from_be_bytes(png[16..20].try_into().ok()?);
     let height = u32::from_be_bytes(png[20..24].try_into().ok()?);
-    if width == 0 || height == 0 || (width <= max_px && height <= max_px) || u64::from(width) * u64::from(height) > THUMB_SOURCE_PIXELS_MOST {
+    if width == 0 || height == 0 || (width <= max_px && height <= max_px) || !thumbnail_decodes(width, height) {
         return None;
     }
     let source = tiny_skia::Pixmap::decode_png(png).ok()?;

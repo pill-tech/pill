@@ -2171,7 +2171,9 @@ async fn an_inspected_picture_is_shown_whole_or_made_smaller() {
         assert!(shown(&seen) == png, "whole, byte for byte");
         assert_eq!((&seen["kind"], &seen["media_type"], &seen["width"], &seen["height"]), (&json!("image"), &json!("image/png"), &json!(400), &json!(300)));
         assert_eq!((&seen["byte_size"], &seen["sha256"], &seen["head_revision"]), (&json!(png.len()), &json!(pill_proto::sha256_hex(&png)), &json!(head)));
-        assert!(seen["hint"].as_str().unwrap().contains("deliverable_save"));
+        // Only one that may save is told to.
+        assert_eq!(seen["hint"].as_str().is_some_and(|hint| hint.contains("deliverable_save")), thread == &writer);
+        assert_eq!(seen.to_string().contains("deliverable_save"), thread == &writer);
         for field in ["truncated", "scaled", "shown_byte_size", "image_omitted", "warning"] {
             assert!(seen.get(field).is_none(), "`{field}`: {}", seen[field]);
         }
@@ -2286,12 +2288,12 @@ async fn an_inspected_picture_is_told_by_its_bytes_never_its_label() {
 
 /// A picture too large for a result's frame is told of without its bytes,
 /// with the ways to it: `max_px` for a PNG that scales, `deliverable_save`
-/// for any. One of the most bytes shown is shown.
+/// for any, to a thread that may save. One of the most bytes shown is shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_inspected_picture_too_large_to_send_says_how_to_see_it() {
     use pill_hub::deliverables::INLINE_IMAGE_BYTES_MOST;
     let mut w = world("inspect-oversized").await;
-    let writer = w.writer.clone();
+    let (writer, reader) = (w.writer.clone(), w.reader.clone());
     let largest = padded(noise_png(400, 300), INLINE_IMAGE_BYTES_MOST);
     let (id, _) = w.register("largest.png", "image/png", "/work/largest.png", None, largest.clone()).await;
     let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id })).await.unwrap();
@@ -2306,6 +2308,9 @@ async fn an_inspected_picture_too_large_to_send_says_how_to_see_it() {
     assert_eq!((&seen["byte_size"], &seen["sha256"], &seen["head_revision"]), (&json!(over.len()), &json!(pill_proto::sha256_hex(&over)), &json!(head)), "{seen}");
     let warning = seen["warning"].as_str().unwrap();
     assert!(warning.contains("max_px") && warning.contains("deliverable_save"), "{warning}");
+    // One that only reads is told of `max_px` alone.
+    let read = w.call(&reader, "deliverable_inspect", json!({ "deliverable": id })).await.unwrap();
+    assert!(read["warning"].as_str().unwrap().contains("max_px") && !read.to_string().contains("deliverable_save"), "{read}");
     // As it says: seen with `max_px`.
     let small = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id, "max_px": 200 })).await.unwrap();
     assert_eq!(pill_files::sniff::image_dims(&shown(&small), "image/png"), Some((200, 150)));
@@ -2325,6 +2330,62 @@ async fn an_inspected_picture_too_large_to_send_says_how_to_see_it() {
     assert_eq!((&seen["image_omitted"], &seen["media_type"], &seen["width"]), (&json!(true), &json!("image/jpeg"), &json!(640)), "{seen}");
     let warning = seen["warning"].as_str().unwrap();
     assert!(!warning.contains("max_px") && warning.contains("deliverable_save"), "{warning}");
+    // One that only reads has no way to it, so is told of none.
+    let read = w.call(&reader, "deliverable_inspect", json!({ "deliverable": id })).await.unwrap();
+    assert!(read["warning"].as_str().unwrap().ends_with("shown here") && !read.to_string().contains("deliverable_save"), "{read}");
+
+    // A PNG of more pixels than are made smaller: `max_px` is never said.
+    let mut wide = noise_png(400, 300);
+    wide[16..20].copy_from_slice(&6000_u32.to_be_bytes());
+    wide[20..24].copy_from_slice(&6000_u32.to_be_bytes());
+    let (id, _) = w.register("wide.png", "image/png", "/work/wide.png", None, padded(wide, INLINE_IMAGE_BYTES_MOST + 1)).await;
+    let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id })).await.unwrap();
+    assert_eq!((&seen["image_omitted"], &seen["width"], &seen["height"]), (&json!(true), &json!(6000), &json!(6000)), "{seen}");
+    let warning = seen["warning"].as_str().unwrap();
+    assert!(!warning.contains("max_px") && warning.contains("deliverable_save"), "{warning}");
+    w.hub.stop().await;
+}
+
+/// A PNG made smaller and still too large to send is told of as one not
+/// shown: its own size, never one it was made into.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inspected_picture_still_too_large_made_smaller_says_its_own_size() {
+    let mut w = world("inspect-still-oversized").await;
+    let writer = w.writer.clone();
+    let png = noise_png(2100, 1200);
+    let (id, _) = w.register("noise.png", "image/png", "/work/noise.png", None, png.clone()).await;
+    let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id, "max_px": 2048 })).await.unwrap();
+    assert_eq!((&seen["image_omitted"], &seen["width"], &seen["height"], &seen["byte_size"]), (&json!(true), &json!(2100), &json!(1200), &json!(png.len())), "{seen}");
+    for field in ["bytes_b64", "scaled", "shown_byte_size", "original_width", "original_height", "hint", "truncated"] {
+        assert!(seen.get(field).is_none(), "`{field}`: {}", seen[field]);
+    }
+    let warning = seen["warning"].as_str().unwrap();
+    assert!(warning.contains("even made smaller to `max_px`") && warning.contains("ask a smaller one") && warning.contains("deliverable_save"), "{warning}");
+    // As it says: a smaller one is shown.
+    let small = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id, "max_px": 210 })).await.unwrap();
+    assert_eq!(pill_files::sniff::image_dims(&shown(&small), "image/png"), Some((210, 120)));
+    assert!(small["scaled"] == true && small.get("warning").is_none(), "{}", small["warning"]);
+    w.hub.stop().await;
+}
+
+/// A picture cut short before its size (still being written, say) is never
+/// sent on as one: said, with no way offered that would do no better.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inspected_picture_cut_short_is_not_shown() {
+    let mut w = world("inspect-cut-short").await;
+    let writer = w.writer.clone();
+    for (name, media, bytes) in [("cut.png", "image/png", noise_png(40, 30)[..20].to_vec()), ("cut.jpg", "image/jpeg", jpeg(640, 480)[..22].to_vec())] {
+        let (id, _) = w.register(name, media, &format!("/work/{name}"), None, bytes.clone()).await;
+        for args in [json!({ "deliverable": id }), json!({ "deliverable": id, "max_px": 64 })] {
+            let seen = w.call(&writer, "deliverable_inspect", args).await.unwrap();
+            assert_eq!((&seen["image_omitted"], &seen["kind"], &seen["media_type"], &seen["byte_size"]), (&json!(true), &json!("image"), &json!(media), &json!(bytes.len())), "{seen}");
+            for field in ["bytes_b64", "width", "height", "hint", "scaled"] {
+                assert!(seen.get(field).is_none(), "`{field}`: {seen}");
+            }
+            let warning = seen["warning"].as_str().unwrap();
+            assert!(warning.contains("cannot be read from its bytes") && !warning.contains("deliverable_save"), "{warning}");
+        }
+    }
     w.hub.stop().await;
 }
 

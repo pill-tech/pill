@@ -220,7 +220,7 @@ pub const SANDBOX_AWAY: &str = "this thread's cloud sandbox is not connected now
 /// before anything is read and again just before the commit.
 pub const READS_ONLY: &str = "a thread that only reads saves no files";
 const SANDBOX_OLD: &str = "this thread's cloud sandbox runs a pill.dev from before saving files: nothing is saved there";
-const MACHINE_OLD: &str = "this thread's machine runs a pill.dev from before saving files: update it, then retry";
+pub const MACHINE_OLD: &str = "this thread's machine runs a pill.dev from before saving files: update it, then retry";
 
 impl Dest {
     /// Where `thread` saves now, or why it saves nothing: never a
@@ -476,12 +476,18 @@ impl<'a> NodeSource<'a> {
 /// ([`Source::Bytes`], up to [`SAVE_FILE_MOST`] each): a few, so a burst of
 /// them never holds more than a few hundred MiB at once.
 pub(crate) const WHOLE_SAVES_MOST: usize = 4;
+/// How long a save waits for one of [`WHOLE_SAVES_MOST`], then is told to
+/// try again: it holds its folder's lease as it waits. Well inside the
+/// 600 s a node waits for a save (its `tools::SAVE_TO_FOLDER_WAIT`), the
+/// rest of it left for the read and the save.
+pub(crate) const WHOLE_SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The permits for saves of bytes held whole ([`Source::Bytes`]): one is
 /// taken ([`WholeSaves::permit`]) before the bytes are read, and held by
 /// the source they make ([`Source::whole`]) until it is dropped, the save
 /// done or failed; dropped at once if the read fails. A save waits for one
-/// while [`WHOLE_SAVES_MOST`] are held. Never a lock held across a wait.
+/// while [`WHOLE_SAVES_MOST`] are held, [`WHOLE_SAVE_WAIT`] at most. Never a
+/// lock held across a wait.
 #[derive(Clone)]
 pub(crate) struct WholeSaves(std::sync::Arc<tokio::sync::Semaphore>);
 
@@ -495,9 +501,14 @@ impl WholeSaves {
         WholeSaves(std::sync::Arc::new(tokio::sync::Semaphore::new(most)))
     }
 
-    /// A permit, once one is free.
+    /// A permit, once one is free; none within [`WHOLE_SAVE_WAIT`] is said,
+    /// its place in the line given up.
     pub(crate) async fn permit(&self) -> Result<WholePermit, String> {
-        self.0.clone().acquire_owned().await.map(|held| WholePermit { _held: held }).map_err(|_| "the hub is stopping".to_owned())
+        match tokio::time::timeout(WHOLE_SAVE_WAIT, self.0.clone().acquire_owned()).await {
+            Ok(Ok(held)) => Ok(WholePermit { _held: held }),
+            Ok(Err(_)) => Err("the hub is stopping".to_owned()),
+            Err(_) => Err(format!("the hub is busy with other saves: after {} s this one had not begun, and nothing was saved. Try again in a moment", WHOLE_SAVE_WAIT.as_secs())),
+        }
     }
 
     /// How many are free now.
@@ -1000,5 +1011,32 @@ mod tests {
         assert_eq!(saves.free(), 1);
         drop(held);
         assert_eq!(saves.free(), 2);
+    }
+
+    /// A save that no permit comes free for is told to try again once
+    /// [`WHOLE_SAVE_WAIT`] is over, never left waiting; it holds no place
+    /// in the line after, so the next one is let in as soon as one is free.
+    #[tokio::test(start_paused = true)]
+    async fn a_save_held_whole_waits_for_its_permit_only_so_long() {
+        let saves = WholeSaves::new(WHOLE_SAVES_MOST);
+        let mut held = Vec::new();
+        for _ in 0..WHOLE_SAVES_MOST {
+            held.push(saves.permit().await.unwrap());
+        }
+        let began = tokio::time::Instant::now();
+        let why = saves.permit().await.err().expect("let in while every permit is held");
+        assert_eq!(began.elapsed(), WHOLE_SAVE_WAIT);
+        assert!(why.contains("busy") && why.contains("nothing was saved") && why.contains("Try again") && why.len() <= 160, "{why}");
+        // One given back before its time is up lets a waiting one in.
+        let began = tokio::time::Instant::now();
+        let last = held.pop();
+        let (let_in, ()) = tokio::join!(saves.permit(), async {
+            tokio::time::sleep(WHOLE_SAVE_WAIT / 2).await;
+            drop(last);
+        });
+        assert!(let_in.is_ok());
+        assert_eq!(began.elapsed(), WHOLE_SAVE_WAIT / 2);
+        drop((let_in, held));
+        assert_eq!(saves.free(), WHOLE_SAVES_MOST, "every permit given back");
     }
 }

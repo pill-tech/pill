@@ -53,6 +53,10 @@ pub use crate::record::CallStart;
 
 /// How many answers are kept for calls that may be sent again.
 const KEEP: usize = 8_192;
+/// The most bytes of them kept in all ([`answer_bytes`]): past it the
+/// oldest are let go, however few there are. The newest is always kept,
+/// itself never over [`MAX_TOOL_RESULT_FRAME_BYTES`] as sent.
+const KEEP_BYTES: usize = 256 << 20;
 
 /// The name a command is offered under.
 pub fn tool_name(command: &str) -> String {
@@ -3788,9 +3792,9 @@ pub const READS_ONLY_DISCUSSION_REFUSED: &str = r#"{"code":"read_only","message"
 pub const REMOTE_COMMANDS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it runs no remote command and asks for none on a machine; flag what it needs to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `attachment_save`,
-/// `files_save_from_node` and `wiki_asset_save` (`crate::file_save`): it writes into no folder,
-/// and reads the file where it is.
-pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it saves no file into a folder; read the file where it is (`attachment_file`, `files_read_from_node`, `wiki_asset_read`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+/// `files_save_from_node`, `wiki_asset_save` (`crate::file_save`) and
+/// `deliverable_save`: it writes into no folder, and reads the file where it is.
+pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it saves no file into a folder; read the file where it is (`attachment_file`, `files_read_from_node`, `wiki_asset_read`, `deliverable_inspect`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `files_download_link`: a link
 /// is a live public capability, never a reader's to mint.
@@ -3811,8 +3815,9 @@ fn reads_only_unchecked(tool: &str) -> String {
 }
 
 /// What a thread that only reads is told when it calls a tool in
-/// [`READS_ONLY_HELD`]: [`READS_ONLY_REFUSED`] for a deliverable tool
-/// (`deliverable_*`) alone, each other change its own words.
+/// [`READS_ONLY_HELD`]: [`READS_ONLY_REFUSED`] for a tool that changes a
+/// deliverable (`deliverable_*`, all but `deliverable_save`, which is told
+/// what any save is) alone, each other change its own words.
 pub fn reads_only_refused(tool: &str) -> &'static str {
     if tool == "discussion_create" {
         READS_ONLY_DISCUSSION_REFUSED
@@ -3828,7 +3833,7 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         REMOTE_COMMANDS_READS_ONLY_REFUSED
     } else if matches!(tool, crate::cards::CREATE | crate::cards::UPDATE | crate::cards::REVOKE) {
         CARDS_READS_ONLY_REFUSED
-    } else if crate::file_save::is_tool(tool) {
+    } else if crate::file_save::is_tool(tool) || tool == crate::deliverables::SAVE {
         SAVE_READS_ONLY_REFUSED
     } else if tool == "files_download_link" {
         DOWNLOAD_LINK_READS_ONLY_REFUSED
@@ -7448,6 +7453,8 @@ struct Kept {
     /// The first answer to each call: what it returned, or its error.
     answers: HashMap<(ThreadId, String), KeptAnswer>,
     order: VecDeque<(ThreadId, String)>,
+    /// The bytes of every answer in `answers` ([`answer_bytes`]).
+    bytes: usize,
     /// Calls being done now, each with its task and whether a cancel from
     /// the node may stop it ([`Tools::stoppable`]). A repeat of one is
     /// answered by the first.
@@ -7455,6 +7462,28 @@ struct Kept {
     /// Threads' calls on the hub's socket being done now, by serial
     /// ([`SocketFlight`]).
     socket: HashMap<u64, SocketFlight>,
+}
+
+impl Kept {
+    /// Keeps `answer` to `key`, and lets go of the oldest while there are
+    /// more than `most` or their bytes are over `bytes_most`, never of this
+    /// one: the calls let go, oldest first.
+    fn keep(&mut self, key: (ThreadId, String), answer: KeptAnswer, most: usize, bytes_most: usize) -> Vec<(ThreadId, String)> {
+        self.bytes += answer_bytes(&answer);
+        if let Some(before) = self.answers.insert(key.clone(), answer) {
+            self.bytes -= answer_bytes(&before);
+        }
+        self.order.push_back(key);
+        let mut let_go = Vec::new();
+        while self.order.len() > most || (self.bytes > bytes_most && self.order.len() > 1) {
+            let Some(oldest) = self.order.pop_front() else { break };
+            if let Some(answer) = self.answers.remove(&oldest) {
+                self.bytes -= answer_bytes(&answer);
+            }
+            let_go.push(oldest);
+        }
+        let_go
+    }
 }
 
 /// Every tool the hub offers and what it knows of each: what [`Tools`]
@@ -9033,7 +9062,9 @@ impl Tools {
     /// sends it to the node.
     ///
     /// An answer that says nothing of the call (the hub was busy, or a read
-    /// was late) is sent but not kept: the same call sent again is done.
+    /// was late) is sent but not kept: the same call sent again is done. Nor
+    /// is a picture a read gives ([`carries_picture`]): megabytes, and the
+    /// read done again changes nothing.
     /// However the task ends (stopped, or a panic), the call is no longer
     /// held in flight.
     #[allow(clippy::too_many_arguments)]
@@ -9074,7 +9105,14 @@ impl Tools {
         // the same call sent again. The thread stays the id's second part,
         // where a sandbox's link reads whose it is (`nodes::link_scope`).
         let id = if transient { self.transient_id(&frame) } else { result_id(&frame) };
-        let (text, content, error, images) = bounded_result_with_id(&frame, id, content, error, images);
+        // Asked only of one that may turn out too large to send, whose error
+        // names its save.
+        let saves = match picture_save(&frame.tool) {
+            Some(_) if error.is_none() && content.len() + images.iter().map(|image| image.data.len()).sum::<usize>() > MAX_TOOL_RESULT_FRAME_BYTES / 2 => crate::deliverables::may_save(&self.way.record, &frame.thread).await,
+            _ => true,
+        };
+        let (text, content, error, images) = bounded_result_with_id(&frame, id, content, error, images, saves);
+        let read_again = self.stoppable(&frame.tool) && carries_picture(&frame.tool, &content, &images);
         if error.is_some() {
             // The node is sent an error (its answer was too large, say), not
             // what the call answered: nothing of it is let go.
@@ -9088,18 +9126,12 @@ impl Tools {
             self.peer_waits.call_done(&frame.thread, &frame.call);
             self.consults.call_done(&frame.thread, &frame.call);
             self.ops.call_done(&frame.thread, &frame.call);
-            if !transient {
-                kept.answers.insert(key.clone(), (content, error, images));
-                kept.order.push_back(key);
-                while kept.order.len() > KEEP {
-                    if let Some(oldest) = kept.order.pop_front() {
-                        // Never sent again: what it was to let go stays to
-                        // be told, and what it took goes back: a peer's
-                        // answer to the runner, a consult's outcome to the
-                        // consult.
-                        self.ops.answer_dropped(&oldest.0, &oldest.1);
-                        kept.answers.remove(&oldest);
-                    }
+            if !transient && !read_again {
+                for oldest in kept.keep(key, (content, error, images), KEEP, KEEP_BYTES) {
+                    // Never sent again: what it was to let go stays to be
+                    // told, and what it took goes back: a peer's answer to
+                    // the runner, a consult's outcome to the consult.
+                    self.ops.answer_dropped(&oldest.0, &oldest.1);
                 }
             }
             settle.armed = false;
@@ -10527,9 +10559,10 @@ fn answered_by(id: &str) -> Option<(ThreadId, &str)> {
     Some((ThreadId::parse(thread).ok()?, call))
 }
 
-/// [`bounded_result_with_id`], under the call's own id ([`result_id`]).
+/// [`bounded_result_with_id`], under the call's own id ([`result_id`]), for
+/// a thread that may save files.
 fn bounded_result(frame: &ToolCallFrame, content: String, error: Option<String>, images: Vec<ToolResultImage>) -> (String, String, Option<String>, Vec<ToolResultImage>) {
-    bounded_result_with_id(frame, result_id(frame), content, error, images)
+    bounded_result_with_id(frame, result_id(frame), content, error, images, true)
 }
 
 /// The `ToolResult` frame answering `frame` under `id`, serialized once, and the
@@ -10538,8 +10571,9 @@ fn bounded_result(frame: &ToolCallFrame, content: String, error: Option<String>,
 /// to read less. That replacement is measured too: should even it be over
 /// the cap (a call id the node made absurdly long), it goes with an empty
 /// id and call, which the node can match to nothing but never drops its
-/// link for.
-fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, error: Option<String>, images: Vec<ToolResultImage>) -> (String, String, Option<String>, Vec<ToolResultImage>) {
+/// link for. `saves`: whether its thread may save files, so a picture too
+/// large names the save.
+fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, error: Option<String>, images: Vec<ToolResultImage>, saves: bool) -> (String, String, Option<String>, Vec<ToolResultImage>) {
     let mut pictured = !images.is_empty();
     let mut png = images.iter().any(|image| image.media_type == "image/png");
     let whole = HubFrame::ToolResult(ToolResult { id: id.clone(), call: frame.call.clone(), thread: frame.thread.clone(), content, error, images });
@@ -10571,7 +10605,7 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
     // its tool has to a smaller one or to the file itself, if any
     // ([`picture_over_cap`]).
     let error = Some(if pictured {
-        picture_over_cap(&frame.tool, &tool, size, png)
+        picture_over_cap(&frame.tool, &tool, size, png, saves)
     } else {
         format!("tool `{tool}` returned {size} bytes, exceeding the {} MiB transport limit; narrow your query using limit/cursor/view/id or read a smaller slice", MAX_TOOL_RESULT_FRAME_BYTES >> 20)
     });
@@ -10587,25 +10621,58 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
 
 /// What a result whose picture is over [`MAX_TOOL_RESULT_FRAME_BYTES`]
 /// says instead, by the tool that gave it (`said` its name as told): for
-/// `attachment_picture`, `wiki_asset_read` and `deliverable_inspect`, the
-/// way to a smaller one (`max_px`, a PNG's alone) and to the file itself
-/// (`attachment_save`, `wiki_asset_save`, `deliverable_save`); for any
-/// other, the limit alone, never a way it does not have.
-fn picture_over_cap(called: &str, said: &str, size: usize, png: bool) -> String {
+/// one with a save of its own ([`picture_save`]), the way to a smaller one
+/// (`max_px`, a PNG's alone) and, for a thread that `saves` files, to the
+/// file itself; for any other, the limit alone, never a way it does not
+/// have.
+fn picture_over_cap(called: &str, said: &str, size: usize, png: bool, saves: bool) -> String {
     let over = format!("tool `{said}` returned a picture of {size} bytes, exceeding the {} MiB transport limit", MAX_TOOL_RESULT_FRAME_BYTES >> 20);
-    let save = match called {
-        "attachment_picture" => crate::file_save::ATTACHMENT_SAVE,
-        "wiki_asset_read" => crate::file_save::WIKI_ASSET_SAVE,
-        crate::deliverables::INSPECT => crate::deliverables::SAVE,
-        _ => return over,
-    };
-    let smaller = if png { "ask a smaller one with `max_px`, or " } else { "" };
-    format!("{over}; {smaller}save it to your folder with `{save}`")
+    let ways = picture_save(called).and_then(|save| picture_ways(png, saves.then_some(save)));
+    match ways {
+        Some(ways) => format!("{over}; {ways}"),
+        None => over,
+    }
+}
+
+/// The tool that saves into a folder what picture tool `called` shows, if
+/// it has one: `attachment_picture`, `wiki_asset_read` and
+/// `deliverable_inspect`, each of which makes a PNG smaller too (`max_px`).
+fn picture_save(called: &str) -> Option<&'static str> {
+    match called {
+        "attachment_picture" => Some(crate::file_save::ATTACHMENT_SAVE),
+        "wiki_asset_read" => Some(crate::file_save::WIKI_ASSET_SAVE),
+        crate::deliverables::INSPECT => Some(crate::deliverables::SAVE),
+        _ => None,
+    }
+}
+
+/// The ways on from a picture too large to show: a `smaller` one
+/// (`max_px`), and the file itself by `save`. None when it has neither.
+pub(crate) fn picture_ways(smaller: bool, save: Option<&str>) -> Option<String> {
+    let smaller = smaller.then(|| "ask a smaller one with `max_px`".to_owned());
+    let save = save.map(|save| format!("save it to your folder with `{save}`"));
+    match (smaller, save) {
+        (Some(smaller), Some(save)) => Some(format!("{smaller}, or {save}")),
+        (smaller, save) => smaller.or(save),
+    }
 }
 
 /// A call's answer as kept, to answer the same call again: its content,
 /// its error, and the pictures carried beside it.
 type KeptAnswer = (String, Option<String>, Vec<ToolResultImage>);
+
+/// What an answer counts for against [`KEEP_BYTES`]: the bytes of its
+/// content, its error and its pictures.
+fn answer_bytes((content, error, images): &KeptAnswer) -> usize {
+    content.len() + error.as_ref().map_or(0, String::len) + images.iter().map(|image| image.data.len()).sum::<usize>()
+}
+
+/// Whether an answer of `tool` holds a picture's bytes: beside its text,
+/// or in it as base64, as for a node from before image blocks or a type
+/// that is never one (an SVG).
+fn carries_picture(tool: &str, content: &str, images: &[ToolResultImage]) -> bool {
+    !images.is_empty() || (IMAGE_RESULT_TOOLS.contains(&tool) && content.contains(r#""bytes_b64":""#))
+}
 
 /// The tools whose answer holds a picture's bytes in `bytes_b64`, moved
 /// out of the text into [`ToolResult::images`] for a node that says
@@ -11476,6 +11543,69 @@ pub(crate) mod tests {
         let said = said.unwrap();
         assert!(said.contains("transport limit") && said.contains(tool), "{said}");
         assert!(!said.contains("max_px") && !said.contains("_save"), "{tool}: {said}");
+        // A thread that only reads: never the save it is refused, a PNG
+        // still asked for smaller, and anything else the limit alone.
+        for tool in ["attachment_picture", "wiki_asset_read", crate::deliverables::INSPECT] {
+            let call = result_call(tool);
+            for (media, scales) in [("image/png", true), ("image/jpeg", false)] {
+                let image = vec![ToolResultImage { media_type: media.into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
+                let said = bounded_result_with_id(&call, result_id(&call), "{}".into(), None, image, false).2.unwrap();
+                assert!(!said.contains("_save") && said.contains("transport limit"), "{tool}: {said}");
+                assert_eq!(said.ends_with("; ask a smaller one with `max_px`"), scales, "{tool}: {said}");
+                assert_eq!(said.ends_with("transport limit"), !scales, "{tool}: {said}");
+            }
+        }
+    }
+
+    /// The answers kept are held to a number and to their bytes, whichever
+    /// is reached first: the oldest let go, oldest first, and the newest
+    /// kept whatever its size. A key whose answer is gone already counts
+    /// for nothing, and one kept again is counted once.
+    #[test]
+    fn the_answers_kept_are_held_to_a_number_and_to_their_bytes() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let key = |call: &str| (thread.clone(), call.to_owned());
+        let calls = |let_go: Vec<(ThreadId, String)>| let_go.into_iter().map(|(_, call)| call).collect::<Vec<_>>();
+        let picture = |bytes: usize| vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(bytes) }];
+        let mut kept = Kept::default();
+        // Content, error and pictures all count.
+        assert!(kept.keep(key("text"), ("t".repeat(10), None, Vec::new()), 4, 100).is_empty());
+        assert!(kept.keep(key("error"), (String::new(), Some("e".repeat(20)), Vec::new()), 4, 100).is_empty());
+        assert!(kept.keep(key("picture"), ("{}".into(), None, picture(68)), 4, 100).is_empty());
+        assert_eq!(kept.bytes, 100, "at the most, none let go");
+        // A byte over: the oldest goes, and no more than is needed.
+        assert_eq!(calls(kept.keep(key("one"), ("o".into(), None, Vec::new()), 4, 100)), ["text"]);
+        assert_eq!((kept.bytes, kept.answers.len(), kept.order.len()), (91, 3, 3));
+        assert!(!kept.answers.contains_key(&key("text")) && kept.answers.contains_key(&key("error")));
+        // One over the most alone: kept, all before it let go.
+        assert_eq!(calls(kept.keep(key("huge"), ("{}".into(), None, picture(500)), 4, 100)), ["error", "picture", "one"]);
+        assert_eq!((kept.bytes, kept.answers.len()), (502, 1));
+        // And let go by the next, whatever that is.
+        assert_eq!(calls(kept.keep(key("a"), ("a".into(), None, Vec::new()), 4, 100)), ["huge"]);
+        assert_eq!(kept.bytes, 1);
+        // By number, as ever: keys with no answer are let go in turn.
+        kept.order.extend(["gone-1", "gone-2"].map(key));
+        assert!(kept.keep(key("b"), ("b".into(), None, Vec::new()), 4, 100).is_empty());
+        assert_eq!(calls(kept.keep(key("c"), ("c".into(), None, Vec::new()), 3, 100)), ["a", "gone-1"]);
+        assert_eq!((kept.bytes, kept.order.len()), (2, 3));
+        // Kept again under its key: counted once.
+        kept.keep(key("c"), ("cc".into(), None, Vec::new()), 9, 100);
+        assert_eq!(kept.bytes, 3);
+    }
+
+    /// An answer that carries a picture is told by its images, or by the
+    /// bytes left in its text: never by a picture's tool alone.
+    #[test]
+    fn an_answer_that_carries_a_picture_is_told() {
+        let image = [ToolResultImage { media_type: "image/png".into(), data: "QUJD".into() }];
+        let inspect = crate::deliverables::INSPECT;
+        assert!(carries_picture(inspect, r#"{"kind":"image"}"#, &image));
+        for tool in ["attachment_picture", "wiki_asset_read", inspect] {
+            assert!(carries_picture(tool, &json!({ "media_type": "image/svg+xml", "bytes_b64": "QUJD" }).to_string(), &[]), "{tool}");
+        }
+        assert!(!carries_picture(inspect, &json!({ "kind": "image", "image_omitted": true }).to_string(), &[]));
+        assert!(!carries_picture(inspect, "", &[]), "an error");
+        assert!(!carries_picture("files_read_from_node", &json!({ "bytes_b64": "QUJD" }).to_string(), &[]), "a file's bytes, by no picture's tool");
     }
 
     /// The replacement error is bounded however the call came: a tool name
@@ -11513,22 +11643,22 @@ pub(crate) mod tests {
         let id = format!("{}:transient:01JD0000000000000000000099", result_id(&call));
         assert_eq!(id.split(':').nth(1).and_then(|part| ThreadId::parse(part).ok()), Some(call.thread.clone()), "the thread where `link_scope` reads it");
         for (error, whole) in [("busy".to_owned(), true), ("e".repeat(MAX_TOOL_RESULT_FRAME_BYTES), false)] {
-            let (text, _, said, _) = bounded_result_with_id(&call, id.clone(), String::new(), Some(error), Vec::new());
+            let (text, _, said, _) = bounded_result_with_id(&call, id.clone(), String::new(), Some(error), Vec::new(), true);
             assert!(text.len() < 1024, "{} B", text.len());
             assert_eq!(said.as_deref() == Some("busy"), whole, "{said:?}");
             let HubFrame::ToolResult(sent) = serde_json::from_str::<HubFrame>(&text).unwrap() else { panic!("a tool result") };
             assert_eq!((sent.id.as_str(), sent.call.as_str()), (id.as_str(), "c7"));
         }
         // At the cap exactly, the longer id counted: still sent whole.
-        let overhead = bounded_result_with_id(&call, id.clone(), String::new(), None, Vec::new()).0.len();
+        let overhead = bounded_result_with_id(&call, id.clone(), String::new(), None, Vec::new(), true).0.len();
         assert!(overhead > bounded_result(&call, String::new(), None, Vec::new()).0.len());
         let room = MAX_TOOL_RESULT_FRAME_BYTES - overhead;
-        assert_eq!(bounded_result_with_id(&call, id.clone(), "z".repeat(room), None, Vec::new()).0.len(), MAX_TOOL_RESULT_FRAME_BYTES);
-        assert!(bounded_result_with_id(&call, id, "z".repeat(room + 1), None, Vec::new()).2.is_some_and(|said| said.contains("transport limit")));
+        assert_eq!(bounded_result_with_id(&call, id.clone(), "z".repeat(room), None, Vec::new(), true).0.len(), MAX_TOOL_RESULT_FRAME_BYTES);
+        assert!(bounded_result_with_id(&call, id, "z".repeat(room + 1), None, Vec::new(), true).2.is_some_and(|said| said.contains("transport limit")));
 
         call.call = "c".repeat(MAX_TOOL_RESULT_FRAME_BYTES);
         let id = format!("{}:transient:01JD0000000000000000000099", result_id(&call));
-        let (text, _, _, _) = bounded_result_with_id(&call, id, String::new(), Some("busy".into()), Vec::new());
+        let (text, _, _, _) = bounded_result_with_id(&call, id, String::new(), Some("busy".into()), Vec::new(), true);
         assert!(text.len() < 2048, "{} B", text.len());
         let HubFrame::ToolResult(sent) = serde_json::from_str::<HubFrame>(&text).unwrap() else { panic!("a tool result") };
         assert_eq!((sent.id.as_str(), sent.call.as_str()), ("", ""));
@@ -15183,7 +15313,8 @@ pub(crate) mod tests {
 
     /// Every tool held from a thread that only reads ([`READS_ONLY_HELD`])
     /// is told exactly its own refusal ([`reads_only_refused`]): a
-    /// deliverable tool the deliverables' words, every other change its
+    /// deliverable tool the deliverables' words (but `deliverable_save`, a
+    /// save's), every other change its
     /// own (never the deliverables' words for something no deliverable
     /// is). One row a refusal, naming every held tool once and nothing
     /// else, so a tool newly held, or an arm swapped, fails here by name.
@@ -15212,7 +15343,6 @@ pub(crate) mod tests {
                     "deliverable_archive",
                     "deliverable_answer_review",
                     "deliverable_promote",
-                    deliverables::SAVE,
                 ],
             ),
             (READS_ONLY_DISCUSSION_REFUSED, &["discussion_create"]),
@@ -15223,7 +15353,7 @@ pub(crate) mod tests {
             (PR_CARD_READS_ONLY_REFUSED, &[git_forge::SNAPSHOT_TOOL, git_forge::REFRESH_TOOL]),
             (OUTWARD_SEND_READS_ONLY_REFUSED, &[outward_email_cal::OUTWARD_SEND_TOOL]),
             (CARDS_READS_ONLY_REFUSED, &[cards::CREATE, cards::UPDATE, cards::REVOKE]),
-            (SAVE_READS_ONLY_REFUSED, &[file_save::ATTACHMENT_SAVE, file_save::FILES_SAVE_FROM_NODE, file_save::WIKI_ASSET_SAVE]),
+            (SAVE_READS_ONLY_REFUSED, &[file_save::ATTACHMENT_SAVE, file_save::FILES_SAVE_FROM_NODE, file_save::WIKI_ASSET_SAVE, deliverables::SAVE]),
             (DOWNLOAD_LINK_READS_ONLY_REFUSED, &["files_download_link"]),
             (
                 FILES_WRITE_READS_ONLY_REFUSED,
@@ -15249,7 +15379,7 @@ pub(crate) mod tests {
             assert!(words.contains("\"read_only\"") && serde_json::from_str::<Value>(words).is_ok(), "{words}");
             for tool in *tools {
                 assert_eq!(reads_only_refused(tool), *words, "{tool}");
-                assert_eq!(*words == READS_ONLY_REFUSED, tool.starts_with("deliverable_"), "{tool}: {words}");
+                assert_eq!(*words == READS_ONLY_REFUSED, tool.starts_with("deliverable_") && *tool != deliverables::SAVE, "{tool}: {words}");
             }
         }
         assert!(REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("(ask_raise or board_post)") && REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("remote command"), "{REMOTE_COMMANDS_READS_ONLY_REFUSED}");
@@ -18863,6 +18993,57 @@ pub(crate) mod tests {
         let said = hub.tools.kept().answers.get(&(thread.clone(), "large".to_owned())).and_then(|(_, error, _)| error.clone());
         assert!(said.is_some_and(|said| said.contains("transport limit")), "the premise: replaced");
         assert_eq!(hub.tools.ops.answers_on_their_way(), 1, "the small one's alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture a read gives is answered and never kept, whether its bytes
+    /// go beside the text or in it, so a run of them lets go of no command's
+    /// answer; the read's errors, and every other answer, are kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_picture_a_read_gives_is_not_kept() {
+        let (hub, _, dir) = hub_with_answers("answer-picture", &[]).await;
+        // The reads that give pictures change nothing, so may be done
+        // again; a sandbox's screen may not.
+        for tool in IMAGE_RESULT_TOOLS {
+            let acts = [crate::sandbox_screens::START, crate::sandbox_screens::ACTION].contains(tool);
+            assert_eq!(hub.tools.stoppable(tool), !acts, "{tool}");
+        }
+        let owner = Actor::Member { member: hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap()[0].id.clone() };
+        let made = |id: &'static str, command: &str, args: Value| {
+            let command = crate::tool_args::command(command, args).unwrap();
+            let made = hub.record.apply(pill_proto::Envelope::new(id, owner.clone(), command));
+            async move {
+                match made.await.unwrap().output {
+                    pill_proto::Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = made("pictures-project", "project.create", json!({ "name": "Pictures" })).await;
+        let thread = ThreadId::parse(&made("pictures-thread", "thread.create", json!({ "title": "Look", "project": project })).await).unwrap();
+        let png = resvg::tiny_skia::Pixmap::new(4, 3).unwrap().encode_png().unwrap();
+        let stores = crate::attachments::Stores::under(&hub.config.data);
+        let picture = crate::attachments::keep_upload(&stores, &png, Some("shot.png"), Some("image/png"), 1).unwrap().id;
+        crate::attachments::carry(&stores.uploads, &picture, &project.parse().unwrap());
+        let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        let ask = |call: &str, attachment: &str, takes_images: bool| {
+            let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: "attachment_picture".into(), arguments: json!({ "attachment": attachment }), at: 1 };
+            Box::pin(hub.tools.answer(node.clone(), frame, Via::Direct, takes_images, Arc::new(crate::record::CallTiming::new()), Arc::new(CallStart::default()), 1))
+        };
+        let (said, why) = hub.tools.call_as_thread(&thread, "seen", "attachment_picture", json!({ "attachment": picture })).await;
+        assert!(why.is_none() && said.contains(r#""bytes_b64":""#), "the premise, a picture given: {why:?} {said}");
+        ask("beside", picture.as_str(), true).await;
+        ask("within", picture.as_str(), false).await;
+        {
+            let kept = hub.tools.kept();
+            assert_eq!((kept.answers.len(), kept.order.len(), kept.bytes), (0, 0, 0));
+        }
+        ask("failed", "att_01JD0000000000000000000009", true).await;
+        answered_call(&hub, &thread, "text", "reply_formats", json!({})).await;
+        let kept = hub.tools.kept().answers.keys().map(|(_, call)| call.clone()).collect::<HashSet<_>>();
+        assert_eq!(kept, HashSet::from(["failed".to_owned(), "text".to_owned()]));
+        assert!(hub.tools.kept().bytes > 0);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

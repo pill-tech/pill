@@ -3198,7 +3198,7 @@ impl Deliverables {
             // saved or fails.
             Found::Whole => {
                 let actor = Actor::Thread { thread: thread.clone() };
-                let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
+                let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why).with("retryable", true))?;
                 let whole = match &picked.revision {
                     Some(revision) => self.revision_bytes(&actor, record, &picked.deliverable, revision.clone(), 0).await?,
                     None => self.bytes().read_source(&reader_for(&actor, &picked.deliverable.created_by), &picked.deliverable).await.map_err(read_error)?,
@@ -3441,46 +3441,7 @@ impl Deliverables {
                 warnings.push("`range` reads a workbook's cells: this is not one".to_owned());
             }
         } else if let Some(raster) = raster {
-            answer["kind"] = json!("image");
-            answer["media_type"] = json!(raster);
-            let dims = pill_files::sniff::image_dims(&bytes, raster);
-            let max_px = asked.max_px.filter(|_| raster == "image/png").map(|px| px.clamp(crate::visual_render::THUMB_PX_LEAST, crate::visual_render::THUMB_PX_MOST));
-            let (shown, scaled) = match max_px {
-                Some(px) => {
-                    self.heavy(move || match crate::visual_render::thumbnail(&bytes, px, pill_proto::visual::PictureFit::Contain) {
-                        Some((png, width, height)) => (png, Some((width, height))),
-                        None => (bytes, None),
-                    })
-                    .await?
-                }
-                None => (bytes, None),
-            };
-            // Larger than asked and still not made smaller: no other
-            // `max_px` is promised to do better.
-            let unscalable = scaled.is_none() && max_px.is_some_and(|px| dims.is_none_or(|(width, height)| width > px || height > px));
-            if unscalable {
-                warnings.push("this PNG could not be scaled to `max_px`".to_owned());
-            }
-            if let Some((width, height)) = scaled.or(dims) {
-                answer["width"] = json!(width);
-                answer["height"] = json!(height);
-            }
-            if scaled.is_some() {
-                answer["scaled"] = json!(true);
-                answer["shown_byte_size"] = json!(shown.len());
-                if let Some((width, height)) = dims {
-                    answer["original_width"] = json!(width);
-                    answer["original_height"] = json!(height);
-                }
-            }
-            if shown.len() <= INLINE_IMAGE_BYTES_MOST {
-                picture = Some(crate::pictures::base64_encode(&shown));
-                answer["hint"] = json!("Use `deliverable_save` to save the full file to your folder.");
-            } else {
-                answer["image_omitted"] = json!(true);
-                let smaller = if raster == "image/png" && !unscalable { "ask a smaller one with `max_px`, or " } else { "" };
-                warnings.push(format!("the image is {} bytes, over the {INLINE_IMAGE_BYTES_MOST} shown here: {smaller}save it to your folder with `deliverable_save`", shown.len()));
-            }
+            picture = self.inspected_picture(way, thread, bytes, raster, asked.max_px, &mut answer, &mut warnings).await?;
         } else {
             match self.read_text(bytes).await? {
                 Some((text, encoding)) => {
@@ -3511,6 +3472,66 @@ impl Deliverables {
             answer[PICTURE_FIELD] = Value::String(picture);
         }
         Ok(answer)
+    }
+
+    /// What `inspect` answers of a picture (`raster`, told by its bytes):
+    /// its size, and its bytes as base64 to be shown, made smaller to
+    /// `max_px` where that is asked. None, said in `answer` and `warnings`,
+    /// where its size cannot be read or it is too large to send.
+    #[allow(clippy::too_many_arguments)]
+    async fn inspected_picture(&self, way: &WayIn, thread: &ThreadId, bytes: Vec<u8>, raster: &'static str, max_px: Option<u32>, answer: &mut Value, warnings: &mut Vec<String>) -> Result<Option<String>, ToolError> {
+        answer["kind"] = json!("image");
+        answer["media_type"] = json!(raster);
+        // A picture's first bytes and no size after them: a file cut short
+        // or half written, never sent on as a picture.
+        let Some((width, height)) = pill_files::sniff::image_dims(&bytes, raster) else {
+            answer["image_omitted"] = json!(true);
+            warnings.push("this picture's size cannot be read from its bytes, so it is not shown: the file may be cut short or still being written. Inspect it again once it is whole".to_owned());
+            return Ok(None);
+        };
+        answer["width"] = json!(width);
+        answer["height"] = json!(height);
+        let is_png = raster == "image/png";
+        let max_px = max_px.filter(|_| is_png).map(|px| px.clamp(crate::visual_render::THUMB_PX_LEAST, crate::visual_render::THUMB_PX_MOST));
+        let (shown, scaled) = match max_px {
+            Some(px) => {
+                self.heavy(move || match crate::visual_render::thumbnail(&bytes, px, pill_proto::visual::PictureFit::Contain) {
+                    Some((png, width, height)) => (png, Some((width, height))),
+                    None => (bytes, None),
+                })
+                .await?
+            }
+            None => (bytes, None),
+        };
+        // Larger than asked and still not made smaller: no other `max_px`
+        // is promised to do better.
+        let unscalable = scaled.is_none() && max_px.is_some_and(|px| width > px || height > px);
+        if unscalable {
+            warnings.push("this PNG could not be scaled to `max_px`".to_owned());
+        }
+        let may_save = may_save(&way.record, thread).await;
+        if shown.len() > INLINE_IMAGE_BYTES_MOST {
+            // Nothing is shown, so nothing is said to be made smaller: its
+            // size stays the file's own.
+            answer["image_omitted"] = json!(true);
+            let even = if scaled.is_some() { "even made smaller to `max_px`, " } else { "" };
+            let smaller = is_png && !unscalable && crate::visual_render::thumbnail_decodes(width, height);
+            let ways = crate::tools::picture_ways(smaller, may_save.then_some(SAVE)).map(|ways| format!(": {ways}")).unwrap_or_default();
+            warnings.push(format!("{even}the image is {} bytes, over the {INLINE_IMAGE_BYTES_MOST} shown here{ways}", shown.len()));
+            return Ok(None);
+        }
+        if let Some((to_width, to_height)) = scaled {
+            answer["width"] = json!(to_width);
+            answer["height"] = json!(to_height);
+            answer["scaled"] = json!(true);
+            answer["shown_byte_size"] = json!(shown.len());
+            answer["original_width"] = json!(width);
+            answer["original_height"] = json!(height);
+        }
+        if may_save {
+            answer["hint"] = json!("Use `deliverable_save` to save the full file to your folder.");
+        }
+        Ok(Some(crate::pictures::base64_encode(&shown)))
     }
 
     // --------------------------------------------------------------- diff
@@ -5653,6 +5674,21 @@ fn own_snapshot_sha<'r>(deliverable: &Deliverable, root: &'r DeliverableRevision
 /// Why a save of a deliverable's file was not made.
 fn save_refused(why: String) -> ToolError {
     ToolError::new("save_refused", why)
+}
+
+/// Whether `thread` may be told to save a file into its folder: one that
+/// only reads is refused every save ([`crate::tools::reads_only_refused`]),
+/// so is never pointed to one. Nor is one the record cannot be asked about,
+/// or no longer has.
+pub(crate) async fn may_save(record: &Record, thread: &ThreadId) -> bool {
+    let id = thread.clone();
+    let only_reads = record
+        .read_fast(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
+            Some(row) => crate::runner::reads_only_of(store, &row),
+            None => Ok(true),
+        })
+        .await;
+    matches!(only_reads, Ok(false))
 }
 
 /// A deliverable's file is larger than a save takes.

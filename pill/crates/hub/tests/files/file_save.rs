@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use common::{now_ms, Client, Greeted, Scratch, StandIn};
 use pill_hub::attachments::{keep_upload, Stores};
+use pill_hub::deliverables::{BoxFut, ByteSourceError, DeliverableByteSource, WrittenBack};
 use pill_proto::node_files::{FileCommitOutcome, FileMkdirReply, FileStageReply, FileStatReply, FileVersion};
 use pill_proto::wire::{FileCommitResult, FileMkdirResult, FilePiece, FileStageResult, FileStagesAborted, FileStatResult, HubFrame, NodeFrame, ToolCallFrame, ToolResult, WriteAuthority, FILE_WRITE_FEATURE, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::{IdGen, NodeId, ThreadId};
@@ -496,6 +497,137 @@ async fn a_deliverables_file_is_saved_live_or_at_a_revision() {
     w.hub.stop().await;
 }
 
+/// Another project's deliverable, a sealed one's or not, is saved by no
+/// thread of this one's: refused word for word as one that is not there,
+/// before anything is asked of any machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_projects_deliverable_is_saved_as_one_not_there() {
+    let mut w = world("save-deliverable-walls").await;
+    let agent = w.agent.clone();
+    let other = w.member.created("project.create", json!({ "name": "Other" }));
+    let client_a = w.member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = w.member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    w.member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let kept = w.keep(&binary(3000), "plan.bin", "application/octet-stream");
+    let mut asked = vec![format!("del_{}", "0".repeat(26))];
+    for project in [&other, &client_a] {
+        pill_hub::attachments::carry(&Stores::under(&w.hub.config.data).uploads, &kept, &project.parse().unwrap());
+        let made = w.member.done("deliverable.register", json!({ "project": project, "name": "plan.bin", "media_type": "application/octet-stream", "source": { "kind": "artifact", "attachment": kept } }));
+        asked.push(made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned());
+    }
+    let before = (w.orders(), w.aborts());
+    for deliverable in asked {
+        let why = w.call(&agent, "deliverable_save", json!({ "deliverable": deliverable, "to": "plan.bin" })).await.unwrap_err();
+        let said: Value = serde_json::from_str(&why).unwrap_or_else(|err| panic!("{err}: {why}"));
+        assert_eq!(said, json!({ "code": "not_found", "message": format!("deliverable {deliverable} is not there") }));
+    }
+    assert_eq!((w.orders(), w.aborts()), before, "nothing read, asked, staged, committed or dropped");
+    w.hub.stop().await;
+}
+
+/// A source that gives a file whole alone, as one not kept as a file is
+/// read, each read held at a gate: how many began, and how many may end.
+struct HeldReads {
+    bytes: Vec<u8>,
+    began: std::sync::atomic::AtomicUsize,
+    gate: tokio::sync::Semaphore,
+}
+
+impl HeldReads {
+    fn began(&self) -> usize {
+        self.began.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits until `reads` began.
+    async fn until_began(&self, reads: usize) {
+        for _ in 0..400 {
+            if self.began() >= reads {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{} reads began, not {reads}", self.began());
+    }
+}
+
+impl DeliverableByteSource for HeldReads {
+    fn read_source<'a>(&'a self, _: &'a pill_proto::Actor, _: &'a pill_proto::Deliverable) -> BoxFut<'a, Result<Vec<u8>, ByteSourceError>> {
+        Box::pin(async {
+            self.began.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.gate.acquire().await.expect("never closed").forget();
+            Ok(self.bytes.clone())
+        })
+    }
+
+    fn read_content<'a>(&'a self, actor: &'a pill_proto::Actor, deliverable: &'a pill_proto::Deliverable, _: &'a pill_proto::RevisionContentRef) -> BoxFut<'a, Result<Vec<u8>, ByteSourceError>> {
+        self.read_source(actor, deliverable)
+    }
+
+    fn can_write(&self, _: &pill_proto::Deliverable) -> bool {
+        false
+    }
+
+    fn write_back<'a>(&'a self, _: &'a pill_proto::Actor, _: &'a pill_proto::Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        Box::pin(async { Err(ByteSourceError::WriteBackendUnavailable) })
+    }
+}
+
+/// Of `deliverable_save`s whose file is held whole, four are under way at
+/// once and no more: a fifth reads nothing and answers nothing while they
+/// are, begins once one of them is done, and every one is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fifth_save_of_a_file_held_whole_waits_for_one_to_finish() {
+    /// `file_save::WHOLE_SAVES_MOST`, the hub's own.
+    const AT_ONCE: usize = 4;
+    let mut w = world("save-whole-permits").await;
+    let bytes = binary(3000);
+    let kept = w.keep(&bytes, "plan.bin", "application/octet-stream");
+    let deliverable = w.artifact(&kept, "plan.bin");
+    let source = Arc::new(HeldReads { bytes: bytes.clone(), began: Default::default(), gate: tokio::sync::Semaphore::new(0) });
+    w.hub.tools.deliverables().set_byte_source(source.clone());
+
+    let mut saves = tokio::task::JoinSet::new();
+    let save = |n: usize| {
+        let (tools, agent, args) = (w.hub.tools.clone(), w.agent.clone(), json!({ "deliverable": deliverable, "to": format!("plan-{n}.bin") }));
+        async move { Box::pin(tools.call_as_thread(&agent, &format!("whole-save-{n}"), "deliverable_save", args)).await }
+    };
+    for n in 1..=AT_ONCE {
+        saves.spawn(save(n));
+    }
+    source.until_began(AT_ONCE).await;
+    // The fifth, its folder looked at (the last thing before its permit)
+    // and then given time to go on were it let.
+    let looked = w.orders().1;
+    saves.spawn(save(AT_ONCE + 1));
+    for _ in 0..400 {
+        if w.orders().1 > looked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(w.orders().1 > looked, "the fifth asked where it lands");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(source.began(), AT_ONCE, "the fifth reads nothing while four are held");
+    assert!(saves.try_join_next().is_none(), "none answered yet");
+    assert_eq!(w.orders().2, 0, "nothing staged");
+
+    // One let go is saved, and its permit lets the fifth in; then the rest,
+    // one at a time (the stand-in keeps one file's chunks).
+    for done in 1..=AT_ONCE + 1 {
+        source.gate.add_permits(1);
+        let (content, error) = tokio::time::timeout(Duration::from_secs(30), saves.join_next()).await.expect("one saved").unwrap().unwrap();
+        assert_eq!(error, None, "{content}");
+        if done == 1 {
+            source.until_began(AT_ONCE + 1).await;
+        }
+    }
+    assert_eq!(source.began(), AT_ONCE + 1, "each file read once");
+    for n in 1..=AT_ONCE + 1 {
+        assert!(w.saved(&format!("{FOLDER}/plan-{n}.bin")).as_deref() == Some(bytes.as_slice()), "save {n}");
+    }
+    w.hub.stop().await;
+}
+
 /// Every save a thread may not make, by each of the four tools, refused
 /// before anything is asked of any machine: no file read, no version
 /// asked, nothing staged, committed or dropped. Each refused in its own
@@ -521,15 +653,15 @@ async fn refused_by_every_save(w: &mut World, thread: &ThreadId, deliverable: &s
 
 /// A thread whose role only reads, and one in an Isolated VM, save
 /// nothing by any of the four tools: refused before any byte is read,
-/// each in its own words (a reader by the tools it is never let call, a
-/// thread in an Isolated VM by where it runs, a deliverable of its own
-/// project's included).
+/// each in its own words (a reader by what a save is to one that only
+/// reads, a thread in an Isolated VM by where it runs, a deliverable of its
+/// own project's included).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
     /// Said by the one check every tool call passes (`Tools::dispatch`),
     /// before the tool itself looks at what it was given.
     const IN_VM: &str = "is refused to a thread in an isolated VM";
-    use pill_hub::tools::{READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED};
+    use pill_hub::tools::SAVE_READS_ONLY_REFUSED;
     let mut w = world("save-reader-vm").await;
     w.machine.lock().unwrap().source = binary(4000);
     let kept = w.keep(&binary(3000), "take.bin", "application/octet-stream");
@@ -539,7 +671,7 @@ async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
 
     // Its role only reads: on the suite, in the folder, all the same.
     let (_, reader) = w.in_role("Reader", true).await;
-    refused_by_every_save(&mut w, &reader, &deliverable, &kept, &logo, [READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED]).await;
+    refused_by_every_save(&mut w, &reader, &deliverable, &kept, &logo, [SAVE_READS_ONLY_REFUSED; 4]).await;
     // It sees the picture it may not save.
     let seen = w.call(&reader, "wiki_asset_read", json!({ "asset": logo })).await.unwrap();
     assert_eq!((&seen["id"], &seen["media_type"]), (&json!(logo), &json!("image/svg+xml")), "{seen}");
@@ -582,7 +714,7 @@ async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
     // whether it exists.
     let why = w.call(&in_vm, "deliverable_save", json!({ "deliverable": deliverable, "to": "plan.bin" })).await.unwrap_err();
     let own = w.call(&in_vm, "deliverable_save", json!({ "deliverable": its_own, "to": "plan.bin" })).await.unwrap_err();
-    assert!(why.contains(IN_VM), "{why}");
+    assert_eq!(why, "`deliverable_save` is refused to a thread in an isolated VM: it acts on a machine outside it. Ask your project's Hive (or the member)");
     assert_eq!(why, own);
     {
         let held = rack_machine.lock().unwrap();
@@ -616,8 +748,7 @@ async fn a_thread_on_a_machine_from_before_saving_files_saves_nothing() {
     serve_machine(stand_in, old_machine.clone());
     let place = place_of(&mut w.member, &old);
     let on_old = ThreadId::parse(&w.member.created("thread.create", json!({ "project": w.docs, "title": "Gather on the old one", "folder": FOLDER, "place": place }))).unwrap();
-    let old = "this thread's machine runs a pill.dev from before saving files";
-    refused_by_every_save(&mut w, &on_old, &deliverable, &kept, &logo, [old, old, old, old]).await;
+    refused_by_every_save(&mut w, &on_old, &deliverable, &kept, &logo, [pill_hub::file_save::MACHINE_OLD; 4]).await;
     {
         let held = old_machine.lock().unwrap();
         assert_eq!((held.reads.len(), held.stats.len(), held.stages.len(), held.commits.len(), held.aborts), (0, 0, 0, 0, 0), "nothing asked of the old one");
