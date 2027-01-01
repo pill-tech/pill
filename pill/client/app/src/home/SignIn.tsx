@@ -17,7 +17,7 @@ import { isLoopbackHost, withScheme } from "@pill/sync";
 import { Ic, LOCKUP } from "../ui";
 import { Sweep } from "../kit/Making";
 import { PairCapsule } from "./PairCapsule";
-import type { CapStage } from "./PairCapsule";
+import type { CapStage } from "./capPose";
 import { QrScanError, getPlatform, isConnectOnly, parsePairingText } from "../platform";
 import { LEGAL_LINKS } from "./legal";
 import type { QrScanFault } from "../platform";

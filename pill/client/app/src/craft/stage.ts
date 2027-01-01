@@ -48,8 +48,9 @@ function giveUp(): void {
   tooSlow();
 }
 /** Told how long each frame took while one is drawn, the one before it, and how many looks it drew (millions): whatever
- *  was measured, this is what is so. A saver's 30 a second is slow too, and drawn at the last step. */
-function paced(ms: number, at: number, before: number, looks: number): void {
+ *  was measured, this is what is so. A saver's 30 a second is slow too, and drawn at the last step. `hopeful`: what is
+ *  done once it looks too slow even so, where its frames alone do not say that (`StageOptions.unsure`). */
+function paced(ms: number, at: number, before: number, looks: number, hopeful: () => void = giveUp): void {
   const stall = ms > STALL_MS;
   // busy with something else for once: after one that was far too late as well, it is the drawing
   if (stall && before <= FAR_MS) return;
@@ -67,7 +68,7 @@ function paced(ms: number, at: number, before: number, looks: number): void {
   // a stall is seconds of a page that answers nothing: a few are enough
   if (ms > FAR_MS && looks) least = Math.min(least, ms / looks);
   hopeless = ms > FAR_MS ? hopeless + (stall ? 3 : 1) : Math.max(0, hopeless - 1);
-  if (hopeless > 14) giveUp();
+  if (hopeless > 14) hopeful();
 }
 /**
  * While nothing is waiting for it: has everything made, and measures what drawing takes on this device, by how much
@@ -96,12 +97,14 @@ async function measure(): Promise<void> {
   }
   if (judged(got) === "unsure") again();
 }
+/** Whether a device that takes so long (ms) for a million looks is too slow for capsules that move: a phone's ring at the
+ *  last step is an eighth of a million, and rougher than that, a picture is the better one. */
+const tooMuch = (got: number): boolean => got * 0.128 > 14;
 /** What was measured, taken as what drawing takes from now on, and what it says of this device. */
 function judged(got: number): "fine" | "unsure" | "slow" {
   cost = got;
   doubted = false;
-  // a phone's ring at the last step is an eighth of a million looks: rougher than that, a picture is the better one
-  if (cost * 0.128 <= 14) return "fine";
+  if (!tooMuch(got)) return "fine";
   // only a device that is as slow a second time is one: the page's own work is in these times too
   if (slowBefore) return giveUp(), "slow";
   slowBefore = doubted = true;
@@ -133,8 +136,25 @@ export async function gauge(still: () => boolean, doubt: () => void = () => {}):
 const SOON_MS = 200;
 /** One picture under way for longer than this (ms), of any size, may be a slow device's (`judged`). */
 const LONG_MS = 65;
-/** What a million looks take (ms), the best of a few tries; null where it could not be told. */
-async function timed(alone: () => boolean = () => !running(), long: () => void = () => {}): Promise<number | null> {
+/** What the page does between two turns of its own, with nothing drawn: how long it is before this one has its turn (ms). */
+async function turned(): Promise<number> {
+  const from = performance.now();
+  const turns = new MessageChannel();
+  await new Promise<unknown>((r) => ((turns.port1.onmessage = r), turns.port2.postMessage(0)));
+  turns.port1.close();
+  return performance.now() - from;
+}
+/** Whether the page is held up (ms: `FAR_MS`) by something that is not the drawing: with all of that done, twice on end. */
+async function heldUp(): Promise<boolean> {
+  await drained();
+  return (await turned()) > FAR_MS && (await turned()) > FAR_MS;
+}
+/**
+ * What a million looks take (ms), the best of a few tries; null where it could not be told. A picture is known to be done
+ * only once the page has a turn: `apart`, what the page takes to have one with nothing drawn, right before it or right
+ * after it, is no part of what the picture took.
+ */
+async function timed(alone: () => boolean = () => !running(), long: () => void = () => {}, apart = false): Promise<number | null> {
   const cv = document.createElement("canvas");
   const ring = new Ring();
   ring.rise.set(1);
@@ -143,6 +163,7 @@ async function timed(alone: () => boolean = () => !running(), long: () => void =
     cv.width = w;
     cv.height = h;
     let ms = Infinity;
+    let own = apart ? await turned() : 0;
     for (let i = 0; i < tries; i++) {
       // one being drawn meanwhile would be counted with it
       const from = performance.now();
@@ -150,8 +171,11 @@ async function timed(alone: () => boolean = () => !running(), long: () => void =
       // the page itself was held up by it: told before a timer that came due meanwhile has its turn
       if (performance.now() - from > LONG_MS) over();
       const late = setTimeout(over, LONG_MS);
-      ms = Math.min(ms, await drained());
+      const took = await drained();
       clearTimeout(late);
+      const was = own;
+      if (apart) own = await turned();
+      ms = Math.min(ms, Math.max(0, took - Math.max(was, own)));
     }
     return ms;
   };
@@ -171,6 +195,11 @@ export interface StageOptions {
   passing?: boolean;
   /** The page is busy with something else meanwhile: a late frame says nothing of the drawing. */
   busy?: boolean;
+  /**
+   * The page may be busy with something else meanwhile, and nobody knows when: its late frames draw it rougher as any
+   * other's do, but before they turn it into a picture what drawing takes is measured, apart from what the page does.
+   */
+  unsure?: boolean;
   /**
    * It starts where it surely keeps up, and is drawn a step finer after every few frames in time, up to the finest: what
    * is measured is its own frames, not a guess. Late for several, it goes back a step; the second time, it stays there.
@@ -309,6 +338,13 @@ export class Stage {
       return moving;
     }
     if (unseen() && !this.first) return true;
+    // measured meanwhile: its springs go on, and what is there stays; it is drawn whole as soon as that is over
+    if (this.asking && !this.due && !filmed()) {
+      this.drawn = false;
+      this.rest = this.clean = null;
+      this.lastAt = this.frames = this.before = 0;
+      return true;
+    }
     if (filmed()) {
       this.paint(scene, 3, moving ? FILM_SPP : REST_SPP);
       return (this.on = moving);
@@ -324,7 +360,7 @@ export class Stage {
     if (moving) {
       if (this.lastAt) {
         const ms = now - this.lastAt;
-        if (++this.frames > 3 && !this.o.busy) paced(ms, this.at, this.before, this.looks);
+        if (++this.frames > 3 && !this.o.busy) paced(ms, this.at, this.before, this.looks, this.o.unsure ? () => void this.ask() : undefined);
         this.before = ms;
       }
       this.lastAt = now;
@@ -425,6 +461,44 @@ export class Stage {
   }
   /** What is drawn on it may stay until each band of a finer one is there. */
   private drawn = false;
+  /** What drawing takes is being measured (`ask`): nothing is drawn of its own meanwhile, and no frame is timed. */
+  private asking = false;
+  /**
+   * Its frames came far too late for long enough: is it the drawing? Too slow only if it is so twice, a moment apart. If
+   * it is not, they are forgotten; and with no answer (it left the page meanwhile) they go on counting, whoever's are next.
+   */
+  private ask = async (): Promise<void> => {
+    if (this.asking) return;
+    const alone = () => !this.gone && !this.hold && canDraw() && running() <= 1 && document.visibilityState === "visible";
+    /** What a million looks take (ms) if that is too slow, 0 if it is not, and null if it could not be told. */
+    const look = async (): Promise<number | null> => {
+      if (!alone()) return null;
+      if (await heldUp()) return alone() ? 0 : null;
+      const got = await timed(alone, undefined, true);
+      return got === null || !alone() ? null : tooMuch(got) ? got : 0;
+    };
+    this.asking = true;
+    try {
+      // once the frame that asks has drawn what it still has to
+      await null;
+      let got = await look();
+      if (got) {
+        await new Promise<void>((r) => setTimeout(r, SOON_MS));
+        const next = await look();
+        got = next && Math.min(got, next);
+      }
+      if (got === null) return;
+      if (got) {
+        // the small pictures it is told from take longer for their size than one of its own
+        least = Math.min(least, got);
+        return giveUp();
+      }
+      hopeless = 0;
+      least = Infinity;
+    } finally {
+      this.asking = false;
+    }
+  };
   /** At rest: at the screen's own pixels, finer from the top, a band a frame. Whether there is more to do. */
   private settle(scene: Scene): boolean {
     if (!this.rest) {

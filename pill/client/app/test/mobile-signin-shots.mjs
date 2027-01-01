@@ -58,11 +58,17 @@ const IOS = `(() => {
   };
   window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
 })();`;
-/** Software WebGL counts as WebGL here (the capsule), and a page the hub serves unpaired (`?served`). Frames asked for are counted. */
+/** Software WebGL counts as WebGL here (the capsule), and a page the hub serves unpaired (`?served`). Frames asked for are counted, and those still to come (`__due`). */
 const PAGE = `(() => {
-  const next = window.requestAnimationFrame.bind(window);
+  const next = window.requestAnimationFrame.bind(window), drop = window.cancelAnimationFrame.bind(window);
   window.__frames = 0;
-  window.requestAnimationFrame = (f) => (window.__frames++, next(f));
+  window.__due = new Set();
+  window.requestAnimationFrame = (f) => {
+    window.__frames++;
+    const id = next((at) => (window.__due.delete(id), f(at)));
+    return window.__due.add(id), id;
+  };
+  window.cancelAnimationFrame = (id) => (window.__due.delete(id), drop(id));
   for (const C of [HTMLCanvasElement, OffscreenCanvas]) {
     const own = C.prototype.getContext;
     C.prototype.getContext = function (kind, asked) { return own.call(this, kind, kind === "webgl2" ? { ...asked, failIfMajorPerformanceCaveat: false } : asked); };
@@ -185,20 +191,22 @@ let faults = 0;
 
 /** The most looks at a page before it is measured as it is, still or not. */
 const LOOKS = 60;
-/** Drawn, and still: the capsule the same three looks running (software draws it here, a frame a second or slower). Answers how many looks that took. */
+/** Drawn, and still: the capsule the same three looks running, and no frame to come at any of them. Answers how many looks that took. */
 async function still(app, flat) {
   await app.run(`document.fonts.ready.then(() => true)`);
   // The program that draws it is made in software too, which takes seconds: no flat one is taken for the picture.
   if (!flat) await app.until(`!['', 'flat'].includes(document.querySelector('.gcp')?.dataset.how)`, 30_000);
   // Nor one still being drawn finer, on a canvas of its own (craft/stage.ts `sharpen`): what is on screen is the same
-  // meanwhile, and a frame is asked for each band. One that never stops asking is measured as it is. The drawn camera's page never stops.
-  const look = () => app.run(`(() => { const c = document.querySelector('.gcp canvas'); return (document.querySelector('.scn') ? '' : (window.__frames ?? 0) + ' ') + (c && c.width > 1 ? c.toDataURL() : ''); })()`);
+  // meanwhile, and a frame is asked for each band. Software draws it here, and one frame may take longer than all three
+  // looks: the same ones say nothing while a frame is still to come. One that never stops asking is measured as it is.
+  // The drawn camera's page never stops.
+  const look = () => app.run(`(() => { const c = document.querySelector('.gcp canvas'), scan = !!document.querySelector('.scn'); return { due: !scan && window.__due.size > 0, seen: (scan ? '' : window.__frames + ' ') + (c && c.width > 1 ? c.toDataURL() : '') }; })()`);
   let looks = 0;
   for (let was = null, same = 0; same < 3 && looks < LOOKS; looks++) {
     await wait(900);
     const now = await look();
-    same = now === was ? same + 1 : 0;
-    was = now;
+    same = now.seen === was && !now.due ? same + 1 : 0;
+    was = now.seen;
   }
   return looks;
 }

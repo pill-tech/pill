@@ -20,7 +20,7 @@ const ENGINE = `
   export const share = () => 1;
   export const warm = (then) => then();
   export const drained = async () => (e.asked++, typeof e.drain === "function" ? e.drain(e.draws.at(-1)) : e.drain);
-  export const draw = (cv, scene, look, spp, band) => !e.fails && (e.draws.push({ at: performance.now(), cv, caps: scene.caps.length, spp, band, width: cv.width, height: cv.height }), true);
+  export const draw = (cv, scene, look, spp, band) => !e.fails && (e.draws.push({ at: performance.now(), cv, caps: scene.caps.length, spp, band, width: cv.width, height: cv.height, cap: scene.caps[0] }), true);
 `;
 
 const server = await createServer({
@@ -29,7 +29,7 @@ const server = await createServer({
   logLevel: "error",
   appType: "custom",
   // What this test loads alone is scanned for dependencies, not every lab's page (Vite's default, which fails on their styles).
-  optimizeDeps: { entries: ["src/craft/stage.ts", "src/craft/ring.ts"] },
+  optimizeDeps: { entries: ["src/craft/stage.ts", "src/craft/ring.ts", "src/home/capPose.ts"] },
   server: { middlewareMode: true, hmr: false, ws: false },
   plugins: [{ name: "engine-stood-in-for", enforce: "pre", load: (id) => (id.split("?")[0].endsWith("/src/craft/engine.ts") ? ENGINE : null) }],
   resolve: { alias: SYNC_ALIAS },
@@ -43,6 +43,9 @@ let now = 0;
 let frames = [];
 let heard = {};
 let visible = "visible";
+/** How long the page takes to have a turn with nothing drawn (ms); `held`: none is had until each of these is called. */
+let turn = () => 0;
+let held = null;
 /** A canvas; `shown`: each picture put on it whole, from another. */
 const canvas = () => {
   const cv = { width: 0, height: 0, parentElement: null, shown: [], getContext: () => ({ drawImage: (from) => cv.shown.push({ from, at: now }) }) };
@@ -53,6 +56,16 @@ put("performance", { now: () => now });
 put("devicePixelRatio", 2);
 put("requestAnimationFrame", (f) => frames.push(f));
 put("cancelAnimationFrame", () => {});
+put("MessageChannel", class {
+  port1 = { onmessage: null, close() {} };
+  port2 = {
+    postMessage: () => {
+      const had = () => ((now += turn()), this.port1.onmessage({}));
+      if (held) held.push(had);
+      else void Promise.resolve().then(had);
+    },
+  };
+});
 put("MutationObserver", class {
   constructor(f) { globalThis.__themed = f; }
   observe() {}
@@ -92,15 +105,16 @@ function quiet() {
 }
 const settled = async () => { for (let i = 0; i < 50; i++) await null; };
 
-let S, R;
+let S, R, P;
 beforeEach(async () => {
   // Each test on a page just loaded: what a device was found to be is kept for as long as one is open.
   server.moduleGraph.invalidateAll();
   now = 1000;
-  [frames, heard, visible] = [[], {}, "visible"];
+  [frames, heard, visible, turn, held] = [[], {}, "visible", () => 0, null];
   globalThis.__engine = { slow: false, ready: true, fails: false, draws: [], drain: 0, asked: 0 };
   S = await server.ssrLoadModule("/src/craft/stage.ts");
   R = await server.ssrLoadModule("/src/craft/ring.ts");
+  P = await server.ssrLoadModule("/src/home/capPose.ts");
 });
 const e = () => globalThis.__engine;
 /** The New project ring, going round, on a stage the size it has there. */
@@ -127,20 +141,20 @@ const looks = (dpr, spp) => (W * dpr * H * dpr * spp) / 1e6;
  * What was drawn from the `n`th drawing on is one light picture on the ring's own canvas and then a clean one, `spp`
  * looks a pixel: beside it, from the top, a band a frame, every row once, and shown the once, whole.
  */
-function sharpened(cv, n, shown, spp) {
+function sharpened(cv, n, shown, spp, [w, h] = [W, H]) {
   const [light, ...bands] = e().draws.slice(n);
-  assert.deepEqual([light.cv === cv, light.spp, light.band, light.width], [true, 1, undefined, W * LIGHT], "light at once");
+  assert.deepEqual([light.cv === cv, light.spp, light.band, light.width], [true, 1, undefined, w * LIGHT], "light at once");
   assert.ok(bands.length > 1, "band by band");
   let row = 0;
   for (const b of bands) {
     assert.ok(b.cv === bands[0].cv && b.cv !== cv, "beside what is on screen");
-    assert.deepEqual([b.spp, b.band[0], b.width, b.height], [spp, row, W * CLEAN, H * CLEAN]);
+    assert.deepEqual([b.spp, b.band[0], b.width, b.height], [spp, row, w * CLEAN, h * CLEAN]);
     row += b.band[1];
   }
-  assert.equal(row, H * CLEAN, "all of it");
+  assert.equal(row, h * CLEAN, "all of it");
   assert.equal(new Set(bands.map((b) => b.at)).size, bands.length, "one a frame");
   assert.deepEqual(cv.shown.slice(shown).map((s) => [s.from === bands[0].cv, s.at]), [[true, bands.at(-1).at]], "shown once, whole");
-  assert.deepEqual([cv.width, cv.height], [W * CLEAN, H * CLEAN]);
+  assert.deepEqual([cv.width, cv.height], [w * CLEAN, h * CLEAN]);
 }
 /** A ring on a device found too slow, named, and part of the way through being drawn clean; `half`: the last band of it. */
 function halfway() {
@@ -557,4 +571,173 @@ test("the guide's own stage, on a device found too slow meanwhile: it plays on b
   assert.ok(t - from < 0.3, `not taken to its rest: ${t - from}`);
   assert.deepEqual(since.map((d) => [d.width, d.spp, d.band]), Array(10).fill([climbed.width, climbed.spp, undefined]));
   assert.equal(cv.shown.length, 0);
+});
+
+// ── The sign-in page's capsule, whose page may be busy with something else meanwhile (home/PairCapsule.tsx) ─────────
+/** It, as the page has it: its size in points. */
+const SIDE = 400;
+function capsule(at = "open") {
+  const pose = new P.Pose();
+  pose.to(at);
+  const cv = canvas();
+  const stage = new S.Stage(cv, SIDE, SIDE, pose.play("Phone"), { unsure: true });
+  return { cv, stage, own: () => e().draws.filter((d) => d.cv === cv), to: (next) => (pose.to(next), stage.wake()) };
+}
+/** All that waits for no timer and no frame is done. */
+const idle = async () => { for (let i = 0; i < 6; i++) await settled(); };
+/** Frames of `ms`, and the page's timers with them, until `done` or none is asked for, `most` at most: how many, or null. */
+async function until(t, ms, done, most = 200) {
+  for (let n = 1; n <= most && frames.length; n++) {
+    frame(ms);
+    await idle();
+    if (done()) return n;
+    t.mock.timers.tick(ms);
+    await idle();
+    if (done()) return n;
+  }
+  return null;
+}
+/** The capsule sent from one stage of pairing to another for 200 frames of `ms`, so it never rests: found too slow? */
+async function busily(t, ms, it) {
+  for (let i = 0; i < 20 && !e().slow; i++) {
+    it.to(i % 2 ? "open" : "held");
+    await until(t, ms, () => e().slow, 10);
+  }
+  return e().slow;
+}
+/** What `looks` take on a device where a million take `ms`, the page's own `wait` with them. */
+const takes = (ms, wait = () => 0) => (d) => {
+  const took = (ms * d.width * d.height * d.spp) / 1e6 + wait();
+  now += took;
+  return took;
+};
+
+test("the sign-in capsule on a device that keeps up: to its rest, drawn finer there, then no frame; nothing is measured", () => {
+  const it = capsule();
+  for (const [at, gap] of [["open", 0.74], ["near", 0.2], ["held", 0.1], ["off", 0.8]]) {
+    it.to(at);
+    quiet();
+    assert.equal(it.own().at(-1).cap.gap, gap, at);
+    assert.ok(it.own().at(-1).band, `${at}: finer, in bands`);
+  }
+  assert.deepEqual([e().asked, e().slow], [0, false]);
+});
+
+test("the sign-in capsule on a slow device: at its rest at once, a light drawing, a clean one, then no frame; and so at each stage of pairing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const it = capsule();
+  e().drain = takes(2000);
+  const n = await until(t, 1000, () => e().slow);
+  assert.ok(n && n <= 16, `found after ${n}`);
+  for (const [at, gap] of [["open", 0.74], ["near", 0.2], ["held", 0.1], ["off", 0.8]]) {
+    const [from, shown] = [e().draws.length, it.cv.shown.length];
+    if (at !== "open") it.to(at);
+    quiet();
+    sharpened(it.cv, from, shown, 2, [SIDE, SIDE]);
+    assert.ok(e().draws.slice(from).every((d) => d.cap.gap === gap), `${at}: where it rests, from the first of them on`);
+  }
+  const { asked } = e();
+  t.mock.timers.tick(60_000);
+  await idle();
+  assert.deepEqual([frames.length, e().asked], [0, asked], "and that is the end of it");
+});
+
+for (const [what, set] of [
+  ["a drawing quickly done between them", () => (e().drain = takes(5))],
+  ["its measure held up with them", () => ((turn = () => 450), (e().drain = takes(5, () => 450)))],
+  ["its measure held up with them, every other turn of the page quick", () => {
+    let i = 0;
+    turn = () => (i++ % 2 ? 20 : 450);
+    e().drain = takes(5, () => 450);
+  }],
+]) for (const ms of [60, 450]) test(`frames of ${ms} ms that are the page's own doing, ${what}: never pictures`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const it = capsule();
+  set();
+  assert.equal(await busily(t, ms, it), false);
+  assert.ok(e().asked > 0, "it was measured");
+  // The page done with it, the capsule goes on as before, and rests as it does anywhere.
+  [turn, e().drain] = [() => 0, takes(5)];
+  it.to("near");
+  const n = it.own().length;
+  quiet();
+  assert.ok(it.own().length - n > 10, "it moves there");
+  assert.deepEqual([it.own().at(-1).cap.gap, !!it.own().at(-1).band], [0.2, true]);
+});
+
+test("a slow device whose page is busy as well: found out once the page is done", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const it = capsule();
+  turn = () => 450;
+  e().drain = takes(2000, () => 450);
+  assert.equal(await busily(t, 1000, it), false, "no telling yet");
+  turn = () => 0;
+  e().drain = takes(2000);
+  assert.equal(await busily(t, 1000, it), true);
+});
+
+test("slow at the first look and not at the second, a moment later: no pictures", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  capsule();
+  e().drain = takes(2000);
+  while (!e().asked) (frame(1000), await idle());
+  const { asked } = e();
+  assert.ok(asked > 1, "looked at");
+  e().drain = takes(5);
+  t.mock.timers.tick(200);
+  await idle();
+  assert.ok(e().asked > asked, "and again");
+  assert.equal(e().slow, false);
+});
+
+test("gone from the page while it is measured: what its frames said is kept, and the next one asks almost at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = capsule();
+  e().drain = takes(2000);
+  const asks = async () => {
+    const { asked } = e();
+    for (let n = 1; n <= 30; n++) {
+      frame(1000);
+      await idle();
+      if (e().asked > asked) return n;
+    }
+    return null;
+  };
+  const took = await asks();
+  assert.ok(took > 6, `${took} frames`);
+  first.stage.dispose();
+  t.mock.timers.tick(200);
+  await idle();
+  assert.equal(e().slow, false, "no answer");
+  play(1000, 3);
+  capsule("near");
+  const next = await asks();
+  assert.ok(next && next <= 6, `${next} frames`);
+  t.mock.timers.tick(200);
+  await idle();
+  assert.equal(e().slow, true);
+});
+
+for (const [what, count] of [["still on its way", 4], ["at its rest by then", 300]]) test(`while it is measured nothing of it is drawn; then, ${what}, it is drawn whole first`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const it = capsule();
+  e().drain = takes(5);
+  held = [];
+  for (let n = 0; !held.length; n++) {
+    assert.ok(n < 40, "never measured");
+    frame(450);
+    await idle();
+  }
+  const n = it.own().length;
+  assert.equal(play(16, count), count, "its frames go on");
+  assert.equal(it.own().length, n);
+  const turns = held;
+  held = null;
+  for (const had of turns) had();
+  await idle();
+  quiet();
+  const [whole, ...rest] = it.own().slice(n);
+  assert.equal(whole.band, undefined, "whole");
+  assert.equal(rest.some((d) => !d.band), count === 4, "and goes on from there");
+  assert.deepEqual([it.own().at(-1).cap.gap, !!it.own().at(-1).band, e().slow], [0.74, true, false]);
 });
