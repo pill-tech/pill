@@ -904,13 +904,13 @@ test("Add over a name already kept says what goes and what stays, by its kind; o
     await type(label);
   };
   await open({ gate: "off", add: "card", fill: "1", save: "1" });
-  assert.ok((await lead()).includes("The card kept under this name goes, except any billing details and notes. Nothing can bring it back."), await lead());
+  assert.ok((await lead()).includes("The card kept under this name goes for good. Any billing details and notes stay."), await lead());
   await refuseSave(UNREAD);
   assert.ok(await pressWords(".u-confirm", "Replace"));
   assert.equal(await until(`document.querySelector(".vt-add .u-note.fault:not([hidden])")?.textContent.trim()`), "Pill can't read what is saved here, so nothing was changed. Delete it, then add it again.");
 
   for (const [label, words] of [
-    ["GitHub login", "The login kept under this name goes, except any notes and one-time code. Nothing can bring it back."],
+    ["GitHub login", "The login kept under this name goes for good. Any notes and one-time code stay."],
     // A login over a card keeps nothing of it.
     ["Travel card", "The value kept under this name goes. Nothing can bring it back."],
   ]) {
@@ -919,6 +919,29 @@ test("Add over a name already kept says what goes and what stays, by its kind; o
     assert.ok(await pressWords(".vt-add", "Save"));
     assert.ok((await lead()).includes(words), `${label}: ${await lead()}`);
     assert.deepEqual(await sent("secret.save"), [], `${label}: asked before anything is sent`);
+  }
+
+  // One an agent made keeps its earlier versions, where the hub says whose it is; a synced one's keeps none, whoever made
+  // it, and one that no longer reads is changed in its manager, told by name or not.
+  const MOVES = "The value kept under this name moves to Version history.";
+  const GOES = "The login kept under this name goes for good. Any notes and one-time code stay.";
+  const AGENTS = "feat:agent_vault_writes", SYNC = "feat:vault_sync_ui";
+  for (const [what, features, more, says, unread] of [
+    ["an agent's", [AGENTS], { origin: "agent" }, MOVES, "Delete it, then add it again."],
+    ["an agent's, on a hub that does not say so", [SYNC], { origin: "agent" }, GOES, null],
+    ["a synced one", [AGENTS, SYNC], { source_id: "vs_kpx01", provider: "keepassxc", sync_state: "synced" }, GOES, "Change it in KeePassXC, then sync."],
+    ["an agent's, synced, its manager not told", [AGENTS, SYNC], { origin: "agent", source_id: "vs_kpx01" }, GOES, "Change it in your password manager, then sync."],
+  ]) {
+    await open({ gate: "off", add: "password", fill: "1" });
+    await world({ features });
+    await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (e.name === "GITHUB_LOGIN" ? { ...e, ...${J(more)} } : e)) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+    await named("GitHub login");
+    assert.ok(await pressWords(".vt-add", "Save"));
+    assert.ok((await lead()).includes(says), `${what}: ${await lead()}`);
+    if (!unread) continue;
+    await refuseSave(UNREAD);
+    assert.ok(await pressWords(".u-confirm", "Replace"));
+    assert.equal(await until(`document.querySelector(".vt-add .u-note.fault:not([hidden])")?.textContent.trim()`), `Pill can't read what is saved here, so nothing was changed. ${unread}`, what);
   }
 });
 

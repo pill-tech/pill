@@ -2,8 +2,9 @@
 // A kept value that no longer reads as its kind, on the real app and a real hub: a login of the owner's own and a card, each
 // with a cut value sealed beneath what is noted of it, and a login of a password manager's two-way source. What Edit login
 // and Replace say once the hub refuses, that nothing of them was written, and what Add asks before a login or a card kept
-// under its name goes. Each at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink)
-// and Light (paper), and held to its words, their place on the screen and the page's width.
+// under its name goes, or a login an agent made moves to its earlier versions. Each at Desktop (1440x900, mouse), Tablet
+// (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper), and held to its words, their place on
+// the screen and the page's width.
 //
 //   CHROME=… node test/vault-kept-unread-shots.mjs --out /tmp/vault-kept-unread
 //   (needs target/release/pill-hub, stand_in_node and a vite build)
@@ -14,6 +15,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HOVER_FLAGS } from "./browser.mjs";
+import { FEATURES, store } from "./vault-agent-world.mjs";
 import { J, cmd, connectSource, openVault, press, rows, sleep, stock, vaultApp } from "./vault-password-world.mjs";
 
 const argv = process.argv.slice(2);
@@ -34,8 +36,9 @@ const CASES = [
   { state: "login", name: "BANK_LOGIN", typed: { password: LOGIN.password }, sheet: ".vt-edit", button: "Save", says: `${KEPT} Delete it, then add it again.` },
   { state: "card", name: "FUEL_CARD", typed: CARD, sheet: ".vt-replace", button: "Replace", says: `${KEPT} Delete it, then add it again.` },
   { state: "synced", name: "NORTHWIND_PORTAL", typed: { password: LOGIN.password }, sheet: ".vt-edit", button: "Save", says: `${KEPT} Change it in Bitwarden, then sync.` },
-  { state: "add-login", adds: "Password", label: "Supplier login", typed: LOGIN, asks: "The login kept under this name goes, except any notes and one-time code. Nothing can bring it back." },
-  { state: "add-card", adds: "Card", label: "Travel card", typed: CARD, asks: "The card kept under this name goes, except any billing details and notes. Nothing can bring it back." },
+  { state: "add-login", adds: "Password", label: "Supplier login", typed: LOGIN, asks: "The login kept under this name goes for good. Any notes and one-time code stay." },
+  { state: "add-card", adds: "Card", label: "Travel card", typed: CARD, asks: "The card kept under this name goes for good. Any billing details and notes stay." },
+  { state: "add-earlier", adds: "Password", label: "Dashboard login", typed: LOGIN, asks: "The value kept under this name moves to Version history." },
 ];
 
 const file = (hub, use) => {
@@ -58,9 +61,11 @@ const faults = [];
 let n = 0;
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
-  const app = await vaultApp({ offered: false, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await vaultApp({ offered: false, features: FEATURES, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
-    stock(app);
+    const { thread } = stock(app);
+    // An agent's own, kept as it keeps one: written over, its earlier version stays.
+    store(app, thread, "DASHBOARD_LOGIN", "password", J({ username: "metrics-bot@example.com", password: "sample-agent-0123", urls: ["https://dashboard.example.com"] }), { label: "Dashboard" });
     cut(app.hub, "BANK_LOGIN", "password", "Bank", { username: LOGIN.username, urls: ["https://bank.example.com"] }, '{"v":2,"kind":"password","password":"sample-kept-0123","notes":"cut sho');
     cut(app.hub, "FUEL_CARD", "card", "Fuel card", { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2030, cardholder: "A Member" }, '{"v":1,"kind":"card","cardholder":"A Member","notes":"cut sho');
     cut(app.hub, "NORTHWIND_PORTAL", "password", "Northwind portal", { username: LOGIN.username, urls: ["https://portal.northwind.example"] }, '{"v":2,"kind":"password","password":"sample-kept-0123","notes":"cut sho');
@@ -80,6 +85,8 @@ for (const finger of [false, true]) {
     for (const f of frames) {
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
       if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      // A finger's screen keeps no strip for a scrollbar; a mouse's shows its own.
+      await app.send("Emulation.setScrollbarsHidden", { hidden: f.finger });
       for (const [mode, light] of MODES) for (const c of CASES) {
         const at = `${c.state}-${f.name}-${light}`;
         await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: light }] });
