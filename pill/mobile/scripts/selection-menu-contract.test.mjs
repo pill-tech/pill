@@ -102,10 +102,15 @@ test("iOS: a menu iOS leaves out is opened, for a finger lifted before the words
   assert.match(missed, /forward = webView\.uiDelegate\s*webView\.uiDelegate = self/);
   assert.match(bodyOf(missed, /override func responds\(to aSelector: Selector!\) -> Bool \{/), /forward\?\.responds\(to: aSelector\)/);
   assert.match(bodyOf(missed, /override func forwardingTarget\(for aSelector: Selector!\) -> Any\? \{/), /return forward \}/);
-  // A finger's or a pen's alone: a trackpad or the keys select words with no menu, as anywhere in iPadOS.
+  // A finger's or a pen's alone: a trackpad selects words with no menu, as anywhere in iPadOS.
   const watch = bodyOf(CONTROLLER, /private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate \{/);
-  assert.match(watch, /allowedTouchTypes = \[UITouch\.TouchType\.direct, \.pencil\]/);
-  assert.match(watch, /if still != nil, now - beganAt >= Self\.press \{ onPress\?\(\) \}/);
+  assert.match(watch, /allowedTouchTypes = \[UITouch\.TouchType\.direct, \.pencil, \.indirectPointer\]/);
+  // A pointer's press is heard only to forget the finger's lift before it.
+  assert.match(bodyOf(watch, /shouldReceive touch: UITouch\) -> Bool \{/), /guard touch\.type == \.indirectPointer else \{ return true \}\s*liftedAt = nil\s*return false/);
+  // Only a touch that selects words counts as lifted: a still press or a double tap, never a tap or a scroll.
+  const lift = bodyOf(watch, /private func lift\(_ touches: Set<UITouch>\) \{/);
+  assert.match(lift, /let pressed = still != nil && now - beganAt >= Self\.press\s*let tappedAgain = still != nil && touches\.contains \{ \$0\.tapCount > 1 \}\s*liftedAt = pressed \|\| tappedAgain \? now : nil\s*if pressed \{ onPress\?\(\) \}/);
+  assert.equal(watch.match(/liftedAt = (?!nil)/g)?.length, 1);
   for (const off of ["cancelsTouchesInView", "delaysTouchesBegan", "delaysTouchesEnded"]) assert.match(watch, new RegExp(`${off} = false`));
 });
 

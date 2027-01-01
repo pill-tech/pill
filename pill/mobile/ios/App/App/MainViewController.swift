@@ -478,15 +478,16 @@ final class DocumentScrollLock: NSObject, UIScrollViewDelegate {
 /// selected yet, and iOS then never opens its menu, in any web view. With words already selected it does.
 ///
 /// So only for words the page offers something for, selected by a finger or a pen since lifted, and only where WebKit has not
-/// opened its own menu for them a moment later. It is the same menu, made from the responders (`buildMenu`), and as WebKit's it
-/// never stands over words that move. Stands before the web view's UI delegate (Capacitor's, which the bridge owns) to hear
-/// of WebKit's menu, and passes everything else on to it. Main thread only.
+/// opened its own menu for them a moment later. It is made from the responders (`buildMenu`) as WebKit's is, without what WebKit
+/// alone adds (Search Web), and as WebKit's it never stands over words that move. Stands before the web view's UI delegate
+/// (Capacitor's, which the bridge owns) to hear of WebKit's menu, and passes everything else on to it. Main thread only.
 final class MissedEditMenu: NSObject, WKUIDelegate, UIEditMenuInteractionDelegate {
-    /// How long WebKit's own menu is waited for, from the words: it opens within a few milliseconds of them.
+    /// How long WebKit's own menu is waited for, from the words: mostly it opens within a few milliseconds of them, though 169 ms
+    /// was seen. One that comes later still takes this one's place.
     static let wait: TimeInterval = 0.15
     /// The same from the finger being lifted, where it may take longer.
     static let waitFromLift: TimeInterval = 0.35
-    /// How long after the finger was lifted words are still the ones it pressed: a page busy with a long reply still coming
+    /// How long after the finger was lifted words are still the ones it selected: a page busy with a long reply still coming
     /// may be seconds late with them.
     static let recent: TimeInterval = 3
     /// Where the page's selected words are, in its client coordinates; nothing with none selected.
@@ -621,8 +622,9 @@ final class MissedEditMenu: NSObject, WKUIDelegate, UIEditMenuInteractionDelegat
     }
 }
 
-/// Whether a finger or a pen is on the glass, when it came down and was lifted, and each still press. Never recognizes
-/// anything, so no touch is held up or taken from the page.
+/// When a finger or a pen last came down, and was lifted from a touch that selects words: a still press or a double tap, never a
+/// tap or a scroll. A trackpad's or a mouse's press is heard only to forget that lift: the words it selects are its own. Never
+/// recognizes anything, so no touch is held up or taken from the page.
 private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate {
     /// The least a finger is held to select a word: a little under iOS's own half second.
     static let press: TimeInterval = 0.4
@@ -637,8 +639,10 @@ private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate
     private var still: CGPoint?
     /// When the first finger of the last touch came down.
     private(set) var beganAt: TimeInterval = 0
+    /// When the last touch was lifted, if it was one that selects words and no pointer was pressed since.
     private var liftedAt: TimeInterval?
 
+    /// Whether the last touch selects words, and was lifted no longer ago than that.
     func lifted(within seconds: TimeInterval) -> Bool {
         guard held.isEmpty, let liftedAt else { return false }
         return ProcessInfo.processInfo.systemUptime - liftedAt <= seconds
@@ -646,7 +650,7 @@ private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
-        allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
+        allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
         cancelsTouchesInView = false
         delaysTouchesBegan = false
         delaysTouchesEnded = false
@@ -686,9 +690,18 @@ private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate
         held.subtract(touches)
         guard held.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        liftedAt = now
-        if still != nil, now - beganAt >= Self.press { onPress?() }
+        let pressed = still != nil && now - beganAt >= Self.press
+        let tappedAgain = still != nil && touches.contains { $0.tapCount > 1 }
+        liftedAt = pressed || tappedAgain ? now : nil
+        if pressed { onPress?() }
         state = .failed
+    }
+
+    /// Asked of each touch as it comes down. A pointer's goes no further than this.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .indirectPointer else { return true }
+        liftedAt = nil
+        return false
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
