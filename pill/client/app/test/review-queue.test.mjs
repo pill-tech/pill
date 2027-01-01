@@ -295,7 +295,8 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /case "snooze":\s*e\.preventDefault\(\);\s*setRqSnooze\(true\);/);
   assert.match(v, /filter\(\(f\) => !f\.closest\("\.um-secret-wrap, \.um-secret-wf"\)\)/, "N never focuses a secret's own field");
   assert.match(read("asks/ReviewQueueBar.tsx"), /some\(\(f\) => !f\.closest\("\.um-secret-wrap, \.um-secret-wf"\)\)/, "nor says N on a secret ask");
-  assert.match(v, /case "exit":\s*e\.preventDefault\(\);\s*exitReviewQueue\(\);\s*backToList\(\);/);
+  assert.match(v, /case "exit":\s*e\.preventDefault\(\);\s*exitQueue\(\);/);
+  assert.match(v, /const exitQueue = \(\) =>\s*leave\(\(\) => \{\s*exitReviewQueue\(\);\s*backToList\(\);\s*\}\);/, "and a draft's unsaved edits are asked about first");
   // Moving on: answered, dismissed and snoozed each counted, then the next or Queue cleared.
   assert.match(v, /if \(isReviewQueueActive\(\)\) return \{ \.\.\.said, went: rqMoveOn\("answered"\) \};/);
   assert.match(v, /if \(isReviewQueueActive\(\)\) return void rqMoveOn\("dismissed"\);/);
@@ -446,7 +447,7 @@ test("M3: an answer that never landed is no longer counted (a cleared session ru
   assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id, token\);\s*(?:\/\/[^\n]*\n\s*)*if \(token\.over\) \{\s*dropPlace\(from\);\s*return void unsay\(taken, s\.taken\);\s*\}\s*unrecordQueueAction\(id\);/, "refused or undone: never counted, but by an answer given since");
   // M3b: ← and → step over an ask already acted on, and the bar's Previous and Next read the same order (Minor 1).
   assert.match(v, /const rqOrder = \(\) => \(rqOn\(\) \? order\(\)\.filter\(\(id\) => id === props\.id \|\| !isQueueActedOn\(id\)\) : order\(\)\);/);
-  assert.match(v, /const step = \(d: number\) => \{\s*const o = rqOrder\(\);\s*const i = o\.indexOf\(props\.id\);/);
+  assert.match(v, /const step = \(d: number, sure = false\): void => \{\s*const o = rqOrder\(\);\s*const i = o\.indexOf\(props\.id\);/);
   assert.match(v, /canPrev=\{rqPos\(\) > 0\}\s*canNext=\{rqPos\(\) >= 0 \? rqPos\(\) < rqOrder\(\)\.length - 1 : state\(\) === "answered" \|\| !!nextReviewAsk\(lastOrder, props\.id, rqOrder\(\)\)\}/);
 });
 

@@ -24,6 +24,7 @@ import { canMessageThread } from "../thread/messageable";
 import { SelectionMenu } from "../thread/SelectionMenu";
 import { addCite } from "../thread/cites";
 import { toast } from "../kit/Toast";
+import { Confirm } from "../kit/Sheet";
 import type { Sink } from "../review/Review";
 import { Decided, decision, PartControls, Refused, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
 import { confirms, flushEdits } from "./askEditSend";
@@ -511,7 +512,17 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // is still listed for a moment. The bar's Previous and Next read the same order, so they never offer a step that goes nowhere.
   const rqOrder = () => (rqOn() ? order().filter((id) => id === props.id || !isQueueActedOn(id)) : order());
   const rqPos = () => rqOrder().indexOf(props.id);
-  const step = (d: number) => {
+  /**
+   * A draft's edits not sent yet are this page's alone (`data-unsaved`, the outward draft's cards): a way out of the ask
+   * asks first, and goes only once they are let go. Asked before anything of the leaving is done, so Keep editing finds
+   * the page as it was. Not for an ask that moves on by itself: that one is answered.
+   */
+  const [leaving, setLeaving] = createSignal<(() => void) | null>(null, { ownedWrite: true });
+  const leave = (out: () => void) => {
+    if (rootEl?.querySelector("[data-unsaved]")) setLeaving(() => out);
+    else out();
+  };
+  const step = (d: number, sure = false): void => {
     const o = rqOrder();
     const i = o.indexOf(props.id);
     // Answered, and kept on screen for a part of its own: stepping on is what moves the queue on, and counts it.
@@ -522,6 +533,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const next = i < 0 ? (rqOn() && d > 0 ? nextReviewAsk(lastOrder, props.id, o) : null) : o[i + d];
     // A sibling stepped to in place: Back from it returns to the list, never through the asks stepped past.
     if (next) {
+      if (!sure) return leave(() => step(d, true));
       handOff(rootEl, d > 0 ? "next" : "previous", { sideways: rqOn() });
       return void openAsk(next, { replace: true });
     }
@@ -546,6 +558,13 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
   /** Where Escape goes from the expanded ask: the list for one opened from it, else the screen it was opened from. */
   const back = () => (queued() ? backToList() : goBack(needs()));
+  /** Close and Escape, and the Quick review's own exit: back to the list. */
+  const closeToList = () => leave(() => backToList());
+  const exitQueue = () =>
+    leave(() => {
+      exitReviewQueue();
+      backToList();
+    });
   /** After Expand or its way back took the button pressed with it: the focus on `sel`, else the title, never lost. */
   // The last press has it: one still waiting for its frame is dropped, and so is the title's own wait as the ask opened.
   let focusFrame = 0;
@@ -572,10 +591,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * screen has changed (`App.tsx` ends it then), so its row never drops while the next screen is on its way; a second
    * press meanwhile goes no further back.
    */
-  const leaveExpanded = () => {
-    if (besideAgain()) return showBeside();
-    if (onThisAsk()) back();
-  };
+  const leaveExpanded = () => (besideAgain() ? showBeside() : leaveAlone());
+  /** Back where it was opened from, by Escape: from the expanded ask, or one opened from its thread or by its address. */
+  const leaveAlone = () =>
+    leave(() => {
+      if (onThisAsk()) back();
+    });
   /** A crumb pressed. The Inbox an ask was opened from is gone back to as the ask's own ways out do (its row takes the keyboard). */
   const goUp = (c: Crumb) => {
     if (queued() && c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
@@ -686,14 +707,13 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       // Opened from its thread, or by its address: Escape goes back where it was opened, as its trail does.
       if (act.do === "exit" && alone()) {
         e.preventDefault();
-        if (onThisAsk()) back();
+        leaveAlone();
         return true;
       }
       switch (act.do) {
         case "exit":
           e.preventDefault();
-          exitReviewQueue();
-          backToList();
+          exitQueue();
           return true;
         case "step":
           e.preventDefault();
@@ -1831,10 +1851,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         canPrev={rqPos() > 0}
         canNext={rqPos() >= 0 ? rqPos() < rqOrder().length - 1 : state() === "answered" || !!nextReviewAsk(lastOrder, props.id, rqOrder())}
         onStep={step}
-        onExit={() => {
-          exitReviewQueue();
-          backToList();
-        }}
+        onExit={exitQueue}
         thread={open() ? threadId() : null}
         threadName={str(src.thread()?.title)}
         snoozeMenu={snoozeMenu}
@@ -2367,7 +2384,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               when={!inboxBeside()}
               fallback={
                 <>
-                  <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={() => backToList()}>
+                  <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={closeToList}>
                     <Ic i="i-x" />
                   </button>
                   <button type="button" class="ib akv-exp" aria-label={t("asks.expand")} title={t("asks.expand")} onClick={expand}>
@@ -2548,6 +2565,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       {/* Drawn over the frame, outside this view: gone with it as it is kept out of sight, never over the ask after it. */}
       <Show when={!parked()}>
         <SelectionMenu onCite={target() ? cite : undefined} within={() => bodyEl} except={RQ_OWN_KEYS} />
+        <Confirm
+          open={!!leaving()}
+          title={t("asks.out.discardAsk")}
+          lead=""
+          ok={t("asks.out.discard")}
+          safe={t("asks.out.keepEditing")}
+          danger
+          onOk={() => {
+            const out = leaving();
+            setLeaving(null);
+            out?.();
+          }}
+          onCancel={() => setLeaving(null)}
+        />
       </Show>
     </div>
   );

@@ -465,6 +465,8 @@ export const asks: Translated<typeof en> = {
   "out.attachments": "附件",
   "out.save": "保存编辑",
   "out.discard": "舍弃",
+  "out.discardAsk": "舍弃你的编辑？",
+  "out.keepEditing": "继续编辑",
   "page.a": "一个交付物",
   "page.whole": "整个交付物",
   "page.notAdded": "批注未添加",

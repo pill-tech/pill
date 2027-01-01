@@ -297,6 +297,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
       data-kind="outward_draft"
       data-channel={x().channel}
       data-dirty={dirty() ? "" : undefined}
+      data-unsaved={!answer() && !busy() && (dirty() || !!typedTo().trim() || !!typedCc().trim()) ? "" : undefined}
       aria-labelledby={props.heading ? `${id}-h` : undefined}
       aria-label={props.heading ? undefined : draftHeading(x().channel)}
     >

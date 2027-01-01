@@ -609,6 +609,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
       data-kind="outward_draft"
       data-channel={x().channel}
       data-dirty={dirty() ? "" : undefined}
+      data-unsaved={!answer() && !busy() && (dirty() || typing()) ? "" : undefined}
       aria-labelledby={props.heading ? `${id}-h` : undefined}
       aria-label={props.heading ? undefined : draftHeading(x().channel)}
     >

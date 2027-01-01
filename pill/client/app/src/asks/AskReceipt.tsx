@@ -7,7 +7,7 @@
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { link, status } from "../sync";
+import { link, status, useRowsOf } from "../sync";
 import { asksMember } from "../model";
 import { useNearViewport } from "../deliverables/viewport";
 import { readDictationSignature } from "../dictation/signature";
@@ -16,6 +16,7 @@ import { receiptRow } from "./askReceipts";
 import { keptAsk, onAnswerTaken } from "./askRow";
 import { currencyCode, minorWords } from "./currency";
 import { openAsk } from "./openAsk";
+import { sameContent } from "./sameContent";
 import { titleOf } from "./gist";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -29,11 +30,17 @@ const NEAR = "600px";
  */
 const AGAIN_MS = [500, 1000, 2000, 4000];
 
-type Said = { n: number; line: string; no: boolean };
+type Said = { n: number; line: string; no: boolean; failed: boolean };
 /** An ask the member decided: never one withdrawn, still open, or somebody else's. */
 const decidedOf = (r: Row | null | undefined): Row | null => (r && str(r.state) === "answered" && asksMember(r) ? r : null);
 
-export function AskReceipt(props: { id: string; decided: (part: Row) => string; at: (ms: unknown) => string }): JSX.Element {
+export function AskReceipt(props: {
+  id: string;
+  /** An answer as one line, and whether what it let go did not go; `action`: its outward action, once the copy has it. */
+  decided: (part: Row, action?: Row) => string;
+  failed: (part: Row, action?: Row) => boolean;
+  at: (ms: unknown) => string;
+}): JSX.Element {
   const id = createMemo(() => props.id);
   const [row, setRow] = createSignal<Row | null>(null, { ownedWrite: true });
   const [place, setPlace] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
@@ -95,14 +102,33 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
     },
   );
   const parts = createMemo(() => ((row()?.parts as Row[] | undefined) ?? []).filter((p) => !!p.answer));
+  // A draft said yes to goes after its answer: its outward action, kept current, says how that went (`draftDone`).
+  const actionOf = (p: Row) => ((s) => (s?.kind === "outward_draft" ? str(s.outward_action_id) : ""))(p.spec as Row | undefined);
+  const actionIds = createMemo(() => parts().map(actionOf).filter(Boolean), { equals: sameContent });
+  const actions = useRowsOf("outward_action", actionIds);
+  const sentBy = (p: Row) => ((id) => (id ? actions().find((a) => a.id === id) : undefined))(actionOf(p));
+  // The action counts only once the yes reads used, and a record read right after the answer still reads unused. So the
+  // record is read again when the action moves: once a move, as on a hub that sends nothing itself it never reads used.
+  const behind = createMemo(() =>
+    near()
+      ? parts()
+          .filter((p) => !(p.answer as Row).used && !!sentBy(p))
+          .map((p) => `${actionOf(p)} ${str(sentBy(p)!.status)}`)
+          .join()
+      : "",
+  );
+  createEffect(behind, (moved) => {
+    if (moved) look(true);
+  });
   const said = createMemo((): Said[] =>
     parts().map((p, i) => {
       const s = (p.spec ?? {}) as Row;
       const v = str(((p.answer as Row).value as Row | undefined)?.kind);
       const sum = s.kind === "spend" && typeof s.amount === "number" ? minorWords(s.amount, currencyCode(s.currency)) : "";
-      return { n: i + 1, line: joinFacts([props.decided(p), sum].filter(Boolean)), no: v === "no" };
+      return { n: i + 1, line: joinFacts([props.decided(p, sentBy(p)), sum].filter(Boolean)), no: v === "no", failed: !!sentBy(p) && props.failed(p, sentBy(p)) };
     }),
   );
+  const failed = () => said().some((s) => s.failed);
   const shown = () => !!row() && said().length > 0;
   const last = () => parts().at(-1)?.answer as Row | undefined;
   const by = () => ((a) => joinFacts([a?.by && a.by === status()?.member ? t("asks.w.you") : a?.hive ? t("asks.who.hive") : "", props.at(a?.at)].filter(Boolean)))(last());
@@ -114,8 +140,8 @@ export function AskReceipt(props: { id: string; decided: (part: Row) => string; 
         <span class="arc-at" aria-hidden="true" ref={(el: HTMLElement) => setPlace(el)} />
       </Show>
       <Show when={shown()}>
-        <button type="button" class="arc" ref={(el: HTMLElement) => setPlace(el)} aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} onClick={() => openAsk(props.id)}>
-          <Ic i={said().every((s) => s.no) ? "i-minus" : "i-check"} class="ic s arc-i" />
+        <button type="button" class="arc" data-failed={failed() ? "" : undefined} ref={(el: HTMLElement) => setPlace(el)} aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} onClick={() => openAsk(props.id)}>
+          <Ic i={failed() ? "i-fault" : said().every((s) => s.no) ? "i-minus" : "i-check"} class="ic s arc-i" />
           <span class="arc-t">{titleOf(row()!)}</span>
           <span class="arc-w num">{by()}</span>
           <span class="arc-a">

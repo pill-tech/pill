@@ -92,7 +92,7 @@ import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart"
 import { CardApprovalPart } from "./CardApprovalPart";
 import { drawsCardApproval } from "../chat/cardsData";
 import { SecretLeasePart, isSecretLeasePart } from "./SecretLeasePart";
-import { draftDone } from "./outwardDraft";
+import { draftDone, sendFailed } from "./outwardDraft";
 import { preflightDone, readPreflight } from "./preflightApproval";
 import { leaseDoneLine } from "./secretLease";
 import { REVIEW_FIRST } from "./quick";
@@ -851,8 +851,11 @@ export function asFields(p: Row): boolean {
   return s.kind === "change" && changeFields(str(s.before), str(s.after), str((s.of as Row | undefined)?.kind) === "setting") !== null;
 }
 
-/** An answer, as one line: the option chosen, or the first line of words. */
-export function decision(p: Row): { line: string; rest: string[]; dictated?: boolean } {
+/**
+ * An answer, as one line: the option chosen, or the first line of words. `action`: a sent draft's outward action, where it
+ * is read, which alone says how the send went.
+ */
+export function decision(p: Row, action?: Row): { line: string; rest: string[]; dictated?: boolean } {
   const v = ((p.answer as Row | undefined)?.value ?? {}) as Row;
   const kind = str(v.kind);
   if (kind === "chosen") {
@@ -873,7 +876,7 @@ export function decision(p: Row): { line: string; rest: string[]; dictated?: boo
   // A sign-in: signed in (verified, where a passing check answered it by itself), or not now.
   if (s === "connect" && (kind === "given" || kind === "yes" || kind === "no")) return { line: connectAnswerLine(p.answer), rest: [] };
   // An outward draft sent (or not), a pre-flight approval approved or declined, a secret lease as it stands now.
-  if (s === "outward_draft" && (kind === "yes" || kind === "no")) return { line: draftDone(p).word, rest: [] };
+  if (s === "outward_draft" && (kind === "yes" || kind === "no")) return { line: draftDone(p, action).word, rest: [] };
   if (s === "preflight_approval" && (kind === "yes" || kind === "no")) return { line: preflightDone(p, readPreflight(spec(p))).word, rest: [] };
   if (s === "secret_lease" && (kind === "yes" || kind === "no")) return { line: leaseDoneLine(p), rest: [] };
   if (s === "vault_unlock" && (kind === "yes" || kind === "no")) return { line: unlockDone(p.answer).word, rest: [] };
@@ -1946,7 +1949,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
     </Show>
   );
   return (
-    <Show when={ask()} fallback={<Show when={shortCard() && live() === null}><AskReceipt id={props.id} decided={(p) => decision(p).line} at={answeredAt} /></Show>}>
+    <Show when={ask()} fallback={<Show when={shortCard() && live() === null}><AskReceipt id={props.id} decided={(p, action) => decision(p, action).line} failed={sendFailed} at={answeredAt} /></Show>}>
       {(a) => (
         <article ref={(el: HTMLElement) => (articleEl = el)} class={{ ask: true, lga: big(), ans: big() && a().state !== "open" }} aria-label={str(a().title)}>
           <h3>

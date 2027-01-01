@@ -1299,12 +1299,6 @@ button.nip-file:hover {
   }
 }
 
-/* On the ask's page the question and its card stand on the edge its Why does: the page's own 8px beside the labels, which
-   the gap of any part (`.akv-pt`) takes from it where that sheet is loaded later. */
-.bd .akv .akq:has(> .akq-b > .nip-od) {
-  column-gap: 8px;
-}
-
 /* Answer in words, under the card on the ask's page: the field it opens, on the page itself, and nothing until then. */
 .bd .akv .ask.akv-ctl.od-words {
   padding: 0;

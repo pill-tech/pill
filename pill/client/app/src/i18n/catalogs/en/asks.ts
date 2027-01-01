@@ -464,6 +464,8 @@ export const asks = english("asks", {
   "out.attachments": "Attachments",
   "out.save": "Save edits",
   "out.discard": "Discard",
+  "out.discardAsk": "Discard your edits?",
+  "out.keepEditing": "Keep editing",
   "page.a": "A deliverable",
   "page.whole": "The whole deliverable",
   "page.notAdded": "Note not added",
