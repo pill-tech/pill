@@ -80,7 +80,8 @@ export function keptFormatter(kind: () => string, options: HtmlOptions, make: (o
   let last: { source: string; out: Formatted } | null = null;
   // And by which highlighter (`madeBy`), if any: words drawn before it is here are drawn again once it is, and another
   // palette chosen makes another one, whose colours are in the HTML.
-  const keyOf = (source: string) => `${kind()}\u0000${options.idPrefix ?? ""}\u0000${madeBy(options)}\u0000${source}`;
+  // And through which hooks: a cell's words stand in an isolate of their own only while the page reads right to left.
+  const keyOf = (source: string) => `${kind()}\u0000${options.idPrefix ?? ""}\u0000${madeBy(options)}\u0000${Object.keys(options.components ?? {}).join()}\u0000${source}`;
   return {
     configure(next, reset = true) {
       options = next;

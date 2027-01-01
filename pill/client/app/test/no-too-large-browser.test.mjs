@@ -22,9 +22,8 @@ const FILES = {
   clip: { name: "Walkthrough.mp4", mime: "video/mp4", bytes: recording(9 * MiB) },
   call: { name: "Stand-up.m4a", mime: "audio/mp4", bytes: recording(9 * MiB) },
   archive: { name: "Backup.zip", mime: "application/zip", bytes: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(9 * MiB, 0x5a)]) },
-  // 4 MB, not 6 as the others: each cell's words stand in an element of their own (`md-own`, #d8f8568), which nearly
-  // doubles its drawing. 6 again with itm_01MAQGFRVVNVCESQMJQDT784AX.
-  table: { name: "One table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(4 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
+  table: { name: "One table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(6 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
+  turns: { name: "Turning table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(1 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
   list: { name: "One list.md", mime: "text/markdown", bytes: Buffer.from(`# Steps\n\n${linesOf(6 * MiB, (i) => `- step ${i}, done by the night run`)}\n\nThe end.\n`) },
   log: { name: "One log.md", mime: "text/markdown", bytes: Buffer.from(`# Log\n\n\`\`\`log\n${linesOf(6 * MiB, (i) => `02:00:00 check ${i} passed`)}\n\`\`\`\n\nThe end.\n`) },
   notes: { name: "Night log.md", mime: "text/markdown", bytes: Buffer.from(`# Night log\n\nThe first watch opens the gate.\n\n${nights(0)}\n\nThe middle watch counts the lamps.\n\n${nights(1)}\n\nThe last watch shuts the gate.\n`) },
@@ -113,7 +112,7 @@ test("P2-2: a video's or a recording's card where the hub is on another origin s
   }
 });
 
-test("P2-3: one table of 4 MB, or list or fenced log of 6, is drawn a part at a time: the page answers all the while", async () => {
+test("P2-3: one table, list or fenced log of 6 MB is drawn a part at a time: the page answers all the while", async () => {
   for (const [f, block] of [[FILES.table, "table tr"], [FILES.list, "li"], [FILES.log, ".dla-md-code"]]) {
     await open("relay");
     await go({ kind: "deliverable", id: f.id });
@@ -121,17 +120,44 @@ test("P2-3: one table of 4 MB, or list or fenced log of 6, is drawn a part at a 
     await app.until(`!!${tool}`, 30_000);
     // The longest the page's own thread was held, from the press on.
     await app.run(`(() => { globalThis.__held = 0; let last = performance.now(); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; setTimeout(tick, 0); }; tick(); ${tool}.click(); return true; })()`);
+    const from = Date.now();
     await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 150_000);
+    const ms = Date.now() - from;
     await sleep(500);
     const got = await app.run(`({ held: Math.round(__held), parts: document.querySelectorAll(${J(`${DLV} .dla-md-part`)}).length, there: document.querySelectorAll(${J(`${DLV} .dla-md-body ${block}`)}).length })`);
-    console.log(`drawn whole: ${f.name} ${J(got)}`);
+    console.log(`drawn whole: ${f.name} in ${ms} ms ${J(got)}`);
     assert.ok(got.parts > 60 && got.there > 60, J(got));
+    assert.equal(await app.run(`document.querySelectorAll(${J(`${DLV} .dla-md-body :is(td, th) > .md-own`)}).length`), 0, "left to right a cell's words stand in no element of their own");
     // It was 25 s for the log and past 60 s for the table drawn as one; a shared runner is given room.
     assert.ok(got.held < 5000, `${f.name} held the page ${got.held} ms`);
     // Its middle is there to be read.
     await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-md`)}); b.scrollTop = b.scrollHeight / 2; return true; })()`);
     await sleep(800);
     assert.ok(await app.run(`(() => { const r = document.querySelector(${J(`${DLV} .dla-md`)}).getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at?.closest(".dla-md-part"); })()`));
+  }
+});
+
+test("a long table open as the page turns right to left, and back, is drawn again a part at a time, each cell's words in their own order", async () => {
+  await open("relay");
+  await go({ kind: "deliverable", id: FILES.turns.id });
+  const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
+  await app.until(`!!${tool} || !!document.querySelector(${J(`${DLV} .dla-md-body`)})`, 30_000);
+  await app.run(`(${tool}?.click(), true)`);
+  await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 60_000);
+  const COUNT = `(() => { const b = document.querySelector(${J(`${DLV} .dla-md-body`)}); return { cells: b.querySelectorAll("td, th").length, own: b.querySelectorAll(":is(td, th) > .md-own").length, words: b.textContent.length }; })()`;
+  const ltr = await app.run(COUNT);
+  assert.ok(ltr.cells > 1000 && ltr.own === 0, J(ltr));
+  try {
+    for (const [dir, want] of [["rtl", ltr.cells], ["ltr", 0]]) {
+      await app.run(`(() => { globalThis.__held = 0; let last = performance.now(); clearTimeout(globalThis.__tick); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; __tick = setTimeout(tick, 0); }; tick(); document.documentElement.dir = ${J(dir)}; return true; })()`);
+      await app.until(`(${COUNT}).own === ${want}`, 60_000);
+      const got = { ...(await app.run(COUNT)), held: Math.round(await app.run("__held")) };
+      console.log(`turned ${dir}: ${J(got)}`);
+      assert.deepEqual([got.cells, got.words], [ltr.cells, ltr.words], "the same table");
+      assert.ok(got.held < 5000, `turned ${dir}, the page was held ${got.held} ms`);
+    }
+  } finally {
+    await app.run(`(clearTimeout(globalThis.__tick), document.documentElement.removeAttribute("dir"), true)`);
   }
 });
 

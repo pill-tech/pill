@@ -413,7 +413,9 @@ test("A: Markdown's blocks take their words' own order, on the page's edge and n
   assert.ok(t.includes(`${ROOT} .md-own { direction: inherit; unicode-bidi: normal; font-variant-numeric: inherit; }`), "left to right the isolate does nothing");
   assert.ok(t.includes(`${ROOT} :not([data-fig]) > .md-own${RTL} { unicode-bidi: plaintext; }`), "right to left its words read their own way; a column of figures keeps the page's");
   assert.doesNotMatch(t, /float: inline-start/, "a to-do's box stays in its line");
-  assert.match(raw("md/Words.tsx"), /const HOOKS = \{ table: tableHook, li: todoHook, td: cellHook, th: cellHook \};/);
+  assert.match(raw("md/Words.tsx"), /const HOOKS = \{ table: tableHook, li: todoHook \};/);
+  assert.match(raw("md/Words.tsx"), /const CELLS = \{ td: cellHook, th: cellHook \};/);
+  assert.match(raw("md/Words.tsx"), /rtl \? \{ components: \{ \.\.\.options\.components, \.\.\.CELLS \} \}/, "a cell's isolate only while the page reads right to left");
   assert.equal(raw("md/Words.tsx").match(/components: (?:HOOKS|\{ img: imgHook, \.\.\.HOOKS \}),/g)?.length, 4, "every surface's words");
 });
 

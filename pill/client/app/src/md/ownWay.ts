@@ -3,7 +3,8 @@
 // block itself never takes `unicode-bidi: plaintext`: WebKit (the Mac app, an iPhone, an iPad) then swaps the room at its
 // start and its end on each line that reads left to right, which drew a to-do's box over its words and stood a cell off
 // its column's edge. These are the renderer's HTML hooks: they run on the text of each update, before it is patched in,
-// so words that stream in are only ever added to.
+// so words that stream in are only ever added to. A cell has its isolate only while the page reads right to left, as a
+// long table has very many; drawn again as the page turns (`Words.tsx` `turned`).
 
 /** What stands on lines of its own inside an item: never part of a run of words. */
 const BLOCK = new Set(["p", "ul", "ol", "div", "table", "blockquote", "pre", "section", "h1", "h2", "h3", "h4", "h5", "h6"]);
@@ -52,7 +53,7 @@ export function todoHook(html: string): string {
   return `<li class="md-todo"${item}${para === undefined ? `${box}${ownRuns(words)}` : `<p class="md-todo"${para}${box}${own(words)}`}${rest.slice(end)}`;
 }
 
-/** A table's cell, its words isolated. */
+/** A table's cell, its words isolated: run only while the page reads right to left (`Words.tsx` `CELLS`). */
 export function cellHook(html: string): string {
   const from = html.indexOf(">") + 1;
   const to = html.lastIndexOf("</");

@@ -7,7 +7,8 @@
 //   - a wiki doc, and a reply in a thread: tight, loose, wrapped, nested and numbered to-dos, English and Arabic. Right to
 //     left each box stands on its item's start edge as near its words as left to right, never over them; each cell's
 //     words on their cell's start edge, a column of figures on its end; each line in its own order;
-//   - left to right the isolates do nothing: every letter stands where it does with them taken out;
+//   - left to right a cell has no isolate, and a to-do's does nothing: every letter stands where it does with it taken out.
+//     The page turned while they stand there, each way;
 //   - a reply that streams in, letter by letter: no box over a word on the way, the caret after the last words, and the
 //     same page at the end as the words drawn at once.
 //
@@ -138,9 +139,10 @@ const READ = (root) => `(() => {
     return { words: said(c), arabic: cs.length ? RTLCH.test(cs[0].c) : false, fig, off: Math.max(...lines(cs).map((x) => (fig ? (rtl ? Math.min(...x.map((y) => y.l)) - l : r - Math.max(...x.map((y) => y.r))) : (rtl ? r - start(x) : start(x) - l)))), order: order(cs) };
   });
   const prose = [...root.querySelectorAll('p, li, h2')].filter((e) => !e.matches('.md-todo') && !e.querySelector('p, li')).map((e) => { const cs = chars(e), [l, r] = inner(e); return { words: said(e), off: Math.max(...lines(cs).map((x) => (rtl ? r - start(x) : start(x) - l))), order: order(cs) }; });
+  const held = root.querySelectorAll(':is(th, td) > .md-own').length;
   const own = [...root.querySelectorAll('.md-own')].map((e) => { const c = getComputedStyle(e); return c.direction + '/' + c.unicodeBidi; });
   const blocks = [...root.querySelectorAll('.md-todo, th, td')].map((e) => { const c = getComputedStyle(e); return c.direction + '/' + c.unicodeBidi; });
-  return { rtl, todos, cells, prose, own: [...new Set(own)].sort(), blocks: [...new Set(blocks)].sort() };
+  return { rtl, todos, cells, held, prose, own: [...new Set(own)].sort(), blocks: [...new Set(blocks)].sort() };
 })()`;
 
 /** In the page: every letter's place, then again with the isolates taken out and their words left; put back after. */
@@ -161,6 +163,7 @@ function faults(at, now, ltr, { figures = 0 } = {}) {
   const say = (x) => bad.push(`${at}: ${x}`);
   if (now.todos.length !== 14 || now.todos.filter((x) => x.arabic).length < 3 || now.todos.filter((x) => x.loose).length < 3 || now.todos.filter((x) => x.lines > 1).length < (at.includes("desktop") ? 0 : 3)) say(`not the to-dos it should read: ${J(now.todos)}`);
   if (now.cells.length !== 20 || now.cells.filter((x) => x.fig).length !== figures) say(`not the cells it should read: ${J(now.cells)}`);
+  if (now.held !== (now.rtl ? 20 : 0)) say(`${now.held} cells' words are isolated`);
   now.todos.forEach((x, i) => {
     if (x.missing) return say(`"${x.words}" has no words by its box`);
     if (x.over) say(`the box of "${x.words}" is drawn over its words`);
@@ -279,13 +282,16 @@ for (const engine of ["chrome", "webkit"]) {
               await turn(page, "ltr");
               const ltr = await page.evaluate(READ(root));
               const inert = await page.evaluate(INERT(root));
-              if (inert.isolates !== 34 || !inert.same || inert.moved) bad.push(`${at}: left to right the isolates move letters: ${J(inert)}`);
+              if (inert.isolates !== 14 || !inert.same || inert.moved) bad.push(`${at}: left to right the isolates move letters: ${J(inert)}`);
               tell(`${at} ltr`, ltr);
               bad.push(...faults(`${at} ltr`, ltr, null, { figures }));
               await turn(page, "rtl");
               const rtl = await page.evaluate(READ(root));
               tell(`${at} rtl`, rtl);
               bad.push(...faults(`${at} rtl`, rtl, ltr, { figures }));
+              await turn(page, "ltr");
+              bad.push(...faults(`${at} back ltr`, await page.evaluate(READ(root)), ltr, { figures }));
+              await turn(page, "rtl");
             }
           } finally {
             await close();
@@ -342,6 +348,39 @@ for (const engine of ["chrome", "webkit"]) {
         assert.deepEqual(got.over, [], "a box over its words on the way");
         assert.deepEqual(got.astray, [], "the caret beside the words' isolate, not in it");
         assert.ok(same.ok, `streamed in, not as drawn at once:\n${same.streamed}\n\n${same.once}`);
+        // The page turned three times while a longer table streams in: at the end, the same again.
+        const longer = [...TABLE, "", ...LISTS].join("\n");
+        await turn(page, "ltr");
+        await mount(page, { text: "", live: true });
+        const turns = await page.evaluate(`(async () => {
+          const text = ${J(longer)}, root = () => document.querySelector(${J(REPLY)}), held = [];
+          const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+          const table = text.indexOf('\\n\\n'), at = { [Math.floor(table / 2)]: 'rtl', [Math.floor(table * 0.7)]: 'ltr', [Math.floor(table * 0.9)]: 'rtl' };
+          for (let n = 1; n <= text.length; n++) {
+            __rtl.set({ text: text.slice(0, n) });
+            if (at[n]) {
+              document.documentElement.dir = at[n];
+              await frame();
+              held.push([at[n], root().querySelectorAll('th, td').length, root().querySelectorAll(':is(th, td) > .md-own').length]);
+            }
+            if (n % 5 === 0) await frame();
+          }
+          __rtl.set({ text, live: false });
+          await new Promise((r) => setTimeout(r, 600));
+          window.__turned = root().cloneNode(true);
+          return held;
+        })()`);
+        assert.equal(turns.length, 3, J(turns));
+        for (const [dir, cells, own] of turns) assert.ok(cells > 4 && (dir === "rtl" ? own > 4 : own === 0), `turned ${dir} as it streamed: ${J(turns)}`);
+        await mount(page, { text: longer });
+        await page.waitForFunction(`document.querySelectorAll(${J(`${REPLY} input[type=checkbox]`)}).length === 14`, null, { timeout: 20_000 });
+        await laid(page);
+        const again = await page.evaluate(`(() => {
+          const bare = (root) => { const c = root.cloneNode(true), walk = document.createTreeWalker(c, NodeFilter.SHOW_COMMENT), out = []; while (walk.nextNode()) out.push(walk.currentNode); out.forEach((x) => x.remove()); c.normalize(); return c; };
+          const a = bare(window.__turned), b = bare(document.querySelector(${J(REPLY)}));
+          return { ok: a.isEqualNode(b), streamed: a.innerHTML, once: b.innerHTML };
+        })()`);
+        assert.ok(again.ok, `turned as it streamed in, not as drawn at once:\n${again.streamed}\n\n${again.once}`);
       } finally {
         await close();
       }

@@ -28,6 +28,7 @@ import { hashRefLinks, markEntities, refreshChip, resayChips } from "../attach/e
 import { entityLeft } from "../attach/entities";
 import { the } from "../sync";
 import { CopyButton, WrapButton } from "../kit/Code";
+import { isRtl, onPageTurn } from "../kit/pageWay";
 import { announce } from "../shell/Announcer";
 import { codeStop } from "./codeStop";
 import { lessMotion } from "../appearance/motion";
@@ -227,8 +228,14 @@ export function focusTables(root: HTMLElement): void {
   for (const box of root.querySelectorAll<HTMLElement>(".pz-tw")) focusScroller(box);
 }
 
-/** Every surface's words: a table in its own scroller, a to-do's words and a cell's each in their own order (`ownWay.ts`). */
-const HOOKS = { table: tableHook, li: todoHook, td: cellHook, th: cellHook };
+/** Every surface's words: a table in its own scroller, a to-do's words in their own order (`ownWay.ts`). */
+const HOOKS = { table: tableHook, li: todoHook };
+/**
+ * While the page reads right to left, each cell's words in their own order too, whichever way they read themselves. Left
+ * to right that changes nothing that is drawn, and a long table has a cell's isolate for every one of its cells, near
+ * half of all it draws: so there it has none (`readOptions`).
+ */
+const CELLS = { td: cellHook, th: cellHook };
 
 const BASE: HtmlOptions = {
   // Copy (and Wrap) are the kit's in every code block's header, put there by `markCode`: never the renderer's own.
@@ -517,7 +524,21 @@ let plugins: PluginConfig | undefined;
 let loading: Promise<void> | undefined;
 /** The palette `plugins` were made of: another one chosen, they are made again and what is drawn is drawn again. */
 let made = "";
-const live = new Map<Renderer, { paint: () => void; options: HtmlOptions }>();
+const live = new Map<Renderer, Drawn>();
+/** Words on the page: their root, how they are read (`options`) but for the page's way and the highlighter, and the way they were last read for. */
+interface Drawn {
+  paint: () => void;
+  options: HtmlOptions;
+  root: HTMLElement;
+  rtl: boolean;
+}
+/** `options` with the highlighter, if it is here, and the cells' isolates, if the page reads right to left (`rtl`). */
+const readOptions = (options: HtmlOptions, rtl: boolean): HtmlOptions => ({ ...options, ...(rtl ? { components: { ...options.components, ...CELLS } } : {}), ...(plugins ? { plugins } : {}) });
+/** Words read the way the page reads now. The renderer makes its HTML anew when the names of its hooks change, as they do with the page's way. */
+function readAgain(r: Renderer, d: Drawn): void {
+  d.rtl = isRtl();
+  r.configure(readOptions(d.options, d.rtl));
+}
 function highlighter(): void {
   const key = activePaletteKey();
   if ((plugins && made === key) || loading) return;
@@ -529,9 +550,9 @@ function highlighter(): void {
       loading = undefined;
       // Another palette chosen meanwhile: made again of that one, and drawn once.
       if (made !== activePaletteKey()) return highlighter();
-      for (const [r, { paint, options }] of live) {
-        r.configure({ ...options, plugins });
-        paint();
+      for (const [r, d] of live) {
+        readAgain(r, d);
+        d.paint();
       }
     })
     .catch(() => (loading = undefined));
@@ -539,6 +560,40 @@ function highlighter(): void {
 
 // Drawn code takes on another palette where it stands; words with no code never load the highlighter for it.
 onPalette(() => plugins && highlighter());
+/** How long words are drawn again for before the page is let go on (ms): a long table stands in hundreds of parts. */
+const TURN_SLICE = 40;
+let turning: ReturnType<typeof setTimeout> | undefined;
+/** The page turned: words with cells in them are drawn again for the way it reads now, those on screen first, a slice at a time. */
+function turned(): void {
+  clearTimeout(turning);
+  const later: [Renderer, Drawn][] = [];
+  const first: [Renderer, Drawn][] = [];
+  for (const [r, d] of live) {
+    if (d.rtl === isRtl()) continue;
+    // No cell drawn yet: only what comes next is read the new way.
+    if (!d.root.querySelector("td, th")) {
+      readAgain(r, d);
+      continue;
+    }
+    const at = d.root.getBoundingClientRect();
+    (at.height > 0 && at.bottom > 0 && at.top < innerHeight ? first : later).push([r, d]);
+  }
+  const left = [...first, ...later];
+  let n = 0;
+  const go = () => {
+    const from = performance.now();
+    while (n < left.length && performance.now() - from < TURN_SLICE) {
+      const [r, d] = left[n++]!;
+      // Gone since, or drawn again already as the highlighter came.
+      if (live.get(r) !== d || d.rtl === isRtl()) continue;
+      readAgain(r, d);
+      d.paint();
+    }
+    turning = n < left.length ? setTimeout(go) : undefined;
+  };
+  go();
+}
+onPageTurn(turned);
 
 const FADE = { animation: "fadeIn", duration: 180 } as const;
 
@@ -784,10 +839,11 @@ export function Words(props: {
     // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
     // project's wiki pictures may be drawn, as that is asked on each paint.
     const kind = () => (web ? `web ${told.web ?? ""}` : wiki ? "wiki" : hub ? `hub${told.project ? "+" : ""}` : pictures ? "thread" : "words");
-    const made = { ...options, ...(plugins ? { plugins } : {}) };
+    const rtl = isRtl();
+    const made = readOptions(options, rtl);
     r = m.dom(root, made, keptFormatter(kind, made, m.html));
     r.connect();
-    live.set(r, { paint: () => paint(), options });
+    live.set(r, { paint: () => paint(), options, root, rtl });
     paint();
   };
   // What the words name, as chips (`attach/entityMarks.ts`); marked again once ids read late resolve.

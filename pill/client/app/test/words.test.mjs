@@ -64,12 +64,13 @@ test("words read another way are never given: which links and pictures pass, the
     ["wiki", {}],
     ["thread", { idPrefix: "a-" }],
     ["thread", { plugins: { code: {} } }],
+    ["thread", { components: { td: () => "" } }],
   ]) {
     const b = own();
     keptFormatter(() => kind, options, b.make).render("![x](chart.png)", false, false);
     assert.equal(b.made.renders.length, 1, `${kind} ${JSON.stringify(options)}: read for itself`);
   }
-  assert.equal(wordsCacheState().texts, 7);
+  assert.equal(wordsCacheState().texts, 8);
 });
 
 test("another palette chosen is another highlighter: words coloured by the one before are never given, and its own are", () => {
@@ -87,6 +88,24 @@ test("another palette chosen is another highlighter: words coloured by the one b
   const c = own();
   keptFormatter(() => "thread", { plugins: other }, c.make).render("```js\nx\n```", false, false);
   assert.equal(c.made.formatters, 0, "the new one's words kept");
+});
+
+test("the page turned, its cells read by other hooks: words made for one way are never given for the other, and each way's own are", () => {
+  const ltr = { components: { li: () => "" } };
+  const rtl = { components: { li: () => "", td: () => "" } };
+  const a = own();
+  const f = keptFormatter(() => "thread", ltr, a.make);
+  f.render("| a |", false, false);
+  f.configure(rtl, true);
+  f.render("| a |", false, false);
+  assert.equal(a.made.renders.length, 2, "made anew as it turns");
+  const b = own();
+  const g = keptFormatter(() => "thread", ltr, b.make);
+  const first = g.render("| a |", false, false);
+  g.configure(rtl, true);
+  const then = g.render("| a |", false, false);
+  assert.equal(b.made.formatters, 0, "both ways' words kept");
+  assert.ok(then.reset && then.revision > first.revision, "given for the other way, drawn whole");
 });
 
 test("words still arriving are neither given nor kept; once finished they are", () => {

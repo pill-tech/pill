@@ -658,7 +658,7 @@ pre.pgr-txt:is([dir=rtl],[dir=rtl] *) {
 /* A to-do's item (`.md-todo`) and a table's cell hold room or a box beside their words, and WebKit swaps the start and
    the end of a `plaintext` block on each line that reads left to right. So these blocks stay the page's own, and their
    words alone, in the isolate md/ownWay.ts puts round them, read by their first strong letter. Left to right the isolate
-   does nothing, and it never turns what is in it (a chip, a code span). A column of figures (`[data-fig]`, set to its
+   does nothing (a cell has none there), and it never turns what is in it (a chip, a code span). A column of figures (`[data-fig]`, set to its
    `end` by thread-reading.css) keeps the page's order. */
 .pz-w[data-markdown="root"] :is(.md-todo, th, td):not([data-fig]):is([dir=rtl],[dir=rtl] *) {
   text-align: start;

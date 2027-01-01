@@ -504,8 +504,8 @@ test("notes on a to-do's and a cell's words: those kept before keep their place,
       ["li", "Drain the edge first, read the guide and run drain.", KEPT[0][0], `.pgc > ul:nth-of-type(1) > li:nth-of-type(1) > .md-own`],
       ["li", "Then its twin.", "div > ul:nth-of-type(1) > li:nth-of-type(2) > ul > li", `.pgc > ul:nth-of-type(1) ul .md-own`],
       ["p", "Count them again, then close.", KEPT[5][0], `.pgc > ul:nth-of-type(2) > li:nth-of-type(1) .md-own`],
-      ["td", "Roll back", "div > div > table > tbody > tr:nth-of-type(1) > td:nth-of-type(1)", `.pgc tbody td .md-own`],
-      ["th", "Note", "div > div > table > thead > tr > th:nth-of-type(2)", `.pgc th:nth-of-type(2) .md-own`],
+      ["td", "Roll back", "div > div > table > tbody > tr:nth-of-type(1) > td:nth-of-type(1)", `.pgc tbody td`],
+      ["th", "Note", "div > div > table > thead > tr > th:nth-of-type(2)", `.pgc th:nth-of-type(2)`],
       ["strong", "edge", KEPT[1][0], `.pgc > ul:nth-of-type(1) > li:nth-of-type(1) strong`],
       ["a", "the log", KEPT[8][0], `.pgc td a`],
     ];
@@ -555,6 +555,21 @@ test("notes on a to-do's and a cell's words: those kept before keep their place,
     await placed(all, "kept before and new, left to right");
     const shot = async (dir) => SHOTS && (await app.run(`(${pg}.scrollIntoView({ block: 'start' }), true)`), await sleep(300), await app.shot(join(SHOTS, `ask-page-todos-${dir}.png`)));
     await shot("ltr");
+    step("the page turned where it stands, its cells' words isolated since: every number still by its own words, a cell's words pressed are the cell");
+    assert.equal(await app.run(`${pg}.querySelectorAll(':is(td, th) > .md-own').length`), 0);
+    await app.run(`(document.documentElement.dir = 'rtl', true)`);
+    await app.until(`${pg}.querySelectorAll('td > .md-own').length === 4`, 10_000);
+    await count(n);
+    await placed(all, "turned right to left where it stands");
+    await app.run(`(${pg}.querySelector('.pgc tbody tr:nth-of-type(2) td .md-own').click(), true)`);
+    await keep("New on a cell turned");
+    await count(++n);
+    const turnedNote = `(async () => (await __pill.the().page(${J(page)})).notes.find((x) => x.body === "New on a cell turned")?.anchor ?? "")()`;
+    await app.until(turnedNote, 15_000);
+    const on = JSON.parse(await app.run(turnedNote));
+    assert.equal(on.selector, "div > div > table > tbody > tr:nth-of-type(2) > td:nth-of-type(1)", "the path it would have left to right");
+    assert.doesNotMatch(on.html, /bdi|md-own/);
+
     step("the same right to left, the page opened there anew");
     await app.run(`(document.documentElement.dir = 'rtl', __pill.go({ project: ${J(project)}, screen: { kind: "needs" } }), true)`);
     await app.until(`!${c}`, 10_000);

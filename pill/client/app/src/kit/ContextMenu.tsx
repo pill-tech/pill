@@ -13,6 +13,7 @@ import { Ic } from "../ui";
 import { t } from "../i18n/t";
 import { onAddressChange } from "./frame";
 import { leave } from "./motion";
+import { isRtl } from "./pageWay";
 import { yieldToMenu } from "./Toast";
 import { acrossKey, edge, placeAtPoint, placeStack, placeSubmenu, step, typeahead } from "./contextMenuModel";
 import type { Box, CtxKind, KeyRow, StackSide } from "./contextMenuModel";
@@ -166,8 +167,7 @@ export function registerSplitOpener(open: (t: SplitTarget) => void): () => void 
 /** The split opener registered now, or null: no row is drawn for one that is not there. */
 export const splitOpenerNow = (): ((t: SplitTarget) => void) | null => splitOpener;
 
-/** Right to left: the page's or its body's direction. */
-export const isRtl = (): boolean => typeof document !== "undefined" && (document.documentElement.dir === "rtl" || document.body?.dir === "rtl");
+export { isRtl };
 const asItem = (l: CtxLine | undefined): CtxItem | null => (l && l !== "-" ? l : null);
 const keyRows = (lines: readonly CtxLine[]): KeyRow[] => lines.map((l) => (l === "-" ? { sep: true } : { label: l.label, disabled: l.disabled }));
 
