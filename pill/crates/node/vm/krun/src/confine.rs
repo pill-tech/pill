@@ -1837,7 +1837,11 @@ mod imp {
     /// measured to take an ACE from all that is in a folder again after a
     /// write cut short, which the sweep relies on.
     fn set_aces(path: &Path, sids: &[PSID], grant: bool, access: u32, inheritance: u32, wait: Duration) -> Result<(), (u32, String)> {
-        let _locked = dacl_lock(wait)?;
+        set_aces_locked(&dacl_lock(wait)?, path, sids, grant, access, inheritance)
+    }
+
+    /// `set_aces`, for who holds the DACLs' lock.
+    fn set_aces_locked(_locked: &DaclLock, path: &Path, sids: &[PSID], grant: bool, access: u32, inheritance: u32) -> Result<(), (u32, String)> {
         // Dropped before the lock is.
         let _beats = Beats::start(BEAT);
         let _there = hold(path)?;
@@ -1901,18 +1905,21 @@ mod imp {
     }
 
     impl Grants {
-        /// Writes `path` to the ledger, counts it as granted (a grant that
-        /// fails partway down a tree may have changed some DACLs, and a
-        /// revoke of none is harmless), then grants.
+        /// Writes `path` to the ledger, then grants. It counts as granted from
+        /// when the DACLs' lock is had: a grant that fails partway down a tree
+        /// may have changed some DACLs, and a revoke of none is harmless. One
+        /// that never had the lock changed nothing: with nothing to undo for
+        /// it, the ledger of a VM that got no further is not left to the sweep.
         fn grant(&mut self, sid: PSID, path: &Path, access: u32, inheritance: u32) -> Result<(), String> {
             writeln!(self.ledger, "{}", ledger_line(path)).and_then(|()| self.ledger.sync_data()).map_err(|e| format!("the confinement ledger: {e}"))?;
-            self.done.push(path.to_owned());
-            set_aces(path, &[sid], true, access, inheritance, self.wait).map_err(|(code, why)| {
+            let locked = dacl_lock(self.wait).map_err(|(code, why)| {
                 if code == WAIT_TIMEOUT {
                     self.wait = Duration::ZERO;
                 }
                 why
-            })
+            })?;
+            self.done.push(path.to_owned());
+            set_aces_locked(&locked, path, &[sid], true, access, inheritance).map_err(|(_, why)| why)
         }
 
         /// Takes every ACE of `sid` away again. A path gone since holds
@@ -2775,6 +2782,34 @@ mod imp {
             }
         }
 
+        /// A VM given nothing, as another's change held the lock, has nothing
+        /// to take back: nothing is left for the sweep. What was given before
+        /// that is, as it cannot be taken back then, and is not waited for
+        /// again: the VM's boot is answered with why while pill-node listens.
+        #[test]
+        fn a_grant_that_never_had_the_lock_leaves_nothing_to_undo() {
+            let dir = temp("waited");
+            let sid = restricted_sid("pill.vm.1.2.3").unwrap();
+            let ledger = || File::options().create(true).append(true).open(dir.join("ledger")).unwrap();
+            let mut none = Grants { ledger: ledger(), done: Vec::new(), wait: Duration::from_millis(200) };
+            let mut one = Grants { ledger: ledger(), done: Vec::new(), wait: DACL_LOCK_WAIT };
+            one.grant(sid.sid, &dir, READ, NO_INHERITANCE).unwrap();
+            one.wait = Duration::from_millis(200);
+            let holder = Holder::new(None);
+            for grants in [&mut none, &mut one] {
+                let why = grants.grant(sid.sid, &dir, READ, NO_INHERITANCE).unwrap_err();
+                assert!(why.contains("another DACL change"), "{why}");
+                assert_eq!(grants.wait, Duration::ZERO, "what is undone then waits no more");
+            }
+            assert_eq!(none.revoke(sid.sid), Vec::<String>::new());
+            let began = Instant::now();
+            let left = one.revoke(sid.sid);
+            assert!(left.len() == 1 && left[0].contains("another DACL change") && began.elapsed() < Duration::from_secs(1), "{left:?} after {:?}", began.elapsed());
+            drop(holder);
+            set_ace(&dir, sid.sid, false, 0, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         #[test]
         fn a_dacl_change_that_gets_further_is_waited_for_past_the_time_one_that_hangs_is() {
             let holder = Holder::new(Some(Duration::from_millis(200)));
@@ -2790,23 +2825,6 @@ mod imp {
             let _holder = Holder::new(None);
             let (code, why) = dacl_lock(Duration::from_millis(1500)).map(drop).unwrap_err();
             assert!(code == WAIT_TIMEOUT && why.contains("without getting any further"), "{why}");
-        }
-
-        /// What is undone once the lock was not to be had is not waited for
-        /// again: the VM's boot is answered with why while pill-node listens.
-        #[test]
-        fn a_grant_that_waited_in_vain_is_undone_at_once() {
-            let dir = temp("in-vain");
-            let _gone = Litter(vec![], dir.clone());
-            let ledger = File::create(dir.join("ledger")).unwrap();
-            let sid = derived_sid(MEASURED).unwrap();
-            let mut grants = Grants { ledger, done: Vec::new(), wait: Duration::from_secs(2) };
-            let _holder = Holder::new(None);
-            let why = grants.grant(sid.sid, &dir, FOLDER_WRITE, INHERITED).unwrap_err();
-            assert!(why.contains("another DACL change"), "{why}");
-            let began = Instant::now();
-            let left = grants.revoke(sid.sid);
-            assert!(left.len() == 1 && began.elapsed() < Duration::from_secs(1), "{left:?} after {:?}", began.elapsed());
         }
 
         /// Run by the test below, alone in its process: no other test's file
