@@ -1052,8 +1052,10 @@ struct Wrapper {
     /// then settled them. Its late end, failed or not, is retired unsaid
     /// (never a failed call beside the children's `Interrupted` chips). One
     /// adopted with no cancel since still shows a late failure: never
-    /// swallowed. Or, not consumed, one let go whose failed `completion` is
-    /// the cancel's doing: its children on disk still get their chips.
+    /// swallowed. Or, not consumed, one let go by the time the cancel
+    /// settled, its end not in or its failure held: a failed `completion` is
+    /// the cancel's doing, however late, and its children on disk still get
+    /// their chips.
     by_cancel: bool,
     /// The failed end it reported between a `session/cancel` of ours going
     /// out and the prompt settling ([`AntigravityTracker::on_cancel_sent`]):
@@ -1491,7 +1493,8 @@ impl AntigravityTracker {
     /// The cancel sent ([`Self::on_cancel_sent`]) ended nothing: the turn
     /// ended of itself first. Each failed end held since was the wrapper's
     /// own, so it renders now (never swallowed); one let go before
-    /// ([`Wrapper::stale`]) keeps it for teardown. The events to send.
+    /// ([`Wrapper::stale`]) keeps it for teardown, adopted since or not. The
+    /// events to send.
     pub(crate) fn on_cancel_missed(&mut self) -> Vec<AgentEvent> {
         self.cancel_sent = false;
         let mut events = Vec::new();
@@ -1504,6 +1507,9 @@ impl AntigravityTracker {
             };
             if wrapper.stale {
                 wrapper.completion = Some(failure);
+                // A child that spoke meanwhile took it for its own; it
+                // spawned nothing, and teardown skips a consumed one.
+                wrapper.consumed = false;
                 continue;
             }
             if let Some(wrapper) = self.drop_wrapper(&id) {
@@ -1562,10 +1568,13 @@ impl AntigravityTracker {
             self.retired.insert(id);
         }
         // One let go before the cancel failed it: unsaid until teardown, as
-        // any let go, and the cancel's doing there too.
+        // any let go, and the cancel's doing there too. So is a failure
+        // still to come: the settle can beat it here.
         for wrapper in self.wrappers.values_mut().filter(|w| w.stale) {
             if let Some(failure) = wrapper.late_failure.take() {
                 wrapper.completion = Some(failure);
+                wrapper.by_cancel = true;
+            } else if wrapper.completion.is_none() {
                 wrapper.by_cancel = true;
             }
         }
@@ -1592,7 +1601,9 @@ impl AntigravityTracker {
                         events.extend(self.render_wrapper(&wrapper, Some(&failure), true));
                     }
                 } else if let Some(wrapper) = self.wrappers.get_mut(id) {
+                    // (Its failure, should one still come, is the cancel's.)
                     wrapper.stale = true;
+                    wrapper.by_cancel = true;
                 }
                 continue;
             }
@@ -5638,6 +5649,62 @@ mod tests {
             assert_eq!(failed_calls(&events).len(), usize::from(own), "{ending}: {events:?}");
             assert_eq!(spawn_names(&events).len(), usize::from(!own), "{ending}: {events:?}");
         }
+    }
+
+    /// The cancel's failure can also come after the settle (a self-continued
+    /// turn's cancel settles on a timer): still the cancel's doing, for a call
+    /// let go before the cancel and for one the settle let go. Its child gets
+    /// its chip, at teardown or as it speaks, and no failed call shows.
+    #[test]
+    fn a_cancels_failure_after_the_settle_still_gives_its_child_a_chip() {
+        for parked in [true, false] {
+            for speaks in [false, true] {
+                let case = format!("parked {parked}, speaks {speaks}");
+                let brain = tempfile::tempdir().unwrap();
+                let (mut t, _rx) = tracker(Some(brain.path()));
+                let steps = spawn_steps(58, 0..1);
+                assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+                if parked {
+                    append(brain.path(), PARENT, TRANSCRIPT_FULL, &steps);
+                    let_go(&mut t);
+                }
+                t.on_cancel_sent();
+                assert!(t.on_session_cancel().0.is_empty(), "{case}: kept unsaid");
+                if !parked {
+                    append(brain.path(), PARENT, TRANSCRIPT_FULL, &steps);
+                }
+                assert!(t.map(&cancelled_update(&format!("{PARENT}:42"), "failed")).is_empty(), "{case}: kept unsaid");
+                let mut events = Vec::new();
+                if speaks {
+                    events.extend(t.map(&child_call(CHILDREN[0], 1)));
+                }
+                events.extend(t.finish_open(DoneStatus::Interrupted));
+                assert!(failed_calls(&events).is_empty(), "{case}: {events:?}");
+                assert_eq!(spawn_names(&events), [format!("Agent: {}", ROLES[0])], "{case}");
+                assert_eq!(dones(&events), [(spawn_tool_id(CHILDREN[0]), DoneStatus::Interrupted)], "{case}");
+            }
+        }
+    }
+
+    /// A let-go call's failure is held under a cancel, a child speaks and
+    /// takes the call, then the cancel turns out to have missed the turn: the
+    /// failure was the call's own, so teardown shows it beside the chip.
+    #[test]
+    fn a_let_go_spawn_calls_own_failure_outlives_a_child_speaking_before_the_cancel_missed() {
+        let brain = tempfile::tempdir().unwrap();
+        let (mut t, _rx) = tracker(Some(brain.path()));
+        let id = format!("{PARENT}:42");
+        assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+        let_go(&mut t);
+        append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+        t.on_cancel_sent();
+        assert!(t.map(&cancelled_update(&id, "failed")).is_empty(), "kept unsaid");
+        assert_eq!(spawn_names(&t.map(&child_call(CHILDREN[0], 1))).len(), 1);
+        assert!(t.wrappers[&id].consumed, "the child took it");
+        assert!(t.on_cancel_missed().is_empty(), "kept for teardown");
+        let events = t.finish_open(DoneStatus::Interrupted);
+        assert_eq!(failed_calls(&events), [id.as_str()], "{events:?}");
+        assert!(spawn_names(&events).is_empty(), "its chip was given already: {events:?}");
     }
 
     /// Of two calls cut side by side, the newer one's child speaks: that
