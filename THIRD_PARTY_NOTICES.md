@@ -3905,7 +3905,7 @@ Microsoft Edge WebView2 Runtime.
 
 ### NSIS installer runtime and `nsis_tauri_utils.dll` (Windows `.exe` installer)
 
-The Windows NSIS installer (`Pill_<version>_x64-setup.exe`) embeds:
+The Windows NSIS installer (`pill-desktop-v<version>-windows-x86_64.exe`) embeds:
 
 1. **NSIS (Nullsoft Scriptable Install System)** core runtime stub
    (<https://nsis.sourceforge.io/>), licensed under the zlib/libpng license.
@@ -3930,7 +3930,7 @@ The Windows NSIS installer (`Pill_<version>_x64-setup.exe`) embeds:
 
 ### WiX Toolset v3.14 MSI runtime extensions (Windows `.msi` installer)
 
-The Windows MSI installer (`Pill_<version>_x64_en-US.msi`) is generated with
+The Windows MSI installer (`pill-desktop-v<version>-windows-x86_64.msi`) is generated with
 WiX Toolset v3 (`WixUIExtension` and `WixUtilExtension`) and embeds the
 precompiled WiX custom action runtime libraries (`uica.dll`, `wixca.dll`).
 
