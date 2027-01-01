@@ -581,12 +581,13 @@ async fn an_agents_new_chat_never_takes_the_place_of_one_not_synced_here() {
     tokio::time::sleep(Duration::from_millis(5)).await;
 
     let on_b = b.rpc_service();
-    let create = async |chat: &str| {
+    let create_on = async |chat: &str, cloud: bool| {
         let new = json!({ "op": "createChat", "chatId": chat, "deviceId": "dev-b", "cwd": "/tmp/agent", "branch": "agent",
-            "config": { "harness": "cursor", "sandbox": "read-only" } });
+            "config": { "harness": "cursor", "sandbox": "read-only" }, "cloud": cloud });
         let agent = Caller::Agent { chat: Some("asker".into()) };
         with_caller(agent, on_b.handle(methods::MUTATE, new)).await.map(|_| ())
     };
+    let create = |chat| create_on(chat, false);
     create("chat-real").await.expect("it looks new here");
     create("chat-own").await.expect("the agent's own");
 
@@ -614,13 +615,19 @@ async fn an_agents_new_chat_never_takes_the_place_of_one_not_synced_here() {
     }
 
     // Nor does naming one that is here change it, or bring a deleted one back.
-    create("chat-real").await.expect("nothing to do");
+    // (On Cloud, no machine is started for it first.)
+    for cloud in [false, true] {
+        create_on("chat-real", cloud).await.expect("nothing to do");
+    }
     assert_eq!(b.workspace.chat("chat-real").unwrap().unwrap(), real);
     on_a.handle(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "chat-real" }))
         .await
         .expect("delete");
     wait_for(|| b.workspace.chat_deleted("chat-real"), "the delete on B").await;
-    create("chat-real").await.expect_err("it was deleted");
+    for cloud in [false, true] {
+        let refused = create_on("chat-real", cloud).await.expect_err("it was deleted");
+        assert!(refused.to_string().contains("was deleted"), "cloud: {cloud}: {refused}");
+    }
     assert!(b.workspace.chat("chat-real").unwrap().is_none());
 
     a.shutdown().await;

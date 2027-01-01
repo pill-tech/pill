@@ -1418,6 +1418,14 @@ impl EngineRpc {
                 row_written: crate::runner::session().is_some(),
             }));
         }
+        // No machine is started for a chat an agent can't make: one deleted,
+        // or one here already, which its `createChat` leaves as it is.
+        if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+            self.workspace.refuse_deleted_id(chat_id).map_err(failed)?;
+            if self.workspace.chat(chat_id).map_err(failed)?.is_some() {
+                return Ok(None);
+            }
+        }
         // On a Cloud machine: a delegate of the chat this machine runs, on a
         // machine of its own (the edge clones the parent's repository and
         // writes the delegate's row — a machine writes only rows it hosts).

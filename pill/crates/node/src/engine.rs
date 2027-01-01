@@ -2106,6 +2106,8 @@ const HELPER_PREFIX: &str = "[Task from thread ";
 const HELPER_SUFFIX: &str = ". Your final answer goes back to it by itself when your turn ends: do not send it a message.]\n\n";
 /// What the agent that asked reads when the run it wanted was not allowed.
 const NOT_STARTED: &str = "The other thread was not started: ";
+/// Why no run starts in a thread the engine has no row of that it can read.
+const NOT_LISTED: &str = "this machine has no such thread, or could not read it";
 /// How long a thread that was not started may take to leave the engine's list.
 const GONE_FROM_LIST: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -2193,16 +2195,19 @@ impl Door {
             tracing::info!(parent = %target, "a helper's answer that would begin a run in the thread that started it: refused");
             return Err(RpcError::Failed(HELPER_REFUSAL.into()));
         }
-        let labels = command.get("answers").and_then(Value::as_array).into_iter().flatten().filter_map(|answer| answer.get("labels")?.as_array()).flatten();
-        let text = labels.filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-        // The thread was there to ask: refused or not, it stays.
-        self.hub_allows(&asker, target, &text).await.map_err(|refused| RpcError::Failed(not_started_text(&refused.reason)))
+        // The thread was there to ask: refused or not, it stays, and under the
+        // title it has. An answer ("yes") is no name for it.
+        self.hub_allows(&asker, target).await.map_err(|refused| RpcError::Failed(not_started_text(&refused.reason)))
     }
 
     /// Hold a run that `asker`'s agent wants to start in `target` until the
     /// hub has allowed it. A thread made for a run that is not is taken out.
     async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
-        let Err(refused) = self.hub_allows(asker, target, text).await else {
+        if asker != target {
+            // Named first, so the hub is asked about a thread with a title.
+            self.name_if_unnamed(target, text).await;
+        }
+        let Err(refused) = self.hub_allows(asker, target).await else {
             return Ok(());
         };
         if refused.leave_nothing {
@@ -2225,18 +2230,15 @@ impl Door {
     }
 
     /// The hub's answer to whether `asker`'s agent may start a run in `target`.
-    async fn hub_allows(&self, asker: &str, target: &str, text: &str) -> Result<(), NotStarted> {
+    async fn hub_allows(&self, asker: &str, target: &str) -> Result<(), NotStarted> {
         if asker == target {
             return Ok(());
         }
-        // A thread the engine does not hold: the engine says so itself.
-        if !matches!(self.workspace.chat(target), Ok(Some(_))) {
-            return Ok(());
-        }
-        // Named first, so the hub is asked about a thread with a title.
-        self.name_if_unnamed(target, text).await;
+        // Never let past for want of a row to ask with: one that cannot be read
+        // is none here, and the engine refuses only a `run` for that.
         let Ok(Some(row)) = self.workspace.chat(target) else {
-            return Ok(());
+            tracing::info!(thread = %target, asked_by = %asker, "a run in a thread the engine does not list: refused");
+            return Err(NotStarted { reason: NOT_LISTED.to_owned(), leave_nothing: false });
         };
         let config = row.config.as_ref();
         let name = |value: Option<Value>| value.and_then(|value| value.as_str().map(str::to_owned));
@@ -3973,9 +3975,10 @@ print('accepted', flush=True)";
         let asker = place.thread(node.store(), "asker", None);
         let waits = place.thread(node.store(), "waits", None);
         let gone = place.thread(node.store(), "gone", None);
-        for chat in [&asker.chat, &gone.chat] {
-            chat_in_engine(&node, chat, &place.work()).await;
-        }
+        chat_in_engine(&node, &asker.chat, &place.work()).await;
+        // With no title yet.
+        let untitled = json!({ "op": "createChat", "chatId": gone.chat, "deviceId": node.engine.device(), "cwd": place.work() });
+        node.engine.call(super::CALL_CHANGE, untitled).await.unwrap();
         run_up(&node, &waits).await;
         let mut journal = node.engine.journal(&waits.chat, 0).unwrap();
         let live = loop {
@@ -4015,16 +4018,24 @@ print('accepted', flush=True)";
             }
         }
         // None does: nothing asks there, or the run there asks something else.
+        let titles = [&gone.chat, &waits.chat].map(|chat| (chat.clone(), core.workspace.chat(chat).unwrap().unwrap().title));
+        let titles = BTreeMap::from(titles);
+        assert_eq!(titles[&gone.chat], None);
         for (chat, request) in [(&gone.chat, "q-gone"), (&gone.chat, live.as_str()), (&waits.chat, "q-gone")] {
             for command in [plain(request), marked(request, true)] {
                 hub.allows.store(false, SeqCst);
                 assert_eq!(sent(agent(&asker.chat), chat, command.clone()).await, (Some(not_started_text("not now")), Vec::new(), 1), "{command}");
-                assert!(core.workspace.chat(chat).unwrap().is_some(), "the thread that asked was taken away");
+                let row = core.workspace.chat(chat).unwrap().expect("the thread that asked was taken away");
+                assert_eq!(row.title, titles[chat], "it was named for the answer");
                 hub.allows.store(true, SeqCst);
                 assert_eq!(sent(agent(&asker.chat), chat, command.clone()).await, (None, vec![plain(request)], 1), "{command}");
                 let (why, reached, asked) = sent(Caller::Agent { chat: None }, chat, command.clone()).await;
                 assert_eq!((why, reached, asked), (Some(not_started_text(crate::helpers::ASKER_UNKNOWN)), Vec::new(), 0), "{command}");
             }
+        }
+        // Nor where the engine lists no such thread, or cannot read its row.
+        for command in [plain("q-gone"), json!({ "kind": "steer", "prompt": "go" })] {
+            assert_eq!(sent(agent(&asker.chat), "unlisted", command.clone()).await, (Some(not_started_text(NOT_LISTED)), Vec::new(), 0), "{command}");
         }
         // A helper's own would be a message to the thread that started it.
         assert_eq!(sent(agent("helper"), &gone.chat, plain("q-gone")).await, (Some(HELPER_REFUSAL.to_owned()), Vec::new(), 0));

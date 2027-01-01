@@ -1260,11 +1260,7 @@ impl WorkspaceHost {
         child_kind: Option<zeron_proto::ChildKind>,
         branch: Option<&str>,
     ) -> Result<(), EngineError> {
-        if self.chat_deleted(chat_id) {
-            return Err(EngineError::Other(format!(
-                "chat {chat_id} was deleted: a new chat needs an id of its own"
-            )));
-        }
+        self.refuse_deleted_id(chat_id)?;
         let new = self.new_chat(
             chat_id,
             space_id,
@@ -1278,6 +1274,16 @@ impl WorkspaceHost {
         if let Some(mut chat) = new {
             chat.branch = branch.map(str::to_owned);
             self.mutate(|doc| doc.add_chat(&chat))?;
+        }
+        Ok(())
+    }
+
+    /// An agent makes no chat under the id of one that was deleted.
+    pub fn refuse_deleted_id(&self, chat_id: &str) -> Result<(), EngineError> {
+        if self.chat_deleted(chat_id) {
+            return Err(EngineError::Other(format!(
+                "chat {chat_id} was deleted: a new chat needs an id of its own"
+            )));
         }
         Ok(())
     }
