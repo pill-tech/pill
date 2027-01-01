@@ -1114,8 +1114,8 @@ mod tests {
     /// person's conversation on the same line is answered at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_groups_wiki_read_falls_back_to_the_shared_readers() {
-        use pill_proto::command::{ChannelAdd, ChannelReceived, Command, PlaceAdd, PluginInstall};
-        use pill_proto::{AccessChoice, AssistantRequest, ChannelAddress, Contact, ContactApprove, ContactId, Conversation, Output, PlaceId, PluginOffers, RequestId, RunsAt, Thread, Tier};
+        use pill_proto::command::{ChannelAdd, ChannelReceived, Command, NodePair, NodeVmReported, PlaceAdd, PluginInstall};
+        use pill_proto::{vm, AccessChoice, AssistantRequest, ChannelAddress, Contact, ContactApprove, ContactId, Conversation, NodeId, Output, PlaceId, PluginOffers, RequestId, RunsAt, Thread, Tier};
         use std::sync::atomic::Ordering;
         use std::time::Duration;
 
@@ -1161,13 +1161,26 @@ mod tests {
             other => panic!("{other:?}"),
         };
 
+        // A read-only one runs only isolated: in the Isolated VM of a machine.
+        let pair = NodePair { id: None, name: "VM host".into(), public_key: crate::keys::digest("VM host") };
+        let host: NodeId = match send(me.clone(), Command::NodePair(pair)).await.unwrap().output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let report = vm::VmReport { available: true, reason: None, driver: vm::VmDriverKind::VirtualizationFramework, settings: vm::VmSettings::default(), active: Vec::new() };
+        send(Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: host.clone(), report })).await.unwrap();
+
         // Rory (read only) and Tara (trusted), each in a conversation of
         // their own, then a read-only group of both and the owner.
         let approve = |request: RequestId, tier: Tier, name: &str| {
+            let runs_at = match tier {
+                Tier::ReadOnly => RunsAt::Vm(host.clone()),
+                _ => RunsAt::Place(place.clone()),
+            };
             let command = Command::AssistantContactApprove(ContactApprove {
                 request,
                 access: AccessChoice::preset(tier),
-                runs_at: Some(RunsAt::Place(place.clone())),
+                runs_at: Some(runs_at),
                 name: Some(name.to_owned()),
                 contact: None,
                 confirm_preapproval: false,
