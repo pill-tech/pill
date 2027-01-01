@@ -123,9 +123,10 @@ const LOCAL_WITHIN: Duration = Duration::from_secs(120);
 /// How long a segment is that a local model or a cloud transcription is
 /// given, in seconds: well under what a provider takes in one call (OpenAI:
 /// 25 MB and 1,400 s; 5 minutes are 9.6 MB). One this long or shorter goes
-/// whole. Shorter ones would hold Parakeet's memory down, and since it is
-/// searched as it is ([`crate::dictation_worker::SEARCH`]) lose it no words:
-/// of LibriSpeech's 52,333 it gets 2.0% wrong at 60 s and at 120 s.
+/// whole. Shorter ones would hold Parakeet's memory down. Searched as it is
+/// ([`crate::dictation_worker::SEARCH`]) the int8 model loses no words to
+/// them: of LibriSpeech's 52,333 it gets 2.0% wrong at 60 s and at 120 s. The
+/// full one still loses some now and then.
 pub const SEGMENT_SECS: u64 = 300;
 /// The same for chat audio, whose WAV goes as base64 in JSON: 4 minutes are
 /// about 10 MB of it.
@@ -4122,10 +4123,11 @@ impl Runner {
     }
 }
 
-/// The command a runner writes `wav` down with for `job`, given `threads`
-/// threads: `--num-threads` for `sherpa-onnx-offline`, `-t` for
-/// `whisper-cli`; parakeet-mlx runs on the GPU and takes none.
-fn runner_command(runner: Runner, job: &LocalJob<'_>, wav: &Path, threads: usize) -> Result<tokio::process::Command, String> {
+/// The command a runner writes `wav` (of `samples` at [`WAV_RATE`]) down with
+/// for `job`, given `threads` threads: `--num-threads` for
+/// `sherpa-onnx-offline`, `-t` for `whisper-cli`; parakeet-mlx runs on the GPU
+/// and takes none.
+fn runner_command(runner: Runner, job: &LocalJob<'_>, wav: &Path, samples: u64, threads: usize) -> Result<tokio::process::Command, String> {
     let file = |name: &str| job.dir.join(name);
     let has = |name: &str| job.model.files.iter().any(|f| f.name == name);
     Ok(match runner {
@@ -4142,7 +4144,9 @@ fn runner_command(runner: Runner, job: &LocalJob<'_>, wav: &Path, threads: usize
             c.arg(format!("--tokens={}", file("tokens.txt").display()));
             c.arg(format!("--num-threads={threads}"));
             c.arg("--model-type=nemo_transducer");
-            if searches {
+            // A recording too short for the reward is searched as the runner
+            // searches by itself, which lost no short one its words.
+            if searches && crate::dictation_worker::rewarded(samples, WAV_RATE) {
                 use crate::dictation_worker::{SEARCH, SEARCH_PATHS, TOKEN_REWARD};
                 c.arg(format!("--decoding-method={SEARCH}")).arg(format!("--max-active-paths={SEARCH_PATHS}")).arg(format!("--length-reward={TOKEN_REWARD}"));
             }
@@ -4320,8 +4324,13 @@ impl LocalSttBackend for RunnerBackend {
                         wav?
                     }
                 };
-                wav_used = Some(wav.clone());
-                runner_command(runner, &job, &wav, local_stt_threads())?
+                // One whose length its first bytes do not tell is taken as
+                // long: the WAVs made here tell theirs.
+                let path = wav.clone();
+                let samples = tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.ok().and_then(Result::ok).flatten().map_or(u64::MAX, |pcm| pcm.samples);
+                let command = runner_command(runner, &job, &wav, samples, local_stt_threads())?;
+                wav_used = Some(wav);
+                command
             };
             command.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
             let not_started = |err: std::io::Error| format!("the local runner did not start: {err}");
@@ -6058,6 +6067,51 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// The hub's own runner run once is told to search as the worker does
+    /// by how long the WAV it is given is: 30 s or more, never a hair less.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_run_once_searches_by_how_long_the_recording_is() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = std::env::temp_dir().join(format!("pill-run-once-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let dir = runners::runner_dir(&data, LocalRuntime::ParakeetOnnx);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let own = dir.join("bin/sherpa-onnx-offline");
+        // Its words are the flags it was given.
+        let script = b"#!/bin/sh\necho \"$*\"\n";
+        std::fs::write(&own, script).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (os, arch) = runners::platform();
+        let manifest = runners::RunnerManifest {
+            id: "parakeet_onnx".into(),
+            runtime: Some(LocalRuntime::ParakeetOnnx),
+            version: format!("v{}", crate::dictation_worker::ABI_VERSION),
+            os: os.into(),
+            arch: arch.into(),
+            binary: "bin/sherpa-onnx-offline".into(),
+            sha256: "0".repeat(64),
+            bytes: 1,
+            files: vec![runners::RunnerFile { path: "bin/sherpa-onnx-offline".into(), sha256: String::new(), bytes: script.len() as u64 }],
+            installed_at: 0,
+        };
+        std::fs::write(dir.join(runners::MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let backend = RunnerBackend::new(None, Some(data.clone()), |_| None);
+        let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
+        // At 16 kHz a WAV goes as it came; at 8 kHz one is made of it.
+        for (rate, samples, searched) in [(16_000, 480_000, true), (16_000, 479_999, false), (8_000, 240_000, true), (8_000, 239_000, false)] {
+            let audio = data.join(format!("{rate}-{samples}.wav"));
+            std::fs::write(&audio, wav_of(rate, &vec![0.1; samples])).unwrap();
+            let job = LocalJob { model: &model, dir: &data, audio: &audio, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &AtomicU64::new(0), audio_bytes: None, stt_backend: &OnceLock::new() };
+            let given = backend.transcribe(job).await.unwrap();
+            assert!(given.contains("--model-type=nemo_transducer"), "{given}");
+            for flag in ["--decoding-method=modified_beam_search", "--max-active-paths=3", "--length-reward=0.3"] {
+                assert_eq!(given.contains(flag), searched, "{samples} at {rate} Hz, {flag}: {given}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn only_keys_kept_for_dictation_are_a_providers() {
         for ok in ["dictation:openai", "dictation:my-groq"] {
@@ -6365,30 +6419,34 @@ pub(crate) mod tests {
     }
 
     /// `sherpa-onnx-offline` is given `--num-threads`, `whisper-cli` `-t`,
-    /// each before the WAV; parakeet-mlx, on the GPU, neither.
+    /// each before the WAV; parakeet-mlx, on the GPU, neither. The hub's own
+    /// `sherpa-onnx-offline` is given the worker's search for 30 s or more.
     #[test]
     fn a_runner_is_told_how_many_threads_to_use() {
+        const LONG: u64 = 30 * WAV_RATE as u64;
         let args = |c: &tokio::process::Command| c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let dir = Path::new("/m");
         let wav = Path::new("/w/speech.wav");
         let prep = AtomicU64::new(0);
         let parakeet = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![InstalledFile { name: "encoder.int8.onnx".into(), sha256: String::new(), bytes: 0 }], installed_at: Millis::default() };
         let job = LocalJob { model: &parakeet, dir, audio: wav, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &prep, audio_bytes: None, stt_backend: &OnceLock::new() };
-        let sherpa = args(&runner_command(Runner::Sherpa { path: "/bin/sherpa-onnx-offline".into(), searches: false }, &job, wav, 4).unwrap());
+        let sherpa = args(&runner_command(Runner::Sherpa { path: "/bin/sherpa-onnx-offline".into(), searches: false }, &job, wav, LONG, 4).unwrap());
         assert!(sherpa.contains(&"--num-threads=4".to_owned()), "{sherpa:?}");
         assert!(sherpa.contains(&"--model-type=nemo_transducer".to_owned()) && sherpa.contains(&"--encoder=/m/encoder.int8.onnx".to_owned()), "{sherpa:?}");
         assert_eq!(sherpa.last().map(String::as_str), Some("/w/speech.wav"), "the WAV last");
         assert!(!sherpa.iter().any(|a| a.starts_with("--decoding-method") || a.starts_with("--length-reward")), "{sherpa:?}");
-        let searching = args(&runner_command(Runner::Sherpa { path: "/bin/sherpa-onnx-offline".into(), searches: true }, &job, wav, 4).unwrap());
+        let of = |samples: u64| args(&runner_command(Runner::Sherpa { path: "/bin/sherpa-onnx-offline".into(), searches: true }, &job, wav, samples, 4).unwrap());
+        assert_eq!(of(LONG - 1), sherpa, "one under 30 s is searched as the runner searches by itself");
+        let searching = of(LONG);
         for flag in ["--decoding-method=modified_beam_search", "--max-active-paths=3", "--length-reward=0.3"] {
             assert!(searching.contains(&flag.to_owned()), "{flag}: {searching:?}");
         }
         assert_eq!(searching.last().map(String::as_str), Some("/w/speech.wav"), "the WAV last");
-        let mlx = args(&runner_command(Runner::Mlx("/bin/parakeet-mlx".into()), &job, wav, 4).unwrap());
+        let mlx = args(&runner_command(Runner::Mlx("/bin/parakeet-mlx".into()), &job, wav, LONG, 4).unwrap());
         assert!(!mlx.iter().any(|a| a.contains("thread") || a == "-t"), "{mlx:?}");
         let whisper_model = Installed { id: "w".into(), runtime: LocalRuntime::WhisperGgml, files: vec![InstalledFile { name: "ggml.bin".into(), sha256: String::new(), bytes: 0 }], installed_at: Millis::default() };
         let job = LocalJob { model: &whisper_model, dir, audio: wav, mime: "audio/wav", language: "en", hint: "Kubernetes", wav_prep_ms: &prep, audio_bytes: None, stt_backend: &OnceLock::new() };
-        let whisper = args(&runner_command(Runner::Whisper("/bin/whisper-cli".into()), &job, wav, 6).unwrap());
+        let whisper = args(&runner_command(Runner::Whisper("/bin/whisper-cli".into()), &job, wav, LONG, 6).unwrap());
         assert!(whisper.windows(2).any(|w| w == ["-t", "6"]), "{whisper:?}");
         assert!(whisper.windows(2).any(|w| w == ["-f", "/w/speech.wav"]) && whisper.windows(2).any(|w| w == ["-l", "en"]) && whisper.windows(2).any(|w| w == ["--prompt", "Kubernetes"]), "{whisper:?}");
     }

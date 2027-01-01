@@ -67,15 +67,26 @@ pub const ABI_VERSION: &str = "2.0.3";
 pub const SEARCH: &str = "modified_beam_search";
 /// How many readings [`SEARCH`] keeps at once. With this and [`TOKEN_REWARD`],
 /// of 42 cuts of LibriSpeech's recordings, 27 of which `greedy_search` lost a
-/// tenth or more of, the int8 model lost none (the full one, 3 for 16). Two
-/// readings lost some at a reward a tenth either side of the best; four
-/// take longer and do little better.
+/// tenth or more of, the int8 model lost none (the full one, 3 for 16). Four
+/// do no better.
 pub const SEARCH_PATHS: i32 = 3;
 /// The stream option for what each piece of a word adds to a reading's
-/// score: with none, one that leaves a sentence out can win.
+/// score: with none, one that leaves a sentence out can win. Only a
+/// recording [`rewarded`] says so of is given it.
 pub const TOKEN_REWARD_OPTION: &str = "length_reward";
-/// Its value. More of it adds mistakes to short recordings.
+/// Its value.
 pub const TOKEN_REWARD: &str = "0.3";
+/// How long a recording is, in seconds, from which it is given
+/// [`TOKEN_REWARD`]. In a shorter one with no speech in it the reward writes
+/// down a sentence nobody said: of 240 five-second sounds (a cough, a laugh,
+/// rain) in 54, against 1 without it.
+pub const TOKEN_REWARD_SECS: u64 = 30;
+
+/// Whether a recording of `samples` at `rate` is long enough for
+/// [`TOKEN_REWARD`].
+pub fn rewarded(samples: u64, rate: u32) -> bool {
+    samples >= TOKEN_REWARD_SECS * u64::from(rate)
+}
 
 /// The most samples one recording may hold: ten minutes at 16 kHz. The hub
 /// hands a longer one over in segments of about five
@@ -502,6 +513,7 @@ impl Engine for Sherpa {
             return Err("no recognizer".into());
         }
         let n = i32::try_from(samples.len()).map_err(|_| "too many samples".to_owned())?;
+        let rewarded = rewarded(samples.len() as u64, rate);
         let rate = i32::try_from(rate).map_err(|_| "a rate out of range".to_owned())?;
         let text = |s: &str| CString::new(s).map_err(|_| "an option holds a NUL".to_owned());
         let (option, reward) = (text(TOKEN_REWARD_OPTION)?, text(TOKEN_REWARD)?);
@@ -512,7 +524,9 @@ impl Engine for Sherpa {
             if stream.is_null() {
                 return Err("sherpa-onnx could not make a stream".into());
             }
-            (self.api.set_option)(stream, option.as_ptr(), reward.as_ptr());
+            if rewarded {
+                (self.api.set_option)(stream, option.as_ptr(), reward.as_ptr());
+            }
             (self.api.accept)(stream, rate, samples.as_ptr(), n);
             (self.api.decode)(self.recognizer, stream);
             let result = (self.api.result)(stream);

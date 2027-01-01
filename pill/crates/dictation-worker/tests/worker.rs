@@ -22,14 +22,14 @@ static char option[32];
 const char *SherpaOnnxGetVersionStr(void) { printf("a library prints\n"); fflush(stdout); return ort_here() ? "2.0.3" : "none"; }
 const void *SherpaOnnxCreateOfflineRecognizer(const void *c) { return &recognizer; }
 void SherpaOnnxDestroyOfflineRecognizer(const void *r) {}
-const void *SherpaOnnxCreateOfflineStream(const void *r) { return &heard; }
+const void *SherpaOnnxCreateOfflineStream(const void *r) { option[0] = 0; return &heard; }
 void SherpaOnnxDestroyOfflineStream(const void *s) {}
 void SherpaOnnxOfflineStreamSetOption(const void *s, const char *key, const char *value) { snprintf(option, sizeof option, "%s=%s", key, value); }
 void SherpaOnnxAcceptWaveformOffline(const void *s, int rate, const float *f, int n) { heard = n; }
 void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {}
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
   static char text[64]; Result *r = malloc(sizeof *r);
-  snprintf(text, sizeof text, "heard %d, %s", heard, option); r->text = text; return r;
+  snprintf(text, sizeof text, "heard %d, %s", heard, option[0] ? option : "no option"); r->text = text; return r;
 }
 void SherpaOnnxDestroyOfflineRecognizerResult(const Result *r) { free((void *)r); }
 "#;
@@ -87,21 +87,28 @@ fn it_says_its_version_and_how_it_is_used() {
 
 /// Off macOS, where nothing is pinned in it: with the hub's subcommand
 /// before its arguments or without, it checks a library and serves it, what
-/// the library prints kept out of the answers.
+/// the library prints kept out of the answers. A recording of 30 s or more
+/// is given the token reward, a shorter one not, at whatever rate it comes
+/// and whichever came before it.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn it_checks_and_serves_a_library_started_either_way() {
     let Some((lib, dir)) = library("serves") else { return eprintln!("no C compiler: skipped") };
     let init = json!({ "op": "init", "encoder": "e", "decoder": "d", "joiner": "j", "tokens": "t", "threads": 1 });
-    let mut input = format!("{init}\n{}\n", json!({ "op": "transcribe", "id": 9, "sample_rate": 16_000, "samples": 5 })).into_bytes();
-    input.extend([0u8; 5 * 4]);
+    let mut input = format!("{init}\n").into_bytes();
+    let mut said = vec![json!({ "ok": true })];
+    for (id, rate, n, option) in [(9, 16_000, 480_000, "length_reward=0.3"), (10, 16_000, 479_999, "no option"), (11, 8_000, 240_000, "length_reward=0.3"), (12, 8_000, 239_999, "no option"), (13, 16_000, 5, "no option")] {
+        input.extend(format!("{}\n", json!({ "op": "transcribe", "id": id, "sample_rate": rate, "samples": n })).into_bytes());
+        input.resize(input.len() + n * 4, 0);
+        said.push(json!({ "ok": true, "id": id, "text": format!("heard {n}, {option}") }));
+    }
     for first in [&["dictation-worker"][..], &[]] {
         let out = ran(&[first, &["--check-lib"]].concat(), Some(&lib), b"");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(answers(&out), [json!({ "ok": true, "version": "2.0.3" })]);
         let out = ran(&[first, &["--lib"]].concat(), Some(&lib), &input);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(answers(&out), [json!({ "ok": true }), json!({ "ok": true, "id": 9, "text": "heard 5, length_reward=0.3" })]);
+        assert_eq!(answers(&out), said);
         assert!(String::from_utf8_lossy(&out.stderr).contains("a library prints"));
     }
     let _ = std::fs::remove_dir_all(&dir);
