@@ -152,7 +152,8 @@ async function heldUp(): Promise<boolean> {
 /**
  * What a million looks take (ms), the best of a few tries; null where it could not be told. A picture is known to be done
  * only once the page has a turn: `apart`, what the page takes to have one with nothing drawn, right before it or right
- * after it, is no part of what the picture took.
+ * after it, is no part of what the picture took. What it held the page up for as it was asked for is: some browsers wait
+ * for it there, and have it done by the time they go on.
  */
 async function timed(alone: () => boolean = () => !running(), long: () => void = () => {}, apart = false): Promise<number | null> {
   const cv = document.createElement("canvas");
@@ -169,13 +170,14 @@ async function timed(alone: () => boolean = () => !running(), long: () => void =
       const from = performance.now();
       if (!alone() || !draw(cv, scene, { ground: "#1d1e1c", dark: true }, 1)) return null;
       // the page itself was held up by it: told before a timer that came due meanwhile has its turn
-      if (performance.now() - from > LONG_MS) over();
+      const hold = performance.now() - from;
+      if (hold > LONG_MS) over();
       const late = setTimeout(over, LONG_MS);
       const took = await drained();
       clearTimeout(late);
       const was = own;
       if (apart) own = await turned();
-      ms = Math.min(ms, Math.max(0, took - Math.max(was, own)));
+      ms = Math.min(ms, (apart ? hold : 0) + Math.max(0, took - Math.max(was, own)));
     }
     return ms;
   };

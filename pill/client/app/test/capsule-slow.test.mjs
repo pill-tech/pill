@@ -20,7 +20,7 @@ const ENGINE = `
   export const share = () => 1;
   export const warm = (then) => then();
   export const drained = async () => (e.asked++, typeof e.drain === "function" ? e.drain(e.draws.at(-1)) : e.drain);
-  export const draw = (cv, scene, look, spp, band) => !e.fails && (e.draws.push({ at: performance.now(), cv, caps: scene.caps.length, spp, band, width: cv.width, height: cv.height, cap: scene.caps[0] }), true);
+  export const draw = (cv, scene, look, spp, band) => !e.fails && (e.draws.push({ at: performance.now(), cv, caps: scene.caps.length, spp, band, width: cv.width, height: cv.height, cap: scene.caps[0] }), e.hold?.(e.draws.at(-1)), true);
 `;
 
 const server = await createServer({
@@ -663,6 +663,16 @@ for (const [what, set] of [
   quiet();
   assert.ok(it.own().length - n > 10, "it moves there");
   assert.deepEqual([it.own().at(-1).cap.gap, !!it.own().at(-1).band], [0.2, true]);
+});
+
+test("the sign-in capsule on a slow device whose browser waits for each picture as it is asked for: pictures", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const it = capsule();
+  // all it takes is over before anyone asks how long it takes; only what is measured is, its own frames being told apart
+  e().hold = (d) => void (d.cv !== it.cv && takes(2000)(d));
+  e().drain = 1;
+  const n = await until(t, 250, () => e().slow);
+  assert.ok(n && n <= 40, `found after ${n}`);
 });
 
 test("a slow device whose page is busy as well: found out once the page is done", async (t) => {
