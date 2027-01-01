@@ -934,8 +934,9 @@ pub struct SandboxLinks {
     /// told ([`SandboxLinks::readying`]).
     updating: Mutex<HashMap<ThreadId, usize>>,
     generation: AtomicU64,
-    /// The hub stopped ([`SandboxLinks::let_go`]).
-    let_go: AtomicBool,
+    /// Whether these links may be dialled: waited for as the hub starts,
+    /// let once it is healthy, refused for good once it stops.
+    dial: tokio::sync::watch::Sender<Dial>,
     /// Providers removed while sandboxes of theirs were still to destroy:
     /// kept, as they were, until those are gone.
     gone_providers: Mutex<HashMap<SandboxProviderId, SandboxProvider>>,
@@ -1248,6 +1249,28 @@ impl CheckpointRun<'_> {
 fn millis(wait: Duration) -> Millis {
     wait.as_millis().min(i64::MAX as u128) as Millis
 }
+
+/// Whether a hub's sandbox links may be dialled ([`SandboxLinks::dial`]).
+/// It moves on only: `Waiting` to `Open` or `Refused`, `Open` to `Refused`;
+/// never back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dial {
+    /// The hub is starting: whoever would dial waits.
+    Waiting,
+    /// The hub said it is healthy: links are dialled.
+    Open,
+    /// The hub's start failed or was cancelled, it stops, or it was
+    /// demoted: nothing is dialled again, and whoever waited returns
+    /// [`DIALLING_REFUSED`] at once.
+    Refused,
+}
+
+/// Why nothing was made, woken or reached: this hub dials no sandbox link
+/// ([`SandboxLinks::refuse_dial`]). Never a turn's failure: a refused
+/// wake tells the runner nothing, nor a refused recovery, and the next
+/// hub's start takes the thread up again. A job's transfer is never told
+/// it either: its wake waits instead ([`SandboxLinks::ensure_connected_for_thread`]).
+pub const DIALLING_REFUSED: &str = "this hub dials no cloud sandbox now: its start failed, it is stopping, or it moved";
 
 /// A thread's sandbox pinned awake for a transfer
 /// ([`SandboxLinks::ensure_connected_for_thread`]): neither the reaper
@@ -2311,7 +2334,7 @@ impl SandboxLinks {
             waking: Mutex::default(),
             updating: Mutex::default(),
             generation: AtomicU64::new(1),
-            let_go: AtomicBool::new(false),
+            dial: tokio::sync::watch::Sender::new(Dial::Waiting),
             gone_providers: Mutex::default(),
             clearing: Mutex::default(),
             leaving: Mutex::default(),
@@ -2369,6 +2392,76 @@ impl SandboxLinks {
             }
         }
         self.store.count_in(scheduler);
+    }
+
+    /// Lets these links be dialled: said once the hub is healthy, by the
+    /// hub that runs here ([`crate::Hub::start`]). Whoever waited goes on.
+    /// Never after [`SandboxLinks::refuse_dial`].
+    pub fn let_dial(&self) {
+        self.dial.send_if_modified(|dial| {
+            let opens = *dial == Dial::Waiting;
+            if opens {
+                *dial = Dial::Open;
+            }
+            opens
+        });
+    }
+
+    /// Refuses these links' dialling for good: a start that failed or was
+    /// cancelled, a stop, a demotion, or a hub that is not the one running
+    /// here (a shadow, a copy a move left). Whoever waits returns
+    /// [`DIALLING_REFUSED`] at once, having made, woken and reached
+    /// nothing, and tells the runner nothing (a job's transfer wake waits
+    /// on instead, failing nothing); links already served end as they
+    /// would, a transfer over one still served, and none is dialled again.
+    pub fn refuse_dial(&self) {
+        self.dial.send_if_modified(|dial| {
+            let refuses = *dial != Dial::Refused;
+            *dial = Dial::Refused;
+            refuses
+        });
+    }
+
+    /// Whether these links are dialled now ([`SandboxLinks::let_dial`],
+    /// and not refused since).
+    pub fn dialling(&self) -> bool {
+        *self.dial.borrow() == Dial::Open
+    }
+
+    /// Whether these links' dialling was refused for good.
+    fn dial_refused(&self) -> bool {
+        *self.dial.borrow() == Dial::Refused
+    }
+
+    /// Waits, holding no lock, until the hub has let these links be
+    /// dialled or refused them (at once if it has already).
+    async fn dial_decided(&self) {
+        let mut dial = self.dial.subscribe();
+        // The sender is these links' own, so it outlives `&self`: the wait
+        // ends only as the gate moves on.
+        let _ = dial.wait_for(|dial| *dial != Dial::Waiting).await;
+    }
+
+    /// Waits, holding no lock, until these links may be dialled: Ok once
+    /// let, [`DIALLING_REFUSED`] once refused (at once if it was already).
+    async fn may_dial(&self) -> Result<(), String> {
+        self.dial_decided().await;
+        if self.dialling() {
+            Ok(())
+        } else {
+            Err(DIALLING_REFUSED.into())
+        }
+    }
+
+    /// Err, [`DIALLING_REFUSED`], where these links are not dialled now:
+    /// looked at again wherever the thread's lock, or anything else, was
+    /// waited for since [`SandboxLinks::may_dial`].
+    fn still_dialling(&self) -> Result<(), String> {
+        if self.dialling() {
+            Ok(())
+        } else {
+            Err(DIALLING_REFUSED.into())
+        }
     }
 
     /// Whether cloud sandboxes' threads can reach the hub's gateway: what
@@ -2599,6 +2692,10 @@ impl SandboxLinks {
     /// now) or not.
     pub async fn wake_sandbox(self: &Arc<Self>, provider: &SandboxProvider, sandbox: &str) -> Option<Result<String, Unwoken>> {
         let thread = self.bound_thread(&provider.id, sandbox)?;
+        // Before the thread's lock: a wait for the hub's start holds none.
+        if let Err(why) = self.may_dial().await {
+            return Some(Err(Unwoken::failed(why)));
+        }
         let _held = self.hold(&thread).await;
         let Some(b) = self.binding(&thread).filter(|b| b.provider == provider.id && b.sandbox_id == sandbox) else {
             return Some(Err(Unwoken::failed("the sandbox is no longer a thread's")));
@@ -4249,10 +4346,23 @@ impl SandboxLinks {
     /// in its place since (another link) is not that one: gone, for good,
     /// looked at under the thread's lock so none made meanwhile is taken
     /// for it.
+    ///
+    /// The hub's links' gate ([`SandboxLinks::let_dial`]): before it is
+    /// let or refused (the hub starting), this waits, holding no lock. Once
+    /// refused (a drain, a stop, a demotion), a link already live and
+    /// connected still serves the transfer, as links already served end
+    /// as they would; one that would have to be reached, woken or made
+    /// never is, and this never returns ([`SandboxLinks::never_dialled`]):
+    /// its caller's stop, or the hub's end, ends the wait, so a job handing
+    /// its files back is never failed for it, and the files it brought back
+    /// and its receipt are left for the next hub.
     pub async fn ensure_connected_for_thread(self: &Arc<Self>, thread: &ThreadId, expected_link: Option<&NodeId>) -> Result<Option<(NodeId, TransferGuard)>, String> {
         let Some(b) = self.binding_for(thread) else { return Ok(None) };
         let owner = b.thread.clone();
-        let _held = self.hold(&owner).await;
+        // A transfer (a job the hub's start reattached to, say) waits for
+        // the hub's start like any dial, holding no lock meanwhile.
+        self.dial_decided().await;
+        let held = self.hold(&owner).await;
         // Looked at again, held: it may have moved on while this waited.
         let Some(b) = self.binding(&owner) else { return Err(TRANSFER_SANDBOX_GONE.into()) };
         if expected_link.is_some_and(|link| link != &b.link) {
@@ -4261,6 +4371,11 @@ impl SandboxLinks {
         if self.live(&owner).is_some_and(|link| link == b.link) && self.outbox.connected(&b.link) {
             self.store.touch(&owner, self.clock.now());
             return Ok(Some((b.link, self.begin_transfer(&owner))));
+        }
+        // Not live, and the hub dials nothing now: never reached here.
+        if !self.dialling() {
+            drop(held);
+            return self.never_dialled(&owner).await;
         }
         if self.is_member_stopped(&owner) {
             return Err(TRANSFER_MEMBER_STOPPED.into());
@@ -4280,8 +4395,22 @@ impl SandboxLinks {
             }
             Ok(Reached::Gone) => Err(TRANSFER_SANDBOX_GONE_AT_PROVIDER.into()),
             Ok(Reached::Wedged) => Err(TRANSFER_UNREACHED.into()),
+            // Refused as it was reached: as if refused before.
+            Err(_) if self.dial_refused() => {
+                drop(held);
+                self.never_dialled(&owner).await
+            }
             Err(why) => Err(why),
         }
+    }
+
+    /// A transfer asked for over links whose dialling was refused, to a
+    /// sandbox not live: never answered, as an error would fail the job it
+    /// is for and remove what that brought back. Ended by the caller's stop,
+    /// or with this hub. The thread's lock let go first.
+    async fn never_dialled<T>(&self, thread: &ThreadId) -> T {
+        eprintln!("pill-hub: thread {thread}'s sandbox is not reached for a transfer: {DIALLING_REFUSED}; the transfer waits for the next hub");
+        std::future::pending().await
     }
 
     /// [`SandboxLinks::ensure_connected_for_thread`] for what a job brought
@@ -4305,12 +4434,25 @@ impl SandboxLinks {
     ///   run there itself ([`SandboxLinks::pull_opts`]).
     ///
     /// [`transfer_wake_is_final`] says which failures are for good.
+    ///
+    /// Waits for the hub's links' gate, and never returns once that is
+    /// refused but for a link already live, as
+    /// [`SandboxLinks::ensure_connected_for_thread`] does: nothing is let
+    /// go, woken or made then, and no job fails for it.
     pub async fn ensure_connected_or_replaced_for_pull(self: &Arc<Self>, thread: &ThreadId) -> Result<(NodeId, TransferGuard), String> {
         let owner = self.sandbox_owner(thread).await?;
-        let _held = self.hold(&owner).await;
+        // Holding no lock, as for any transfer.
+        self.dial_decided().await;
+        let held = self.hold(&owner).await;
         // Looked at again, held: whose it is may have changed meanwhile.
         if self.sandbox_owner(thread).await? != owner {
             return Err(TRANSFER_UNREACHED.into());
+        }
+        // Not live, and the hub dials nothing now: never reached here.
+        let served = || self.binding(&owner).is_some_and(|b| self.live(&owner).is_some_and(|link| link == b.link) && self.outbox.connected(&b.link));
+        if !self.dialling() && !served() {
+            drop(held);
+            return self.never_dialled(&owner).await;
         }
         if self.is_member_stopped(&owner) {
             return Err(TRANSFER_MEMBER_STOPPED.into());
@@ -4348,14 +4490,20 @@ impl SandboxLinks {
                     self.store.touch(&owner, self.clock.now());
                     return Ok((b.link, self.begin_transfer(&owner)));
                 }
-                Some(provider) if !over && !leaving && !open => match self.reach_for_files(&b, &provider).await? {
-                    Reached::Link(link) => {
+                Some(provider) if !over && !leaving && !open => match self.reach_for_files(&b, &provider).await {
+                    // Refused as it was reached: as if refused before.
+                    Err(_) if self.dial_refused() => {
+                        drop(held);
+                        return self.never_dialled(&owner).await;
+                    }
+                    Err(why) => return Err(why),
+                    Ok(Reached::Link(link)) => {
                         self.store.touch(&owner, self.clock.now());
                         eprintln!("pill-hub: thread {owner}'s sandbox {} at {} was reached to bring a job's files back{}", b.sandbox_id, provider.name, if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
                         return Ok((link, self.begin_transfer(&owner)));
                     }
-                    Reached::Wedged => return Err(TRANSFER_UNREACHED.into()),
-                    Reached::Gone => {
+                    Ok(Reached::Wedged) => return Err(TRANSFER_UNREACHED.into()),
+                    Ok(Reached::Gone) => {
                         gone = TRANSFER_SANDBOX_GONE_AT_PROVIDER;
                         first = Some(provider.id);
                     }
@@ -4367,6 +4515,12 @@ impl SandboxLinks {
                     stale = Some((b, provider));
                 }
             }
+        }
+        // None is made in its place by a hub that dials nothing now, and
+        // whether one may be is the next hub's to say.
+        if self.dial_refused() {
+            drop(held);
+            return self.never_dialled(&owner).await;
         }
         let candidates = self.replacement_for(&owner).await.map_err(|why| if why == TRANSFER_SANDBOX_GONE { gone.to_owned() } else { why })?;
         let mut order = match self.usable_of(&candidates, &opts) {
@@ -4393,10 +4547,22 @@ impl SandboxLinks {
                     self.checkpoint_before_sleep(&b, "auto-checkpoint before sandbox replacement", CHECKPOINT_TOTAL_BUDGET).await;
                 }
             }
+            // Refused meanwhile: kept, as none would take its place.
+            if self.dial_refused() {
+                drop(held);
+                return self.never_dialled(&owner).await;
+            }
             self.expire(&b, provider.as_ref()).await;
         }
         eprintln!("pill-hub: one is made in place of thread {owner}'s sandbox to bring a job's files back{}", if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
-        let link = self.remake(&owner, &order, &opts, closed, false, InLine::Ahead).await.map_err(|unready| unready.why)?;
+        let link = match self.remake(&owner, &order, &opts, closed, false, InLine::Ahead).await {
+            Ok(link) => link,
+            Err(_) if self.dial_refused() => {
+                drop(held);
+                return self.never_dialled(&owner).await;
+            }
+            Err(unready) => return Err(unready.why),
+        };
         self.forget_redials(&owner);
         self.store.touch(&owner, self.clock.now());
         Ok((link, self.begin_transfer(&owner)))
@@ -4584,6 +4750,12 @@ impl SandboxLinks {
                 // was asked: one put off for it is asked for again.
                 Ok(None) if superseded => me.runner.send(Msg::SandboxReady { thread }),
                 Ok(None) => Ok(()),
+                // Refused (the hub stops, or moved): no turn is failed for
+                // it; the next hub's start takes it up.
+                Err(Unready { why, .. }) if me.dial_refused() => {
+                    eprintln!("pill-hub: thread {thread}'s sandbox is not woken: {why}");
+                    return;
+                }
                 Err(Unready { why, cap: Some(cap), full, failed }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox waits for room: {why}");
                     me.turn_away(&thread, failed);
@@ -4614,7 +4786,11 @@ impl SandboxLinks {
     /// link's `NodeUp` before the redial has it marked welcomed, and ask for
     /// the sandbox here, which would start the run's count afresh at each
     /// drop and dial a server dropping in a loop without end.
+    ///
+    /// Waits, holding no lock, until the hub lets its links be dialled
+    /// ([`SandboxLinks::let_dial`]); refused, [`DIALLING_REFUSED`].
     pub async fn ensure_ready(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<NodeId, String> {
+        self.may_dial().await?;
         let _held = self.hold(thread).await;
         self.ensure_ready_afresh(thread, candidates, opts).await.map_err(|unready| unready.why)
     }
@@ -4623,6 +4799,7 @@ impl SandboxLinks {
     /// the run of drops counted on, when the thread's turn is its dropped
     /// link's redial's to see through ([`SandboxLinks::left_to_redial`]).
     async fn ensure_ready_unless_redialled(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<Option<NodeId>, Unready> {
+        self.may_dial().await?;
         let _held = self.hold(thread).await;
         if self.left_to_redial(thread, candidates).await {
             return Ok(None);
@@ -4680,6 +4857,8 @@ impl SandboxLinks {
     /// on that lock never finds the mark still set once it has it, so it
     /// never takes an older server's link for one being recovered.
     async fn ensure_ready_recovering(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, mark: Recovering) -> Result<NodeId, String> {
+        // Refused meanwhile: the mark is let go as this returns.
+        self.may_dial().await?;
         let _held = self.hold(thread).await;
         let _mark = mark;
         self.ensure_ready_held(thread, candidates, opts, false).await.map_err(|unready| unready.why).inspect(|_| self.forget_redials(thread))
@@ -4761,6 +4940,9 @@ impl SandboxLinks {
 
     /// [`SandboxLinks::ensure_ready_held`], on the heap.
     async fn ensure_ready_held_unboxed(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, Unready> {
+        // Refused while the thread's lock was waited for: nothing is
+        // upgraded, let go, checkpointed or made for it.
+        self.still_dialling()?;
         let usable = self.usable_of(candidates, &opts)?;
         let ids: Vec<SandboxProvider> = usable.iter().map(|p| (*p).clone()).collect();
         if let Some(link) = self.live_at(thread, &ids).filter(|_| self.live_fits(thread, &ids, &opts)) {
@@ -4769,7 +4951,12 @@ impl SandboxLinks {
             if let Some(b) = self.older_live(thread) {
                 if let Some(provider) = usable.iter().find(|p| p.id == b.provider) {
                     // Never restarted under what runs on it.
-                    let Some(why) = self.upgrade_would_cut(&b).await else { return self.upgrade_live(&b, provider).await.map_err(Unready::from) };
+                    let Some(why) = self.upgrade_would_cut(&b).await else {
+                        // Its link is closed for it, and would not be
+                        // dialled again.
+                        self.still_dialling()?;
+                        return self.upgrade_live(&b, provider).await.map_err(Unready::from);
+                    };
                     return Ok(self.keep_older(&b, provider, why));
                 }
             }
@@ -4813,6 +5000,8 @@ impl SandboxLinks {
                     if b.state == BindingState::Running && self.outbox.connected(&b.link) {
                         self.checkpoint_before_sleep(&b, "auto-checkpoint before sandbox replacement", CHECKPOINT_TOTAL_BUDGET).await;
                     }
+                    // Refused meanwhile: kept, as none would take its place.
+                    self.still_dialling()?;
                     self.expire(&b, found.copied()).await
                 }
             }
@@ -4877,7 +5066,7 @@ impl SandboxLinks {
                 // [`STOPPED_WAITS`]): then left stopped. One stopped before
                 // that is woken, as whoever reaches it now asks.
                 let stopped_meanwhile = || !was_member_stopped && self.is_member_stopped(&b.thread);
-                if tried.killed && b.state == BindingState::Running && !stopped_meanwhile() {
+                if tried.killed && b.state == BindingState::Running && !stopped_meanwhile() && !self.dial_refused() {
                     match self.cycle_killed(b, provider, &why).await {
                         Cycled::Not => {}
                         Cycled::Gone => return Ok(Reached::Gone),
@@ -4971,6 +5160,11 @@ impl SandboxLinks {
     /// marks it [`BindingState::Sleeping`], and so does
     /// [`SandboxLinks::resume`] where it does not run after all.
     async fn on_connect_failed(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool, never_welcomed: bool) -> ConnectFailed {
+        // Refused as it dialled (a stop, a demotion): said as it is, its
+        // sandbox neither woken, nor let go as wedged, for it.
+        if self.dial_refused() {
+            return ConnectFailed::Settled(Err(why));
+        }
         // Its pill-node can never go on with the thread: let go, and made
         // again (at a provider whose image can).
         if crate::nodes::sandbox_too_old(&why) {
@@ -5001,8 +5195,9 @@ impl SandboxLinks {
     /// any for the hub's own wait to push into it ([`is_push_limiter_wait`]).
     async fn wedged_or(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool, never_welcomed: bool) -> Result<Reached, String> {
         // The hub's own pushes had no turn for it: nothing was asked of it,
-        // so nothing is counted against it either.
-        if !allow_wedged_expire || is_push_limiter_wait(&why) {
+        // so nothing is counted against it either. Nor is it ever let go for
+        // a reach this hub refused itself.
+        if !allow_wedged_expire || is_push_limiter_wait(&why) || self.dial_refused() {
             return Err(why);
         }
         if never_welcomed {
@@ -5040,6 +5235,7 @@ impl SandboxLinks {
 
     /// [`SandboxLinks::resume`], on the heap.
     async fn resume_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
+        self.still_waking(b)?;
         // Found asleep, should an update have been under way.
         self.say_readying(&b.thread, pill_proto::SandboxReadying::Waking);
         let never_welcomed = b.state == BindingState::Creating;
@@ -5055,15 +5251,20 @@ impl SandboxLinks {
                 return Err(Unwoken { cap: Some(cap), ..Unwoken::transient(why) });
             }
         };
+        self.still_waking(b)?;
         self.store.set_state(&b.thread, BindingState::Waking);
         let mut said = self.sandboxes().resume(provider, &b.sandbox_id).await;
         let mut paused = 0;
         let mut last = Paused::One;
         while matches!(said, Ok(ResumeOutcome::CapacityExhausted(_))) && paused < RESUME_EVICTIONS_MOST {
+            // Refused meanwhile: no other thread's sandbox is put to sleep
+            // for it, and it is not asked again.
+            self.still_waking(b)?;
             last = self.pause_idle_for(b, provider).await;
             if last != Paused::One {
                 break;
             }
+            self.still_waking(b)?;
             paused += 1;
             said = self.sandboxes().resume(provider, &b.sandbox_id).await;
         }
@@ -5140,6 +5341,15 @@ impl SandboxLinks {
                 self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await.map_err(Unwoken::failed)
             }
         }
+    }
+
+    /// [`SandboxLinks::still_dialling`] for `b`'s sandbox being woken: not
+    /// to be, it is left noted asleep, as the next hub's reach wakes it.
+    fn still_waking(&self, b: &Binding) -> Result<(), Unwoken> {
+        self.still_dialling().map_err(|why| {
+            self.store.set_state(&b.thread, BindingState::Sleeping);
+            Unwoken::failed(why)
+        })
     }
 
     /// Makes room at `provider` for `b`'s sandbox to wake: the running
@@ -5472,16 +5682,24 @@ impl SandboxLinks {
     /// as it does: looked at whenever a job or a thread's sandbox lets some
     /// go, the limits or the queue's order change, and every
     /// [`ROOM_LOOK_EVERY`] (a sandbox idle long enough to be put to sleep
-    /// tells nobody). Nothing is read while none waits.
+    /// tells nobody). Nothing is read while none waits. From when the hub
+    /// lets its links be dialled, until it refuses them: none is put to
+    /// sleep to make room before or after.
     pub fn admitting(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let me = self.clone();
         tokio::spawn(async move {
+            if me.may_dial().await.is_err() {
+                return;
+            }
             loop {
                 let kept = !me.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty();
                 if me.waits.load(Ordering::Acquire) || kept {
                     let _ = tokio::time::timeout(ROOM_LOOK_EVERY, me.room.notified()).await;
                 } else {
                     me.room.notified().await;
+                }
+                if me.dial_refused() {
+                    return;
                 }
                 me.admit_waiting().await;
             }
@@ -5621,6 +5839,9 @@ impl SandboxLinks {
         self.warm.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id));
         let (mut repos_too, mut warm) = (true, true);
         loop {
+            // None is made, from a base or cold, for a hub that would never
+            // reach it.
+            self.still_dialling().map_err(Unmade::here)?;
             // Planned for each try: what it may reach is as it is then.
             let plan = self.plan_workspace(thread, provider, opts).await;
             // Never for one that starts from a template: the warm base was
@@ -5656,6 +5877,11 @@ impl SandboxLinks {
                 }
                 Err(unmade) => unmade,
             };
+            // Refused as it was made: no base is to blame, and no other
+            // provider is tried.
+            if self.dial_refused() {
+                return Err(Unmade::here(unmade.why));
+            }
             let (Some(base), Some(release)) = (from, release) else { return Err(unmade) };
             if let Some(repos) = &repos {
                 let gone = match unmade.base {
@@ -6466,11 +6692,14 @@ impl SandboxLinks {
 
     /// [`SandboxLinks::connect_once`], on the heap.
     async fn connect_once_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, start: Start, release: &str, serve_older: bool, tried: &mut Tried) -> Result<NodeId, String> {
+        // Every dial passes here: none for a hub not let dial, or refused
+        // since (defence in depth behind [`SandboxLinks::may_dial`]).
+        tried.sandbox_failed = false;
+        self.still_dialling()?;
         // What its server is checked against: what a bootstrap started (the
         // hub's own, where `release` would not go in).
         let mut release = crate::sandbox_bin::release_of(release);
         let mut meanwhile = serve_older;
-        tried.sandbox_failed = false;
         let secret = self.keys.secret(&b.secret_key).map(|(value, _)| value).ok_or("the sandbox's secret is no longer kept")?;
         self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
         // Before the dial: the welcome names what the hub holds of it, and
@@ -6702,7 +6931,7 @@ impl SandboxLinks {
         for tried in 0u32.. {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(DROP_REDIAL_WAIT_MOST);
-            if self.live(thread).is_some() {
+            if self.live(thread).is_some() || self.lets_go() {
                 return Redialled::Over;
             }
             let Some(b) = self.binding(thread).filter(|b| b.state == BindingState::Running) else { return Redialled::Over };
@@ -6733,19 +6962,13 @@ impl SandboxLinks {
         Redialled::Over
     }
 
-    /// The hub stops: no dropped link is dialled again from now on
-    /// ([`SandboxLinks::lets_go`]).
-    pub(crate) fn let_go(&self) {
-        self.let_go.store(true, Ordering::Release);
-    }
-
-    /// Whether this hub's links are no longer its to dial again: it stopped,
-    /// or is stopping, restarting or moved to another machine
-    /// ([`crate::nodes::Nodes::closing`]). A sandbox's server lets each link
+    /// Whether this hub's links are no longer its to dial again: refused
+    /// ([`SandboxLinks::refuse_dial`]), or it is stopping, restarting or
+    /// moved to another machine ([`crate::nodes::Nodes::closing`]). A sandbox's server lets each link
     /// it takes replace the one it has, so a dial from here would cut the
     /// link of the hub that has the sandbox now, only to be refused.
     fn lets_go(&self) -> bool {
-        self.let_go.load(Ordering::Acquire) || self.nodes.closing()
+        self.dial_refused() || self.nodes.closing()
     }
 
     /// One redial of a dropped link ([`SandboxLinks::ended`]), looked at
@@ -7517,69 +7740,99 @@ impl SandboxLinks {
     /// tried again as a dropped link is ([`SandboxLinks::redial_dropped`]).
     /// One made and never reached, with no turn, is let go
     /// ([`SandboxLinks::let_go_never_reached`]).
+    ///
+    /// None is reached, said down, let go or stopped before the hub lets its
+    /// links be dialled (it is healthy); each stays marked until then. One
+    /// that refuses them instead (its start failed, it stops, or it is not
+    /// the hub running here) lets the marks go having done nothing, and one
+    /// that refuses them part way leaves the rest: the next hub's start
+    /// recovers them.
     pub fn start_recovering(self: &Arc<Self>, prepared: PreparedRecovery) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaching = Some(now));
-        for found in prepared.found {
-            let me = self.clone();
-            match found {
-                ToRecover::Away(b) => {
-                    // Said whatever its binding says by now: a job
-                    // reattached to since may be waking it, to hand on what
-                    // it brought back, and has it `Running` before it is
-                    // connected to. Should that connect fail, nothing else
-                    // starts the away wait and the turn stays open for good.
-                    // Should it succeed, this does no harm: the runner
-                    // passes over it for a link that is up, and a later
-                    // `NodeUp` ends the wait.
-                    let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
-                }
-                // Never waited for: its provider's `destroy` may take long,
-                // and holds up no turn to be reached.
-                ToRecover::NeverReached(b) => {
-                    tokio::spawn(async move { me.let_go_never_reached(&b).await });
-                }
-                ToRecover::HeldWork(b, mark, start) => {
-                    let what = if start == Start::Attach { "a terminal open" } else { "work held" };
-                    tokio::spawn(async move {
-                        let Some((provider, opts)) = me.provider_and_opts(&b.thread, &b.provider).await else {
-                            drop(mark);
-                            eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, was not reached again: its provider was removed", b.thread);
-                            return;
-                        };
-                        if let Err(why) = me.reconnect_holding_work(&b.thread, &provider, opts, mark, start).await {
-                            eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, could not be connected to again (left as it is: its next turn reaches it): {why}", b.thread);
-                            if start == Start::Attach {
-                                me.redial_dropped(&b.thread, false).await;
-                            }
-                        }
-                    });
-                }
-                ToRecover::Turn(b, mark) => {
-                    tokio::spawn(async move {
-                        let reached = match me.provider_and_opts(&b.thread, &b.provider).await {
-                            Some((provider, opts)) => me.ensure_ready_recovering(&b.thread, std::slice::from_ref(&provider), opts, mark).await.map(|_| ()),
-                            None => {
-                                drop(mark);
-                                Err("its provider was removed".to_owned())
-                            }
-                        };
-                        if let Err(why) = reached {
-                            eprintln!("pill-hub: thread {}'s turn (open or handed) could not reach its sandbox again: {why}", b.thread);
-                            let _ = me.runner.send(Msg::NodeDown { node: b.link.clone(), at: me.clock.now() });
-                        }
-                    });
-                }
-            }
-        }
-        // Once the open turns are on their way: sandboxes the hub put to
-        // sleep but stopped before it could (#11486 M2).
         let me = self.clone();
         tokio::spawn(async move {
+            if let Err(why) = me.may_dial().await {
+                eprintln!("pill-hub: no cloud sandbox's open turn is recovered: {why}");
+                return;
+            }
+            for found in prepared.found {
+                if me.dial_refused() {
+                    return;
+                }
+                me.recover(found);
+            }
+            // Once the open turns are on their way: sandboxes the hub put to
+            // sleep but stopped before it could (#11486 M2). Never by a hub
+            // refused meanwhile.
+            if me.dial_refused() {
+                return;
+            }
             let stopped = me.reconcile_sleeping_now().await;
             if stopped > 0 {
                 eprintln!("pill-hub: {stopped} sandbox(es) left running while their threads slept were stopped");
             }
         })
+    }
+
+    /// One of those [`SandboxLinks::start_recovering`] goes over, on a task
+    /// of its own.
+    fn recover(self: &Arc<Self>, found: ToRecover) {
+        let me = self.clone();
+        match found {
+            ToRecover::Away(b) => {
+                // Said whatever its binding says by now: a job
+                // reattached to since may be waking it, to hand on what
+                // it brought back, and has it `Running` before it is
+                // connected to. Should that connect fail, nothing else
+                // starts the away wait and the turn stays open for good.
+                // Should it succeed, this does no harm: the runner
+                // passes over it for a link that is up, and a later
+                // `NodeUp` ends the wait.
+                let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
+            }
+            // Never waited for: its provider's `destroy` may take long,
+            // and holds up no turn to be reached.
+            ToRecover::NeverReached(b) => {
+                tokio::spawn(async move { me.let_go_never_reached(&b).await });
+            }
+            ToRecover::HeldWork(b, mark, start) => {
+                let what = if start == Start::Attach { "a terminal open" } else { "work held" };
+                tokio::spawn(async move {
+                    let Some((provider, opts)) = me.provider_and_opts(&b.thread, &b.provider).await else {
+                        drop(mark);
+                        eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, was not reached again: its provider was removed", b.thread);
+                        return;
+                    };
+                    if let Err(why) = me.reconnect_holding_work(&b.thread, &provider, opts, mark, start).await {
+                        eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, could not be connected to again (left as it is: its next turn reaches it): {why}", b.thread);
+                        if start == Start::Attach {
+                            me.redial_dropped(&b.thread, false).await;
+                        }
+                    }
+                });
+            }
+            ToRecover::Turn(b, mark) => {
+                tokio::spawn(async move {
+                    let reached = match me.provider_and_opts(&b.thread, &b.provider).await {
+                        Some((provider, opts)) => me.ensure_ready_recovering(&b.thread, std::slice::from_ref(&provider), opts, mark).await.map(|_| ()),
+                        None => {
+                            drop(mark);
+                            Err("its provider was removed".to_owned())
+                        }
+                    };
+                    if let Err(why) = reached {
+                        // Refused (a stop, a demotion): the turn is not ended
+                        // for it; the next hub's start reaches it again.
+                        if me.dial_refused() {
+                            eprintln!("pill-hub: thread {}'s turn (open or handed) is not reached again here: {why}", b.thread);
+                            return;
+                        }
+                        eprintln!("pill-hub: thread {}'s turn (open or handed) could not reach its sandbox again: {why}", b.thread);
+                        let _ = me.runner.send(Msg::NodeDown { node: b.link.clone(), at: me.clock.now() });
+                    }
+                });
+            }
+        }
     }
 
     /// Lets go the sandbox `b` was bound to as the hub started, made and
@@ -7696,16 +7949,23 @@ impl SandboxLinks {
     /// after [`SandboxLinks::prepare_recovering`] has marked those to be
     /// reached again. Beside it, and never behind a sweep that takes a while,
     /// warm bases are begun as the hub starts and as the release sandboxes
-    /// are given moves on ([`SandboxLinks::warm_as_released`]).
+    /// are given moves on ([`SandboxLinks::warm_as_released`]). All of it from
+    /// when the hub lets its links be dialled, until it refuses them.
     pub fn reaping(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaping = Some(now));
         let me = self.clone();
         tokio::spawn(async move {
+            if me.may_dial().await.is_err() {
+                return;
+            }
             let sweeps = async {
                 let mut ticker = tokio::time::interval(me.config.check_every);
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     ticker.tick().await;
+                    if me.dial_refused() {
+                        return;
+                    }
                     me.reap_now().await;
                 }
             };
@@ -7715,6 +7975,9 @@ impl SandboxLinks {
                 let mut warmed = None;
                 loop {
                     ticker.tick().await;
+                    if me.dial_refused() {
+                        return;
+                    }
                     me.warm_as_released(&mut warmed, me.released()).await;
                 }
             };
@@ -11293,6 +11556,14 @@ esac
 
             /// [`World::links_again`], of a hub whose `places` are these.
             fn links_at(&self, config: LinksConfig, places: Arc<crate::places::Places>) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
+                let (links, told) = self.links_waiting(config, places);
+                links.let_dial();
+                (links, told)
+            }
+
+            /// [`World::links_at`], of a hub still starting: not let be
+            /// dialled yet.
+            fn links_waiting(&self, config: LinksConfig, places: Arc<crate::places::Places>) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
                 let old = self.links();
                 let (tx, told) = mpsc::unbounded_channel();
                 let links = SandboxLinks::new(
@@ -12481,7 +12752,7 @@ esac
                 if moved {
                     w.hub.nodes.hub_moved();
                 } else {
-                    w.links().let_go();
+                    w.links().refuse_dial();
                     w.hub.nodes.outbox().drop_node(&link, "dropped");
                 }
                 until("the drop seen", || w.links().live(&thread).is_none()).await;
@@ -13990,6 +14261,74 @@ esac
             assert_eq!(downs(), 1, "its link is said to be down, once");
         }
 
+        /// What a hub's start found to recover stays marked, nothing of it
+        /// reached or said down, until the hub is healthy. Its links refused
+        /// instead (the start failed), the marks are let go and its runner is
+        /// told nothing: every turn stays open for the next hub's start, which
+        /// says the one away is down and reaches the other.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_recovery_refused_before_it_was_let_ends_no_turn_and_lets_its_marks_go() {
+            use pill_proto::wire::{EntryFrame, TurnMark};
+            let mut w = World::start("recovering-refused").await;
+            let (away, away_link) = w.made("Away").await;
+            assert_eq!(w.reaped().await, 1);
+            let (cut, cut_link) = w.made("Cut").await;
+            for (thread, link) in [(&away, &away_link), (&cut, &cut_link)] {
+                let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+                let piece = EntryFrame { thread: thread.clone(), seq: 1, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(begun), ask: None, retract: false };
+                assert!(matches!(w.hub.transcripts.take_from(link, &piece, true), crate::transcripts::Taken::Next));
+                w.hub.transcripts.write(link, piece).await;
+            }
+            w.hub.transcripts.flush().await;
+            let reached = || (lines(&w.here.join("endpoints")).len(), lines(&w.here.join("resumes")).len());
+            let before = reached();
+
+            let (links, mut told) = w.links_waiting(w.links().config.clone(), w.links().places.clone());
+            let prepared = links.prepare_recovering().await;
+            assert_eq!(prepared.found.len(), 2, "the premise: both are to be recovered");
+            let recovering = links.start_recovering(prepared);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!recovering.is_finished(), "it waits for the hub to be healthy");
+            assert!(links.is_recovering(&cut), "marked meanwhile");
+            assert!(told.try_recv().is_err(), "none is said down before");
+
+            links.refuse_dial();
+            tokio::time::timeout(Duration::from_secs(5), recovering).await.expect("at once").unwrap();
+            assert!(!links.is_recovering(&cut), "its mark let go");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(told.try_recv().is_err(), "no turn is ended for a hub that never ran");
+            assert_eq!(reached(), before, "nothing was reached or woken");
+            assert!([&away, &cut].iter().all(|thread| w.hub.transcripts.view(thread).is_some_and(|v| v.turn_open)));
+
+            // The next hub's, let be dialled.
+            let (next, mut told) = w.links_again(w.links().config.clone());
+            next.start_recovering(next.prepare_recovering().await).await.unwrap();
+            assert!(matches!(told.recv().await, Some(Msg::NodeDown { node, .. }) if node == away_link));
+            until("the cut one is reached again", || reached().0 > before.0).await;
+        }
+
+        /// Refused while whoever would reach a sandbox waited for its
+        /// thread's lock (a turn's wake as the hub begins to drain): nothing
+        /// is woken, made or let go once the lock is its.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_wake_refused_while_it_waits_for_its_threads_lock_leaves_its_sandbox_as_it_is() {
+            let mut w = World::start("refused-behind-lock").await;
+            let (thread, link) = w.placed("Build").await;
+            assert_eq!(w.reaped().await, 1);
+            let lock = w.links().hold_for_tests(&thread).await;
+            let (links, to, at) = (w.links().clone(), thread.clone(), w.provider.clone());
+            let waking = tokio::spawn(async move { links.ensure_ready(&to, std::slice::from_ref(&at), EnsureOpts::default()).await });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!waking.is_finished(), "the premise: it waits for the lock");
+            w.links().refuse_dial();
+            drop(lock);
+            assert_eq!(waking.await.unwrap(), Err(DIALLING_REFUSED.to_owned()));
+            let kept = w.links().binding(&thread).expect("never let go for it");
+            assert_eq!((kept.link, kept.state), (link, BindingState::Sleeping));
+            assert!(lines(&w.here.join("resumes")).is_empty());
+            assert_eq!(w.made_so_far(), 1);
+        }
+
         /// A helper's transfer over its parent's link wakes the parent's
         /// sandbox, and pins it: the parent's, never one of its own.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -14489,6 +14828,63 @@ esac
             assert!(w.links().binding(&thread).is_none());
             let (_, _pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
             assert_eq!(w.made_so_far(), 3);
+        }
+
+        /// What a job brought back waits for the hub's start as any dial
+        /// does, holding no lock. Once the hub's links are refused (a drain, a
+        /// stop), one already live still takes it; for one asleep, gone at
+        /// its provider or let go whole it is never answered, as an error
+        /// would fail the job and remove what it brought back, and nothing
+        /// is woken, let go or made.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_waits_for_the_hubs_links_and_is_never_failed_once_they_are_refused() {
+            let mut w = World::start("pull-gate").await;
+            let (asleep, asleep_link) = w.placed("Asleep").await;
+            let (dropped, _) = w.placed("Dropped").await;
+            assert!(w.links().teardown(&dropped, None).await);
+            assert_eq!(w.reaped().await, 1);
+            let pull = |links: &Arc<SandboxLinks>, thread: &ThreadId| {
+                let (links, thread) = (links.clone(), thread.clone());
+                tokio::spawn(async move { links.ensure_connected_or_replaced_for_pull(&thread).await })
+            };
+            let a_while = || tokio::time::sleep(Duration::from_millis(500));
+            async fn free(links: &Arc<SandboxLinks>, thread: &ThreadId) {
+                drop(tokio::time::timeout(Duration::from_secs(5), links.hold_for_tests(thread)).await.expect("it holds no lock while it waits"));
+            }
+            let here = w.here.clone();
+            let woken = || lines(&here.join("resumes")).len();
+
+            // A hub still starting.
+            let (starting, _told) = w.links_waiting(w.links().config.clone(), w.links().places.clone());
+            let waiting = pull(&starting, &asleep);
+            a_while().await;
+            assert!(!waiting.is_finished() && woken() == 0, "nothing is woken before the hub is healthy");
+            free(&starting, &asleep).await;
+            starting.let_dial();
+            let (got, pin) = tokio::time::timeout(Duration::from_secs(20), waiting).await.expect("it goes on once let").unwrap().unwrap();
+            assert_eq!((&got, woken()), (&asleep_link, 1));
+            drop(pin);
+            drop(starting);
+
+            // The one that runs, as it begins to go.
+            let (live, live_link) = w.placed("Live").await;
+            w.links().store.set_state(&asleep, BindingState::Sleeping);
+            let (made, destroyed) = (w.made_so_far(), lines(&w.here.join("destroyed")).len());
+            w.gone_at_provider();
+            w.links().refuse_dial();
+            let (got, pin) = tokio::time::timeout(Duration::from_secs(5), w.links().ensure_connected_or_replaced_for_pull(&live)).await.expect("served at once").unwrap();
+            assert_eq!((&got, pin.owner()), (&live_link, &live), "over the link it has");
+            drop(pin);
+            for thread in [&asleep, &dropped] {
+                let waiting = pull(w.links(), thread);
+                a_while().await;
+                assert!(!waiting.is_finished(), "never answered, so never failed");
+                free(w.links(), thread).await;
+                waiting.abort();
+            }
+            assert_eq!(w.links().binding(&asleep).map(|b| b.link), Some(asleep_link), "kept for the next hub");
+            assert!(w.links().binding(&dropped).is_none());
+            assert_eq!((woken(), w.made_so_far(), lines(&w.here.join("destroyed")).len()), (1, made, destroyed), "nothing woken, made or let go");
         }
 
         /// One made for a pull is held to the limits as a turn's is: with no

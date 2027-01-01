@@ -1234,6 +1234,12 @@ impl Hub {
             clock.clone(),
             way.ids.clone(),
         )?;
+        // Dialled by nothing until the hub is healthy (below): a start that
+        // fails or is cancelled from here on refuses them for good, so
+        // whoever waits to dial one (a turn's wake, their recovery, a
+        // member's wake, a reattached job's transfer) returns having dialled
+        // nothing, and fails no turn for it.
+        let mut links_begun = LinksBegun(Some(sandbox_links.clone()));
         // The hub's own gateway says where it listens as it starts, and
         // again each time it is started: until it does, and once it is gone
         // (another program may hold the port), nothing is sent there, and
@@ -1322,6 +1328,9 @@ impl Hub {
             // idle for long to sleep unreached.
             let recovery = sandbox_links.prepare_recovering().await;
             jobs.sweep().await;
+            // These three wait, each on a task of its own, until the hub is
+            // healthy and lets its links be dialled: none reaches, stops or
+            // makes room with a sandbox for a start that may yet fail.
             tasks.push(sandbox_links.start_recovering(recovery));
             tasks.push(sandbox_links.reaping());
             // After it as well: room for a thread waiting is made by putting an
@@ -2494,6 +2503,18 @@ impl Hub {
         // Ready: only now are nodes let in, and only now does this machine's
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
+        //
+        // The start's gates: nodes (TCP and this machine's) are let in at
+        // `binding`, here; cloud sandboxes' links are dialled only once the
+        // hub is healthy, below (a turn's wake, their recovery and reaper,
+        // a dropped link's redial, a member's wake, a job's transfer all
+        // wait for it, holding no thread's lock), as the `?`s between here
+        // and there can still fail the start. Nothing awaited before
+        // healthy waits on a sandbox link (`jobs.sweep` spawns what it
+        // reattaches; the runner's wakes and `finish_left` run on tasks of
+        // their own), so the wait never holds the start up. Past healthy,
+        // the watchdog's probation of a new release is the one window left
+        // in which a hub that dialled may still be rolled back.
         stages.enter(phase::Phase::Binding { part: "nodes" });
         let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
@@ -2700,10 +2721,14 @@ impl Hub {
         let on_runner = tx.clone();
         let on_downloads = way.downloads.clone();
         let on_screens = way.screens_vnc.clone();
+        let on_links = sandbox_links.clone();
         tasks.push(tokio::spawn(async move {
             if demotion.wait_for(|demoted| *demoted).await.is_err() {
                 return;
             }
+            // No cloud sandbox is dialled from here on: the hub it moved to
+            // runs them now.
+            on_links.refuse_dial();
             // No download link outlives the hub that made it here, nor
             // does a download under way through its relay.
             on_downloads.clear();
@@ -2735,6 +2760,15 @@ impl Hub {
         }));
 
         stages.healthy();
+        // Healthy: the hub that runs here dials its cloud sandboxes' links
+        // from now on; a shadow or a copy a move left never does. A
+        // demotion said before this refused them already, for good.
+        if runs_here {
+            sandbox_links.let_dial();
+        } else {
+            sandbox_links.refuse_dial();
+        }
+        links_begun.0 = None;
         tasks.push(phase::beating());
         begun.0 = None;
         Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, resuming: resuming_ends, fleet, sandbox_links, routines, stale_pause })
@@ -2849,6 +2883,9 @@ impl Hub {
     /// ([`local::LocalNode::detach`]): it takes the end of its lifeline,
     /// when this process is gone, as a restart's and dials the hub again.
     pub async fn drain_with(mut self, within: Duration, mode: DrainMode) -> bool {
+        // Nothing is dialled for a hub on its way out: what waits to be is
+        // taken up by the hub that comes back.
+        self.sandbox_links.refuse_dial();
         // A drain holds the runner up on purpose: no stall is said of it.
         self.runner_watch.stop();
         // First: what a node says its jobs did is written before its
@@ -2993,11 +3030,16 @@ impl Hub {
     /// thread that holds each lets go. Files copied raw before then may lack
     /// what a write-ahead log still holds: wait for them to close first.
     pub async fn stop(mut self) {
+        // No cloud sandbox is dialled from here on: a wake or recovery
+        // waiting to dial one returns at once, failing no turn for it; a
+        // job's transfer over a link still live is served, one that would
+        // need a dial waits (the job's files and receipt kept for the next
+        // hub).
+        self.sandbox_links.refuse_dial();
         // The runner's watch first: a stop holds the runner up on purpose,
         // and that is no stall.
         self.runner_watch.stop();
         self.lets_go();
-        self.sandbox_links.let_go();
         // This machine's node first, while the hub still takes in the end
         // of every turn the stop cuts; one a restart let go of is left
         // running ([`local::LocalNode::stop`]).
@@ -3134,6 +3176,28 @@ impl Drop for GatewayBegun {
         }
     }
 }
+
+/// The sandbox links a hub's start made, until it is healthy: dropped with
+/// them still in it (the start failed, or was cancelled), their dialling is
+/// refused for good ([`sandbox_links::SandboxLinks::refuse_dial`]), so
+/// nothing left waiting on them (the start's tasks are not aborted) dials,
+/// or fails a turn, for a hub that never ran.
+struct LinksBegun(Option<Arc<sandbox_links::SandboxLinks>>);
+
+impl Drop for LinksBegun {
+    fn drop(&mut self) {
+        if let Some(links) = self.0.take() {
+            links.refuse_dial();
+            LINKS_REFUSED_BY_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// How many starts in this process failed or were cancelled after making
+/// their sandbox links, which were refused for it ([`LinksBegun`]): read
+/// by tests alone, as a failed start's links are never handed out.
+#[doc(hidden)]
+pub static LINKS_REFUSED_BY_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The command id `hub.legacy_asks_first` is always sent under. The record
 /// keeps a mark of its own (`Workspace::roles_asks_first_settled`), so it is

@@ -11440,3 +11440,29 @@ async fn a_job_has_a_turn_however_many_threads_people_write_to() {
     let mut conn = m.provs[0].sandboxd.next().await;
     start_turn(&mut conn, &threads[4]).await;
 }
+
+/// Once the hub refuses its links (a drain, a stop, a demotion), a
+/// transfer over a thread's sandbox link already live is still served, as
+/// links already served end as they would: a job finishing as the hub
+/// drains hands its files back on it, never failed for the refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_sandbox_link_still_serves_a_transfer_once_the_hub_refuses_its_links() {
+    let mut s = setup("sandbox-refused-live-transfer", true).await;
+    let thread = thread_in(&mut s, "Handing back");
+    let (links, t, p) = (s.hub.sandbox_links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { links.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let _conn = s.sandboxd.next().await;
+    let link = made.await.unwrap().expect("the thread's sandbox is made and its link welcomed");
+
+    s.hub.sandbox_links.refuse_dial();
+    assert!(!s.hub.sandbox_links.dialling());
+    let (served, pin) = tokio::time::timeout(Duration::from_secs(5), s.hub.sandbox_links.ensure_connected_for_thread(&thread, Some(&link)))
+        .await
+        .expect("served at once")
+        .expect("served over its live link")
+        .expect("the thread runs in a sandbox");
+    assert_eq!(served, link);
+    assert!(s.hub.sandbox_links.has_active_transfer(&thread), "pinned awake for the transfer");
+    drop(pin);
+    assert!(!s.hub.sandbox_links.has_active_transfer(&thread));
+}

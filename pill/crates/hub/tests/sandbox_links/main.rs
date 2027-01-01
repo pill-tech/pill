@@ -9,6 +9,7 @@
 mod common;
 
 mod microvm;
+mod sandbox_dial_gate;
 mod sandbox_links_recovery;
 mod sandbox_s3;
 mod sandbox_sleep_checkpoint;
