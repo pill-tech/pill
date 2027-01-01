@@ -5,18 +5,23 @@
 // two lines is taller than one on one); a row never drawn is guessed at the
 // shortest seen. As rows above the view are drawn or measured, the row read
 // at the view's top is kept where it was, so the list never jumps under the
-// reader.
+// reader. A row holding focus in view is the one kept instead, in a list of any
+// length, and through rows put in, taken out or moved above it too.
 
-import { For, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { For, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { anchorShift, listTopBy, offsetsOf, spanOf, windowAt, windowOf } from "./windowing";
-import { createReflow } from "./spatialTransition";
+import { anchorShift, focusAnchorShift, listTopBy, movedItself, offsetsOf, spanOf, windowAt, windowOf } from "./windowing";
+import type { FocusSeen } from "./windowing";
+import { createReflow, translateYOf } from "./spatialTransition";
 
 export { windowOf };
 
 /** Under this many keys a list is drawn whole: there is nothing to save. */
 export const WINDOW_FROM = 60;
+
+/** How long after Alt+Up or Alt+Down in a list its focused row's own move is taken for the person's (as `keptFocus`). */
+const STEP_FOR_MS = 3000;
 
 const SCROLLS = /(auto|scroll|overlay)/;
 const CLIPS = /(auto|scroll|overlay|hidden|clip)/;
@@ -190,19 +195,30 @@ export function Windowed(props: {
     return changed;
   };
 
-  // The row read at the view's top: which it is, its place in the list, and how far below the list's top it is.
+  /** The row of this list that focus is in, if it is in one. */
+  const focusedRow = (): HTMLElement | null => {
+    let at = list ? document.activeElement : null;
+    while (at && at.parentElement !== list) at = at.parentElement;
+    return at as HTMLElement | null;
+  };
+  /** A row's top on screen where it is laid out, whatever move is still playing on it. */
+  const laidTop = (li: HTMLElement) => li.getBoundingClientRect().top - translateYOf(getComputedStyle(li).transform);
+
+  // The row read at the view's top: which it is, its place in the list, and how far below the list's top it is. A row
+  // holding focus in view is the one read, wherever in the view it is; a list drawn whole keeps no other.
   let anchor: { key: string; index: number; offset: number; scrollTop: number } | null = null;
   const pick = (view: { top: number; bottom: number }) => {
     anchor = null;
     if (!list || !scroller) return;
     const lr = list.getBoundingClientRect();
-    for (const li of drawnRows()) {
+    const focus = focusedRow();
+    for (const li of [...(focus ? [focus] : []), ...(whole() ? [] : drawnRows())]) {
       const r = li.getBoundingClientRect();
       if (r.height <= 0 || r.bottom <= view.top || r.top >= view.bottom) continue;
       const k = keyOf(li);
       const i = k === undefined ? undefined : index().get(k);
       if (k === undefined || i === undefined) continue;
-      anchor = { key: k, index: i, offset: r.top - lr.top, scrollTop: scroller.scrollTop };
+      anchor = { key: k, index: i, offset: laidTop(li) - lr.top, scrollTop: scroller.scrollTop };
       return;
     }
   };
@@ -247,12 +263,18 @@ export function Windowed(props: {
   const measure = () => {
     frame = 0;
     if (!list || whole()) {
-      anchor = null;
-      // A list drawn whole measures nothing of its own: its rows move only when its keys changed (a scroll never).
-      if (list && keysReflowed !== props.keys) {
-        reflow.sample();
-        reflowNow();
+      // A list drawn whole measures nothing of its own: its rows move only when its keys changed (a scroll never). While
+      // it holds focus, the focused row is kept in place as rows above it change height (renamed, read, rewrapped).
+      const focus = list?.getBoundingClientRect().height ? focusedRow() : null;
+      if (!focus || anchor?.key !== keyOf(focus)) anchor = null;
+      if (!list || (!focus && keysReflowed === props.keys)) return;
+      reflow.sample();
+      if (focus) {
+        if (stale) resolve();
+        hold();
+        pick(viewOf());
       }
+      reflowNow();
       return;
     }
     // Rows still moving are put where they are laid out first: what `record` and `hold` read below is true layout. This
@@ -374,11 +396,62 @@ export function Windowed(props: {
     () => props.keys.length,
     () => changed(),
   );
+  // The focused row as it stood before the keys changed, and the keys the page was last drawn with. Read as the change is
+  // worked out, which is before any of it is put in the page; made up for once all of it is, in that same turn: no frame
+  // is drawn in between, and nobody scrolls (where the change waits for something, a scroll meanwhile reads it again:
+  // `onScroll`). Measured down the scroller, not the list: a thread leaving the list above for this one moves the focused
+  // row by what both did, often nothing.
+  let before: FocusSeen | null = null;
+  // When a row here was last moved with the keyboard: where that takes it, the person means to go too.
+  let steppedAt = -Infinity;
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) steppedAt = performance.now();
+  };
+  let keysDrawn: string[] = [];
+  const placeOf = (li: HTMLElement, s: Element) => laidTop(li) - (s === document.scrollingElement ? 0 : s.getBoundingClientRect().top) + s.scrollTop;
+  const seeFocus = () => {
+    before = null;
+    const li = focusedRow();
+    const key = li ? keysDrawn[Number(li.getAttribute("aria-posinset") ?? 0) - 1] : undefined;
+    if (!li || key === undefined) return;
+    if (stale) resolve();
+    if (!scroller) return;
+    const top = laidTop(li);
+    const height = li.getBoundingClientRect().height;
+    // Not laid out (a phone's drawer while a screen is open), neither it nor its scroller says where it stands.
+    if (height <= 0) return;
+    const view = viewOf();
+    before = { key, keys: keysDrawn, offset: placeOf(li, scroller), scrollTop: scroller.scrollTop, inView: top + height > view.top && top < view.bottom };
+    // A scroll from here on is this one: rows it holds still on screen are not then moved as if they had been pushed.
+    if (before.inView && before.scrollTop > 0) reflow.markDirty();
+  };
+  const holdFocus = () => {
+    const was = before;
+    before = null;
+    if (!was || !list || !scroller || peekedAt()) return;
+    const li = drawnRows().find((x) => keyOf(x) === was.key);
+    // Counted from where the scroll was, whatever the browser made of it since: cut to the end of a list that got shorter,
+    // or, its focused row put elsewhere in the page (`moveBefore`) and out of sight there, scrolled to that row (Chrome).
+    // Only a row the person moved with the keyboard is followed so.
+    if (li && li.getBoundingClientRect().height > 0 && !(performance.now() - steppedAt < STEP_FOR_MS && movedItself(was.key, was.keys, props.keys))) {
+      const to = was.scrollTop + focusAnchorShift(was, { keys: props.keys, offset: placeOf(li, scroller) });
+      if (Math.abs(to - scroller.scrollTop) >= 0.5) scroller.scrollTop = to;
+    }
+    // Held from here: the measure to come makes up only for what moves after this.
+    if (was.inView) pick(viewOf());
+  };
+
   // Rows reordered in place (no row gone or come): nothing moves, but where each stands is seen again, so the next
   // settle moves rows from where they are now. A measure in the same frame does it already.
   createEffect(
-    () => props.keys,
     () => {
+      const ks = props.keys;
+      untrack(seeFocus);
+      return ks;
+    },
+    (ks) => {
+      holdFocus();
+      keysDrawn = ks;
       if (reflowFrame || typeof requestAnimationFrame !== "function") return;
       reflowFrame = requestAnimationFrame(() => {
         reflowFrame = 0;
@@ -395,6 +468,8 @@ export function Windowed(props: {
     while (row && row.parentElement !== list) row = row.parentElement;
     const key = row ? keyOf(row) : undefined;
     if (key !== undefined && key !== focused()) setFocused(key);
+    // Held in place from now on: where it stands is seen once the browser has brought it into view.
+    soon();
   };
   const onFocusOut = () => {
     // After the move: focus going to another row comes in again; the window losing focus keeps it where it was.
@@ -403,13 +478,19 @@ export function Windowed(props: {
     });
   };
 
+  const onScroll = () => {
+    if (before) seeFocus();
+    soon();
+  };
+
   const later: Array<() => void> = [];
   const attach = (el: HTMLElement) => {
     list = el;
     el.addEventListener("focusin", onFocusIn);
     el.addEventListener("focusout", onFocusOut);
+    el.addEventListener("keydown", onKeyDown, { capture: true });
     // Scrolls do not bubble; caught on the way down, any scroller's (the page's too) is heard.
-    document.addEventListener("scroll", soon, { capture: true, passive: true });
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     window.addEventListener("resize", changed);
     ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(changed) : null;
     later.push(() => {
@@ -418,7 +499,8 @@ export function Windowed(props: {
       reflow.dispose();
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
-      document.removeEventListener("scroll", soon, { capture: true });
+      el.removeEventListener("keydown", onKeyDown, { capture: true });
+      document.removeEventListener("scroll", onScroll, { capture: true });
       window.removeEventListener("resize", changed);
       ro?.disconnect();
       ro = null;

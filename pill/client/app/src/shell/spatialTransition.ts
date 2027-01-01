@@ -878,8 +878,8 @@ const swiping = (el: Element) => {
  *
  * `anchor`: the list's scroller is found, and heard, from its first commit (the Inbox: a change's first `markDirty`
  * then forces no layout of its own, and a cached list's first clear never bounces). Left out, it is found only once a
- * change is first marked (`markDirty`): a list that never marks one (`<Windowed>`, whose measure runs on its own
- * scrolls) never looks for a scroller nor hears a scroll.
+ * change is first marked (`markDirty`): a list that has marked none (`<Windowed>`, whose measure runs on its own
+ * scrolls, until its keys change under a focused row in view) never looks for a scroller nor hears a scroll.
  */
 export function createReflow(container: () => HTMLElement | null | undefined, opts?: { anchor?: boolean }): Reflow {
   let tops = new Map<string, number>();

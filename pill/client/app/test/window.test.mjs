@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMorePages, openApp } from "./browser.mjs";
 
-const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift, listTopBy } = await load("shell/windowing");
+const { windowOf, windowAt, offsetsOf, rowAt, spanOf, anchorShift, focusAnchorShift, movedItself, listTopBy } = await load("shell/windowing");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { groupThreads, isStuck, isWaiting, jobWaiters, splitSidebarThreads, splitWaiting, splitWorking, threadMark } = await load("shell/grouping");
 const { editRefusal, stopsRefusal } = await load("shell/refusals");
@@ -77,6 +77,45 @@ test("the row read at the top stays put as rows above it are measured, and only 
   assert.equal(anchorShift({ index: 40, offset: 1360, scrollTop: 900 }, { index: 3, offset: 100 }), 0);
   assert.equal(anchorShift({ index: 40, offset: 1360, scrollTop: 900 }, null), 0);
   assert.equal(anchorShift(null, { index: 40, offset: 1360 }), 0);
+});
+
+test("a focused row in view is held as rows above it come, go or jump over it, and never otherwise", () => {
+  const keys = ["a", "b", "c", "d", "e", "f"];
+  const was = { key: "d", keys, offset: 332, scrollTop: 171, inView: true };
+  // A thread from below it jumps to the list's top; a new one comes in there; one above it goes.
+  assert.equal(focusAnchorShift(was, { keys: ["f", "a", "b", "c", "d", "e"], offset: 376 }), 44);
+  assert.equal(focusAnchorShift(was, { keys: ["new", ...keys], offset: 376 }), 44);
+  assert.equal(focusAnchorShift(was, { keys: ["a", "c", "d", "e", "f"], offset: 288 }), -44);
+  // A folded list: one comes in at the top and the last row drawn goes, in the same change.
+  assert.equal(focusAnchorShift(was, { keys: ["new", "a", "b", "c", "d", "e"], offset: 376 }), 44);
+  // Several at once, and rows above it that only changed height.
+  assert.equal(focusAnchorShift(was, { keys: ["f", "e", "a", "b", "c", "d"], offset: 420 }), 88);
+  assert.equal(focusAnchorShift(was, { keys, offset: 352 }), 20);
+  // At the very top, out of view, or under half a pixel: nothing.
+  const up = { keys: ["f", "a", "b", "c", "d", "e"], offset: 376 };
+  assert.equal(focusAnchorShift({ ...was, scrollTop: 0 }, up), 0);
+  assert.equal(focusAnchorShift({ ...was, inView: false }, up), 0);
+  assert.equal(focusAnchorShift(was, { keys: up.keys, offset: 332.4 }), 0);
+  // The focused row itself jumped to the top, or is gone: never followed.
+  assert.equal(focusAnchorShift(was, { keys: ["d", "a", "b", "c", "e", "f"], offset: 200 }), 0);
+  assert.equal(focusAnchorShift(was, { keys: ["a", "b", "c", "e", "f"], offset: 200 }), 0);
+  assert.equal(focusAnchorShift(was, null), 0);
+  assert.equal(focusAnchorShift(null, up), 0);
+});
+
+test("which row moved is read from the two orders: the fewest that can have", () => {
+  const was = ["a", "b", "c", "d", "e"];
+  assert.equal(movedItself("c", was, ["a", "b", "c", "d", "e"]), false);
+  assert.equal(movedItself("c", was, ["e", "a", "b", "c", "d"]), false, "one jumped over it");
+  assert.equal(movedItself("c", was, ["b", "c", "a", "d", "e"]), false, "one above it went below");
+  assert.equal(movedItself("c", was, ["c", "a", "b", "d", "e"]), true, "it jumped to the top");
+  assert.equal(movedItself("c", was, ["a", "b", "d", "e", "c"]), true, "it went to the end");
+  assert.equal(movedItself("c", was, ["c", "new", "a", "b", "d", "e"]), true, "it jumped as another came");
+  // Neighbours swapped say neither: moved by the keyboard, unless it was first and another came over it.
+  assert.equal(movedItself("c", was, ["a", "c", "b", "d", "e"]), true);
+  assert.equal(movedItself("c", was, ["a", "b", "d", "c", "e"]), true);
+  assert.equal(movedItself("a", was, ["b", "a", "c", "d", "e"]), false);
+  assert.equal(movedItself("gone", was, was.slice(1)), true);
 });
 
 test("every height measured again at another width: the window is placed by the row read, not by heights no longer true", () => {
@@ -681,6 +720,157 @@ for (const [width, height] of [
       const rest = await app.run(`(__ws.on = false, __ws.log)`);
       assert.ok(rest.length > 5 && rest.every((v) => v === rest[0]), `at rest: ${J([...new Set(rest)])}`);
       assert.ok(await app.run(`__w.filled(${DISCUSSIONS})`));
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// ------------------------------------------------- the focused row held in place (#99441)
+
+/** In the page: where a row stands on screen, on every frame (`__wf.log`), and whether it and its ring are inside the column. */
+const FOCUS = `window.__wf = {
+  list: () => ${DISCUSSIONS},
+  s: () => __w.scroller(__wf.list()),
+  li: (id) => __wf.list().querySelector('li[data-thread-id="' + id + '"]'),
+  clip: () => { const r = __wf.s().getBoundingClientRect(); return { top: Math.max(0, r.top), bottom: Math.min(innerHeight, r.bottom) }; },
+  // The ring is drawn up to 4 px outside the row's own control.
+  at: (id) => { const li = __wf.li(id); if (!li) return null; const r = li.getBoundingClientRect(), c = __wf.clip(); return { y: r.top, h: r.height, pos: __w.pos(li), inside: r.top - 4 >= c.top && r.bottom + 4 <= c.bottom, out: r.bottom <= c.top || r.top >= c.bottom, top: __wf.s().scrollTop, focused: li.contains(document.activeElement) }; },
+  // Scrolls the column, then puts the focus on the last row wholly in view (or the first), ring and all.
+  focusLast: async (top, first = false) => {
+    document.activeElement?.blur?.();
+    __wf.s().scrollTop = top;
+    await __w.frames(8);
+    const ids = __w.rows(__wf.list()).map((li) => li.dataset.threadId).filter((id) => id && __wf.at(id).inside);
+    const id = ids[first ? 0 : ids.length - 1];
+    if (!id) return null;
+    __wf.li(id).querySelector('.row').focus({ preventScroll: true, focusVisible: true });
+    await __w.frames(8);
+    return { id, ...__wf.at(id) };
+  },
+  log: [], tops: [], on: null,
+  watch: (id) => { __wf.log = []; __wf.tops = []; __wf.on = id; return true; },
+  first: () => __w.rows(__wf.list())[0]?.dataset.threadId,
+  size: () => Number(__w.rows(__wf.list())[0]?.getAttribute('aria-setsize')),
+};
+(function tick() { if (__wf.on) { const a = __wf.at(__wf.on); __wf.log.push(a && Math.round(a.y * 10) / 10); __wf.tops.push(__wf.s().scrollTop); } requestAnimationFrame(tick); })();
+true`;
+
+for (const { name, width, height, coarse, threads } of [
+  { name: "phone", width: 390, height: 844, coarse: true, threads: 45 },
+  { name: "tablet", width: 834, height: 1194, coarse: true, threads: 50 },
+  { name: "desktop", width: 1440, height: 900, coarse: false, threads: 55 },
+  { name: "phone, past sixty", width: 390, height: 844, coarse: true, threads: 80 },
+  { name: "desktop, past sixty", width: 1440, height: 900, coarse: false, threads: 90 },
+]) {
+  test(`the focused row stays where it is as threads come, go and jump to the top above it (${name}, ${width}x${height}, ${threads} threads)`, async (t) => {
+    const app = await openApp({ quiet: true, width, height, signal: t.signal });
+    try {
+      // A project of its own whose discussions never run a turn: only what is done below moves its rows.
+      const madeId = (out) => out.result.output.row.id;
+      const project = madeId(cmd(app.hub, "project.create", { name: "Held in place" }));
+      const setup = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "project" }), "--data", app.hub]).toString()).result.map((r) => r.row).find((p) => p.id === project)?.setup_thread;
+      if (setup) cmd(app.hub, "thread.archive", { thread: setup });
+      let order = [];
+      const create = (title) => {
+        const id = madeId(cmd(app.hub, "thread.create", { project, title, harness: "claude-code" }));
+        order = [id, ...order];
+        return id;
+      };
+      for (let n = 1; n <= threads; n++) create(`Held ${n}`);
+      const top = (id) => {
+        order = [id, ...order.filter((k) => k !== id)];
+        const out = cmd(app.hub, "thread.reorder", { project, order });
+        assert.ok(out.ok !== false, J(out));
+      };
+      if (coarse) {
+        const m = (k, value) => ({ name: k, value });
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await app.send("Emulation.setEmulatedMedia", { features: [m("hover", "none"), m("pointer", "coarse"), m("any-hover", "none"), m("any-pointer", "coarse"), m("prefers-reduced-motion", "no-preference")] });
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/` });
+        await app.until(`typeof __pill !== 'undefined' && !!__pill.nav && matchMedia('(pointer: coarse)').matches && !!document.querySelector('.app.r27')`, 30_000);
+      }
+      await app.run(HELPERS);
+      await app.run(FOCUS);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+      await app.until(OPEN_ALL, 20_000);
+      await loadMorePages(app, "Discussions");
+      await app.until(`__wf.size() === ${threads} && __wf.first() === ${J(order[0])} && __w.filled(__wf.list())`, 20_000);
+      assert.equal(await app.run(`__wf.list().querySelectorAll('[data-spacer]').length > 0`), threads >= 60, "windowed past sixty alone");
+      const room = await app.run(`__wf.s().scrollHeight - __wf.s().clientHeight`);
+      assert.ok(room > 250, `the column scrolls by ${room}`);
+      const mid = Math.round(Math.min(room * 0.5, 600));
+
+      /** The focused row through one change: on every frame, until well after any move has played. */
+      const held = async (what, was, change, done, by) => {
+        await app.run(`__wf.watch(${J(was.id)})`);
+        change();
+        await app.until(done, 10_000);
+        await sleep(600);
+        const now = await app.run(`({ ...__wf.at(${J(was.id)}), log: __wf.log })`);
+        await app.run(`((__wf.on = null), true)`);
+        const off = now.log.filter((y) => y === null || Math.abs(y - was.y) > 1);
+        assert.deepEqual(off, [], `${what}: on no frame is the focused row off ${was.y} (${off.length} of ${now.log.length})`);
+        assert.ok(now.log.length > 5, `${now.log.length} frames seen`);
+        assert.ok(Math.abs(now.y - was.y) <= 1 && now.inside, `${what}: in place, its ring inside the column: ${J({ ...now, log: 0 })}`);
+        assert.ok(now.focused, `${what}: still focused`);
+        assert.ok(Math.abs(now.top - was.top - by) <= 1, `${what}: scrolled by ${by}: ${was.top} -> ${now.top}`);
+        return { ...was, ...now };
+      };
+      let was = await app.run(`__wf.focusLast(${mid})`);
+      assert.ok(was?.focused && was.inside && was.top > 0, `the last row in view, focused: ${J(was)}`);
+      const below = order[order.length - 2];
+      assert.ok(order.indexOf(was.id) < order.length - 3, "rows left below it");
+      was = await held("a thread below jumps to the top", was, () => top(below), `__wf.at(${J(was.id)}).pos === ${was.pos + 1}`, was.h);
+      was = await held("a new thread comes in at the top", was, () => create("Come in"), `__wf.size() === ${threads + 1} && __wf.at(${J(was.id)}).pos === ${was.pos + 1}`, was.h);
+      const above = order[1];
+      was = await held("a thread above is settled", was, () => (cmd(app.hub, "thread.archive", { thread: above }), (order = order.filter((k) => k !== above))), `__wf.size() === ${threads}`, -was.h);
+
+      /** A change the scroll is left alone through. */
+      const left = async (what, change, done) => {
+        const from = await app.run(`(__wf.watch(${J(was.id)}), __wf.s().scrollTop)`);
+        change();
+        await app.until(done, 10_000);
+        await sleep(400);
+        const tops = await app.run(`((__wf.on = null), __wf.tops)`);
+        assert.ok(tops.length > 5, `${tops.length} frames seen`);
+        assert.deepEqual(tops.filter((to) => Math.abs(to - from) > 1), [], `${what}: on every frame the scroll is left at ${from}`);
+      };
+      // The focused row jumping to the top itself is not followed (Chrome would scroll to it).
+      await left("the focused row jumps", () => top(was.id), `__wf.at(${J(was.id)}).pos === 1`);
+      // Scrolled out of view, it is not pulled back into it, nor is the reader moved on its account.
+      was = await app.run(`__wf.focusLast(${Math.round(mid / 4) + 1}, true)`);
+      assert.ok(was?.focused, J(was));
+      await app.run(`(__wf.s().scrollTop = __wf.s().scrollHeight, __w.frames(8))`);
+      assert.ok(await app.run(`__wf.at(${J(was.id)}).out`), "scrolled out of view");
+      const next = order[order.length - 1];
+      await left("the focused row out of view", () => top(next), `__wf.size() === ${threads} && __wf.at(${J(was.id)}).pos === ${order.indexOf(was.id) + 2}`);
+      const gone = await app.run(`__wf.at(${J(was.id)})`);
+      assert.ok(gone.out && gone.focused, `still out of view, still focused: ${J(gone)}`);
+      // Nor is it gone to as it jumps itself from out of view.
+      await left("the focused row jumps from out of view", () => top(was.id), `__wf.at(${J(was.id)}).pos === 1`);
+      // Moved with the keyboard past the edge of the view, it is followed wherever Chrome follows it (a focused row put
+      // elsewhere in the page): up in any list, down in a windowed one. Down in a list drawn whole it is the row under it
+      // that is put over it, so nothing scrolls, and the hold leaves that as it is.
+      for (const [key, by] of threads >= 60 ? [["ArrowUp", -1], ["ArrowDown", 1]] : [["ArrowUp", -1]]) {
+        was = await app.run(`__wf.focusLast(${mid}, ${by < 0})`);
+        assert.ok(was?.focused && was.pos > 4, J(was));
+        for (let n = 1; n <= 3; n++) {
+          await app.run(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${J(key)}, altKey: true, bubbles: true, cancelable: true })), true)`);
+          await app.until(`__wf.at(${J(was.id)}).pos === ${was.pos + n * by}`, 10_000);
+          await sleep(300);
+          const at = await app.run(`__wf.at(${J(was.id)})`);
+          assert.ok(at.focused && !at.out, `${key} ${n}, in sight: ${J(at)}`);
+        }
+        order = order.filter((k) => k !== was.id);
+        order.splice(was.pos - 1 + 3 * by, 0, was.id);
+      }
+      // At the column's very top, it stays there.
+      was = await app.run(`__wf.focusLast(0)`);
+      assert.ok(was?.focused && was.top === 0, J(was));
+      const last = order[order.length - 1];
+      await left("at the very top", () => top(last), `__wf.first() === ${J(last)}`);
+      assert.equal(await app.run(`__wf.s().scrollTop`), 0);
     } finally {
       await app.close();
     }

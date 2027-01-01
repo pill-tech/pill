@@ -87,3 +87,74 @@ export function anchorShift(was: { index: number; offset: number; scrollTop: num
   const d = now.offset - was.offset;
   return Math.abs(d) < 0.5 ? 0 : d;
 }
+
+/** The row holding focus as it stood just before the list changed. */
+export interface FocusSeen {
+  key: string;
+  /** The whole list's order then. */
+  keys: readonly string[];
+  /** How far down what its scroller holds it was: the same wherever that is scrolled to. */
+  offset: number;
+  scrollTop: number;
+  /** Whether any of it was in view. */
+  inView: boolean;
+}
+
+/** The length of the longest rising run to be picked out of `xs`, in order: how many rows can be said to have stayed. */
+function longestRising(xs: readonly number[]): number {
+  const ends: number[] = [];
+  for (const x of xs) {
+    let lo = 0;
+    let hi = ends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ends[mid]! < x) lo = mid + 1;
+      else hi = mid;
+    }
+    ends[lo] = x;
+  }
+  return ends.length;
+}
+
+/**
+ * Whether `key` is what moved between two orders of a list, rather than the rows around it: the fewest rows that can
+ * have moved to make the one from the other say so. Rows gone or new say nothing. Two neighbours that swapped say
+ * neither, and it is then taken to have moved (a row moved one place with the keyboard), but for the list's first row
+ * with another put over it: that is a row come to the top.
+ */
+export function movedItself(key: string, was: readonly string[], now: readonly string[]): boolean {
+  if (was === now) return false;
+  const at = new Map<string, number>();
+  was.forEach((k, i) => at.set(k, i));
+  const from = at.get(key);
+  if (from === undefined) return true;
+  const order: number[] = [];
+  for (const k of now) {
+    const i = at.get(k);
+    if (i !== undefined) order.push(i);
+  }
+  const to = order.indexOf(from);
+  if (to < 0) return true;
+  const before = order.slice(0, to);
+  const after = order.slice(to + 1);
+  const passed = before.some((i) => i > from);
+  const passing = after.some((i) => i < from);
+  if (!passed && !passing) return false;
+  const stayed = longestRising(before.filter((i) => i < from)) + 1 + longestRising(after.filter((i) => i > from));
+  const without = longestRising([...before, ...after]);
+  if (stayed !== without) return stayed < without;
+  return passing || before.length !== 1;
+}
+
+/**
+ * How far to scroll so a focused row in view stays where it is on screen when rows are put in, taken out or moved above
+ * it: how far it was pushed. Nothing when it was out of view (never pulled back into it), when it moved itself (never
+ * followed), when it is gone, when the scroller was at its very top (read from its start, it stays at its start), or for
+ * a push under half a pixel.
+ */
+export function focusAnchorShift(was: FocusSeen | null, now: { keys: readonly string[]; offset: number } | null): number {
+  if (!was || !now || !was.inView || was.scrollTop <= 0) return 0;
+  const d = now.offset - was.offset;
+  if (Math.abs(d) < 0.5 || movedItself(was.key, was.keys, now.keys)) return 0;
+  return d;
+}
