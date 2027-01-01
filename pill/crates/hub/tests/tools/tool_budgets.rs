@@ -1607,7 +1607,10 @@ mod ceilings {
     // or writer has it, so neither moves.
     // `decision_record` says Pill itself tells the threads it finds a decision
     // bears on, so none messages those (itm_01MARBYV4BCM2XE05W31M5MYF4):
-    // deferred, never core. 240_500 -> 241_000.
+    // 119 B, deferred, never core. Measured over main `2063c98120`: worker
+    // 240_580 B, writer 247_429 B, Hive 564_426 B, home 557_355 B, owner
+    // 632_618 B. Only the worker's is over, so to the next 500 B:
+    // 240_500 -> 241_000.
     pub const WORKER_BYTES: usize = 241_000;
     pub const WRITER_TOOLS: usize = 244;
     pub const WRITER_BYTES: usize = 247_500;
