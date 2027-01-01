@@ -407,7 +407,8 @@ pub struct Threads {
     /// (`StartTurn::turn_rules`): a steer that starts the next turn itself,
     /// after the last one ended, says them too.
     turn_rules: Mutex<HashMap<ThreadId, Vec<String>>>,
-    /// The frames of the hub's own held steers, by thread and message: each
+    /// The frames of the hub's own held steers, and of those sent only for a
+    /// running turn ([`Threads::only_running`]), by thread and message: each
     /// is answered once its message is given or has missed its turn.
     deferred: Mutex<HashMap<(ThreadId, String), String>>,
     /// Threads a message is being given to, how many at once, and when the
@@ -2364,6 +2365,11 @@ async fn steer_marked(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, fr
     // for the turn it was asked in (B112). It never begins a turn, is never
     // kept for the next one, and goes into the list only once it arrives.
     let only_running = turn_only(&row.thread, &message);
+    // Sent only for a running turn before, and its frame waits still: it
+    // stays so, whatever this send of it says (the hub marks one it sends
+    // again by what it knows then). Taken as any other, it would be held
+    // twice, and its frame answered done for a message no turn took.
+    let only_running_frame = only_running_frame || node.threads.only_running(&row.thread, &message);
     // Sent again while the engine's verdict on it is still awaited
     // ([`watch_steer`]): given already, never twice. Its frame is answered
     // with that verdict, settled under this lock ([`settle_verdict`]).
@@ -7150,16 +7156,18 @@ mod held_across_a_move {
     /// chat is being left, another waits ahead): held with its frame
     /// unanswered, sent again too. The turn over, however, it is handed back
     /// on that frame, for the hub to answer on its line: never kept for a
-    /// next turn, nor put back after a restart. One the hub did not mark is
-    /// answered as held, and stays.
+    /// next turn, nor put back after a restart. One written in the app is
+    /// too, though the hub sends it again unmarked while it is held (the
+    /// node back, its turn known to run): still held once, its frame waiting.
+    /// One the hub did not mark is answered as held, and stays.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_sent_only_for_a_running_turn_is_handed_back_from_what_is_held() {
         let place = Place::new("held-only-running");
         let node = place.node().await;
-        for marked in [true, false] {
+        for (marked, via) in [(true, Some("imessage")), (true, None), (false, Some("imessage"))] {
             for why in ["stopping", "leaving", "behind"] {
-                let what = format!("{why}, marked: {marked}");
-                let frame = format!("frame-{why}-{marked}");
+                let what = format!("{why}, marked: {marked}, via: {via:?}");
+                let frame = format!("frame-{why}-{marked}-{}", via.is_some());
                 let (row, mut told) = steered_as_it_runs(&place, &node, why, &frame).await;
                 let thread = &row.thread;
                 let ahead: &[&'static str] = if why == "behind" { &["A"] } else { &[] };
@@ -7169,7 +7177,7 @@ mod held_across_a_move {
                     "leaving" => guard = Some(leaving(&node, thread).await),
                     _ => hold(&node, thread, members("A", None)).await,
                 }
-                let message = members("S", Some("imessage"));
+                let message = members("S", via);
                 node.store().add_message(thread, &message).unwrap();
                 let waits = if marked { Steered::Deferred } else { Steered::Done };
                 assert_eq!(steer(&node, &row, message.clone(), Some(&frame), marked).await.unwrap(), waits, "{what}");
@@ -7181,8 +7189,13 @@ mod held_across_a_move {
                 }
                 assert_eq!(listed, !marked, "{what}: in the thread's list only once it stays");
                 if marked {
-                    assert_eq!(steer(&node, &row, message, Some(&frame), true).await.unwrap(), Steered::Deferred, "{what}: sent again");
+                    // A line's is marked each time it is sent; any other as
+                    // the hub knows its turn then.
+                    assert_eq!(steer(&node, &row, message.clone(), Some(&frame), via.is_some()).await.unwrap(), Steered::Deferred, "{what}: sent again");
                     assert_eq!(held(&node, thread).await, with(&["S"]), "{what}: held once");
+                    while let Ok(note) = told.try_recv() {
+                        assert!(!matches!(note, Note::Steered { .. }), "{what}: sent again, still not in the thread's list");
+                    }
                 }
                 assert_eq!(node.store().done(&frame).unwrap(), None, "{what}: nothing said of it yet");
 
@@ -7196,13 +7209,42 @@ mod held_across_a_move {
                 let put_back = || node.store().steers_to_put_back(thread).unwrap().into_iter().any(|(message, _)| message.id == "S");
                 if marked {
                     assert!(matches!(node.store().done(&frame).unwrap(), Some((false, Some(_)))), "{what}: handed back");
+                    assert!(!node.threads.has_deferred(thread, "S"), "{what}: no frame of it waits on");
                     assert_eq!(held(&node, thread).await, with(&[]), "{what}: what was not marked stays");
+                    assert_eq!(steer(&node, &row, message, Some(&frame), false).await.unwrap(), Steered::Answered, "{what}: handed back once");
+                    assert_eq!(held(&node, thread).await, with(&[]), "{what}: never held beside the hub's copy");
                 } else {
                     assert_eq!(held(&node, thread).await, with(&["S"]), "{what}");
                 }
                 assert_eq!(put_back(), !marked, "{what}: after a restart");
             }
         }
+        node.engine.shutdown().await;
+    }
+
+    /// A message sent only for a running turn, the engine's word on it still
+    /// to come, sent again unmarked: given already, it is neither given again
+    /// nor held, and its frame waits on that word. Refused, it is handed back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_only_for_a_running_turn_sent_again_unmarked_waits_on_the_engines_word() {
+        let place = Place::new("watched-only-running");
+        let node = place.node().await;
+        let (row, _told) = steered_as_it_runs(&place, &node, "watched", "frame-w").await;
+        let thread = &row.thread;
+        let message = members("W", None);
+        node.store().add_message(thread, &message).unwrap();
+        node.threads.begin_steer_watch(thread, &message, "cmd-1");
+        node.threads.defer(thread, "W", "frame-w");
+        // Were it taken as any other, it would be held behind the stop.
+        node.threads.set_stopping(thread, true);
+        assert_eq!(steer(&node, &row, message.clone(), Some("frame-w"), false).await.unwrap(), Steered::Deferred);
+        assert!(held(&node, thread).await.is_empty(), "never held beside the one given");
+        assert_eq!(node.store().done("frame-w").unwrap(), None, "nothing said of it yet");
+        node.threads.set_stopping(thread, false);
+        let watch = SteerWatch { hold_again: false, listed: true, past_action: false };
+        assert!(settle_verdict(&node, thread, &message, "cmd-1", watch, Verdict::Refused("the turn ended".into())).await.is_none(), "answered on its frame");
+        assert!(matches!(node.store().done("frame-w").unwrap(), Some((false, Some(_)))), "handed back");
+        assert!(held(&node, thread).await.is_empty());
         node.engine.shutdown().await;
     }
 
