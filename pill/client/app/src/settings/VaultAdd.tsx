@@ -20,7 +20,7 @@ import { toast } from "../kit/Toast";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { vaultChip } from "../thread/composerModel";
-import { noLine, lineUp, refreshVault, vaultEntries } from "./vaultParts";
+import { agentMade, noLine, lineUp, refreshVault, vaultEntries } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { replaceLead, saveRefused } from "./vaultRefusal";
 import { FieldWhy } from "./vaultForm";
@@ -78,6 +78,11 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
   const [replacing, setReplacing] = createSignal("");
   /** The entry kept under `n`, as the vault was last read. */
   const keptAs = (n: string) => vaultEntries()?.find((e) => e.name === n);
+  /** Whether the version kept under `n` stays as an earlier one: one an agent made, never a synced one. */
+  const keepsEarlier = (n: string) => {
+    const e = keptAs(n);
+    return !!e && agentMade(e) && !e.source_id;
+  };
   let fields: TypedSecretHandle | undefined;
   // The kind picked in the sheet (`pick`), until it closes.
   const [picked, setPicked] = createSignal<SecretKind | null>(null);
@@ -264,7 +269,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       <Confirm
         open={!!replacing()}
         title={t("settings.vaultAdd.replace", { replacing: replacing() })}
-        lead={replaceLead(kindNow(), keptAs(replacing()))}
+        lead={replaceLead(kindNow(), keptAs(replacing()), keepsEarlier(replacing()))}
         ok={t("settings.desktopIntegrationSection.replace")}
         safe={t("settings.vaultAdd.keep")}
         danger

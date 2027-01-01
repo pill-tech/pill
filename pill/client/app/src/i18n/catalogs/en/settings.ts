@@ -2276,8 +2276,9 @@ export const settings = english("settings", {
   "vaultAdd.attachesComposer": "Attaches to composer",
   "vaultAdd.replace": "Replace {replacing}?",
   "vaultAdd.valueKeptUnderNameGoes": "The value kept under this name goes. Nothing can bring it back.",
-  "vaultAdd.loginKeptUnderNameGoes": "The login kept under this name goes, except any notes and one-time code. Nothing can bring it back.",
-  "vaultAdd.cardKeptUnderNameGoes": "The card kept under this name goes, except any billing details and notes. Nothing can bring it back.",
+  "vaultAdd.loginKeptUnderNameGoes": "The login kept under this name goes for good. Any notes and one-time code stay.",
+  "vaultAdd.cardKeptUnderNameGoes": "The card kept under this name goes for good. Any billing details and notes stay.",
+  "vaultAdd.valueKeptUnderNameMoves": "The value kept under this name moves to Version history.",
   "vaultAdd.keep": "Keep it",
   "vaultAdd.savedVault2": "{label} saved to vault",
 

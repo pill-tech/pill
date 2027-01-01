@@ -2159,7 +2159,7 @@ export const settings: Translated<typeof en> = {
   "vaultEntry.saved": "{entryTitle}已保存",
   "vaultEntry.notSentEnterAgain": "未发送，请重新输入。",
   "vaultEntry.keptUnread": "Pill 无法读取此处保存的内容，因此未作任何更改。请将其删除，然后重新添加。",
-  "vaultEntry.keptUnreadSynced": "Pill 无法读取此处保存的内容，因此未作任何更改。请在{name}中更改它，然后同步。",
+  "vaultEntry.keptUnreadSynced": "Pill 无法读取此处保存的内容，因此未作任何更改。请在{name}中更改，然后同步。",
   "vaultEntry.editLogin": "编辑登录项",
   "vaultEntry.savedToo": "也会保存到{name}",
   "vaultEntry.username": "用户名",
@@ -2279,6 +2279,7 @@ export const settings: Translated<typeof en> = {
   "vaultAdd.valueKeptUnderNameGoes": "将删除此名称下保存的值，且无法恢复。",
   "vaultAdd.loginKeptUnderNameGoes": "将删除此名称下保存的登录项，且无法恢复。其中的备注和一次性验证码会保留。",
   "vaultAdd.cardKeptUnderNameGoes": "将删除此名称下保存的银行卡，且无法恢复。其中的账单信息和备注会保留。",
+  "vaultAdd.valueKeptUnderNameMoves": "此名称下保存的值将移至版本历史。",
   "vaultAdd.keep": "保留",
   "vaultAdd.savedVault2": "{label}已保存到保险库",
 
