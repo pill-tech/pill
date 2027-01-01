@@ -175,10 +175,11 @@ test("another member's device neither dismisses a new device's notice nor holds 
 const replaced = (id, created_rev, more = {}) => ({ from: { kind: "hub" }, key: `device-key:${id}:k1:1800000000000:00ff`, created_rev, ...more });
 
 test("the notice of a replaced key names its device, and is no new device's", async () => {
-  const { heldNoticeDevice, newDeviceOf } = await load("asks/newDevice");
+  const { heldNoticeDevice, isKeyReplaced, newDeviceOf } = await load("asks/newDevice");
   assert.equal(heldNoticeDevice(replaced("dev_b", 50)), "dev_b");
   assert.equal(newDeviceOf(replaced("dev_b", 50)), null, "so it draws no card, and offers no sign-out");
   assert.equal(heldNoticeDevice(about("dev_b")), "dev_b");
+  assert.deepEqual([replaced("dev_b", 50), about("dev_b"), null].map(isKeyReplaced), [true, false, false]);
   for (const none of [null, replaced("dev_b", 50, { from: { kind: "thread", thread: "thr_1" } }), { from: { kind: "hub" }, key: "device-key:" }, { from: { kind: "hub" }, key: "vault-password:on:1:1" }]) assert.equal(heldNoticeDevice(none), null);
 });
 
@@ -188,13 +189,13 @@ test("the notice of a replaced key is dismissed on another device paired by then
   const all = [tablet, laptop, phone];
   assert.equal(block(replaced("dev_b", 50), "dev_a", all, "mem_sam"), null);
   assert.equal(block(replaced("dev_a", 50), "dev_b", all, "mem_sam"), null, "a later one too, paired before the notice");
-  assert.equal(block(replaced("dev_a", 50), "dev_a", all, "mem_sam"), "earlier-device", "itself, though the oldest");
-  assert.equal(block(replaced("dev_b", 50), "dev_c", all, "mem_sam"), "earlier-device", "one paired since");
+  assert.equal(block(replaced("dev_a", 50), "dev_a", all, "mem_sam"), "another-device", "itself, though the oldest");
+  assert.equal(block(replaced("dev_b", 50), "dev_c", all, "mem_sam"), "another-device", "one paired since");
   assert.equal(block(replaced("dev_b", 60), "dev_c", all, "mem_sam"), null, "one there by then");
   const out = [device("dev_a", 10, { revoked: true }), phone, tablet];
   for (const by of ["dev_b", "dev_c"]) assert.equal(block(replaced("dev_b", 50), by, out, "mem_sam"), null, "never stuck");
   const gone = [laptop, device("dev_b", 20, { revoked: true }), tablet];
-  assert.equal(block(replaced("dev_b", 50), "dev_c", gone, "mem_sam"), "earlier-device", "signed out since");
+  assert.equal(block(replaced("dev_b", 50), "dev_c", gone, "mem_sam"), "another-device", "signed out since");
   assert.equal(block(replaced("dev_b", 50), "dev_r", [...all, device("dev_r", 5, { member: "mem_reviewer" })], "mem_reviewer"), "other-member");
   // What is not known here yet: the hub says.
   assert.equal(block(replaced("dev_b", undefined), "dev_b", all, "mem_sam"), null);
@@ -206,12 +207,12 @@ test("a device let in by the one whose key was replaced dismisses its notice onl
   const [laptop, phone] = [device("dev_a", 10), device("dev_b", 20)];
   const second = device("dev_c", 30, { paired_by: "dev_b", revoked: true });
   const third = device("dev_d", 40, { paired_by: "dev_c" });
-  assert.equal(block(replaced("dev_b", 50), "dev_d", [laptop, phone, second, third], "mem_sam"), "earlier-device", "through one signed out since");
+  assert.equal(block(replaced("dev_b", 50), "dev_d", [laptop, phone, second, third], "mem_sam"), "another-device", "through one signed out since");
   assert.equal(block(replaced("dev_b", 50), "dev_a", [laptop, phone, second, third], "mem_sam"), null);
   assert.equal(block(replaced("dev_a", 50), "dev_d", [laptop, phone, second, third], "mem_sam"), null, "another's");
   const alone = [phone, second, third];
   assert.equal(block(replaced("dev_b", 50), "dev_d", alone, "mem_sam"), null);
-  assert.equal(block(replaced("dev_b", 50), "dev_b", alone, "mem_sam"), "earlier-device", "and never it itself");
+  assert.equal(block(replaced("dev_b", 50), "dev_b", alone, "mem_sam"), "another-device", "and never it itself");
   // A new device's notice is as it was: the one that let it in was there before it.
   assert.equal(block(about("dev_d"), "dev_b", [laptop, phone, second, third], "mem_sam"), null);
   const loop = [device("dev_a", 10), device("dev_b", 20, { paired_by: "dev_c" }), device("dev_c", 30, { paired_by: "dev_b" })];
@@ -219,12 +220,13 @@ test("a device let in by the one whose key was replaced dismisses its notice onl
 });
 
 test("why there is no Dismiss is said as it is, in every language", async () => {
-  assert.match(read("asks/SignOutNewDevice.tsx"), /block === "other-member" \? t\("inbox\.notice\.otherMember"\) : t\("inbox\.notice\.earlierDevice"\)/);
+  assert.match(read("asks/SignOutNewDevice.tsx"), /if \(block === "other-member"\) return t\("inbox\.notice\.otherMember"\);\s*return block === "another-device" \? t\("inbox\.notice\.anotherDevice"\) : t\("inbox\.notice\.earlierDevice"\);/);
   assert.match(read("asks/NewDeviceCard.tsx"), /<Show when=\{props\.block\}>[\s\S]*?<p class="ndv-note ndv-kept">[\s\S]*?\{dismissBlockWords\(why\(\)\)\}/);
   for (const screen of ["NoticeView", "NoticeDetailSheet"]) assert.match(read(`asks/${screen}.tsx`), /<NewDeviceNote notice=\{\w\(\)\} device=\{newDevice\(\)\} block=\{kept\(\)\} past=\{past\(\)\} \/>/, screen);
   for (const lang of ["en", "zh-CN", "zh-TW"]) {
     const said = (key) => read(`i18n/catalogs/${lang}/inbox.ts`).match(new RegExp(`"notice\\.${key}": "([^"]+)"`))?.[1];
-    assert.ok(said("otherMember") && said("otherMember") !== said("earlierDevice"), lang);
+    const words = ["otherMember", "earlierDevice", "anotherDevice"].map(said);
+    assert.ok(words.every(Boolean) && new Set(words).size === 3, lang);
   }
 });
 
@@ -249,7 +251,8 @@ test("both of a notice's screens offer the sign-out, and only while it is active
 test("a dismissal the hub refuses is not blamed on the connection", () => {
   const dismiss = read("asks/noticeDismiss.ts");
   assert.match(dismiss, /res\.rejected\?\.why === "not_allowed"\) refused = id;/);
-  assert.match(dismiss, /sameMember\(of, status\(\)\?\.member\) \? t\("inbox\.notice\.earlierDevice"\) : t\("inbox\.notice\.otherMember"\)/);
-  assert.match(dismiss, /const device = heldNoticeDevice\(the\(\)\.row\("notice", id\)\);/);
+  assert.match(dismiss, /if \(!sameMember\(of, status\(\)\?\.member\)\) return t\("inbox\.notice\.otherMember"\);/);
+  assert.match(dismiss, /return isKeyReplaced\(notice\) \? t\("inbox\.notice\.anotherDevice"\) : t\("inbox\.notice\.earlierDevice"\);/);
+  assert.match(dismiss, /const notice = the\(\)\.row\("notice", id\);\s*const device = heldNoticeDevice\(notice\);/);
   assert.match(dismiss, /if \(refused\) toast\(\{ text: NOTICE_REFUSED\(refused\),/);
 });

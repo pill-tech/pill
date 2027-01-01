@@ -12,7 +12,7 @@ import type { ToastAction, ToastDetailItem } from "../kit/Toast";
 import { TOAST_ACTION_MS } from "../kit/say";
 import { currentToast, dropToast } from "./focusQueue";
 import { noticeSheetParts } from "./mobileInbox";
-import { heldNoticeDevice, sameMember } from "./newDevice";
+import { heldNoticeDevice, isKeyReplaced, sameMember } from "./newDevice";
 import { forgetNotice } from "./noticeRow";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
@@ -79,9 +79,11 @@ export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed")
  * another member's device, or from that device, or from one not to be trusted with it while one that is, is signed in.
  */
 export const NOTICE_REFUSED = (id: string): string => {
-  const device = heldNoticeDevice(the().row("notice", id));
+  const notice = the().row("notice", id);
+  const device = heldNoticeDevice(notice);
   const of = device ? the().row("device", device)?.member : null;
-  return sameMember(of, status()?.member) ? t("inbox.notice.earlierDevice") : t("inbox.notice.otherMember");
+  if (!sameMember(of, status()?.member)) return t("inbox.notice.otherMember");
+  return isKeyReplaced(notice) ? t("inbox.notice.anotherDevice") : t("inbox.notice.earlierDevice");
 };
 
 /** The notices' card in the kit's stack: dismissals in a row change it in place. */
