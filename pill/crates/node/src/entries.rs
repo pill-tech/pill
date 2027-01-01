@@ -265,6 +265,13 @@ pub struct MergeState {
     /// turn the node began by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<TurnId>,
+    /// The record's turn last said ended by its name: never ended twice
+    /// ([`Merge::turn_now`]), nor the name of a turn still to begin for a
+    /// message the list shows only after it. Kept across a restart of the
+    /// node, which may come between that end and the message. Left out until
+    /// a named turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_turn: Option<TurnId>,
     /// The harness whose session last said a compaction itself (a
     /// `compacted` event in the journal: Claude Code, Codex): while the
     /// thread's session is that harness's, a fall in the context in use is
@@ -1742,9 +1749,6 @@ pub struct Merge {
     /// The steers the agent said it took (`steered`), and where in the
     /// journal, the oldest first ([`Merge::next_start_of`]).
     taken_steers: std::collections::VecDeque<(String, u64)>,
-    /// The record's turn last said ended by its name: never ended twice
-    /// ([`Merge::turn_now`]).
-    ended_turn: Option<TurnId>,
     /// The messages of the last turn to end that had any, but for one asked
     /// for since in no turn of the record's, or let go of: what says a turn
     /// that named none is over for its message ([`Merge::turn_now`]).
@@ -1794,7 +1798,6 @@ impl Merge {
             run_grant: None,
             last_end: None,
             taken_steers: std::collections::VecDeque::new(),
-            ended_turn: None,
             ended_messages: Vec::new(),
             ended_for_good: false,
             overtaken: Vec::new(),
@@ -2209,7 +2212,7 @@ impl Merge {
             if starts_a_turn {
                 // Shown only once its turn is over, and not asked for since:
                 // no turn to begin has that one's name.
-                let over = self.ended_turn.is_some() && self.ended_turn >= turn_id && !self.st.yet_to_begin.contains(&entry.id);
+                let over = self.st.ended_turn.is_some() && self.st.ended_turn >= turn_id && !self.st.yet_to_begin.contains(&entry.id);
                 self.waits_for(&entry.id, turn_id.filter(|_| !over));
             }
             self.st.waiting_member |= by_member;
@@ -2790,7 +2793,7 @@ impl Merge {
         }
         let turn_id = self.st.turn_id.take();
         if let Some(ended) = &turn_id {
-            self.ended_turn = turn_id.clone();
+            self.st.ended_turn = Some(ended.clone());
             // No turn of the record's older than one over is still to end.
             self.overtaken.retain(|(_, overtaken)| overtaken > ended);
         }
@@ -3110,14 +3113,14 @@ impl Merge {
         let over = match was {
             None => self.ended_messages.iter().any(|ended| ended == message),
             // Asked for in the very turn it had: only that one's end is its.
-            Some(was) => *was != now && self.ended_turn.as_ref().is_some_and(|ended| ended >= was),
-        } || self.ended_turn.as_ref() == Some(&now);
+            Some(was) => *was != now && self.st.ended_turn.as_ref().is_some_and(|ended| ended >= was),
+        } || self.st.ended_turn.as_ref() == Some(&now);
         if !over && self.name_of(message).is_some() {
             self.waits_for(message, Some(now));
             return false;
         }
         self.drop_waiting(message);
-        self.ended_turn.as_ref() != Some(&now)
+        self.st.ended_turn.as_ref() != Some(&now)
     }
 
     /// The record's turn `turn_id` that `message` was to begin was let go
@@ -6281,7 +6284,7 @@ mod tests {
     #[test]
     fn a_queued_message_listed_late_never_takes_the_name_of_a_turn_that_ended() {
         let [second, third] = record_turns();
-        for (starts, first_listed) in [(true, "in its turn"), (true, "after it"), (true, "in the next"), (false, "after it"), (false, "in the next")] {
+        for (starts, first_listed) in [(true, "in its turn"), (true, "after it"), (false, "after it")] {
             let what = format!("its session starts: {starts}, the first listed: {first_listed}");
             let (mut merge, who, _) = two_queued(&second, &third);
             if starts {
@@ -6299,19 +6302,92 @@ mod tests {
             assert_eq!(names_waiting(&merge), (Some(&third), Some("m3")), "{what}");
             assert!(merge.state().waiting_before.is_empty(), "{what}: the ended turn's name is no one's");
             session(&mut merge, &who);
-            if first_listed == "in the next" {
-                lists(&mut merge, &who, "m2");
+            assert_eq!(merge.state().turn_id.as_ref(), Some(&third), "{what}");
+            lists(&mut merge, &who, "m3");
+            let (answered, marks) = ended(&mut merge, &who);
+            assert!(answered.contains(&"m3".to_owned()), "{what}");
+            assert_eq!(marks, both_of(&third), "{what}");
+            nothing_waits(&merge, &what);
+        }
+    }
+
+    /// The first listed only in the second's turn is that turn's to answer,
+    /// and the turn ends by its own name without the second's message, which
+    /// the list shows later: the turn after answers that one.
+    ///
+    /// Shown while the second's turn is open, which has the first's to begin
+    /// it, the second's waits by that same name, so the turn after is marked
+    /// with it once more. Shown once that turn is over, it waits by none.
+    #[test]
+    fn a_queued_message_listed_in_the_next_ones_turn_leaves_that_ones_own_for_the_turn_after() {
+        let [second, third] = record_turns();
+        for (starts, second_listed) in [(true, "in its turn"), (true, "after it"), (false, "in its turn"), (false, "after it")] {
+            let what = format!("its session starts: {starts}, the second listed: {second_listed}");
+            let (mut merge, who, _) = two_queued(&second, &third);
+            if starts {
+                session(&mut merge, &who);
             }
-            if first_listed != "in the next" {
+            assert_eq!(ended(&mut merge, &who), (vec![], both_of(&second)), "{what}");
+            session(&mut merge, &who);
+            lists(&mut merge, &who, "m2");
+            assert_eq!(merge.state().turn_id.as_ref(), Some(&third), "{what}");
+            assert_eq!(merge.state().in_turn, ["m2"], "{what}");
+            nothing_waits(&merge, &what);
+            if second_listed == "in its turn" {
                 lists(&mut merge, &who, "m3");
-                let (answered, marks) = ended(&mut merge, &who);
-                assert!(answered.contains(&"m3".to_owned()), "{what}");
-                assert_eq!(marks, both_of(&third), "{what}");
+            }
+            assert_eq!(ended(&mut merge, &who), (vec!["m2".to_owned()], both_of(&third)), "{what}");
+            if second_listed == "after it" {
+                lists(&mut merge, &who, "m3");
+            }
+            let (name, marks) = if second_listed == "in its turn" { ((Some(&third), Some("m3")), both_of(&third)) } else { ((None, None), vec![("started", None), ("ended", None)]) };
+            assert_eq!(names_waiting(&merge), name, "{what}");
+            assert_eq!(merge.state().waiting, ["m3"], "{what}");
+            assert!(merge.state().waiting_before.is_empty() && merge.state().yet_to_begin.is_empty(), "{what}");
+            session(&mut merge, &who);
+            assert_eq!(ended(&mut merge, &who), (vec!["m3".to_owned()], marks), "{what}");
+            nothing_waits(&merge, &what);
+            wakes_unnamed(&mut merge, &who, &what);
+        }
+    }
+
+    /// The node started again once the first's turn ended and before the list
+    /// shows its message: it still knows that turn is over, so the next to
+    /// begin is the second's, and ends as it, whether the list shows the
+    /// second's message in that turn or only after.
+    #[test]
+    fn a_node_started_again_never_gives_a_message_listed_late_its_ended_turns_name() {
+        let [second, third] = record_turns();
+        for (starts, second_listed) in [(true, "in its turn"), (true, "after it"), (false, "in its turn"), (false, "after it")] {
+            let what = format!("its session starts: {starts}, the second listed: {second_listed}");
+            let (mut merge, who, thread) = two_queued(&second, &third);
+            if starts {
+                session(&mut merge, &who);
+            }
+            assert_eq!(ended(&mut merge, &who), (vec![], both_of(&second)), "{what}");
+            let mut merge = taken_up_again(&merge, &thread);
+            assert_eq!(merge.state().ended_turn.as_ref(), Some(&second), "{what}");
+            lists(&mut merge, &who, "m2");
+            assert_eq!(names_waiting(&merge), (Some(&third), Some("m3")), "{what}");
+            assert!(merge.state().waiting_before.is_empty(), "{what}: the ended turn's name is no one's");
+            session(&mut merge, &who);
+            assert_eq!(merge.state().turn_id.as_ref(), Some(&third), "{what}");
+            if second_listed == "in its turn" {
+                lists(&mut merge, &who, "m3");
+            }
+            let (answered, marks) = ended(&mut merge, &who);
+            assert_eq!(answered, if second_listed == "in its turn" { vec!["m2", "m3"] } else { vec!["m2"] }, "{what}");
+            assert_eq!(marks, both_of(&third), "{what}");
+            if second_listed == "in its turn" {
                 nothing_waits(&merge, &what);
-            } else {
-                assert_eq!(merge.state().turn_id.as_ref(), Some(&third), "{what}");
+                wakes_unnamed(&mut merge, &who, &what);
             }
         }
+        // A state from before reads as none ended, and none is written until
+        // one has.
+        let old: MergeState = serde_json::from_str(r#"{"seq":4,"block":2,"journal":3,"turn_open":false}"#).unwrap();
+        assert_eq!((old.seq, old.ended_turn), (4, None));
+        assert!(!serde_json::to_string(&MergeState::default()).unwrap().contains("ended_turn"));
     }
 
     /// The agent takes the second into the first's turn: one end for both, as
