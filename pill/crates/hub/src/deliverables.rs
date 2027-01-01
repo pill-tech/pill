@@ -6592,6 +6592,31 @@ mod tests {
         assert_eq!(refused.to_json()["message"].as_str().unwrap().chars().count(), 257, "256 characters and the `…`");
     }
 
+    /// A summary left out for a part too large says that part's name, cut.
+    /// The inspection is one kept already, as such a part is millions of
+    /// nodes to make.
+    #[test]
+    fn a_summary_left_out_for_a_long_part_name_says_a_short_reason() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-summary-unavailable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = crate::derived_assets::DerivedAssetCache::open(&dir, 1 << 20, 16).unwrap();
+        let book = pill_office::blank_xlsx();
+        let said = |revision: &str, part: String| {
+            let mut kept = pill_office::inspect_accelerated(&book, &PackageLimits::large_file()).unwrap();
+            kept.summary_unavailable = Some(pill_office::OfficeError::XmlTooLarge { part, limit: 5 }.to_string());
+            let json = serde_json::to_vec(&kept).unwrap();
+            cache.put_for_source(revision, crate::office_accel::INSPECT_KEY, &pill_proto::sha256_hex(&book), "application/json", "office-inspect.json", &json).unwrap();
+            let Ok(inspected) = inspect_package(Some(cache.clone()), Some(revision.to_owned()), false, &book, None, None) else { panic!("{revision}: inspected") };
+            assert_eq!(inspected.acceleration["cached"], true, "{revision}: the one kept");
+            inspected.summary_unavailable.unwrap()
+        };
+        let long = said("rev_long", format!("xl/a\nb{}", "x".repeat(60_000)));
+        assert!(long.starts_with(r"XML part xl/a\nbx") && long.ends_with("x…"), "{}", long.chars().take(400).collect::<String>());
+        assert_eq!(long.chars().count(), 257, "256 characters and the `…`");
+        assert_eq!(said("rev_short", "xl/a.xml".into()), "XML part xl/a.xml holds more than 5 nodes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_long_send_keeps_each_part_s_reference_and_instructions() {
         // `#19158` m9: a batch past WAKE_MOST is cut in its body, never its tail.

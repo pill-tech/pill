@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use super::{ProviderDocKind, ProviderError};
 use crate::deliverables::{PATCH_CHAIN_MOST, PATCH_FORMAT};
+use crate::tool_args::clipped_plain;
 
 /// One edit a push sends.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,9 +258,10 @@ fn formula_input(formula: &str) -> Result<String, &'static str> {
 /// (`synced`) into the head's (`head`): every op one the provider takes
 /// ([`edits_of`]), no part changed outside them ([`check_parts`]) and, for
 /// a Doc or a deck, every text replaced found exactly once at its turn
-/// ([`check_replacements`]). Run on a blocking thread.
+/// ([`check_replacements`]). A refusal quotes an entry's name, of any
+/// length, as [`clipped_plain`] cuts it. Run on a blocking thread.
 pub fn plan(kind: ProviderDocKind, pending: &[Pending], synced: &[u8], head: &[u8]) -> Result<Vec<PushEdit>, ProviderError> {
-    let unreadable = |err: pill_office::OfficeError| ProviderError::Unsupported(format!("the copy can't be read as an Office file ({err}): nothing was pushed"));
+    let unreadable = |err: pill_office::OfficeError| ProviderError::Unsupported(format!("the copy can't be read as an Office file ({}): nothing was pushed", clipped_plain(&err.to_string())));
     let changes = pill_office::diff_packages(synced, head).map_err(unreadable)?;
     check_parts(kind, &changes)?;
     let sheets: Vec<SheetName> = match kind {
@@ -288,7 +290,7 @@ pub fn check_parts(kind: ProviderDocKind, changes: &OfficeChangeSet) -> Result<(
         ProviderDocKind::Presentation => slide(name),
         _ => false,
     };
-    let uncovered = |why: &str, part: &str| ProviderError::Unsupported(format!("the copy's {part} {why} besides the typed edits, which Google can't be sent: nothing was pushed. Make the change in Google, then Pull latest"));
+    let uncovered = |why: &str, part: &str| ProviderError::Unsupported(format!("the copy's {} {why} besides the typed edits, which Google can't be sent: nothing was pushed. Make the change in Google, then Pull latest", clipped_plain(part)));
     if let Some(added) = changes.parts.added.first() {
         return Err(uncovered("was added", added));
     }
@@ -586,6 +588,35 @@ mod tests {
         // Written as a tracked change, it would reach Google as a plain edit.
         let tracked = pending(json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": "a", "new_text": "b", "track_changes": true }]));
         assert!(check_ops(ProviderDocKind::Document, &tracked).is_err());
+    }
+
+    /// An entry's name may be 64 KiB long: a refusal says it cut, on one
+    /// line, and still says that nothing was pushed.
+    #[test]
+    fn a_push_refused_for_a_long_entry_name_says_a_short_reason() {
+        let doc = pill_office::blank_docx();
+        // The blank document with one more entry, of this name.
+        let with = |name: String| {
+            let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(doc.clone())).unwrap();
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.finish().unwrap().into_inner()
+        };
+        let long = "x".repeat(60_000);
+        let (extra, hostile) = (with(format!("word/a\nb{long}")), with(format!("../a\nb{long}")));
+        let besides = "besides the typed edits, which Google can't be sent: nothing was pushed. Make the change in Google, then Pull latest";
+        for (synced, head, begins, ends) in [
+            (&doc, &extra, r"the copy's word/a\nbx", format!("x… was added {besides}")),
+            (&extra, &doc, r"the copy's word/a\nbx", format!("x… was removed {besides}")),
+            (&doc, &hostile, r#"the copy can't be read as an Office file (unsafe entry path "../a\nbx"#, "x…): nothing was pushed".to_owned()),
+        ] {
+            let Err(ProviderError::Unsupported(said)) = plan(ProviderDocKind::Document, &[], synced, head) else { panic!("refused: {begins}") };
+            let shown: String = said.chars().take(600).collect();
+            assert!(said.starts_with(begins) && said.ends_with(&ends), "{shown}");
+            assert!(said.chars().count() < 256 + 200, "{} characters: {shown}", said.chars().count());
+        }
+        // A short name is said whole.
+        let short = plan(ProviderDocKind::Document, &[], &doc, &with("word/a.bin".into()));
+        assert_eq!(short, Err(ProviderError::Unsupported(format!("the copy's word/a.bin was added {besides}"))));
     }
 
     #[test]
