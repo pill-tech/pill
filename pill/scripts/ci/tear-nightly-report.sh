@@ -4,7 +4,7 @@
 #
 #   bash pill/scripts/ci/tear-nightly-report.sh <folder>
 #
-# <folder> holds each stage's artifact as tear-nightly-stage.sh wrote it: tear-nightly-<stage>/{status,result.md};
+# <folder> holds what tear-nightly-stage.sh wrote in each stage's job: tear-nightly-<stage>/{status,result.md};
 # none for a stage whose job ended before it ran. The rust stage is RUST_PARTS jobs, one for each part of the tear
 # hosts: tear-nightly-rust-<K>/. From the environment:
 #   RESULTS    each job's result: "sync=success app=failure browser=… rust=… real-stack=…"
@@ -51,6 +51,15 @@ failed=()
   echo "| --- | --- |"
 } >"$report"
 
+# An issue's body has a limit, so each stage gets about 4000 bytes of it: whole lines, and no code block left open.
+start_of() { # <result.md>
+  LC_ALL=C awk '
+    { size += length($0) + 1 }
+    size > 4000 { if (fenced) print "```"; print "\n(cut: the rest is in the job\047s summary)"; exit }
+    /^```/ { fenced = !fenced }
+    { print }' "$1"
+}
+
 row() { # <name> <folder> <job's result>: a job that did not succeed, and what it left
   local said=""
   [ ! -f "$2/status" ] || said="$(tr -cd 'a-z-' <"$2/status")"
@@ -60,7 +69,7 @@ row() { # <name> <folder> <job's result>: a job that did not succeed, and what i
     passed) echo "| $1 | passed, but its job: $3 |" >>"$report" ;;
     *) echo "| $1 | job $3 before the stage ended: see the run |" >>"$report" ;;
   esac
-  if [ -f "$2/result.md" ] && [ "$said" != passed ]; then { echo; head -c 4000 "$2/result.md"; } >>"$details"; fi
+  if [ -f "$2/result.md" ] && [ "$said" != passed ]; then { echo; start_of "$2/result.md"; } >>"$details"; fi
 }
 # The rust stage's parts share one result, so a part that passed is told from its own status: only the others get a row,
 # unless every part passed and a step around one failed.

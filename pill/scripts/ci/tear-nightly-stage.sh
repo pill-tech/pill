@@ -7,9 +7,10 @@
 # <stage> is sync, app, browser, rust or real-stack; TEAR_SEED, a whole number of at most 15 digits, is its --seed
 # (empty: none). TEAR_RUST_SHARD=K/N makes the rust stage that part of the tear hosts alone, as tear-nightly.sh reads
 # it. The stage is stopped after <minutes>, set under the job's own timeout-minutes, so one that hangs
-# still says how far it came. <folder> then holds, for tear-nightly-report.sh:
+# still says how far it came. <folder>/tear-nightly-<stage>/ (the rust stage's part K: tear-nightly-rust-K/) then
+# holds, for tear-nightly-report.sh:
 #   status     passed, failed or timed-out
-#   result.md  the stage's summary table, the tear hosts that failed and the failures' replay tokens
+#   result.md  the failures' replay tokens, the stage's summary table and the tear hosts that failed
 # result.md goes to the job's summary too. Exits as the stage did (124 or 137: stopped); a usage fault exits 2, with
 # no status.
 #
@@ -35,6 +36,12 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -n "${TEAR_NIGHTLY_BIN:-}" ]; then nightly=("$TEAR_NIGHTLY_BIN"); else nightly=(bash "$here/../tear-nightly.sh"); fi
 
+left="tear-nightly-$stage"
+if [ "$stage" = rust ] && [ -n "${TEAR_RUST_SHARD:-}" ]; then
+  [[ "$TEAR_RUST_SHARD" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || die "TEAR_RUST_SHARD is '$TEAR_RUST_SHARD', not K/N"
+  left="tear-nightly-rust-${TEAR_RUST_SHARD%/*}"
+fi
+folder="$folder/$left"
 mkdir -p "$folder"
 log="$(mktemp "${TMPDIR:-/tmp}/tear-nightly-stage.XXXXXX")"
 trap 'rm -f "$log"' EXIT
@@ -74,6 +81,17 @@ fi
 {
   echo "### $name: $status"
   echo
+  # Before the rest: the report keeps only the start of this.
+  if [ -n "$tokens" ]; then
+    count="$(printf '%s\n' "$tokens" | wc -l | tr -d ' ')"
+    echo "Replay tokens ($count):"
+    echo
+    echo '```'
+    printf '%s\n' "$tokens" | head -n 20
+    [ "$count" -le 20 ] || echo "… and $((count - 20)) more in the job's log"
+    echo '```'
+    echo
+  fi
   echo '```'
   if grep -q '^=== tear-nightly summary' "$log"; then
     sed -n "/^=== tear-nightly summary/,/^$head_line\$/p" "$log" | grep -vF -e "$head_line" | sed '/^$/d' | head -n 40
@@ -85,16 +103,6 @@ fi
   # campaign.sh's own line for each tear host that failed: why, and its token.
   if [ "$status" != passed ]; then grep -E '^[A-Za-z0-9_-]+: hunt runs=[0-9]+ exit=[1-9]' "$log" | head -n 40 | cut -c 1-600 || true; fi
   echo '```'
-  if [ -n "$tokens" ]; then
-    count="$(printf '%s\n' "$tokens" | wc -l | tr -d ' ')"
-    echo
-    echo "Replay tokens ($count):"
-    echo
-    echo '```'
-    printf '%s\n' "$tokens" | head -n 20
-    [ "$count" -le 20 ] || echo "… and $((count - 20)) more in the job's log"
-    echo '```'
-  fi
 } >"$folder/result.md"
 echo "$status" >"$folder/status"
 [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$folder/result.md" >>"$GITHUB_STEP_SUMMARY"

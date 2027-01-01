@@ -59,7 +59,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   PILL_HUB_RELEASE_CHECK_MS: "0"
 
-# A scheduled run's event has no `repository`, so its jobs are always hosted.
+# Hosted runners while the repository is public, Boat's while it is private, a scheduled run's too.
 jobs:
   sync:
     name: Sync client
@@ -176,8 +176,8 @@ jobs:
       # Not all at once: ci.yml needs runners too.
       max-parallel: 5
       matrix:
-        # One more part is one more number here, and in report's RUST_PARTS. With 9, the longest needs about 65 minutes
-        # on 4 cores (28 to build, the rest reckoned from each host's time at 200 runs).
+        # One more part is one more number here, and in report's RUST_PARTS. With 9, the longest took 52 minutes on
+        # 4 cores, a cold build included.
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -276,6 +276,9 @@ jobs:
         with:
           pattern: tear-nightly-*
           path: ${{ runner.temp }}/results
+          # Each artifact holds its own tear-nightly-<stage>/. Unmerged, the action makes that folder itself, but not
+          # when there is only one artifact.
+          merge-multiple: true
       - name: Summary and tracking issue
         env:
           GH_TOKEN: ${{ github.token }}

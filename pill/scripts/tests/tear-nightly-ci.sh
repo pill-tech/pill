@@ -5,8 +5,9 @@
 # is stopped; the tokens kept are the failures', never a coverage label's witness; a seed that is no number runs
 # nothing; the report opens one issue, adds to the open one, and closes it only after a run of every stage that
 # passed; a cancelled job, or one that left no artifact, is a failure; a part of the rust stage that failed is named,
-# one that passed is not; a bad seed touches no issue. And of the workflow: report knows how many parts the rust stage
-# has, no input is written into a command, and each stage is stopped before its job's own timeout.
+# one that passed is not; a bad seed touches no issue; what a stage leaves reaches the report whether its run left one
+# artifact or several, its tokens first. And of the workflow: report knows how many parts the rust stage has, no input is
+# written into a command, and each stage is stopped before its job's own timeout.
 #
 #   bash pill/scripts/tests/tear-nightly-ci.sh
 set -uo pipefail
@@ -45,28 +46,28 @@ SH
   printf '%s\n' '=== tear-nightly [sync] model tests ===' '  labels: seen 40% witness tpbt1_WITNESS' '=== tear-nightly summary (3s) ===' 'sync    model tests    PASS    3' >"$tmp/says"
   is "passed: exit" "$(stage sync 1 "$tmp/stage")" 0
   is "passed: arguments" "$(cat "$tmp/args")" "--only sync"
-  is "passed: status" "$(cat "$tmp/stage/status")" passed
+  is "passed: status" "$(cat "$tmp/stage/tear-nightly-sync/status")" passed
   says "passed: output shown" "$tmp/out" "=== tear-nightly [sync] model tests ==="
-  says "passed: the table" "$tmp/stage/result.md" "sync    model tests    PASS    3"
-  lacks "passed: no token" "$tmp/stage/result.md" "tpbt1_"
-  is "passed: the job's summary" "$(cat "$tmp/step")" "$(cat "$tmp/stage/result.md")"
+  says "passed: the table" "$tmp/stage/tear-nightly-sync/result.md" "sync    model tests    PASS    3"
+  lacks "passed: no token" "$tmp/stage/tear-nightly-sync/result.md" "tpbt1_"
+  is "passed: the job's summary" "$(cat "$tmp/step")" "$(cat "$tmp/stage/tear-nightly-sync/result.md")"
 
   printf '%s\n' '=== tear-nightly [rust] tear-hosts hunt ===' '  labels: witness tpbt1_WITNESS' '  replay: tear test x --replay tpbt1_REAL-1' \
     'ℹ PBT_REPLAY=tpbt2_PROP_2 npm run test:pbt' 'good: hunt runs=5 exit=0 token=none' 'sick: hunt runs=5 exit=1 token=tpbt1_REAL-1 failed=assert:x (assert)' \
     '=== tear-nightly summary (3s) ===' 'rust    tear-hosts hunt    FAIL (exit 1)    3' '' '=== TEAR NIGHTLY FAILURE TOKENS ===' tpbt1_REAL-1 tpbt1_WITNESS tpbt2_PROP_2 >"$tmp/says"
   is "failed: the stage's exit" "$(TEAR_SEED=42 FAKE_CODE=1 stage rust 1 "$tmp/stage")" 1
   is "failed: seed" "$(cat "$tmp/args")" "--only rust --seed 42"
-  is "failed: status" "$(cat "$tmp/stage/status")" failed
-  says "failed: the host and why" "$tmp/stage/result.md" "sick: hunt runs=5 exit=1 token=tpbt1_REAL-1 failed=assert:x (assert)"
-  lacks "failed: a host that passed is left out" "$tmp/stage/result.md" "good: hunt"
-  says "failed: two tokens" "$tmp/stage/result.md" "Replay tokens (2):"
-  says "failed: a property test's token" "$tmp/stage/result.md" "tpbt2_PROP_2"
-  lacks "failed: no coverage witness" "$tmp/stage/result.md" "tpbt1_WITNESS"
+  is "failed: status" "$(cat "$tmp/stage/tear-nightly-rust/status")" failed
+  says "failed: the host and why" "$tmp/stage/tear-nightly-rust/result.md" "sick: hunt runs=5 exit=1 token=tpbt1_REAL-1 failed=assert:x (assert)"
+  lacks "failed: a host that passed is left out" "$tmp/stage/tear-nightly-rust/result.md" "good: hunt"
+  says "failed: two tokens" "$tmp/stage/tear-nightly-rust/result.md" "Replay tokens (2):"
+  says "failed: a property test's token" "$tmp/stage/tear-nightly-rust/result.md" "tpbt2_PROP_2"
+  lacks "failed: no coverage witness" "$tmp/stage/tear-nightly-rust/result.md" "tpbt1_WITNESS"
 
   { echo '=== tear-nightly summary (3s) ==='; echo '=== TEAR NIGHTLY FAILURE TOKENS ==='; for n in $(seq 10 34); do echo "tpbt1_T$n"; done; } >"$tmp/says"
   is "no failure line: exit" "$(FAKE_CODE=1 stage app 1 "$tmp/stage")" 1
-  says "no failure line: the campaign's own list" "$tmp/stage/result.md" "Replay tokens (25):"
-  is "no failure line: at most 20 shown" "$(grep -c '^tpbt1_T' "$tmp/stage/result.md")" 20
+  says "no failure line: the campaign's own list" "$tmp/stage/tear-nightly-app/result.md" "Replay tokens (25):"
+  is "no failure line: at most 20 shown" "$(grep -c '^tpbt1_T' "$tmp/stage/tear-nightly-app/result.md")" 20
 
   # timeout's minutes, as seconds: a stand-in on PATH, so the test need not wait a minute.
   mkdir -p "$tmp/bin"
@@ -75,13 +76,13 @@ SH
   chmod +x "$tmp/bin/timeout"
   printf '%s\n' '=== tear-nightly [browser] component tests ===' '  replay: tear test y --replay tpbt1_EARLY' >"$tmp/says"
   is "stopped: exit" "$(PATH="$tmp/bin:$PATH" FAKE_SLEEP=30 stage browser 1 "$tmp/stage")" 124
-  is "stopped: status" "$(cat "$tmp/stage/status")" timed-out
-  says "stopped: where it was" "$tmp/stage/result.md" "=== tear-nightly [browser] component tests ==="
-  says "stopped: a failure it had already found" "$tmp/stage/result.md" "tpbt1_EARLY"
+  is "stopped: status" "$(cat "$tmp/stage/tear-nightly-browser/status")" timed-out
+  says "stopped: where it was" "$tmp/stage/tear-nightly-browser/result.md" "=== tear-nightly [browser] component tests ==="
+  says "stopped: a failure it had already found" "$tmp/stage/tear-nightly-browser/result.md" "tpbt1_EARLY"
 
   echo nothing >"$tmp/says"
   is "a part of rust: exit" "$(TEAR_RUST_SHARD=2/9 stage rust 1 "$tmp/stage")" 0
-  says "a part of rust: named" "$tmp/stage/result.md" "### rust 2/9: passed"
+  says "a part of rust: named" "$tmp/stage/tear-nightly-rust-2/result.md" "### rust 2/9: passed"
 
   for s in '1; id' '-1' 1e3 1234567890123456 ' 1'; do
     is "seed '$s': exit" "$(TEAR_SEED="$s" stage sync 1 "$tmp/stage")" 2
@@ -160,8 +161,71 @@ is "every stage skipped in a full run: exit" "$(STAGE=all RESULTS="${green//succ
 is "a bad seed: exit" "$(TEAR_SEED='1$(id)' RESULTS="${green//success/failure}" report)" 1
 is "a bad seed: no issue" "$(grep -c . "$tmp/calls")" 0
 
-# --- the workflow ------------------------------------------------------------------
+# --- from a stage's job to the report ------------------------------------------------
+# What a stage leaves, sent and fetched as the workflow does it: the pinned download-artifact unpacks each artifact into
+# a folder of its name, but straight into `path` when it is merging, or when there is only one.
 workflow="$repo/.github/workflows/tear-nightly.yml"
+merge="$(sed -n '/actions\/download-artifact@/,/- name:/s/^ *merge-multiple: *//p' "$workflow")"
+is "every stage's job sends the folder its stage wrote in" \
+  "$(grep -c 'tear-nightly-stage.sh .* "$RUNNER_TEMP/tear-nightly"$' "$workflow") $(grep -c 'path: ${{ runner.temp }}/tear-nightly/$' "$workflow")" "5 5"
+if declare -F stage >/dev/null; then
+  sent() { # <artifact> <stage> <exit>: that stage, run on $tmp/says, and its artifact sent
+    FAKE_CODE="$3" stage "$2" 1 "$tmp/stage" >/dev/null
+    mkdir -p "$tmp/sent/$1" && cp -R "$tmp/stage/." "$tmp/sent/$1/"
+  }
+  fetch() { # every artifact sent, where the report looks
+    local all=("$tmp"/sent/*) a to
+    rm -rf "$tmp/results"
+    for a in "${all[@]}"; do
+      to="$tmp/results/${a##*/}"
+      if [ "$merge" = true ] || [ "${#all[@]}" = 1 ]; then to="$tmp/results"; fi
+      mkdir -p "$to" && cp -R "$a/." "$to/"
+    done
+    rm -rf "$tmp/sent"
+  }
+  fails() { printf '%s\n' "  replay: tear test x --replay $1" '=== tear-nightly summary (3s) ===' 'x    FAIL (exit 1)    3' >"$tmp/says"; }
+  for s in sync app browser real-stack; do
+    fails "tpbt1_ALONE-$s"
+    sent "tear-nightly-$s" "$s" 1
+    fetch
+    alone="sync=skipped app=skipped browser=skipped rust=skipped real-stack=skipped"
+    is "$s alone, failed: exit" "$(STAGE="$s" RESULTS="${alone/$s=skipped/$s=failure}" report)" 1
+    says "$s alone, failed: said" "$tmp/calls.body" "| $s | failed |"
+    says "$s alone, failed: its token" "$tmp/calls.body" "tpbt1_ALONE-$s"
+  done
+
+  fails tpbt1_ONLY
+  TEAR_RUST_SHARD=2/3 sent tear-nightly-rust-2 rust 1
+  fetch
+  is "a full run that left one artifact: exit" "$(RESULTS="${green//success/failure}" report)" 1
+  says "a full run that left one artifact: whose it is" "$tmp/calls.body" "| rust 2/3 | failed |"
+  says "a full run that left one artifact: its token" "$tmp/calls.body" "tpbt1_ONLY"
+  says "a full run that left one artifact: the others left none" "$tmp/calls.body" "| sync | job failure before the stage ended: see the run |"
+
+  fails tpbt1_FIRST
+  sent tear-nightly-sync sync 1
+  fails tpbt1_SECOND
+  TEAR_RUST_SHARD=1/3 sent tear-nightly-rust-1 rust 1
+  sent tear-nightly-app app 0
+  fetch
+  is "several artifacts: exit" "$(RESULTS="sync=failure app=success browser=success rust=failure real-stack=success" report)" 1
+  says "several artifacts: one's row" "$tmp/calls.body" "| sync | failed |"
+  says "several artifacts: another's row" "$tmp/calls.body" "| rust 1/3 | failed |"
+  says "several artifacts: one's token" "$tmp/calls.body" "tpbt1_FIRST"
+  says "several artifacts: another's token" "$tmp/calls.body" "tpbt1_SECOND"
+
+  # No summary, and a last 15 lines longer than the report's share for a stage.
+  { echo '  replay: tear test x --replay tpbt1_LONG'; for _ in $(seq 15); do printf 'x%.0s' $(seq 300); echo; done; } >"$tmp/says"
+  sent tear-nightly-sync sync 1
+  fetch
+  is "a long result: more than the report keeps" "$([ "$(wc -c <"$tmp/results/tear-nightly-sync/result.md")" -gt 4000 ] && echo yes)" yes
+  is "a long result: exit" "$(STAGE=sync RESULTS="${alone/sync=skipped/sync=failure}" report)" 1
+  says "a long result: its token" "$tmp/calls.body" "tpbt1_LONG"
+  says "a long result: says it was cut" "$tmp/calls.body" "(cut: the rest is in the job's summary)"
+  is "a long result: no code block left open" "$(($(grep -c '^```' "$tmp/calls.body") % 2))" 0
+fi
+
+# --- the workflow ------------------------------------------------------------------
 is "no input is written into a command" "$(awk '/^ *run:/ { on = 1; match($0, /^ */); depth = RLENGTH } on && !/^ *run:/ { match($0, /^ */); if (NF && RLENGTH <= depth) on = 0 } on && /\$\{\{/' "$workflow" | wc -l | tr -d ' ')" 0
 parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ')"
 count="$(sed -n 's/^ *RUST_PARTS: "\(.*\)"$/\1/p' "$workflow")"
