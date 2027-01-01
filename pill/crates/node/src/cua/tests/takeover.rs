@@ -466,8 +466,13 @@ async fn a_person_who_drives_sees_the_desktop_all_along() {
     assert_eq!(recorded.pips.lock().unwrap().len(), 4);
     assert!(began.elapsed() < Duration::from_secs(3), "four a second, not the one set: {:?}", began.elapsed());
     hand(&runtime, CuaController::Agent).await;
-    runtime.pip_once().await;
+    ran(&mock, "end_session", 1).await;
+    // Due as the desktop changed hands, and as the person's session ended.
+    for _ in 0..2 {
+        runtime.pip_once().await;
+    }
     let taken = recorded.pips.lock().unwrap().len();
+    assert!((5..=6).contains(&taken), "the agent's picture is back: {taken}");
     runtime.pip_once().await;
     assert_eq!(recorded.pips.lock().unwrap().len(), taken, "idle again, none is taken");
 }
