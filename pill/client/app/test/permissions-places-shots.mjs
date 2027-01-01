@@ -9,6 +9,9 @@
 // `label` begins each picture's name. `--node-before`: the machine says what one says from before macOS 27.3 was known
 // to it (no `asked`, no version, and one app allowed on 27.3 read as granted). `--rtl`: the page reads right to left.
 // Either way, the rule between two rows starts under the name and ends with the list (or its panel), or the run fails.
+// So it does when a row's line leaves one word alone on its last line, when computer use's "Needs permissions" is in the
+// fault colour or its page's first title touches the line over it, and when a locked drive in Files is off the edges of
+// the drive above it. What was measured is printed either way, so a build from before a change has its numbers too.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -67,6 +70,38 @@ const RULES = `(() => {
   }
   return { read, bad };
 })()`;
+/** The rows' lines that end in one word alone. */
+const ORPHANS = `(() => {
+  const bad = [];
+  for (const el of document.querySelectorAll('.u-perm-s, .u-perm-d:not(.code)')) {
+    const text = el.firstChild;
+    if (!el.checkVisibility() || text?.nodeType !== 3) continue;
+    const tops = [...text.data.matchAll(/\\S+/g)].map((w) => { const r = document.createRange(); r.setStart(text, w.index); r.setEnd(text, w.index + w[0].length); return Math.round(r.getBoundingClientRect().top); });
+    if (new Set(tops).size > 1 && tops.at(-1) !== tops.at(-2)) bad.push('one word alone on the last line: ' + text.data.trim());
+  }
+  return bad;
+})()`;
+/** A machine's computer use page: from the line under its name to its first title, and its State's colour beside the fault's. */
+const CUA_TOP = `(() => {
+  const lead = document.querySelector('.us-lead'), title = document.querySelector('.pcu .us-sec'), state = [...document.querySelectorAll('.pcu .us-row-v')].find((e) => e.textContent.trim() === 'Needs permissions');
+  if (!lead || !title || !state) return null;
+  const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const probe = document.body.appendChild(Object.assign(document.createElement('i'), { className: 'us-row-v fault' })), fault = getComputedStyle(probe).color;
+  probe.remove();
+  const head = [...title.querySelectorAll('*')].find((e) => e.firstChild?.nodeType === 3 && e.checkVisibility());
+  return { gap: +(words(head).top - words(lead).bottom).toFixed(1), title: head.textContent.trim(), color: getComputedStyle(state).color, fault };
+})()`;
+/** Files' locked drives beside the drive that opens: how far off its icon and its name are, and where the pill ends. */
+const DRIVE_EDGES = `(() => {
+  const left = (e) => e.getBoundingClientRect().left, all = [...document.querySelectorAll('.fx-sec .u-row')].find((r) => r.textContent.includes('Macintosh HD'));
+  if (!all) return null;
+  const words = (root, text) => { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (w.nextNode()) if (w.currentNode.data.includes(text)) { const r = document.createRange(); r.selectNodeContents(w.currentNode); return r.getBoundingClientRect().left; } return NaN; };
+  const title = document.querySelector('.fx-sec').getBoundingClientRect();
+  return [...document.querySelectorAll('.fx-loc > .fx-perm .u-perm')].map((p) => {
+    const name = p.querySelector('.u-perm-n').textContent.trim(), pill = p.querySelector('.u-perm-a button')?.getBoundingClientRect();
+    return { name, icon: +(left(p.querySelector('.u-ic')) - left(all.querySelector('.u-ic'))).toFixed(1), words: +(words(p, name) - words(all, 'Macintosh HD')).toFixed(1), column: pill ? +(title.right - pill.right).toFixed(1) : null, window: pill ? +(innerWidth - pill.right).toFixed(1) : null, stacked: !!pill && pill.top > p.querySelector('.u-perm-s').getBoundingClientRect().bottom };
+  });
+})()`;
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, hover: !finger, quiet: true, dist });
   try {
@@ -89,7 +124,9 @@ for (const [view, width, height, finger] of VIEWS) {
       const drives = view === "phone" ? ["file-access", { ...PLACES[1], path: [node, "file-access"] }, ".u-perms .u-perm", ".u-perms"] : ["files", { kind: "files", node }, ".fx-perm .u-perm", ".fx-perm"];
       if (view === "narrow") pictures.length = 0;
       else pictures.push(["27-3-first", STATES[2][1], "places-folded", ...PLACES.slice(1)]);
-      pictures.push(["drive-needs-access", STATES[0][1], ...drives]);
+      // Full Disk Access has a switch in 27.2 and none in 27.3, where its steps add the app with +.
+      pictures.push(["drive-needs-access", STATES[0][1], ...drives], ["drive-needs-access-27-3", STATES[2][1], ...drives]);
+      if (view !== "narrow") pictures.push(["27-3-first", STATES[2][1], "places-top", PLACES[1], ".pcu .us-row-v", ".us-lead"]);
       for (const [state, row, name, screen, there, el] of pictures) {
         if (RTL) await app.run(`(document.documentElement.dir = "rtl", true)`);
         await app.run(`window.__mac.set({ row: ${J(row)} })`);
@@ -109,6 +146,30 @@ for (const [view, width, height, finger] of VIEWS) {
         const past = await app.run(`(() => { const r = document.querySelector(${J(el)})?.getBoundingClientRect(); return !r ? 'not drawn' : r.left < 0 || r.right > innerWidth + 1 ? 'past the side' : ''; })()`);
         const file = `14-${label}${RTL ? "-rtl" : ""}-${name}-${state}-${view}-${theme}`;
         if (past) failures.push(`${file}: ${past}`);
+        for (const line of await app.run(ORPHANS)) failures.push(`${file}: ${line}`);
+        if (name === "places-top") {
+          const top = await app.run(CUA_TOP);
+          console.log(`${file}: ${J(top)}`);
+          if (!top) failures.push(`${file}: no State that needs permissions`);
+          else {
+            if (top.gap < 16) failures.push(`${file}: ${top.title} is ${top.gap}px under the line over it`);
+            if (top.color === top.fault) failures.push(`${file}: Needs permissions is in the fault colour`);
+          }
+        }
+        if (name === "files") {
+          const edges = await app.run(DRIVE_EDGES);
+          console.log(`${file}: ${J(edges)}`);
+          if (!edges?.length) failures.push(`${file}: no locked drive beside Macintosh HD`);
+          for (const d of edges ?? []) {
+            if (Math.abs(d.icon) > 0.6 || Math.abs(d.words) > 0.6) failures.push(`${file}: ${d.name} is ${d.icon}px (icon) and ${d.words}px (name) off Macintosh HD`);
+            if (!d.stacked && Math.abs(d.column) > 0.6) failures.push(`${file}: ${d.name}'s pill ends ${d.column}px off the column, ${d.window}px from the window`);
+          }
+        }
+        if (name === "files" || name === "file-access") {
+          const steps = await app.run(`[...document.querySelectorAll('.u-perm')].find((p) => p.textContent.includes('Archive'))?.querySelector('.u-perm-steps')?.innerText ?? ''`);
+          const plus = steps.includes("Click +"), turnOn = steps.includes("Turn on Pill");
+          if (state.endsWith("27-3") ? !plus || turnOn : plus) failures.push(`${file}: Archive's steps are another macOS's: ${J(steps)}`);
+        }
         for (const off of rule.bad) failures.push(`${file}: ${off}`);
         writeFileSync(join(out, `${file}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
         count++;

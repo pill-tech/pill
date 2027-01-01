@@ -41,6 +41,7 @@ import { climb, isCrumbOf, sayAbove, type Above, type Crumb } from "../shell/bre
 import { Crumbs } from "../kit/Crumbs";
 import { ScreenTrail } from "../shell/ScreenTrail";
 import { the, useHealth, useRows, useRowsLoaded } from "../sync";
+import { macOf } from "../cua/access";
 import { readFailureOf } from "./filesReads";
 import { sidebarReturns } from "../shell/SidebarResize";
 import { terminalOffered } from "../terminal/offered";
@@ -200,6 +201,7 @@ export function Files(): JSX.Element {
   const up = () => online(at());
   const volumes = useVolumes(nodeId, machine, up);
   const vols = (): readonly Volume[] => volumes.answer()?.volumes ?? [];
+  const macos = () => macOf(at()).macos;
   const os = () => volumes.answer()?.os ?? (/windows/i.test(str(at()?.os)) ? "windows" : "");
   // This computer, in the desktop app (Wave N4): its files open in their default app, show in Finder by the shell
   // itself and drag out from where they are.
@@ -406,7 +408,7 @@ export function Files(): JSX.Element {
   const failure = createMemo(() => {
     const l = listing();
     if (!l?.error) return null;
-    return failureOf(l.failure, l.error, { machine: machine(), os: os(), path: l.path, kept: vols() });
+    return failureOf(l.failure, l.error, { machine: machine(), os: os(), macos: macos(), path: l.path, kept: vols() });
   });
 
   // ---------------------------------------------------------------- a drive that goes while its folder is open
@@ -1363,6 +1365,7 @@ export function Files(): JSX.Element {
                   <FilesRoot
                     node={nodeId()}
                     machine={machine()}
+                    macos={macos()}
                     machines={nodes().map((n) => ({ id: str(n.id), name: str(n.name), online: online(n) }))}
                     online={up()}
                     phone={phone()}

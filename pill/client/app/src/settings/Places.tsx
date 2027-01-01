@@ -1438,7 +1438,8 @@ export { IntegrationsPart };
 const cuaItems = (n: Row): Row[] => ((((n.computer_use as Row | undefined)?.permissions as Row | undefined)?.items as Row[] | undefined) ?? []);
 
 /**
- * How a machine's computer use stands, in one word (spec 7.12): the first that holds. "Needs permissions" is a fault.
+ * How a machine's computer use stands, in one word (spec 7.12): the first that holds. "Needs permissions" stands in
+ * the way but is no fault: needing a permission is never red (ruling 18).
  * `away`: why a machine that is not online is away, as its State says it ("Updating").
  */
 export function cuaState(n: Row, online: boolean, away = "Offline"): { word: string; fault?: boolean; stands?: boolean } {
@@ -1450,7 +1451,7 @@ export function cuaState(n: Row, online: boolean, away = "Offline"): { word: str
   const items = cuaItems(n);
   if (items.some((p) => str(p.state) === "restart_required")) return { word: CUA_WORDS.restart, fault: true };
   if (!st.running && str(st.last_error)) return { word: t("settings.places.didntStart"), fault: true };
-  if (items.some((p) => p.required === true && kitState(p.state) === "denied")) return { word: t("settings.places.needsPermissions"), fault: true, stands: true };
+  if (items.some((p) => p.required === true && kitState(p.state) === "denied")) return { word: t("settings.places.needsPermissions"), stands: true };
   if (!st.running) return { word: CUA_WORDS.checking };
   return { word: t("settings.deviceConnections.ready") };
 }
@@ -1462,7 +1463,7 @@ export function cuaListState(n: Row, online: boolean, away?: string): { word: st
   return { word: (n.cua as Row | undefined)?.remote_enabled === false ? t("settings.places.localOnly") : t("settings.places.remote") };
 }
 
-/** The row "Computer use" on Places: the first fault of any machine, else on how many machines it is on, or Off. */
+/** The row "Computer use" on Places: the first machine's that needs a look, else on how many machines it is on, or Off. */
 export function cuaSummary(list: Array<{ n: Row; online: boolean }>): string {
   const states = list.map((x) => cuaState(x.n, x.online));
   const fault = states.find((s) => s.fault || s.stands);
@@ -1713,7 +1714,7 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away:
             label={t("settings.places.allowComputerUseOtherPlaces", { name: name() })}
             onChange={(v) => (void cfg({ remote_enabled: v }), true)}
           />
-          <LRow find="State" name={t("settings.updates.state")} value={state().word} fault={state().fault} line={state().fault && str(st()?.last_error) ? str(st()?.last_error) : undefined} />
+          <LRow find="State" name={t("settings.updates.state")} value={state().word} fault={state().fault} line={(state().fault || state().stands) && str(st()?.last_error) ? str(st()?.last_error) : undefined} />
         </LRows>
         <Show when={restartable() || (props.online() && on() && !!st())}>
           <LActs>
@@ -1944,7 +1945,7 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
   let box: HTMLDivElement | undefined;
   const { vols, os, why, looking, pressed, look } = useMachineDrives(id, () => props.online(), (row) => giveBack(box, row));
   const here = useThisComputer(id);
-  const machine = (): Machine => ({ name: name(), os: os() || str(props.n.os), here: here() });
+  const machine = (): Machine => ({ name: name(), os: os() || str(props.n.os), here: here(), macos: macOf(props.n).macos });
   const build = stableItems<Row>();
   const items = createMemo((): PermissionItem[] =>
     build(
@@ -1960,6 +1961,10 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
         },
         get says() {
           return placeSays(volumePlace(latest(), pressed() === vid), machine());
+        },
+        // macOS 27.3 has no switch the lead could name: the row says its steps instead, as computer use's rows do.
+        get how() {
+          return this.says.byHand;
         },
         onPress: () => look(true, vid),
         };
@@ -1999,7 +2004,7 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
           <LSection find="Drives and folders" name={t("settings.places.drivesFolders")} note={volumeTally(vols())}>
             <PermissionList
               label={t("settings.places.drivesFolders2", { name: name() })}
-              lead={items().some((x) => x.says.stands && x.says.steps.length) ? leadLine(machine(), str(vols()?.find((v) => str(v.permission_subject))?.permission_subject)) : ""}
+              lead={items().some((x) => x.says.stands && x.says.steps.length && !x.says.byHand) ? leadLine(machine(), str(vols()?.find((v) => str(v.permission_subject))?.permission_subject)) : ""}
               items={items()}
             />
           </LSection>

@@ -27,6 +27,19 @@ test("ruling 17: each permission_kind has its word, its short line, its full sen
   const fda = perm.placeSays({ ...drive, permission_kind: "macos_full_disk_access" }, MAC);
   assert.equal(fda.text, "Give Ghostty Full Disk Access on Mac Studio.");
   assert.deepEqual(fda.steps, ["Open System Settings on Mac Studio.", "Go to Privacy & Security, then Full Disk Access.", "Turn on Ghostty."]);
+  assert.equal(fda.byHand, undefined);
+
+  // macOS 27.3 has no switch: the app is added with +, in the setup guide's words, after the step that gets there.
+  for (const macos of ["27.3", "27.10", "28.0"]) {
+    const added = perm.placeSays({ ...drive, permission_kind: "macos_full_disk_access" }, { ...MAC, macos });
+    assert.deepEqual(added.steps, ["Open System Settings on Mac Studio.", "Go to Privacy & Security, then Full Disk Access.", "Click +, then choose Ghostty in Applications.", "Click Bypass System Protections.", "Click OK beside each item, then Turn On."], macos);
+    assert.deepEqual(added.steps.slice(2), perm.overrideSteps("full_disk_access", macos, "Ghostty").slice(1), "one set of words with the setup guide");
+    assert.equal(added.byHand, true);
+    assert.equal(added.text, fda.text);
+  }
+  assert.deepEqual(perm.placeSays({ ...drive, permission_kind: "macos_full_disk_access" }, { ...MAC, macos: "27.2" }), fda, "27.2 still has the switch");
+  const files = perm.placeSays({ ...drive, kind: "removable", permission_kind: "macos_removable_volumes" }, { ...MAC, macos: "27.3" });
+  assert.deepEqual(files, rem, "Files and Folders did not change in 27.3");
 
   const home = perm.placeSays({ name: "Home", kind: "home", status: "needs_permission", path: "/Users/sam", permission_kind: "macos_files_and_folders", denied: [{ path: "/Users/sam/Desktop" }, { path: "/Users/sam/Documents" }, { path: "/Users/sam/Downloads" }] }, MAC);
   assert.equal(home.text, "Allow pill-node to read Desktop, Documents and Downloads on Mac Studio.", "no subject reported: the node's own program");

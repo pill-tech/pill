@@ -165,8 +165,18 @@ html[data-u-at="desk"] .fx-sec .u-list {
 .fx-perm-in {
   min-width: 0;
 }
+/* The list hangs 12 outside the column for a row's hover shape (above). A drive that needs access has none, so it is set
+   back in: its icon and its words on the edges of the rows around it, its pill on the column's end. The permission row
+   keeps 12 between its icon and its words and a location's row 8, so the icon takes the 4 between them. */
+html[data-u-at="desk"] .fx-loc > .fx-perm > .u-perm-list {
+  padding-inline: 8px 12px;
+}
+html[data-u-at="desk"] .fx-loc > .fx-perm .u-perm > .u-ic {
+  margin-inline-start: 4px;
+}
+/* Home's locked folders, under its row: their icon on the edge of its name. */
 .fx-perm-in {
-  margin-inline-start: 32px;
+  margin-inline-start: calc(var(--u-ic) + 8px);
 }
 .fx-when,
 .fx-g-e {

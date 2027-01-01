@@ -27,6 +27,8 @@ export interface PermissionSays {
   text: string;
   /** "How to allow it", in order. Empty off macOS and where there is nothing to turn on. */
   steps: string[];
+  /** There is no switch to turn on (macOS 27.3): its steps are offered wherever it is drawn, and no lead says to turn it on. */
+  byHand?: boolean;
   /** Only Files' "Can't be read": the word in the fault colour. */
   fault?: boolean;
   /** The pill at the row's end, when the member can act. */
@@ -135,7 +137,13 @@ export function placeSays(p: Place, m: Machine): PermissionSays {
     const what = p.denied?.length ? listed(p.denied.map((d) => leaf(d.path))) : leaf(p.path || p.name);
     return { ...base, line: t("common.kit.perm.foldersLine", { what }), text: t("common.kit.perm.foldersText", { app, what, machine: m.name }), steps: [first, t("common.kit.perm.goFolders"), t("common.kit.perm.foldersUnder", { app, what })] };
   }
-  if (mac && kind === "macos_full_disk_access") return { ...base, line: t("common.kit.perm.diskLine"), text: t("common.kit.perm.diskText", { app, machine: m.name }), steps: [first, t("common.kit.perm.goDisk"), t("common.kit.perm.turnOn", { app })] };
+  if (mac && kind === "macos_full_disk_access") {
+    const disk = { ...base, line: t("common.kit.perm.diskLine"), text: t("common.kit.perm.diskText", { app, machine: m.name }) };
+    const go = [first, t("common.kit.perm.goDisk")];
+    // From 27.3 the app is added with +: the setup guide's own steps, after the one that gets to its list.
+    const [, ...add] = overrideSteps("full_disk_access", m.macos, app);
+    return add.length ? { ...disk, steps: [...go, ...add], byHand: true } : { ...disk, steps: [...go, t("common.kit.perm.turnOn", { app })] };
+  }
   // Ruling 17: "Needs access" in both places, though macOS has not answered.
   if (mac && kind === "tccd_interrupted") return { ...base, line: t("common.kit.perm.quietLine"), text: t("common.kit.perm.quietText", { machine: m.name }), steps: [] };
   if (isWindows(os)) return { ...base, line: t("common.kit.perm.accountLine"), text: t("common.kit.perm.windowsText", { name: p.name, machine: m.name }), steps: [] };

@@ -61,7 +61,7 @@ test("Places, Computer use: a ready machine says whether threads at other places
   assert.equal(places.cuaListState(node(), false, "Updating").word, "Updating", "away for its update: as its State says it");
   assert.equal(places.cuaListState(node({ cua: { enabled: false, remote_enabled: true } }), true).word, "Off");
   const needs = places.cuaListState(node({ computer_use: { available: true, running: true, permissions: { items: [{ name: "accessibility", state: "denied", required: true }] } } }), true);
-  assert.deepEqual(needs, { word: "Needs permissions", fault: true, stands: true });
+  assert.deepEqual(needs, { word: "Needs permissions", stands: true });
   // The machine's own row keeps its one word.
   assert.equal(places.cuaState(node(), true).word, "Ready");
   const p = source("settings/Places.tsx");

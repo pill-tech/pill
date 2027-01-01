@@ -152,7 +152,7 @@ test("Settings 9: a machine's computer use in one word, the first that holds", (
   const restart = places.cuaState(node({ computer_use: perms({ name: "screen_recording", state: "restart_required", required: true }) }), true);
   assert.deepEqual(restart, { word: "Restart required", fault: true });
   assert.deepEqual(places.cuaState(node({ computer_use: { available: true, running: false, last_error: "the driver exited" } }), true), { word: "Didn't start", fault: true });
-  assert.deepEqual(places.cuaState(node({ computer_use: perms({ name: "accessibility", state: "denied", required: true }) }), true), { word: "Needs permissions", fault: true, stands: true });
+  assert.deepEqual(places.cuaState(node({ computer_use: perms({ name: "accessibility", state: "denied", required: true }) }), true), { word: "Needs permissions", stands: true }, "it stands in the way, never in the fault colour");
   // One that is not required never makes a machine need permissions.
   assert.equal(places.cuaState(node({ computer_use: perms({ name: "automation", state: "denied" }) }), true).word, "Ready");
   assert.equal(places.cuaState(node(), true).word, "Ready");

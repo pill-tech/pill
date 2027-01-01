@@ -153,6 +153,14 @@ test("F2: every location state reads as 7.6 says, through the one permission row
   const t = X.troubleOf(usb, { name: "Backup", machine: "Mac mini", os: "macos" });
   assert.equal(t.sentence, says.text);
   assert.deepEqual(t.steps, says.steps);
+  // macOS 27.3 has no switch for Full Disk Access: the Locations row, the folder's block and a failed read all say +.
+  const disk = { ...usb, kind: "external", permission_kind: "macos_full_disk_access" };
+  const at = { machine: "Mac mini", os: "macos", macos: "27.3", path: "/Volumes/Backup" };
+  const row = X.driveSays(disk, { ...mac, macos: "27.3" });
+  assert.equal(row.steps[2], "Click +, then choose Ghostty in Applications.");
+  assert.ok(!row.steps.some((s) => s === "Turn on Ghostty."));
+  assert.deepEqual(X.troubleOf(disk, { ...at, name: "Backup" }).steps, row.steps);
+  assert.deepEqual(X.failureOf({ status: "needs_permission", permission_kind: disk.permission_kind, permission_subject: "Ghostty", volume_id: disk.id }, "x", { ...at, kept: [disk] }).trouble.steps, row.steps);
   // Home with guarded folders still opens, and says so.
   const home = { id: "vol:home", name: "Home", path: "/Users/a", kind: "home", status: "needs_permission", permission_kind: "macos_files_and_folders", denied: [{ path: "/Users/a/Desktop", permission_kind: "macos_files_and_folders" }, { path: "/Users/a/Documents", permission_kind: "macos_files_and_folders" }] };
   assert.equal(X.guardedHome(home), true);

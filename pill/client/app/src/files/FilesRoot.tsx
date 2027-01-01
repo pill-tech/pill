@@ -36,6 +36,7 @@ export interface RootMachine {
 export function FilesRoot(props: {
   node: string;
   machine: string;
+  macos?: string;
   machines: readonly RootMachine[];
   online: boolean;
   phone: boolean;
@@ -118,7 +119,7 @@ export function FilesRoot(props: {
                 <Show when={trouble()?.kind === "failed"}>
                   <Fail text={trouble()!.title} onRetry={() => void check()} />
                 </Show>
-                <Locations answer={answer()} machine={props.machine} phone={props.phone} fresh={props.volumes.state().fresh} onOpen={(v) => props.onOpen(v.path)} onCheck={check} />
+                <Locations answer={answer()} machine={props.machine} macos={props.macos} phone={props.phone} fresh={props.volumes.state().fresh} onOpen={(v) => props.onOpen(v.path)} onCheck={check} />
               </>
             )}
           </Show>

@@ -162,8 +162,8 @@ export function useVolumes(node: () => string, machine: () => string, online: ()
 export const knownVolumes = (node: string): VolumesAnswer | null => now[node]?.answer ?? null;
 
 /** The "Locations" rows. `onCheck` reads again, fresh; the row's pill says "Checking" until it answers. */
-export function Locations(props: { answer: VolumesAnswer; machine: string; phone: boolean; fresh: readonly string[]; onOpen: (v: Volume) => void; onCheck: (v: Volume) => unknown }): JSX.Element {
-  const m = (): Machine => ({ name: props.machine, os: props.answer.os });
+export function Locations(props: { answer: VolumesAnswer; machine: string; /** Its macOS by number (`27.3`): which steps allow a drive. */ macos?: string; phone: boolean; fresh: readonly string[]; onOpen: (v: Volume) => void; onCheck: (v: Volume) => unknown }): JSX.Element {
+  const m = (): Machine => ({ name: props.machine, os: props.answer.os, macos: props.macos });
   const ready = (v: Volume) => v.status === "ready" || guardedHome(v);
   const isFresh = (v: Volume) => props.fresh.includes(v.id);
   return (

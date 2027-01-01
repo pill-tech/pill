@@ -575,10 +575,10 @@ export function andList(names: readonly string[]): string {
  */
 export function troubleOf(
   t: { status?: VolumeStatus | null; permission_kind?: PermissionKind | null; permission_subject?: string | null; hint?: string | null; kind?: VolumeKind | null },
-  ctx: { name: string; machine: string; os: string; path?: string; folders?: readonly string[] },
+  ctx: { name: string; machine: string; os: string; macos?: string; path?: string; folders?: readonly string[] },
 ): Trouble | null {
   const status = t.status ?? "ready";
-  const { name, machine, os } = ctx;
+  const { name, machine, os, macos } = ctx;
   if (status === "ready" || !status) return null;
   // The sentence and the steps are the shared permission row's (`kit/permission.ts`, ruling 17), so a drive reads the
   // same in its Locations row, in its folder's block, in Go to file and under Settings' File access.
@@ -592,7 +592,7 @@ export function troubleOf(
     hint: t.hint ?? null,
     denied: ctx.folders?.length ? ctx.folders.map((p) => ({ path: p })) : null,
   };
-  const says = withHint(placeSays(place, { name: machine, os }), t);
+  const says = withHint(placeSays(place, { name: machine, os, macos }), t);
   if (status === "unmounted") return { status: "unmounted", word: tr("files.place.unmounted"), title: tr("files.place.unmountedTitle", { name }), sentence: says.text, steps: [], fault: false, icon: "i-plug" };
   if (status === "unreadable") return { status: "unreadable", word: tr("files.place.unreadable"), title: tr("files.place.unreadableTitle", { name }), sentence: says.text, steps: [], fault: true, icon: "i-warn" };
   if (status === "needs_permission") {
@@ -618,7 +618,7 @@ function withHint<T extends { text: string; steps: string[] }>(says: T, t: { sta
 }
 
 /** What a drive's row in Locations says: the shared permission row's words for it, as `troubleOf` says them. */
-export function driveSays(v: Volume, machine: { name: string; os: string }, busy = false) {
+export function driveSays(v: Volume, machine: { name: string; os: string; macos?: string }, busy = false) {
   return withHint(placeSays(placeOfVolume(v, busy), machine), v);
 }
 
@@ -656,7 +656,7 @@ export function cleanHint(hint: string | null | undefined): string {
 export function failureOf(
   failure: ReadFailure | null | undefined,
   error: string,
-  ctx: { machine: string; os: string; path: string; kept?: readonly Volume[] | null; wasListed?: boolean },
+  ctx: { machine: string; os: string; macos?: string; path: string; kept?: readonly Volume[] | null; wasListed?: boolean },
 ): { trouble: Trouble | null; text: string } {
   const status = failure?.status;
   if (status && status !== "ready") {
@@ -670,8 +670,8 @@ export function failureOf(
     // A folder macOS guards inside Home: named as itself, the one the member turns on.
     const guarded = status === "needs_permission" && failure?.permission_kind === "macos_files_and_folders" ? guardedFolder(ctx.path, kept) : null;
     const trouble = guarded
-      ? troubleOf({ ...failure, kind: null }, { name: baseName(guarded), machine: ctx.machine, os: ctx.os, path: guarded })
-      : troubleOf({ ...failure, kind: vol?.kind ?? null }, { name, machine: ctx.machine, os: ctx.os, path: ctx.path });
+      ? troubleOf({ ...failure, kind: null }, { name: baseName(guarded), machine: ctx.machine, os: ctx.os, macos: ctx.macos, path: guarded })
+      : troubleOf({ ...failure, kind: vol?.kind ?? null }, { name, machine: ctx.machine, os: ctx.os, macos: ctx.macos, path: ctx.path });
     if (trouble) return { trouble, text: trouble.title };
   }
   return { trouble: null, text: readError(error, ctx.machine) };

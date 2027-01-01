@@ -29,6 +29,7 @@ import { useLeaving } from "../kit/leaving";
 import { go, phone } from "../route";
 import { Select } from "../Select";
 import { useHealth, useRowsLoaded } from "../sync";
+import { macOf } from "../cua/access";
 import { filesOnNode } from "./filesReads";
 import { PressPill } from "../settings/Form";
 import { Ic, str } from "../ui";
@@ -123,6 +124,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
   const volumes = useVolumes(node, machine, online);
   const vols = () => volumes.answer()?.volumes ?? [];
   const os = () => volumes.answer()?.os ?? "";
+  const macos = () => macOf(at()).macos;
   const home = () => volumes.answer()?.home ?? "";
   // The frame, read where it is drawn: the palette is drawn again when the window crosses 600px (3.1, rule 2).
   const phoneNow = phone;
@@ -241,9 +243,9 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
     const vol = volumeAt(jump.path, vols());
     // A folder macOS guards inside Home is named as itself: the one to turn on, never Home nor the file.
     const guarded = jump.status === "needs_permission" && jump.permission_kind === "macos_files_and_folders" ? guardedFolder(jump.path, vols()) : null;
-    if (guarded) return troubleOf({ ...jump, kind: null }, { name: baseName(guarded), machine: machine(), os: os(), path: guarded });
+    if (guarded) return troubleOf({ ...jump, kind: null }, { name: baseName(guarded), machine: machine(), os: os(), macos: macos(), path: guarded });
     const name = vol && vol.kind !== "home" && vol.kind !== "internal" ? vol.name : mountName(jump.path);
-    return troubleOf({ ...jump, kind: vol?.kind ?? null }, { name, machine: machine(), os: os(), path: jump.path });
+    return troubleOf({ ...jump, kind: vol?.kind ?? null }, { name, machine: machine(), os: os(), macos: macos(), path: jump.path });
   });
   const notes = () => (query().trim() && found() && !found()!.path_jump ? gotoNotes(vols(), scope() || null) : []);
   const nothing = () => {
