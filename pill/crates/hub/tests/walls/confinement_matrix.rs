@@ -152,6 +152,10 @@ async fn world(name: &str) -> World {
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
+    // The list of tools is made on a thread's first call, and that call waits
+    // for it: seconds on a machine under load. Made here, so what a test
+    // waits for a call to ask is the asking alone.
+    hub.tools.digest();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     let node: NodeId = IdGen::new().id(1);
     member.done("node.pair", json!({ "id": node, "name": STUDIO, "public_key": pill_hub::keys::digest(KEY) }));

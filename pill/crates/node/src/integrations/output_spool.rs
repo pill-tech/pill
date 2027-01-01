@@ -12,7 +12,8 @@
 //!   [`OUTPUT_SPOOL_TTL`] at most: the hub has one removed as it reads the
 //!   last piece or gives up, what it never came back for is removed once its
 //!   time is up, and a crash's are swept at start
-//!   ([`sweep_orphaned_outputs`]).
+//!   ([`sweep_orphaned_outputs`]). A run that may write more than there is
+//!   room for is refused before it starts ([`room_for`]).
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,35 @@ const GONE: &str = "that output is no longer kept on this machine";
 /// end together never pass the bounds between them.
 static ROOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Whether an output of `most` bytes could be kept now, asked before the run
+/// that may write it starts, so what it did is not paid for and its output
+/// then lost. Nothing is held for it: [`keep`] looks again once it ran. A
+/// folder or a disk that cannot be looked at is left to `keep` to say.
+/// Blocking.
+pub(super) fn room_for(data: &Path, most: u64) -> Result<(), String> {
+    let (files, held) = folder(data).ok().flatten().map_or((0, 0), |dir| prune(&dir));
+    room(files, held, crate::store::free_bytes(data).unwrap_or(u128::MAX), most)
+}
+
+/// [`room_for`], `files` of `held` bytes kept already and `free` bytes free
+/// on the disk.
+fn room(files: usize, held: u64, free: u128, most: u64) -> Result<(), String> {
+    const SMALLER: &str = "or ask for at most 8 MiB (`output_kb` 8192), which needs no room here";
+    if full(files, held, most) {
+        return Err(format!("nothing was run: this machine keeps {files} large outputs ({held} bytes) waiting to be read, too many to keep {most} bytes more. Retry in a few minutes, {SMALLER}"));
+    }
+    if free < u128::from(most) {
+        return Err(format!("nothing was run: this machine's disk has {free} bytes free, and its output may take {most}. Free some, {SMALLER}"));
+    }
+    Ok(())
+}
+
+/// Whether one more of `size` bytes would pass the bounds, `files` of `held`
+/// bytes kept already.
+fn full(files: usize, held: u64, size: u64) -> bool {
+    files >= OUTPUT_SPOOLS_MOST || held.saturating_add(size) > OUTPUT_SPOOLS_TOTAL_BYTES_MOST
+}
+
 /// Keeps `bytes`, scrubbed already, and says how the hub reads them. Refused,
 /// with nothing left behind, where there is no room or the disk fails.
 /// Blocking: never on an async worker.
@@ -59,7 +89,7 @@ pub(super) fn keep(data: &Path, bytes: &[u8]) -> Result<OutputSpool, String> {
     let mut file = {
         let _turn = ROOM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (files, held) = prune(&dir);
-        if files >= OUTPUT_SPOOLS_MOST || held.saturating_add(size) > OUTPUT_SPOOLS_TOTAL_BYTES_MOST {
+        if full(files, held, size) {
             return Err(format!("this machine already keeps {files} large outputs ({held} bytes) waiting to be read: retry in a few minutes"));
         }
         let mut options = std::fs::OpenOptions::new();
@@ -99,9 +129,14 @@ pub(super) fn piece(data: &Path, token: &str, offset: u64, length: u64, release:
         return Ok(IntegrationResult::OutputPiece { offset: 0, size: 0, base64: String::new() });
     }
     let Some(dir) = dir else { return Err(GONE.into()) };
-    let path = dir.join(token);
     prune(&dir);
-    if !plain_file(&path)? {
+    piece_at(&dir.join(token), offset, length, release)
+}
+
+/// [`piece`] of the output at `path`, those past their time looked for
+/// already: one whose time came up since is removed here, never read.
+pub(super) fn piece_at(path: &Path, offset: u64, length: u64, release: bool) -> Result<IntegrationResult, String> {
+    if !plain_file(path)? {
         return Err(GONE.into());
     }
     let unread = |err: std::io::Error| format!("that output could not be read: {err}");
@@ -112,7 +147,11 @@ pub(super) fn piece(data: &Path, token: &str, offset: u64, length: u64, release:
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options.open(&path).map_err(unread)?;
+    let mut file = match options.open(path) {
+        // Removed since it was looked at.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(GONE.into()),
+        opened => opened.map_err(unread)?,
+    };
     let meta = file.metadata().map_err(unread)?;
     if !meta.is_file() {
         return Err(GONE.into());
@@ -120,14 +159,14 @@ pub(super) fn piece(data: &Path, token: &str, offset: u64, length: u64, release:
     // Its time came up since they were looked through.
     if expired(&meta) {
         drop(file);
-        forget(&path)?;
+        forget(path)?;
         return Err(GONE.into());
     }
     let size = meta.len();
     if offset > size {
         drop(file);
         if release {
-            forget(&path)?;
+            forget(path)?;
         }
         return Err(format!("that output holds {size} bytes: nothing starts at {offset}"));
     }
@@ -136,7 +175,7 @@ pub(super) fn piece(data: &Path, token: &str, offset: u64, length: u64, release:
     file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut bytes)).map_err(unread)?;
     drop(file);
     if release {
-        forget(&path)?;
+        forget(path)?;
     }
     Ok(IntegrationResult::OutputPiece { offset, size, base64: base64::engine::general_purpose::STANDARD.encode(&bytes) })
 }
@@ -242,4 +281,25 @@ fn forget(path: &Path) -> Result<(), String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Room is for all a run may write, within the bounds and on the disk.
+    #[test]
+    fn room_is_for_all_a_run_may_write() {
+        let most = 64 << 20;
+        assert!(room(0, 0, u128::MAX, most).is_ok());
+        assert!(room(OUTPUT_SPOOLS_MOST - 1, OUTPUT_SPOOLS_TOTAL_BYTES_MOST - most, u128::from(most), most).is_ok(), "to the last byte");
+        for (files, held, free, said) in [
+            (OUTPUT_SPOOLS_MOST, 0, u128::MAX, "waiting to be read"),
+            (4, OUTPUT_SPOOLS_TOTAL_BYTES_MOST - most + 1, u128::MAX, "waiting to be read"),
+            (0, 0, u128::from(most) - 1, "disk has"),
+        ] {
+            let why = room(files, held, free, most).unwrap_err();
+            assert!(why.starts_with("nothing was run: ") && why.contains(said) && why.contains("`output_kb` 8192"), "{why}");
+        }
+    }
 }

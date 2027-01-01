@@ -56,8 +56,10 @@ test("the phone draws no sidebar foot; at desktop and tablet width the foot stan
 test("one source for the health and the member: the foot, the dock and More read the same summary", () => {
   const side = source("shell/Sidebar.tsx");
   assert.match(side, /export function useHealthSummary\(\)/);
-  assert.match(side, /export function HealthPanel\(/);
-  assert.match(side, /export function openFix\(/);
+  // The panel itself comes after the first screen: one module, which both open.
+  assert.match(side, /export const HealthPanel = later\(\(\) => import\("\.\/HealthPanel"\), "HealthPanel", nothing\);/);
+  assert.match(source("shell/HealthPanel.tsx"), /export function HealthPanel\(/);
+  assert.match(source("shell/MoreSheet.tsx"), /import \{ HealthPanel \} from "\.\/HealthPanel";/);
   assert.match(side, /export function fault\(/);
   const hook = side.slice(side.indexOf("export function useHealthSummary()"), side.indexOf("export function Foot()"));
   assert.match(hook, /const down = lineFault\(line\(\)\);\s*if \(down !== null\) return down === "";/, "the line's fault before the hub's word (after the key, pinned below)");
@@ -118,9 +120,11 @@ test("More keeps its places, then under a rule Health and the member; Health ope
   // The focus follows the view, never left on the page.
   assert.match(more, /document\.querySelector<HTMLElement>\(showHealth \? "\.u-more \.u-cr-a" : "\.u-more \.u-more-health"\)\?\.focus\(\)/);
   assert.match(more, /<div class="hp u-more-hp">\s*<HealthPanel\s+h=\{health\(\)\}\s+line=\{line\(\)\}\s+sync=\{sync\(\)\.progress\}/);
-  assert.match(more, /onFix=\{\(d\) => \{\s*props\.onClose\(\);\s*openFix\(d\);\s*\}\}/);
   // "Hub key changed → Review" closes the sheet too, even when Connections is already the page (no route change to close it).
-  assert.match(more, /openFix\(d\);\s*\}\}\s*onReview=\{props\.onClose\}\s*\/>/, "Review closes More");
+  assert.match(more, /onLeave=\{props\.onClose\}\s*\/>/, "what opens elsewhere closes More");
+  const panel = source("shell/HealthPanel.tsx");
+  assert.match(panel, /const fix = \(d: Diagnosis\) => \(props\.onLeave\(\), openFix\(d\)\);/, "a Fix does, and opens its thread");
+  assert.match(panel, /status\(\)\?\.hubKeyChanged\}>[\s\S]*?onClick=\{\(\) => \(props\.onLeave\(\), go\(settingsAt\("devices", "connections"\)\)\)\}>\s*(?:\{t\("common\.review"\)\}|Review)/, "so does Review");
   // Any close puts it back on its list.
   assert.match(more, /createEffect\(\s*\(\) => props\.open,\s*\(open\) => \{\s*if \(!open\) setHealthView\(false\);/);
   // The member: its letter and name; it closes the sheet and opens Settings.

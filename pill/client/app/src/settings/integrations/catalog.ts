@@ -332,8 +332,8 @@ const heldBack = new Map<string, Entry | undefined>();
 const pageless = new WeakSet<object>();
 /**
  * An integration's entry for what already names it (an access request, a profile to sign in again), one held back from
- * the catalog too: connected before it was, it still runs, and the member must read which one it is and keep it signed
- * in. Never for a list, a search or a link: a held-back entry has no page (`settingsPathOf`).
+ * the catalog too: connected before it was, it can still be asked for, and the member must read which one it is and keep
+ * it signed in. Never for a list, a search or a link: a held-back entry has no page (`settingsPathOf`).
  */
 export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry | undefined {
   const e = entryOf(cat, id);
@@ -348,8 +348,9 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
   return heldBack.get(id);
 }
 /**
- * The state of a connection whose built-in is held back from the catalog (`hidden`), made before it was: it still runs,
- * with nothing to fix here, and is never counted as connected.
+ * The state of a connection whose built-in is held back from the catalog (`hidden`), made before it was: it stays
+ * callable (whether it runs is its server's or CLI's to say: Microsoft Sentinel's does not start in the sandbox), with
+ * nothing to fix here, and is never counted as connected.
  */
 export const UNLISTED: Health = { get word() { return UNLISTED_WORD(); }, fault: false, why: "", notYet: true };
 /**
@@ -379,7 +380,7 @@ export const pagelessName = (integration: string): string => namedEntry([], inte
 /**
  * The connections whose built-in integration is gone from the catalog (`shipped`: the ids of every manifest the app
  * and the hub have; undefined until the hub has said, when none is called gone). Not one that ships and is only not
- * offered here (held back, or with no way in this hub takes): it still runs. Not a custom one: a plugin has its own row
+ * offered here (held back, or with no way in this hub takes): it is kept. Not a custom one: a plugin has its own row
  * (the hub lists one it lost too), and another forge's `git` its account's.
  */
 export const removedOf = (connections: readonly ConnectionRow[], shipped: ReadonlySet<string> | undefined): ConnectionRow[] =>
@@ -901,9 +902,9 @@ export function autoReauthOf(rules: readonly RuleLike[], integration: string, sl
 
 /**
  * A vault's standing state (NI-W4), said once on a page, on its Vault row: `Locked` as a chip, and how it opens under
- * the row's name, `Unlocks per lease in Inbox`. Never a sentence, never a mid-dot.
+ * the row's name, `Unlocks each time in Inbox`. Never a sentence, never a mid-dot.
  */
-export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.locked"); }, get how() { return t("settingsInline.catalog.unlocksPerLeaseInbox"); } } as const;
+export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.locked"); }, get how() { return t("settingsInline.catalog.unlocksEachTimeInbox"); } } as const;
 
 /**
  * How a locked vault reads where the hub does not offer the unlock per lease (`vault_lease` in `features.ts`): as it did
@@ -912,7 +913,7 @@ export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.lock
 export const VAULT_CANNOT = () => t("settingsInline.catalog.pillCannotUnlockHereYet");
 
 /** The same as one fact of the sign-in sheet, where there is no vault yet to call locked. */
-export const VAULT_UNLOCKS = { get k() { return t("settingsInline.catalog.unlocks"); }, get v() { return t("settingsInline.catalog.perLeaseInbox"); } } as const;
+export const VAULT_UNLOCKS = { get k() { return t("settingsInline.catalog.unlocks"); }, get v() { return t("settingsInline.catalog.eachTimeInbox"); } } as const;
 
 /** The same row while a lease's unlock runs (NI-W4): the vault open for that one lease, and how long it still is. */
 export const VAULT_OPEN = { get word() { return t("settingsInline.catalog.unlocked"); }, get left() { return t("settingsInline.catalog.vaultLocks"); } } as const;

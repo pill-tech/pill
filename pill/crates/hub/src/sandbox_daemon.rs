@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::sandboxes::{self, Called, Described, Group, TarUpload, OUTPUT_MOST, TIMEOUT_VAR, TTL_VAR};
+use crate::sandboxes::{self, BulkUploadLimiter, Called, Described, Group, TarUpload, OUTPUT_MOST, TIMEOUT_VAR, TTL_VAR};
 
 /// The longest line either side writes, its line break left out: 4 MiB of
 /// stdout and of stderr in base64, with room to spare. The same number as
@@ -179,6 +179,9 @@ pub(crate) struct DaemonPool {
     /// The providers whose `upload_tar` hung, and none came whole since.
     hung: Mutex<HashMap<Key, Hung>>,
     times: Times,
+    /// Its hub's bound on bulk uploads, for the jobs of its providers
+    /// ([`bulk_uploads`]); none but a hub's own pool has one.
+    bulk: Option<Arc<BulkUploadLimiter>>,
 }
 
 /// A provider's `upload_tar` that ran out of its time: what would be sent so
@@ -196,6 +199,12 @@ struct Hung {
 }
 
 impl DaemonPool {
+    /// As that of a hub whose bulk uploads `bulk` bounds.
+    pub(crate) fn with_bulk_uploads(mut self, bulk: Arc<BulkUploadLimiter>) -> DaemonPool {
+        self.bulk = Some(bulk);
+        self
+    }
+
     #[cfg(all(test, target_os = "linux"))] // as the tests that use it
     pub(crate) fn with_times(times: Times) -> DaemonPool {
         DaemonPool { times, ..DaemonPool::default() }
@@ -271,6 +280,19 @@ pub(crate) fn takes(provider: &str, program: &Path, secrets: &[(String, String)]
     let Some((pool, mut takes)) = route_of(&key) else { return Takes::default() };
     takes.upload_tar &= !pool.tar_passed_over(&key);
     takes
+}
+
+/// The bound on the bulk uploads of the hub a provider's plugin was last
+/// noted by ([`DaemonPool::note`]), whether it keeps a daemon or not: a job
+/// knows its provider's program and secret, never its hub. By another secret
+/// where that one was replaced since, as the job goes on with the one it
+/// began with. None where none noted it, or it was let go of.
+pub(crate) fn bulk_uploads(provider: &str, program: &Path, secrets: &[(String, String)]) -> Option<Arc<BulkUploadLimiter>> {
+    let pool = match route_of(&Key::of(provider, program, secrets)) {
+        Some((pool, _)) => pool,
+        None => held(&ROUTES).iter().filter(|(k, _)| k.provider == provider && k.program == program).find_map(|(_, route)| route.pool.upgrade())?,
+    };
+    pool.bulk.clone()
 }
 
 /// Whose daemons a provider's are, and what its plugin takes, as last noted.
@@ -1305,6 +1327,8 @@ async fn call_holding(provider: &str, program: &Path, args: &[&str], secrets: &[
 /// the provider keeps one. The daemon reads a file of its own ([`Staged`]),
 /// there until it answers whatever becomes of the caller, or of `tar`'s. One
 /// that hangs has the provider's next passed over for a while ([`takes`]).
+/// Takes no place among the hub's bulk uploads: whoever calls it holds one
+/// ([`BulkUploadLimiter`]).
 pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
     let mut call = TarCall::begin(provider, program, secrets, tar.archive, within);
     let keep = match takes(provider, program, secrets).daemon {
@@ -2142,6 +2166,33 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         lab.note(Takes { daemon: false, upload_tar: true });
         let _ = send().await.unwrap();
         assert_eq!(lab.lines("cli"), [format!("upload-tar -- sb-1 --dest {dest} --compression gzip --file {}", archive.display())]);
+    }
+
+    /// A job that began with a secret replaced since is still one of its
+    /// hub's bulk uploads, though it is asked nothing whole any more; not
+    /// once its provider is let go of, nor for another program or provider.
+    #[test]
+    fn a_job_keeps_its_hubs_bulk_bound_past_its_secret() {
+        let bulk = Arc::new(BulkUploadLimiter::new(2));
+        let pool = Arc::new(DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk)));
+        let (provider, program) = (format!("sbx-rotated-{}", std::process::id()), Path::new("/opt/mock/pill-sandbox-rotated"));
+        let (old, new) = (secret_env(&[], "old-key"), secret_env(&[], "new-key"));
+        let all = Takes { daemon: true, upload_tar: true };
+        let bound = |provider: &str, program: &Path, secrets: &[(String, String)]| bulk_uploads(provider, program, secrets).is_some_and(|of| Arc::ptr_eq(&of, &bulk));
+        assert!(!bound(&provider, program, &old), "noted by none");
+        pool.note(&provider, program, &old, all);
+        assert!(bound(&provider, program, &old));
+
+        pool.note(&provider, program, &new, all);
+        assert!(bound(&provider, program, &new) && bound(&provider, program, &old));
+        assert!(!takes(&provider, program, &old).upload_tar, "its own route is gone");
+        assert!(!bound(&provider, Path::new("/opt/mock/pill-sandbox-another"), &old) && !bound("sbx-another", program, &old));
+
+        pool.forget(&provider);
+        assert!(!bound(&provider, program, &old) && !bound(&provider, program, &new));
+        pool.note(&provider, program, &new, all);
+        pool.leave(&provider);
+        assert!(!bound(&provider, program, &old) && !bound(&provider, program, &new));
     }
 
     /// A provider whose `upload_tar` hung is sent no archive for a while,

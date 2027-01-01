@@ -568,6 +568,10 @@ pub struct HubIds {
     /// `runner_lag_ms` and `runner_rev_lag`, and a stalled one fails it.
     /// None (a front with no runner beside it): `disabled`.
     pub runner_health: Option<Arc<crate::runner::health::RunnerHealth>>,
+    /// The hub's gateway, for where its replacement after an update is:
+    /// `/healthz`'s `gateway_upgrade`. The default (a hub that keeps no
+    /// gateway): `none`.
+    pub gateway: crate::gateway::SpokenFor,
     /// What answers `/session/…` ([`crate::device_auth`]), where there is one.
     pub device_auth: Option<Arc<crate::device_auth::DeviceAuth>>,
 }
@@ -1148,7 +1152,7 @@ impl Front {
                     Some(dir) => tokio::fs::read(dir.join(BUILD_STAMP)).await.ok().and_then(|bytes| AppBuild::parse(&bytes).app_version),
                     None => None,
                 };
-                let (healthy, body) = healthz_body(&crate::phase::status(), &self.version, app_version, crate::gateway::upgrade_now(), self.ids.local_node_now(), self.ids.runner());
+                let (healthy, body) = healthz_body(&crate::phase::status(), &self.version, app_version, self.ids.gateway.upgrade_now(), self.ids.local_node_now(), self.ids.runner());
                 let body = body.to_string();
                 write_response(stream, if healthy { 200 } else { 503 }, "application/json", &[("cache-control", "no-store"), ANY_ORIGIN], body.as_bytes(), head_only, keep_alive).await
             }
@@ -1651,7 +1655,7 @@ mod tests {
 
     #[tokio::test]
     async fn pill_json_says_which_hub_this_is_by_its_public_keys_alone() {
-        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None, device_auth: None };
+        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None, gateway: Default::default(), device_auth: None };
         let relay_on = ids.relay_on.clone();
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (head, body) = asked(&front, &get("GET", "/pill.json")).await;

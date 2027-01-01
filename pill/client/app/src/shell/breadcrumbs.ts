@@ -15,7 +15,7 @@ import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { createSignal, untrack } from "solid-js";
 import type { Row } from "@pill/sync";
-import { UNDER_MAX, beforeFlow, closeTo, hashOf, parentOf, registerStructure, phone, type Place, type Under } from "../route";
+import { UNDER_MAX, beforeFlow, closeTo, hashOf, parentOf, registerStructure, phone, withoutPanel, type Place, type Under } from "../route";
 import { inboxHistoryActive } from "../asks/historyOffered";
 import { lineageUp } from "../thread/lineage";
 import { heldRow, listedRow, liveNames, placeLabel, type Names } from "./backLabel";
@@ -96,7 +96,8 @@ export function screenKey(p: Place): string {
   if (c.kind === "needs" && c.ask) return `ask ${c.ask}`;
   if (c.kind === "needs" && c.notice) return `notice ${c.notice}`;
   if (c.kind === "deliverable") return `deliverable ${c.id}`;
-  return hashOf(p);
+  // A View with its Customize panel open is that View.
+  return hashOf(withoutPanel(p));
 }
 const same = (a: Place, b: Place): boolean => screenKey(a) === screenKey(b);
 /** Whether a crumb is the screen at `p` itself: the one a file is open over in place. */
@@ -216,11 +217,12 @@ export function underFor(to: Place, how: { from: Place; under: Under | null; rep
 
 // ------------------------------------------------------------------------------------------------ the way up
 
-/** Whether `above` is `p` itself without the view it is seen in (a file compared or expanded): a mode, never a level. */
+/** Whether `above` is `p` itself without the view it is seen in (a file compared or expanded, a View being customized): a mode, never a level. */
 const isMode = (p: Place, above: Place): boolean => {
   const a = p.screen;
   const b = above.screen;
   if (a.kind === "deliverable" && b.kind === "deliverable") return a.id === b.id && !!(a.view || a.compare || a.note) && !(b.view || b.compare || b.note);
+  if (a.kind === "view" && b.kind === "view") return !!a.customize && !b.customize && a.slug === b.slug;
   return a.kind === "files" && b.kind === "files" && !!(a.view || a.note) && a.node === b.node && a.path === b.path;
 };
 
@@ -262,7 +264,7 @@ function fromRows(p: Place, rows: Rows, seen: ReadonlySet<string>): Place | null
       return at && !seen.has(screenKey(at)) ? at : null;
     }
     case "view":
-      return rows.pinned?.(c.slug, p.project) ? scopeOf(p.project) : null;
+      return !c.customize && rows.pinned?.(c.slug, p.project) ? scopeOf(p.project) : null;
     case "chat":
       return { project: null, screen: { kind: "assistant", tab: "approved", sel: c.contact } };
     default:

@@ -11,6 +11,9 @@
 //!   workspace at most `at_once` across every provider (its own setting,
 //!   else the hub's `PILL_HUB_SANDBOX_JOBS`, else the heavy-job providers'
 //!   `max_jobs` together, at least 16; unlimited while one of them is).
+//!   That last default is those providers' own, so it counts and holds the
+//!   jobs on them alone: a job named to a provider that takes no heavy jobs
+//!   goes by that one's `max_jobs`. A cap set holds every job alike.
 //!   Either may be set unlimited: no cap of Pill's, so only the provider
 //!   saying it is out of capacity (its cooldown), its breaker, its budgets
 //!   and its overflow policy hold it back. A number is held to 1 to
@@ -926,6 +929,10 @@ struct State {
     at_once: usize,
     /// The workspace set its own `at_once`.
     at_once_set: bool,
+    /// `at_once` is the heavy-job providers' `max_jobs` together, nothing
+    /// having set it: it holds the jobs on those alone
+    /// ([`Scheduler::jobs_full`]).
+    heavy_alone: bool,
     /// Its `at_once` when it sets none: the hub's own, else the heavy-job
     /// providers' `max_jobs` together (at least 16; [`usize::MAX`],
     /// unlimited, while one of them is).
@@ -1684,11 +1691,23 @@ impl Scheduler {
         st.sandboxes_at_once.saturating_sub(Self::threads_in(st, None, true).count().saturating_add(Self::cap_held_all(st)).saturating_add(more))
     }
 
-    /// Whether the workspace runs as many jobs at once as it may, or as
+    /// Whether the workspace has no room for one more job on `id`: it runs
+    /// as many jobs at once as it may there ([`Self::jobs_full`]), or as
     /// many sandboxes, threads' among them.
-    fn workspace_full(st: &State) -> bool {
-        let jobs = Self::cap_held_all(st);
-        jobs >= st.at_once || (st.sandboxes_at_once != usize::MAX && jobs.saturating_add(Self::threads_in(st, None, true).count()) >= st.sandboxes_at_once)
+    fn workspace_full(st: &State, id: &SandboxProviderId) -> bool {
+        Self::jobs_full(st, id) || (st.sandboxes_at_once != usize::MAX && Self::cap_held_all(st).saturating_add(Self::threads_in(st, None, true).count()) >= st.sandboxes_at_once)
+    }
+
+    /// Whether the workspace's `at_once` holds back one more job on `id`.
+    fn jobs_full(st: &State, id: &SandboxProviderId) -> bool {
+        Self::in_at_once(st, id) && st.held.values().filter(|h| h.existing_sandbox.is_none() && Self::in_at_once(st, &h.provider)).count() >= st.at_once
+    }
+
+    /// Whether the jobs on `id` take the workspace's `at_once`: all do where
+    /// it was set, and those on a heavy-job provider (or one removed since)
+    /// where it is those providers' own sum.
+    fn in_at_once(st: &State, id: &SandboxProviderId) -> bool {
+        !st.heavy_alone || st.providers.get(id).is_none_or(|k| k.heavy)
     }
 
     /// Whether `id` may run one more job beside the `more` already on their
@@ -1734,6 +1753,8 @@ impl Scheduler {
                 None => st.heavy_cap.max(pill_proto::places::WORKSPACE_JOBS_DEFAULT as usize).clamp(1, most),
             };
             st.at_once_set = limits.at_once.is_some();
+            // The sandboxes' limit, where set, stands in for an unset `at_once`.
+            st.heavy_alone = self.hub_at_once_override.is_none() && limits.at_once.is_none() && limits.sandboxes_at_once.is_none();
             st.at_once = limits.jobs_at_once(cap_of(st.default_at_once)).as_usize();
             st.sandboxes_at_once_set = limits.sandboxes_at_once.is_some();
             st.sandboxes_at_once = limits.sandboxes_at_once().as_usize();
@@ -2234,7 +2255,7 @@ impl Scheduler {
         st.held.values().filter(|h| &h.provider == id && h.existing_sandbox.is_none()).count()
     }
 
-    /// The jobs that take one of the workspace's `at_once`.
+    /// The jobs a sandbox was made for, on every provider.
     fn cap_held_all(st: &State) -> usize {
         st.held.values().filter(|h| h.existing_sandbox.is_none()).count()
     }
@@ -2675,7 +2696,7 @@ impl Scheduler {
         let mut done: HashSet<u64> = HashSet::new();
         let mut deferred = false;
         for overflow_pass in [false, true] {
-            if overflow_pass && (!deferred || Self::workspace_full(st)) {
+            if overflow_pass && (!deferred || st.order.iter().all(|id| Self::workspace_full(st, id))) {
                 break;
             }
             for i in Self::fair_without(st, now, &done) {
@@ -2691,7 +2712,7 @@ impl Scheduler {
                         continue;
                     }
                     Pick::Wait => continue,
-                    Pick::Now(..) if st.queue[i].ask.existing_sandbox.is_none() && Self::workspace_full(st) => continue,
+                    Pick::Now(ref provider, _) if st.queue[i].ask.existing_sandbox.is_none() && Self::workspace_full(st, provider) => continue,
                     Pick::Now(_, PlacementReason::Overflow) if !overflow_pass => {
                         deferred = true;
                         continue;
@@ -2823,7 +2844,7 @@ impl Scheduler {
     /// Reads only.
     fn waiting_snapshot(&self, st: &State, now: Instant) -> Vec<(Option<SandboxProviderId>, bool)> {
         let mut placed: HashMap<u64, SandboxProviderId> = HashMap::new();
-        if Self::workspace_full(st) {
+        if st.order.iter().any(|id| Self::workspace_full(st, id)) {
             let mut extra: HashMap<SandboxProviderId, usize> = HashMap::new();
             let mut recovered = st.recovered_full.clone();
             let mut done: HashSet<u64> = HashSet::new();
@@ -2858,7 +2879,7 @@ impl Scheduler {
         st.queue
             .iter()
             .map(|e| match placed.get(&e.ticket) {
-                Some(p) => (Some(p.clone()), true),
+                Some(p) => (Some(p.clone()), Self::workspace_full(st, p)),
                 None => (Self::first_waiting(st, &e.ask, now), false),
             })
             .collect()
@@ -2902,14 +2923,15 @@ impl Scheduler {
         if let Some(words) = entry.and_then(|e| Self::waits_out(&st, &e.ask, now)) {
             return words;
         }
-        if Self::cap_held_all(&st) >= st.at_once {
+        let first = entry.and_then(|e| Self::first_waiting(&st, &e.ask, now));
+        let held_by = |full: fn(&State, &SandboxProviderId) -> bool| first.as_ref().map_or_else(|| st.order.iter().any(|id| full(&st, id)), |id| full(&st, id));
+        if held_by(Self::jobs_full) {
             return all();
         }
-        if Self::workspace_full(&st) {
+        if held_by(Self::workspace_full) {
             return format!("{} sandboxes run at once", cap_of(st.sandboxes_at_once).words());
         }
         let Some(entry) = entry else { return all() };
-        let first = Self::first_waiting(&st, &entry.ask, now);
         let turned_away = first.as_ref().and_then(|id| entry.ask.out.get(id)).filter(|out| is_excluded(Some(*out), now));
         let said = match first.as_ref().and_then(|id| st.providers.get(id).map(|k| (id, k))) {
             Some((_, known)) if turned_away.is_some_and(Out::is_paused) => format!("{} is paused by its operator", known.name),
@@ -5824,9 +5846,9 @@ mod tests {
 
     /// A provider that takes no heavy jobs adds nothing to the workspace's
     /// default, unlimited or not: an unset cap stays finite (the heavy-job
-    /// providers' sum, 16 at least) and says so, while jobs pinned to the
-    /// unlimited provider are held by the workspace's cap alone, never by
-    /// a cap of its own.
+    /// providers' sum, 16 at least) and says so. It holds the jobs on those
+    /// providers alone, so none pinned to the unlimited one; set, it holds
+    /// them too.
     #[tokio::test]
     async fn a_provider_that_takes_no_heavy_jobs_set_unlimited_leaves_an_unset_cap_finite() {
         let unlimited = ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), ..Default::default() };
@@ -5837,14 +5859,78 @@ mod tests {
         let st = s.status();
         assert_eq!((&st["max"], &st["unlimited"], &st["max_set"], &st["hub_max"], &st["providers_max"]), (&json!(16), &json!(false), &json!(false), &json!(16), &json!(8)), "{st}");
         assert_eq!((&st["providers"][1]["max"], &st["providers"][1]["unlimited"]), (&json!("unlimited"), &json!(true)), "{st}");
-        // Past its own default of 8: only the workspace's 16 holds them.
-        let held: Vec<Grant> = (0..16).map(|n| s.ask(pinned(&format!("p{n}"), 2)).try_take().expect("no cap of its own")).collect();
+        // Past the workspace's default of 16: B has no cap, and that one is A's.
+        let held: Vec<Grant> = (0..20).map(|n| s.ask(pinned(&format!("p{n}"), 2)).try_take().expect("no cap of its own")).collect();
         assert!(held.iter().all(|g| on(g) == ('B', PlacementReason::Pinned)));
-        let mut seventeenth = s.ask(pinned("p16", 2));
-        assert!(seventeenth.try_take().is_none(), "the workspace's finite default holds");
+        assert_eq!(s.status()["cap_blocked"], 0);
+        // Set to the same 16, it holds every job.
+        w.sandbox_jobs.at_once = Some(JobCap::Count(16));
+        w.rev = pill_proto::Revision(2);
+        s.configure(Some(&w));
+        let mut next = s.ask(pinned("p20", 2));
+        assert!(next.try_take().is_none(), "the workspace's own cap holds");
         assert_eq!(s.status()["cap_blocked"], 1);
-        assert!(s.waiting_on(seventeenth.ticket()).contains("16 sandbox jobs run at once"), "{}", s.waiting_on(seventeenth.ticket()));
+        assert!(s.waiting_on(next.ticket()).contains("16 sandbox jobs run at once"), "{}", s.waiting_on(next.ticket()));
         drop(held);
+    }
+
+    /// The default cap is the heavy-job providers' own: with them full, a
+    /// job on an idle provider that takes no heavy jobs starts (named, or
+    /// overflowing onto it from a list), and jobs there never keep a
+    /// heavy-job provider's slots. Each still holds its own `max_jobs`, and
+    /// a job waiting on one is said to wait on that.
+    #[tokio::test]
+    async fn an_unset_cap_never_holds_a_job_on_a_provider_that_takes_no_heavy_jobs() {
+        let mut w = workspace(None, &[limits(16, OverflowPolicy::Never), limits(3, OverflowPolicy::WhenFull)]);
+        w.sandbox_providers[1].use_for_heavy_jobs = false;
+        let new = || {
+            let (s, _) = Scheduler::new_with_override(None, fast(), None);
+            s.configure(Some(&w));
+            s
+        };
+        let s = new();
+        assert_eq!(s.status()["max"], 16);
+        let mut on_a: Vec<Grant> = (0..16).map(|n| s.ask(ask(&format!("a{n}"), &[1])).try_take().expect("A runs 16")).collect();
+        let _named: Vec<Grant> = (0..2).map(|n| s.ask(pinned(&format!("b{n}"), 2)).try_take().expect("B is idle")).collect();
+        let listed = s.ask(ask("listed", &[1, 2])).try_take().expect("B takes the overflow");
+        assert_eq!(on(&listed), ('B', PlacementReason::Overflow));
+        // Both full: each job waits on its own provider, B's never on the workspace.
+        let mut next_a = s.ask(ask("next-a", &[1]));
+        let mut next_b = s.ask(pinned("next-b", 2));
+        assert!(next_a.try_take().is_none() && next_b.try_take().is_none());
+        assert!(s.waiting_on(next_b.ticket()).starts_with("B runs 3 jobs at once"), "{}", s.waiting_on(next_b.ticket()));
+        let st = s.status();
+        assert_eq!((&st["cap_blocked"], &st["providers"][0]["queued"], &st["providers"][1]["queued"]), (&json!(0), &json!(1), &json!(1)), "{st}");
+        // A slot freed on A goes to A's job, B's three running beside.
+        on_a.pop();
+        assert_eq!(on(&next_a.try_take().expect("A has a slot")), ('A', PlacementReason::Primary));
+        assert!(next_b.try_take().is_none(), "B is still full");
+
+        // The other way: B's jobs first leave A all of its 16.
+        let s = new();
+        let _b: Vec<Grant> = (0..3).map(|n| s.ask(pinned(&format!("b{n}"), 2)).try_take().expect("B runs 3")).collect();
+        let _a: Vec<Grant> = (0..16).map(|n| s.ask(ask(&format!("a{n}"), &[1])).try_take().expect("A runs all 16")).collect();
+    }
+
+    /// A cap that was set, by the member, the hub's own environment or the
+    /// limit on sandboxes, holds every job, on whichever provider.
+    #[tokio::test]
+    async fn a_cap_that_was_set_holds_jobs_on_every_provider() {
+        let of = |jobs: Option<u32>, sandboxes: Option<u32>| {
+            let mut w = workspace(jobs, &[limits(16, OverflowPolicy::Never), limits(3, OverflowPolicy::Never)]);
+            w.sandbox_providers[1].use_for_heavy_jobs = false;
+            w.sandbox_jobs.sandboxes_at_once = sandboxes.map(JobCap::Count);
+            w
+        };
+        for (what, hub, w) in [("the member's", None, of(Some(2), None)), ("the hub's", Some(2), of(None, None)), ("the sandboxes'", None, of(None, Some(2)))] {
+            let (s, _) = Scheduler::new_with_override(hub, fast(), None);
+            s.configure(Some(&w));
+            let _a: Vec<Grant> = (0..2).map(|n| s.ask(ask(&format!("a{n}"), &[1])).try_take().expect("room for 2")).collect();
+            let mut held = s.ask(pinned("b", 2));
+            assert!(held.try_take().is_none(), "{what} holds it");
+            assert_eq!(s.status()["cap_blocked"], 1, "{what}");
+            assert!(s.waiting_on(held.ticket()).starts_with("2 sandbox jobs run at once"), "{what}: {}", s.waiting_on(held.ticket()));
+        }
     }
 
     /// A workspace set unlimited holds no job on a cap of its own, while each

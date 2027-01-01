@@ -2267,7 +2267,10 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     machine.wipes(Wiping::Refuses);
     let refused = runs_planned(&hub, &node, &own).await.unwrap_err();
     assert!(refused.not_sent() && !refused.is_transport(), "{refused:?}");
-    assert!(refused.into_message().contains("a file of it is in use"));
+    // Named as no profile's: it was planned for none.
+    let said = refused.into_message();
+    assert!(said.starts_with("an earlier sign-in that was removed is still on ") && said.ends_with(", under the same name, and could not be cleared yet: a file of it is in use"), "{said}");
+    assert!(!said.contains("profile"), "{said}");
     assert_eq!(writes().await, Err(ExecFailure::NotRun), "its wipe refused");
 
     assert!(hub.way.outbox.take(&node, 1));
@@ -2286,20 +2289,47 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A run that spent a member's pre-flight yes and then waited on a wipe
-/// that failed was never sent: its outward action says so, never that its
-/// outcome is unknown.
+/// A View's write to a machine that is away, or may not be sent it, did not
+/// run. One sent to a machine that then went away may have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_yes_spent_on_a_run_a_failed_wipe_held_up_says_it_was_not_sent() {
-    use pill_proto::{OutwardAction, OutwardActionStatus};
-    let (dir, hub, actor, node) = connected_hub("wipe-preflight").await;
+async fn a_views_write_is_in_doubt_only_once_it_was_sent() {
+    use crate::view_contracts::adapter::{AdapterCall, AdapterExecutor as _, ExecFailure, LiveExecutor};
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+    let (dir, hub, _, node) = connected_hub("write-unsent").await;
+    let files = hub.way.files().unwrap().clone();
+    let connection = connection_of(&hub).await;
+    let writes = || {
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+        LiveExecutor { files: Some(files.clone()), mcp: None }.run(AdapterCall::Cli { integration: "github".into(), profile: None, connection_id: connection.clone(), host: node.clone(), run: Box::new(run), writes: true, conflict: None })
+    };
+    hub.way.outbox.take(&node, 1);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine away");
+
+    let (line, mut sent) = hub.way.outbox.line();
+    files.note_agent_managed(&node, None);
+    files.note_features(&node, &[], false);
+    hub.way.outbox.put(&node, 2, line);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine from before");
+    assert!(sent.try_recv().is_err(), "neither was queued");
+
+    files.note_features(&node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE].map(str::to_owned), false);
+    let write = tokio::spawn(writes());
+    tokio::time::timeout(Duration::from_secs(10), sent.recv()).await.expect("sent").unwrap();
+    files.node_restarted(&node, 3);
+    assert_eq!(write.await.unwrap(), Err(ExecFailure::Ambiguous), "it may have run");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A thread that may post the accrual journal ([`accrual`]) to the books on
+/// [`connected_hub`]'s machine, and the pre-flight ask for it, answered yes.
+async fn books_approved(hub: &crate::Hub, actor: &Actor, node: &NodeId) -> (ThreadId, pill_proto::AskId) {
     // Its machine is named as the hub's keys name it.
     crate::mirror(&hub.record, &hub.keys).await.unwrap();
-    let machine = Machine::connect(&hub, &node, 1);
-    send_wiped(&hub, &actor, "connect-books", json!({ "name": "integration.connect", "args": { "integration_id": "bigcapital", "default_node": node } })).await;
-    send_wiped(&hub, &actor, "add-books", json!({ "name": "integration.profile_add", "args": { "integration_id": "bigcapital", "name": "Books", "slug": "books", "capability_tier": "standard", "fields": { "server": "https://books.example.com" } } })).await;
-    send_wiped(&hub, &actor, "access", json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": "bigcapital", "all_profiles": true, "max_capability_tier": "standard" } })).await;
-    let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Books", "target": format!("node:{node}") } })).await {
+    send_wiped(hub, actor, "connect-books", json!({ "name": "integration.connect", "args": { "integration_id": "bigcapital", "default_node": node } })).await;
+    send_wiped(hub, actor, "add-books", json!({ "name": "integration.profile_add", "args": { "integration_id": "bigcapital", "name": "Books", "slug": "books", "capability_tier": "standard", "fields": { "server": "https://books.example.com" } } })).await;
+    send_wiped(hub, actor, "access", json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": "bigcapital", "all_profiles": true, "max_capability_tier": "standard" } })).await;
+    let thread: ThreadId = match send_wiped(hub, actor, "thread", json!({ "name": "thread.create", "args": { "title": "Books", "target": format!("node:{node}") } })).await {
         pill_proto::Output::Created { row } => row.id.parse().unwrap(),
         other => panic!("{other:?}"),
     };
@@ -2313,18 +2343,18 @@ async fn a_yes_spent_on_a_run_a_failed_wipe_held_up_says_it_was_not_sent() {
         other => panic!("{other:?}"),
     };
     hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+    (thread, ask)
+}
 
-    let files = hub.way.files().unwrap().clone();
-    let key = (node.clone(), "bigcapital".to_owned(), "books".to_owned());
-    drop({
-        let turn = files.wipe_turn(&key).await;
-        files.mark_unwiped(&key);
-        turn
-    });
-    machine.wipes(Wiping::Refuses);
-    let journal = ["journals", "create", "--date", "2026-12-01", "--entry", "12:250.00:", "--entry", "45::250.00", "--publish"];
-    let why = super::exec(&hub.way, &thread, &json!({ "integration": "bigcapital", "args": journal, "timeout_s": 20 })).await.unwrap_err();
-    assert!(why.contains("a file of it is in use"), "{why}");
+/// The call [`books_approved`]'s yes is for.
+fn accrual() -> Value {
+    json!({ "integration": "bigcapital", "args": ["journals", "create", "--date", "2026-12-01", "--entry", "12:250.00:", "--entry", "45::250.00", "--publish"], "timeout_s": 20 })
+}
+
+/// `ask`'s yes was spent, and its outward action, closed, says it was not
+/// sent: never that its outcome is unknown.
+async fn says_not_sent(hub: &crate::Hub, ask: &pill_proto::AskId) {
+    use pill_proto::{OutwardAction, OutwardActionStatus};
     let outward = || {
         let (record, ask) = (hub.record.clone(), ask.clone());
         async move {
@@ -2349,9 +2379,70 @@ async fn a_yes_spent_on_a_run_a_failed_wipe_held_up_says_it_was_not_sent() {
     }
     assert_eq!(logged.status, OutwardActionStatus::Cancelled, "{}", logged.summary);
     assert!(logged.summary.starts_with("Not sent"), "{}", logged.summary);
+}
+
+/// A run that spent a member's pre-flight yes and then waited on a wipe
+/// that failed was never sent: its outward action says so, never that its
+/// outcome is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_spent_on_a_run_a_failed_wipe_held_up_says_it_was_not_sent() {
+    let (dir, hub, actor, node) = connected_hub("wipe-preflight").await;
+    let machine = Machine::connect(&hub, &node, 1);
+    let (thread, ask) = books_approved(&hub, &actor, &node).await;
+    let files = hub.way.files().unwrap().clone();
+    let key = (node.clone(), "bigcapital".to_owned(), "books".to_owned());
+    drop({
+        let turn = files.wipe_turn(&key).await;
+        files.mark_unwiped(&key);
+        turn
+    });
+    machine.wipes(Wiping::Refuses);
+    let why = super::exec(&hub.way, &thread, &accrual()).await.unwrap_err();
+    assert!(why.contains("a file of it is in use"), "{why}");
+    says_not_sent(&hub, &ask).await;
     assert!(!machine.seen().iter().any(|seen| seen.starts_with("run ")), "{:?}", machine.seen());
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Nor was one sent whose machine, there as its yes was spent, went before
+/// it was queued: a thread's call is refused so, and the hub's own send of
+/// an approved draft is told so in its answer, for an error is a lost one
+/// there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_spent_on_a_run_whose_machine_went_before_it_was_queued_says_it_was_not_sent() {
+    use super::super::outward_email_cal::NOT_SENT_KEY;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for draft in [false, true] {
+        let (dir, hub, actor, node) = connected_hub("gone-preflight").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        let (thread, ask) = books_approved(&hub, &actor, &node).await;
+        let spent = std::sync::Arc::new(AtomicBool::new(false));
+        let (run, on) = let_go(&hub, {
+            let (way, spent) = (hub.way.clone(), spent.clone());
+            async move {
+                let claim = Box::pin(async move {
+                    spent.store(true, Ordering::Relaxed);
+                    Ok::<(), String>(())
+                });
+                match draft {
+                    true => super::super::tools::exec_claiming(&way, &thread, &accrual(), claim).await,
+                    false => super::exec(&way, &thread, &accrual()).await,
+                }
+            }
+        })
+        .await;
+        assert_eq!(spent.load(Ordering::Relaxed), draft, "a draft's yes is spent by now");
+        assert!(hub.way.outbox.take(&node, 1));
+        on.notify_one();
+        let ended = tokio::time::timeout(KEEPS_WAIT, run).await.expect("refused at once").unwrap();
+        let away = "Studio is away".to_owned();
+        assert_eq!(ended, if draft { Ok(json!({ (NOT_SENT_KEY): away })) } else { Err(away) }, "draft: {draft}");
+        says_not_sent(&hub, &ask).await;
+        assert!(machine.seen().is_empty(), "{:?}", machine.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// A session with no profile is stopped by its machine whatever has come of
@@ -2364,6 +2455,7 @@ async fn a_session_is_stopped_as_what_it_began_under() {
     use pill_proto::{IntegrationSessionKind, IntegrationSessionRow, IntegrationSessionState};
     let (dir, hub, actor, node) = connected_hub("stop-planned").await;
     let machine = Machine::connect(&hub, &node, 1);
+    let files = hub.way.files().unwrap().clone();
     let teardown = HubTeardown { way: std::sync::Arc::downgrade(&hub.way) };
     let session = |integration: &str, kind: IntegrationSessionKind, profile_id: Option<pill_proto::IntegrationProfileId>| IntegrationSessionRow {
         id: "ise_01JD0000000000000000000001".parse().unwrap(),
@@ -2424,6 +2516,18 @@ async fn a_session_is_stopped_as_what_it_began_under() {
         add(id("add-again"), "Second").await;
         assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: nor as another's");
         assert_eq!(machine.seen().len(), before, "{integration}: neither was sent");
+
+        // Nor does it wait on, or try, a wipe owed under `default`.
+        let key = (node.clone(), integration.to_owned(), DEFAULT_PROFILE.to_owned());
+        drop({
+            let turn = files.wipe_turn(&key).await;
+            files.mark_unwiped(&key);
+            turn
+        });
+        machine.wipes(Wiping::Refuses);
+        assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: not for another's wipe");
+        assert_eq!(machine.seen().len(), before, "{integration}: nor was that wipe tried");
+        machine.wipes(Wiping::Does);
 
         send_wiped(&hub, &actor, &id("disconnect"), json!({ "name": "integration.disconnect", "args": { "connection": connection } })).await;
         assert_eq!(teardown.stop(&own).await, Ok(Teardown::Stopped), "{integration}: disconnected");

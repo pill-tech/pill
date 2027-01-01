@@ -925,6 +925,8 @@ fn vm_command() -> anyhow::Result<()> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     match args.first().map(String::as_str) {
         Some("check") => {
+            // Why a machine is refused is in the log alone, with what to do about it.
+            pill_node::stderr_log::reasons("vm check");
             let options = pill_node::vm::check::Options {
                 image: flag("--image").map(std::path::PathBuf::from),
                 data: flag("--data").map(std::path::PathBuf::from),

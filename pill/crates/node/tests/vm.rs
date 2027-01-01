@@ -773,7 +773,7 @@ async fn a_changed_network_takes_nothing_from_where_a_link_for_the_state_leads()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_driver_that_gives_no_network_device_boots_loopback_only_and_says_so() {
     use pill_proto::vm::VmNetwork;
-    let w = world(MockDriver::new(), true).await;
+    let w = world(MockDriver { net: None, ..MockDriver::new() }, true).await;
     w.vm.run().unwrap();
     let key = "thr_01JD000000000000000000000O";
     let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
@@ -1812,6 +1812,40 @@ async fn a_run_whose_credential_the_proxy_cannot_carry_does_not_run_at_all() {
     assert!(Path::new(&env["PILL_VM_EGRESS"]).exists(), "the running one's socket was taken");
     // Nothing of any of them reached the VM.
     assert!(w.driver.did().is_empty(), "{:?}", w.driver.did());
+}
+
+/// A harness whose VM has no network is refused before it starts, by its launcher
+/// as the engine starts it, and told which of the two it is: a driver that gives
+/// none, where no setting helps, or a network turned off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_with_no_network_is_told_whether_its_driver_or_a_setting_is_why() {
+    let gives_none = || MockDriver { net: None, ..MockDriver::new() };
+    let off = Some(pill_proto::vm::VmNetwork::OFF);
+    let (of_driver, of_setting) = ("its VM driver provides no network device", "network is off");
+    for (driver, network, signal, want, never) in [(gives_none(), None, Some("1"), of_driver, "turn the network on"), (MockDriver::new(), off, None, of_setting, of_driver), (gives_none(), off, None, of_setting, of_driver)] {
+        let w = world(driver, true).await;
+        w.vm.run().unwrap();
+        let key = "thr_01JD000000000000000000001G";
+        let folder = w.folder(key);
+        w.vm.assign(&Isolation { network, ..isolation(key) }, &folder).unwrap();
+        let env = w.vm.env_for(key).unwrap();
+        assert_eq!((env["PILL_VM_EGRESS"].as_str(), env.get(exec::NO_NET_DRIVER_VAR).map(String::as_str)), ("", signal), "{want}");
+        let machine = OnTheMachine::new(&w);
+        let mut cmd = std::process::Command::new(&env["CLAUDE_CODE_EXECUTABLE"]);
+        without_the_machines_own(&mut cmd);
+        let said = with_route(machine.offered_to(&mut cmd)).arg("-p").envs(&env).current_dir(&folder).stdin(std::process::Stdio::null()).output().unwrap();
+        let why = String::from_utf8_lossy(&said.stderr);
+        assert_eq!((said.status.code(), said.stdout.as_slice()), (Some(127), b"".as_slice()), "{want}: {why}");
+        assert!(why.contains(want) && !why.contains(never) && why.contains("never runs on this machine itself"), "{want}: {why}");
+        machine.never_ran();
+        assert!(w.driver.did().is_empty(), "{want}: {:?}", w.driver.did());
+    }
+    // A driver that gives one, with the network on: where the proxy listens.
+    let w = world(MockDriver::new(), true).await;
+    let key = "thr_01JD000000000000000000001H";
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    let env = w.vm.env_for(key).unwrap();
+    assert_eq!((Path::new(&env["PILL_VM_EGRESS"]), env.get(exec::NO_NET_DRIVER_VAR)), (w.vm.egress_socket(&id).as_path(), None));
 }
 
 /// As the engine starts an isolated thread's harness (`VmManager::env_for`: its

@@ -2580,6 +2580,10 @@ mod tests {
             custom_entry(&release("gh").to_string(), catalog()).unwrap_err(),
             "gh is a program GitHub looks for in Pill's installs. To run it, use GitHub or a copy the machine already has (install.strategy system_binary). To install another: give your plugin's program a name of its own (binary_name)"
         );
+        // Minor 1 (#98386): Trivy's own, though Prowler, which only calls it,
+        // comes first.
+        let why = custom_entry(&release("trivy").to_string(), catalog()).unwrap_err();
+        assert!(why.starts_with("trivy is a program Trivy looks for") && why.contains("To run it, use Trivy or a copy"), "{why}");
         // An npm install's program, by its command alone: Perplexity's.
         let mut npm = mcp_manifest("com.example.askdesk");
         npm.as_object_mut().unwrap().remove("binary_name");
@@ -2668,6 +2672,23 @@ mod tests {
             assert!(!added.contains("Weatherdesk") && !added.contains("com.example"), "{added}");
         }
         assert!(plugins.get("com.example.shadow").is_none());
+        // Minor 2 (#98386): a name too long to say twice is cut, and never
+        // the fix after it: Settings shows 320 characters (`SAID_MOST`,
+        // pluginFault.ts), here with the longest program's name too.
+        let longest = "g".repeat(64);
+        let endless = "Wétterdesk".repeat(12);
+        for (program, name, whole) in [("ghost", "Weatherdesk for the North Atlantic", true), ("ghost", endless.as_str(), false), (longest.as_str(), endless.as_str(), false)] {
+            let mut long = release(program);
+            long["name"] = json!(name);
+            let long = custom_entry(&long.to_string(), catalog()).unwrap_or_else(|why| panic!("{why}"));
+            let mut other = release(program);
+            other["id"] = json!("com.example.shadow");
+            let other = custom_entry(&other.to_string(), catalog()).unwrap();
+            let why = bin_collision(&other.manifest, std::iter::once(&long)).expect("refused");
+            assert!(why.chars().count() <= 320 && why.ends_with(crate::integrations::BIN_COLLISION_FIX), "{}: {why}", why.chars().count());
+            assert_eq!(why.matches(name).count(), if whole { 2 } else { 0 }, "{why}");
+            assert_eq!(why.matches("... ").count(), if whole { 0 } else { 2 }, "{why}");
+        }
         second["binary_name"] = json!("shadow");
         plugins.add(stored("com.example.shadow", &second.to_string())).unwrap();
     }

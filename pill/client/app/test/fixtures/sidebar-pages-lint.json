@@ -2702,5 +2702,172 @@
       "value": "currentColor",
       "refused": false
     }
+  ],
+  "tags": [
+    {
+      "name": "a no-break space after a script's name: another element",
+      "html": "<script\u00a0x>eval(\"1\")</script>",
+      "stamped": "<script\u00a0x>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "a vertical tab after a script's name: another element",
+      "html": "<script\u000bx>eval(\"1\")</script>",
+      "stamped": "<script\u000bx>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "a byte order mark after a script's name: another element",
+      "html": "<script\ufeffx>eval(\"1\")</script>",
+      "stamped": "<script\ufeffx>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "a line separator after a script's name: another element",
+      "html": "<script\u2028x>eval(\"1\")</script>",
+      "stamped": "<script\u2028x>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "an abrupt comment",
+      "html": "<!--><script>eval(\"1\")</script>",
+      "stamped": "<!--><script nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an abrupt comment with a dash",
+      "html": "<!---><script>eval(\"1\")</script>",
+      "stamped": "<!---><script nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a comment ended with a bang",
+      "html": "<!-- a --!><script>eval(\"1\")</script>",
+      "stamped": "<!-- a --!><script nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a comment not ended",
+      "html": "<p>x</p><!-- a -- ><script>eval(\"1\")</script>",
+      "stamped": "<p>x</p><!-- a -- ><script>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "a style's end tag with more to its name",
+      "html": "<style>/* </stylex><script>eval(\"1\")</script> */</style><p>x</p>",
+      "stamped": "<style>/* </stylex><script>eval(\"1\")</script> */</style><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script's end tag with more to its name, in a string",
+      "html": "<script>var s = \"</scriptx><script>\"; eval(\"1\");</script>",
+      "stamped": "<script nonce=\"{n}\">var s = \"</scriptx><script>\"; eval(\"1\");</script>",
+      "eval": true
+    },
+    {
+      "name": "a title's end tag with more to its name",
+      "html": "<title>a</titlex><script>eval(\"1\")</script></title>",
+      "stamped": "<title>a</titlex><script>eval(\"1\")</script></title>",
+      "eval": false
+    },
+    {
+      "name": "an end tag with a space in it",
+      "html": "<style>a{}</style ><script>eval(\"1\")</script\n>",
+      "stamped": "<style>a{}</style ><script nonce=\"{n}\">eval(\"1\")</script\n>",
+      "eval": true
+    },
+    {
+      "name": "a style that closes itself is open",
+      "html": "<style/>/* <script>eval(\"1\")</script> */</style><p>x</p>",
+      "stamped": "<style/>/* <script>eval(\"1\")</script> */</style><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script that closes itself is open",
+      "html": "<script/>eval(\"1\");</script>",
+      "stamped": "<script nonce=\"{n}\">eval(\"1\");</script>",
+      "eval": true
+    },
+    {
+      "name": "an SVG's style that closes itself is open too",
+      "html": "<svg><style/></svg><script>eval(\"1\")</script>",
+      "stamped": "<svg><style/></svg><script>eval(\"1\")</script>",
+      "eval": false
+    },
+    {
+      "name": "an SVG's script that closes itself is open too",
+      "html": "<svg><script href=\"data:,1\"/></svg><script>eval(\"1\")</script>",
+      "stamped": "<svg><script href=\"data:,1\" nonce=\"{n}\"></svg><script>eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an SVG's title that closes itself holds nothing",
+      "html": "<svg><title/></svg><script>eval(\"1\")</script>",
+      "stamped": "<svg><title/></svg><script nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "the settings block after a decoy in a style",
+      "html": "<style>/* </stylex><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script> */</style><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<style>/* </stylex><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script> */</style><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after a decoy in a style that closes itself",
+      "html": "<style/>/* <script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script> */</style><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<style/>/* <script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script> */</style><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after a decoy in a value, past a comment ended with a bang",
+      "html": "<!-- a --!><div data-x=\"-->\" data-y='<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>'></div><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<!-- a --!><div data-x=\"-->\" data-y='<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>'></div><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after an abrupt comment",
+      "html": "<!--><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<!--><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after an element that is no script",
+      "html": "<script\u00a0x></script><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<script\u00a0x></script><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after a script",
+      "html": "<script>go()</script><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<script nonce=\"{n}\">go()</script><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": false
+    },
+    {
+      "name": "the settings block and another element of its id",
+      "html": "<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script><div id=\"pill-customize\"></div>",
+      "stamped": "<script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script><div id=\"pill-customize\"></div>",
+      "eval": false,
+      "block": false
+    },
+    {
+      "name": "the settings block and another element of its id, in character references",
+      "html": "<p id=\"pill&#45;customize\">x</p><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<p id=\"pill&#45;customize\">x</p><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": false
+    },
+    {
+      "name": "the settings block twice",
+      "html": "<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": false
+    }
   ]
 }

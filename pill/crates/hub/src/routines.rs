@@ -5189,15 +5189,19 @@ mod tests {
             let failed = poll_result(Err(IntegrationCallError::Transport(why.into()))).unwrap_err();
             assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {why}"), infra: true });
         }
-        // Nor one never sent, for its machine was away as what a removed
-        // profile left was to be wiped first; refused by it, it is not.
+        // So is one never sent for want of its machine: away before it was
+        // queued, or as what a removed profile left was to be wiped first.
+        // Never sent for anything else (that wipe refused), it is not.
         for transport in [true, false] {
             let failed = poll_result(Err(IntegrationCallError::NotSent { why: "Studio is away".into(), transport })).unwrap_err();
             assert_eq!(failed, PollFailed { why: "its integration call did not run: Studio is away".into(), infra: transport });
         }
         let older = "Studio runs a pill.dev from before integrations run for other machines: update this machine's pill.dev, then retry";
-        let failed = poll_result(Err(IntegrationCallError::Other(older.into()))).unwrap_err();
+        let failed = poll_result(Err(IntegrationCallError::NotSent { why: older.into(), transport: false })).unwrap_err();
         assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {older}"), infra: false });
+        let oddly = "the machine answered something else";
+        let failed = poll_result(Err(IntegrationCallError::Other(oddly.into()))).unwrap_err();
+        assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {oddly}"), infra: false });
         let refused = poll_result(Ok(IntegrationResult::Refused { reason: "not granted".into() })).unwrap_err();
         assert_eq!(refused, PollFailed { why: "its integration call was refused: not granted".into(), infra: false });
         let exit = IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(2), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "bad flag".into(), truncated: false, duration_ms: 1, live_view_url: None });

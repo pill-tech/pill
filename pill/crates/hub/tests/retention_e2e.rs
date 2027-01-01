@@ -224,6 +224,37 @@ async fn a_disconnect_purges_what_a_thread_wrote_after_calling_a_bound_integrati
     assert!(!again.record, "{again}");
 }
 
+/// A call asked before the disconnect that tainted its thread only once
+/// answered, after it (a resource list): the first pass finds nothing of it,
+/// and the second takes what the thread wrote since. A thread that first
+/// called it after the disconnect (connected again) keeps what it wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disconnects_second_pass_takes_what_was_asked_before_it_and_answered_after() {
+    let mut w = world("retention-across").await;
+    let (across, since) = (w.thread("List the drive"), w.thread("Read it again"));
+    let (hub, clock) = (&w.hub, w.clock.clone());
+    let scope = Scope::whole(GWS);
+    let matcher = Matcher::for_scope(&workspace_entry(), &scope, &pill_hub::integrations::Catalog::of([workspace_entry()]));
+    let first = purge(&hub.way, &scope, matcher, RetentionSpan::default(), false).await.unwrap();
+    assert_eq!((first.threads, first.record), (0, false), "{first}");
+
+    clock.advance(1_000);
+    hub.transcripts.taint_between(&across, GWS, None, None, Some("google-workspace_drive"), T0 - 1_000, T0 + 1_000);
+    hub.transcripts.taint(&since, GWS, None, Some("drive_search"), T0 + 1_000);
+    for (n, thread, slug) in [(1, &across, "listed"), (2, &since, "read-again")] {
+        call(hub, thread, n, "wiki_write", json!({ "slug": slug, "title": slug, "body": "Zephyrine files." })).await.unwrap();
+    }
+
+    clock.advance(RECONCILE_AFTER_MS + 1);
+    replay(&hub.way).await;
+    let pages: Vec<WikiPage> = hub.record.read(|store| store.all::<WikiPage>()).await.unwrap();
+    let page = |slug: &str| pages.iter().find(|page| page.slug == slug).unwrap();
+    assert!(page("listed").archived && page("listed").body == REDACTED_RECORD_TEXT, "{:?}", page("listed"));
+    assert!(hub.transcripts.session_purge_owed(&across));
+    assert_eq!(page("read-again").body, "Zephyrine files.", "called after the disconnect");
+    assert!(!hub.transcripts.session_purge_owed(&since));
+}
+
 /// What a tainted thread files, asks and puts out as a page is stamped too,
 /// and goes with the integration: its item's and ask's words (the open ask
 /// withdrawn), its page's content, which the hub no longer keeps once no

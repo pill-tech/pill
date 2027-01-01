@@ -203,6 +203,8 @@ test("Memory: a found harness folder imported with a tap, files checked before u
     assert.doesNotMatch(rowText, /2 sessions/);
 
     step("Import sends source.add with the harness's own format, and the row says how far it has read");
+    // Import comes with the harnesses' list, after the rows.
+    await app.until(`!!document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]')`, 15_000);
     await app.run(`document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]').click()`);
     // Imported, the folder leaves "On your machines" for "Imported", its row saying how far it has read.
     const imported = `[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Claude')`;
@@ -339,7 +341,8 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       await openSettings(app, "memory");
       const list = () => app.run(`[...document.querySelectorAll('.mmy .mmdt li .us-row')].map((r) => [r.querySelector('.us-row-n').textContent.trim(), r.querySelector('.us-row-s')?.textContent.trim() ?? '', (r.querySelector('.us-row-v') ?? r.querySelector('button'))?.textContent.trim() ?? ''])`);
       const shows = async (want) => {
-        await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === ${want.length}`, 15_000).catch(() => {});
+        // The words themselves waited for: the rows are drawn before the harnesses' list is in, and named by it once it is.
+        for (const until = Date.now() + 15_000; Date.now() < until && J((await list()).map(([n, l]) => [n, l])) !== J(want); ) await new Promise((r) => setTimeout(r, 50));
         assert.deepEqual((await list()).map(([n, l]) => [n, l]), want);
       };
       const devin = ["Devin", "Studio, 3 sessions"];
@@ -352,6 +355,8 @@ test("On your machines: each harness's own folder where the hub offers no more; 
         await app.until(`/Claude/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 10_000);
         await shows([["ChatGPT", "Studio, 112 sessions"], ["Claude", "Studio, 412 sessions"], devin]);
       }
+      // Import comes with the harnesses' list, which the names here may not have waited for.
+      await app.until(`!!document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]')`, 15_000);
       await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]').click(), true)`);
       const paths = offered ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : ["~/.codex/sessions"];
       await app.until(`window.__mem.sent.length === ${paths.length} && !document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]')`, 10_000);

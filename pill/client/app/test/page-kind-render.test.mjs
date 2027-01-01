@@ -455,7 +455,7 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(view, /full=\{props\.placement !== "panel"\}/);
   assert.match(view, /const source = \(\) => asked\(\) === "source";/);
   assert.match(view, /<LivePage page=\{pageId\(\)\} html=\{html\(\)!\} adapter=\{props\} host=\{host\} zoom=\{zoom\} gone=\{!!live\(\)\?\.gone\} \/>/);
-  // Its zoom stands after the page's own tracks, dimmed with them; a narrow surface has it over the page's foot (#59658).
+  // Its zoom stands after the page's own tracks, dimmed with them; a narrow surface has it in the line under the page (#59658).
   assert.match(tools, /<\/span>\s*<ZoomTool zoom=\{props\.zoom\} disabled=\{props\.off\} \/>\s*<Show when=\{props\.full\}>/);
   assert.match(view, /<CodeOrPlain name=\{props\.deliverable\.name\} text=\{t\.text\(\)!\} path=\{path\(\)\} adapter=\{props\} \/>/);
   // Never a frame of its own.
@@ -465,14 +465,14 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   const css = src("deliverables/adapters/adapters.css").replace(/\/\*[\s\S]*?\*\//g, "");
   // The zoom leaves the line only where the line has no room for it: later in a panel (no Full screen there), sooner for a
   // finger's 44px, and for the phone's frame whatever points at it.
-  const over = (sel, w) => new RegExp(`@container dlv \\(max-width:${w}px\\)\\{\\s*${sel} \\.dla-page-tools>\\.dla-zoomer\\{display:none\\}\\s*${sel} \\.dla-zoomer\\.dla-zoom-over\\{display:inline-flex\\}\\s*\\}`);
+  const over = (sel, w) => new RegExp(`@container dlv \\(max-width:${w}px\\)\\{\\s*${sel} \\.dla-page-tools>\\.dla-zoomer\\{display:none\\}\\s*${sel} :is\\(\\.dla-page-foot,\\.dla-zoomer\\.dla-zoom-foot\\)\\{display:flex\\}\\s*\\}`);
   const [ANY, WIDE, PHONE] = ["\\.dlv", "\\.dlv:not\\(\\[data-placement=panel\\]\\)", 'html\\[data-u-at="phone"\\] '];
   for (const [sel, w] of [[WIDE, 413.98], [ANY, 373.98], [WIDE, 503.98], [ANY, 451.98], [PHONE + WIDE, 503.98], [PHONE + ANY, 451.98]]) assert.match(css, over(sel, w), `${sel} ${w}`);
   // A phone on its side has one bar for everything: the zoom is never in it.
-  assert.match(css, /\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-page-tools>\.dla-zoomer\{display:none\}\s*\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-zoomer\.dla-zoom-over\{display:inline-flex\}/);
-  // Over the page it is flat, on the tone of what floats.
-  assert.match(css, /\.dla-zoomer\.dla-zoom-over::before\{background:var\(--u-float\)\}/);
-  assert.doesNotMatch(/\.dla-zoomer\.dla-zoom-over\{[^}]*\}/.exec(css)[0], /shadow|background/);
+  assert.match(css, /\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-page-tools>\.dla-zoomer\{display:none\}\s*\.dlv\[data-placement=mobile\]\[data-short-wide=true\] :is\(\.dla-page-foot,\.dla-zoomer\.dla-zoom-foot\)\{display:flex\}/);
+  // Under the page, never over it: a row of the column the page's frame is in, nothing placed out of the flow.
+  assert.doesNotMatch(css, /dla-zoom-over/);
+  assert.doesNotMatch(/\.dla-page-foot\{[^}]*\}/.exec(css)[0] + /\.dla-zoomer\.dla-zoom-foot\{[^}]*\}/.exec(css)[0], /position|inset|z-index|shadow|border:/);
   assert.match(css, /\.dla-html-live\{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden\}/);
   // In the surface the page is the frame: no tray round it (`--vw-mat`), so a phone's stage keeps its whole 16px.
   assert.match(css, /\.dla-html-live>\.viz\.vhv:not\(\.vfull\)\{--vw-mat:0px;display:flex;flex-direction:column;flex:1;gap:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:transparent\}/);

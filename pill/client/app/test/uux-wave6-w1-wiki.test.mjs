@@ -162,7 +162,7 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
   assert.match(mark, /mounted\.has\(host\)\) continue;/);
   // Every surface's words (a thread's, a card's, a wiki page's), on each paint and once laid out; a wiki page's Copy
   // says "Copied" itself, elsewhere the app's announcer does (a thread's column holds no live region).
-  assert.match(words, /if \(!gone && root\) markCode\(root, copies, owner, wraps, props\.wiki \? undefined : announce, wrapAll, fold\);/);
+  assert.match(words, /if \(!gone && root\) markCode\(root, copies, owner, wraps, told\.wiki \? undefined : announce, wrapAll, fold\);/);
   const base = words.slice(words.indexOf("const BASE: HtmlOptions"), words.indexOf("};", words.indexOf("const BASE: HtmlOptions")));
   assert.match(base, /controls:\s*\{\s*code:\s*\{\s*copy:\s*false,\s*download:\s*false\s*\}\s*\}/, "never the renderer's own Copy");
   assert.equal((words.match(/\n\s+code\(\);/g) ?? []).length, 2);

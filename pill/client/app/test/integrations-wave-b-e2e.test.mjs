@@ -375,7 +375,7 @@ async function vaultsSay(app) {
     await app.until(`!!${SHEET}`, 10_000);
     await sleep(500);
     const sheet = await app.run(`document.querySelector('.u-sheet').innerText`);
-    said[id] = { page, profile, token: await app.run(`!!document.querySelector('.u-sheet .um-int-vt')`), perLease: /Per lease in Inbox/i.test(sheet), cannot: /cannot unlock/i.test(sheet) };
+    said[id] = { page, profile, token: await app.run(`!!document.querySelector('.u-sheet .um-int-vt')`), perLease: /Each time in Inbox/i.test(sheet), cannot: /cannot unlock/i.test(sheet) };
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.until(`!${SHEET}`, 10_000);
   }

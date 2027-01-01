@@ -442,6 +442,8 @@ export type HostMessage =
   | { t: "event"; id: number; value: unknown }
   | { t: "tokens"; mode: Mode; frame: Frame; pointer: Pointer; vars: Record<string, string> }
   | { t: "pick"; on: boolean }
+  /** The View's settings changed: the text of its `pill-customize` block now. */
+  | { t: "customize"; text: string }
   | { t: "ls_sync"; ops: LsOp[] }
   /** Asked once the frame loads its second document (sandbox.ts): is that document the bootstrap's own, finished and never reset? */
   | { t: "vouch" };

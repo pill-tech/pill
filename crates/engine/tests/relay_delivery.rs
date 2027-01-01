@@ -517,6 +517,7 @@ async fn a_relayed_stop_still_acts_once_the_relayed_steer_before_it_has_landed()
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        by_agent: false,
     };
     let steer = relayed(
         "relayed-steer",

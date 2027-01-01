@@ -185,7 +185,7 @@ mod tests {
                 over_cap_bytes: 56_800_000_000,
                 pages_reclaimed: 0,
                 errors: 0,
-                over_cap: vec![OverCapStore { harness: "claude".into(), total_bytes: 60 << 30, over_bytes: 56_800_000_000, resumable_bytes: 50 << 30, resumable_sessions: 41, left_bytes: 0 }],
+                over_cap: vec![OverCapStore { harness: "claude".into(), total_bytes: 60 << 30, over_bytes: 56_800_000_000, resumable_bytes: 50 << 30, resumable_sessions: 41, placed_bytes: 6 << 30, recent_bytes: 4 << 30, left_bytes: 0 }],
             }),
         };
         let now = NodeNow {

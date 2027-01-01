@@ -31,7 +31,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `linux_x86_64`: `quarto-1.11.10/bin/quarto`
   - `linux_arm64`: `quarto-1.11.10/bin/quarto`
   - `windows_x86_64`: `bin/quarto.exe`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest format takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. A per-platform `asset_pattern` (or a `{target}` placeholder) is a planned follow-up.
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `quarto` (`quarto.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Advisories
 
@@ -125,7 +125,7 @@ Quarto's own command line is a Deno program, but `render` starts the bundled pan
 
 ## Known gaps and follow-ups
 
-- On Linux and macOS `bin/quarto` is a launcher script that starts the bundled Deno from `bin/tools/`. The program needs the rest of its archive beside it at run time (libraries, data files). The installer's `stage_verified_binary` stages one file today; the installer has to unpack the whole verified archive for this tool (a planned follow-up).
+- On Linux and macOS `bin/quarto` is a launcher script that starts the bundled Deno from `bin/tools/`. The program needs the rest of its archive beside it at run time (libraries, data files). The node's install unpacks the whole verified archive into the version's own folder and runs the program from there, so they stay beside it.
 - PDF output needs a LaTeX engine or Typst on the machine (`quarto install tinytex` is blocked as an unpinned download).
 - `create … --open` launches an editor on the machine; `runtime.blocked_flags` refuses `--open` under `create` (`--no-open` runs).
 

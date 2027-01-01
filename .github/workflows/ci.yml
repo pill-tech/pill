@@ -141,7 +141,19 @@ jobs:
           set -euo pipefail
           bash scripts/boat-rust-tools.sh
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      # As in rust-node: pill-files' tests of what is mounted elsewhere
+      # (crates/files/src/tests.rs) make mount namespaces of their own.
+      - name: Let the tests make mounts of their own
+        run: |
+          set -euo pipefail
+          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -r "$limit" ] && [ "$(cat "$limit")" = 1 ]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Tests
+        env:
+          # Failed, never passed over, where none can be made.
+          PILL_REQUIRE_MOUNT_TESTS: "1"
         run: cargo nextest run --locked --profile boat
       - name: Doc tests
         run: cargo test --doc --locked
@@ -300,6 +312,9 @@ jobs:
         env:
           # Failed, never passed over, where none can be made.
           PILL_REQUIRE_MOUNT_TESTS: "1"
+          # Nor where a browser cannot be held for a call from elsewhere: the
+          # same mounts, and Landlock from ABI 6 (Linux 6.12).
+          PILL_REMOTE_BROWSER_REQUIRED: "1"
         run: cargo test --locked
       # Ignored above, as they need a Chrome: how a vault card is typed and
       # masked in a real page (payment frames, shadow roots). Run even when a
@@ -315,7 +330,8 @@ jobs:
   # with and without PILL_HUB_DEMO_SEATS=1
   # (crates/hub/tests/fleet/outbound_user_agent.rs). A job of its own, as the
   # stamp builds pill-hub again; an integration test, as pill-hub's unit tests
-  # need more than 16 GB to build (pill/scripts/boat-rust-env.sh).
+  # need more than 16 GB to build (pill/scripts/boat-rust-env.sh). On main the
+  # next push often cancels it: green-main-watch.mjs runs the same test there.
   hub-stamped:
     name: Stamped hub's User-Agent
     runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}

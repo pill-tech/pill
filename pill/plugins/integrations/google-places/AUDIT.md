@@ -30,7 +30,7 @@ Not pinned: `goplaces_0.5.1_windows_arm64.zip` (`cd7268ee58c6971be5d9aeca6084105
 - Every `.tar.gz` holds one file at its root: `./goplaces`.
 - Every `.zip` holds one file at its root: `goplaces.exe`.
 
-`asset_pattern` is left out. One pattern names one path on every platform, and no placeholder adds `.exe`, so `goplaces` would be wrong on Windows. This follows `typst`, `pandoc` and `your-browser`, which also pin Windows archives without a pattern.
+`asset_pattern` is left out. One pattern names one path on every platform, and no placeholder adds `.exe`, so `goplaces` would be wrong on Windows; with no pattern pinned, the node takes the shallowest file named `goplaces` (`goplaces.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Command line, flags and what is blocked
 

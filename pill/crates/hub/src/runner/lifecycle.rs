@@ -1,7 +1,7 @@
 //! A turn's marks and life: ends, requeues, resumes, stale and quiet turns, reconcile.
 
 use super::*;
-use pill_proto::TurnId;
+use pill_proto::{RowRef, TurnId};
 use crate::transcripts::{AdoptedTurn, HandoffLook, HandoffLooked, PendingRecovery};
 
 /// How a turn ended, as the record says it.
@@ -187,26 +187,77 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
 /// in ([`silent_untouched`]): the node puts it right above the start.
 const OPENER_WITHIN: u64 = 32;
 
+/// The steers sent into one turn, by their words: what tells a steer from
+/// the message that opened the turn in the thread's list, which names
+/// neither ([`silent_untouched`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct TurnSteers {
+    /// Kept past the turn: the node's engine sends one its harness never
+    /// took again itself, as a turn of its own.
+    pub(super) durable: Vec<String>,
+    /// Only for the turn (the hub's nudge or reminder, another thread's
+    /// question): the engine drops one its harness never took.
+    pub(super) turn_only: Vec<String>,
+}
+
+impl TurnSteers {
+    /// The kinds of the record's events that say so ([`Self::of`]).
+    pub(super) const KINDS: [EventKind; 4] = [EventKind::ThreadSteered, EventKind::ThreadPeerAsked, EventKind::ThreadPeerAnswered, EventKind::ThreadPeerUnanswered];
+
+    /// Those the record's `events` of a thread ([`Self::KINDS`]) say went
+    /// into `turn`, and the hub's own `nudge`, which the record holds no
+    /// words of. One not said to be only for its turn is durable
+    /// ([`ephemeral_of`]). So is what came back for a question the turn
+    /// asked, listed in the words the hub steers it in
+    /// ([`peer_answer_text`]): the event keeps the bare answer.
+    pub(super) fn of(events: &[pill_proto::Event], turn: &TurnId, nudge: &str) -> TurnSteers {
+        let mut steers = TurnSteers { turn_only: vec![nudge.to_owned()], ..TurnSteers::default() };
+        for event in events.iter().filter(|event| event.detail["turn"].as_str() == Some(turn.as_str())) {
+            let Some(text) = event.detail["text"].as_str().map(str::to_owned) else { continue };
+            match event.kind {
+                EventKind::ThreadSteered if !ephemeral_of(&event.detail) => steers.durable.push(text),
+                EventKind::ThreadSteered | EventKind::ThreadPeerAsked => steers.turn_only.push(text),
+                EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered => {
+                    let said = |key: &str| event.detail[key].as_str().unwrap_or_default();
+                    steers.durable.push(peer_answer_text(said("question"), said("by"), event.kind == EventKind::ThreadPeerAnswered, &text));
+                }
+                _ => {}
+            }
+        }
+        steers
+    }
+}
+
 /// Whether the turn that began at piece `started` and failed at `ended` had
-/// nothing done in it and nothing steered into it, over the pieces read
-/// from [`OPENER_WITHIN`] before its start: its harness wrote nothing
-/// ([`harness_wrote`]), and at most one message (the one that opened it) is
-/// there since the turn before it ended. A second one is a steer, which the
-/// node's engine sends again itself where its harness never took it. So is
-/// the first in a turn whose own message was shown before it
-/// (`shown_before`, [`ThreadView::sent_silent`]): its node writes none.
-pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>, shown_before: bool) -> bool {
+/// nothing done in it and nothing steered into it that outlives it, over the
+/// pieces read from [`OPENER_WITHIN`] before its start: its harness wrote
+/// nothing ([`harness_wrote`]), and at most one message (the one that opened
+/// it) is there since the turn before it ended. A second one is a steer,
+/// which the node's engine sends again itself where its harness never took
+/// it. So is the first in a turn whose own message was shown before it
+/// (`shown_before`, [`ThreadView::sent_silent`]): its node writes none. So is
+/// any the record says was steered into it (`steers`), alone too: the opener
+/// may be listed inside the turn before, where it came while that one ran.
+/// One only for the turn counts for nothing: the engine drops it.
+pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>, shown_before: bool, steers: &TurnSteers) -> bool {
     use pill_proto::transcript::EntryBody;
     let mut messages = 0;
+    let mut steered = false;
     for piece in pieces.iter().take_while(|piece| piece.seq < ended) {
         if piece.turn.is_some() && piece.seq != started {
             // Another turn's mark: what came before it was not this turn's.
-            messages = 0;
-        } else if matches!(piece.entry, Some(EntryBody::Message { .. })) {
-            messages += 1;
+            (messages, steered) = (0, false);
+        } else if let Some(EntryBody::Message { text, .. }) = &piece.entry {
+            // The same words sent both ways are read as the steer that
+            // stays: a turn left to the engine is never run twice.
+            if steers.durable.contains(text) {
+                steered = true;
+            } else if !steers.turn_only.contains(text) {
+                messages += 1;
+            }
         }
     }
-    messages <= usize::from(!shown_before) && !harness_wrote(pieces, ended, error)
+    !steered && messages <= usize::from(!shown_before) && !harness_wrote(pieces, ended, error)
 }
 
 /// `more` added to `tags`: each tag once, and no more than a message carries.
@@ -2506,7 +2557,10 @@ impl Runner {
         };
         let other_turn = flight.turn.is_some() && flight.turn != row.turn;
         let stop_asked = stop_asked_for(self.stop_asked.get(thread), row.turn.as_ref());
-        if other_turn || stop_asked || row.queued.iter().any(|queued| queued.id == flight.message.id) {
+        // A carry-on with someone's words in it, its node's answer to it not
+        // read yet: still the thread's run again, which the next one takes in.
+        let still_held = self.again.get(thread).is_some_and(|again| again.id == flight.message.id);
+        if other_turn || stop_asked || still_held || row.queued.iter().any(|queued| queued.id == flight.message.id) {
             self.let_go_unread(thread);
             return None;
         }
@@ -2662,40 +2716,7 @@ impl Runner {
             eprintln!("pill-hub: thread {thread}'s message could not be put back in its queue: refused for a test ({id})");
             return None;
         }
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: message.text.clone(),
-            by: message.by.clone(),
-            mentions: message.mentions.clone(),
-            after: None,
-            via: message.via.clone(),
-            via_id: message.via_id.clone(),
-            via_from: message.via_from.clone(),
-            via_group: message.via_group.clone(),
-            via_event: message.via_event,
-            attachments: message.attachments.clone(),
-            front,
-            failed,
-            // What it answers, and each message it joins, kept as they came.
-            via_reply_to: message.via_reply_to.clone(),
-            via_reply_to_text: message.via_reply_to_text.clone(),
-            via_parts: message.via_parts.clone(),
-            via_unproven: message.via_unproven,
-            via_from_name: message.via_from_name.clone(),
-            // Whose run it was stays so (invariant 9), whatever turn the
-            // thread runs by the time it is put back.
-            from_routine: message.from_routine.clone(),
-            // Whether `thread.send_attached` wrote it, kept as it was.
-            local_key: message.local_key,
-            attached: message.attached,
-            opened_file: message.opened_file,
-            coalesced_ids: message.coalesced_ids.clone(),
-            coalesced_from: message.coalesced_from.clone(),
-            sent_at: Some(message.at),
-            // Shown already by the turn it is put back from: the turn that
-            // takes it again shows it no second time.
-            in_transcript: message.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, message, front, failed));
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
             Err(err) => {
@@ -3196,10 +3217,14 @@ impl Runner {
 
     /// Whether a turn its harness's silence watchdog ended at `seq`
     /// ([`never_answered`]), with no message of its own to put back, is the
-    /// hub's to run again: the hub handed the running turn what opened it (a
-    /// message its harness wrote into its session, or the hub's own
-    /// carry-on), and nothing was done in it nor steered into it since
-    /// ([`silent_untouched`]).
+    /// hub's to run again: the hub handed the running turn what opened it, a
+    /// message its harness wrote into its session (`prompt_persisted`, as
+    /// that end says) or the hub's own carry-on ([`AGAIN`]), and nothing was
+    /// done in it nor steered into it since ([`silent_untouched`]). A carry-on
+    /// with someone's words in it is a message of its own to put back
+    /// ([`Runner::carries_words`]), so it never comes here unread. Any other
+    /// message was never read and is not in hand (it waits in its queue, say):
+    /// told to carry on, the agent would never see it.
     ///
     /// The watchdog's words alone do not say so. A steer cancels the prompt
     /// in flight and starts the watchdog over, so a turn that ran tools, was
@@ -3208,23 +3233,31 @@ impl Runner {
     /// hub's beside it would run the thread twice. Nor does
     /// `prompt_persisted`: it is said where any prompt of the turn was
     /// written, the first one included. Read from what is kept on disk
-    /// alone, so it reads the same when the end is told, and at a reconcile
-    /// after a restart. Not read, it is not the hub's.
+    /// alone (the pieces and the record), so it reads the same when the end
+    /// is told, and at a reconcile after a restart. Not read, it is not the
+    /// hub's.
     async fn silence_is_the_hubs(&self, thread: &ThreadId, seq: u64, error: &str) -> bool {
         let Some(view) = self.transcripts.view(thread) else { return false };
         let Some(turn) = self.thread(thread).await.and_then(|row| row.turn) else { return false };
         // A turn its node began on its own (a wake) was handed nothing.
-        if sent_parts(&view.sent).0 != Some(turn.as_str()) {
+        let (sent_turn, message) = sent_parts(&view.sent);
+        if sent_turn != Some(turn.as_str()) {
+            return false;
+        }
+        if !message.starts_with(AGAIN) && !self.end_said(thread, seq).await.prompt_persisted {
             return false;
         }
         let started = view.started_seq;
         if started == 0 || started > seq || seq - started > dead_turns::MOST_PIECES {
             return false;
         }
+        let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, thread.as_str());
+        let Ok(events) = self.record.read(move |store| store.events_of_kinds(&row, &TurnSteers::KINDS)).await else { return false };
+        let steers = TurnSteers::of(&events, &turn, &self.config.nudge);
         let shown_before = view.sent_silent.as_deref() == Some(view.sent.as_str());
         let after = started.saturating_sub(OPENER_WITHIN + 1);
         let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.to_owned());
-        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error), shown_before))).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error), shown_before, &steers))).await.unwrap_or(false)
     }
 
     /// Watches the end, at piece `seq`, of a turn of a project's Hive or an
@@ -3314,34 +3347,7 @@ impl Runner {
     /// [`Runner::keep_carry_on`] under the command id `id`.
     pub(super) async fn keep_carry_on_as(&mut self, thread: &ThreadId, id: String) -> Option<String> {
         let carry = self.again.remove(thread)?;
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: carry.text.clone(),
-            by: carry.by.clone(),
-            mentions: carry.mentions.clone(),
-            after: None,
-            via: carry.via.clone(),
-            via_id: carry.via_id.clone(),
-            via_from: carry.via_from.clone(),
-            via_group: carry.via_group.clone(),
-            via_event: carry.via_event,
-            attachments: carry.attachments.clone(),
-            front: true,
-            failed: false,
-            via_reply_to: carry.via_reply_to.clone(),
-            via_reply_to_text: carry.via_reply_to_text.clone(),
-            via_parts: carry.via_parts.clone(),
-            via_unproven: carry.via_unproven,
-            via_from_name: carry.via_from_name.clone(),
-            from_routine: carry.from_routine.clone(),
-            local_key: carry.local_key,
-            attached: carry.attached,
-            opened_file: carry.opened_file,
-            coalesced_ids: carry.coalesced_ids.clone(),
-            coalesced_from: carry.coalesced_from.clone(),
-            sent_at: Some(carry.at),
-            in_transcript: carry.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, &carry, true, false));
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
             Ok(applied) => {
@@ -4788,6 +4794,20 @@ impl Runner {
     }
 
     // -------------------------------------------------------------- reconcile
+
+    /// Puts back to rest (`sweep_rested`) each thread whose wait for a turn
+    /// was cancelled before the hub stopped, with nothing new for it since
+    /// ([`rests_since_cancel`]): as the hub starts, before anything is
+    /// watched for its limit or reconciled, so neither of those nor its
+    /// node's return starts what someone took out of the queue. Where the
+    /// record does not answer, none is: each is looked at as any other.
+    pub(super) async fn rebuild_rests(&mut self) {
+        let read = self.record.read(rests_of).await;
+        match read {
+            Ok(resting) => self.sweep_rested.extend(resting.into_iter().map(|thread| (thread, false))),
+            Err(why) => eprintln!("pill-hub: the threads whose wait was cancelled were not read as the hub started: {why}"),
+        }
+    }
 
     /// Looks at every thread, or at one node's, and puts right whatever the
     /// record and the nodes disagree on: an end the record was never told
@@ -6763,6 +6783,67 @@ pub(super) fn handed_to(node: &NodeId, handed: Option<(&NodeId, Option<&str>)>, 
     head || this_turn
 }
 
+/// The threads whose wait for a turn was cancelled and that rest still, as
+/// the record says ([`Runner::rebuild_rests`]). A cancelled wait leaves its
+/// thread asleep, and its project stopping parks it: in any other state
+/// what it waited with is a stop's kept notice, or a turn is coming
+/// already, or none may.
+pub(super) fn rests_of(store: &SqliteStore) -> Result<Vec<ThreadId>, StoreError> {
+    let mut resting = Vec::new();
+    for row in store.threads_with_queued()? {
+        if !matches!(row.state, ThreadState::Asleep | ThreadState::Parked) {
+            continue;
+        }
+        let Some(cancelled_at) = row.wait_cancelled_at else { continue };
+        let entry = RowRef::new(RowKind::QueueEntry, pill_proto::Runner::Thread { thread: row.id.clone() }.key());
+        let cancels = store.events_of_kinds(&entry, &[EventKind::QueueCancelled])?;
+        let since = store.events_of_kinds(&RowRef::new(RowKind::Thread, row.id.as_str()), &RESTS_SINCE)?;
+        if rests_since_cancel(cancelled_at, &cancels, &since) {
+            resting.push(row.id);
+        }
+    }
+    Ok(resting)
+}
+
+/// The events of a thread [`rests_since_cancel`] judges by.
+const RESTS_SINCE: [EventKind; 6] = [EventKind::ThreadMessageQueued, EventKind::ThreadPeerAsked, EventKind::ThreadPeerAnswered, EventKind::ThreadPeerUnanswered, EventKind::ThreadQueued, EventKind::TurnEnded];
+
+/// Whether a thread whose wait was cancelled at `cancelled_at`
+/// (`Thread::wait_cancelled_at`) is at rest still: nothing new was queued
+/// for it since, and it was not put back in the queue, as the runner lets
+/// go of a rest while it runs (a turn that ran takes `cancelled_at` itself
+/// away). Told by the record's events, `cancels` of its place in the queue
+/// and `since` of the thread, never by its messages' own times: a channel's
+/// are its provider's, which may be behind the hub's clock or ahead of it.
+/// By the order of the events where the cancel's is kept, for one queued in
+/// the same millisecond; by their times once it was let go of (its row is
+/// gone from the record, so its history goes in time).
+///
+/// Not for a stop that kept a notice of the hub's own, which says
+/// `wait_cancelled_at` too: a hold on disk keeps that one, and lets it go
+/// ([`Runner::stop_keeps_notice`]).
+pub(super) fn rests_since_cancel(cancelled_at: Millis, cancels: &[Event], since: &[Event]) -> bool {
+    if since.iter().any(|event| event.kind == EventKind::TurnEnded && event.at == cancelled_at && event.detail.get("kept_notice").is_some()) {
+        return false;
+    }
+    let cancel = cancels.iter().rev().find(|event| event.at == cancelled_at && event.detail.get("why").is_none());
+    !since.iter().any(|event| {
+        let later = cancel.map_or(event.at > cancelled_at, |cancel| event.seq > cancel.seq);
+        later
+            && match event.kind {
+                EventKind::ThreadQueued => true,
+                // One the hub put back itself after its turn failed is
+                // nothing new.
+                EventKind::ThreadMessageQueued => !matches!(&event.cause, Cause::Command { id } if id.starts_with(REQUEUE_FAILED)),
+                // Another thread's question, or what came back for one of
+                // its own, queued for a turn of it says so itself: never
+                // one put into a turn, or withdrawn.
+                EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered => event.detail["queued"] == true,
+                _ => false,
+            }
+    })
+}
+
 /// What holds an idle queued thread back from the stale sweep, as the
 /// runner knows it ([`classify_idle_queued`]).
 #[derive(Debug, Default)]
@@ -7346,6 +7427,81 @@ pub async fn prepare_stale_work(record: &Record, batch: StaleBatch) -> Option<Pr
         return None;
     }
     Some(PreparedStaleWork { projects, work_views, changes: prepared, through: 0 })
+}
+
+/// A queued message as the record is asked to queue it again
+/// (`hub.steer_folded`): a failed turn's message put back
+/// ([`Runner::requeue`]) or a cut turn's carry-on kept for a thread that
+/// takes no turn for now ([`Runner::keep_carry_on`]). Everything it came
+/// with goes again as it came: its words, its sender, its channel line and
+/// sender there, what it answers and each message it joins, its tags, its
+/// files, whose run it was (invariant 9), whether `thread.send_attached`
+/// wrote it, whose messages it took and when it was sent. `front` and
+/// `failed` as [`Runner::requeue`] says.
+pub(super) fn folded_back(thread: &ThreadId, message: &QueuedMessage, front: bool, failed: bool) -> SteerFolded {
+    // Every field named: one a queued message gains is decided here, never
+    // dropped unseen. The record gives it a new id and works out
+    // `directed_by` again; `job_ended` and `execution_target` are dropped.
+    let QueuedMessage {
+        id: _,
+        text,
+        by,
+        at,
+        via,
+        via_id,
+        via_from,
+        via_from_name,
+        via_unproven,
+        via_group,
+        via_event,
+        attachments,
+        mentions,
+        via_reply_to,
+        via_reply_to_text,
+        via_parts,
+        from_routine,
+        directed_by: _,
+        local_key,
+        job_ended: _,
+        execution_target: _,
+        attached,
+        opened_file,
+        coalesced_ids,
+        coalesced_from,
+        in_transcript,
+    } = message;
+    SteerFolded {
+        thread: thread.clone(),
+        text: text.clone(),
+        by: by.clone(),
+        mentions: mentions.clone(),
+        after: None,
+        via: via.clone(),
+        via_id: via_id.clone(),
+        via_from: via_from.clone(),
+        via_group: via_group.clone(),
+        via_event: *via_event,
+        attachments: attachments.clone(),
+        front,
+        failed,
+        via_reply_to: via_reply_to.clone(),
+        via_reply_to_text: via_reply_to_text.clone(),
+        via_parts: via_parts.clone(),
+        via_unproven: *via_unproven,
+        via_from_name: via_from_name.clone(),
+        // Whose run it was stays so (invariant 9), whatever turn the thread
+        // runs by the time it is put back.
+        from_routine: from_routine.clone(),
+        local_key: *local_key,
+        attached: *attached,
+        opened_file: *opened_file,
+        coalesced_ids: coalesced_ids.clone(),
+        coalesced_from: coalesced_from.clone(),
+        sent_at: Some(*at),
+        // Shown already by the turn it is put back from: the turn that takes
+        // it again shows it no second time.
+        in_transcript: *in_transcript,
+    }
 }
 
 #[cfg(test)]

@@ -161,8 +161,9 @@ test("its controls work by hand and by the keyboard, and show the keyboard's pla
 });
 
 test("the app's typeface is in its frame, its policy still first and unbroken; its Expand is a finger's size and the card's tone", { skip, timeout: 120_000 }, async () => {
-  const FACE = `(function(){return {bad:__bad,faces:[].map.call(Array.from(document.fonts),function(f){return f.family.replace(/"/g,'')+' '+f.status}),first:document.head.firstElementChild.httpEquiv,second:document.head.children[1].textContent.slice(0,10),wide:(function(){var c=document.createElement('canvas').getContext('2d');c.font='600 40px "Instrument Sans", monospace';var a=c.measureText('Savings').width;c.font='600 40px monospace';return a!==c.measureText('Savings').width})()}})()`;
-  assert.deepEqual(await asked(85, EACH, FACE, "paper"), { bad: [], faces: ["Instrument Sans loaded"], first: "Content-Security-Policy", second: "@font-face", wide: true });
+  const FACE = `(function(){return {bad:__bad,faces:[].map.call(Array.from(document.fonts),function(f){return f.family.replace(/"/g,'')+' '+f.status}),first:document.head.firstElementChild.httpEquiv,next:[1,2].map(function(i){return document.head.children[i].textContent.slice(0,10)}),wide:(function(){var c=document.createElement('canvas').getContext('2d');c.font='600 40px "Instrument Sans", monospace';var a=c.measureText('Savings').width;c.font='600 40px monospace';return a!==c.measureText('Savings').width})()}})()`;
+  // After the policy: what holds the page to its frame's one scheme (`chat/frameScheme.ts`), then the typeface.
+  assert.deepEqual(await asked(85, EACH, FACE, "paper"), { bad: [], faces: ["Instrument Sans loaded"], first: "Content-Security-Policy", next: ["(function(", "@font-face"], wide: true });
   await put(kitCards(EAR));
   await app.run(`${FRAME(73)}.scrollIntoView({ block: 'center' }); true`);
   await app.until(`!!${FRAME(73)}.closest('.iac-frame').querySelector('.iac-frame-more')`, 20_000);

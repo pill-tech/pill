@@ -35,7 +35,8 @@ import { deleteView, hideView, pinView, reorderView, unpinDeliverable } from "./
 import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
-import { allIn, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
+import { openCustomize } from "./openCustomize";
+import { allIn, canCustomize, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
 import "../i18n/catalogs/en/views";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
@@ -153,6 +154,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   };
   const viewItems = (v: ViewRow): MenuLine[] => [
     { value: "open", label: t("views.draft.open"), icon: "i-open" },
+    ...(hasFeature("view_customize") && canCustomize(v) ? [{ value: "customize", label: t("views.customize.customize"), icon: "i-edit" }] : []),
     ...(updates(v) ? [{ value: "update", label: t("views.screen.updateTo", { version: updates(v)!.to }), icon: "i-up" }] : []),
     ...moves(v),
     v.status === "pinned" ? { value: "hide", label: t("views.screen.hideFromSidebar"), icon: "i-minus" } : { value: "pin", label: t("views.draft.pinToSidebar"), icon: "i-pin" },
@@ -165,6 +167,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   ];
   const onItem = async (v: ViewRow, value: string) => {
     if (value === "open") return open(v);
+    if (value === "customize") return openCustomize(v);
     if (value === "update") {
       const to = updates(v);
       if (!to) return;

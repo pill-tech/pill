@@ -44,9 +44,12 @@
 //!
 //! `--readonly` is virtiofsd's own look at what the guest asks, not a mount: a state
 //! a VMM gives it to load has files opened as the state says, `O_TRUNC` too, and a
-//! VMM may give one at any time. So the harnesses, which every VM here runs, are
-//! files their owner may not write either (`layer`), served without the capability
-//! to pass that over ([`held_to_modes`]).
+//! VMM may give one at any time. So what is shared to be read alone (the harnesses,
+//! which every VM here runs, and a thread's skills) is files their owner may not
+//! write either (`layer`, `harness_tools::hold_to_reading`), served without the
+//! capability to pass that over ([`held_to_modes`]). A virtiofsd from before it had
+//! the option is not used at all ([`HOLDS_TO_READING`]): the guest's own mount would
+//! be all that holds the share to reading.
 //!
 //! What stays open: a socket named by a path can be connected to (Landlock does
 //! not hold that before Linux 7.1). Where the node's user may use Docker's socket,
@@ -65,6 +68,8 @@ use std::process::Stdio;
 #[cfg(unix)]
 use std::sync::Mutex;
 
+#[cfg(unix)]
+use pill_platform::sealed_root::{at, is_link_or_not_dir};
 #[cfg(unix)]
 use pill_proto::vm::VmDriverKind;
 #[cfg(unix)]
@@ -121,20 +126,59 @@ fn write_pids(path: &Path, pids: &[u32]) {
 #[cfg(unix)]
 const PIDS_MOST: u64 = 4096;
 
-/// What the pidfile at `path` says. The VMM may write its folder, so the file is
-/// not followed if it is a link, not waited on if it is a pipe, not read if it is
-/// anything but a plain file, and not read past [`PIDS_MOST`].
+/// The folder `instance` of a VM, held open: `None` where there is none, or what is there is
+/// a link or no folder. Its modes are the VMM's to change: its owner is let in again first,
+/// one that opens too, for with some no name in it is found, or none can be taken away.
 #[cfg(unix)]
-fn read_pids(path: &Path) -> std::io::Result<Vec<u32>> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "it is no plain file"));
+fn held(instance: &Path) -> std::io::Result<Option<at::Dir>> {
+    let (Some(all), Some(name)) = (instance.parent(), instance.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no folder of a VM's"));
+    };
+    let opened = at::open_path(all).and_then(|all| let_in(&all, name, at::Kind::Dir, 0o700, || at::open_dir(&all, name)));
+    match opened {
+        Ok(dir) => {
+            if at::fstat(&dir)?.mode & 0o700 != 0o700 {
+                // Where it cannot be, what is asked of the folder next says why.
+                let _ = at::chmod(&dir, 0o700);
+            }
+            Ok(Some(dir))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound || is_link_or_not_dir(&err) => Ok(None),
+        Err(err) => Err(err),
     }
+}
+
+/// What `open` gives of `name` in `dir`; where its modes refuse its owner, and it is a
+/// `kind`, once they are `mode`. The modes of anything else are left alone.
+#[cfg(unix)]
+fn let_in<T>(dir: &at::Dir, name: &std::ffi::OsStr, kind: at::Kind, mode: u32, open: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    match open() {
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && at::stat(dir, name).is_ok_and(|there| there.kind == kind) => at::chmod_in(dir, name, mode).and_then(|()| open()),
+        opened => opened,
+    }
+}
+
+/// What the pidfile `name` in `dir`, a VM's folder, says: `None` where there is none. The
+/// VMM may write its folder, so the file is not followed if it is a link, not waited on if
+/// it is a pipe, not read past [`PIDS_MOST`], and names nothing if it is anything but a
+/// plain file. An error where it is one and could not be read: what it names may run.
+#[cfg(unix)]
+fn read_pids(dir: &at::Dir, name: &str) -> std::io::Result<Option<Vec<u32>>> {
+    use std::io::Read;
+    let file = match let_in(dir, name.as_ref(), at::Kind::File, 0o600, || at::open_file(dir, name.as_ref(), at::OpenFile::read().nonblocking())) {
+        Ok(file) => (at::fstat(&file)?.kind == at::Kind::File).then_some(file),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // (A socket does not open, nor what its modes keep its owner out of.)
+        Err(_) if at::stat(dir, name.as_ref()).is_ok_and(|there| there.kind != at::Kind::File) => None,
+        Err(err) => return Err(err),
+    };
+    let Some(file) = file else {
+        tracing::warn!(name, "what is in the place of a VM's pidfile is no plain file: it names no process");
+        return Ok(Some(Vec::new()));
+    };
     let mut said = Vec::new();
     file.take(PIDS_MOST).read_to_end(&mut said)?;
-    Ok(String::from_utf8_lossy(&said).split_whitespace().filter_map(|pid| pid.parse().ok()).filter(|pid| *pid > 1 && libc::pid_t::try_from(*pid).is_ok()).collect())
+    Ok(Some(String::from_utf8_lossy(&said).split_whitespace().filter_map(|pid| pid.parse().ok()).filter(|pid| *pid > 1 && libc::pid_t::try_from(*pid).is_ok()).collect()))
 }
 
 /// Whether process `pid` is one of this VM's: its command line names the
@@ -183,7 +227,8 @@ pub struct Reaped {
     /// How many it killed.
     pub killed: usize,
     /// How many were there still after it waited, killed or already ending: each may yet
-    /// write, and its pidfile is kept.
+    /// write, and its pidfile is kept. A pidfile that could not be read is kept too, and
+    /// counts as one.
     pub left: usize,
 }
 
@@ -191,9 +236,9 @@ pub struct Reaped {
 /// `instance`, and forgets its pidfiles. Before the VM boots or restores
 /// again: never two VMMs on one disk.
 #[cfg(not(unix))]
-pub fn reap_stale(_instance: &Path) -> Reaped {
+pub fn reap_stale(_instance: &Path) -> Option<Reaped> {
     // No VMM was ever started here: nothing an earlier run left.
-    Reaped::default()
+    Some(Reaped::default())
 }
 
 /// How long one that was killed is waited for, as the node starts.
@@ -205,14 +250,20 @@ const REAP_STALE: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(unix)]
 const LAST_RUN: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// What the pidfiles in `instance` name that is still there after [`LAST_RUN`].
+/// Why nothing is to be started in `instance` yet: what its pidfiles name that is still
+/// there after [`LAST_RUN`], or that one could not be read.
 #[cfg(unix)]
-async fn last_run(instance: &Path) -> Option<(&'static str, u32)> {
+async fn last_run(instance: &Path) -> Option<String> {
     let until = tokio::time::Instant::now() + LAST_RUN;
+    let of = |dir: &at::Dir, name: &str, what: &str| match read_pids(dir, name) {
+        Ok(pids) => pids?.into_iter().find(|pid| still_there(*pid, instance)).map(|pid| format!("the VM's last {what} (process {pid}) was killed and has not ended yet")),
+        Err(err) => Some(format!("whether the VM's last {what} has ended could not be told ({name}: {err})")),
+    };
     loop {
-        let left = [(VMM_PID, "cloud-hypervisor"), (FSD_PID, "file server")]
-            .into_iter()
-            .find_map(|(name, what)| Some((what, read_pids(&instance.join(name)).ok()?.into_iter().find(|pid| still_there(*pid, instance))?)));
+        let left = match held(instance) {
+            Ok(dir) => dir.and_then(|dir| of(&dir, VMM_PID, "cloud-hypervisor").or_else(|| of(&dir, FSD_PID, "file server"))),
+            Err(err) => Some(format!("whether what last ran in the VM has ended could not be told ({err})")),
+        };
         if left.is_none() || tokio::time::Instant::now() >= until {
             return left;
         }
@@ -226,17 +277,29 @@ async fn last_run(instance: &Path) -> Option<(&'static str, u32)> {
 /// after [`REAP_STALE`], killed or already ending, is kept: [`LinuxDriver`] starts
 /// nothing beside it. (The pidfiles are that driver's: libkrun's helper has none, and
 /// holds the VM's disk by a lock.) It may wait.
+///
+/// `None` where there is no such folder: that says nothing of what runs where the disk it
+/// is on may be away. All else is asked of the folder held open, wherever that disk goes
+/// meanwhile.
 #[cfg(unix)]
-pub fn reap_stale(instance: &Path) -> Reaped {
+pub fn reap_stale(instance: &Path) -> Option<Reaped> {
     let mut reaped = Reaped::default();
+    let dir = match held(instance) {
+        Ok(dir) => dir?,
+        Err(err) => {
+            tracing::warn!(vm = %instance.display(), error = %err, "a VM's folder could not be looked in: a process an earlier run left may still run");
+            reaped.left += 1;
+            return Some(reaped);
+        }
+    };
     for name in [VMM_PID, FSD_PID] {
-        let path = instance.join(name);
-        let pids = match read_pids(&path) {
-            Ok(pids) => pids,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+        let pids = match read_pids(&dir, name) {
+            Ok(Some(pids)) => pids,
+            Ok(None) => continue,
             Err(err) => {
-                tracing::warn!(path = %path.display(), error = %err, "a VM's pidfile could not be read: it is removed, and a process it named may still run");
-                Vec::new()
+                tracing::warn!(vm = %instance.display(), name, error = %err, "a VM's pidfile could not be read: it is kept, for a process it names may still run");
+                reaped.left += 1;
+                continue;
             }
         };
         // Each killed first, then waited for together.
@@ -261,13 +324,15 @@ pub fn reap_stale(instance: &Path) -> Reaped {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if left.is_empty() {
-            clear(&path);
+            if let Err(err) = at::remove_tree_in(&dir, name.as_ref()) {
+                tracing::warn!(vm = %instance.display(), name, error = %err, "a VM's pidfile could not be removed");
+            }
         } else {
             reaped.left += left.len();
             tracing::warn!(pids = ?left, vm = %instance.display(), "a VM process an earlier run left has not ended yet: its pidfile is kept, and no cloud-hypervisor is started beside it");
         }
     }
-    reaped
+    Some(reaped)
 }
 
 #[cfg(unix)]
@@ -359,7 +424,7 @@ fn read_write_sealed(path: &Path) -> Result<(), String> {
         return read_write(path);
     }
     match pill_platform::confinement::linux::read_write_held(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(format!("{err} (cloud-hypervisor has none of root's rights over another user's files)")),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(format!("{err} (cloud-hypervisor has none of root's rights over another user's files; and no command in a VM may write to a folder of root's, so run pill as a user of its own)")),
         _ => Ok(()),
     }
 }
@@ -476,7 +541,16 @@ impl MicroVmDriver for LinuxDriver {
             return Probe::no(kind, super::krun::NO_CONFINEMENT);
         }
         match (self.vmm.path(), self.virtiofsd.path()) {
-            (Some(_), Some(_)) => Probe::yes(kind),
+            (Some(_), Some(fsd)) => {
+                // One that fails, or is too slow to say its version, is not taken for one
+                // that will not do: that may be over by the time a VM is started.
+                let said = version(told_nothing(&fsd), self.version_within, false, fsd_version_in).await;
+                if let Some(why) = said.ok().and_then(|said| cannot_hold(&said)) {
+                    tracing::info!(virtiofsd = %fsd.display(), "{why}");
+                    return Probe::no(kind, NO_SHARING);
+                }
+                Probe::yes(kind)
+            }
             (Some(_), None) => {
                 tracing::info!("virtiofsd is not installed: it shares the thread's folder into the VM");
                 Probe::no(kind, NO_SHARING)
@@ -501,8 +575,8 @@ impl MicroVmDriver for LinuxDriver {
         let fsd = self.virtiofsd.path().ok_or_else(|| not_there("virtiofsd"))?;
         // One killed that did not end in time left its pidfile, a file server too:
         // until it has, none is started beside it. Nothing ran: a state saved is kept.
-        if let Some((what, pid)) = last_run(&spec.instance).await {
-            return Err(super::driver::NothingRan(format!("the VM's last {what} (process {pid}) was killed and has not ended yet: none is started beside it")).into());
+        if let Some(why) = last_run(&spec.instance).await {
+            return Err(super::driver::NothingRan(format!("{why}: none is started beside it")).into());
         }
         let api = spec.instance.join("api.sock");
         let vsock = spec.instance.join("vsock.sock");
@@ -514,8 +588,16 @@ impl MicroVmDriver for LinuxDriver {
         // One saved by a node that did not look at what its file servers kept is
         // never tried (the module says why).
         let kept = spec.has_state() && (!folders || spec.state.join(FOLDERS).exists());
-        let version_now = version(sealed(&vmm, &self.kvm, spec)?, self.version_within, kept).await?;
-        let can_save = !folders || keeps_folders(version_now, version(told_nothing(&fsd), self.version_within, kept).await?);
+        let version_now = version(sealed(&vmm, &self.kvm, spec)?, self.version_within, kept, version_in).await?.known();
+        let fsd_now = if folders { version(told_nothing(&fsd), self.version_within, kept, fsd_version_in).await? } else { Said::Nothing };
+        // Another may be installed since the probe: said at once, not once its socket
+        // is given up on.
+        if spec.shares.iter().any(|share| share.read_only)
+            && let Some(why) = cannot_hold(&fsd_now)
+        {
+            return Err(super::driver::NothingRan(why).into());
+        }
+        let can_save = !folders || keeps_folders(version_now, fsd_now.known());
         let up = |child: Child, daemons: Vec<Child>, restored: bool| {
             Box::new(LinuxVm { child: Mutex::new(Some(child)), daemons: Mutex::new(daemons), api: api.clone(), vsock: vsock.clone(), state: spec.state.clone(), memory_mb: spec.memory_mb, restored, folders, can_save, instance: spec.instance.clone() })
         };
@@ -527,7 +609,11 @@ impl MicroVmDriver for LinuxDriver {
             tracing::info!(vm = %spec.id, "a VM's saved state does not hold what it knew of its shared folders: it boots cold");
             super::driver::clear_state(&spec.state);
         }
-        let (mut daemons, mut fs_args) = start_daemons(&fsd, spec, can_save).await?;
+        let (mut daemons, mut fs_args) = match start_daemons(&fsd, spec, can_save).await {
+            // No VMM ran: the state is as good as it was.
+            Err(err) if spec.has_state() => return Err(super::driver::NothingRan(format!("{err:#}")).into()),
+            started => started?,
+        };
         if spec.has_state() {
             // One that never ran leaves the state as good as it was, kept
             // (`NothingRan`) for the next wake; one that would not end is not
@@ -626,6 +712,26 @@ fn keeps_folders(vmm: Option<(u32, u32)>, fsd: Option<(u32, u32)>) -> bool {
 /// The first cloud-hypervisor and virtiofsd that do.
 const KEEPS_FOLDERS: ((u32, u32), (u32, u32)) = ((52, 0), (1, 14));
 
+/// The first virtiofsd that holds a share to reading itself (`--readonly`): one
+/// before it ends at the word.
+#[cfg(unix)]
+const HOLDS_TO_READING: (u32, u32) = (1, 13);
+
+/// Why a virtiofsd that said this of its version shares nothing into a VM, if it does
+/// not, for whoever runs the machine. One that says it as none that will do does is
+/// another program of that name (QEMU's own, in C, takes none of the arguments one is
+/// given here); one that said nothing is not known to be either.
+#[cfg(unix)]
+fn cannot_hold(said: &Said) -> Option<String> {
+    let (first, first_minor) = HOLDS_TO_READING;
+    let takes = format!("hold a shared folder to being read alone, which takes virtiofsd {first}.{first_minor}.0 or later");
+    match said {
+        Said::Version(version) if *version < HOLDS_TO_READING => Some(format!("virtiofsd {}.{} is too old: it cannot {takes}", version.0, version.1)),
+        Said::Other(line) => Some(format!("the virtiofsd here says its version as {line:?}, as none does that can {takes}")),
+        Said::Version(_) | Said::Nothing => None,
+    }
+}
+
 /// What it takes for a VM with shared folders to be saved, for whoever runs a
 /// machine that has less.
 pub fn saves_with() -> String {
@@ -633,22 +739,48 @@ pub fn saves_with() -> String {
     format!("cloud-hypervisor {ch}.{ch_minor} and virtiofsd {fsd}.{fsd_minor}, or later")
 }
 
-/// What version the program `cmd` starts is, by its own word. Asked at each boot:
-/// another may be installed while the node runs. One that cannot be started is an
-/// error, and nothing ran: a state saved is kept. So is one that does not answer
-/// `within` that long where there is a state to restore (`kept`), which a machine
-/// short of time for a moment is no reason to throw away.
+/// What a program asked for its version said.
 #[cfg(unix)]
-async fn version(mut cmd: Command, within: std::time::Duration, kept: bool) -> anyhow::Result<Option<(u32, u32)>> {
+enum Said {
+    Version((u32, u32)),
+    /// It answered, and not as it is known to: the start of its first line.
+    Other(String),
+    /// No answer: it failed, or was too slow.
+    Nothing,
+}
+
+#[cfg(unix)]
+impl Said {
+    fn known(&self) -> Option<(u32, u32)> {
+        match self {
+            Said::Version(version) => Some(*version),
+            Said::Other(_) | Said::Nothing => None,
+        }
+    }
+}
+
+/// What version the program `cmd` starts is, by its own word, as `read` finds it in what
+/// it says. Asked at each boot: another may be installed while the node runs. One that
+/// cannot be started is an error, and nothing ran: a state saved is kept. So is one that
+/// does not answer `within` that long, or that fails (killed for want of memory, a
+/// library of its missing as it is upgraded), where there is a state to restore
+/// (`kept`), which a moment's trouble is no reason to throw away.
+#[cfg(unix)]
+async fn version(mut cmd: Command, within: std::time::Duration, kept: bool, read: fn(&str) -> Option<(u32, u32)>) -> anyhow::Result<Said> {
     let program = cmd.as_std().get_program().to_owned();
     let asked = cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
     let said = match tokio::time::timeout(within, asked).await {
         Ok(Err(err)) => return Err(super::driver::NothingRan(format!("{} could not be started: {err}", program.display())).into()),
-        Ok(Ok(said)) => version_in(&String::from_utf8_lossy(&said.stdout)),
+        Ok(Ok(said)) if said.status.success() => {
+            let said = String::from_utf8_lossy(&said.stdout);
+            read(&said).map_or_else(|| Said::Other(said.lines().next().unwrap_or_default().chars().take(100).collect()), Said::Version)
+        }
+        Ok(Ok(said)) if kept => return Err(super::driver::NothingRan(format!("{} did not say its version ({}): the VM's saved state is kept for the next wake", program.display(), said.status)).into()),
+        Ok(Ok(_)) => Said::Nothing,
         Err(_) if kept => return Err(super::driver::NothingRan(format!("{} did not say its version within {} s: the VM's saved state is kept for the next wake", program.display(), within.as_secs())).into()),
-        Err(_) => None,
+        Err(_) => Said::Nothing,
     };
-    if said.is_none() {
+    if said.known().is_none() {
         tracing::warn!(program = %program.display(), "a program did not say its version");
     }
     Ok(said)
@@ -658,7 +790,28 @@ async fn version(mut cmd: Command, within: std::time::Duration, kept: bool) -> a
 /// (`v50.0-12-gabc-dirty`, `50.2.0`).
 #[cfg(unix)]
 fn version_in(said: &str) -> Option<(u32, u32)> {
-    let mut numbers = said.split_whitespace().nth(1)?.trim_start_matches('v').split(|c: char| !c.is_ascii_digit());
+    numbers_in(said.split_whitespace().nth(1)?.trim_start_matches('v'))
+}
+
+/// The version in `virtiofsd 1.13.0`, and in `virtiofsd backend 1.6.1`, as those before
+/// 1.7 say it. In nothing else: QEMU's own says `virtiofsd version 7.2.0`, which is
+/// QEMU's version and no later one of this program.
+#[cfg(unix)]
+fn fsd_version_in(said: &str) -> Option<(u32, u32)> {
+    let mut words = said.split_whitespace();
+    if words.next()? != "virtiofsd" {
+        return None;
+    }
+    match words.next()? {
+        "backend" => numbers_in(words.next()?),
+        version => numbers_in(version),
+    }
+}
+
+/// The first two numbers of a version.
+#[cfg(unix)]
+fn numbers_in(version: &str) -> Option<(u32, u32)> {
+    let mut numbers = version.split(|c: char| !c.is_ascii_digit());
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
@@ -704,12 +857,10 @@ async fn start_daemons(fsd: &Path, spec: &BootSpec, saved: bool) -> anyhow::Resu
         // In its own namespaces, it sees the shared folder and nothing
         // else of the machine.
         cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", share.path.display())).arg("--cache=never").arg("--sandbox=namespace");
+        // Not of a share that is written: its files may be of modes, or of an owner,
+        // that this user reads by that capability alone.
         if share.read_only {
             cmd.arg("--readonly");
-        }
-        // Not of any other share: its files may be of modes, or of an owner, that
-        // this user reads by that capability alone.
-        if share.tag == super::layer::TAG {
             // SAFETY: both only read this process's ids.
             cmd.args(held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
         }
@@ -1222,7 +1373,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         // Stands in for a VMM left running: its command line names the folder.
-        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).spawn().unwrap();
+        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
         std::fs::write(dir.join(VMM_PID), format!("{}\n", left.id())).unwrap();
         std::fs::write(dir.join(FSD_PID), format!("{}\n", other.id())).unwrap();
@@ -1235,7 +1386,7 @@ pub(super) mod tests {
         }
         let proc = |pid: u32| [format!("/proc/{pid}/cmdline"), format!("/proc/{pid}/stat")].map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")));
         let before = (proc(left.id()), proc(other.id()));
-        assert_eq!(reap_stale(&dir), Reaped { killed: 1, left: 0 }, "left and other, as they were: {before:?}");
+        assert_eq!(reap_stale(&dir), Some(Reaped { killed: 1, left: 0 }), "left and other, as they were: {before:?}");
         assert!(left.wait().unwrap().code().is_none(), "killed");
         assert!(other.try_wait().unwrap().is_none(), "a process that is not the VM's is left alone");
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
@@ -1318,7 +1469,7 @@ pub(super) mod tests {
         last.wait().unwrap();
         assert!(left.expect("it was held up") && ran_on);
         assert!(made() >= 2000, "no more goes than a save leaves");
-        assert_eq!((stopped, ended), (Reaped { killed: 1, left: 0 }, true));
+        assert_eq!((stopped, ended), (Some(Reaped { killed: 1, left: 0 }), true));
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1339,15 +1490,133 @@ pub(super) mod tests {
         for name in [VMM_PID, FSD_PID] {
             write_pids(&dir.join(name), &[last.id()]);
         }
-        assert_eq!(reap_stale(&dir), Reaped { killed: 0, left: 2 }, "one not known to be the VM's is not killed, and each pidfile names it");
+        assert_eq!(reap_stale(&dir), Some(Reaped { killed: 0, left: 2 }), "one not known to be the VM's is not killed, and each pidfile names it");
         for name in [VMM_PID, FSD_PID] {
-            assert_eq!(read_pids(&dir.join(name)).unwrap(), [last.id()], "{name}");
+            assert_eq!(pids_in(&dir, name), [last.id()], "{name}");
         }
         last.kill().unwrap();
         last.wait().unwrap();
-        assert_eq!(reap_stale(&dir), Reaped::default());
+        assert_eq!(reap_stale(&dir), Some(Reaped::default()));
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The processes the pidfile `name` in `instance` names.
+    #[cfg(target_os = "linux")]
+    fn pids_in(instance: &Path, name: &str) -> Vec<u32> {
+        read_pids(&held(instance).unwrap().unwrap(), name).unwrap().unwrap()
+    }
+
+    /// Has the file at `path` refuse whoever opens it without waiting, root too, until what
+    /// this gives is dropped (or for lease-break-time, 45 s): a disk's error may do the
+    /// same. `None` where the file system knows no leases.
+    #[cfg(target_os = "linux")]
+    pub(in crate::vm) fn unreadable(path: &Path) -> Option<std::fs::File> {
+        use std::os::fd::AsRawFd;
+        /// `F_SETSIG` (asm-generic/fcntl.h).
+        const SETSIG: libc::c_int = 10;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        // SAFETY: fcntl(2) of a file held open. Who opens it sends a signal that is ignored
+        // unless asked for, not the one that ends a process.
+        let held = unsafe { libc::fcntl(file.as_raw_fd(), SETSIG, libc::SIGURG) == 0 && libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) == 0 };
+        if !held {
+            eprintln!("SKIPPED: no lease on a file here ({})", std::io::Error::last_os_error());
+        }
+        held.then_some(file)
+    }
+
+    /// A pidfile that is there and cannot be read just now is kept, and counts as a process
+    /// that is left: nothing is started beside what it may name. Once it reads, what it
+    /// names is stopped.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pidfile_that_cannot_be_read_now_is_kept_and_counts_as_one_left() {
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [VMM_PID, FSD_PID] {
+            let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let ready = std::time::Instant::now();
+            while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            write_pids(&dir.join(name), &[runs.id()]);
+            let Some(held) = unreadable(&dir.join(name)) else {
+                let _ = (runs.kill(), runs.wait());
+                break;
+            };
+            let refused = (reap_stale(&dir), last_run(&dir).await);
+            let ran_on = runs.try_wait().unwrap().is_none();
+            drop(held);
+            let stopped = (pids_in(&dir, name), reap_stale(&dir), last_run(&dir).await);
+            let _ = runs.kill();
+            let ended = runs.wait().unwrap();
+            assert_eq!(refused.0, Some(Reaped { killed: 0, left: 1 }), "{name}");
+            assert!(refused.1.is_some_and(|why| why.contains("could not be told") && why.contains(name)), "{name}");
+            assert!(ran_on);
+            assert_eq!(stopped, (vec![runs.id()], Some(Reaped { killed: 1, left: 0 }), None), "{name}");
+            assert!(ended.code().is_none() && !dir.join(name).exists(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(reap_stale(&dir), None, "no such folder, which says nothing of what runs");
+    }
+
+    /// The modes of what is in its folder are the VMM's to change, and the folder's own:
+    /// none hides what a pidfile names, nor keeps the VM from going. (Root is let in by any.)
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pidfile_its_owner_may_not_read_is_read_all_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        for (folder, file) in [(0o000, 0o000), (0o400, 0o000), (0o500, 0o000), (0o600, 0o000), (0o400, 0o600), (0o500, 0o600), (0o600, 0o600), (0o300, 0o200)] {
+            let how = format!("{folder:o} {file:o}");
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let ready = std::time::Instant::now();
+            while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            write_pids(&dir.join(VMM_PID), &[runs.id()]);
+            let closed = || {
+                for (path, mode) in [(&dir, 0o700), (&dir.join(VMM_PID), file), (&dir, folder)] {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+                }
+            };
+            closed();
+            let refused = last_run(&dir).await;
+            closed();
+            let reaped = reap_stale(&dir);
+            let _ = runs.kill();
+            let _ = runs.wait();
+            assert!(refused.is_some_and(|why| why.contains(&format!("process {}", runs.id()))), "{how}: it is seen to run");
+            assert_eq!(reaped, Some(Reaped { killed: 1, left: 0 }), "{how}");
+            std::fs::remove_dir(&dir).unwrap_or_else(|err| panic!("{how}: its pidfile is gone: {err}"));
+        }
+    }
+
+    /// What is no plain file in a pidfile's place names nothing, though its modes let nobody
+    /// in, and they stay as they are: it is only taken away.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_no_pidfile_keeps_its_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.join(VMM_PID);
+        let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+        for folder in [true, false] {
+            if folder {
+                std::fs::create_dir_all(at.join("in")).unwrap();
+            } else {
+                // SAFETY: mkfifo(3) of a NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+            }
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(pids_in(&dir, VMM_PID), [0; 0], "folder: {folder}");
+            assert_eq!(std::fs::symlink_metadata(&at).unwrap().permissions().mode() & 0o777, 0, "folder: {folder}");
+            assert_eq!(reap_stale(&dir), Some(Reaped::default()), "folder: {folder}");
+            assert!(std::fs::symlink_metadata(&at).is_err(), "folder: {folder}: it is gone");
+        }
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// A pidfile is where the VMM may write: a pipe, a link, a folder or a file
@@ -1361,7 +1630,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(&instance).unwrap();
         let at = instance.join(VMM_PID);
         // One of the VM's own, which a link's target names: still not killed.
-        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(instance.join("api.sock")).spawn().unwrap();
+        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(instance.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let ready = std::time::Instant::now();
         while !ours(left.id(), &instance) && ready.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1377,36 +1646,40 @@ pub(super) mod tests {
         let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
         // SAFETY: mkfifo(3) of a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-        assert_eq!(reaped(), Reaped::default());
+        assert_eq!(reaped(), Some(Reaped::default()));
         assert!(std::fs::symlink_metadata(&at).is_err(), "the pipe is gone");
+        // A socket does not open at all.
+        drop(std::os::unix::net::UnixListener::bind(&at).unwrap());
+        assert_eq!(reaped(), Some(Reaped::default()));
+        assert!(std::fs::symlink_metadata(&at).is_err(), "the socket is gone");
         std::os::unix::fs::symlink(&outside, &at).unwrap();
-        assert_eq!(reaped(), Reaped::default());
+        assert_eq!(reaped(), Some(Reaped::default()));
         assert!(std::fs::symlink_metadata(&at).is_err(), "the link is gone");
         assert!(outside.exists(), "and not what it led to");
         assert!(left.try_wait().unwrap().is_none(), "what it named there was not killed");
         // Without end: read so far and no further.
         std::fs::File::create(&at).unwrap().set_len(1 << 40).unwrap();
-        assert_eq!(reaped(), Reaped::default());
+        assert_eq!(reaped(), Some(Reaped::default()));
         assert!(!at.exists());
         std::fs::create_dir_all(at.join("in")).unwrap();
-        assert_eq!(reaped(), Reaped::default());
+        assert_eq!(reaped(), Some(Reaped::default()));
         assert!(std::fs::symlink_metadata(&at).is_err(), "the folder is gone, with what was in it");
         // No process's number, which kill(2) would take for a group or for all.
         std::fs::write(&at, "0 1 4294967295 2147483648 2147483647 -1 7").unwrap();
-        assert_eq!(read_pids(&at).unwrap(), [2147483647, 7]);
+        assert_eq!(pids_in(&instance, VMM_PID), [2147483647, 7]);
         std::fs::remove_file(&at).unwrap();
         // Written over a folder, too.
         std::fs::create_dir_all(at.join("in")).unwrap();
         write_pids(&at, &[7]);
-        assert_eq!(read_pids(&at).unwrap(), [7]);
+        assert_eq!(pids_in(&instance, VMM_PID), [7]);
         std::fs::remove_file(&at).unwrap();
         // Written over a link: a file of its own, and what it led to as it was.
         std::os::unix::fs::symlink(&outside, &at).unwrap();
         write_pids(&at, &[left.id()]);
         assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
         std::fs::write(&outside, "kept").unwrap();
-        assert_eq!(read_pids(&at).unwrap(), [left.id()]);
-        assert_eq!(reaped(), Reaped { killed: 1, left: 0 }, "a pidfile as the node wrote it still stops what it names");
+        assert_eq!(pids_in(&instance, VMM_PID), [left.id()]);
+        assert_eq!(reaped(), Some(Reaped { killed: 1, left: 0 }), "a pidfile as the node wrote it still stops what it names");
         let _ = left.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1781,6 +2054,12 @@ exec sleep 3600
             script(&at, &format!("#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\nfor arg; do [ \"$arg\" = --version ] && exec sleep 60; done\nexec {} \"$@\"\n", dir.join(name).display()));
             Some(at)
         };
+        // As one killed for want of memory, or with a library missing.
+        let fails = |name: &str| {
+            let at = dir.join(format!("fails-{name}"));
+            script(&at, "#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\nexit 127\n");
+            Some(at)
+        };
         let with = |vmm: Option<PathBuf>, server: Option<PathBuf>| LinuxDriver::with(dir.join("kvm"), vmm, server).with_version_within(std::time::Duration::from_millis(500));
         let (ch, fsd) = (Some(dir.join("ch")), Some(dir.join("fsd")));
         sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
@@ -1791,6 +2070,8 @@ exec sleep 3600
             ("no file server found", with(ch.clone(), None)),
             ("a file server gone since it was found", with(ch.clone(), Some(dir.join("no-such-fsd")))),
             ("a slow file server", with(ch.clone(), slow("fsd"))),
+            ("a file server that fails", with(ch.clone(), fails("fsd"))),
+            ("a VMM that fails", with(fails("ch"), fsd.clone())),
         ];
         for (what, broken) in broken {
             let err = broken.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted"));
@@ -1799,6 +2080,12 @@ exec sleep 3600
             assert!(spec.has_state(), "{what}");
             assert_eq!(state_files(&spec), before, "{what}");
         }
+        // The file servers not started, with no VMM run yet.
+        std::fs::rename(dir.join("share"), dir.join("away")).unwrap();
+        let err = driver.boot(&spec).await.err().expect("nothing to share");
+        assert!(err.is::<super::super::driver::NothingRan>() && calls(&spec).is_empty(), "{err:#}");
+        assert_eq!(state_files(&spec), before);
+        std::fs::rename(dir.join("away"), dir.join("share")).unwrap();
         let running = driver.boot(&spec).await.unwrap();
         assert!(running.restored(), "as good as it was");
         sleep_saved(running, &spec).await;
@@ -1818,11 +2105,60 @@ exec sleep 3600
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The harnesses' file server, and no other, is held to their modes; as root in
-    /// its own namespace where it is a user's, or it would not be.
+    /// A virtiofsd that cannot hold a share to reading is none, to the probe and to a
+    /// boot with such a share, which then starts nothing and keeps a saved state. So is
+    /// one that says its version as no such one does; one that fails is not.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_harnesses_are_served_without_the_right_to_pass_over_their_modes() {
+    async fn a_virtiofsd_from_before_read_only_shares_runs_no_vm() {
+        let Some((dir, driver, mut spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        std::fs::write(dir.join("kvm"), b"").unwrap();
+        let fsd = std::fs::read_to_string(dir.join("fsd")).unwrap();
+        let install = |said: &str| script(&dir.join("fsd"), &fsd.replace("virtiofsd 1.15.0", said));
+        let qemus = "virtiofsd version 7.2.0 (Debian 1:7.2+dfsg-7+deb12u13)";
+        for (said, may) in [
+            ("virtiofsd 1.10.0", false),
+            ("virtiofsd 1.12.0", false),
+            ("virtiofsd 1.13.0", true),
+            ("virtiofsd 1.14.0-dev", true),
+            ("virtiofsd 2.0.0", true),
+            ("virtiofsd backend 1.6.1", false),
+            (qemus, false),
+            ("virtiofsd", false),
+            ("", false),
+        ] {
+            install(said);
+            assert_eq!(driver.probe().await.reason.as_deref(), (!may).then_some(NO_SHARING), "{said:?}");
+        }
+        script(&dir.join("fsd"), "#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\necho 'virtiofsd 1.10.0'; exit 1\n");
+        assert!(driver.probe().await.available, "one that fails says nothing");
+        install("virtiofsd 1.15.0");
+        spec.shares.push(super::super::driver::Share { tag: "work1".into(), path: dir.join("share"), read_only: true });
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        let (before, started) = (state_files(&spec), fsd_starts(&spec));
+        for (said, named) in [("virtiofsd 1.12.0", "virtiofsd 1.12 "), ("virtiofsd backend 1.6.1", "virtiofsd 1.6 "), (qemus, qemus), ("", "\"\"")] {
+            install(said);
+            let err = driver.boot(&spec).await.err().unwrap_or_else(|| panic!("{said:?}: booted"));
+            assert!(err.is::<super::super::driver::NothingRan>(), "{said:?}: {err:#}");
+            assert!([named, "1.13.0"].iter().all(|version| err.to_string().contains(version)), "{said:?}: {err:#}");
+            assert_eq!((state_files(&spec), fsd_starts(&spec)), (before.clone(), started), "{said:?}");
+        }
+        // With nothing shared to be read alone, there is nothing for it to hold.
+        spec.shares.pop();
+        install("virtiofsd backend 1.6.1");
+        driver.boot(&spec).await.unwrap().stop().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file server of each share that is only read, and no other, is held to its
+    /// files' modes; as root in its own namespace where it is a user's, or it would
+    /// not be.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_only_read_is_served_without_the_right_to_pass_over_its_modes() {
         assert_eq!(held_to_modes(0, 0), ["--modcaps=-dac_override"]);
         assert_eq!(held_to_modes(1000, 100), ["--modcaps=-dac_override", "--uid-map=:0:1000:1:", "--gid-map=:0:100:1:"]);
         let Some((dir, driver, mut spec)) = fake_world() else {
@@ -1831,12 +2167,12 @@ exec sleep 3600
         };
         // SAFETY: both only read this process's ids.
         let own = held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() });
-        for (tag, held) in [("work1", vec![]), (super::super::layer::TAG, own)] {
+        for (tag, read_only, held) in [("work1", false, vec![]), ("work2", true, own.clone()), (super::super::layer::TAG, true, own)] {
             // The last one started is the one whose arguments are kept.
-            spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only: true });
+            spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only });
             driver.boot(&spec).await.unwrap().stop().await.unwrap();
             let args = std::fs::read_to_string(spec.instance.join("fsd-args")).unwrap();
-            assert!(args.lines().any(|arg| arg == "--readonly"), "{tag}: {args}");
+            assert_eq!(args.lines().any(|arg| arg == "--readonly"), read_only, "{tag}: {args}");
             let given: Vec<&str> = args.lines().filter(|arg| ["--modcaps", "--uid-map", "--gid-map"].iter().any(|name| arg.starts_with(name))).collect();
             assert_eq!(given, held, "{tag}: {args}");
         }
@@ -1915,9 +2251,8 @@ exec sleep 3600
     #[cfg(unix)]
     #[test]
     fn what_a_guest_knows_of_its_folders_is_kept_from_these_versions_on() {
-        let known = |said: &str| version_in(said).unwrap();
         for (vmm, server, keeps) in [("v52.0", "1.14.0", true), ("v55.0", "1.15.0", true), ("v51.1", "1.15.0", false), ("v55.0", "1.13.3", false), ("v55.0", "1.10.0", false)] {
-            let (vmm, server) = (known(&format!("cloud-hypervisor {vmm}\n")), known(&format!("virtiofsd {server}\n")));
+            let (vmm, server) = (version_in(&format!("cloud-hypervisor {vmm}\n")).unwrap(), fsd_version_in(&format!("virtiofsd {server}\n")).unwrap());
             assert_eq!(keeps_folders(Some(vmm), Some(server)), keeps, "{vmm:?} with {server:?}");
             assert!(!keeps_folders(None, Some(server)) && !keeps_folders(Some(vmm), None));
         }
@@ -2054,7 +2389,7 @@ exec sleep 3600
         }
         let running = driver.boot(&spec).await.unwrap();
         for name in [VMM_PID, FSD_PID] {
-            assert_eq!(read_pids(&spec.instance.join(name)).unwrap().len(), 1, "{name}");
+            assert_eq!(pids_in(&spec.instance, name).len(), 1, "{name}");
         }
         assert!(!spec.instance.join("fs0.sock.pid").exists());
         running.stop().await.unwrap();
@@ -2174,7 +2509,7 @@ exec sleep 3600
             let err = driver.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted beside it"));
             assert!(err.is::<super::super::driver::NothingRan>(), "{what}: {err:#}");
             assert!(calls(&spec).is_empty(), "{what}: {:?}", calls(&spec));
-            assert_eq!(read_pids(&pidfile).unwrap(), [last.id()], "{what}: still named for the next");
+            assert_eq!(pids_in(&spec.instance, name), [last.id()], "{what}: still named for the next");
             assert_eq!(state_files(&spec), before, "{what}");
             last.kill().unwrap();
             // Ended, and waited for by nobody yet: it holds nothing.

@@ -28,7 +28,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `darwin_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-macos-arm64/bin/magick`
   - `linux_x86_64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-x64/bin/magick`
   - `linux_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-arm64/bin/magick`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `magick` in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 - **macOS links nothing outside the system.** `bin/magick` in the macOS archive loads `/usr/lib/libc++.1.dylib`, `libresolv.9.dylib`, `libiconv.2.dylib` and `libSystem.B.dylib` alone (its Mach-O load commands, read 2026-12-27). 7.1.2-37 also loaded `/opt/homebrew/opt/libomp/lib/libomp.dylib`, so on a Mac without Homebrew's `libomp` every run ended at once (`dyld: Library not loaded`). From 7.1.2-39 OpenMP is linked in. Read the load commands again on every version bump: a path under `/opt/homebrew` or `/usr/local` is a broken pin.
 
 ## Runtime
@@ -112,7 +112,7 @@ Run in a clean cloud sandbox on a `git archive` of the commit that carries this 
 ## Known gaps and follow-ups
 
 - No macOS x86_64 or Windows build is pinned: upstream ships no macOS x86_64 portable build, and its Windows builds are `.7z` archives. Those platforms are not offered.
-- Portable builds bundle their delegate libraries; the program needs the rest of its archive beside it at run time (libraries, data files). The installer's `stage_verified_binary` stages one file today; it has to unpack the whole verified archive for this tool (tracked as a follow-up).
+- Portable builds bundle their delegate libraries; the program needs the rest of its archive beside it at run time (libraries, data files). The node's install unpacks the whole verified archive into the version's own folder and runs the program from there, so they stay beside it.
 - `conjure` (MSL) is documented, not blocked, by design. On a call from another machine the strict policy above denies the MSL coder, which closes `conjure` and `msl:` together; on the member's own machine both still run.
 
 ## Levels (`runtime.capability_tiers`)

@@ -199,7 +199,7 @@ impl World {
             Greeted::Refused(why) => panic!("not welcomed: {why}"),
         };
         let refused = member.cmd("integration.connect", json!({ "integration_id": "quickbooks", "default_node": STUDIO })).unwrap_err();
-        assert!(refused.to_string().contains("temporarily disabled"), "held back from a member: {refused}");
+        assert!(refused.to_string().contains("is not offered yet"), "held back from a member: {refused}");
         connected_before(&hub, "quickbooks", STUDIO).await;
         let mut world = World { _scratch: scratch, hub, member, who, clock, studio, intuit, work: String::new() };
         world.work = world.profile_add("work", "read_only");

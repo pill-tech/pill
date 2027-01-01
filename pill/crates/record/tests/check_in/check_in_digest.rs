@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, DISPATCH_COOLDOWN_MS, EVENT_COALESCE_MS, OWNER_REACT_LINE, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
+use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, DISPATCH_COOLDOWN_MS, EVENT_COALESCE_MS, JOB_HELD_AFTER_MS, JOB_HELD_LABEL, OWNER_REACT_LINE, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -702,6 +702,133 @@ fn stalled_claims_go_oldest_idle_first_from_their_claim() {
     assert_eq!(order, items, "{text}");
     let stalled = section(&text, "Stalled or warm claims, oldest idle first");
     assert!(stalled.contains("idle 3h00m") && stalled.contains("idle 2h00m") && stalled.contains("idle 1h00m"), "{stalled}");
+}
+
+/// The workspace's sandbox for heavy jobs.
+fn heavy_provider(w: &mut World) {
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+}
+
+/// A sandbox job `by` starts on `on`, whose end wakes `by`: queued.
+fn job_on(w: &mut World, by: &ThreadId, on: &ThreadId, command: &str) -> JobId {
+    let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: on.clone(), command: command.into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false };
+    made(&w.ok(World::agent(by), Command::JobStart(start)))
+}
+
+fn job_is(w: &mut World, job: &JobId, state: JobState) {
+    w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+}
+
+/// The claims the digest says a long job holds: item, job and how long. Its
+/// line and its state name them, and neither is a byte longer without any.
+fn job_held(w: &World, project: &ProjectId) -> Vec<(ItemId, JobId, Millis)> {
+    let (digest, text) = digest_now(w, project);
+    let state = serde_json::to_value(&digest).unwrap();
+    match text.lines().find_map(|l| l.strip_prefix(&format!("  {JOB_HELD_LABEL}: "))) {
+        Some(line) => assert!(!digest.job_held.is_empty() && digest.job_held.iter().all(|h| line.contains(h.item.as_str()) && line.contains(h.job.as_str()) && line.contains(h.thread.as_str())), "{text}"),
+        None => assert!(digest.job_held.is_empty() && digest.job_held_count == 0 && state.get("job_held").is_none() && state.get("job_held_count").is_none(), "{text}"),
+    }
+    digest.job_held.into_iter().map(|h| (h.item, h.job, h.held_ms)).collect()
+}
+
+/// A claim whose thread rests on a job queued or running is no stalled
+/// claim, however long the job runs: once it has held it four hours the
+/// digest names it with its job, until the job ends (the claim is then
+/// stalled as any other). Counted from the claim where it is the later of
+/// the two, and never while the thread runs a turn.
+#[test]
+fn a_claim_a_job_holds_for_hours_is_named_until_the_job_ends() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let items: Vec<ItemId> = ["Build it", "Test it"].iter().map(|t| w.file(World::agent(&hive), held_for(&outcome, t, &workhorse)).0).collect();
+    let worker = w.thread_in(&project, &workhorse, "Builds");
+    w.claim(&worker, &items[0], 10 * DAY).unwrap();
+    let job = job_on(&mut w, &worker, &worker, "npm run dev");
+    w.pass(JOB_HELD_AFTER_MS - 1);
+    let (digest, text) = digest_now(&w, &project);
+    assert!(digest.stalled.is_empty(), "the premise: its job keeps it from the stalled: {text}");
+    assert_eq!(job_held(&w, &project), vec![], "not that long yet");
+    w.pass(1);
+    assert_eq!(job_held(&w, &project), vec![(items[0].clone(), job.clone(), JOB_HELD_AFTER_MS)], "queued");
+    assert!(section(&digest_now(&w, &project).1, JOB_HELD_LABEL).contains("held 4h00m by job"), "{}", digest_now(&w, &project).1);
+
+    // Running, and a claim made since: counted from that claim.
+    job_is(&mut w, &job, JobState::Running);
+    w.claim(&worker, &items[1], 10 * DAY).unwrap();
+    w.pass(HOUR);
+    assert_eq!(job_held(&w, &project), vec![(items[0].clone(), job.clone(), 5 * HOUR)], "the later claim is an hour old");
+    w.pass(3 * HOUR);
+    assert_eq!(job_held(&w, &project), vec![(items[0].clone(), job.clone(), 8 * HOUR), (items[1].clone(), job.clone(), 4 * HOUR)], "longest held first");
+    assert!(section(&digest_now(&w, &project).1, JOB_HELD_LABEL).contains("running"));
+
+    // Its thread at work on a turn: moving.
+    let me = w.member();
+    w.ok(me, Command::ThreadSend(ThreadText { thread: worker.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    begin(&mut w, &worker);
+    assert_eq!(job_held(&w, &project), vec![], "a turn runs");
+    end(&mut w, &worker, HowEnded::Completed);
+    assert_eq!(job_held(&w, &project).len(), 2, "at rest again");
+
+    job_is(&mut w, &job, JobState::Done);
+    assert_eq!(job_held(&w, &project), vec![], "the job ended");
+    assert_eq!(digest_now(&w, &project).0.stalled_count, 2, "its claims idle as any other");
+}
+
+/// A job one thread started on another holds the claims of both. A job whose
+/// own thread the reader does not see is never named, nor counted, though it
+/// sees the claim; nor is another project's claim.
+#[test]
+fn a_long_job_on_a_thread_the_reader_does_not_see_is_never_named() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let worker = w.thread_in(&project, &workhorse, "Builds");
+    let (theirs, _) = w.file(World::agent(&hive), held_for(&outcome, "Build it", &workhorse));
+    let (hives, _) = w.file(World::agent(&hive), item_under(&outcome, "Ship it"));
+    w.claim(&worker, &theirs, 10 * DAY).unwrap();
+    w.claim(&hive, &hives, 10 * DAY).unwrap();
+    let job = job_on(&mut w, &hive, &worker, "cargo test --locked");
+    assert_eq!(w.store.find::<Job>(job.as_str()).unwrap().unwrap().notify_thread.as_ref(), Some(&hive), "the premise: it wakes Hive");
+    w.pass(JOB_HELD_AFTER_MS);
+    let mut both = job_held(&w, &project);
+    both.sort();
+    let mut want = vec![(theirs, job.clone(), JOB_HELD_AFTER_MS), (hives.clone(), job.clone(), JOB_HELD_AFTER_MS)];
+    want.sort();
+    assert_eq!(both, want, "both claims");
+
+    let args = pill_proto::reads::CheckInStateArgs::default;
+    let hides = |hidden: ThreadId| move |thread: &ThreadId| *thread != hidden;
+    let (digest, text) = digest_paged(&w, &project, Some(&hides(worker.clone())), args());
+    assert!(digest.job_held.is_empty() && digest.job_held_count == 0 && !text.contains(job.as_str()) && !text.contains(JOB_HELD_LABEL), "the job's own thread is hidden: {text}");
+    let (digest, text) = digest_paged(&w, &project, Some(&hides(hive.clone())), args());
+    assert_eq!((digest.job_held_count, digest.job_held.iter().any(|h| h.item == hives)), (1, false), "only the claim it sees: {text}");
+
+    let elsewhere = w.project("Autumn launch");
+    assert_eq!(job_held(&w, &elsewhere), vec![], "another project's");
+}
+
+/// The line names at most ten claims, the longest held first, and counts
+/// the rest.
+#[test]
+fn the_claims_long_jobs_hold_are_capped_longest_first() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let mut held = Vec::new();
+    for n in 0..12 {
+        let (item, _) = w.file(World::agent(&hive), held_for(&outcome, &format!("Build {n}"), &workhorse));
+        let worker = w.thread_in(&project, &workhorse, &format!("Builds {n}"));
+        w.claim(&worker, &item, 10 * DAY).unwrap();
+        job_on(&mut w, &worker, &worker, &format!("make {n}"));
+        held.push(item);
+        w.pass(MINUTE);
+    }
+    w.pass(JOB_HELD_AFTER_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.job_held.iter().map(|h| h.item.clone()).collect::<Vec<_>>(), held[..10], "{text}");
+    assert_eq!(digest.job_held_count, 12);
+    assert!(section(&text, JOB_HELD_LABEL).ends_with("; +2 more"), "{text}");
 }
 
 /// An item a Hive thread is placing mid-turn is not offered as ready to a

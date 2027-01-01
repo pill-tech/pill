@@ -124,8 +124,16 @@ export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
   return plainName(name) ? name : "";
 }
 
-/** The checks as rows: passed or failed, what it is, and what the hub saw. */
+/** What the hub saw, under the check's own name: a detail that opens with that name (`describe: the plugin exited 3`) says it once. */
+export const checkDetail = (c: Pick<Check, "name" | "detail">): string => (c.detail.startsWith(`${c.name}: `) ? c.detail.slice(c.name.length + 2) : c.detail);
+
+/**
+ * The checks as rows: passed or failed, what it is, and what the hub saw. The hub's line on the whole is drawn under them
+ * when it adds something ("Lab can be attached"). After a failure it is that check's row over again, one line below it:
+ * then it is a screen reader's alone, which hears it as the checks land.
+ */
 function Checks(props: { v: Validation }): JSX.Element {
+  const told = () => props.v.checks.some((c) => !c.ok);
   return (
     <div class="apv" data-ok={props.v.ok ? "" : undefined}>
       <ul class="apc" aria-label={t("settings.places.checks")}>
@@ -138,14 +146,14 @@ function Checks(props: { v: Validation }): JSX.Element {
                 <span class="sr">{c.ok ? t("settings.attachPlugin.passed") : t("settings.attachPlugin.failed")}</span>
               </span>
               <Show when={c.detail}>
-                <Said class="apcd" text={hubWords(c.detail, c.ok ? t("settingsInline.attachPlugin.passed2") : t("settingsInline.updates.failed"))} />
+                <Said class="apcd" text={hubWords(checkDetail(c), c.ok ? t("settingsInline.attachPlugin.passed2") : t("settingsInline.updates.failed"))} />
               </Show>
             </li>
           )}
         </For>
       </ul>
       <Show when={props.v.summary}>
-        <Said class={props.v.ok ? "aps" : "aps bad"} role="status" text={hubWords(props.v.summary, props.v.ok ? t("settings.attachPlugin.canAttached") : t("settings.attachPlugin.cantAttachedYet"))} />
+        <Said class={props.v.ok ? "aps" : told() ? "aps bad sr" : "aps bad"} role="status" text={hubWords(props.v.summary, props.v.ok ? t("settings.attachPlugin.canAttached") : t("settings.attachPlugin.cantAttachedYet"))} />
       </Show>
     </div>
   );

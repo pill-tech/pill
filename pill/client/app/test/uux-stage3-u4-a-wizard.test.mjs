@@ -642,7 +642,7 @@ test("P2-2: the found plugins are a flat list of rows in the wizard, every targe
 test("Step 3 visual audit (#14251): the checks wrap inside a 390px phone and the actions keep room under them", () => {
   // Never wider than the screen: the attach pane, the checks' one column, a long check name.
   assert.match(CSS, /\.uw-attach \{\s*min-width: 0;\s*\}/);
-  assert.match(CSS, /\.uw-attach \.apc \{\s*grid-template-columns: minmax\(0, 1fr\);\s*min-width: 0;\s*padding: 4px 12px;\s*\}/, "one column, and the panel's inset back over the page's list reset");
+  assert.match(CSS, /\.uw-attach \.apc \{\s*grid-template-columns: minmax\(0, 1fr\);\s*min-width: 0;\s*\}/, "one column; the panel is the form's own, as in Settings");
   assert.match(CSS, /\.uw-attach \.apcn,\s*\.uw-attach \.apcn > b \{\s*min-width: 0;\s*overflow-wrap: anywhere;\s*\}/, "a long check name wraps");
   // 24px and the safe area under Cancel, Check again and Attach at the end of the scroll.
   assert.match(CSS, /\.uw-attach \.stf \{\s*padding: 0 0 calc\(24px \+ var\(--u-safe-b, 0px\)\);\s*\}/);

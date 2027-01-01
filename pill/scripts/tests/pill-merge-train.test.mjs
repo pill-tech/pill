@@ -1065,6 +1065,8 @@ test("planVerification: a file outside pill/mobile that its checks read runs tho
     ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "selection-menu-contract", "share-intents-contract"],
     ["pill/crates/release/keys/root.json", "ota-contract", "store-hardening", "sync-web"],
     ["pill/client/app/public/licenses/NOTICE", "store-hardening"],
+    ["fastlane/metadata/android/en-US/title.txt", "store-hardening"],
+    ["fastlane/metadata/android/zh-CN/title.txt", "store-hardening"],
   ]) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(ours([file], fs, { lane }), [step(...tests)], `${file} (lane ${lane})`);
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/desktop/src/notify.rs"]), [step("quick-reply-contract", "transport-rules")], "one step for them all");
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/mobile/capacitor.config.ts"]).map((s) => s.name), ["pill/mobile: static checks"], "all of them have it");
@@ -2039,12 +2041,32 @@ test("ejected for AI attribution under a merged main: merges kept, the files che
   const s = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
   const body = board.replies.find((r) => r.seq === 101).body;
-  assert.ok(body.includes(`\n2. \`git rebase -i --rebase-merges ${main.slice(0, 12)}\` and mark each named commit \`edit\` (for a merge,`), body);
-  assert.ok(body.includes("\n3. at each stop run `git commit --amend --no-edit --reset-author`, then"), body);
-  assert.ok(body.includes(`\n4. before you push, check that \`git diff ${head.slice(0, 12)} HEAD\` is empty`), body);
-  // Past the 20 shown, by id: only what is named is rewritten.
-  assert.match(body, /\(and 3 more, also on [0-9a-f]{12}, [0-9a-f]{12}, [0-9a-f]{12}\)/);
+  // The lead-in fits whatever the steps say, a branch not to be rewritten where it is too.
+  assert.ok(body.includes("\nTo fix, on the branch:\n\n1. set your own"), body);
+  assert.ok(body.includes(`\n2. keep the branch's head from before the rebase: \`git update-ref refs/worktree/pre-rebase HEAD\`\n3. \`git rebase -i --rebase-merges ${main.slice(0, 12)}\` and mark each named commit \`edit\` (for a merge,`), body);
+  assert.ok(body.includes("\n4. at each stop run `git commit --amend --no-edit --reset-author`, then"), body);
+  assert.ok(body.includes("\n5. before you push, check that `git diff refs/worktree/pre-rebase HEAD` is empty"), body);
+  // Past the 20 shown, by id and what is at fault: only what is named is rewritten.
+  assert.match(body, /\(and 3 more: [0-9a-f]{12} author, [0-9a-f]{12} author, [0-9a-f]{12} author\)/);
   for (const sha of sh(fx.dev, "rev-list", "--no-merges", `${main}..${head}`).split("\n")) assert.ok(body.includes(sha.slice(0, 12)), sha);
+});
+
+test("ejected for more than 20 AI trailers: an AI author past them is named as one", (t) => {
+  const fx = fixture(t);
+  const ai = ["Claude Code", "noreply@anthropic.com"];
+  // A trailer on each of 21; the first is by an AI author too, and one more has an AI committer alone.
+  const head = branchOf(fx, "fix/many", [
+    ...Array.from({ length: 21 }, (_, n) => ({ files: { [`f${n}.txt`]: `${n}\n` }, message: `fix: number ${n}\n\n${AI_TRAILER}\n`, ...(n === 20 ? { author: ai } : {}) })),
+    { files: { "c.txt": "c\n" }, message: "fix: committed by a tool\n", committer: ai },
+  ]);
+  const board = new MockBoard([post(101, "fix/many", head)]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
+  const body = board.replies.find((r) => r.seq === 101).body;
+  const at = (n) => sh(fx.dev, "rev-parse", `${head}~${n}`).slice(0, 12);
+  assert.ok(body.includes("(adding `--reset-author` where an AI author is named)"), body);
+  assert.ok(body.includes(`- \`${at(1)} ${AI_TRAILER}\``) && !body.includes(" author: "), body);
+  assert.ok(body.includes(`\n- (and 3 more: ${at(21)} trailer, ${at(0)} committer, ${at(1)} author)\n`), body);
 });
 
 test("squash: AI trailers (single or multi-commit) and AI identities are refused, not squashed away", (t) => {
@@ -2202,22 +2224,28 @@ test("the re-author reply leaves a merged main's commits alone (Review 1 P2-2 re
   assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
   const body = board.replies.find((r) => r.seq === 101).body;
   const told = (re) => body.match(re)?.[1] ?? assert.fail(body);
-  const rebase = told(/^2\. `(git rebase -i --rebase-merges [0-9a-f]{12})`/m);
-  const amend = told(/^3\. at each stop run `(git commit [^`]+)`, then/m);
-  const check = told(/^4\. before you push, check that `(git diff [0-9a-f]{12} HEAD)` is empty/m);
+  const rebase = told(/^3\. `(git rebase -i --rebase-merges [0-9a-f]{12})`/m);
+  const amend = told(/^4\. at each stop run `(git commit [^`]+)`, then/m);
+  const check = told(/^5\. before you push, check that `(git diff [^` ]+ HEAD)` is empty/m);
+  const keep = told(/^2\. keep the branch's head from before the rebase: `(git update-ref [^`]+)`$/m);
 
-  // Follow it as an agent would: its commands as said, `edit` on the one named commit.
+  // Follow it as an agent would: its commands as said, `edit` on the one named commit. The branch has moved past
+  // the reviewed commit by now: what came after is not a file the rebase lost.
   sh(fx.dev, "checkout", "--quiet", "feat");
+  write(fx.dev, { "later.txt": "later\n" });
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", "feat: later");
   const named = told(/^- `([0-9a-f]{12}) author: /m);
   const todo = join(fx.dev, ".git", "todo.sh");
   writeFileSync(todo, `awk -v at=${named} '$1 == "pick" && index(at, $2) == 1 { sub(/^pick/, "edit") } { print }' "$1" >"$1.new" && mv "$1.new" "$1"\n`);
   const follow = (cmd) => execFileSync("bash", ["-c", cmd], { cwd: fx.dev, encoding: "utf8", env: { ...process.env, GIT_SEQUENCE_EDITOR: `sh '${todo}'`, GIT_EDITOR: "true" }, stdio: ["pipe", "pipe", "pipe"] });
+  follow(keep);
   follow(rebase);
   assert.equal(sh(fx.dev, "log", "-1", "--format=%s"), "feat: one", "stopped at the named commit");
   follow(`${amend} && git rebase --continue`);
   assert.equal(sh(fx.dev, "status", "--porcelain=v2", "--branch").match(/^# branch\.head (.*)$/m)[1], "feat", "one stop, then done");
   const log = sh(fx.dev, "log", "--no-merges", "--topo-order", "--format=%s|%an", "origin/main..HEAD").split("\n");
-  assert.deepEqual(log, ["feat: two|Test", "feat: one|Test"], "the AI's commit re-authored; main's left out");
+  assert.deepEqual(log, ["feat: later|Test", "feat: two|Test", "feat: one|Test"], "the AI's commit re-authored; main's left out");
   assert.equal(sh(fx.dev, "log", "-1", "--format=%an", "origin/main"), "Other Person");
   sh(fx.dev, "merge-base", "--is-ancestor", "origin/main", "HEAD");
   assert.equal(follow(check), "", "no file changed");

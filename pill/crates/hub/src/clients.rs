@@ -107,9 +107,10 @@ pub const SESSION_FRAMES_OWNER_ONLY: &str = "only the workspace's owner watches 
 
 impl RecordRows {
     /// A row as a client is to see it: with what the hub holds of it live
-    /// laid over it, a thread's last line and whether a device is connected.
+    /// laid over it, a thread's last line, whether a device is connected and
+    /// where the desktop app's update stands.
     fn current(&self, row: AnyRow) -> AnyRow {
-        self.way.lines.current(self.transcripts.current(row))
+        crate::desktop_control::laid_over(&self.places, self.way.lines.current(self.transcripts.current(row)))
     }
 
     /// Refused with `why` unless `member` is the workspace's owner, not

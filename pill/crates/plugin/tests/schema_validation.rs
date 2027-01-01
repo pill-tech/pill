@@ -1492,6 +1492,36 @@ fn remote_mcps_run_no_program() {
         keyed(m);
         m["auth"]["remote_mcp_api_key"] = json!({ "header": "x-api-key" });
     });
+    for scheme in ["bearer", "api_key"] {
+        cases.valid("a remote MCP's key after an allowlisted scheme", remote(), |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"]["auth_scheme"] = json!(scheme);
+        });
+        cases.valid("the same, its header written out", remote(), |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"] = json!({ "header": "authorization", "auth_scheme": scheme });
+        });
+        cases.refused(
+            "a scheme in a header that carries the key bare",
+            remote(),
+            |m| {
+                keyed(m);
+                m["auth"]["remote_mcp_api_key"] = json!({ "header": "x-api-key", "auth_scheme": scheme });
+            },
+            "/auth/remote_mcp_api_key/auth_scheme",
+            "false",
+        );
+    }
+    cases.refused(
+        "a remote MCP's key after another scheme",
+        remote(),
+        |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"]["auth_scheme"] = json!("basic");
+        },
+        "/auth/remote_mcp_api_key/auth_scheme",
+        "enum",
+    );
     cases.refused(
         "a remote MCP's key in a cookie",
         remote(),

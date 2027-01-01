@@ -101,7 +101,10 @@ async fn a_warm_turn_reads_past_the_last_runs_tail_and_settles_with_its_own_answ
     let node = Arc::new(Node::new(shared, engine, past));
 
     // Turn N: a fresh warm session, its ask refused, its own answer.
-    let (first, session) = turn(&node, &consult("turn-1", None), &reads).await;
+    // What it asks lists a file as the engine lists its own: only words.
+    let listed = "- pending://up-1/a.png\n\nAttached images (local files):\n- /x/abcd1234-b.png";
+    let opening = AskHarness { prompt: format!("What does the folder hold?\n{listed}"), ..consult("turn-1", None) };
+    let (first, session) = turn(&node, &opening, &reads).await;
     let answer = first.expect("turn one answers");
     assert!(answer.ends_with("Understood, I won't run it."), "turn one's answer: {answer:?}");
     let session = session.expect("turn one's session is kept warm");
@@ -169,6 +172,10 @@ async fn a_warm_turn_reads_past_the_last_runs_tail_and_settles_with_its_own_answ
     let prompts: Vec<Value> = std::fs::read_to_string(root.join("prompts.jsonl")).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
     assert!(prompts[0]["resume"].is_null(), "turn one is a fresh session: {}", prompts[0]);
+    let given = prompts[0]["prompt"].as_str().unwrap();
+    assert!(given.contains("- `pending://up-1/a.png`"), "still said: {given}");
+    assert_eq!(zeron_engine::uploads::pending_refs_in(given), Vec::<String>::new(), "{given}");
+    assert_eq!(zeron_engine::uploads::attachment_lines_in(given), Vec::<String>::new(), "{given}");
     assert!(prompts[2]["resume"].is_string(), "turn two resumes its session: {}", prompts[2]);
 
     // Itm 01MA16NM M2: a later turn whose resumed harness session is gone

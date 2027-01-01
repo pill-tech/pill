@@ -1,7 +1,8 @@
 //! What is to go from `<data>/vm` once the disk it is on is back ([`super::is_away`]).
 //!
 //! A person may keep `<data>/vm` on another disk. A VM stopped while that is away leaves
-//! its folder there, and a thread removed then leaves what says that it is isolated, its
+//! its folder there (as does one a process of which outlived its stop, until that has
+//! ended), and a thread removed then leaves what says that it is isolated, its
 //! shell and its VMs. The hub asks for either once, so it is kept here, beside `vm` and not
 //! in it, until it is done: as the node next starts with the disk there, or as it runs
 //! ([`super::VmManager::remove_leftovers`]). There is no such file while nothing is owed.

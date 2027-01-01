@@ -407,5 +407,34 @@ export function refScope(appDir, files) {
   return { violations, unresolved };
 }
 
+/**
+ * Where a component reads its props outside its own computations, as `line: the read as written`: anywhere but a
+ * `createMemo`'s function and the JSX it draws (never a function in that JSX: a ref, a handler). A caller's
+ * `text={shut() ? "" : words()}` is a getter that makes a memo as it is read, so a read in a ref or an effect's callback
+ * throws there, though nothing in the component makes a primitive (which is all `refScope` can see). Read by syntax
+ * alone, from `source`; for a component that says it keeps this, as `Words` does.
+ */
+export function propReadsOutside(source, component) {
+  const sf = ts.createSourceFile(`${component}.tsx`, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fn = sf.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === component);
+  const props = fn?.parameters[0]?.name;
+  if (!fn?.body || !props || !ts.isIdentifier(props)) throw new Error(`${component}: no function of that name taking its props whole`);
+  const own = (n) => {
+    let jsx = false;
+    for (let at = n; ; at = at.parent) {
+      if (at === fn) return jsx;
+      if (isFn(at)) return ts.isCallExpression(at.parent) && at.parent.arguments[0] === at && at.parent.expression.getText() === "createMemo";
+      if (ts.isJsxExpression(at) || ts.isJsxSpreadAttribute(at)) jsx = true;
+    }
+  };
+  const out = [];
+  (function walk(n) {
+    if (ts.isIdentifier(n) && n.text === props.text && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !own(n))
+      out.push(`${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${n.parent.getText().split("\n")[0]}`);
+    ts.forEachChild(n, walk);
+  })(fn.body);
+  return out;
+}
+
 /** The refs that reach a forbidden primitive (`refScope(…).violations`). */
 export const refScopeViolations = (appDir, files) => refScope(appDir, files).violations;

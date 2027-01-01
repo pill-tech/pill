@@ -53,8 +53,12 @@ const progress = await load("fleet/progress");
 const model = await load("settings/notificationsModel");
 const zones = await load("settings/zoneList");
 const updater = await load("shell/desktopUpdater");
+const standing = await load("shell/desktopStanding");
 const upd = await loadTsx("settings/Updates", {
   "../shell/desktopUpdater": updater,
+  "../shell/desktopStanding": standing,
+  // No desktop app here: what stands is what the hub says of one.
+  "../shell/Update": { desktopStanding: (row) => standing.readStanding(row?.desktop_update) },
   "../fleet/progress": progress,
   "../ui": { str },
   "./Overlay": { plural },
@@ -200,7 +204,7 @@ test("Settings 15: the area's pages by address, named for the shell, and an addr
   // Release notes are What's new's now (spec v2): their own page is gone, its address names nothing.
   for (const bad of [["nope"], ["release-notes"], ["release-notes", "x"], ["whats-new", "a", "b"]]) assert.equal(upd.updatesTitle(bad), "Not found", bad.join("/"));
   // The AreaDef U5-A's SettingsAt mounts: the body only, its own name never drawn twice.
-  assert.match(S, /export const updatesArea: AreaDef = \{\s*Area: \(p\) => <UpdatesArea path=\{p\.path\} go=\{p\.go\} \/>,\s*title: updatesTitle,\s*index: updatesIndex,\s*says: \(\) => updatesSays\(workspaceRow\(\)\),\s*waits: \(\) => updatesWaits\(workspaceRow\(\)\),\s*wide: \(path\) => updatesWide\(path, workspaceRow\(\)\),\s*\};/);
+  assert.match(S, /export const updatesArea: AreaDef = \{\s*Area: \(p\) => <UpdatesArea path=\{p\.path\} go=\{p\.go\} \/>,\s*title: updatesTitle,\s*index: updatesIndex,\s*says: \(\) => updatesSays\(workspaceRow\(\)\),\s*waits: \(\) => updatesWaits\(workspaceRow\(\)\),\s*\/\/[^\n]*\n\s*calm: \(\) => updateFields\(workspaceRow\(\)\)\.rollout\?\.state !== "halted",\s*wide: \(path\) => updatesWide\(path, workspaceRow\(\)\),\s*\};/);
   assert.doesNotMatch(S, /\b(AreaPage|Ledger|InfoRow|LeadRow|NotFound)\b|^import \{[^}]*\} from "\.\/areaPage";/m, "no second title, Back or Not found of its own");
   assert.match(S, /import type \{ AreaDef, AreaProps \} from "\.\/areaPage";/);
   assert.match(S, /<Match when=\{page\(\) === ""\}>\s*<UpdatesPage go=\{props\.go\} \/>/);
@@ -242,6 +246,12 @@ test("Settings 15: what the area's row counts, and the wide measure only while t
   assert.equal(upd.updatesWaits(ws({ fleet: rollout("halted") })), 1, "Update stopped is counted");
   for (const st of ["rolling", "paused", "done", "cancelled"]) assert.equal(upd.updatesWaits(ws({ fleet: rollout(st) })), 0, st);
   assert.equal(upd.updatesWaits(ws({ update_available: offer })), 0);
+  // The desktop app's update, staged and waiting for its restart, is counted, and is nothing gone wrong; one on its way is not.
+  const own = (phase) => ws({ update_available: offer, desktop_update: { phase, running_version: "0.1.1-redpill.9", available_version: "0.1.1-redpill.10", install_mode: "self_update", can_restart: phase === "ready" } });
+  assert.equal(upd.updatesWaits(own("ready")), 1);
+  assert.equal(upd.updatesWaits(own("downloading")), 0);
+  assert.doesNotMatch(upd.updatesAreaLine(own("ready")), /available/);
+  assert.match(S, /calm: \(\) => updateFields\(workspaceRow\(\)\)\.rollout\?\.state !== "halted",/);
   assert.equal(upd.updatesWide([], ws({ fleet: rollout("rolling", { counts: counts({ nodes: 3 }) }) })), true);
   assert.equal(upd.updatesWide([], ws({ fleet: rollout("rolling") })), false, "the hub's alone: no table");
   assert.equal(upd.updatesWide([], ws()), false);
@@ -355,8 +365,8 @@ test("P2-5: the Update confirm lists what stops, the running threads, which resu
   // What stops is one list for every confirm that stops threads (the hub's, the machines' and the app's own), and none
   // says it before the running threads are read.
   assert.match(S, /const stopsNow = \(\): Stops => \(\{ \.\.\.updateStops\(runningThreads\(\)\.map\(\(runningThread\) => str\(runningThread\.title\) \|\| "Untitled"\)\), busy: !threads\.loaded\(\) \}\);/);
-  assert.equal((S.match(/stops=\{stopsNow\(\)\}/g) ?? []).length, 3);
-  assert.equal((S.match(/\bstops=\{/g) ?? []).length, 3, "no confirm here lists what stops by itself");
+  assert.equal((S.match(/stops=\{stopsNow\(\)\}/g) ?? []).length, 5);
+  assert.equal((S.match(/\bstops=\{/g) ?? []).length, 5, "no confirm here lists what stops by itself");
   assert.doesNotMatch(S, /Running threads stop, and resume after the update\./, "said once, as the confirm's list");
 });
 
@@ -394,9 +404,10 @@ test("Auto-update: a choice in Version under Release track, sent as workspace.se
   assert.equal(upd.autoLine("off"), "Check automatically; start updates manually");
   assert.equal(upd.autoLine("non_interrupting"), "Install updates that don't interrupt running threads");
   assert.equal(upd.autoLine("all"), "Install every release on this track automatically");
-  // Where the desktop app updates the hub: downloaded by itself, and in at the next quit, whichever mode is on.
-  assert.deepEqual(["off", "non_interrupting", "all"].map((a) => upd.autoLine(a, true)), ["Check automatically; start updates manually", "Download automatically; install on quit", "Download automatically; install on quit"]);
-  assert.match(S, /line=\{managed\(\) && !autoOff\(\) \? "Machines only" : scheduleLine\(/);
+  // Where the desktop app updates the hub: downloaded by itself, and restarted into: at once, or once no thread runs.
+  assert.deepEqual(["off", "non_interrupting", "all"].map((a) => upd.autoLine(a, true)), ["Check automatically; start updates manually", "Download automatically; restart when no threads run", "Download and restart automatically"]);
+  // The desktop app keeps to the same schedule: it is said alike wherever the hub updates from.
+  assert.match(S, /line=\{scheduleLine\(schedule\(\), autoOff\(\), /);
   assert.match(S, /line=\{managed\(\) \? "In the background; install on quit" : "In the background, without installing"\}/);
   // Found by Settings' search.
   assert.ok(upd.updatesIndex().some((f) => f.name === "Auto-update" && f.path.length === 0 && /automatic/.test(f.words)));
@@ -672,7 +683,8 @@ test("the desktop app's own update: taken from the shell alone, never by a rollo
   const section = code.slice(code.indexOf("function DesktopUpdate("), code.indexOf("function StepMark("));
   assert.doesNotMatch(section, /fleet\.|run\(|send\(/, "its section sends the hub nothing");
   assert.doesNotMatch(section, /·/);
-  for (const words of ['"Restart to update"', '"Retry"', '"Update"', '"Cancel"', '"Update desktop app"', 'name="Size"', '"Ready to install"', 'name="Interrupts"', 'value="Installs automatically"', 'name="Reason"', 'name="Download manually"', 'name="Install"']) assert.ok(section.includes(words), words);
+  for (const words of ['"Restart to update"', '"Retry"', '"Update"', '"Cancel"', '"Update desktop app"', 'name="Size"', '"Ready to install"', '<Interrupts n={props.interrupts} />', 'value="Installs automatically"', 'name="Reason"', 'name="Download manually"', 'name="Install"']) assert.ok(section.includes(words), words);
+  assert.match(code.slice(code.indexOf("function Interrupts("), code.indexOf("function RemoteDesktopUpdate(")), /<Show when=\{props\.n\}>[\s\S]*name="Interrupts"/);
   // A restart that stops threads is asked first, with what stops, and so is one before it is known whether any run; none
   // running, it goes at once.
   assert.match(S, /const threads = useRowsLoaded\("thread", \(\) => \(\{ kind: "thread", where: \{ state: "running" \} \}\)\);/);
@@ -681,9 +693,10 @@ test("the desktop app's own update: taken from the shell alone, never by a rollo
   // The toast: staged, said once, and never over Updates (the one card's rules).
   const banner = source("shell/Update.tsx");
   assert.match(banner, /`\$\{plainVersion\(version\)\} ready`/);
-  assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, disabled: wait, run: \(\) => void restart\(\) \}/);
+  assert.match(banner, /\{ label: "Restart", primary: true, keepOpen: true, disabled: x\.at === "here" && untrack\(held\), run: \(\) => restart\(x\.at\) \}/);
   // The app's file is moved into Applications or updated, never both: Update, Retry and Restart wait, here and there.
   assert.match(S, /const adding = \(\) => appImageMoving\(appImage\(\)\);/);
-  assert.equal((S.match(/busy=\{ownBusy\(\) \|\| adding\(\)\}/g) ?? []).length, 2);
-  assert.match(banner, /const held = \(\) => appImageMoving\(appImage\(\)\);\s*const restart = async \(\) => \{\s*if \(untrack\(held\)\) return;/);
+  // The section's own waits for a Cancel on its way as well.
+  assert.equal((S.match(/busy=\{ownBusy\(\) \|\| adding\(\)(?: \|\| callingOff\(\))?\}/g) ?? []).length, 2);
+  assert.match(banner, /const held = \(\) => appImageMoving\(appImage\(\)\);\s*const restart = \(at: DesktopStanding\["at"\]\) => \{\s*if \(at === "here" && untrack\(held\)\) return;/);
 });

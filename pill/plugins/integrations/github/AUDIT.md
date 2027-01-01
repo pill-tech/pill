@@ -43,8 +43,10 @@ Compared with 2.107.0, on the pinned Linux build and in the source between the t
 (https://github.com/cli/cli/blob/v2.107.0/.goreleaser.yml#L63-L86). Only plain `.zip`/`.tar.gz` archives are used;
 the `.pkg`, `.msi`, `.deb` and `.rpm` installers are not.
 
-`asset_pattern` is omitted because the archive's top folder differs per platform
-(`wrap_in_directory: true` with per-OS `name_template`, .goreleaser.yml lines 63-79; binary path `bin/gh`, line 29):
+`asset_pattern` is left out. The program sits at a different path on each platform, because the archive's top folder differs
+(`wrap_in_directory: true` with per-OS `name_template`, .goreleaser.yml lines 63-79; binary path `bin/gh`, line 29); with no
+pattern pinned, the node takes the shallowest file named `gh` (`gh.exe` on Windows) in the unpacked archive, and refuses the
+release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead:
 
 | Platform | Program path inside the archive |
 |---|---|
@@ -212,7 +214,7 @@ elsewhere). The two API branch rewrites above still work there, so the safety no
 
 ## Known gaps
 
-- Per-platform program path is not expressible in schema v1, so `asset_pattern` is omitted (see the table under
+- Per-platform `asset_patterns` could pin the program's path in each archive; until then the node finds it by name (see
   Install strategy).
 - `gh codespace ports forward` stays blocked as a whole subcommand; it was audited before `runtime.blocked_flags`
   existed. (`gh auth status` was too, until 0.3.0 opened it with `-t`/`--show-token` blocked.)

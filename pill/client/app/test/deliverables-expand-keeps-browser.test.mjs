@@ -15,7 +15,7 @@
 //
 // And the zoom itself, on a desktop, a tablet and a phone (a finger): the capsule's steps and its figure, the keys, a
 // Ctrl+wheel on the tools, the pinch the phone and iPad apps hand on; one scroll each way; the frame's sandbox and
-// address never touched. Its line of tools holds them at every width, the zoom over the page only where it has no room.
+// address never touched. Its line of tools holds them at every width, the zoom under the page only where it has no room.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -161,7 +161,7 @@ const stands = (was, now, what) => assert.ok(Math.abs(now.top - was.top) <= 1 &&
 /** The line of tools runs past its strip by this much (0: every tool on it), and where the zoom is drawn. */
 const lineOf = `(() => {
   const s = ${$(S)}, t = s.querySelector(".dla-page-tools"), strip = t.closest(".dlv-tool-row, .dlv-bottom, .dlv-bar-slot"), c = ${CAPSULE};
-  return { width: Math.round(s.getBoundingClientRect().width * 100) / 100, strip: strip.className, past: Math.max(strip.scrollWidth - strip.clientWidth, t.scrollWidth - t.clientWidth), over: c.classList.contains("dla-zoom-over"), words: [...t.querySelectorAll(".vsg-w .vtw")].every((e) => e.getBoundingClientRect().width > 4) };
+  return { width: Math.round(s.getBoundingClientRect().width * 100) / 100, strip: strip.className, past: Math.max(strip.scrollWidth - strip.clientWidth, t.scrollWidth - t.clientWidth), over: c.classList.contains("dla-zoom-foot"), words: [...t.querySelectorAll(".vsg-w .vtw")].every((e) => e.getBoundingClientRect().width > 4) };
 })()`;
 const lineFits = async (app, name) => {
   const line = await app.run(lineOf);
@@ -666,11 +666,11 @@ test("an HTML file zooms: its capsule, the keys, a Ctrl+wheel, the shells' pinch
           const s = ${$(S)}.getBoundingClientRect(), t = ${$(`${S} .dla-page-tools`)}, c = ${CAPSULE};
           const kids = [...t.children, c].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect());
           const strip = t.closest(".dlv-tool-row, .dlv-bottom, .dlv-bar-slot");
-          return { over: c.classList.contains("dla-zoom-over"), out: kids.filter((b) => b.left < s.left - 0.5 || b.right > s.right + 0.5).length, cut: strip ? strip.scrollWidth - strip.clientWidth : 0, hits: [...c.querySelectorAll("button")].map((e) => { const b = e.getBoundingClientRect(); return Math.round(Math.min(b.width, b.height)); }), coarse: matchMedia("(pointer: coarse)").matches, width: Math.round(s.width) };
+          return { over: c.classList.contains("dla-zoom-foot"), out: kids.filter((b) => b.left < s.left - 0.5 || b.right > s.right + 0.5).length, cut: strip ? strip.scrollWidth - strip.clientWidth : 0, hits: [...c.querySelectorAll("button")].map((e) => { const b = e.getBoundingClientRect(); return Math.round(Math.min(b.width, b.height)); }), coarse: matchMedia("(pointer: coarse)").matches, width: Math.round(s.width) };
         })()`);
         assert.equal(row.out, 0, `every tool inside the surface ${J(row)}`);
         assert.ok(row.cut <= 0, `no tool cut off or scrolled to ${J(row)}`);
-        assert.equal(row.over, !!d.mobile, "over the page on a phone alone, Expanded");
+        assert.equal(row.over, !!d.mobile, "under the page on a phone alone, Expanded");
         if (row.coarse || d.mobile) assert.ok(row.hits.every((x) => x >= 44), `44px under a finger ${J(row)}`);
         console.log(`tools, ${d.name}: ${J(row)}`);
       });
@@ -680,7 +680,7 @@ test("an HTML file zooms: its capsule, the keys, a Ctrl+wheel, the shells' pinch
   }
 });
 
-test("the line of tools holds every tool at any width: words, then glyphs, then the zoom over the page", { timeout: 600_000 }, async (t) => {
+test("the line of tools holds every tool at any width: words, then glyphs, then the zoom under the page", { timeout: 600_000 }, async (t) => {
   for (const finger of [false, true]) {
     // A finger's Chrome is another Chrome: what `pointer: coarse` says is settled as it starts.
     const app = await openApp({ signal: t.signal, width: 1440, height: 900, ...(finger ? { chrome: ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"] } : { hover: true }) });
@@ -711,7 +711,7 @@ test("the line of tools holds every tool at any width: words, then glyphs, then 
           for (const x of seen) {
             assert.equal(x.width, x.asked, `as wide as asked ${J(x)}`);
             assert.ok(x.past <= 0, `${name}: nothing past the line ${J(x)}`);
-            assert.equal(x.over, x.asked < docked, `${name}: the zoom over the page only where the line has no room ${J(x)}`);
+            assert.equal(x.over, x.asked < docked, `${name}: the zoom under the page only where the line has no room ${J(x)}`);
             assert.equal(x.words, x.asked >= words, `${name}: words where they fit ${J(x)}`);
           }
           await app.run(`(${$(S)}.removeAttribute("style"), true)`);
@@ -731,7 +731,7 @@ test("the line of tools holds every tool at any width: words, then glyphs, then 
         });
       if (finger)
         for (const [width, height] of [[932, 430], [844, 390], [740, 360]])
-          await t.test(`a phone on its side, ${width} by ${height}: its tools in the one bar, all in view, the zoom over the page`, async () => {
+          await t.test(`a phone on its side, ${width} by ${height}: its tools in the one bar, all in view, the zoom under the page`, async () => {
             await size(app, { width, height, touch: true, mobile: true });
             await app.run(`(__pill.go({ project: ${J(w.project)}, screen: { kind: "needs", ask: ${J(w.ask)} } }), true)`);
             await opened(app);

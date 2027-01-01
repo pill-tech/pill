@@ -27,7 +27,7 @@ Strategy `github_release`: Pill downloads the platform's archive over HTTPS and 
 - **Where each sum came from:** for macOS and Linux, the release's `version.json` (https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/version.json), which upstream's installer reads. Every sum also matches the SHA-256 digest GitHub reports for the asset.
 - **Recomputed, not copied:** upstream's archives were downloaded on 2026-12-28 and hashed with `sha256sum`; all matched. The Linux x86_64 program was run with no network (below). The Windows archive was downloaded from its release and hashed on 2026-12-28.
 - **Program inside the archive:** `bsk` at the archive's root in the four `.tar.gz` builds (listed with `tar -tzf`), `bsk.exe` in the Windows `.zip` (listed with `unzip -l`).
-- **`asset_pattern`:** left out, since the program's name differs on Windows (`bsk.exe`) and the install contract takes one pattern for all platforms. A per-platform `asset_pattern` is a tracked follow-up, as for Blender.
+- **`asset_pattern`:** left out. The program's name differs on Windows (see above); with no pattern pinned, the node takes the shallowest file named `bsk` (`bsk.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 - Upstream publishes no signature file or build attestation for `cli-v0.7.1`; the pins above are the integrity check.
 
 ### Windows: Pill's static build

@@ -1769,6 +1769,8 @@ impl Tools {
                 &SessionCommandPayload::RespondInput {
                     request_id: request_id.clone(),
                     answers,
+                    // The engine's to say.
+                    answered_by: None,
                 },
             )
             .await?;

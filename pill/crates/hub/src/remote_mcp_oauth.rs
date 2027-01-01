@@ -3148,6 +3148,7 @@ pub(crate) mod tests {
     use crate::integrations::oauth_broker::{self, PassedOver};
     use crate::integrations::oauth_pkce;
     use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
+    use pill_plugin::integration::ApiKeyAuthScheme;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub(crate) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
@@ -3262,18 +3263,18 @@ pub(crate) mod tests {
         let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(allow.as_slice()));
         let check = pill_plugin::integration::McpTestTool { name: "list_things".into(), arguments: serde_json::Map::new() };
         let server = KeyServer::default();
-        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap();
+        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap();
         assert_eq!(tools.len(), 2);
         let seen = server.seen.lock().unwrap().clone();
         assert!(seen.iter().all(|(_, key)| key.as_deref() == Some("good-key-123")), "every request carries the key: {seen:?}");
         assert!(seen.iter().any(|(method, _)| method == "tools/call"), "{seen:?}");
-        let wrong = probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
+        let wrong = probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "bad-key-456")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
         assert_eq!(wrong, "it refused the key");
         // Without the call, a listing proves nothing: it passes for any key.
-        assert!(probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), &BTreeMap::new(), None).await.is_ok());
+        assert!(probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "bad-key-456")), &BTreeMap::new(), None).await.is_ok());
         let writes = pill_plugin::integration::McpTestTool { name: "make_thing".into(), arguments: serde_json::Map::new() };
         let refused = KeyServer::default();
-        let why = probe_session(&refused, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&writes, &policy))).await.unwrap_err();
+        let why = probe_session(&refused, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&writes, &policy))).await.unwrap_err();
         assert!(why.contains("make_thing") && !why.contains("good-key-123"), "{why}");
         assert!(!refused.seen.lock().unwrap().iter().any(|(method, _)| method == "tools/call"), "a write is never called to prove a key");
     }
@@ -3313,7 +3314,7 @@ pub(crate) mod tests {
         let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, None);
         let check = pill_plugin::integration::McpTestTool { name: "run-read".into(), arguments: serde_json::Map::new() };
         let server = SplitServer::default();
-        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &fixed, Some((&check, &policy))).await.unwrap();
+        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &fixed, Some((&check, &policy))).await.unwrap();
         assert_eq!(tools.len(), 2, "split in two");
         let seen = server.seen.lock().unwrap().clone();
         let said: Vec<String> = seen.iter().map(|r| serde_json::from_slice::<Value>(&r.body).ok().and_then(|said| said["method"].as_str().map(str::to_owned)).unwrap_or_else(|| r.method.to_owned())).collect();
@@ -3548,7 +3549,7 @@ pub(crate) mod tests {
         for (name, called) in [("t0", 1), ("t23", 0)] {
             let server = Endless::new(8, WORDY);
             let check = pill_plugin::integration::McpTestTool { name: name.into(), arguments: serde_json::Map::new() };
-            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await;
+            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await;
             assert_eq!((said.is_ok(), server.asked("tools/call")), (called == 1, called), "{name}: {:?}", said.err());
         }
     }

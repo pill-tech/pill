@@ -765,6 +765,31 @@ test("a source with what the hub could not read never reads Synced, and says how
   assert.deepEqual(sourceNeeds([a, b, c], T, n).map((x) => x.words), ["3 logins can't be read", "1 login can't be read", "Pill Vault can't be read"]);
 });
 
+test("a source changed since its sync failed is never Synced before one goes through", () => {
+  const T = 1_800_000_000_000;
+  const of = (status: Record<string, unknown>, more: Record<string, unknown> = {}) => sourcesOf([{ id: "vs_a", provider: "bitwarden", label: "Home", locality: "hub", settings: { auth: "api_key" }, status: { last_pull_at: T - 60_000, ...status }, ...more }])[0]!;
+  const need = (s: ReturnType<typeof of>) => ((n) => n && [n.words, n.act])(sourceNeed(s, T));
+  // As the hub leaves one given a new credential or another filter: its hold lifted, its code kept.
+  for (const code of ["bad_credential", "needs_permission", "source_key_missing", "share_not_found", "provider_locked"]) {
+    const auto = of({ last_error_code: code });
+    assert.equal(sourceHealth(auto), "failing", code);
+    assert.equal(need(auto), null, `${code}: tried again by itself`);
+    const manual = of({ last_error_code: code }, { schedule: { every: "manual" } });
+    assert.equal(sourceHealth(manual), "failing", code);
+    assert.deepEqual(need(manual), [syncErrorWords(code), "review"], `${code}: only a sync tells`);
+    assert.equal(sourceHealth({ ...manual, paused: true }), "paused", code);
+  }
+  // Once one goes through, the code is gone.
+  assert.equal(sourceHealth(of({})), "synced");
+  assert.equal(need(of({}, { schedule: { every: "manual" } })), null);
+  // Never synced yet is said as that, and a change on its way as before.
+  assert.equal(sourceHealth(of({ last_pull_at: undefined, last_error_code: "bad_credential" })), "never");
+  assert.equal(sourceHealth(of({ last_error_code: "rate_limited", pending_writebacks: 1 })), "pending");
+  // Moved to where its manager runs, it is in the wrong place no more, and has yet to sync there.
+  const moved = of({ last_error_code: "locality_mismatch" }, { schedule: { every: "manual" } });
+  assert.deepEqual([sourceHealth(moved), need(moved)], ["never", null]);
+});
+
 test("a source kept where its manager does not run says where it does, on the hub's word alone, and moves there", () => {
   const T = 1_800_000_000_000;
   const stuck = { halted: true, consecutive_failures: 1, last_error_code: "locality_mismatch" };
@@ -788,7 +813,7 @@ test("a source kept where its manager does not run says where it does, on the hu
     assert.equal(sourceNeed(moved, T), null, provider);
     assert.deepEqual(moveSource(moved, to), {}, "moved already, from another device: nothing more is sent");
   }
-  // A rename lifts the hub's hold until its next try, and mends nothing.
+  // A change that leaves it where it is lifts the hub's hold until its next try (an older hub's, a rename too), and mends nothing.
   const renamed = of("bitwarden", "machine_pool", { status: { last_error_code: "locality_mismatch" } });
   assert.equal(sourceHealth(renamed), "halted");
   assert.equal(nextSyncWords(renamed, T), "On hold");

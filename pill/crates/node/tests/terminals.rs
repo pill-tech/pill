@@ -435,6 +435,35 @@ async fn opened_and_watched(hub: &Hub) -> String {
     opened.id
 }
 
+/// Review 1 N1 (#96204): behind each subscribe's answer comes a status, even
+/// one that says what the last said: what the answer said may be over by
+/// then, and the viewer has only this to know it by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscribes_answer_is_followed_by_how_the_terminal_stands() {
+    let scratch = Scratch::new("terminals-said-again");
+    let hub = Hub::start().await;
+    std::fs::create_dir_all(scratch.dir.join("home")).unwrap();
+    let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
+    hub.hellos(1, SOON).await;
+    remote_commands(&hub, "settings-said-again-on", true).await;
+    let id = opened_and_watched(&hub).await;
+
+    // A program that stays: nothing about the terminal changes from here on.
+    Keys::new("viewer-again").type_in(&hub, &id, "sleep 600\r");
+    let sleeping = |event: &TerminalEventKind| matches!(event, TerminalEventKind::Status { busy: true, program: Some(program), .. } if program == "sleep");
+    let of = id.clone();
+    hub.wait("sleep in the foreground", SOON, move |seen| events_of(seen, &of).any(sleeping).then_some(())).await;
+
+    assert!(hub.send(&HubFrame::Terminal(HubTerminalFrame::Unsubscribe { terminal_id: id.clone() })));
+    subscribe(&hub, &id, None).await;
+    let of = id.clone();
+    hub.wait("its status behind the answer", Duration::from_secs(20), move |seen| {
+        let answered = seen.terminals.iter().rposition(|frame| matches!(frame, NodeTerminalFrame::Reply { reply: TerminalReply::Subscribed { .. }, .. }))?;
+        seen.terminals[answered..].iter().any(|frame| matches!(frame, NodeTerminalFrame::Event { terminal_id, event } if *terminal_id == of && sleeping(event))).then_some(())
+    })
+    .await;
+}
+
 /// Review 1 P1-1: a terminal whose program reads no input, pasted into far
 /// past what its PTY holds, holds up nothing: its resize, its status, the
 /// list, another terminal's typing and output, and the node's other orders

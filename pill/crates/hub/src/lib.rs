@@ -74,6 +74,7 @@ pub mod decisions;
 // Agents co-editing deliverables, and a person's edits waking their threads.
 pub mod deliverable_providers;
 pub mod deliverables;
+pub mod desktop_control;
 pub mod cards;
 pub mod dictation;
 // Local models kept loaded between recordings: Parakeet's worker over
@@ -787,11 +788,7 @@ impl Hub {
                 // Nothing needs its loopback listener before the sandbox
                 // links and the Agent-Managed servers' tunnels are there to
                 // be asked, below.
-                let kept = gateway::Kept::start_until_needed(keeping, feed)?;
-                // `/healthz` says where its replacement after an update is
-                // (`gateway_upgrade`), for the watchdog's probation.
-                kept.publish();
-                Some(kept)
+                Some(gateway::Kept::start_until_needed(keeping, feed)?)
             }
             None => None,
         };
@@ -1016,6 +1013,7 @@ impl Hub {
             let view_customize = way.offers_feature(sidebar_pages::VIEW_CUSTOMIZE_FEATURE);
             let stock_edits = way.offers_feature(sidebar_pages::STOCK_VIEW_EDITS_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
+            let hub_tts = way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
@@ -1047,6 +1045,8 @@ impl Hub {
                 let catalog = if stock_edits { catalog } else { catalog.without_stock_view_edits() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
+                // Nor read aloud as the hub serves it, where it does not.
+                let catalog = if hub_tts { catalog } else { catalog.without_hub_tts() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.
                 let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
                 // Nor of a login typed into an app or given to a job.
@@ -1621,7 +1621,7 @@ impl Hub {
 
         // Updates: the rollout in waves, the release files relayed to
         // nodes, the hub's own update.
-        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms);
+        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms).with_desktop(config.desktop_control.clone());
         fleet.attach(record.clone(), &nodes);
         nodes.set_fleet(fleet.clone());
         let _ = places.fleet.set(fleet.clone());
@@ -1832,12 +1832,22 @@ impl Hub {
                 way.lines.say_again().await;
                 tasks.push(tokio::spawn(way.lines.clone().say_again_as_it_thaws()));
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
-                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), i18n_chinese: way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()), device_auth: Some(way.device_auth.clone()) };
+                // `/healthz` says where the gateway's replacement after an
+                // update is (`gateway_upgrade`), for the watchdog's probation.
+                let spoken_for = gateway.as_ref().map(|kept| kept.spoken_for()).unwrap_or_default();
+                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), i18n_chinese: way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()), gateway: spoken_for, device_auth: Some(way.device_auth.clone()) };
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
                 let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone())), way.screens_vnc.clone()).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
+                // Held weakly: the feed holds the way in, which holds the fleet.
+                let feed = serving.feed.downgrade();
+                fleet.desktop.announce_with(move |version| {
+                    if let Some(feed) = feed.upgrade() {
+                        feed.stop_for_update(version);
+                    }
+                });
                 Some(Arc::new(serving))
             }
             None => None,
@@ -2210,6 +2220,9 @@ impl Hub {
             let rolling = fleet::run(fleet.clone());
             stop_on_demotion.push(rolling.abort_handle());
             tasks.push(rolling);
+            let following = desktop_control::run(fleet.clone(), record.clone());
+            stop_on_demotion.push(following.abort_handle());
+            tasks.push(following);
         }
         // The leader alone reaps metered sessions, and its stops end with a
         // demotion (NI-P4).

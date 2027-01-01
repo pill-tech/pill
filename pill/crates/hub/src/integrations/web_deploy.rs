@@ -1524,8 +1524,8 @@ impl From<&str> for RunError {
 
 impl From<IntegrationCallError> for RunError {
     fn from(err: IntegrationCallError) -> RunError {
-        // Its machine silent as what a removed profile left was wiped first:
-        // the run itself was never sent.
+        // Its machine away before it was queued, or silent as what a removed
+        // profile left was wiped first: the run itself was never sent.
         if err.is_transport() && !err.not_sent() {
             RunError::Unconfirmed(err.into_message())
         } else {
@@ -2240,8 +2240,9 @@ mod tests {
     }
 
     /// A deploy's run is unconfirmed only where it may have been sent: never
-    /// where what a removed profile left could not be wiped first, its
-    /// machine silent then or not.
+    /// where its machine was away before it was queued, or may not be sent
+    /// it, nor where what a removed profile left could not be wiped first,
+    /// its machine silent then or not.
     #[test]
     fn a_run_never_sent_is_not_unconfirmed() {
         let why = || "Studio is away".to_owned();

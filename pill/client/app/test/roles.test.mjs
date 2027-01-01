@@ -13,6 +13,7 @@ import { openApp } from "./browser.mjs";
 import { addChain } from "./failover-world.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 import { rolesPage } from "./layout-lint.mjs";
+import { chipName, closePicker, openPicker, pickRow } from "./model-picker-ui.mjs";
 import { load } from "./ts.mjs";
 
 // Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
@@ -1142,6 +1143,63 @@ test("Roles' At once: three steps saved inside one hub batch, then a change made
     await app.close();
   }
 });
+
+// A role's model waits for the hub (`role.update` draws none ahead, `sync/src/predict.ts`), and the picker drops a pick
+// equal to what it shows: a row that showed the hub's model alone lost a pick gone straight back on before the hub's
+// answer, and the role stayed on the first.
+for (const [on, view] of [["a desktop", { width: 1440, height: 900, hover: true }], ["a phone", { width: 390, height: 844 }]])
+  test(`Roles' model on ${on}: a pick gone straight back on before the hub answers is sent, and holds`, async (t) => {
+    const app = await openApp({ ...view, signal: t.signal });
+    try {
+      const project = app.world.projects[0];
+      const tester = () => rows(app.hub, "role").find((r) => r.name === "Tester" && r.scope?.project === project);
+      // Two an account of the demo serves (demo/seed.mjs): the picker lists no other, and both are pressed here.
+      const [OWN, OTHER] = ["Haiku 5.5", "Sonnet 5.5"];
+      const chip = `[...document.querySelectorAll('.rlp .rlc')].find((li) => li.querySelector('.rlh > b')?.textContent === 'Tester')?.querySelector('.rlm .u-mp-chip')`;
+      const shows = () => app.run(chipName(chip));
+      const beat = () => new Promise((r) => setTimeout(r, 600));
+      const id = tester().id;
+      cmd(app.hub, "role.update", { role: id, model: OWN, harness: "claude-code" });
+      await app.run(`location.hash = ${J(`#/p/${encodeURIComponent(project)}/roles`)}`);
+      await app.until(`${chipName(chip)} === ${J(OWN)}`, 20_000);
+      await app.run(`(() => { const p = __pill.the(), o = p.send.bind(p); window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`);
+      const sent = () => app.run(`window.__sent.filter(([n]) => n === 'role.update').map(([, a]) => a.model)`);
+
+      step(`${on}: another model, then the role's own again, before the hub has either`);
+      await holdSaves(app);
+      await openPicker(app, chip);
+      await pickRow(app, OTHER);
+      await beat();
+      const first = await shows();
+      await pickRow(app, OWN);
+      await beat();
+      await closePicker(app);
+      assert.equal(await app.run(`window.__releaseNext()`), 1, "the pick back is out too, not dropped");
+      assert.equal(first, OTHER, "a pick shows at once");
+      assert.ok(await settle(() => tester().model === OTHER), "the hub takes the first pick");
+      await beat();
+      assert.equal(await shows(), OWN, "the first pick's row never shows over the second");
+      assert.equal(await app.run(`window.__releaseNext()`), 0);
+      assert.ok(await settle(() => tester().model === OWN), "the hub takes the pick back");
+      await beat();
+      assert.equal(await shows(), OWN);
+      assert.deepEqual(await sent(), [OTHER, OWN]);
+
+      step(`${on}: a pick the hub refuses goes back to the role's own, and a change made elsewhere shows as it comes`);
+      await app.run(`(() => { const p = __pill.the(), o = p.send; p.send = (n, a, x) => { p.send = o; return o(n, a, { ...x, expect: [{ row: { kind: 'role', id: ${J(id)} }, rev: 1 }] }); }; return true; })()`);
+      await openPicker(app, chip);
+      await pickRow(app, OTHER);
+      await app.until(`window.__sent.length === 3 && ${chipName(chip)} === ${J(OWN)}`, 10_000);
+      await closePicker(app);
+      await beat();
+      assert.equal(await shows(), OWN, "the refused pick is let go of");
+      assert.equal(tester().model, OWN);
+      cmd(app.hub, "role.update", { role: id, model: OTHER, harness: "claude-code" });
+      await app.until(`${chipName(chip)} === ${J(OTHER)}`, 10_000);
+    } finally {
+      await app.close();
+    }
+  });
 
 // waves/active #26944: a role's place picker at its longest (an inherited auto chain, a 60-character machine) stays
 // in its row at every frame: nothing scrolls sideways, no pill crosses into the next row, every pal stands in view,

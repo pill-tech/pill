@@ -814,6 +814,20 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.space(space_id))?)
     }
 
+    /// The folder `chat` is set to run in: its own, else its project's where
+    /// that is on the chat's device, else the home folder.
+    pub fn set_folder(&self, chat: &Chat) -> String {
+        let project = || {
+            let space = self.space(chat.space_id.as_deref()?).ok()??;
+            (space.device_id == chat.device_id).then_some(space.path)
+        };
+        let named = |folder: &String| !folder.trim().is_empty();
+        chat.cwd.clone().filter(named).or_else(|| project().filter(named)).unwrap_or_else(|| {
+            tracing::info!(chat = %chat.id, "no folder is set for the chat here: the home folder");
+            "~".into()
+        })
+    }
+
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
         Ok(self.read(|doc| doc.read_chats())?)
     }

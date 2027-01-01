@@ -22,6 +22,13 @@ use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::{IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 
+/// An item the member files is told to a hidden worker of its project's Hive,
+/// which gathers for `gather_ms` (real time, whatever the manual clock says)
+/// before it takes a turn to place it. While it runs no other thread may claim
+/// the item: a test that took longer than that from filing to claiming was
+/// refused. Longer than any test runs, so the worker is told and never runs.
+const NEVER_PLACED_MS: u64 = 3_600_000;
+
 fn read(client: &mut Client, name: &str, args: Value) -> Result<Value, Value> {
     let answer = client.ask(json!({ "do": "read", "name": name, "args": args }));
     if answer["ok"] == true {
@@ -280,6 +287,7 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
     let clock = Arc::new(ManualClock::at(t0));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.gather_ms = NEVER_PLACED_MS;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let node: NodeId = IdGen::new().id(1);
@@ -460,6 +468,7 @@ async fn an_item_taken_back_names_no_machine_its_reader_is_not_told_of() {
     let clock = Arc::new(ManualClock::at(t0));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.gather_ms = NEVER_PLACED_MS;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let node: NodeId = IdGen::new().id(1);

@@ -697,6 +697,9 @@ pub(crate) const ASSISTANT_NOTE_KINDS: &[RowKind] = &[RowKind::AssistantNote];
 /// The kinds the nineteenth shape of the record added: the composer's
 /// prompt snippets (C12) and the drafts members have not sent (C13).
 pub(crate) const COMPOSER_KINDS: &[RowKind] = &[RowKind::Snippet, RowKind::ComposerDraft];
+/// The kinds the twenty-third shape of the record added: how replies are
+/// read aloud (Hub-Served TTS).
+pub(crate) const TTS_KINDS: &[RowKind] = &[RowKind::Tts];
 
 /// The kinds the third shape of the record added: the Assistant's held
 /// requests, pre-approvals, audit, agent-to-agent messages and
@@ -883,6 +886,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> r
     ensure_job_key_scrub(conn)?;
     mark_view_consent(conn)?;
     mark_fractional_ram_gb(conn)?;
+    create_tts(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -975,7 +979,17 @@ pub(crate) fn mark_fractional_ram_gb(_conn: &Connection) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// The upgrade tests' step (schema version 23, the `next-schema` feature):
+/// The twenty-third step (schema version 23): how replies are read aloud
+/// (`r_tts`, Hub-Served TTS), one row. A new table, so nothing is
+/// backfilled: none kept reads as the device's own voices. From it an open
+/// ask may hold a `tts.*` command too, which a build before does not know,
+/// so it would fail on every read of the open asks; the version is what
+/// makes it refuse such a record, untouched.
+pub(crate) fn create_tts(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&kinds_ddl(TTS_KINDS.iter()))
+}
+
+/// The upgrade tests' step (schema version 24, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.
@@ -995,7 +1009,7 @@ pub(crate) fn create_first(conn: &Connection) -> rusqlite::Result<()> {
     let mut ddl = kinds_ddl(
         RowKind::ALL
             .iter()
-            .filter(|kind| !WIKI_KINDS.contains(kind) && !ASSISTANT_KINDS.contains(kind) && !WIKI_ASSET_KINDS.contains(kind) && !OUTWARD_ACTION_KINDS.contains(kind) && !SKILL_MCP_KINDS.contains(kind) && !SIDEBAR_PAGE_KINDS.contains(kind) && !INTEGRATION_KINDS.contains(kind) && !DELIVERABLE_KINDS.contains(kind) && !DECISION_KINDS.contains(kind) && !INTEGRATION_SESSION_KINDS.contains(kind) && !ASSISTANT_NOTE_KINDS.contains(kind) && !COMPOSER_KINDS.contains(kind)),
+            .filter(|kind| !WIKI_KINDS.contains(kind) && !ASSISTANT_KINDS.contains(kind) && !WIKI_ASSET_KINDS.contains(kind) && !OUTWARD_ACTION_KINDS.contains(kind) && !SKILL_MCP_KINDS.contains(kind) && !SIDEBAR_PAGE_KINDS.contains(kind) && !INTEGRATION_KINDS.contains(kind) && !DELIVERABLE_KINDS.contains(kind) && !DECISION_KINDS.contains(kind) && !INTEGRATION_SESSION_KINDS.contains(kind) && !ASSISTANT_NOTE_KINDS.contains(kind) && !COMPOSER_KINDS.contains(kind) && !TTS_KINDS.contains(kind)),
     );
     ddl.push_str(
         "CREATE TABLE IF NOT EXISTS events (\
@@ -3668,6 +3682,8 @@ mod tests {
             // `threads_with_active_notify_jobs`, the claim keepalive's: the
             // same live jobs, those whose end wakes a thread.
             (crate::store::active_notify_jobs_sql(), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
+            // `check_in::job_held`, a check-in's: those of them that are old.
+            (list(job, &crate::check_in::long_jobs_sql()), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
             // `hub::resume_due_outcomes` and `open_outcomes_of`.
             (list(outcome, "state = 'later'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=?)")),
             (list(outcome, "project = ? AND state = 'open'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=? AND project=?)")),
@@ -4484,6 +4500,7 @@ mod tests {
             ("its count", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("auto_settle::active_jobs_held_sql", crate::reduce::auto_settle::active_jobs_held_sql(), Some(by_active)),
             ("store::active_notify_jobs_sql", crate::store::active_notify_jobs_sql(), Some(by_active)),
+            ("check_in::long_jobs_sql", list(&crate::check_in::long_jobs_sql()), Some(by_active)),
             ("store::local_active_jobs_sql", crate::store::local_active_jobs_sql(), Some(by_active)),
             ("check_in_ops::live_job_of_thread_sql", list(&crate::check_in_ops::live_job_of_thread_sql()), None),
             ("SqliteStore::all", list("1"), Some("SCAN r_job")),

@@ -14,7 +14,7 @@ import { entryShown } from "./shell/historyEntry";
 import { overviewOffered } from "./project/overviewOffered";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
-export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; home?: true; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
+export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; home?: true; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string>; customize?: true } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
 
 /**
  * The Assistant's tabs, as the address names them (`#/assistant/approved/<contact>`), in the order they are drawn:
@@ -209,10 +209,12 @@ function parse(whole: string): Place {
     else if (k === "deliverables") screen = { kind: "deliverables" };
     else if (k === "view" && v) {
       // A View or a pinned Deliverable on a sidebar, by its slug (`#/view/<slug>`, `#/p/<project>/view/<slug>`); the
-      // View's own route (`window.pill.route`) is the query after it (`?week=12`).
+      // View's own route (`window.pill.route`) is the query after it (`?week=12`). Its Customize panel open beside it is
+      // `…/customize`, never in the query, which is the View's.
       const params = viewParams(q);
-      screen = { kind: "view", slug: decoded(v), ...(Object.keys(params).length ? { params } : {}) };
-      i++;
+      const customize = parts[i + 2] === "customize";
+      screen = { kind: "view", slug: decoded(v), ...(Object.keys(params).length ? { params } : {}), ...(customize ? { customize: true as const } : {}) };
+      i += customize ? 2 : 1;
     }
     else if (k === "new") screen = { kind: "new" };
     // The member's chat with their assistant on the In-app channel (`#/in-app`); `#/assistant/in-app` is read as it.
@@ -401,7 +403,7 @@ function write(p: Place): string {
   }
   else if (p.screen.kind === "runs") h += "runs" + (p.screen.id ? `/${encodeURIComponent(p.screen.id)}` : "");
   else if (p.screen.kind === "view") {
-    h += `view/${encodeURIComponent(p.screen.slug)}`;
+    h += `view/${encodeURIComponent(p.screen.slug)}${p.screen.customize ? "/customize" : ""}`;
     const qs = new URLSearchParams(viewParams(p.screen.params ?? null)).toString();
     if (qs) h += `?${qs}`;
   }
@@ -1002,6 +1004,8 @@ export function parentOf(p: Place): Place | null {
     case "chat":
       return { project: null, screen: { kind: "assistant", tab: "approved" } };
     case "view":
+      // Its Customize panel closes first.
+      if (s.customize) return withoutPanel(p);
       return { project: p.project, screen: { kind: "views" } };
     case "views":
       return projectHome();
@@ -1016,6 +1020,16 @@ export function parentOf(p: Place): Place | null {
       return null;
   }
 }
+
+/** A View's address without its Customize panel; any other place as it is. */
+export function withoutPanel(p: Place): Place {
+  if (p.screen.kind !== "view" || !p.screen.customize) return p;
+  const { customize: _panel, ...screen } = p.screen;
+  return { project: p.project, screen };
+}
+/** Whether a move only opens or closes the panel beside the View it stays on: the same screen, however it is told. */
+const panelOnly = (from: Place, to: Place): boolean =>
+  from.screen.kind === "view" && to.screen.kind === "view" && !!from.screen.customize !== !!to.screen.customize && from.project === to.project && from.screen.slug === to.screen.slug;
 
 /** How many screens up from one are read. */
 const ABOVE_MAX = 16;
@@ -1166,6 +1180,8 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
   const swiped = consumeSwipeBackCommit();
   const drawn = uaTransition;
   uaTransition = false;
+  // No screen is left: nothing slides or comes up, and what the last move started goes on.
+  if (panelOnly(from, to)) return;
   let dir: NavDir = "none";
   try {
     dir = classifyNav({ phone: phone(), reduced: reducedMotion(), from: write(from), to: write(to), fromRoot: isRoot(from), toRoot: isRoot(to), toIsAncestor: isAncestor(to, from, beneath.get(at) ?? null), ...how });

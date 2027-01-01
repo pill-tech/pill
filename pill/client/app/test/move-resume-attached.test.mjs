@@ -132,3 +132,19 @@ test("Continue's sheet lets go of a refused resend before it asks whether the qu
   const src = readFileSync(new URL("../src/thread/MoveTo.tsx", import.meta.url), "utf8");
   assert.match(src, /void sendResume\(cmd, \{ send, droppedHere \}\)\.then\(\(\{ ok, reason \}\) => \{\n\s+if \(asking\(\) !== a\) return;/);
 });
+
+test("moveResume stays pure: hub links read back as tokens by the chip helpers, never through the history or pending (#46333 m4)", async () => {
+  const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+  const imports = (f) => [...src(f).matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
+  assert.ok(imports("thread/moveResume.ts").includes("./composerModel"));
+  assert.ok(!imports("thread/moveResume.ts").some((p) => /composerHistory|pending/.test(p)), "no history or pending import");
+  assert.ok(!imports("thread/composerModel.ts").some((p) => /composerHistory|pending|userText/.test(p)), "the chip helpers import neither");
+  // One function wherever it is read from: the history and the plain-text reader re-export the chip helpers' own.
+  const [M, H, U] = await Promise.all([load("thread/composerModel"), load("thread/composerHistory"), load("attach/userText")]);
+  const link = `[thread: "A: b" (${THR})](pill-ref://thread/${THR})`;
+  assert.equal(M.linksAsTokens(link), `[[pill:ref:thread:${THR}]]`);
+  for (const text of [link, `![shot.png](pill-att://${ATT})`, "`[x](pill-att://" + ATT + ")`", "plain"]) {
+    assert.equal(H.linksAsTokens(text), M.linksAsTokens(text), text);
+  }
+  assert.equal(U.chipLabel('thread: "A: b" (thr_x)', "ref"), M.chipLabel('thread: "A: b" (thr_x)', "ref"));
+});

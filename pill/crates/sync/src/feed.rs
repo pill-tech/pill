@@ -4146,6 +4146,9 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
         | Wanted::DictationChunk { .. }
         | Wanted::DictationEnd { .. }
         | Wanted::DictationAbort { .. }
+        | Wanted::TtsStatus
+        | Wanted::TtsSpeak { .. }
+        | Wanted::TtsCancel { .. }
         | Wanted::HarnessSignIn { .. }
         | Wanted::HarnessUpdates { .. }
         | Wanted::SidebarPageAuth { .. }

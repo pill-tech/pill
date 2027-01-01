@@ -46,7 +46,7 @@ test("a mini-app runs under the app's and the sandbox frame's own policies: draw
     assert.equal(attrs.sandbox, "allow-scripts allow-forms");
     // The page is taller than a bubble: its height told up by the bridge (so it ran) brings the bubble to its most.
     await app.until(`document.querySelector('[data-card="${ID}"] .iac-frame').getBoundingClientRect().height >= 319`, 20_000);
-    assert.ok(await app.run(`!!document.querySelector('[data-card="${ID}"] .iac-frame-more')`), "Expand on the frame: the page said it is taller");
+    await app.until(`document.querySelector('[data-card="${ID}"] .iac-frame').classList.contains('is-cut')`, 5_000);
 
     await app.run(`${FRAME}.scrollIntoView({ block: 'center' }); true`);
     await new Promise((r) => setTimeout(r, 400));

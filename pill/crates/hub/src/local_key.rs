@@ -37,6 +37,9 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("device.pair", DeviceOnly),
     ("device.revoke", DeviceOnly),
     ("dictation.set_transcription", DeviceOnly),
+    ("fleet.desktop_cancel_restart", DeviceOnly),
+    ("fleet.desktop_restart", DeviceOnly),
+    ("fleet.desktop_update", DeviceOnly),
     ("git_account.remove", DeviceOnly),
     ("integration.disconnect", DeviceOnly),
     ("integration.extension_pair", DeviceOnly),
@@ -86,6 +89,7 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("thread.compact", DeviceOnly),
     ("thread.respond", DeviceOnly),
     ("thread.rotate", DeviceOnly),
+    ("tts.set_config", DeviceOnly),
     ("vault.conflict_resolve", DeviceOnly),
     ("vault.password_change", DeviceOnly),
     ("vault.password_disable", DeviceOnly),
@@ -195,6 +199,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_clear", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
     "threads.settle_idle",
     "token.revoke",
+    "tts.local_model_download", "tts.local_model_remove",
     "usage.set_settings",
     "vault.lock_status", "vault.settings_lock",
     "wait.add",
@@ -375,6 +380,7 @@ const NAMES_A_SECRET: &[(&str, &[&str], Named)] = &[
     ("sandbox_provider.update", &["credential"], Named::Held),
     ("settings.propose", &["credentials", "env_keys", "env_secrets"], Named::Open("a thread's alone, and a yes to it is a device's")),
     ("sidebar_page.upsert", &["auth_refs", "secret_refs"], Named::Held),
+    ("tts.set_config", &["key_ref"], Named::Held),
 ];
 
 /// What gives a type's whole schema.

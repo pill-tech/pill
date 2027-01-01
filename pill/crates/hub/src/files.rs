@@ -5315,10 +5315,10 @@ impl Files {
     }
 
     /// As [`Files::integration`], telling apart why it did not run: its
-    /// machine away, gone or silent ([`IntegrationCallError::Transport`],
-    /// nothing the call itself did), never sent for what it was planned for
-    /// ([`IntegrationCallError::NotSent`]), or anything else (a machine from
-    /// before, a refusal, an unexpected answer).
+    /// machine gone or silent once it was sent
+    /// ([`IntegrationCallError::Transport`]), never sent, its machine away or
+    /// from before among why ([`IntegrationCallError::NotSent`]), or anything
+    /// else (an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, or a removed profile's could not be told:
         // taken as for no profile, one of `default` would go whoever has it.
@@ -5380,20 +5380,24 @@ impl Files {
     /// Queues `op` and waits for its answer. `past`: given back unsent where a
     /// wipe began since it was let go on that.
     async fn integration_queued(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<pill_proto::integrations_exec::IntegrationResult, Unanswered> {
+        // Refused from here to its queueing, it was never sent, and says so.
+        let gone = || IntegrationCallError::NotSent { why: away(&self.name_of(node)), transport: true };
         if !self.outbox.connected(node) {
-            return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
+            return Err(gone().into());
         }
         // A node without Pill's own secret helper could not read an order
         // that names it: it is sent the system's, as before there was one.
         if !self.has_integration_secret_env_helper(node) {
             op.lower_secret_env_helper();
         }
+        #[cfg(test)]
+        self.outbox.paused(GATES_READ).await;
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
             if !self.outbox.connected(node) {
-                return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
+                return Err(gone().into());
             }
-            return Err(IntegrationCallError::Other(why).into());
+            return Err(IntegrationCallError::NotSent { why, transport: false }.into());
         }
         use pill_proto::integrations_exec::{refused_for_restart, IntegrationAnswer, IntegrationResult};
         let id = self.order_id("integration");
@@ -7506,18 +7510,18 @@ impl<F: std::ops::Deref<Target = Files>> Drop for WipeTurn<F> {
 /// Why an integration call did not run ([`Files::integration_checked`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IntegrationCallError {
-    /// Its machine was away, went away or did not answer: nothing the call
-    /// itself did, and it may run once the machine is back.
+    /// Sent, and its machine went away or did not answer: nothing the call
+    /// itself did, but it may have run.
     Transport(String),
     /// It never ran. The hub never sent it: what it was planned for is gone,
     /// or what a removed profile left there could not be wiped first
     /// (`transport`: for that wipe's machine was away, went away or did not
-    /// answer), or its machine's connection ended as it was queued
-    /// (`transport`). Or its machine, stopping or restarting, refused it before
-    /// anything of it ran (`transport`).
+    /// answer), or its machine was away, or its connection ended as it was
+    /// queued (`transport`), or that machine may not be sent it
+    /// ([`Files::integration_gates`]). Or its machine, stopping or restarting,
+    /// refused it before anything of it ran (`transport`).
     NotSent { why: String, transport: bool },
-    /// Anything else: a machine from before, a refusal, an unexpected
-    /// answer.
+    /// Anything else: a wipe refused, an unexpected answer.
     Other(String),
 }
 
@@ -7571,6 +7575,11 @@ fn unread(of: &[(ProfileOnNode, Planned)], err: &str) -> String {
 /// ([`Outbox::pause_at`]).
 #[cfg(test)]
 pub(crate) const LET_GO: &str = "integration-let-go";
+
+/// Tests only: where an order whose machine was found there stops, that
+/// machine's gates ([`Files::integration_gates`]) not read yet.
+#[cfg(test)]
+const GATES_READ: &str = "integration-gates-read";
 
 /// Whether a node that holds a call from elsewhere in a Windows AppContainer
 /// may be sent `op`, or, truthfully, why not (`#54761` n2): one run to its
@@ -11802,7 +11811,7 @@ mod download_pieces_tests {
 /// ([`Files::node_restarted`]), and what one that restarts refuses.
 #[cfg(test)]
 mod node_restarted_tests {
-    use super::{Files, IntegrationCallError, MACHINE_WENT_AWAY};
+    use super::{Files, IntegrationCallError, GATES_READ, MACHINE_WENT_AWAY};
     use crate::keys::{Kek, Keys};
     use crate::outbox::{Out, Outbox};
     use pill_proto::integrations_exec::{restarting_reason, stopping_reason, IntegrationAnswer, IntegrationOp, IntegrationResult, INTEGRATION_EXEC_FEATURE};
@@ -11924,6 +11933,42 @@ mod node_restarted_tests {
         let err = rig.files.integration_checked(&rig.node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await.unwrap_err();
         assert_eq!(err, IntegrationCallError::NotSent { why: MACHINE_WENT_AWAY.into(), transport: true });
         assert!(rig.files.waiting().is_empty());
+    }
+
+    /// Nor was one whose machine is away, or may not be sent it: only the first
+    /// is for want of its machine.
+    #[tokio::test]
+    async fn an_integrations_call_refused_before_it_is_queued_never_ran() {
+        let rig = Rig::new("refused-unqueued");
+        let call = || rig.files.integration_checked(&rig.node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60));
+        let away = call().await.unwrap_err();
+        assert!(away.not_sent() && away.is_transport(), "{away:?}");
+        assert!(away.into_message().contains("is away"));
+        let mut sent = rig.dials(1);
+        let older = call().await.unwrap_err();
+        assert!(older.not_sent() && !older.is_transport(), "{older:?}");
+        assert!(older.into_message().contains("update this machine's pill.dev"));
+        assert!(sent.try_recv().is_err(), "neither was queued");
+    }
+
+    /// One whose machine goes as its gates are read is for want of its
+    /// machine too, never told its machine is from before.
+    #[tokio::test]
+    async fn an_integrations_call_whose_machine_goes_as_its_gates_are_read_never_ran() {
+        let rig = Rig::new("gates-unqueued");
+        rig.files.note_features(&rig.node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        let mut sent = rig.dials(1);
+        let (reached, on) = rig.outbox.pause_at(GATES_READ);
+        let call = tokio::spawn({
+            let (files, node) = (rig.files.clone(), rig.node.clone());
+            async move { files.integration_checked(&node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), reached.notified()).await.expect("found there");
+        assert!(rig.outbox.take(&rig.node, 1));
+        on.notify_one();
+        let gone = tokio::time::timeout(Duration::from_secs(2), call).await.expect("heard at once").unwrap().unwrap_err();
+        assert_eq!(gone, IntegrationCallError::NotSent { why: super::away(&rig.files.name_of(&rig.node)), transport: true });
+        assert!(sent.try_recv().is_err() && rig.files.waiting().is_empty(), "never queued");
     }
 
     /// An integration's call cut by its machine's restart hears so at once,

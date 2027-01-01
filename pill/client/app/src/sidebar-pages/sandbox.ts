@@ -34,6 +34,9 @@ import "../i18n/catalogs/en/views";
 import { htmlLangFor } from "../i18n/detect";
 import { activeLocale } from "../i18n/store";
 import { t } from "../i18n/t";
+import { blockOf, textWith } from "./customize";
+import type { Block, Kept } from "./customize";
+import { asciiLower, bodyEnd, commentEnd, tagEnd, tagName } from "./tags";
 import { safeValue, tokensCss, tokensFor } from "./tokens";
 import { KIT_LEAST, KIT_VERSION, LS_BYTES_MOST, LS_KEYS_MOST, LS_PREFIX, LS_VALUE_MOST } from "./types";
 import type { Fault, HostApi, LsOp, PageError, Picked, ThemeState } from "./types";
@@ -70,18 +73,17 @@ export const REFERRER = "no-referrer";
  */
 export const LOADED_MS = HOST_READY_MS;
 
-const RAW = new Set(["style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]);
-
 /**
  * The Page's HTML with its inline scripts stamped with `nonce`: every `<script>` start tag without a `src` gets it
  * (any nonce it already had is dropped); one with a `src` gets none and is left to the policy to refuse. Comments,
  * script bodies and raw-text elements are passed over as the HTML parser passes over them, so text that only looks
- * like a tag inside them is never touched.
+ * like a tag inside them is never touched. Where a tag, a comment and a body end is the lint's own (`tags.ts`), so no page passes
+ * it and then runs without a script. The hub's smoke check stamps alike (`sidebar_page_smoke.rs`).
  */
 export function stampScripts(html: string, nonce: string): string {
   let out = "";
   let i = 0;
-  const lower = html.toLowerCase();
+  const lower = asciiLower(html);
   while (i < html.length) {
     const lt = html.indexOf("<", i);
     if (lt < 0) {
@@ -90,55 +92,28 @@ export function stampScripts(html: string, nonce: string): string {
     }
     out += html.slice(i, lt);
     if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      const stop = end < 0 ? html.length : end + 3;
+      const stop = commentEnd(html, lt + 4);
       out += html.slice(lt, stop);
       i = stop;
       continue;
     }
-    const m = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(html.slice(lt, lt + 64));
-    if (!m) {
+    const written = tagName(html, lt + 1);
+    if (!written) {
       out += "<";
       i = lt + 1;
       continue;
     }
-    const tag = m[1]!.toLowerCase();
-    const close = tagEnd(html, lt + m[0].length);
+    const tag = asciiLower(written);
+    const close = tagEnd(html, lt + 1 + written.length);
     const open = html.slice(lt, close);
-    if (tag === "script") {
-      out += stampTag(open, nonce);
-      const body = lower.indexOf("</script", close);
-      const stop = body < 0 ? html.length : body;
-      out += html.slice(close, stop);
-      i = stop;
-      continue;
-    }
-    out += open;
-    i = close;
-    if (RAW.has(tag)) {
-      const end = lower.indexOf(`</${tag}`, close);
-      const stop = end < 0 ? html.length : end;
-      out += html.slice(close, stop);
-      i = stop;
-    }
+    out += tag === "script" ? stampTag(open, nonce) : open;
+    i = bodyEnd(lower, tag, close);
+    out += html.slice(close, i);
   }
   return out;
 }
 
-/** Where a start tag ends: after its `>`, minding quoted attribute values. */
-function tagEnd(html: string, from: number): number {
-  let q = "";
-  for (let i = from; i < html.length; i++) {
-    const c = html[i]!;
-    if (q) {
-      if (c === q) q = "";
-    } else if (c === '"' || c === "'") q = c;
-    else if (c === ">") return i + 1;
-  }
-  return html.length;
-}
-
-const ATTR = /([^\s"'>\/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
+const ATTR = /([^ \t\n\r\f"'>\/=]+)(?:[ \t\n\r\f]*=[ \t\n\r\f]*(?:"[^"]*"|'[^']*'|[^ \t\n\r\f"'=<>`]+))?/g;
 
 function stampTag(open: string, nonce: string): string {
   const inner = open.replace(/^<script/i, "").replace(/\/?>$/, "");
@@ -151,6 +126,17 @@ function stampTag(open: string, nonce: string): string {
     attrs.push(m[0]);
   }
   return `<script${attrs.length ? ` ${attrs.join(" ")}` : ""}${src ? "" : ` nonce="${nonce}"`}>`;
+}
+
+/** Nothing kept: every setting at its default. */
+const NONE: Kept = { values: {} };
+
+/** A page with `kept` (what its View's row keeps) in its settings block, its text there; as it is with none (`kept` null, or no block). */
+export function withValues(html: string, kept: Kept | null | undefined): { html: string; block: Block | null; text: string | null } {
+  const block = kept ? blockOf(html) : null;
+  if (!block) return { html, block: null, text: null };
+  const text = textWith(block, kept!);
+  return { html: html.slice(0, block.from) + text + html.slice(block.to), block, text };
 }
 
 /** UTF-8 bytes of a string, counted as the hub counts them. */
@@ -276,6 +262,11 @@ export interface MountOpts {
   pageAuth?: boolean;
   /** The View's id: a store change naming another View's is never this one's. */
   pageId?: string;
+  /**
+   * What the View's row keeps for its settings (`SidebarPage.custom`), put in the page's own block before it runs.
+   * None (or left out): the page runs byte for byte as it was published.
+   */
+  settings?: Kept | null;
   /** How long the Page has to call `pill.ready()` once its document is handed (the bridge's 5 s when left out). */
   readyMs?: number;
   /**
@@ -303,6 +294,11 @@ export interface PageMount {
   readonly scrollY: number;
   /** Pushes how the app is drawn now, into the frame as it is: no reload. */
   theme(t: ThemeState): void;
+  /**
+   * The View's settings as they are kept now. A page that says it hears a change (`live`) is told of it where it stands;
+   * false: it does not, so it takes them once reloaded.
+   */
+  customize(kept: Kept | null): boolean;
   /** Edit with agent: the person picks one element; `onPicked` hears it. */
   pick(on: boolean): void;
   /**
@@ -322,6 +318,10 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
   let theme = o.theme;
   let html = o.html;
   let kit = o.kit;
+  let settings = o.settings ?? null;
+  // The settings block of the page mounted, and its text as the page has it now: null for a page with none.
+  let block: Block | null = null;
+  let said: string | null = null;
   let frame: HTMLIFrameElement | null = null;
   let bridge: Bridge | null = null;
   let dead = false;
@@ -469,7 +469,10 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
     frame = f;
     bridge = b;
     f.addEventListener("load", onLoad);
-    const doc = assemble({ html, nonce, token, kitCss: o.kitCss, fontCss: o.fontCss, theme, kit, scrollY, title: o.title, localStorage: ls });
+    const page = withValues(html, settings);
+    block = page.block;
+    said = page.text;
+    const doc = assemble({ html: page.html, nonce, token, kitCss: o.kitCss, fontCss: o.fontCss, theme, kit, scrollY, title: o.title, localStorage: ls });
     // Heard before the frame loads, so its host page's ready is never missed. The wait for `pill.ready()` starts once
     // the page is handed: the host page's own load (a network fetch) is never counted against the View.
     unhand = handDoc(f, channel, doc, env.win, () => {
@@ -523,6 +526,18 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       theme = t;
       const vars = Object.fromEntries(Object.entries(tokensFor(t)).filter(([, v]) => safeValue(v)));
       bridge?.tokens({ mode: t.mode, frame: t.frame, pointer: t.pointer, vars });
+    },
+    customize(kept) {
+      settings = kept;
+      if (dead) return true;
+      // The page mounted before its settings were known (a hub's welcome came late) has them read now.
+      const now = block ? { block, text: textWith(block, kept ?? NONE) } : withValues(html, kept);
+      if (now.text === null || now.text === (said ?? textWith(now.block!, NONE))) return true;
+      if (!now.block!.live) return false;
+      block = now.block;
+      said = now.text;
+      bridge?.customize(now.text);
+      return true;
     },
     pick(on) {
       bridge?.pick(on);

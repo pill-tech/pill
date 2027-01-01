@@ -28,6 +28,7 @@ pub(crate) mod channel;
 pub(crate) mod in_app;
 pub(crate) mod check_ins;
 mod dictation;
+mod tts;
 mod fleet;
 pub(crate) mod folder_access;
 mod git;
@@ -216,6 +217,9 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::DictationVocabImportCsv(a) => dictation::vocab_import_csv(ctx, a),
         C::DictationLocalModelDownload(a) => dictation::local_model_download(ctx, a),
         C::DictationLocalModelRemove(a) => dictation::local_model_remove(ctx, a),
+        C::TtsSetConfig(a) => tts::set_config(ctx, a),
+        C::TtsLocalModelDownload(a) => tts::local_model_download(ctx, a),
+        C::TtsLocalModelRemove(a) => tts::local_model_remove(ctx, a),
         C::HubChannelReceived(a) => channel::received(ctx, a),
         C::AssistantContactApprove(a) => assistant::approve(ctx, a),
         C::AssistantContactSetTier(a) => assistant::set_tier(ctx, a),
@@ -718,12 +722,15 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::FleetUpdatePause(_) => fleet::pause(ctx),
         C::FleetUpdateResume(_) => fleet::resume(ctx),
         C::FleetUpdateCancel(_) => fleet::cancel(ctx),
+        // The desktop app is the hub's to ask, never the record's.
+        C::FleetDesktopRestart(_) | C::FleetDesktopUpdate(_) | C::FleetDesktopCancelRestart(_) => ctx::invalid("the desktop app is updated and restarted by the hub"),
         C::WorkspaceSetReleaseChannel(a) => fleet::set_channel(ctx, a),
         C::WorkspaceSetAutoUpdate(a) => fleet::set_auto_update(ctx, a),
         C::WorkspaceSetFolderAccess(a) => folder_access::set_workspace(ctx, a),
         C::HubFleetAutoStart(a) => fleet::auto_start(ctx, a),
         C::HubFleetProgress(a) => fleet::progress(ctx, a),
         C::HubUpdateChecked(a) => fleet::update_checked(ctx, a),
+        C::HubDesktopUpdate(a) => fleet::desktop_update(ctx, a),
         C::HubDemoted(a) => places::hub_demoted(ctx, a),
         C::HubAccountLearned(a) => account::learned(ctx, a),
         C::HubAccountRead(a) => account::read(ctx, a),

@@ -281,6 +281,41 @@ fn a_worker_that_never_ran_is_archived_as_a_follow_up_starts_by_rule() {
     assert_eq!(row(&d.w, &fresh).state, ThreadState::Archived);
 }
 
+/// Parked by its project's stop, its item dropped meanwhile: left with
+/// nothing to take a turn on, it goes with the sweep once its project goes
+/// on, whether it never ran or was stopped mid-turn.
+#[test]
+fn a_worker_parked_by_a_stop_goes_once_its_project_goes_on() {
+    let mut d = sweeping_desk();
+    let (photos, never_ran) = d.reopened("The photos");
+    let (copy, cut) = d.item("The copy");
+    d.hive_runs_one();
+    run(&mut d.w, &cut);
+    d.reports(&cut, &["one", "two"]);
+    d.w.hub(wants(&never_ran)).unwrap();
+    assert_eq!(row(&d.w, &never_ran).state, ThreadState::Queued, "the premise: no room");
+    d.w.ok(d.w.member(), Command::ProjectStop(ProjectPause { project: d.project.clone(), reason: "Not yet".into(), keep: Keep::default() }));
+    for (item, worker, reports) in [(&photos, &never_ran, 1), (&copy, &cut, 2)] {
+        let dropped = d.w.ok(d.w.member(), drop_it(item));
+        assert_eq!(let_go(&dropped, worker), reports);
+        let at = row(&d.w, worker);
+        assert_eq!((at.state, at.queued.len()), (ThreadState::Parked, 0), "the premise: {:?}", at.queued);
+    }
+    d.w.pass(CHECK_IN_IDLE_GRACE);
+    d.w.tick();
+    for worker in [&never_ran, &cut] {
+        assert_eq!(row(&d.w, worker).state, ThreadState::Parked, "its project is stopped");
+    }
+
+    d.w.ok(d.w.member(), Command::ProjectStart(OnProject { project: d.project.clone() }));
+    let events = d.w.tick();
+    for (worker, last) in [(&never_ran, "it never ran a turn"), (&cut, "its last turn interrupted")] {
+        assert_eq!(row(&d.w, worker).state, ThreadState::Archived);
+        let gone = events_of(&events, EventKind::ThreadArchived).into_iter().find(|e| e.row.id == worker.as_str()).expect("said");
+        assert!(gone.detail["reason"].as_str().is_some_and(|why| why.contains(last)), "{:?}", gone.detail);
+    }
+}
+
 /// Its own claim on the item it closes holds nothing back.
 #[test]
 fn a_worker_that_claims_the_item_it_closes_lets_go() {

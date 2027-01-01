@@ -1287,16 +1287,20 @@ impl Upgrade {
     }
 }
 
-/// The keeper whose gateway `/healthz` speaks for: the hub's own, once it
-/// is published ([`Kept::publish`]).
-static PUBLISHED: Mutex<Option<std::sync::Weak<Mutex<Process>>>> = Mutex::new(None);
+/// The keeper whose gateway a hub's `/healthz` speaks for
+/// ([`Kept::spoken_for`]): that hub's own, never another's in the same
+/// process. The default speaks for none. It keeps no keeper alive.
+#[derive(Clone, Debug, Default)]
+pub struct SpokenFor(std::sync::Weak<Mutex<Process>>);
 
-/// Where the hub's gateway replacement is ([`Upgrade`]), for `/healthz`:
-/// [`Upgrade::None`] with no gateway kept.
-pub fn upgrade_now() -> Upgrade {
-    let published = PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade);
-    published.map_or(Upgrade::None, |process| process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).upgrade())
+impl SpokenFor {
+    /// Where the gateway's replacement is ([`Upgrade`]): [`Upgrade::None`]
+    /// with no gateway kept, or its keeper gone.
+    pub fn upgrade_now(&self) -> Upgrade {
+        self.0.upgrade().map_or(Upgrade::None, |process| process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).upgrade())
+    }
 }
+
 /// The most a gateway on another program file is left as it is while an
 /// update is on probation. Probation is over in well under this.
 pub const PROBATION_MOST: Duration = Duration::from_secs(600);
@@ -2584,10 +2588,10 @@ impl Kept {
         }
     }
 
-    /// Makes this the gateway `/healthz` speaks for ([`upgrade_now`]): the
-    /// hub's own, once it has started it.
-    pub fn publish(&self) {
-        *PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&self.process));
+    /// This gateway, for the hub's `/healthz` to speak for
+    /// ([`crate::front::HubIds::gateway`]).
+    pub fn spoken_for(&self) -> SpokenFor {
+        SpokenFor(Arc::downgrade(&self.process))
     }
 
     /// The hub's start failed after the gateway was begun: nothing keeps it
@@ -7035,18 +7039,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    /// The keeper the hub publishes is what `/healthz` says of its gateway,
-    /// word for word: `waiting` while held, `starting` once replaced. Only
-    /// this test publishes one, so no other test's keeper is read.
+    /// The hub's own keeper is what `/healthz` says of its gateway,
+    /// word for word: `waiting` while held, `starting` once replaced. It
+    /// reads its own hub's keeper alone, whatever other tests' hubs keep.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn healthz_says_what_the_published_keeper_says() {
-        async fn healthz() -> serde_json::Value {
+    async fn healthz_says_what_the_hubs_own_keeper_says() {
+        async fn healthz(gateway: &SpokenFor) -> serde_json::Value {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let front = crate::front::Front {
                 app: None,
                 version: "0.0.0".into(),
                 fleet: None,
-                ids: crate::front::HubIds::default(),
+                ids: crate::front::HubIds { gateway: gateway.clone(), ..crate::front::HubIds::default() },
                 streams: None,
                 gzipped: crate::front::GzipCache::default(),
                 remote_mcp_oauth: None,
@@ -7077,23 +7081,79 @@ mod tests {
 
         let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
         until("the gateway was not seen to be on another program", || kept.view().stale.is_some()).await;
-        kept.publish();
-        assert_eq!(upgrade_now(), Upgrade::Waiting);
-        let said = healthz().await;
+        let spoken = kept.spoken_for();
+        assert_eq!(spoken.upgrade_now(), Upgrade::Waiting);
+        let said = healthz(&spoken).await;
         assert_eq!(said["gateway_upgrade"], "waiting", "{said}");
 
         std::fs::write(&pending, r#"{"stage":"gateway"}"#).unwrap();
         until("the gateway was not replaced", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
         let _ = running.wait();
-        assert_eq!(upgrade_now(), Upgrade::Starting);
-        let said = healthz().await;
+        assert_eq!(spoken.upgrade_now(), Upgrade::Starting);
+        let said = healthz(&spoken).await;
         assert_eq!(said["gateway_upgrade"], "starting", "{said}");
+        // Another hub's in this process, which keeps none, is not this one's.
+        let said = healthz(&SpokenFor::default()).await;
+        assert_eq!(said["gateway_upgrade"], "none", "{said}");
         let new = kept.view().pid.unwrap();
         kept.stop().await;
         kill(new);
         drop(kept);
         // Its watch lets go of it within a second of the stop.
-        until("a keeper gone still spoke for its gateway", || upgrade_now() == Upgrade::None).await;
+        until("a keeper gone still spoke for its gateway", || spoken.upgrade_now() == Upgrade::None).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// Each of two hubs in one process answers `/healthz` for its own
+    /// gateway: one begun while an update is on probation, whose gateway has
+    /// said no hello yet, is still said to be on its way once another hub,
+    /// with nothing to replace, was started after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_started_hubs_healthz_speaks_for_its_own_gateway() {
+        async fn upgrade_said(hub: &crate::Hub) -> String {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(hub.clients.as_ref().unwrap().address()).await.unwrap();
+            stream.write_all(b"GET /healthz HTTP/1.1\r\nhost: hub\r\nconnection: close\r\n\r\n").await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            let said: serde_json::Value = serde_json::from_str(answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()).unwrap_or_else(|err| panic!("{err}: {answer}"));
+            said["gateway_upgrade"].as_str().unwrap_or_else(|| panic!("{said}")).to_owned()
+        }
+
+        let root = std::env::temp_dir().join(format!("pill-hub-own-gateway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = listening_stand_in(&root);
+        let start = async |name: &str, updating: bool| {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(root.join(name));
+            config.gateway = Some(program.clone());
+            config.models_listen = "127.0.0.1:0".into();
+            config.clients = Some("127.0.0.1:0".into());
+            std::fs::create_dir_all(config.data.join("upgrade")).unwrap();
+            if updating {
+                std::fs::write(config.data.join(PENDING_FILE), r#"{"stage":"gateway"}"#).unwrap();
+            }
+            crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let kept = hub.gateway.clone().unwrap();
+            until_within(30, "its gateway was not started", || kept.view().pid.is_some()).await;
+            hub
+        };
+        let updating = start("updating", true).await;
+        let settled = start("settled", false).await;
+        // In trouble instead, should the other have taken so long to start.
+        let said = upgrade_said(&updating).await;
+        assert!(["starting", "degraded"].contains(&said.as_str()), "{said}");
+        assert_eq!(upgrade_said(&settled).await, "none");
+        for hub in [updating, settled] {
+            let pid = hub.gateway.as_ref().unwrap().view().pid;
+            hub.stop().await;
+            if let Some(pid) = pid {
+                kill(pid);
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -4270,16 +4270,20 @@ pub(crate) struct Delivered {
     /// shallow root, the two not joined ([`pill_git_handoff::BridgePlan`]). The most
     /// commits that bridge could carry.
     pub unjoined_beside: Option<usize>,
-    /// The receiver was shallow, asked to be unshallowed, and named fewer
-    /// boundary commits than it may ([`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]),
-    /// its whole history in one bridge: every one was dropped, none put in.
+    /// The receiver was shallow, asked to be unshallowed, and is no more:
+    /// its machine said it has no boundary left; or (a node from before,
+    /// which never says) it named fewer boundary commits than it may
+    /// ([`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]), its whole history in one
+    /// bridge: every one was dropped, none put in.
     pub unshallowed: bool,
     /// Asked to be unshallowed, it named as many boundary commits as it
-    /// may: more may be left in `.git/shallow`.
+    /// may: more may be left in `.git/shallow`. Never when its machine
+    /// said none is.
     pub capped_roots: bool,
     /// Asked to be unshallowed, its history was past what one bridge
     /// carries: it was deepened a window at a time
     /// ([`Git::build_unshallow_bridge`]), and a shallow boundary is left.
+    /// Never when its machine said none is.
     pub unshallow_partial: bool,
 }
 
@@ -4560,8 +4564,22 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     if applied.commit != commit {
         return Err("the machine fetched another commit than the one sent".into());
     }
-    let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
-    Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+    let mut capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+    // What the machine holds once it is done outranks the plan: it leaves
+    // out a bridge's new roots its refs already reach, so a window the plan
+    // left partial can end with no boundary at all (and one the plan made
+    // whole can keep a root its fetch cut). A node from before says
+    // nothing: the plan stands.
+    let unshallowed = match applied.shallow {
+        Some(false) => {
+            unshallow_partial = false;
+            capped_roots = false;
+            needs_unshallow
+        }
+        Some(true) => false,
+        None => needs_unshallow && !unshallow_partial && !capped_roots,
+    };
+    Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined_beside, unshallowed, capped_roots, unshallow_partial })
 }
 
 /// Why a bridge was refused, as `git_fetch` says it: of the commit fetched,
@@ -5978,6 +5996,10 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
         Some(format!("deepened the shallow history by {} commits; more lies past what one fetch carries (the hub's bridge limit){more}: run git_fetch with unshallow: true again until .git/shallow is removed", delivered.bridged_commits))
     } else if unshallow && delivered.capped_roots {
         Some(format!("dropped {GIT_HANDOFF_SHALLOW_ROOTS_MOST} shallow roots; run git_fetch with unshallow: true again if .git/shallow still exists"))
+    } else if unshallow && applied.shallow == Some(true) {
+        // The machine kept a boundary the plan never meant to leave (roots
+        // it never named, or ones its fetch cut): said, never left silent.
+        Some("a shallow boundary is left that this fetch could not deepen: .git/shallow remains".to_owned())
     } else {
         None
     };

@@ -2641,6 +2641,21 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
             return conflict("the project is archived");
         }
     }
+    // The owner's assistant thread (live) is never moved behind a sealed
+    // wall, by the member and the hub too: from there it would decide on
+    // and watch nothing. Into an open project, or back to Home, it moves.
+    let assistant_sealed_before = if row.project != a.project {
+        if let Some(dest) = &a.project {
+            if super::assistant::unarchived_assistant(ctx)?.is_some_and(|own| own.id == row.id)
+                && super::reach::of_work(ctx, Some(dest))?.sealed()
+            {
+                return conflict(super::assistant::ASSISTANT_KEPT_UNSEALED);
+            }
+        }
+        super::assistant::sealed_live_assistant(ctx)?.is_some()
+    } else {
+        false
+    };
     let held = super::direct::held(ctx, &row)?;
     let before = row.clone();
     if row.project != a.project {
@@ -2788,6 +2803,16 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         );
     }
     if from != row.project {
+        // Nor is it put behind one by a thread above it moving there (a
+        // parent, or its root): refused as moving it would be. One already
+        // sealed (a record from before this was refused) is not this
+        // move's.
+        if !assistant_sealed_before && super::assistant::sealed_live_assistant(ctx)?.is_some() {
+            return conflict(format!(
+                "Moving {} would leave the owner's assistant thread in a sealed compartment",
+                row.title
+            ));
+        }
         // The items it owes, and those of every thread under it, follow
         // their things onto the wall they are on now.
         super::item::rewall_links(ctx, super::item::Rewall::OwedUnder(&row.id))?;
@@ -3804,9 +3829,10 @@ fn still_to_run(thread: &Thread) -> bool {
 }
 
 /// What other rows still wake a thread at rest: an open ask it raised, a
-/// pending wake for it (or for `item`), a job of its queued or running, a
-/// board watch of its, or a live board schedule it made. The first found,
-/// named; none when nothing will. Any open ask counts, blocking or not: the
+/// pending wake for it (or for `item`), a queued or running job of its own or
+/// whose end wakes it (`notify_thread`, as `check_in_ops::thread_active_work`
+/// counts one), a board watch of its, or a live board schedule it made. The
+/// first found, named; none when nothing will. Any open ask counts, blocking or not: the
 /// hub's orphaned-claim watchdog (`SqliteStore::thread_live_wait`) leaves
 /// such a thread be. The record's join asks for blocking ones alone
 /// ([`truly_settled`]).
@@ -3830,8 +3856,7 @@ fn live_wait_inner(conn: &rusqlite::Connection, thread: &ThreadId, item: Option<
             return Ok(Some("a pending wake"));
         }
     }
-    let jobs = ctx::list::<Job>(conn, "json_extract(body, '$.thread') = ?", &id)?;
-    if jobs.iter().any(|job| matches!(job.state, JobState::Queued | JobState::Running)) {
+    if ctx::count(conn, RowKind::Job, &crate::check_in_ops::live_job_of_thread_sql(), &id)? > 0 {
         return Ok(Some("a job"));
     }
     if !ctx::list::<BoardWatch>(conn, "thread = ?", &id)?.is_empty() {
@@ -4814,12 +4839,33 @@ pub(crate) fn thread_unarchive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
 
 /// A settled thread comes back only while its project is live: one of an
 /// archived project stays where it is (Restore, or a member's message).
+/// The owner's assistant thread comes back only outside a sealed wall
+/// (`restored_assistant_unsealed`).
 pub(crate) fn settled_project_live(ctx: &Ctx, row: &Thread) -> R<()> {
     if let Some(project) = &row.project {
         let project: Project = ctx.need(project.as_str())?;
         if project.state == ProjectState::Archived {
             return conflict("its project is archived");
         }
+    }
+    restored_assistant_unsealed(ctx, row)
+}
+
+/// Refused when the settled thread brought back is the owner's assistant
+/// thread with a side (itself, a parent or its root) in a sealed
+/// compartment: sealed while it was archived, it would come back live
+/// behind the wall that moves and seals keep it out of.
+fn restored_assistant_unsealed(ctx: &Ctx, row: &Thread) -> R<()> {
+    // One live there (a record from before this was refused) is not brought
+    // back: what else asks this of it (a composer's draft) is not refused.
+    if row.state != ThreadState::Archived {
+        return Ok(());
+    }
+    let assistant = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread);
+    if assistant.as_ref() == Some(&row.id) && !super::assistant::open_thread_on(ctx.conn, row)? {
+        return conflict(
+            "the owner's assistant thread cannot be restored in a sealed compartment: unseal its project or move the project out first",
+        );
     }
     Ok(())
 }
@@ -5863,6 +5909,36 @@ pub(crate) fn queue_move(ctx: &mut Ctx, a: &QueueMove) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// All that waits in `row`'s queue rests from `now`
+/// (`Thread::wait_cancelled_at`), as its wait for a turn is over. Each was
+/// queued by then, whatever its own time says: a channel's message says its
+/// provider's (`channel_received`), whose clock may be ahead of the hub's.
+/// Such a time comes back to `now`, so the message is one from before the
+/// cancel to all that compare the two (`ctx.rs`, `hub::wakes_by_its_queue`,
+/// a device), and one queued later is not.
+fn rests_from(row: &mut Thread, now: Millis) {
+    for message in &mut row.queued {
+        message.at = message.at.min(now);
+    }
+    row.wait_cancelled_at = Some(now);
+}
+
+/// Says that more came for the message at `at` of `row`'s queue, joined to
+/// it in place, where that queue rests (`Thread::wait_cancelled_at`): a new
+/// message would end the rest, and so does this. Nothing where a turn takes
+/// the queue anyway, or none may (an archived thread's).
+pub(crate) fn joined_at_rest(ctx: &mut Ctx, row: &Thread, at: usize, extra: serde_json::Value) {
+    if row.wait_cancelled_at.is_none() || !matches!(row.state, ThreadState::Asleep | ThreadState::Warm | ThreadState::Parked) {
+        return;
+    }
+    let Some(message) = row.queued.get(at) else { return };
+    let mut said = json!({ "message": message.id, "waiting": row.queued.len(), "coalesced": true });
+    if let (Some(said), serde_json::Value::Object(extra)) = (said.as_object_mut(), extra) {
+        said.extend(extra);
+    }
+    ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(row), said);
+}
+
 pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
     // A job not started yet, taken out of its line, never starts: its
     // stop before its start, as `job.stop` (and with that stop's own
@@ -5890,7 +5966,7 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
         ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, key), turn_routine_detail(row.turn_routine.as_ref(), json!({ "who": a.who, "stranded": true })));
         end_turn(ctx, &mut row, HowEnded::Interrupted, Some("its place in the queue was cancelled".into()))?;
         let mut row: Thread = ctx.need(thread.as_str())?;
-        row.wait_cancelled_at = Some(ctx.now);
+        rests_from(&mut row, ctx.now);
         row.state = ThreadState::Asleep;
         ctx.put(&mut row)?;
         helper_cancelled(ctx, &row, CancelNotice::Silent)?;
@@ -5908,7 +5984,7 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
                 turn_gone(&mut row, ctx.now, "its place in the queue was cancelled");
                 // What it waited with stays queued and rests: the row says so
                 // (kept only while any of it is there, `ctx.rs`).
-                row.wait_cancelled_at = Some(ctx.now);
+                rests_from(&mut row, ctx.now);
                 row.state = ThreadState::Asleep;
                 ctx.put(&mut row)?;
                 cancelled_helper = Some(row);
@@ -11261,7 +11337,7 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     // ([`queue_cancel`]), and the row says so: whoever asks whether a turn of
     // this thread is coming (`hub::wakes_by_its_queue`) hears it is not.
     if kept_notice.is_some() {
-        row.wait_cancelled_at = Some(ctx.now);
+        rests_from(&mut row, ctx.now);
     }
     ctx.put(&mut row)?;
     // A routine's turn that never started still ended as that run's.

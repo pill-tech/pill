@@ -485,6 +485,7 @@ fn a_full_checkout_with_its_own_head_is_bridged_thin_and_never_made_shallow() {
     assert!(plan.new_shallow_roots.is_empty() && plan.drop_shallow_roots.is_empty(), "{plan:?}");
     let got = fetch_into(&git, &tmp, &cache, &bare, &full, &info, &bundle);
     assert!(got.bridged);
+    assert_eq!(got.shallow, Some(false), "a full checkout says it has no boundary");
     assert_eq!(sh(&full, &["rev-parse", "refs/pill/handoffs/feat/z"]), c1);
     assert_eq!(sh(&full, &["rev-parse", "--is-shallow-repository"]), "false", "a full clone stays full");
     assert!(!full.join(".git/shallow").exists());
@@ -1282,6 +1283,7 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_b
     let (got, plan) = fetch_within(&git, &tmp, &cache, &bare, &r, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap();
     assert!(!got.bridged && plan.is_none());
     assert_eq!(shallow_of(&r), sorted(vec![b2.clone(), s1.clone()]));
+    assert_eq!(got.shallow, Some(true), "its fetch cut roots: it says a boundary is left");
     landed(&r);
     // Again: the first fetch goes through, nothing more is cut.
     fetch_within(&git, &tmp, &cache, &bare, &r, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap();
@@ -3555,10 +3557,25 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     ] {
         flaky.fail("push", 3, said, false);
         let refused = git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err();
-        assert!(refused.contains(why), "{said}: {refused}");
+        assert!(refused.contains(why) && !refused.contains("may still have landed"), "{said}: {refused}");
         assert_eq!(flaky.tries("push"), 1, "{said}");
     }
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c2, "nothing more went up");
+
+    // Cut off too late to be tried again, or on every try, or where it is
+    // never tried again (a replace, a tag): said to look on origin first.
+    let looks = |why: String| assert!(why.starts_with("the push failed: ") && why.ends_with(" (it may still have landed: check origin with git_remote_refs before pushing again)"), "{why}");
+    flaky.fail("push", 9, BUSY, false);
+    looks(git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 4);
+    flaky.fail("push", 9, BUSY, false);
+    looks(git.push_with_lease(&cache, &remote, &c3, "wip/feat-a", &c1, PushOptions::default()).unwrap_err());
+    looks(git.push_tag(&cache, &remote, "nightly-a", &c3, None, PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 2);
+    flaky.fail("push", 1, landed, true);
+    looks(git.clone().with_retry_budget(std::time::Duration::ZERO).push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 1);
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c3, "and it had landed");
 }
 
 /// Curl is told to give a stalled listing of refs up, and never a fetch or
@@ -4169,6 +4186,7 @@ fn a_shallow_checkout_at_origins_tip_is_unshallowed_through_a_merge() {
     assert!(got.bridged);
     assert_eq!((plan.new_shallow_roots.clone(), plan.drop_shallow_roots.clone(), plan.commits), (Vec::new(), vec![m.clone()], 5), "{plan:?}");
     assert!(!is_shallow(&repo) && !repo.join(".git/shallow").exists());
+    assert_eq!(got.shallow, Some(false), "it says no boundary is left");
     assert_eq!(count(&repo, "HEAD"), 7);
     assert_eq!(count(&repo, "refs/remotes/origin/main"), 7);
     assert!(fsck_full(&repo));
@@ -4430,11 +4448,37 @@ fn a_history_past_the_bytes_one_bridge_carries_is_unshallowed_a_window_at_a_time
         assert!(deeper > depth, "each bridge deepens it: {depth} then {deeper}");
         depth = deeper;
         assert!(fsck_full(&repo), "sound after bridge {calls}");
+        assert_eq!(got.shallow, Some(is_shallow(&repo)), "it says what is left, after bridge {calls}");
     }
     assert!(calls > 2, "past one bridge: {calls}");
     assert!(!repo.join(".git/shallow").exists());
     assert_eq!(count(&repo, "HEAD"), 10);
     assert_eq!(count(&repo, "refs/remotes/origin/main"), 10);
+    assert!(fsck_full(&repo));
+}
+
+/// A window's new root (C3) over a branch of the receiver's own that
+/// holds its parent whole (`old` at C2, fetched in full) is left out: one
+/// bridge the hub planned as a window ends with no boundary, and the apply
+/// says so, whatever the plan said.
+#[test]
+fn a_window_root_a_branch_holds_whole_under_is_left_out_and_said_so() {
+    let tmp = Dir::new("unshallow-held");
+    let git = Git::default();
+    let (bare, dev) = bare_origin(&tmp);
+    let line: Vec<String> = (0..6).map(|n| commit_file(&dev, "lib.txt", &format!("{n}\n"), &format!("C{n}"))).collect();
+    sh(&dev, &["push", "-q", "origin", "main", &format!("{}:refs/heads/old", line[2])]);
+    let repo = sandbox(&tmp, "recv", &bare);
+    sh(&repo, &["fetch", "-q", "origin", "old:refs/heads/old"]);
+    assert_eq!((shallow_of(&repo), count(&repo, "old")), (vec![line[5].clone()], 3));
+    let cache = tmp.at("cache.git");
+    let (got, plan) = unshallow_within(&git, &tmp, &cache, &bare, &repo, &line[5], "main", 2, GIT_HANDOFF_BRIDGE_MOST).unwrap();
+    let plan = plan.unwrap();
+    assert_eq!((plan.new_shallow_roots.clone(), plan.drop_shallow_roots.clone(), plan.commits), (vec![line[3].clone()], vec![line[5].clone()], 2), "a window, C4 and C3: {plan:?}");
+    assert!(got.bridged);
+    assert!(!is_shallow(&repo) && !repo.join(".git/shallow").exists(), "C3 left out: no boundary");
+    assert_eq!(got.shallow, Some(false), "it says no boundary is left");
+    assert_eq!(count(&repo, "HEAD"), 6);
     assert!(fsck_full(&repo));
 }
 

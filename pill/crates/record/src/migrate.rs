@@ -101,10 +101,10 @@ fn with_ticks<T>(conn: &Connection, step: u32, total: u32, run: impl FnOnce() ->
 
 /// The shape of the tables this build writes.
 #[cfg(not(feature = "next-schema"))]
-pub const CURRENT_SCHEMA_VERSION: u32 = 22;
+pub const CURRENT_SCHEMA_VERSION: u32 = 23;
 /// A build one step ahead, for the upgrade tests (the `next-schema` feature).
 #[cfg(feature = "next-schema")]
-pub const CURRENT_SCHEMA_VERSION: u32 = 23;
+pub const CURRENT_SCHEMA_VERSION: u32 = 24;
 
 /// Makes a record's tables whole at one version, on an empty file.
 pub type Create = fn(&Connection) -> rusqlite::Result<()>;
@@ -186,6 +186,9 @@ impl std::fmt::Debug for Migration {
 /// Version 22 changes no table: from it a sandbox provider's sizes may hold
 /// a fraction of a GiB (E2B's default, `0.5`), which a build before cannot
 /// read, so a record that may hold one is refused by one untouched.
+/// Version 23 adds how replies are read aloud (`r_tts`, Hub-Served TTS), a
+/// new table with nothing to backfill; from it an open ask may hold a
+/// `tts.*` command, which a build before cannot read either.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -297,9 +300,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "fractional_ram_gb",
         up: schema::mark_fractional_ram_gb,
     },
-    #[cfg(feature = "next-schema")]
     Migration {
         to: 23,
+        name: "how replies are read aloud",
+        up: schema::create_tts,
+    },
+    #[cfg(feature = "next-schema")]
+    Migration {
+        to: 24,
         name: "every event's kind, backfilled and indexed (the upgrade tests' step)",
         up: schema::create_next,
     },

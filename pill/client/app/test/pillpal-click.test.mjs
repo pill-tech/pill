@@ -223,10 +223,12 @@ test("a click plays one of the click reactions, on every placement's stage, and 
     await mouse(app, "mousePressed", dx, dy);
     for (let i = 1; i <= 8; i++) await mouse(app, "mouseMoved", dx + i * 20, dy, { buttons: 1 });
     await app.until(`window.__dMoved === ${dx + 160}`, AT_MOST);
-    await mouse(app, "mouseReleased", dx + 160, dy);
-    await app.until(`window.__dUps === 1`, AT_MOST);
+    // Read while still held: let go mid-move it turns on by itself, and its orbit starts over at each full turn, so at
+    // some speeds that brings it back to near where it began.
     const o4 = (await pose(app, d)).orbit;
     assert.ok(Math.abs(o4 - o3) > 1.5, `a 160px drag mid-spawn turns it: ${o3} to ${o4}`);
+    await mouse(app, "mouseReleased", dx + 160, dy);
+    await app.until(`window.__dUps === 1`, AT_MOST);
     await until3d(app, `${P(d)}?.clip === 'idle'`, AT_MOST);
     await until3d(app, AT_REST, AT_MOST);
     assert.equal(await app.run(`document.querySelector(${D}).classList.contains('pps-pass')`), false, "settled: the whole canvas takes pointers again");

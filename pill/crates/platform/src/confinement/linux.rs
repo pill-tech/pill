@@ -8,7 +8,7 @@
 //! channel plugin (the hub's `pill-plugin`): one filter and one ruleset
 //! builder for all of them.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,12 @@ pub const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/tty"
 /// The devices a VMM reads and writes ([`held_vmm`]), as the VM helper's: never
 /// the terminal the node may have been started from.
 const VMM_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom"];
+/// What a reader is given of its own process's `/proc` entry ([`reader_plan`]):
+/// what a C library or a language's runtime asks as it starts. Never what it was
+/// started with (`environ`, where a key may be, or `cmdline`), its memory, or
+/// what it has open: a link to one of those is read as any file is, and a
+/// program tells of a file it cannot make out.
+const OWN_PROC: &[&CStr] = &[c"/proc/self/maps", c"/proc/self/status", c"/proc/self/stat", c"/proc/self/mountinfo", c"/proc/self/cgroup", c"/proc/self/limits", c"/proc/self/auxv"];
 /// What a VMM never does in a folder it writes: run what is there, or put a link,
 /// a folder, a pipe or a device where the node or a file server of the VM's looks
 /// next, or move one of theirs away. It makes, writes and removes plain files, and
@@ -1749,8 +1755,9 @@ pub fn writer_plan(folders: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String>
 
 /// [`writer_plan`] for a program that is kept in what it reads too: nothing
 /// but beneath `reads` and `writes`, each the folder its descriptor holds;
-/// `paths`, those that are there; its own process's `/proc` entry; and the
-/// few devices every program uses. What is there and how large it is it may
+/// `paths`, those that are there; the few files of its own process's `/proc`
+/// entry any program may need ([`OWN_PROC`]), and no other there; and the few
+/// devices every program uses. What is there and how large it is it may
 /// still ask of any path (Landlock holds no `stat`), and it runs any program
 /// it may read.
 pub fn reader_plan(reads: &[BorrowedFd<'_>], paths: &[PathBuf], writes: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String> {
@@ -1769,8 +1776,9 @@ pub fn reader_plan(reads: &[BorrowedFd<'_>], paths: &[PathBuf], writes: &[Borrow
         let folder = folder.try_clone_to_owned().map_err(|e| format!("a folder could not be held open: {e}"))?;
         rules.push(Rule { at: At::Held(folder), access: access & fs });
     }
-    // Opened in the child, so it is the child's own.
-    rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
+    // Opened in the child, so they are the child's own. (Each a file: a right
+    // that is a folder's alone would be refused.)
+    rules.extend(OWN_PROC.iter().map(|&path| Rule { at: At::Path(path.into()), access: READ_FILE & fs }));
     // (The first field alone: every ABI takes it so.)
     Ok(Plan { fs, net: 0, scoped: 0, size: 8, rules, connect: Vec::new() })
 }
@@ -2170,6 +2178,14 @@ mod tests {
         }
         for written in ["echo x > aside/file", "echo x > out/file", "echo x > named", "rm aside/kept"] {
             assert!(!run(written), "{written}");
+        }
+        // Of itself (`exec`: the process the plan was applied to, as another it
+        // starts is given none of this), what it needs and no more.
+        for own in OWN_PROC.iter().map(|own| own.to_str().unwrap()).filter(|own| Path::new(own).exists()) {
+            assert!(run(&format!("exec cat {own}")), "{own}");
+        }
+        for never in ["cat /proc/self/environ", "cat /proc/self/cmdline", "cat /proc/thread-self/environ", "cat /proc/self/task/$$/environ", "cat /proc/self/cwd/out/kept", "ls /proc/self", "ls /proc/self/fd"] {
+            assert!(!run(&format!("exec {never}")), "{never}");
         }
         let _ = std::fs::remove_dir_all(root);
     }

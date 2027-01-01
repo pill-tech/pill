@@ -1026,6 +1026,89 @@ async fn a_turn_that_has_given_up_asks_the_hub_for_nothing_more() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A skill still queued behind ones that do not come as the time runs out is
+/// handed on when another turn has put it on the disk meanwhile, and gives
+/// those no more time. Only one this process has checked, and still whole, is.
+#[tokio::test(start_paused = true)]
+async fn a_queued_skill_another_turn_put_on_the_disk_is_not_left_out() {
+    let dir = scratch("queued");
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let blobs = Blobs::default();
+    let given: Vec<ResolvedSkill> = (0..FETCH_AT_ONCE + 1).map(|n| small_files(&blobs, &format!("s{n}"), 2)).collect();
+    const { assert!(2 * FETCH_AT_ONCE < PIECES_AT_ONCE, "the other turn may ask too") };
+    let asked = Mutex::new(BTreeSet::new());
+    let silent = |req: ReadSkillBlob| {
+        asked.lock().unwrap().insert(req.sha256);
+        std::future::pending::<Result<SkillBlobPiece, String>>()
+    };
+    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(10), usize::MAX));
+    let (first, second) = futures::future::join(fetch_all(&cache, &given, silent, never, up), async {
+        // The clock moves only once every skill was looked for: the one not
+        // asked for by then is queued.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let queued: Vec<ResolvedSkill> = given.iter().filter(|skill| !asked.lock().unwrap().contains(&skill.files[0].sha256)).cloned().collect();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        fetch_all(&cache, &queued, |req| line.bring(blobs.answer(req)), never, up).await
+    })
+    .await;
+    let took = began.elapsed();
+    let (queued, put) = &second[0];
+    let put = put.as_ref().unwrap();
+    assert!(put.1, "fetched by the other turn");
+    for (skill, came) in &first {
+        if skill.bundle_hash == queued.bundle_hash {
+            assert_eq!(came.as_ref().unwrap(), &(put.0.clone(), false));
+        } else {
+            assert!(came.as_ref().is_err_and(|why| why.contains("nothing of the turn's skills came")), "{came:?}");
+        }
+    }
+    let over = Duration::from_secs(21) + LAY_OUT_WITHIN;
+    assert!(took >= over && took < over + Duration::from_secs(1), "{took:?}");
+
+    assert!(Cache::new(dir.join(SKILL_CACHE)).kept_now(queued).await.is_none(), "not checked by that process");
+    assert_eq!(cache.kept_now(queued).await.as_ref(), Some(&put.0));
+    std::fs::remove_dir_all(&put.0).unwrap();
+    assert!(cache.kept_now(queued).await.is_none(), "no longer there");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A piece that comes in the very instant the time runs out still has the
+/// next one asked for, of a file and of an archive.
+#[tokio::test(start_paused = true)]
+async fn a_piece_that_comes_as_the_time_runs_out_has_the_next_asked_for() {
+    let dir = scratch("instant");
+    let blobs = Blobs::default();
+    let (md, data) = (b"# Large\n".to_vec(), noise(SKILL_BLOB_PIECE_MOST as usize * 2, 7));
+    blobs.keep(&md);
+    blobs.keep(&data);
+    let large = skill("large", vec![entry(SKILL_MD, &md, false), entry("data.bin", &data, false)]);
+    let packed = Packed::new(archive(&said(&large, &blobs)));
+    for packs in [false, true] {
+        let cache = Cache::new(dir.join(packs.to_string()));
+        cache.hub_packs(packs);
+        let began = Instant::now();
+        let file = |req| {
+            assert!(!packs, "asked for a file: {req:?}");
+            let answer = blobs.answer(req);
+            async move {
+                tokio::time::sleep(LAY_OUT_WITHIN).await;
+                answer
+            }
+        };
+        let whole = |req| {
+            let answer = packed.answer(req);
+            async move {
+                tokio::time::sleep(LAY_OUT_WITHIN).await;
+                answer
+            }
+        };
+        let got = fetch_all(&cache, std::slice::from_ref(&large), file, whole, up).await;
+        assert!(got[0].1.as_ref().is_ok_and(|(_, fetched)| *fetched), "packs: {packs}: {:?}", got[0].1);
+        assert_eq!(began.elapsed().as_secs(), 2 * LAY_OUT_WITHIN.as_secs(), "packs: {packs}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Skills on the disk already are found though more than are fetched at once
 /// never come, given before them, and are handed on in the order given (two
 /// of one name too): by the process that put them there, and by the next,

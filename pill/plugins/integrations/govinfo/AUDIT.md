@@ -1,6 +1,6 @@
 # GovInfo: audit
 
-Audited 2026-12-18, revised 2026-12-19. The hosted server was probed live, and the bridge installed and run, in clean cloud sandboxes (Ubuntu 24.04, x86_64, Node.js 24), with api.data.gov's public `DEMO_KEY`.
+Audited 2026-12-18, revised 2026-12-19, re-audited for `mcp-remote` `0.21.1` 2026-12-31 (see "What 0.21.1 changes"). The hosted server was probed live, and the bridge installed and run, in clean cloud sandboxes (Ubuntu 24.04, x86_64, Node.js 24), with api.data.gov's public `DEMO_KEY`.
 
 | | |
 |---|---|
@@ -9,7 +9,7 @@ Audited 2026-12-18, revised 2026-12-19. The hosted server was probed live, and t
 | Program | `mcp-remote` (open_source_mcp, runtime `stdio_mcp`): a local stdio bridge to the hosted server |
 | Upstream | https://github.com/punkpeye/mcp-remote (the repository `geelen/mcp-remote` now redirects there) |
 | License | `MIT` (GitHub and npm agree) |
-| Pin | `npm` `mcp-remote` at exactly `0.19.0` (tag `v0.19.0`), `no_auto_update: true` |
+| Pin | `npm` `mcp-remote` at exactly `0.21.1` (tag `v0.21.1`), `no_auto_update: true` |
 | Auth | `api_key_guided`: a free api.data.gov key in `GOVINFO_API_KEY` |
 | Category | `research_data` / `papers_reports` |
 
@@ -71,15 +71,15 @@ So setup passes only with a key the server takes. The server's tools carry no `r
 
 ## Provenance
 
-npm `mcp-remote` 0.19.0 (published 2026-12-17 by GitHub Actions with npm provenance, an SLSA v1 attestation), installed with `npm install --ignore-scripts mcp-remote@0.19.0`. Its three runtime dependencies are `open`, `undici` and `strict-url-sanitise`; none declares an install script.
+npm `mcp-remote` 0.21.1 (published 2026-12-29 by GitHub Actions with npm provenance, an SLSA v1 attestation), installed with `npm install --ignore-scripts mcp-remote@0.21.1`; `npm audit signatures` verified the registry signatures of all 13 packages. Its three runtime dependencies are `open`, `undici` and `strict-url-sanitise`; none declares an install script.
 
 | | |
 |---|---|
-| npm artifact | `mcp-remote-0.19.0.tgz` |
-| SHA-256 (recomputed) | `438d2287ac305c2fc80e48b6ec8c34932d5539f5c44de1d43c8c93e50f95d585` |
-| npm integrity (registry) | `sha512-AUXj8NK0hNhpJRICZaWaHl6O7pbg7TnwMJi3viQuZAlKdmXfsfCgtJWhO+uHzmFcydOTBX8ltkI0G2VfulOZaw==` |
+| npm artifact | `mcp-remote-0.21.1.tgz` |
+| SHA-256 (recomputed) | `e13fa457876399a5c05a00cf4782cef2f38a0eccf311fcaf2b5a9fc4f3e972b7` |
+| npm integrity (registry; recomputed, matches) | `sha512-WkWAR9NRRcm/sw7iQTKRhVCiftAkaCqEiP34rnLh9nMoC2tNtI+qzetHBGwiHOsJiRwimUA/bv3aRSMx8khPAw==` |
 
-**Advisories.** OSV (`npm`, `mcp-remote` @ 0.19.0): none (`{}`). The package's one record, GHSA-6xpm-ggf7-wc3p (CVE-2025-6514, command injection from a malicious server's sign-in address), affects 0.0.5 up to 0.1.16 and is fixed in 0.1.16; this pin is 0.19.0, and `--no-oauth` never opens a sign-in address at all.
+**Advisories.** OSV (`npm`, `mcp-remote` @ 0.21.1): none (`{}`). The package's one record, GHSA-6xpm-ggf7-wc3p (CVE-2025-6514, command injection from a malicious server's sign-in address), affects 0.0.5 up to 0.1.16 and is fixed in 0.1.16; this pin is 0.21.1, and `--no-oauth` never opens a sign-in address at all.
 
 ## Telemetry
 
@@ -107,7 +107,7 @@ For an MCP server these are defense in depth: pill never passes a caller's words
 
 - `--header`, `--header-file`, `--header-command`: another header, or one read from a file or from a command it runs.
 - `--transport`, `--allow-http`, `--host`, `--bind-host`, `--resource`: another transport, plain HTTP, or a callback host.
-- `--authorization-server`, `--token-endpoint`, `--authorize-param`, `--static-oauth-client-info`, `--static-oauth-client-metadata`, `--client-metadata-url`, `--client-credentials`, `--device-code`, `--use-id-token`, `--skip-issuer-metadata-validation`, `--auth-success-url`: sign-in settings, none of which applies with `--no-oauth`.
+- `--authorization-server`, `--token-endpoint`, `--authorize-param`, `--static-oauth-client-info`, `--static-oauth-client-metadata`, `--client-metadata-url`, `--client-credentials`, `--device-code`, `--use-id-token`, `--negotiate`, `--negotiate-spn`, `--skip-issuer-metadata-validation`, `--auth-success-url`: sign-in settings, none of which applies with `--no-oauth`.
 - `--instructions-file`: replaces the server's instructions with a local file's.
 - `--debug`: writes a log file under the home folder.
 
@@ -126,6 +126,18 @@ For an MCP server these are defense in depth: pill never passes a caller's words
 
 - The server's code is not published; Pill can't check what runs there. What it answers is GPO's official record.
 - `pageSize` is a string in the server's schema (`"5"`, not `5`), as the examples show.
+
+## What 0.21.1 changes
+
+Read in the source at `v0.21.1` against `v0.19.0`, and run with the pinned arguments on 2026-12-31 (Linux x86_64, Node.js 24, `DEMO_KEY`).
+
+- **New flags:** `--negotiate` and `--negotiate-spn` alone (a Kerberos sign-in through the optional `kerberos` package, which is not installed). Both are blocked with the other sign-in settings.
+- **Sessions:** when the server drops a session, `mcp-remote` opens a new one, sends the waiting requests again, keeps subscriptions and the log level, and closes the old event stream. When the run ends it now tells the server to end the session (a `DELETE` to the same address).
+- **`Mcp-Param-*` headers:** a tool can mark an argument with `x-mcp-header`, and the bridge then repeats that argument as a header, to the same server that gets it in the body. GovInfo's two tools mark none.
+- **The key check** gives what it gave before: exit 0 with `DEMO_KEY`, 1 with a wrong key, 1 with none.
+- **Through a logging proxy:** `initialize` (`govinfo-mcp-server` `1.0.0`) and `tools/list` (the same two tools, neither with annotations) succeeded, and every tunnel was `CONNECT api.govinfo.gov:443`. With the proxy refusing, the session failed (exit 1) and nothing else was tried. No file was written under the home folder.
+- **A search is not confirmed on this version.** On 2026-12-31 GovInfo answered the first `searchGovInfo` query above with an error ("Issue while processing request, Please report it to Govinfo team"), both through the bridge and in a direct request without it. The bridge passed the server's answer on unchanged, so the fault is not the bridge's. The searches under "The live run" were made with the version before.
+- **Dependencies** are the same three, and none of the 13 installed packages has an install script. `npm audit`: 0 vulnerabilities.
 
 ## Re-audit
 

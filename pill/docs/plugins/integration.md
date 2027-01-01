@@ -162,10 +162,12 @@ plugin of yours already links there is refused the same way, at
 `integration.plugin_check` already. A `system_binary`, `brew_fallback` or
 `remote_mcp` install links nothing there and may name any program: what
 Homebrew installs goes on the machine's `PATH`, which is searched only after
-that folder. (A built-in that takes its program from the `PATH` itself, a
-`system_binary` or `brew_fallback`, runs the first one there, whoever
-installed it.) So a plugin for a tool a built-in already installs names it as
-a `system_binary`, or leaves it to the built-in.
+that folder. (A built-in `system_binary` or `brew_fallback` takes its program
+from the `PATH` too. Connect checks that a `brew_fallback`'s is in a Homebrew
+keg, as the table below says; the runs after it do not check again, and start
+the first one on the `PATH`, whoever installed it.) So a plugin for a tool a
+built-in already installs names it as a `system_binary`, or leaves it to the
+built-in.
 
 What each strategy checks:
 
@@ -2636,7 +2638,8 @@ may be left out: the way's one secret, sent as `Authorization: Bearer
 | key | |
 |---|---|
 | `secret` | The secret sent, by name: one required text secret of the way. Left out: the way's only secret. |
-| `header` | The header it goes in, written exactly in lower case: `authorization` (left out, as `Bearer <key>`), `x-api-key`, `api-key` or `x-browser-use-api-key` (each the key bare). No other header is taken. |
+| `header` | The header it goes in, written exactly in lower case: `authorization` (left out, as `Bearer <key>` or as `auth_scheme` says), `x-api-key`, `api-key` or `x-browser-use-api-key` (each the key bare). No other header is taken. |
+| `auth_scheme` | The word before the key in `authorization`: `bearer` (left out, `Authorization: Bearer <key>`) or `api_key` (`Authorization: ApiKey <key>`, as Elasticsearch and Kibana take one). No other word is taken, and it is refused beside any other `header`. A fixed header the server wants as well (Kibana's `kbn-xsrf: true`) goes in `runtime.remote_mcp_headers`. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`) or `tool_allowlist` (only the tools `read_only_tools` names, and never one with `destructiveHint: true`, for a server that annotates nothing). |
 | `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. Never beside `runtime.tier_tools.read_only` (with `tool_annotations`, that list holds a Read-only grant instead), and every one is named by `runtime.tier_tools.standard` and `admin` where they are listed. |
 | `allow_custom_host` | `true`: the server is the member's own, named in `runtime.remote_mcp_url` by a `url` or `host` field (see **Its address** above). Left out (`false`): the address is the manifest's. |

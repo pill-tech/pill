@@ -74,6 +74,9 @@ const HEADS = 4;
 /** How many times a frame's look measures, moves the range and puts the screen back before it gives the rest a frame. */
 const PASSES = 4;
 
+/** How many times a turn brought to the screen (`bring`) is moved to its place and drawn for before the frame is. */
+const BRINGS = 6;
+
 /** How long a turn just drawn may still be drawn again (its words made markdown, its code highlighted, its files read in). */
 const FRESH_MS = 1500;
 
@@ -259,6 +262,21 @@ export function useVirtual<T>(o: {
    * turns that are drawn, never over the spacer. In a frame or the reader's own press, never in an effect.
    */
   tail(place: () => number | null): void;
+  /**
+   * Turn `at` brought to the screen now, before any frame shows the way there: the screen put where the list knows it to
+   * be, drawn and measured for there, then moved by what `off` says the turn (its element) is still out by (px), until it
+   * is where it is to be or an end stops it. Null, nothing moved: following the end, or the pane not laid out. In a frame
+   * or the reader's own press, never in an effect.
+   */
+  bring(at: number, off: (turn: HTMLElement) => number): HTMLElement | null;
+  /**
+   * The page put the scroll where it is itself (a jump's landing): drawn for there now, before the frame, and never taken
+   * for the reader's scroll. Read as a fling of theirs, a far jump was settled one pass a frame, each of them seen.
+   * `turn`: the turn (its key) a new landing is on, moved or not, which holds the screen from here as one brought to it
+   * does (`bring`), in place of the last landing's; null: none, the landing is outside the turns. Left out: the same
+   * landing still, whichever turn it is on.
+   */
+  landed(turn?: string | null): void;
   /**
    * Give back what the spacer took up now, the scroll known to be at rest (no hand on it). Not `scrollend`: a browser
    * ends a scroll at every notch of a wheel, mid-way through a quick run of them; the list waits `idleMs` with no scroll.
@@ -784,6 +802,11 @@ export function useVirtual<T>(o: {
       if (!following()) soon();
     }, Math.max(0, ms) + 16);
   };
+  // The turn a jump just landed on, and until when it is what holds the screen: the turns around it are drawn with it, and
+  // each may still grow (its markdown drawn, its code cut). Held by the one across the top, as a reader's screen is, what
+  // grew in that one below the line held would push the turn gone to down the screen. A scroll of the reader's ends it, and
+  // so does the next landing (`landed`): held by the last one's, what grew above that would push the new one off the screen.
+  let brought: { k: string; until: number } | null = null;
   // Holds the screen; gives back the turns drawn, read once, for the look to measure next without reading them again.
   const hold = (el: HTMLElement): NodeListOf<HTMLElement> => {
     const top = el.scrollTop;
@@ -804,12 +827,18 @@ export function useVirtual<T>(o: {
       anchor = null;
       return all;
     }
+    if (brought && now >= brought.until) brought = null;
+    let landedAt = -1;
+    if (brought) for (let i = first; landedAt < 0 && i < all.length && all[i]!.offsetTop < top + el.clientHeight; i++) if (all[i]!.dataset.k === brought.k) landedAt = i;
     // A turn across the top of the screen that was only just drawn, after the one below it (read in above, or drawn
     // in place of the spacer as the reader scrolls up), may still grow as it is drawn again: the next turn, on screen
     // and there before it, holds the screen instead, so what is read below does not move.
     const s = all[first]!;
     const next = all[first + 1];
-    if (typeof s.getBoundingClientRect === "function" && s.offsetTop < top && now - seen.get(s.dataset.k!)! < FRESH_MS && next && next.offsetTop < top + el.clientHeight && seen.get(s.dataset.k!)! > seen.get(next.dataset.k!)!) {
+    if (brought && landedAt >= 0) {
+      first = landedAt;
+      lookOnceSettled(brought.until - now);
+    } else if (typeof s.getBoundingClientRect === "function" && s.offsetTop < top && now - seen.get(s.dataset.k!)! < FRESH_MS && next && next.offsetTop < top + el.clientHeight && seen.get(s.dataset.k!)! > seen.get(next.dataset.k!)!) {
       first++;
       lookOnceSettled(seen.get(s.dataset.k!)! + FRESH_MS - now);
     }
@@ -1126,6 +1155,7 @@ export function useVirtual<T>(o: {
       // Too little to be a move: kept for the next look to add to.
       const crept = scrolledTo ? 0 : startedAt - leftAt;
       if (scrolledTo) {
+        brought = null;
         trail = [];
         frames = 0;
         if (frozen) {
@@ -1468,5 +1498,49 @@ export function useVirtual<T>(o: {
     look();
   };
 
-  return { span, scrolled, tail, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve, flinging };
+  const landed = (turn?: string | null) => {
+    if (turn !== undefined) brought = turn === null ? null : { k: turn, until: performance.now() + FRESH_MS };
+    const el = o.scroller();
+    if (!el || looking || el.isConnected === false || !shown(el)) return;
+    // No fling, and none of one: what the last one drew ahead of it or behind it is not wanted here.
+    paceTop = leftAt = el.scrollTop;
+    paceAt = performance.now();
+    speed = ahead = moves = went = 0;
+    flying = cooled = false;
+    clearTimeout(cooling);
+    cooling = undefined;
+    // Somewhere else: whatever cycle was seen is over, and a give-back asked for waits again.
+    trail = [];
+    frames = 0;
+    if (frozen) {
+      frozen = false;
+      setVersion((x) => x + 1);
+    }
+    due = false;
+    if (frame) cancelAnimationFrame(frame);
+    look();
+    if (owed()) arm();
+  };
+
+  const bring = (at: number, off: (turn: HTMLElement) => number): HTMLElement | null => {
+    const el = o.scroller();
+    const item = o.items()[at];
+    if (!el || item === undefined || looking || following() || el.isConnected === false || !shown(el)) return null;
+    const k = o.key(item);
+    brought = { k, until: performance.now() + FRESH_MS };
+    for (let i = 0; i < BRINGS; i++) {
+      const turn = node(el, k);
+      const top = el.scrollTop;
+      // Not drawn: where the heights held put it, told from the first turn drawn, so what the spacer took up is counted.
+      const by = turn ? off(turn) : heightTo(at) - listTop(el);
+      if (turn && Math.abs(by) <= 1) return turn;
+      go(el, top + by);
+      // An end of the thread: as near as it goes.
+      if (turn && Math.abs(el.scrollTop - top) < 1) return turn;
+      landed();
+    }
+    return node(el, k);
+  };
+
+  return { span, scrolled, tail, bring, landed, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve, flinging };
 }

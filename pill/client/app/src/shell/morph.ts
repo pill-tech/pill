@@ -9,11 +9,12 @@
 //   Compare     the revision before slides out from behind the one on screen
 //
 // The change waits for one frame, the one that takes the picture, and never for more: the file is live the moment it is in
-// its new place, and takes a press meanwhile (`polish.css` lets every press through). Where the browser has none, a phone
+// its new place, and a press meanwhile ends the move and is the file's (`morphPress.ts`). Where the browser has none, a phone
 // (its Full screen slides), or less motion is asked, it is as it was before: `spatialTransition.ts`'s own.
 
 import { flush } from "solid-js";
 import { plays } from "../kit/pieces";
+import { pressThrough } from "./morphPress";
 import { reducedMotion } from "./spatialTransition";
 
 export type FilePlace = "panel" | "fullpage" | "compare";
@@ -111,7 +112,9 @@ export function morph(from: FilePlace, to: FilePlace, change: () => void, el?: H
     return;
   }
   now = vt;
+  const deaf = pressThrough(() => vt.skipTransition());
   const over = () => {
+    deaf();
     if (now !== vt) return;
     now = null;
     bare();

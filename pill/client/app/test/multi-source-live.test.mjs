@@ -215,6 +215,33 @@ for (const [offered, features] of [[true, "multi_source_harnesses"], [false, ""]
   });
 }
 
+test("offered: a role's source picked, then its own gone back to before the hub has answered: both are said, and its own holds", async (t) => {
+  const at = await start(t, "multi_source_harnesses");
+  const { app, cmd, eventually, sent } = at;
+  try {
+    cmd("harness.set_sources", FULL);
+    const { row, chip } = await role(at);
+    const said = `(${chip}).querySelector('.u-mp-chip-src')?.textContent`;
+    await app.until(`${said} === 'OpenRouter'`, 10_000);
+    await app.run(`(() => { const p = __pill.the(), o = p.send; window.__held = []; p.send = (n, a, x) => { if (n !== 'role.update') return o(n, a, x); const free = new Promise((res) => window.__held.push(res)); return { id: '', answer: free.then(() => o(n, a, x).answer) }; }; return true; })()`);
+    await openPicker(app, chip);
+    await pickSource(app, "pill-router");
+    await app.until(`window.__held.length === 1 && ${said} === 'pill-router'`, 10_000);
+    await pickSource(app, "OpenRouter");
+    await app.until(`window.__held.length === 2 && ${said} === 'OpenRouter'`, 10_000);
+    await shut(app);
+    await app.run(`(window.__held[0](), true)`);
+    await eventually(() => row().source === "pill_router", "the first pick taken");
+    await wait(600);
+    assert.equal(await app.run(said), "OpenRouter", "the first pick's row never shows over the second");
+    await app.run(`(window.__held[1](), true)`);
+    await eventually(() => row().source === PIN, () => `its own again: ${row().source}`);
+    assert.deepEqual((await sent("role.update")).map((a) => a.source), ["pill_router", PIN]);
+  } finally {
+    await at.close();
+  }
+});
+
 test("not offered: an effort leaves a thread's source as it is, and its chip says none", async (t) => {
   const at = await start(t);
   const { app, cmd, eventually, sent } = at;

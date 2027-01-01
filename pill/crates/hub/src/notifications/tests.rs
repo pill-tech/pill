@@ -1504,6 +1504,41 @@ async fn a_notice_is_sealed_if_any_project_it_comes_from_is() {
     assert_eq!(shown.project_id.as_ref().map(ProjectId::as_str), Some(sealed));
 }
 
+/// One naming no project goes as its poster's, then as that of the thread
+/// it is about, as the Inbox files it (the app's `noticeProject.ts`); a
+/// sealed one among them still comes first.
+#[tokio::test]
+async fn a_notice_goes_as_its_posters_project_before_the_one_it_is_about() {
+    let w = World::new("poster-first").await;
+    w.register().await;
+    let compartment = "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    let posting = "prj_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    let other = "prj_01ARZ3NDEKTSV4RRFFQ69G5F02";
+    w.member("project.create", json!({ "id": posting, "name": "Launch" })).await;
+    w.member("project.create", json!({ "id": other, "name": "Venue" })).await;
+    let poster = ThreadId::parse("thr_01JD0000000000000000000011").unwrap();
+    let about = ThreadId::parse("thr_01JD0000000000000000000012").unwrap();
+    w.member("thread.create", json!({ "id": poster, "project": posting, "title": "Plan" })).await;
+    w.member("thread.create", json!({ "id": about, "project": other, "title": "Halls" })).await;
+    let _watching = w.notifications.start();
+    w.as_thread(&poster, "notice.post", json!({ "text": "The hall is booked.", "thread": about })).await;
+    let posts = w.posts(1).await;
+    let shown = opened(&posts[0].1, &w.hub_id());
+    assert_eq!((shown.project_id.as_ref().map(ProjectId::as_str), shown.project_name.as_deref()), (Some(posting), Some("Launch")), "{shown:?}");
+    // No thread posted it: the one it is about.
+    w.member("notice.post", json!({ "text": "Ring the hall.", "thread": about })).await;
+    let posts = w.posts(2).await;
+    let shown = opened(&posts[1].1, &w.hub_id());
+    assert_eq!(shown.project_id.as_ref().map(ProjectId::as_str), Some(other), "{shown:?}");
+    // The one it is about sealed: it goes as that one, its words kept.
+    w.member("compartment.create", json!({ "id": compartment, "name": "Client", "sealed": true })).await;
+    w.member("project.set_compartment", json!({ "project": other, "compartment": compartment })).await;
+    let mut notice = w.record.read(|s| s.all::<Notice>()).await.unwrap().into_iter().find(|n| n.from.thread() == Some(&poster)).unwrap();
+    assert_eq!(w.notifications.notice_projects(&notice).await.iter().map(ProjectId::as_str).collect::<Vec<_>>(), [other, posting]);
+    notice.thread = None;
+    assert_eq!(w.notifications.notice_projects(&notice).await.iter().map(ProjectId::as_str).collect::<Vec<_>>(), [posting]);
+}
+
 /// Only a notice the Inbox lists is pushed (`pill_sync::notice_listed`): an
 /// agent's, a member's and the hub's for the member (`for_member`, a
 /// standing approval's use) are; the hub's own operational alert is not, so

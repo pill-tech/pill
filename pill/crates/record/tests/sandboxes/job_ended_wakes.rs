@@ -1412,6 +1412,30 @@ fn a_stop_by_the_jobs_thread_is_named_when_its_end_wakes_another() {
     assert_eq!(job(&w, &own).log.as_deref(), Some("stopped before it started by its own thread"));
 }
 
+/// A thread waits (`thread_live_wait`) on a job it started on another
+/// thread, whose end wakes it, as on one of its own: queued, running and
+/// while it stops it itself, until it ends. So does the thread it runs in,
+/// and no other.
+#[test]
+fn a_thread_waits_on_a_job_of_anothers_whose_end_wakes_it() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let (hive, other) = (w.hive(&p), w.thread(Some(&p), "Other"));
+    let waits = |w: &World, thread: &ThreadId| w.store.thread_live_wait(thread, None).unwrap();
+    assert_eq!((waits(&w, &hive), waits(&w, &worker)), (None, None), "the premise: nothing to wait on");
+    let started: JobId = made(&w.ok(World::agent(&hive), start(&worker, "cargo test --locked", Some(JobSandbox::default()), None)));
+    let row = job(&w, &started);
+    assert_eq!((&row.thread, row.notify_thread.as_ref()), (&worker, Some(&hive)), "the premise: it wakes Hive");
+    assert_eq!((waits(&w, &hive), waits(&w, &worker), waits(&w, &other)), (Some("a job"), Some("a job"), None), "queued");
+    runs(&mut w, &started);
+    assert_eq!((waits(&w, &hive), waits(&w, &worker), waits(&w, &other)), (Some("a job"), Some("a job"), None), "running");
+    w.ok(World::agent(&hive), Command::JobStop(OnJob { job: started.clone() }));
+    assert!(job(&w, &started).self_stopped && job(&w, &started).state == JobState::Running, "the premise: its stop on its way");
+    assert_eq!(waits(&w, &hive), Some("a job"), "it may yet end first, and wake it");
+    ends(&mut w, &started, JobState::Stopped, None, Some("Stopped"), 0, None);
+    assert_eq!((waits(&w, &hive), waits(&w, &worker)), (None, None), "ended");
+}
+
 /// The hub, an outside caller and a routine are each said plainly; a
 /// routine by its id only where the job's thread sees it.
 #[test]

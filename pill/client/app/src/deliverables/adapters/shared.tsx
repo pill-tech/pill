@@ -198,10 +198,7 @@ export function useBytesAgain(url: () => string, most: number | ReadBytes): Stre
 }
 
 /** A file's text: UTF-8, or UTF-16 by its byte-order mark (the mark dropped). */
-export const textOf = (bytes: Uint8Array): string => {
-  const t = decodeText(bytes);
-  return t.charCodeAt(0) === 0xfeff ? t.slice(1) : t;
-};
+export const textOf = (bytes: Uint8Array): string => decodeText(bytes);
 
 /** Where a file that can't be drawn says why, plainly, with an action when there is one. */
 export function Notice(props: { title: string; detail?: string; action?: { label: string; run: () => void }; children?: JSX.Element }): JSX.Element {

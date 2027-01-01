@@ -1,4 +1,4 @@
-//! Dictation and transcription.
+//! Dictation, transcription and read aloud.
 //!
 //! One test binary: each file here is a module of it, and `common` is built
 //! once for them all. A new file goes in this folder and in the list below.
@@ -9,3 +9,4 @@ mod common;
 
 mod dictation;
 mod transcribe;
+mod tts;

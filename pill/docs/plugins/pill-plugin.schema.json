@@ -4413,6 +4413,7 @@
         "enum": [
           "secret",
           "header",
+          "auth_scheme",
           "read_only_enforcement",
           "read_only_tools",
           "allow_custom_host",
@@ -4442,7 +4443,15 @@
             "api-key",
             "x-browser-use-api-key"
           ],
-          "description": "The header it goes in, from a strict allowlist written in lower case (never `Host`, `Cookie`, `Transfer-Encoding` or a header the MCP transport sets). `authorization` carries `Bearer <key>`; every other the key bare. Left out: `authorization`."
+          "description": "The header it goes in, from a strict allowlist written in lower case (never `Host`, `Cookie`, `Transfer-Encoding` or a header the MCP transport sets). `authorization` carries `Bearer <key>`, or the key after the word `auth_scheme` names; every other the key bare. Left out: `authorization`."
+        },
+        "auth_scheme": {
+          "enum": [
+            "bearer",
+            "api_key"
+          ],
+          "default": "bearer",
+          "description": "The word before the key in `authorization`, from a strict allowlist: `bearer`, `Authorization: Bearer <key>`; `api_key`, `Authorization: ApiKey <key>` (Elasticsearch's and Kibana's). Only where `header` is `authorization` or left out. Left out: `bearer`."
         },
         "read_only_enforcement": {
           "enum": [
@@ -4487,6 +4496,27 @@
             "type": "object",
             "properties": {
               "read_only_tools": false
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "header": {
+                "not": {
+                  "const": "authorization"
+                }
+              }
+            },
+            "required": [
+              "header"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "auth_scheme": false
             }
           }
         }

@@ -1479,7 +1479,7 @@ const POLICIES = {
     if (!deepEqual(m.permissions?.network, ['api.browser-use.com'])) err('Browser Use Cloud talks only to its API host: permissions.network ["api.browser-use.com"]');
     if (m.auth?.flow !== 'api_key_guided' || m.auth?.secrets?.length !== 1 || m.auth.secrets[0].env !== 'BROWSER_USE_API_KEY') err('Browser Use Cloud signs in with one API key: auth.flow api_key_guided, one secret BROWSER_USE_API_KEY');
     const key = m.auth?.remote_mcp_api_key ?? {};
-    if ((key.header ?? 'authorization') !== 'authorization') err('Browser Use Cloud sends its key as Authorization: Bearer, as its MCP docs say (no header named)');
+    if ((key.header ?? 'authorization') !== 'authorization' || (key.auth_scheme ?? 'bearer') !== 'bearer') err('Browser Use Cloud sends its key as Authorization: Bearer, as its MCP docs say (no header named)');
     if (key.read_only_enforcement !== 'tool_allowlist' || !deepEqual([...(key.read_only_tools ?? [])].sort(), ['get_session', 'get_session_messages', 'list_browser_profiles', 'list_sessions'])) err('Browser Use Cloud\'s tools carry no annotations: Read-only is held by tool_allowlist with its four reads alone (get_session, get_session_messages, list_sessions, list_browser_profiles)');
     if (m.auth?.test_mcp_tool?.name !== 'list_browser_profiles') err('Browser Use Cloud proves the key with list_browser_profiles (its tools/list answers without a key)');
     if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Browser Use Cloud offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
@@ -1505,7 +1505,7 @@ const POLICIES = {
     for (const good of ['https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp', 'https://splunk.example.com:8089/services/mcp']) if (!pattern?.test(good)) err(`Splunk's endpoint pattern takes ${good}`);
     for (const bad of ['https://acme.splunkcloud.com/', 'https://acme.splunkcloud.com/services/mcp/../admin', 'https://acme.splunkcloud.com/en-US/app/search', 'http://splunk.example.com:8089/services/mcp', 'https://user@splunk.example.com:8089/services/mcp', 'https://splunk.example.com:8089/services/mcp?x=1']) if (!pattern || pattern.test(bad)) err(`Splunk's endpoint pattern refuses ${bad}`);
     if (!deepEqual((m.auth?.secrets ?? []).map((x) => x.env), ['SPLUNK_MCP_TOKEN'])) err('Splunk seals one secret, the encrypted token in SPLUNK_MCP_TOKEN');
-    if ((key.header ?? 'authorization') !== 'authorization') err('Splunk sends its token as Authorization: Bearer (no header named)');
+    if ((key.header ?? 'authorization') !== 'authorization' || (key.auth_scheme ?? 'bearer') !== 'bearer') err('Splunk sends its token as Authorization: Bearer (no header named)');
     // Splunk documents no readOnlyHint on its tools: Read-only is an explicit
     // list of its reads (splunk/AUDIT.md), the setup check among them; a tool
     // that runs, submits or cancels a search is Standard-only.
@@ -3113,6 +3113,9 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
 // declared outright (never the default by omission), and AUDIT.md names how
 // the key is sent and, for an allowlist, every tool it lets through.
 const REMOTE_KEY_HEADERS = ['authorization', 'x-api-key', 'api-key', 'x-browser-use-api-key'];
+// The word before the key in `authorization`, by its `auth_scheme`
+// (`pill_plugin::integration::ApiKeyAuthScheme`).
+const REMOTE_KEY_SCHEMES = { bearer: 'Bearer', api_key: 'ApiKey' };
 function remoteKeyProblems(manifest, audit) {
   const ways = manifest?.auth?.providers?.length ? manifest.auth.providers : [manifest?.auth ?? {}];
   if (manifest?.runtime?.mode !== 'remote_mcp') {
@@ -3125,13 +3128,17 @@ function remoteKeyProblems(manifest, audit) {
     const key = way.remote_mcp_api_key ?? {};
     const header = key.header ?? 'authorization';
     if (!REMOTE_KEY_HEADERS.includes(header)) out.push(`${at}.remote_mcp_api_key.header ${key.header} is not on the allowlist, in lower case (${REMOTE_KEY_HEADERS.join(', ')})`);
+    const scheme = Object.hasOwn(REMOTE_KEY_SCHEMES, key.auth_scheme ?? 'bearer') ? REMOTE_KEY_SCHEMES[key.auth_scheme ?? 'bearer'] : null;
+    if (!scheme) out.push(`${at}.remote_mcp_api_key.auth_scheme ${key.auth_scheme} is not one of ${Object.keys(REMOTE_KEY_SCHEMES).join(', ')}`);
+    if (key.auth_scheme !== undefined && header !== 'authorization') out.push(`${at}.remote_mcp_api_key.auth_scheme is only for header authorization: every other header carries the key bare`);
     const readOnly = !manifest.runtime?.capability_tiers?.length || manifest.runtime.capability_tiers.includes('read_only');
     if (readOnly && !key.read_only_enforcement) out.push(`${at}.remote_mcp_api_key.read_only_enforcement is left out: a Read-only grant over an API key is declared outright (tool_annotations or tool_allowlist)`);
     if (!way.test_mcp_tool) out.push(`${at}.test_mcp_tool is missing: the key is proved by one read-only tool call`);
     else if (key.read_only_enforcement === 'tool_allowlist' && !(key.read_only_tools ?? []).includes(way.test_mcp_tool.name)) out.push(`${at}.test_mcp_tool ${way.test_mcp_tool.name} is not among remote_mcp_api_key.read_only_tools: the key is proved with a read`);
     if (typeof audit === 'string') {
-      const said = header === 'authorization' ? /Authorization: Bearer/.test(audit) : audit.toLowerCase().includes(header);
-      if (!said) out.push(`AUDIT.md does not say how the key is sent (${header === 'authorization' ? 'Authorization: Bearer' : header})`);
+      const sent = header === 'authorization' ? `Authorization: ${scheme ?? 'Bearer'}` : header;
+      const said = header === 'authorization' ? audit.includes(sent) : audit.toLowerCase().includes(header);
+      if (!said) out.push(`AUDIT.md does not say how the key is sent (${sent})`);
       for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
     }
   }
@@ -5268,6 +5275,7 @@ async function selfTest() {
     ['annotations', (m) => { m.auth.remote_mcp_api_key.read_only_enforcement = 'tool_annotations'; delete m.auth.remote_mcp_api_key.read_only_tools; }],
     ['a write let through', (m) => { m.auth.remote_mcp_api_key.read_only_tools.push('run_session'); }],
     ['another header', (m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; }],
+    ['another scheme', (m) => { m.auth.remote_mcp_api_key.auth_scheme = 'api_key'; }],
     ['another host', (m) => { m.permissions.network.push('cloud.browser-use.com'); }],
     ['a write as probe', (m) => { m.auth.test_mcp_tool = { name: 'run_session', arguments: { task: 'x' } }; }],
     ['the bare alias', (m) => { m.aliases = [...(m.aliases ?? []), 'Browser Use']; }],
@@ -5284,6 +5292,11 @@ async function selfTest() {
   ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'Authorization'; }).length > 0, 'a header in another case is refused, as by the schema');
   ok(keyErrors(() => {}, buAudit.replaceAll('list_browser_profiles', 'profiles')).length > 0, 'an audit that leaves out an allowed tool is refused');
   ok(keyErrors(() => {}, buAudit.replaceAll('Authorization: Bearer', 'a header')).length > 0, 'an audit that leaves out how the key is sent is refused');
+  const elastic = (m) => { m.auth.remote_mcp_api_key.auth_scheme = 'api_key'; };
+  ok(keyErrors(elastic, buAudit.replaceAll('Authorization: Bearer', 'Authorization: ApiKey')).length === 0, 'a key sent as ApiKey passes where the audit says so');
+  ok(keyErrors(elastic).length > 0, 'an audit that says Bearer of a key sent as ApiKey is refused');
+  for (const word of ['basic', 'ApiKey', 'constructor', '']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.auth_scheme = word; }).length > 0, `the scheme ${JSON.stringify(word)} is refused`);
+  for (const word of ['bearer', 'api_key']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; m.auth.remote_mcp_api_key.auth_scheme = word; }, `${buAudit} x-api-key`).length === 1, `a scheme (${word}) in a header that carries the key bare is refused`);
   ok(remoteKeyProblems({ runtime: { mode: 'remote_mcp' }, auth: { flow: 'remote_mcp_oauth' } }, '').length === 0, 'OAuth is not a key');
   // BambooHR and the pinned-subdomain contract.
   const bamboo = JSON.parse(readFileSync(join(ROOT, 'bamboohr', 'pill-plugin.json'), 'utf8'));
@@ -5376,6 +5389,7 @@ async function selfTest() {
     ['no setup check in the allowlist', (m) => { m.auth.remote_mcp_api_key.read_only_tools = m.auth.remote_mcp_api_key.read_only_tools.filter((t) => t !== 'splunk_get_info'); }],
     ['no token hint', (m) => { delete m.auth.secrets[0].hint; }],
     ['another header', (m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; }],
+    ['another scheme', (m) => { m.auth.remote_mcp_api_key.auth_scheme = 'api_key'; }],
     ['another probe', (m) => { m.auth.test_mcp_tool = { name: 'splunk_run_query', arguments: {} }; }],
     ['an optional endpoint', (m) => { m.auth.fields[0].required = false; }],
     ['an open pattern', (m) => { m.auth.fields[0].pattern = 'https://.+'; }],

@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "legal.redline_decisions",
-  "template_version": "1.0.1",
+  "template_version": "2.0.0",
   "niche": "legal",
   "title": "Redline Decisions",
   "icon": "layers",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "clauses", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
     { "slot": "tasks", "contract": "work.items@1", "mode": "read_only", "optional": true, "fallback": "project_store" }

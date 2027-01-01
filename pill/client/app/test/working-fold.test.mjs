@@ -1,7 +1,8 @@
 // Working threads fold away: in the sidebar a thread with a turn running now, and not pinned, leaves the list for a
-// collapsed Working fold above Snoozed and Settled, and comes back to its place once the turn ends. Pinned, it stays at
-// the top of the list while it works; so does one that needs the member, one holding a draft while another is on screen,
-// and the row being renamed. A project's discussions and Home's threads alike.
+// collapsed Working fold above Snoozed and Settled, and comes back to the list once the turn ends: at its top, where the
+// member's message that began the turn sent it. Pinned, it stays at the top of the list while it works; so does one that
+// needs the member, one holding a draft while another is on screen, and the row being renamed. A project's discussions
+// and Home's threads alike.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -191,14 +192,16 @@ async function walk(app, { list, title, id, project, hive }) {
   if (!runsNow(row(id))) await work(app, id);
   await app.until(`!!(${s.rowIn(s.FOLD, title)}) && !(${inList(title)})`, 15_000);
 
-  step(`${list}: the turn ended, it is back in the list at its place`);
+  step(`${list}: the turn ended, it is back in the list, at its top`);
   await rest(app, id);
   await app.until(inList(title), 15_000);
   assert.ok(!(await s.folded()).includes(title), "not in Working once its turn ended");
   const after = await s.listed();
-  // Its place among the rows that were not working before and are not now: the member's order, untouched.
-  const steady = (l) => l.filter((x) => before.includes(x) && after.includes(x));
-  assert.deepEqual(steady(after), steady(before), `back at its place: ${J({ before, after })}`);
+  // The member's message (`work`) sent it to the top of its list (crates/record `bump_for_member_message`; none is pinned
+  // here to stay above it), and the rest keep their order. The rows that were not working before and are not now, less
+  // the busy discussions: the demo writes to those as the member too.
+  const steady = (l) => l.filter((x) => before.includes(x) && after.includes(x) && !BUSY.includes(x));
+  assert.deepEqual(steady(after), [title, ...steady(before).filter((x) => x !== title)], `at the top, the rest in their order: ${J({ before, after })}`);
 
   step(`${list}: needing the member while it runs, it stays in the list with the needs-you mark; answered, it folds away`);
   await work(app, id);

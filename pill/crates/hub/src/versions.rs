@@ -91,9 +91,9 @@ pub fn earlier(pieces: &[EntryFrame], versions: &[ThreadVersion], parent: u32) -
 }
 
 /// [`earlier`], each message followed by a descriptor of every file it
-/// carried (its `files`, else, for the member's own, those its
-/// `pill-attached` block lists, from before messages kept them) that its
-/// words do not describe already.
+/// carried (its `files`, else those its `pill-attached` block lists, where
+/// [`names_files_by_block`] takes it) that its words do not describe
+/// already.
 pub fn earlier_with(pieces: &[EntryFrame], versions: &[ThreadVersion], parent: u32, files: Option<&EarlierFiles<'_>>) -> String {
     let mut lines = Vec::new();
     // Each block as it ended up: a reply streamed in pieces (deltas) is
@@ -146,8 +146,10 @@ pub(crate) fn names_files_by_block(from: &MessageFrom, via: Option<&str>, attach
 /// A message's words, then a descriptor for each file it carried that they
 /// do not describe already. Files gone from the hub are left out. `block`:
 /// whether a message with no `files` may name them by its `pill-attached`
-/// block (the member's own alone; a contact or a thread could type one that
-/// names any file).
+/// block, as [`names_files_by_block`] decides: one the hub itself rendered
+/// (`attached: Some(true)`), from anyone, or, from before messages said so,
+/// the member's own from the app; never one typed in words (a contact or a
+/// thread could type one that names any file).
 fn with_files(text: &str, carried: &[MessageFile], block: bool, files: Option<&EarlierFiles<'_>>) -> String {
     let mut out = text.to_owned();
     for said in file_descriptors(text, carried, block, files) {

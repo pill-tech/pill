@@ -107,6 +107,41 @@ test("a reader let go stops its reads: nothing read after lands", async () => {
   await assert.rejects(r.read(0, 10), (e) => e.name === "AbortError");
 });
 
+test("a ticket that runs out as the file moves to pill.link: the address held on this device is never read from here, whoever hears of it first", async () => {
+  const t1 = "https://hub.example/s/t1";
+  for (const held of ["local:range-1", "blob:https://app.example/1"])
+    for (const first of ["the view", "the reader"]) {
+      const at = `${held}, ${first} first`;
+      const dead = new Set();
+      const h = hub({ dead });
+      let mints = 0;
+      // Said by the view while the reader waits on its re-mint; checked below, as what a re-mint throws is swallowed.
+      let told = null;
+      const r = new R.RangeReader(t1, {
+        fetch: h.fetch,
+        remint: async () => {
+          mints += 1;
+          // As `DeliverableView` does: the fresh address is drawn, then answered; the view may say it before the answer.
+          await new Promise((ok) => setTimeout(ok, 1));
+          if (first === "the view") {
+            told = r.isReminting;
+            r.adopt(held);
+          }
+          return held;
+        },
+      });
+      await r.open();
+      dead.add(t1);
+      const parts = await Promise.allSettled([r.read(100_000, 200_000), r.read(300_000, 400_000)]);
+      if (first === "the reader") r.adopt(held);
+      assert.deepEqual(parts.map((p) => p.reason?.message), Array(2).fill("Part of the PDF did not load (404)"), at);
+      assert.equal(mints, 1, at);
+      assert.equal(told, first === "the view" ? true : null, at);
+      assert.equal(r.url, t1, `${at}: not taken`);
+      assert.ok(h.asked.every((a) => a.url === t1), `${at}: never fetched`);
+    }
+});
+
 const M = await load("deliverables/adapters/remint");
 
 /** A reader whose re-mints the adapter's guard rules (`rangeMayRemint`), on a clock the test moves. */

@@ -664,6 +664,7 @@ fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str
             row.queued[at].local_key = true;
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
         }
+        crate::reduce::run::joined_at_rest(ctx, &row, at, extra);
         return Ok(false);
     }
     let id = format!("{id_stem}:{}", ctx.ids.ulid(ctx.now));
@@ -1053,8 +1054,9 @@ fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: Watc
         watch.matched += 1;
         watch.cursor = watch.cursor.max(post.seq);
         // The wake waiting says this match too, in place: the same message
-        // (its id, so no node is handed it twice), no event of its own, and
-        // within the wake's cap. Once the wake says `+ more matches`, its
+        // (its id, so no node is handed it twice), no event of its own
+        // (save where it rests, its wait cancelled: the match ends that),
+        // and within the wake's cap. Once the wake says `+ more matches`, its
         // words are final and the thread's row is written again only to
         // mark the wake the local key's.
         if let Some(mut row) = thread {
@@ -1067,6 +1069,7 @@ fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: Watc
                 if changed {
                     ctx.put(&mut row)?;
                 }
+                crate::reduce::run::joined_at_rest(ctx, &row, at, json!({ "board": true }));
             }
         }
         return ctx.put(&mut watch);

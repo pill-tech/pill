@@ -172,9 +172,9 @@ pub async fn check_member_command(way: &WayIn, actor: &Actor, command: &mut Comm
     let failed = |err: crate::record::RecordError| Rejected::Failed { error: err.to_string() };
     match command {
         Command::IntegrationConnect(connect) => {
-            // A built-in held back until its sign-in is ready.
+            // A built-in held back, whatever it waits on.
             if is_withheld_built_in(&connect.integration_id, |feature| way.offers_feature(feature)) {
-                return Err(Rejected::invalid(format!("{} is temporarily disabled while its sign-in flow is being upgraded", connect.integration_id.trim())));
+                return Err(Rejected::invalid(format!("{} is not offered yet", connect.integration_id.trim())));
             }
             // A thread connects only what agents see. Refused here, never
             // left to the member's yes: on his direct word the record

@@ -117,13 +117,12 @@ const SIGTERM: i32 = 15;
 #[cfg(windows)]
 const SIGKILL: i32 = 9;
 
-/// Where a job is. `shutdown` is why the node's own stop cut it
-/// ([`stop_all_because`]: [`pill_proto::wire::job_stopping_reason`] for one
-/// still starting, which never ran, [`pill_proto::wire::job_stopped_reason`]
-/// for one running), never set for one a member stopped first: such a job
-/// fails for that reason, its output up to the cut kept, where one a member
-/// stopped ends as stopped. The node's stop is noted for either (`node_stop`,
-/// `node_stop_at`): it leaves both the same short time.
+/// Where a job is. `shutdown` is why the node stopped, as it said it, where
+/// its own stop cut the job ([`stop_all_because`]), never set for one a member
+/// stopped first: such a job fails for it, in the words of where the job is as
+/// it ends ([`stopped_end`]), its output up to the cut kept, where one a
+/// member stopped ends as stopped. The node's stop is noted for either
+/// (`node_stop`, `node_stop_at`): it leaves both the same short time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Run {
     /// Taken, its process not made yet.
@@ -222,11 +221,15 @@ fn group_left(job: &JobId, group: i32) -> bool {
 }
 
 /// How a job that was stopped ends: failed for why the node's stop cut it,
-/// if it did ([`Run::shutdown`]), else ended as stopped.
+/// if it did ([`Run::shutdown`]), else ended as stopped. One whose process
+/// was never made never ran ([`pill_proto::wire::job_stopping_reason`]); one
+/// whose was did ([`pill_proto::wire::job_stopped_reason`]), though the stop
+/// came while it was being made.
 fn stopped_end(run: Option<&Run>, exit_code: Option<i32>) -> JobOutKind {
-    match run.and_then(Run::shutdown) {
-        Some(reason) => JobOutKind::Failed { reason: reason.to_owned() },
-        None => JobOutKind::Ended { exit_code, stopped: true },
+    match run {
+        Some(Run::Starting { shutdown: Some(why), .. }) => JobOutKind::Failed { reason: pill_proto::wire::job_stopping_reason(why) },
+        Some(Run::Running { shutdown: Some(why), .. }) => JobOutKind::Failed { reason: pill_proto::wire::job_stopped_reason(why) },
+        _ => JobOutKind::Ended { exit_code, stopped: true },
     }
 }
 
@@ -669,12 +672,15 @@ fn failed(job: JobId, reason: &str) -> JobOut {
 /// in words the hub knows to send it again by once the node is back
 /// ([`pill_proto::wire::is_node_shutdown_job_failure`]): any job while the
 /// node is stopping (`closing`, for `stop_why`), as it never ran; and while
-/// it drains for an update, a remote command (`remote`, for a thread on
-/// another machine), which would hold the drain up or be cut by the
-/// restart, saying how the drain stands (`drain`,
-/// [`crate::update::draining_detail`]; empty: nothing more to say). A job of the hub's own for a thread here (bringing back or
-/// packing a sandbox's files, a clean-up) still runs while it drains: the
-/// drain waits for it ([`running_count`]).
+/// it drains for an update, a remote command (`remote`: a job on another
+/// machine than its thread's own), which would hold the drain up or be cut
+/// by the restart, saying how the drain stands (`drain`,
+/// [`crate::update::draining_detail`]; empty: nothing more to say). Any other
+/// job still runs while it drains: the hub's own (bringing back or packing a
+/// sandbox's files, a clean-up), a member's (Play, a terminal's) and a
+/// thread's `job_start` on its own machine, named or not. The drain waits for
+/// those that come before it ends ([`running_count`]); one that comes after, as the
+/// binary is swapped, is taken and cut by the restart.
 pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: impl FnOnce() -> String, drain: impl FnOnce() -> String) -> Option<String> {
     if closing {
         Some(pill_proto::wire::job_stopping_reason(&stop_why()))
@@ -1750,10 +1756,8 @@ async fn stop_these(which: impl Fn(&JobId) -> bool, cut: Option<&str>) {
             if !run.stopped()
                 && let Some(why) = cut
             {
-                match run {
-                    Run::Starting { shutdown, .. } => *shutdown = Some(pill_proto::wire::job_stopping_reason(why)),
-                    Run::Running { shutdown, .. } => *shutdown = Some(pill_proto::wire::job_stopped_reason(why)),
-                }
+                let (Run::Starting { shutdown, .. } | Run::Running { shutdown, .. }) = run;
+                *shutdown = Some(why.to_owned());
             }
             ids.push(job.clone());
             match run {
@@ -3149,8 +3153,9 @@ mod tests {
     }
 
     /// [#44028] A stopping node refuses every job, saying it never ran and
-    /// why; a draining one refuses a remote command alone, and runs the
-    /// hub's own jobs for its threads (the drain waits for them).
+    /// why; a draining one refuses a remote command alone, and runs every
+    /// other job: the hub's own, a member's, a thread's on its own machine,
+    /// named or not.
     #[test]
     fn a_job_is_refused_on_arrival_only_while_the_node_stops_or_for_a_remote_command_while_it_drains() {
         for remote in [false, true] {
@@ -3164,7 +3169,7 @@ mod tests {
         assert_eq!(refused, format!("{JOB_DRAINING_REFUSED}: {drain}"));
         assert!(pill_proto::wire::is_node_shutdown_job_failure(&refused), "the hub knows to send it again");
         assert_eq!(arrival_refusal(false, true, true, || unreachable!(), String::new).as_deref(), Some(JOB_DRAINING_REFUSED), "nothing more to say");
-        assert_eq!(arrival_refusal(false, true, false, || unreachable!(), || unreachable!()), None, "the hub's own job for a thread here runs while it drains");
+        assert_eq!(arrival_refusal(false, true, false, || unreachable!(), || unreachable!()), None, "any job but a remote command runs while it drains");
         assert!(pill_proto::wire::is_node_shutdown_job_failure(&job_stopping_reason(RESTART)));
     }
 
@@ -3226,6 +3231,27 @@ mod tests {
         assert_eq!(got, vec![JobOut { job: id(16), out: JobOutKind::Failed { reason: job_stopping_reason(RESTART) } }], "it never ran");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!marker.exists(), "a job cut while it started ran");
+    }
+
+    /// A job the node's stop cuts after its last look for a stop, as its
+    /// process is being made: that process was there, so it fails as cut
+    /// while it ran, never as one that never ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_the_nodes_stop_cuts_as_its_process_is_made_fails_as_cut_while_it_ran() {
+        let seen = Seen::default();
+        // Past the look [`run_claimed`] makes, its process not made yet.
+        assert!(claim(&seen, &id(31)));
+        let stopping = tokio::spawn(stop_these(|j| *j == id(31), Some(RESTART)));
+        while !table().running.get(&id(31)).is_some_and(Run::stopped) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(table().running.get(&id(31)).cloned(), Some(Run::Starting { stopped: true, shutdown: Some(RESTART.into()), node_stop: true }));
+        run_spawned(seen.clone(), id(31), "exec sleep 30".into(), std::env::temp_dir(), Vec::new()).await;
+        stopping.await.unwrap();
+        let got = seen_now(&seen);
+        assert_eq!(got, vec![JobOut { job: id(31), out: JobOutKind::Failed { reason: job_stopped_reason(RESTART) } }]);
+        assert!(!running_ids().contains(&id(31)));
     }
 
     #[tokio::test]

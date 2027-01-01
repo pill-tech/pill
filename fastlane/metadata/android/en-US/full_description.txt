@@ -1,22 +1,28 @@
-Pill is the companion app for pill-hub, a self-hosted workspace for AI agents. Your agents run on your own computers and servers; this app lets you follow and steer them from wherever you are.
+Pill is the open-source companion app for pill-hub, a self-hosted AI workspace for local coding agents. Your agents — such as Claude Code, Codex or OpenCode — run on your own Mac or Linux computers and servers; this app lets you follow parallel threads, inspect diffs and steer them from your phone or tablet.
+
+There is no AI model in this app, and Pill does not sell one. You bring the CLI agents, subscriptions and API keys you already use.
 
 What you can do:
 
-* Read and answer your agents' threads, and start new ones
-* Approve, decline or reply to what waits for you in one Inbox
-* Open the files and documents your agents make
-* Share text, links, pictures, PDFs and audio into a thread from other apps
-* See what is waiting and what is running from home screen widgets
+* Read and steer your agents' parallel threads, open the Terminal, and start new threads
+* Approve, decline or reply to Asks and read Notices in one Inbox
+* Open Deliverables (documents, spreadsheets, slides, PDFs, images and code) and project Wiki docs
+* Share text, links, photos, PDFs and audio into a project draft from other apps
+* See open Asks and running threads from home screen widgets
 * Dictate instead of typing, and lock the app with your fingerprint or face
+* Switch between English, Simplified Chinese and Traditional Chinese interfaces
 
-You need a hub of your own. Install pill-hub on Linux or macOS, then pair this app with it by scanning a code. The app connects to your hub directly, over your local network or VPN, or through the pill.link relay when you turn that on. The relay's code is open too, so you can run your own.
+You need a hub of your own. Install pill-hub on Mac or Linux (pill.dev), then pair this app by scanning a QR code or pasting a pairing link. The app connects directly over your local network or Tailscale/VPN, or through the open-source pill.link relay when you turn it on. You can also run your own relay.
 
 Private by design:
 
 * No in-app telemetry, analytics, ads, or account required
-* Your work stays on your hub, on hardware you choose
-* What you send through the relay is end-to-end encrypted. The hosted relay counts connections, never what is in them; leave it off, or run your own, and it counts nothing
+* Your projects, sessions, Wiki and encrypted Vault stay on hardware you control
+* Traffic through pill.link is end-to-end encrypted; the hosted relay counts connections, never what is in them
 
-This build has no Google services in it, so it has no push notifications: new messages arrive while Pill is open.
+This FOSS build has no Google services in it, so it has no push notifications: new messages and Asks arrive while Pill is open.
 
-Pill, including pill-hub, is under the MIT license.
+Pill, including pill-hub, is released under the MIT license. It is not affiliated with or endorsed by Anthropic, OpenAI or Anomaly Innovations. Claude is a trademark of Anthropic. Codex is a product of OpenAI. OpenCode is a product of Anomaly Innovations.
+
+Help: pill.dev/support
+Privacy: pill.dev/privacy

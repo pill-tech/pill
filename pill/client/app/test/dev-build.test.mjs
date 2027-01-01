@@ -2,8 +2,8 @@
 // `development` export conditions), whose checks throw where the production build stays quiet. A ref callback that
 // registers a cleanup (CLEANUP_IN_FORBIDDEN_SCOPE) or makes an effect (PRIMITIVE_IN_EFFECT_CALLBACK) halts the
 // whole app (REACTIVITY_HALTED) the moment its element is drawn. Started against a real hub, with every screen that
-// had such a ref opened (the composer and its field, a connection's When to use, an ask's draft being edited) and then
-// left, so each one's cleanup runs too.
+// had such a ref opened (the composer and its field, a connection's When to use, an ask's draft being edited, an ask's
+// context before and after the renderer of its words is here) and then left, so each one's cleanup runs too.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,7 +35,7 @@ function devBuild() {
   return out;
 }
 
-test("the development build starts, draws the composer, a connection's When to use and an ask's draft, and never halts", { timeout: 480_000 }, async (t) => {
+test("the development build starts, draws the composer, a connection's When to use, an ask's draft and an ask's context, and never halts", { timeout: 480_000 }, async (t) => {
   let dist;
   let app;
   try {
@@ -123,6 +123,43 @@ test("the development build starts, draws the composer, a connection's When to u
     assert.equal(words.join("").replace(/\s+/g, ""), ORIGINAL.replace(/\s+/g, ""), `the two fields hold the draft between them: ${J(words)}`);
     assert.ok(words.every((w) => w.trim().length > 0), `every field holds its words: ${J(words)}`);
     check("the draft");
+
+    step("an ask's context, drawn plain before the renderer of its words is here, and rendered once it is");
+    // The card gives its context as a condition (`text={shareTold() ? "" : contextOf(a())}`), a getter that makes a memo
+    // as it is read: read in the words' ref, or as they are painted, it halted the app with the context and the choices
+    // under it never drawn. The renderer's own chunk is held, so the words are drawn by both ways there are.
+    const TITLE = "Which day do we ship?";
+    const raised = cmd(app.hub, "ask.raise", { thread: made.output.row.id, title: TITLE, context: "The venue closes on **Friday**.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: [{ id: "thu", label: "Thursday", consequence: "A day to spare." }, { id: "fri", label: "Friday", consequence: "On the day." }], recommended: "thu" }] });
+    assert.notEqual(raised.ok, false, J(raised));
+    // Found by what it exports: the build shortens every other name.
+    const renderer = readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js") && /\bexport\s*\{[^}]*\bcreateDomRenderer\b/.test(readFileSync(join(dist, "assets", f), "utf8")));
+    assert.equal(renderer.length, 1, `the words' renderer is a chunk of its own: ${J(renderer)}`);
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(made.output.row.id)} } })`);
+    const held = [];
+    let holding = true;
+    const release = (requestId) => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+    app.on("Fetch.requestPaused", ({ requestId }) => (holding ? void held.push(requestId) : void release(requestId)));
+    await app.send("Network.enable");
+    await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: `*/assets/${renderer[0]}*` }] });
+    await app.run(`(window.__before = true)`);
+    await app.send("Page.reload");
+    const shown = `[...document.querySelectorAll('.main article.ask, .th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${J(TITLE)})`;
+    const lead = `${shown}?.querySelector('.alead .pz-w')`;
+    const drawn = async (what, expression) =>
+      app.until(expression, 20_000).catch(async (e) => {
+        const at = await app.run(`({ hash: location.hash, card: ${shown}?.textContent ?? null, lead: ${lead}?.outerHTML ?? null })`).catch((x) => String(x));
+        throw new Error(`${what}: ${e.message}\n${J(at)}\n${J(app.said.filter((s) => s.level === "error" || HALTS.test(s.text)).slice(0, 6).map((s) => String(s.text).slice(0, 400)), null, 1)}`);
+      });
+    const choices = `['Thursday', 'Friday'].every((w) => (${shown}?.textContent ?? '').includes(w))`;
+    await drawn("the context, plain", `!window.__before && ${lead}?.classList.contains('plain') && ${lead}.textContent === 'The venue closes on **Friday**.' && ${choices}`);
+    assert.ok(held.length > 0, "the renderer was held");
+    check("an ask's context, plain");
+    holding = false;
+    await Promise.all(held.map(release));
+    await drawn("the context, rendered", `!!${lead} && !${lead}.classList.contains('plain') && ${lead}.querySelector('strong, [data-markdown="strong"]')?.textContent === 'Friday' && ${lead}.textContent.trim() === 'The venue closes on Friday.' && ${choices}`);
+    check("an ask's context, rendered");
+    await app.send("Fetch.disable");
 
     step("each screen left (their cleanups run), and the app still answers");
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);

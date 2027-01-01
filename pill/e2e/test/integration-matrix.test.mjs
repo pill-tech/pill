@@ -3,17 +3,18 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
 import { DEV_CLIS, TRACKS, VDIRSYNCER, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
-import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
+import { HUB_GAVE_UP, builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, UV_VERSION_TIMEOUT_MS, versionProbe, versionTimeoutOf } from "../lib/integration-matrix/probes.mjs";
+import { diskCheck, diskLine } from "../lib/integration-matrix/disk.mjs";
 import { gateBreaches, noteLine, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
 import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
 import { CELLS, CUTS, INSPECT, OFFER_SLOW_MS, addFaults, closeAndCheck, errorPass, manifests, markdown, namedBy, offerDrawn, offerLost, offerTimed, owedOn, sticksOut, sweepOne } from "../integration-connect-ui-matrix.mjs";
-import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
+import { INSTALL_TIMEOUT_S, LARGE_INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, installTimeoutOf, main, parseArgs, tryOne } from "../integration-connect-matrix.mjs";
 import { saidAt } from "../../client/app/test/product-features.mjs";
 
 const keyed = describe("ex", { id: "dev.pill.ex", name: "Ex", install: { strategy: "github_release", download_urls: { linux_x86_64: "u" }, sha256: { linux_x86_64: "s" } }, runtime: { mode: "cli", command: "ex", os_support: ["linux", "macos"] }, auth: { flow: "api_key_guided", secrets: [{ name: "api_key", env: "EX_KEY", pattern: "^ex_[A-Za-z0-9]{20,}$" }], test_args: ["whoami"] } });
@@ -539,9 +540,119 @@ test("a synthetic secret that comes back verbatim is a P1 secret_echo", () => {
 
 test("Tier 1 timeouts: headroom for a full sweep under load, still bounded; --install-timeout still overrides", () => {
   assert.equal(parseArgs([]).installTimeout, INSTALL_TIMEOUT_S);
-  assert.ok(INSTALL_TIMEOUT_S >= 3 * 180 && INSTALL_TIMEOUT_S < 15 * 60, "over lean4's 180 s full-run install, under the node's own 15 min");
-  assert.ok(VERSION_TIMEOUT_MS >= 3 * 14_650 && VERSION_TIMEOUT_MS <= 60_000, "over mlflow's 14.65 s full-run --version, a hang still caught in a minute");
-  assert.equal(parseArgs(["--install-timeout", "90"]).installTimeout, 90);
+  assert.ok(INSTALL_TIMEOUT_S >= 3 * 180 && INSTALL_TIMEOUT_S < 15 * 60, "three times a 180 s install in a full run, under the node's own 15 min");
+  assert.ok(VERSION_TIMEOUT_MS >= 3 * 14_650 && VERSION_TIMEOUT_MS <= 60_000, "three times a 14.65 s --version in a full run, a hang still caught in a minute");
+  // Only what uv installed, whose first run compiles its Python, has longer.
+  assert.ok(UV_VERSION_TIMEOUT_MS >= 2 * 79_000 && UV_VERSION_TIMEOUT_MS <= 180_000, "over prowler's 79 s first run under load");
+  for (const m of loadCatalog(join(PILL_ROOT, "plugins", "integrations"))) assert.equal(versionTimeoutOf(m), m.strategy === "uv" ? UV_VERSION_TIMEOUT_MS : VERSION_TIMEOUT_MS, m.id);
+  const given = parseArgs(["--install-timeout", "90"]);
+  assert.deepEqual([given.installTimeout, given.largeInstallTimeout], [90, 90]);
+});
+
+test("a release past a machine's usual caps is waited for as long as the hub waits, no other install is", () => {
+  const cat = loadCatalog(join(PILL_ROOT, "plugins", "integrations"));
+  const large = cat.filter((m) => m.large_install);
+  assert.deepEqual(large.map((m) => m.id), ["lean4"], "another one is looked at here first");
+  const opts = parseArgs([]);
+  assert.equal(installTimeoutOf(large[0], opts), LARGE_INSTALL_TIMEOUT_S);
+  for (const m of cat.filter((m) => !m.large_install)) assert.equal(installTimeoutOf(m, opts), INSTALL_TIMEOUT_S, m.id);
+  assert.equal(installTimeoutOf(large[0], parseArgs(["--install-timeout", "90"])), 90);
+  // The hub's own wait for a machine's install (INSTALL_WAIT and ANSWER_GRACE), read from its source.
+  const said = (file, re) => re.exec(readFileSync(join(PILL_ROOT, "crates/hub/src", file), "utf8"));
+  const wait = Number(said("integrations/owner_setup.rs", /pub const INSTALL_WAIT: Duration = Duration::from_secs\((\d+) \* 60\);/)[1]) * 60;
+  const grace = Number(said("integrations.rs", /pub const ANSWER_GRACE: Duration = Duration::from_secs\((\d+)\);/)[1]);
+  assert.ok(LARGE_INSTALL_TIMEOUT_S > wait + grace && LARGE_INSTALL_TIMEOUT_S <= wait + grace + 60, `past the hub's ${wait + grace} s, by a minute at most`);
+  // Out of time, it is the same breach as any other's.
+  const late = verdict(large[0], { steps: { install: { ok: false, timedOut: true, ms: LARGE_INSTALL_TIMEOUT_S * 1000 } } });
+  assert.deepEqual(gateBreaches([{ id: "lean4", ...late }]).map((b) => b.kind), ["install_timeout"]);
+  // The hub out of time first, in its own words and as the CLI may wrap them, is the same kind; the note says who gave up.
+  assert.equal(said("files.rs", /pub const MACHINE_DID_NOT_ANSWER: &str = "([^"]+)";/)[1], HUB_GAVE_UP);
+  for (const error of [HUB_GAVE_UP, JSON.stringify({ failed: { error: HUB_GAVE_UP } })]) {
+    const gaveUp = gateBreaches([{ id: "lean4", ...verdict(large[0], { steps: { install: { ok: false, ms: (wait + grace) * 1000, error } } }) }]);
+    assert.deepEqual(gaveUp.map((b) => b.kind), ["install_timeout"]);
+    assert.match(gaveUp[0].note, new RegExp(`the hub gave up waiting for it after ${wait + grace} s: .*${HUB_GAVE_UP}`));
+  }
+  assert.equal(installRootCause("the machine went away"), "other", "gone is not out of time");
+});
+
+test("each manifest's own time limits are the ones its install and its version run get", async (t) => {
+  const tmp = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-limits-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cat = loadCatalog(join(PILL_ROOT, "plugins", "integrations"));
+  const limits = async (id, argv = []) => {
+    const got = {};
+    const ctx = {
+      call: async (name, _args, timeoutS) => {
+        if (name === "integration.install") got.install = timeoutS;
+        return { ok: true, ms: 1, out: { ok: true, installed: true }, json: { output: { row: { id: "prf_1" } } } };
+      },
+      hub: { bins: { dir: tmp }, get: async () => ({ ok: true, result: [{ row: { id: "prf_1", auth_state: "unknown" } }] }) },
+      node: { id: "nod_1", env: {} },
+      sandbox: { tmp, nodeData: tmp },
+      opts: parseArgs(argv),
+      probe: async ({ program, timeoutMs }) => {
+        Object.assign(got, { program, version: timeoutMs });
+        return { found: true, ok: true, cause: "ok" };
+      },
+    };
+    await tryOne(ctx, cat.find((m) => m.id === id));
+    return got;
+  };
+  assert.deepEqual(await limits("lean4"), { install: LARGE_INSTALL_TIMEOUT_S, program: "lean", version: VERSION_TIMEOUT_MS });
+  assert.deepEqual(await limits("prowler"), { install: INSTALL_TIMEOUT_S, program: "prowler", version: UV_VERSION_TIMEOUT_MS });
+  assert.deepEqual(await limits("github"), { install: INSTALL_TIMEOUT_S, program: "gh", version: VERSION_TIMEOUT_MS });
+  assert.equal((await limits("lean4", ["--install-timeout", "90"])).install, 90);
+});
+
+test("the disk is timed as a run starts: its speed, a stall cut off in time, a fault that fails nothing", async (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-disk-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ok = await diskCheck(dir, { mib: 2, budgetMs: 60_000 });
+  assert.deepEqual([ok.mib, ok.of, ok.stalled, ok.error], [2, 2, undefined, undefined]);
+  assert.match(diskLine(ok), /^disk at start: 2 MiB written and synced in \d+ ms \(\d+ MiB\/s, slowest sync \d+ ms\)$/);
+  assert.deepEqual(readdirSync(dir), [], "nothing left behind");
+  // One MiB synced, then a sync that never ends.
+  let syncs = 0;
+  const stuck = async () => ({ appendFile: async () => {}, sync: () => (syncs++ ? new Promise(() => {}) : Promise.resolve()), close: async () => {} });
+  const stalled = await diskCheck(dir, { mib: 4, budgetMs: 50, openFile: stuck });
+  assert.deepEqual([stalled.mib, stalled.of, stalled.stalled], [1, 4, true]);
+  assert.match(diskLine(stalled), /STALLED, 1 of 4 MiB .* suspect this machine before a plugin/);
+  const none = await diskCheck(join(dir, "gone"));
+  assert.match(diskLine(none), /could not be checked: ENOENT/);
+  const md = renderMarkdown({ results: [], environment: { disk: stalled }, totals: { by_status: {}, by_severity: {} }, os: "linux", tier: "1", run_id: "r", started_at: "t", ms: 0, concurrency: 1 });
+  assert.match(md, /\| Disk \| disk at start: STALLED/);
+});
+
+test("a run says its disk's speed before its hub starts, so a run that gets no further has said it", async (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-start-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const bin of ["pill-hub", "pill-node", ...builtInHelpers()]) writeFileSync(join(dir, bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const lines = [];
+  t.mock.method(console, "error", (line) => lines.push(String(line)));
+  await assert.rejects(main(["--only", "github", "--bin-dir", dir]));
+  assert.ok(lines.some((l) => l.startsWith("[matrix] disk at start: ")), lines.join("\n"));
+});
+
+test("prowler is never asked its --version, which goes online; a prowler that hangs is still an exec_hang", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-prowler-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, "integrations", "bin");
+  const log = join(root, "asked");
+  mkdirSync(bin, { recursive: true });
+  const put = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\necho "$*" >>"${log}"\n${body}\n`, { mode: 0o755 });
+  const probe = (program, timeoutMs) => versionProbe({ program, nodeData: root, more: [], env: { PATH: process.env.PATH }, home: root, timeoutMs });
+  put("prowler", 'echo "usage: prowler"');
+  const ok = await probe("prowler");
+  assert.deepEqual([ok.ok, ok.args], [true, ["--help"]]);
+  put("other", 'echo "other 1.0"');
+  assert.deepEqual((await probe("other")).args, ["--version"]);
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["--help", "--version"]);
+  put("prowler", 'echo "usage: prowler"; exec sleep 30');
+  const hung = await probe("prowler", 300);
+  assert.equal(hung.cause, "hang");
+  const m = loadCatalog(join(PILL_ROOT, "plugins", "integrations")).find((m) => m.id === "prowler");
+  assert.equal(m.program, "prowler");
+  assert.deepEqual(gateBreaches([{ id: "prowler", ...verdict(m, { steps: { install: { ok: true }, version: hung } }) }]).map((b) => b.kind), ["exec_hang"]);
 });
 
 test("Telegram is tried as a hub offers it: its sign-in in the app where the hub has it, else a pasted session", () => {

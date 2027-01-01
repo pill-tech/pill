@@ -91,6 +91,13 @@ const FAILED_CLAIMS_LABEL: &str = "Failed claims, longest failed first (resume, 
 const STUCK_LABEL: &str = "Stuck (unblock or escalate)";
 const NEEDS_RECOVERY_LABEL: &str = "Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)";
 const STALLED_LABEL: &str = "Stalled or warm claims, oldest idle first";
+/// How a digest's line of the claims a long job holds starts ([`job_held`]).
+pub const JOB_HELD_LABEL: &str = "Claims a job has held 4h+ (check it with `job_output`; `job_stop` a wedged one)";
+/// How long a job queued or running may hold a claim before a check-in is
+/// told ([`job_held`]).
+pub const JOB_HELD_AFTER_MS: Millis = 4 * 60 * 60 * 1000;
+/// The most claims held by a long job a digest names.
+const JOB_HELD_MOST: usize = 10;
 const ASKS_FOR_HIVE_LABEL: &str = "Asks for Hive (first)";
 const DUE_LABEL: &str = "Due";
 const FAILED_ROUTINES_LABEL: &str = "Failed routines";
@@ -352,6 +359,25 @@ impl StalledClaim {
             sweep_eligible: false,
         }
     }
+}
+
+/// A claim whose thread is at rest while a job it started, or whose end
+/// wakes it, has been queued or running for [`JOB_HELD_AFTER_MS`] or more
+/// of it. Such a job keeps the claim out of the stalled ones, the idle
+/// sweep and a reclaim (`check_in_ops::ActiveWork`), and renews its lease
+/// where its end wakes the thread, so one that never ends (a dev server, a
+/// wedged build) would hold it for good unseen.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct JobHeldClaim {
+    pub item: ItemId,
+    pub title: String,
+    pub role: Option<String>,
+    pub thread: ThreadId,
+    pub job: JobId,
+    /// Queued or running.
+    pub job_state: JobState,
+    /// How long the job has held the claim: since the later of the two.
+    pub held_ms: Millis,
 }
 
 /// An open item said to be stuck.
@@ -754,6 +780,13 @@ pub struct CheckInDigest {
     pub stalled_count: usize,
     /// The stalled claims whose thread's last turn failed.
     pub failed_count: usize,
+    /// Claims a job queued or running has held for [`JOB_HELD_AFTER_MS`] or
+    /// more ([`job_held`]), longest held first (at most [`JOB_HELD_MOST`]):
+    /// left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub job_held: Vec<JobHeldClaim>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub job_held_count: usize,
     pub stuck: Vec<StuckItem>,
     pub stuck_count: usize,
     pub needs_recovery: Vec<RecoveryItem>,
@@ -1661,6 +1694,66 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
             }
         })
     });
+    Ok(out)
+}
+
+/// The jobs queued or running since a time (bound to `?`) or before, found
+/// through the job index on [`crate::schema::JOB_ACTIVE`] among the live
+/// jobs alone. `+` keeps the time off the index on a job's thread and time
+/// (`schema::JOB_THREAD_AT`): with statistics, SQLite would else skip
+/// through that one, over every job there ever was.
+pub(crate) fn long_jobs_sql() -> String {
+    format!("({}) = 1 AND +json_extract(body, '$.at') <= ?", crate::schema::JOB_ACTIVE)
+}
+
+/// The project's claims a long job holds ([`JobHeldClaim`]): one entry for
+/// each such job of a claim's thread, longest held first. Read from the live
+/// jobs that old alone, most often none, then the claims of the threads they
+/// name.
+///
+/// Only a claim the project's check-in governs, on an item the digest sees
+/// ([`AskSight::governed_claim_thread`], [`BehindSight::sees`]), and only a
+/// job whose own thread it sees too: one across a sealed wall is never named
+/// nor hinted at. A thread at work otherwise (its turn running, or waiting
+/// for room) is moving; one a job does not keep at work (parked, archived)
+/// is among the stalled claims.
+fn job_held(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<JobHeldClaim>> {
+    use crate::check_in_ops::ActiveWork;
+    let mut out = Vec::new();
+    let mut roles: HashMap<RoleId, Option<String>> = HashMap::new();
+    let since = ctx.now.saturating_sub(JOB_HELD_AFTER_MS);
+    for job in ctx::list_readable::<Job>(ctx.conn, &long_jobs_sql(), &[Sql::Integer(since)])? {
+        if !seen.thread_seen(ctx, &job.thread)? {
+            continue;
+        }
+        let other = job.notify_thread.as_ref().filter(|thread| **thread != job.thread);
+        for claimer in std::iter::once(&job.thread).chain(other) {
+            for item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(claimer.to_string())])? {
+                let Some(claim) = item.claim.as_ref().filter(|_| item.project.as_ref() == Some(project)) else { continue };
+                let from = claimed_at(ctx, claim)?.map_or(job.at, |at| at.max(job.at));
+                if from > since || !behind_seen.sees(ctx, &item)? {
+                    continue;
+                }
+                let Some(thread) = seen.governed_claim_thread(ctx, &item, claimer)? else { continue };
+                if !matches!(crate::check_in_ops::thread_active_work(ctx, &thread)?, Some(ActiveWork::LiveJob | ActiveWork::HoldsWork)) {
+                    continue;
+                }
+                out.push(JobHeldClaim {
+                    title: cut(&item.title, TITLE_CHARS),
+                    role: match &thread.role {
+                        Some(role) => role_name(ctx, &mut roles, role)?,
+                        None => None,
+                    },
+                    item: item.id,
+                    thread: thread.id,
+                    job: job.id.clone(),
+                    job_state: job.state,
+                    held_ms: ctx.now.saturating_sub(from),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.held_ms.cmp(&a.held_ms).then_with(|| a.item.cmp(&b.item)).then_with(|| a.job.cmp(&b.job)));
     Ok(out)
 }
 
@@ -3407,15 +3500,19 @@ fn paged_ready(
 // it, worked out by the same functions under the same sight, and none of
 // the rest read. Each is bounded by the digest's own caps.
 
-/// The stalled claims and stuck items, as [`CheckInDigest`]'s fields of the
-/// same names say them.
+/// The stalled claims, those a long job holds and the stuck items, as
+/// [`CheckInDigest`]'s fields of the same names say them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StalledSection {
     pub stalled_count: usize,
     pub failed_count: usize,
     pub stuck_count: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub job_held_count: usize,
     pub nudge_after_ms: Millis,
     pub stalled: Vec<StalledClaim>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub job_held: Vec<JobHeldClaim>,
     pub stuck: Vec<StuckItem>,
 }
 
@@ -3454,18 +3551,22 @@ pub(crate) fn needs_recovery_alone(ctx: &Ctx, project: &Project, caller: Option<
     needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)
 }
 
-/// The digest's stalled claims and stuck items alone. `why`: why a claim's
-/// thread failed, as the caller is told it ([`WhyTold`]).
+/// The digest's stalled claims, those a long job holds and stuck items alone.
+/// `why`: why a claim's thread failed, as the caller is told it
+/// ([`WhyTold`]).
 pub(crate) fn stalled_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>, why: Option<WhyTold<'_>>) -> R<StalledSection> {
     let id = &project.id;
     let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
     let stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen, why)?;
     let stalled_count = stalled.len();
     let (stalled, failed_count) = kept_stalled(stalled);
+    let job_held = job_held(ctx, id, &mut seen, &mut behind_seen)?;
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     Ok(StalledSection {
         stalled_count,
         failed_count,
+        job_held_count: job_held.len(),
+        job_held: job_held.into_iter().take(JOB_HELD_MOST).collect(),
         stuck_count: stuck.len(),
         nudge_after_ms: crate::check_in_ops::stalled_after(&project.check_in_policy),
         stalled,
@@ -3547,6 +3648,8 @@ fn digest_inner(
     let nudge_after_ms = crate::check_in_ops::stalled_after(policy);
     let (stalled_governed, stalled_longest) = stalled_governed(&stalled, nudge_after_ms);
     let (stalled, failed_count) = kept_stalled(stalled);
+    let job_held = job_held(ctx, id, &mut seen, &mut behind_seen)?;
+    laps.end("job_held");
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
     laps.end("recovery");
@@ -3635,6 +3738,8 @@ fn digest_inner(
         stalled_count,
         failed_count,
         stalled,
+        job_held_count: job_held.len(),
+        job_held: job_held.into_iter().take(JOB_HELD_MOST).collect(),
         stuck_count: stuck.len(),
         stuck: stuck.into_iter().take(STUCK_MOST).collect(),
         needs_recovery_count,
@@ -4709,6 +4814,7 @@ const PROTECTED_LAST: &[&str] = &[
     STUCK_LABEL,
     NEEDS_RECOVERY_LABEL,
     STALLED_LABEL,
+    JOB_HELD_LABEL,
     ASKS_FOR_HIVE_LABEL,
     ASKS_TO_REFRESH_LABEL,
     UNASKED_ON_MEMBER_LABEL,
@@ -4955,6 +5061,26 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             })
             .collect();
         lines.push(Line::of(STALLED_LABEL, stalled, digest.stalled_count - digest.failed_count));
+    }
+    // Said only when a job has held one that long: 0 B otherwise.
+    if digest.job_held_count > 0 {
+        let held = digest
+            .job_held
+            .iter()
+            .map(|h| {
+                format!(
+                    "{} `{}` ({}, `{}`, held {} by job `{}`, {})",
+                    h.title,
+                    h.item,
+                    h.role.as_deref().unwrap_or("no role"),
+                    h.thread,
+                    span(h.held_ms),
+                    h.job,
+                    if h.job_state == JobState::Queued { "queued" } else { "running" }
+                )
+            })
+            .collect();
+        lines.push(Line::of(JOB_HELD_LABEL, held, digest.job_held_count));
     }
     if digest.asks_for_hive_count > 0 {
         lines.push(Line::of(ASKS_FOR_HIVE_LABEL, ask_entries(&digest.asks_for_hive), digest.asks_for_hive_count));
@@ -6301,7 +6427,7 @@ mod tests {
     #[test]
     fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
         use super::{fit_lines_keeping, Line, PROTECTED_LAST};
-        assert_eq!(PROTECTED_LAST.len(), 13);
+        assert_eq!(PROTECTED_LAST.len(), 14);
         let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
         let lines = || {
             let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));

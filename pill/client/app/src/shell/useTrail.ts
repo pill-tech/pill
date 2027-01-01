@@ -9,7 +9,7 @@
 
 import { createEffect, createMemo, untrack, type Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
-import { firstPlace, hashOf, phone, type Place, type Under } from "../route";
+import { firstPlace, hashOf, phone, withoutPanel, type Place, type Under } from "../route";
 import { link, the, threadsAbove, useRows } from "../sync";
 import { threadOrFetched } from "../paging";
 import { indexThread, lineageUp } from "../thread/lineage";
@@ -46,11 +46,11 @@ export interface Trail {
 /** The screen shown, as a trail names it. */
 const shownScreenOf = (): Place => screenOf(shownPlace());
 
-/** Off a phone `/lineage` opens a panel beside its thread, and Compare is a way to see a file: neither is a screen of its own. */
+/** Off a phone `/lineage` opens a panel beside its thread, `/customize` one beside its View, and Compare is a way to see a file: none is a screen of its own. */
 function screenOf(p: Place): Place {
   const c = p.screen;
   if (c.kind === "thread" && c.lineage && !phone()) return { project: p.project, screen: { kind: "thread", id: c.id, ...(c.run ? { run: c.run } : {}) } };
-  return p;
+  return withoutPanel(p);
 }
 
 const crumbKey = (c: Crumb): string => [c.key, c.label, c.pending, c.icon.kind === "project" ? `p ${c.icon.id}` : c.icon.i].join("\u0000");

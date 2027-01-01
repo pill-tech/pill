@@ -1183,6 +1183,71 @@ mod real_git {
         hold_within(Path::new("git"), &own, &own, &["fetch", "-q"]).unwrap();
     }
 
+    /// Nor is one with a linked worktree whose submodule was cloned from a folder
+    /// of this machine: that one's objects, in `worktrees/<name>/modules`, are
+    /// another's files too. A file git may write there is as ever, and any other
+    /// folder of that name.
+    #[test]
+    fn a_worktree_whose_submodule_shares_its_objects_files_is_not_refused() {
+        let dir = Dir::new();
+        let (from, own, tree) = (repo(&dir.0, "from"), repo(&dir.0, "own"), dir.0.join("tree"));
+        let submodule = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+        good(&own, &[&submodule[..], &["add", from.to_str().unwrap(), "x"]].concat());
+        good(&own, &["commit", "-q", "-m", "x"]);
+        good(&own, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        good(&tree, &[&submodule[..], &["update", "--init"]].concat());
+        let modules = own.join(".git/worktrees/tree/modules");
+        let blob = good(&from, &["rev-parse", "HEAD:f"]);
+        let object = Path::new("objects").join(&blob.trim()[..2]).join(&blob.trim()[2..]);
+        // (git links them where the disk lets it: one is, whatever it does.)
+        let _ = std::fs::remove_file(modules.join("x").join(&object));
+        std::fs::create_dir_all(modules.join("x").join(&object).parent().unwrap()).unwrap();
+        std::fs::hard_link(from.join(".git").join(&object), modules.join("x").join(&object)).unwrap();
+        let fetch = |at: &Path| hold_within(Path::new("git"), at, at, &["fetch", "-q"]).map(drop);
+        for at in [&own, &tree, &tree.join("x")] {
+            assert_eq!(fetch(at), Ok(()), "{}", at.display());
+        }
+        // What leads out of it is refused there all the same.
+        symlink("/", modules.join("x/refs/out")).unwrap();
+        assert!(fetch(&own).unwrap_err().contains("leads out of"));
+        std::fs::remove_file(modules.join("x/refs/out")).unwrap();
+        for name in ["worktrees/tree/FETCH_HEAD", "worktrees/tree/logs/modules/HEAD", "refs/x/modules/main", "worktrees/modules/HEAD"] {
+            let at = own.join(".git").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::hard_link(from.join("f"), &at).unwrap();
+            let why = fetch(&own).unwrap_err();
+            assert!(why.contains(SHARED) && why.contains(name), "{name}: {why}");
+            std::fs::remove_file(&at).unwrap();
+        }
+    }
+
+    /// How many names a file has is told, or the repository is refused: only of
+    /// one that is gone is it no matter.
+    #[test]
+    fn a_file_whose_names_cannot_be_counted_is_refused() {
+        let at = Path::new("/own/.git/FETCH_HEAD");
+        let of = |e: i32| is_shared(at, Err(std::io::Error::from_raw_os_error(e)));
+        assert!(matches!(is_shared(at, Ok(1)), Ok(false)) && matches!(is_shared(at, Ok(2)), Ok(true)));
+        assert!(matches!(of(libc::ENOENT), Ok(false)), "gone by then");
+        for e in [libc::EACCES, libc::EIO, libc::ELOOP, libc::ENOTDIR, libc::ESTALE] {
+            assert!(matches!(of(e), Err(Unlooked::Refused(why)) if why.starts_with("/own/.git/FETCH_HEAD: ")), "{e}");
+        }
+
+        // A folder that may be listed, and nothing in it asked.
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let shut = own.join(".git/logs");
+        let kept = || hold_within(Path::new("git"), &own, &own, &["rev-parse", "HEAD"]).map(drop);
+        std::fs::write(shut.join("some"), "").unwrap();
+        assert_eq!(kept(), Ok(()));
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let open = shut.join("some").symlink_metadata().is_ok();
+        let why = kept();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // (A superuser may ask all the same.)
+        assert_eq!(why.is_ok(), open, "{why:?}");
+    }
+
     /// On a disk that ignores case git opens `REFS` as `refs`: a folder of any
     /// name is looked through, on any disk.
     #[test]
@@ -2507,7 +2572,7 @@ mod real_git {
         good(&own, &["init", "-q", "sub"]);
         std::fs::write(own.join("sub/.git/config"), "[core]\n\trepositoryformatversion = 7\n").unwrap();
         let confined = Confined::open(&resolved(Path::new("git")), &own, Asks::Nothing, None, None, "diff").unwrap().unwrap();
-        assert!(confined.nested(&Looks::Tracked, &[]).is_ok(), "there are none");
+        assert!(confined.nested(&Looks::Tracked, &By { env: &[], kept: None }).is_ok(), "there are none");
         let git_dir = own.join(".git");
         std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
         let untold = git_dir.join("modules").symlink_metadata().is_err_and(|e| !is_gone(&e));
@@ -3196,11 +3261,116 @@ mod real_git {
             assert_eq!(paths(held.reads()), [vec![within.clone(), ours.clone()], more].concat());
             assert_eq!(paths(held.writes()), [ours]);
         }
-        assert!(hold_within(git, &own, &own, &head).unwrap().reads().is_none(), "asked by its caller alone");
+        assert!(hold(git, &own, &head).unwrap().reads().is_none(), "asked by its caller alone");
         symlink(&out, own.join("link")).unwrap();
         assert!(hold_reading(git, &own, &own.join("link"), &head).is_err_and(|why| why.contains(REFUSED)));
         for args in [&["init", "--quiet"][..], &["clone", "--quiet", "--", "x", "y"]] {
             assert!(hold_reading(git, &own, &own.join("part"), args).is_err_and(|why| why.contains("only reads")), "{args:?}");
+        }
+    }
+
+    /// So is one that writes there: in the same folders, and what it is given of
+    /// the member's own config. One in no repository reads in its folder alone,
+    /// and an `init`, which is run in a folder of ours, is told none.
+    #[test]
+    fn a_run_kept_to_a_folder_is_told_where_it_may_read() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (repo(tmp, "own"), repo(tmp, "out"));
+        std::fs::create_dir(own.join("part")).unwrap();
+        std::fs::create_dir(tmp.join("void")).unwrap();
+        good(&out, &["worktree", "add", "-q", "--detach", tmp.join("tree").to_str().unwrap()]);
+        let git = as_the_member_has_it(tmp, "[filter \"mine\"]\n\tclean = cat\n[http]\n\tproxy = SECRET\n", ":");
+        let paths = |held: &Held| held.reads().unwrap().iter().map(|folder| folder.path().to_path_buf()).collect::<Vec<_>>();
+        let value = |held: &Held, var: &str| held.env.iter().rev().find(|(name, _)| *name == var).unwrap().1.clone();
+        for (within, more) in [(own.clone(), vec![]), (own.join("part"), vec![own.join(".git"), own.clone()]), (tmp.join("tree"), vec![out.join(".git"), out.join(".git/worktrees/tree")])] {
+            for (args, told) in [(&["rev-parse", "HEAD"][..], false), (&["fetch", "--quiet"], true), (&["status"], true), (&["worktree", "add", "--detach", "../made"], true)] {
+                let held = hold_within(&git, &within, &within, args).unwrap();
+                let ours = held.confined.as_ref().unwrap().outer.0.clone();
+                assert_eq!(paths(&held), [vec![within.clone(), ours.clone()], more.clone()].concat(), "{args:?}");
+                assert_eq!(value(&held, "GIT_CONFIG_GLOBAL"), Some(ours.join(".gitconfig").into()), "{args:?}");
+                assert_eq!((value(&held, "GIT_CONFIG_NOSYSTEM"), value(&held, "GIT_CONFIG_SYSTEM")), (Some("1".into()), None), "{args:?}");
+                let text = std::fs::read_to_string(ours.join(".gitconfig")).unwrap();
+                assert_eq!((text.contains("[filter \"mine\"]"), text.contains("SECRET")), (told, false), "{args:?}: {text}");
+            }
+        }
+        let held = hold_within(&git, &tmp.join("void"), &tmp.join("void"), &["status"]).unwrap();
+        assert_eq!(paths(&held), [tmp.join("void")]);
+        assert_eq!(value(&held, "GIT_CONFIG_GLOBAL"), Some("/dev/null".into()));
+        let held = hold_within(&git, &tmp.join("void"), &tmp.join("void"), &["init", "--quiet"]).unwrap();
+        assert!(held.reads().is_none() && paths_written(&held).iter().all(|at| !at.starts_with(tmp.join("void"))));
+    }
+
+    fn paths_written(held: &Held) -> Vec<PathBuf> {
+        held.writes().unwrap().iter().map(|folder| folder.path().to_path_buf()).collect()
+    }
+
+    /// The folders a run is told are those that were looked through, though
+    /// others are in their place by the time it is: here as git lists the files.
+    #[test]
+    fn a_run_is_told_the_folders_that_were_looked_through() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, main) = (tmp.join("own"), repo(tmp, "main"));
+        std::fs::create_dir(&own).unwrap();
+        let at = own.join("tree");
+        for name in ["own/tree", "other"] {
+            good(&main, &["worktree", "add", "-q", "--detach", tmp.join(name).to_str().unwrap()]);
+        }
+        let id = |path: &Path| Folder::open(path).unwrap().id();
+        let (tree, admin) = (id(&at), id(&main.join(".git/worktrees/tree")));
+        // A copy of each, as it is.
+        let log = tmp.join("swapped");
+        let swap = format!("[ -e '{1}' ] || {{ : > '{1}'; for at in '{2}' '{0}/.git/worktrees/tree'; do cp -Rp \"$at\" \"$at-copy\" && mv \"$at\" \"$at-aside\" && mv \"$at-copy\" \"$at\"; done; }}", main.display(), log.display(), at.display());
+        let git = tmp.join("git");
+        super::super::testing::write_program(&git, &format!("case \" $* \" in *\" ls-files \"*) {swap} ;; esac\nexec git \"$@\""));
+        let held = hold_within(&git, &own, &at, &["checkout", "--quiet", "--detach", "HEAD", "--"]).unwrap();
+        assert!(log.exists() && id(&at) != tree && id(&main.join(".git/worktrees/tree")) != admin, "others are there by now");
+        let ids = |folders: Option<&[Folder]>| folders.unwrap().iter().map(Folder::id).collect::<Vec<_>>();
+        assert_eq!(ids(held.writes())[1..], [admin, tree]);
+        assert!(ids(held.reads()).contains(&admin), "{:?}", held.reads());
+    }
+
+    /// Each git run to look for other repositories is started as the caller has
+    /// the system keep it, in the folders of the run itself, and writes in ours
+    /// alone. Where the caller cannot, none is started.
+    #[test]
+    fn every_look_for_other_repositories_is_kept_as_its_caller_says() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        good(&own, &["remote", "add", "origin", "https://example.com/a.git"]);
+        good(&own, &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+        let (git, log) = (dir.0.join("git"), dir.0.join("log"));
+        super::super::testing::write_program(&git, &format!("echo \"${{KEPT-not}} $*\" >> '{}'\nexec git \"$@\"", log.display()));
+        let kept_in = std::cell::RefCell::new(Vec::new());
+        let paths = |folders: &[&Folder]| folders.iter().map(|folder| folder.path().to_path_buf()).collect::<Vec<_>>();
+        let wall = |bin: &Path, reads: &[&Folder], writes: &[&Folder]| {
+            kept_in.borrow_mut().push((paths(reads), paths(writes)));
+            let mut command = Command::new(bin);
+            command.env("KEPT", "kept");
+            Ok(command)
+        };
+        let not = |_: &Path, _: &[&Folder], _: &[&Folder]| Err::<Command, _>("no such wall".to_owned());
+        for (args, reading, asked) in [(&["checkout", "--quiet", "feat", "--"][..], false, &["ls-files", "rev-parse", "ls-tree", "config --null --get-regexp"][..]), (&["status"], false, &["ls-files"]), (&["status"], true, &["ls-files"])] {
+            let hold = |wall: &Wall<'_>| if reading { hold_reading_walled(&git, &own, &own, args, wall) } else { hold_within_walled(&git, &own, &own, args, wall) };
+            std::fs::write(&log, "").unwrap();
+            kept_in.borrow_mut().clear();
+            let held = hold(&wall).unwrap();
+            let said = std::fs::read_to_string(&log).unwrap();
+            for name in asked {
+                assert!(said.lines().any(|line| line.starts_with(&format!("kept {name}"))), "{args:?}, {name}: {said}");
+            }
+            // (The settings alone are read by one that is not: from what it is
+            // given, or in no repository's folder of its own choice.)
+            assert!(said.lines().filter(|line| line.starts_with("not ")).all(|line| ["not config --file", "not config --includes"].iter().any(|other| line.starts_with(other))), "{args:?}: {said}");
+            let ours = held.confined.as_ref().unwrap().outer.0.clone();
+            assert_eq!(kept_in.borrow().len(), said.lines().filter(|line| line.starts_with("kept ")).count());
+            assert!(kept_in.borrow().iter().all(|(reads, writes)| *reads == paths(&held.reads().unwrap().iter().collect::<Vec<_>>()) && *writes == [ours.clone()]), "{:?}", kept_in.borrow());
+
+            std::fs::write(&log, "").unwrap();
+            let why = hold(&not).map(drop).unwrap_err();
+            assert!(why.contains("no such wall"), "{why}");
+            assert!(!std::fs::read_to_string(&log).unwrap().contains("ls-files"), "none is started");
         }
     }
 
@@ -3509,6 +3679,15 @@ mod real_git {
         let by_folder = format!("[includeIf \"gitdir:{}/\"]\n\tpath = here\n", own.display());
         let read = told_of(&as_the_member_has_it(tmp, &by_folder, ":"), tmp, &held).unwrap();
         assert_eq!(setting(&read, "told.here"), Some("yes"));
+
+        // Nor is what is told of another folder, put there as git goes to it.
+        std::fs::write(tmp.join("there"), "[told]\n\tthere = yes\n").unwrap();
+        let by_other = format!("[includeIf \"gitdir:{}/\"]\n\tpath = there\n", out.display());
+        let read = told_of(&as_the_member_has_it(tmp, &by_other, &swap), tmp, &held).unwrap();
+        assert!(own.is_symlink(), "it was swapped");
+        assert_eq!(setting(&read, "told.there"), None);
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(tmp.join("own-aside"), &own).unwrap();
 
         // An old `HEAD`, a link: on no branch that is told.
         std::fs::remove_file(own.join(".git/HEAD")).unwrap();

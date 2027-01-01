@@ -1276,6 +1276,39 @@ pub enum Wanted {
     DictationAbort {
         id: String,
     },
+    /// How read aloud stands on the hub: the settings, each local model as
+    /// the hub has it now, the presets. Answered by
+    /// [`FeedFrame::TtsStatus`]; an older hub answers `failed`
+    /// ([`Wanted::Unknown`]).
+    TtsStatus,
+    /// Speak `text` (at most [`crate::tts::TTS_TEXT_MOST`] bytes) with the
+    /// hub's local model or cloud provider, as the `tts` row says. `voice`
+    /// and `rate` ([`crate::tts::TTS_RATE_LEAST`] to
+    /// [`crate::tts::TTS_RATE_MOST`]) replace the row's for this once.
+    /// `session_id` is the client's ([`crate::tts::session_id_ok`]), kept
+    /// for this connection alone: another connection never reaches it, and
+    /// a new session of the same connection ends the one before. Answered
+    /// by [`FeedFrame::TtsStarted`] (or [`FeedFrame::TtsError`]), then the
+    /// audio comes as [`FeedFrame::TtsChunk`]s to this connection only, and
+    /// [`FeedFrame::TtsEnd`] or [`FeedFrame::TtsError`] closes it. The text
+    /// is never kept nor logged.
+    TtsSpeak {
+        // `rate` is written first: a `get`'s fields go in one order for
+        // every `what` (`client/sync/src/frames.ts`), where `rate` comes
+        // before the fields only this one has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate: Option<f32>,
+        session_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+    },
+    /// A spoken session is called off at once: what the hub runs for it
+    /// stops, and no more of its audio is sent. One already ended or never
+    /// begun is no error. Answered by an empty [`FeedFrame::Got`].
+    TtsCancel {
+        session_id: String,
+    },
     /// A harness's own account on the member's machines (Muse Code), kept
     /// in its home inside each node's folder: how it stands on each paired
     /// machine (`status`, every machine unless one is named), or a
@@ -1681,6 +1714,18 @@ pub enum FeedFrame {
     DictationResult(DictationResultGot),
     /// How dictation stands, for [`Wanted::DictationStatus`].
     DictationStatus(DictationStatusGot),
+    /// How read aloud stands on the hub, for [`Wanted::TtsStatus`].
+    TtsStatus(TtsStatusGot),
+    /// A spoken session began, for [`Wanted::TtsSpeak`]: its audio follows.
+    TtsStarted(TtsStarted),
+    /// A piece of a spoken session's audio, to the connection that asked
+    /// alone, in `seq` order from 0. Kept nowhere.
+    TtsChunk(TtsChunk),
+    /// A spoken session's audio is all sent.
+    TtsEnd(TtsEnd),
+    /// A spoken session could not begin, or stopped: why, in words. Never
+    /// the text.
+    TtsError(TtsError),
     /// How a harness's own account stands on the member's machines, for
     /// [`Wanted::HarnessSignIn`].
     HarnessSignIn(HarnessSignInGot),
@@ -1775,6 +1820,52 @@ pub struct DictationResultGot {
 pub struct DictationStatusGot {
     pub req: u64,
     pub status: crate::dictation::DictationStatus,
+}
+
+/// How read aloud stands on the hub.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TtsStatusGot {
+    pub req: u64,
+    pub status: crate::tts::TtsStatus,
+}
+
+/// A spoken session began.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsStarted {
+    /// The [`Wanted::TtsSpeak`] it answers.
+    pub req: u64,
+    pub session_id: String,
+}
+
+/// A piece of a spoken session's audio: whole on its own (a WAV, or PCM
+/// as `mime_type` says), at most [`crate::tts::TTS_CHUNK_MOST`] bytes
+/// decoded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsChunk {
+    pub session_id: String,
+    /// From 0, with no gap.
+    pub seq: u32,
+    pub audio_base64: String,
+    /// `audio/wav`, `audio/pcm` (16-bit little-endian), or `audio/mpeg`.
+    pub mime_type: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+/// A spoken session's audio is all sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsEnd {
+    pub session_id: String,
+}
+
+/// A spoken session could not begin, or stopped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsError {
+    /// The [`Wanted::TtsSpeak`] it answers, when it never began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req: Option<u64>,
+    pub session_id: String,
+    pub error: String,
 }
 
 /// How a harness's own account stands on the member's machines, one row
@@ -3450,6 +3541,11 @@ mod tests {
             FeedFrame::UsageSettings(_) => "usage_settings",
             FeedFrame::DictationResult(_) => "dictation_result",
             FeedFrame::DictationStatus(_) => "dictation_status",
+            FeedFrame::TtsStatus(_) => "tts_status",
+            FeedFrame::TtsStarted(_) => "tts_started",
+            FeedFrame::TtsChunk(_) => "tts_chunk",
+            FeedFrame::TtsEnd(_) => "tts_end",
+            FeedFrame::TtsError(_) => "tts_error",
             FeedFrame::HarnessSignIn(_) => "harness_sign_in",
             FeedFrame::HarnessUpdates(_) => "harness_updates",
             FeedFrame::CuaPip(_) => "cua_pip",
@@ -3478,7 +3574,7 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 67] = [
+    const HUB_TAGS: [&str; 72] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
         "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "verification_required", "verification_cleared", "oauth_capture",
         "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "device_challenge", "device_key_kept", "read_got", "usage_dashboard",
@@ -3488,6 +3584,7 @@ mod tests {
         "integration_pip", "integration_session_frames", "integration_session_live_url",
         "secret_intake_reply",
         "terminal_opened", "terminal_listed", "terminal_subscribed", "terminal_status", "terminal_ack", "terminal_event", "terminal_clipboard",
+        "tts_status", "tts_started", "tts_chunk", "tts_end", "tts_error",
     ];
 
     /// A list counts a role's running threads as the hub does
@@ -3776,6 +3873,10 @@ mod tests {
             ("client-get-dictation_chunk", json!({"t": "get", "req": 27, "what": "dictation_chunk", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44", "seq": 0, "pcm_b64": "AAABAP//"})),
             ("client-get-dictation_end", json!({"t": "get", "req": 28, "what": "dictation_end", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44"})),
             ("client-get-dictation_abort", json!({"t": "get", "req": 29, "what": "dictation_abort", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44"})),
+            ("client-get-tts_status", json!({"t": "get", "req": 41, "what": "tts_status"})),
+            ("client-get-tts_speak", json!({"t": "get", "req": 42, "what": "tts_speak", "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77",
+                "text": "The venue is booked.", "voice": "af_heart", "rate": 1.25})),
+            ("client-get-tts_cancel", json!({"t": "get", "req": 43, "what": "tts_cancel", "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77"})),
             ("client-get-harness_sign_in", json!({"t": "get", "req": 23, "what": "harness_sign_in", "node": NOD, "harness": "muse", "action": "start"})),
             ("client-get-harness_updates", json!({"t": "get", "req": 24, "what": "harness_updates", "node": NOD, "harness": "codex", "action": "apply"})),
             ("client-get-integration_session_frames", json!({"t": "get", "req": 41, "what": "integration_session_frames", "session_id": "ise_01JD0000000000000000000001"})),
@@ -3944,6 +4045,22 @@ mod tests {
                     "recommended": false, "bytes": 59721011u64, "state": "downloading", "received": 1024u64, "error": "stopped", "installed_at": 1794873600000u64, "active": false}],
                 "presets": [{"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "wire_format": "chat_input_audio", "example": "google/gemini-2.5-flash"}],
                 "runners": {"whisper_ggml": "/usr/local/bin/whisper-cli"}, "ffmpeg": true, "streaming_pcm": true}})),
+            ("hub-tts_status", json!({"t": "tts_status", "req": 41, "status": {"configured": true,
+                "config": {"mode": "local", "local_model": "kokoro-82m", "local_voice": "af_heart", "provider": "openai", "base_url": "https://api.openai.com/v1",
+                    "wire_format": "openai_speech", "api_model": "gpt-4o-mini-tts", "api_voice": "alloy", "key_ref": "tts:openai"},
+                "key_present": true,
+                "catalog": [{"id": "kokoro-82m", "label": "Kokoro-82M", "languages": ["en-US", "en-GB", "zh"], "note": "Many voices", "runtime": "sherpa_onnx_tts",
+                    "license": "Apache-2.0", "license_note": "Lexicon pronunciation", "recommended": false, "bytes": 157000000u64, "default_voice": "af_heart",
+                    "voices": [{"id": "af_heart", "label": "Heart", "language": "en-US", "sid": 3}, {"id": "zoey", "label": "Zoey", "language": "en-US", "file": "voice-zoey.safetensors"}],
+                    "state": "downloading", "received": 1024u64, "error": "stopped", "installed_at": 1794873600000u64, "active": true, "total_bytes": 571000000u64,
+                    "runner": "downloading", "runner_error": "disk full"}],
+                "presets": [{"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "wire_format": "openai_speech", "example_model": "gpt-4o-mini-tts", "example_voice": "alloy"}],
+                "runners": {"sherpa_onnx_tts": "/var/lib/pill/tts/runners/sherpa_onnx_tts/bin/sherpa-onnx-offline-tts"}, "text_most": 32768}})),
+            ("hub-tts_started", json!({"t": "tts_started", "req": 42, "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77"})),
+            ("hub-tts_chunk", json!({"t": "tts_chunk", "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77", "seq": 0, "audio_base64": "UklGRiQAAABXQVZF",
+                "mime_type": "audio/wav", "sample_rate": 24000, "channels": 1})),
+            ("hub-tts_end", json!({"t": "tts_end", "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77"})),
+            ("hub-tts_error", json!({"t": "tts_error", "req": 42, "session_id": "5d1c2b7e-0a4f-4e8b-9c3d-6f2a1b0e9d77", "error": "the hub is speaking for another device"})),
             ("hub-harness_sign_in", json!({"t": "harness_sign_in", "req": 23, "harness": "muse", "nodes": [
                 {"node": NOD, "name": "Laptop", "online": true, "supported": true, "state": "waiting",
                     "verification_url": "https://muse.invalid/device", "user_code": "ABCD-1234"},

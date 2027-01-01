@@ -2610,6 +2610,14 @@ impl SandboxSetup {
         self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Every sandbox at `provider` this hub made or the ledger notes. None:
+    /// the ledger could not be read.
+    fn known_at(&self, provider: &str) -> Option<HashSet<String>> {
+        let mut known: HashSet<String> = self.made().iter().filter(|(on, _)| on == provider).map(|(_, sandbox)| sandbox.clone()).collect();
+        known.extend(self.ledger.try_all().ok()?.into_iter().filter(|l| l.provider == provider).map(|l| l.sandbox));
+        Some(known)
+    }
+
     /// `f` done with [`SandboxSetup::rollbacks`], a file, off the hub's
     /// async threads, and waited on: what is told after it comes after it.
     /// None: it was cut off.
@@ -4040,6 +4048,26 @@ impl Jobs {
             "Its machine did not start it" => moved,
             why if why.starts_with("it took more than ") => moved,
             _ => false,
+        }
+    }
+
+    /// The pause before a transfer that failed for `why` is tried again:
+    /// `backoff`; then, where the machine it was `sent` to said it was
+    /// stopping ([`pill_proto::wire::is_node_stopping_job_failure`]) on a
+    /// connection still up, until that connection goes, at most
+    /// [`DELIVER_RECONNECT_WAIT`]. A stopping machine may hold it for some
+    /// 20 s, refusing all it is sent: every quick try would be spent on it.
+    /// `false` once the job's stop is asked.
+    async fn pause_before_retry(&self, sent: Option<(NodeId, Option<u64>)>, why: &str, backoff: Duration, stop: &mut watch::Receiver<bool>) -> bool {
+        let pause = async {
+            tokio::time::sleep(backoff).await;
+            if let Some((at, Some(conn))) = sent.filter(|_| pill_proto::wire::is_node_stopping_job_failure(why)) {
+                self.outbox.wait_moved(&at, conn, self.deliver_pace().reconnect_wait).await;
+            }
+        };
+        tokio::select! {
+            () = pause => true,
+            _ = crate::sandboxes::stop_asked(stop) => false,
         }
     }
 
@@ -5913,12 +5941,14 @@ impl Jobs {
     /// destroys it; one whose destroy fails is noted doomed in the ledger,
     /// destroyed again until it is gone. No provider is asked anything
     /// while none is noted. Never touched: one in `skip`, one this hub made
-    /// or the ledger notes, a thread's own, one the record or the rollback
-    /// journal says a job keeps, or any of a job this hub is asking that
-    /// provider for a sandbox for now. One destroyed settles nothing: its `create` may still run, and
-    /// make another. A job's is let go once its provider's whole list shows
-    /// none left, long enough after it was last asked
-    /// ([`CreatesPace::settle_after`]), and at the latest past
+    /// or the ledger notes (now, or as the list was asked for: one let go
+    /// of since is gone, whatever that list says, and the next one tells),
+    /// a thread's own, one the record or the rollback journal says a job
+    /// keeps, or any of a job this hub is asking that provider for a sandbox
+    /// for now, or has asked for one since. One destroyed settles nothing:
+    /// its `create` may still run, and make another. A job's is let go once
+    /// its provider's whole list shows none left, long enough after it was
+    /// last asked ([`CreatesPace::settle_after`]), and at the latest past
     /// [`CreatesPace::give_up`]. One still listed after it was destroyed
     /// [`ORPHAN_DESTROY_MOST`] times (`destroyed`, kept from one look to the
     /// next) is given up, and counts as none left. `since`: when this hub
@@ -5945,6 +5975,9 @@ impl Jobs {
                 pending.iter().for_each(|p| setup.creating.settle(p));
                 continue;
             };
+            // Before the list is asked for: one destroyed while it is read
+            // may be in it still, and is known of no more by then.
+            let known = setup.known_at(&id);
             setup.sandboxes.forget_lists(provider);
             // A list cut at its most says nothing of what it does not hold.
             let (items, whole) = match setup.sandboxes.member_items(provider).await {
@@ -5957,14 +5990,21 @@ impl Jobs {
             if whole {
                 destroyed.retain(|(on, sandbox), _| *on != id || items.iter().any(|i| i["id"].as_str() == Some(sandbox)));
             }
-            for p in pending {
+            // Its job asked again since (noted anew before it is): what that
+            // made may be listed and destroyed by now, never known of here.
+            // The next look is for the newer note.
+            let noted = setup.creating.unanswered();
+            for p in pending.into_iter().filter(|p| noted.contains(p)) {
                 let mut found = false;
                 let mut unsure = false;
                 for sandbox in items.iter().filter(|i| i["job"].as_str() == Some(p.job.as_str())).filter_map(|i| i["id"].as_str()) {
                     match self.left_being_made(setup, provider, &p.job, sandbox, skip).await {
-                        Some(true) => {}
+                        Some(true) if known.as_ref().is_some_and(|known| !known.contains(sandbox)) => {}
                         Some(false) => continue,
-                        None => {
+                        // Known of as the list was asked for and let go of
+                        // since, or the ledger could not be read then: the
+                        // next list tells whether it is there still.
+                        Some(true) | None => {
                             unsure = true;
                             continue;
                         }
@@ -8204,7 +8244,9 @@ impl Jobs {
     /// from, or did not start ([`NOT_STARTED`]: a line stalled and not yet
     /// dropped looks so; never parked for that alone), or that could not
     /// wake it for now, is tried again [`DELIVER_ATTEMPTS`] times, its
-    /// pauses growing ([`DeliverPace::backoff`]), from the same archive on
+    /// pauses growing ([`DeliverPace::backoff`]) and outlasting the
+    /// connection of a machine that is stopping
+    /// ([`Jobs::pause_before_retry`]), from the same archive on
     /// the hub, never made again. Once an unpack was sent, the next try goes
     /// by a name of its own there ([`pill_proto::sandbox_jobs::pull_archive`]):
     /// that unpack, given up on, may still run, and removes its pieces by
@@ -8266,6 +8308,8 @@ impl Jobs {
         let mut next_said: Option<NodeId> = None;
         let got = loop {
             attempt += 1;
+            // Where this try was sent, and on which connection.
+            let mut sent: Option<(NodeId, Option<u64>)> = None;
             let set = match to.take() {
                 Some(set) => Ok(set),
                 None => self.pull_setting(&row.thread, node).await,
@@ -8320,6 +8364,7 @@ impl Jobs {
                             let archive = pull_archive(row.id.as_str(), named);
                             let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start, unpacking: &unpacking };
                             let sent_on = self.outbox.connection(&at);
+                            sent = Some((at.clone(), sent_on));
                             let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
                             let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
@@ -8391,9 +8436,8 @@ impl Jobs {
                 self.printed(&row.id, JobStream::Stderr, format!("sandbox: bringing back its files stopped ({reason}); trying again ({trying})\n"));
                 said = Some((tokio::time::Instant::now(), without_sent(&reason).to_owned()));
             }
-            tokio::select! {
-                _ = tokio::time::sleep(pace.backoff(attempt)) => {}
-                _ = crate::sandboxes::stop_asked(stop) => break Err(None),
+            if !self.pause_before_retry(sent, &why, pace.backoff(attempt), stop).await {
+                break Err(None);
             }
         };
         // Removed however it went, once every try is done, where the last
@@ -8889,7 +8933,8 @@ impl Jobs {
     /// [`PACK_FILE_CHANGED_ATTEMPTS`] did, or at least
     /// [`PACK_FILE_CHANGED_MIN_ATTEMPTS`] over
     /// [`PACK_FILE_CHANGED_GIVE_UP_AFTER`]. Each kind is counted alone, its
-    /// own pauses growing ([`DeliverPace::backoff`]), so both together end
+    /// own pauses growing ([`DeliverPace::backoff`],
+    /// [`Jobs::pause_before_retry`]), so both together end
     /// too, and the caller's upload spool slot is kept throughout; any other
     /// failure ends it at once. Each
     /// try packs an archive of its own name ([`upload_archive`]), removed
@@ -8919,6 +8964,8 @@ impl Jobs {
             let ready = self.ensure_delivery_link(row, node, route, "to pack its folder", "before packing its folder", false, stop).await;
             // Pinned anew by now, or its link failed: the last one goes.
             drop(retry_pin.take());
+            // Where this try was sent, and on which connection.
+            let mut sent: Option<(NodeId, Option<u64>)> = None;
             // `changed`: what `tar` said, its files having changed.
             let (why, again, changed) = match ready {
                 Err(None) => return Err(None),
@@ -8938,6 +8985,7 @@ impl Jobs {
                         return Err(Some(ON_NO_MACHINE.into()));
                     }
                     let sent_on = self.outbox.connection(&at);
+                    sent = Some((at.clone(), sent_on));
                     let archive = upload_archive(&row.id, attempt);
                     let ask = self.sandboxes.get().map(|setup| {
                         let key = FolderKey { group: synced.group.clone(), thread: row.thread.clone(), node: at.clone(), folder: asked.folder.clone() };
@@ -8993,11 +9041,10 @@ impl Jobs {
                 return Err(Some(why));
             }
             // Hidden before it is cut short, never after.
-            let why = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said)));
-            self.printed(&row.id, JobStream::Stderr, format!("sandbox: sending its folder stopped ({why}); trying again ({} of {most})\n", failures + 1));
-            tokio::select! {
-                _ = tokio::time::sleep(pace.backoff(failures)) => {}
-                _ = crate::sandboxes::stop_asked(stop) => return Err(None),
+            let said = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said)));
+            self.printed(&row.id, JobStream::Stderr, format!("sandbox: sending its folder stopped ({said}); trying again ({} of {most})\n", failures + 1));
+            if !self.pause_before_retry(sent, &why, pace.backoff(failures), stop).await {
+                return Err(None);
             }
         }
     }
@@ -12196,8 +12243,10 @@ mod tests {
     /// number has the first that many it made stay `starting` for good.
     /// `list` names each with
     /// the job it was made for (`--job`), or fails with `list-fails` beside
-    /// it; `create-held` holds every `create` once its sandbox is made, and
-    /// `create-lost` fails the next one then, with the code it holds.
+    /// it; one asked with `list-held` there notes what it read in
+    /// `list-read`, and answers it once `list-held` is removed; `create-held` holds every `create`
+    /// once its sandbox is made, and `create-lost` fails the next one then,
+    /// with the code it holds.
     const MOCK: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -12208,7 +12257,8 @@ create) echo "$*" >> "$here/created-with"; if [ -f "$here/create-fails" ]; then 
   while [ -f "$here/create-held" ]; do sleep 0.05; done; if [ -f "$here/create-lost" ]; then code=$(cat "$here/create-lost"); rm "$here/create-lost"; echo "{\"error\":{\"code\":\"$code\",\"message\":\"lost\"}}"; exit 1; fi
   if [ -f "$here/image" ]; then echo "{\"id\":\"$n\",\"state\":\"starting\",\"image\":\"$(cat "$here/image")\"}"; else echo "{\"id\":\"$n\",\"state\":\"starting\"}"; fi ;;
 list) if [ -f "$here/list-fails" ]; then echo '{"error":{"code":"busy","message":"try later"}}'; exit 1; fi
-  s=""; for b in "$root"/*; do if [ -d "$b" ]; then n=$(basename "$b"); j=""; if [ -f "$here/job-$n" ]; then j=",\"kind\":\"job\",\"job\":\"$(cat "$here/job-$n")\""; fi; s="$s${s:+,}{\"id\":\"$n\"$j}"; fi; done; echo "{\"sandboxes\":[$s],\"next\":null}" ;;
+  held=""; if [ -f "$here/list-held" ]; then held=1; fi; s=""; for b in "$root"/*; do if [ -d "$b" ]; then n=$(basename "$b"); j=""; if [ -f "$here/job-$n" ]; then j=",\"kind\":\"job\",\"job\":\"$(cat "$here/job-$n")\""; fi; s="$s${s:+,}{\"id\":\"$n\"$j}"; fi; done
+  if [ -n "$held" ]; then echo "$s" > "$here/list-read"; while [ -f "$here/list-held" ]; do sleep 0.05; done; fi; echo "{\"sandboxes\":[$s],\"next\":null}" ;;
 status) shift; if [ -f "$here/stopped" ]; then echo "{\"id\":\"$1\",\"state\":\"stopped\"}"; elif [ -f "$here/never-running" ] && head -n "$(cat "$here/never-running")" "$here/made" | grep -qxF "$1"; then echo "{\"id\":\"$1\",\"state\":\"starting\"}"; elif [ -d "$root/$1" ]; then echo "{\"id\":\"$1\",\"state\":\"running\"}"; else echo '{"error":{"code":"not_found"}}'; exit 1; fi ;;
 exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
   case "$*" in *"mv -f"*) if [ -f "$here/upload-refused" ]; then echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1; fi
@@ -13439,12 +13489,125 @@ esac
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(ledger.all().is_empty(), "{:?}", ledger.all());
-        // Once or twice: a look at what was left being made that listed it
-        // before it was gone finds it noted no more, and destroys it again.
-        let mut destroyed = lines(&plugin.join("destroyed"));
-        destroyed.dedup();
-        assert_eq!(destroyed, lines(&plugin.join("made")));
+        // Once: a look at what was left being made that listed it before it
+        // was gone, and finds it noted no more, leaves it alone.
+        assert_eq!(lines(&plugin.join("destroyed")), lines(&plugin.join("made")));
         assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
+    }
+
+    /// Holds the plugin's next list once it is read, until `list-held` is
+    /// removed: what it read.
+    #[cfg(target_os = "linux")]
+    async fn list_held(plugin: &std::path::Path) -> String {
+        std::fs::write(plugin.join("list-held"), "").unwrap();
+        let read = lines_of(&plugin.join("list-read"), 1).await;
+        read.first().cloned().expect("a list was read")
+    }
+
+    #[cfg(unix)]
+    /// A doomed sandbox destroyed, and let go of in the ledger, while its
+    /// provider's list is read is not destroyed again by the look that
+    /// listed it before it was gone. Nor does that look settle what its job
+    /// was asked for: the next one, which lists it no more, does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_doomed_orphan_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-doomed-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        for held in ["create-lost", "fail-destroy"] {
+            std::fs::write(plugin.join(held), "create_failed").unwrap();
+        }
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        let job = w.sandbox_job("true", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Failed);
+        let made = lines(&plugin.join("made"));
+        for _ in 0..400 {
+            if ledger.all().iter().any(|l| l.doomed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(ledger.all().iter().any(|l| l.doomed && l.sandbox == made[0]), "{:?}", ledger.all());
+        assert!(list_held(&plugin).await.contains(&made[0]), "listed while it is there");
+        std::fs::remove_file(plugin.join("fail-destroy")).unwrap();
+        assert!(emptied(|| ledger.all()).await.is_empty());
+        assert_eq!(lines(&plugin.join("destroyed")), made);
+        // Long enough after it was asked for a look that finds none left to
+        // let it go: this one listed it, so the next does.
+        w.settles();
+        let looked = lists(&plugin);
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        assert!(emptied(|| left_creating(&w)).await.is_empty(), "let go once it is listed no more");
+        assert_eq!(lists(&plugin), looked + 1, "by the look after the one that listed it");
+        assert_eq!(lines(&plugin.join("destroyed")), made, "destroyed once");
+    }
+
+    #[cfg(unix)]
+    /// Nor is a sandbox a job ran in that is destroyed as its job ends while
+    /// the list is read, though the disk noted nothing of it: this hub held
+    /// it as made when the list was asked for.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_jobs_sandbox_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-made-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        let setup = jobs.sandboxes.get().unwrap().clone();
+        // As a full disk would leave it.
+        std::fs::remove_file(w.dir.join("data/sandbox-jobs.json")).unwrap();
+        crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json")).add(crate::sandboxes::PendingCreate { provider: noted.provider_id.clone(), job: job.to_string(), thread: w.row(&job).await.thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None });
+        assert!(list_held(&plugin).await.contains(&noted.sandbox_id), "listed while its job runs");
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+        assert!(emptied(|| setup.made().iter().cloned().collect()).await.is_empty(), "held no longer");
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, std::slice::from_ref(&noted.sandbox_id), "destroyed as its job ended");
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        listed_again(&plugin, 2).await;
+        assert_eq!(lines(&plugin.join("destroyed")), [noted.sandbox_id], "and once");
+    }
+
+    #[cfg(unix)]
+    /// Nor is one made and destroyed all while the list is read, for a job
+    /// that asked again since what it asked before was looked for: neither
+    /// known of when the list was asked for, nor once it is read.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_made_and_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-again-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        std::fs::write(plugin.join("create-lost"), "create_failed").unwrap();
+        let job = w.sandbox_job("true", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Failed);
+        let first = lines(&plugin.join("made"));
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, first);
+        // Another of its, there before the list that is held is asked for:
+        // no look starts for its job while it is asking.
+        let asked = left_creating(&w).remove(0);
+        let creating = jobs.creating_for_tests();
+        let asking = creating.note(asked.clone());
+        std::fs::write(plugin.join("job-sb-second"), job.to_string()).unwrap();
+        std::fs::create_dir_all(plugin.join("boxes/sb-second")).unwrap();
+        std::fs::write(plugin.join("list-held"), "").unwrap();
+        asking.unanswered();
+        assert!(list_held(&plugin).await.contains("sb-second"));
+        // As its job asking again would leave it, what it made destroyed.
+        creating.note(asked).answered();
+        std::fs::remove_dir_all(plugin.join("boxes/sb-second")).unwrap();
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        listed_again(&plugin, 2).await;
+        assert_eq!(lines(&plugin.join("destroyed")), first, "the second is not destroyed again");
+        assert_eq!(left_creating(&w).len(), 1, "looked for still, by its newer note");
+        w.settles();
+        assert!(emptied(|| left_creating(&w)).await.is_empty());
     }
 
     #[cfg(unix)]
@@ -20400,6 +20563,37 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!seen.iter().any(|o| o.command.contains(pill_proto::sandbox_jobs::PACK_SAID)), "packed twice in all: {seen:?}");
     }
 
+    /// An upload its stopping machine refuses, on a connection held far
+    /// longer than its tries take, spends one try there: the next is made
+    /// once the machine is back on another, and it arrives whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_its_stopping_machine_refuses_waits_for_it_to_come_back() {
+        let mut w = World::new("upload-node-stops").await;
+        let data = noise(1000, 87);
+        let pieces = Arc::new(Pieces { files: HashMap::from([(ARCHIVE.to_owned(), data.clone())]), ..Pieces::default() });
+        let jobs = packing_within(&w, &pieces, START_WITHIN, PACK_WITHIN);
+        jobs.set_deliver_pace(Duration::from_secs(30), Duration::from_millis(20));
+        let node = w.node.clone();
+        let (_stop, stop) = watch::channel(false);
+        let row = kept_row(&mut w, &jobs).await;
+        let going = fetch_going(&jobs, &row, &node, w.dir.join("stopping.tgz"), stop);
+        let first = until_packs(&mut w.rx, 1).await.remove(0);
+        let refusal = pill_proto::wire::job_stopping_reason("the node was asked to stop");
+        jobs.out(&node, said(&first.job, JobOutKind::Failed { reason: refusal.clone() })).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!runs_on(&mut w.rx).iter().any(|o| o.command.contains(pill_proto::sandbox_jobs::PACK_SAID)), "nothing packed on the closing connection");
+        assert!(!going.is_finished());
+        dialled_again(&mut w, 2);
+        let mut seen = Vec::new();
+        let second = until_run(&mut w.rx, &mut seen, |o| packs_into(o, &upload_archive(&row.id, 2))).await;
+        packed(&jobs, &node, &second, &data).await;
+        assert_eq!(fetched(going).await, Ok(None), "{}", said_of(&jobs, &row.id));
+        assert!(std::fs::read(w.dir.join("stopping.tgz")).unwrap() == data, "it arrived whole");
+        let text = said_of(&jobs, &row.id);
+        assert_eq!(text.matches(&format!("sandbox: sending its folder stopped ({refusal}); trying again (2 of 3)\n")).count(), 1, "{text}");
+        assert!(!text.contains("3 of 3"), "{text}");
+    }
+
     /// An upload is never sent again for what its machine said (a pack
     /// that failed), nor for an order unstarted on a line still up (slow,
     /// not away): it fails at its first try, saying nothing of another.
@@ -23387,6 +23581,89 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert!(left.is_empty(), "left on the machine: {left:?}");
             nothing_left_on_the_hub(&w, &jobs);
         }
+    }
+
+    /// Its machine is stopping as it is handed what the job brought back,
+    /// and refuses every order on a connection it holds far longer than the
+    /// quick tries take: one try alone is spent on it, the next made once
+    /// the machine is back on another connection, and the files land.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_its_stopping_machine_refuses_waits_for_it_to_come_back() {
+        let mut w = World::new("pull-node-stops").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        // Never parked: its quick tries, 60 ms in all, are all it has.
+        jobs.set_deliver_pace(Duration::from_secs(30), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let line = relined(&mut w);
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let refusal = pill_proto::wire::job_stopping_reason("the node was asked to stop");
+        // Refused, then held a while longer, taking nothing more.
+        let (mut refused, mut closing_at) = (Vec::new(), None::<std::time::Instant>);
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while closing_at.is_none_or(|at| at.elapsed() < Duration::from_millis(600)) {
+            assert!(std::time::Instant::now() < until, "never handed over: {}", all_text(&jobs, &job));
+            for frame in w.sent() {
+                let HubFrame::RunJob(order) = frame else { continue };
+                closing_at.get_or_insert_with(std::time::Instant::now);
+                refused.push(order.command.clone());
+                jobs.out(&w.node, said(&order.job, JobOutKind::Failed { reason: refusal.clone() })).await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(refused.len() == 1 && is_piece(&refused[0]), "one try on the closing connection: {refused:?}");
+        assert!(!w.row(&job).await.state.ended(), "{}", all_text(&jobs, &job));
+        gone_away(&w);
+        said_line(&jobs, &job, "sandbox: waiting for the thread's machine to reconnect before bringing back its files\n").await;
+        came_back(&w, &jobs, &line).await;
+        let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {ran:?}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(text.matches(&format!("sandbox: bringing back its files stopped ({refusal}); trying again (2 of 3)\n")).count(), 1, "{text}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// The pause before a transfer is tried again lasts as long as the
+    /// connection its stopping machine refused it on, within its bound and
+    /// until the job is stopped; a machine that drains, or anything else it
+    /// said, is waited for no longer than the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retry_waits_out_the_connection_of_a_stopping_machine_alone() {
+        use pill_proto::wire::{job_draining_reason, job_stopped_reason, job_stopping_reason};
+        let mut w = World::new("retry-waits-out").await;
+        let jobs = w.jobs(START_WITHIN);
+        let _line = relined(&mut w);
+        let sent = Some((w.node.clone(), w.outbox.connection(&w.node)));
+        let (stopping, mut stop) = watch::channel(false);
+        let (brief, bound) = (Duration::from_millis(5), Duration::from_millis(400));
+        jobs.set_deliver_pace(bound, brief);
+        for (why, waits) in [(job_stopping_reason(""), true), (job_stopped_reason("asked to"), true), (job_draining_reason("swapping"), false), ("Its machine is away".into(), false)] {
+            let began = std::time::Instant::now();
+            assert!(jobs.pause_before_retry(sent.clone(), &why, brief, &mut stop).await);
+            assert_eq!(began.elapsed() >= bound, waits, "{why}: {:?}", began.elapsed());
+        }
+        // Gone meanwhile: no longer than that.
+        jobs.set_deliver_pace(LONGEST_WAIT * 4, brief);
+        let why = job_stopping_reason("");
+        let (went, ()) = tokio::join!(tokio::time::timeout(LONGEST_WAIT, jobs.pause_before_retry(sent.clone(), &why, brief, &mut stop)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            gone_away(&w);
+        });
+        assert_eq!(went, Ok(true));
+        // Stopped meanwhile: let go of at once.
+        let _line = relined(&mut w);
+        let sent = Some((w.node.clone(), w.outbox.connection(&w.node)));
+        let (went, ()) = tokio::join!(tokio::time::timeout(LONGEST_WAIT, jobs.pause_before_retry(sent, &why, brief, &mut stop)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            stopping.send_replace(true);
+        });
+        assert_eq!(went, Ok(false));
     }
 
     /// Answers every order as [`answer_until_pulled`] does, each said

@@ -188,7 +188,8 @@ impl Folder {
         Ok(Kind::of(self.path.join(name).symlink_metadata()?.file_type()))
     }
 
-    /// (Not to be had here: taken for one.)
+    /// (Not to be had here: taken for one. So a hard link is refused on Unix
+    /// alone, [`crate::hold_within`].)
     pub(crate) fn names(&self, _name: &OsStr) -> io::Result<u64> {
         Ok(1)
     }

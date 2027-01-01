@@ -1985,7 +1985,10 @@ export class Pill {
     return this.request({ op: "threads_page", req: this.nextReq++, query }) as Promise<PageResult>;
   }
 
-  /** A page of notices, newest first (`notices_page`), with the rows of the threads that posted them, taken into the copy. */
+  /**
+   * A page of notices, newest first (`notices_page`), with the rows of the threads they are filed by (who posted each,
+   * else the one it is about), taken into the copy.
+   */
   noticesPage(query: NoticesPageQuery = {}): Promise<PageResult> {
     return this.request({ op: "notices_page", req: this.nextReq++, query }) as Promise<PageResult>;
   }

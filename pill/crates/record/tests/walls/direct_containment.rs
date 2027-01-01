@@ -257,6 +257,7 @@ impl Rig {
             command("harness.set_version", json!({ "harness": "tidy", "version": "2.0.0" })),
             Command::SkillCreate(SkillCreate { slug: "notes".into(), name: "Notes".into(), kept: vec![file], ..Default::default() }),
             command("workspace.set_auto_update", json!({ "auto_update": "all" })),
+            command("tts.local_model_download", json!({ "model_id": "kokoro-82m" })),
             command("workspace.set_release_channel", json!({ "release_channel": "redpill" })),
             command("place.update", json!({ "place": self.mac_place, "at_once": 3 })),
             Command::ReachSet(ReachSet { target: ReachTarget::Place { place: self.mac_place.clone() }, reach: Some(Reach::everywhere()), force: false, inherit: false }),

@@ -207,35 +207,7 @@ impl Runner {
         }
         let after = self.returned_after(thread).await;
         let Some(run) = fold_runs(vec![late], self.clock.now()).into_iter().next() else { return true };
-        let channel = run.channel.clone();
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: run.text.clone(),
-            by: run.by.clone(),
-            mentions: run.mentions.clone(),
-            after,
-            via: channel.via,
-            via_id: channel.via_id,
-            via_from: channel.via_from,
-            via_group: channel.via_group,
-            via_event: channel.via_event,
-            attachments: channel.attachments,
-            front: false,
-            failed: false,
-            via_reply_to: channel.via_reply_to,
-            via_reply_to_text: channel.via_reply_to_text,
-            via_parts: channel.via_parts,
-            via_unproven: channel.via_unproven,
-            via_from_name: channel.via_from_name,
-            from_routine: channel.routine,
-            local_key: channel.local_key,
-            attached: channel.attached,
-            opened_file: channel.opened_file,
-            coalesced_ids: Vec::new(),
-            coalesced_from: Vec::new(),
-            sent_at: channel.sent_at,
-            in_transcript: false,
-        });
+        let folded = Command::HubSteerFolded(late_folded(thread, &run, after));
         let result = self.record.hub(format!("{RETURNED}steer-folded:{thread}:{id}"), folded).await;
         match &result {
             Ok(applied) => {

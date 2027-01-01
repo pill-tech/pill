@@ -27,8 +27,10 @@
 //!   holds nothing else, on macOS to a port of the node's own (`macos`).
 //! - **Its own files alone.** It writes in its room's temporary and socket
 //!   folders, beside the profile's for calls from elsewhere
-//!   ([`short_dirs::For::Elsewhere`]), and reads its own program and the
-//!   browser's folder. Not the profile's folder,
+//!   ([`short_dirs::For::Elsewhere`]), and reads its own program, the
+//!   browser's folder and its settings; a `skills` call also the node's own
+//!   copy of Agent Browser's guides ([`agent_browser_skills`]), which it never
+//!   writes. Not the profile's folder,
 //!   which a browser of this machine's own runs is installed in and keeps its
 //!   sign-ins in: a call that could write there could change the program this
 //!   machine then runs unconfined.
@@ -240,27 +242,6 @@ fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>
     })
 }
 
-/// What a call from elsewhere that drives no held browser has instead of its
-/// profile's folder and its two short ones: folders of `scratch`, the run's
-/// own, gone with it. Its program starts no browser there and keeps nothing.
-/// The profile's folder is where this machine's own runs install the browser
-/// they, and a held one, then run ([`find_browser`]): a call that could write
-/// there (`-p`, one sure to open no browser, as `skills` is, or one of a hub
-/// that offers no held browser) could leave another program in its place.
-pub(super) fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, scratch: &Path) -> Result<bool, String> {
-    if run.integration_id != AGENT_BROWSER {
-        return Ok(false);
-    }
-    let sockets = short_dirs::socket_dir_env(AGENT_BROWSER).map(|name| (name, "s"));
-    for (name, sub) in ISOLATED_ENV.iter().copied().chain(sockets).chain(isolates_home().then_some((ISOLATED_HOME.0, HOME))) {
-        let dir = scratch.join(sub);
-        private_dir(&dir)?;
-        env.insert(name.to_owned(), dir.to_string_lossy().into_owned());
-    }
-    env.insert(GIT_CONFIG_GLOBAL.0.to_owned(), scratch.join("gitconfig").to_string_lossy().into_owned());
-    Ok(true)
-}
-
 /// Points any run of Agent Browser that drives no held browser, this
 /// machine's own included, at empty settings of Pill's own in `folder` (its
 /// profile's, or its own where it is kept from that: [`keep_apart`]). On macOS
@@ -270,7 +251,7 @@ pub(super) fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, St
 /// Looked at before each run, as a run of this machine's own may write where it
 /// likes: a link is refused, and anything else in them is written over.
 pub(super) fn own_settings(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, folder: &Path) -> Result<(), String> {
-    if run.integration_id != AGENT_BROWSER {
+    if run.integration_id.trim() != AGENT_BROWSER {
         return Ok(());
     }
     let file = private_dirs_under(folder, SETTINGS_DIR)?.join(SETTINGS);

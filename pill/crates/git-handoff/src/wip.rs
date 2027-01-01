@@ -323,6 +323,10 @@ const UNCLEAN_SHOWN: usize = 10;
 /// The most findings past those an error names by commit and kind alone:
 /// only the commits it names are marked in the rewrite it advises.
 const UNCLEAN_LISTED: usize = 100;
+
+/// Where a refusal says to keep the head a rebase starts from: a ref of the
+/// worktree's own, so two rewriting at once never take each other's.
+const PRE_REBASE: &str = "refs/worktree/pre-rebase";
 /// The most characters of one finding an error says.
 const SAID_MOST: usize = 200;
 
@@ -773,10 +777,15 @@ impl Git {
         let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(), mark, stop];
         // Only messages and people change, so the files must not: a merge
         // above a rewritten commit is made again, and what was edited by hand
-        // in one that had no conflict is gone with no stop to say so.
+        // in one that had no conflict is gone with no stop to say so. Checked
+        // against the head the rebase starts from, not `commit`: the branch
+        // may have gone on since, and putting `commit`'s files back would
+        // undo that. A ref of the worktree's own (`refs/worktree/`), not a
+        // shell variable: one lost between two shells leaves `git diff HEAD`,
+        // which is empty whatever was lost.
         if !straight {
-            let old = short(commit);
-            steps.push(format!("before you publish, check that `git diff {old} HEAD` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with `git restore --source={old} --staged --worktree :/` and commit that"));
+            steps.insert(1, format!("keep the branch's head from before the rebase: `git update-ref {PRE_REBASE} HEAD`"));
+            steps.push(format!("before you publish, check that `git diff {PRE_REBASE} HEAD` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with `git restore --source={PRE_REBASE} --staged --worktree :/` and commit that"));
         }
         let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
         let then = match going {

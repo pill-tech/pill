@@ -12,6 +12,7 @@ const SECRET = "pasted-and-kept-nowhere";
 test("a pasted key, token or sign-in value keeps the command off the device", () => {
   assert.ok(carriesSecret("account.add", { name: "OpenAI", kind: "key", key: SECRET }));
   assert.ok(carriesSecret("dictation.set_transcription", { provider: "openai", key: SECRET }));
+  assert.ok(carriesSecret("tts.set_config", { provider: "openai", key: SECRET }));
   assert.ok(carriesSecret("sandbox_provider.add", { kind: "integrated", plugin: "boat.dev", key: SECRET }));
   assert.ok(carriesSecret("sandbox_provider.add", { kind: "custom", plugin: "/opt/pill-sandbox-x", key: SECRET }));
   assert.ok(carriesSecret("api_provider.add", { name: "openrouter", preset: "openrouter", models: { "claude-opus-5-5": "anthropic/claude-opus-5.5" }, verify: true, key: "sk-or-v1-" + SECRET }));
@@ -32,6 +33,7 @@ test("a command naming a kept secret, or carrying none, is kept", () => {
   assert.ok(!carriesSecret("account.add", { name: "OpenAI", kind: "key", credential: "openai" }));
   assert.ok(!carriesSecret("account.add", { name: "OpenAI", kind: "key", key: "" }), "an empty key is no key");
   assert.ok(!carriesSecret("dictation.set_transcription", { provider: "openai" }));
+  assert.ok(!carriesSecret("tts.set_config", { provider: "openai" }));
   assert.ok(!carriesSecret("sandbox_provider.add", { kind: "integrated", plugin: "boat.dev", credential: "boat-api-key" }));
   assert.ok(!carriesSecret("sandbox_provider.add", { kind: "custom", plugin: "/opt/pill-sandbox-x" }));
   assert.ok(!carriesSecret("api_provider.update", { name: "openrouter", label: "Router", harnesses: ["claude-code"] }), "an update with no key");

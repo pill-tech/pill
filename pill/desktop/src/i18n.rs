@@ -231,6 +231,7 @@ words! {
     QuickCapture: "Quick Capture", "快速记录", "快速記錄";
     Settings: "Settings…", "设置…", "設定…";
     QuitPill: "Quit Pill", "退出 Pill", "結束 Pill";
+    RestartToUpdate: "Restart to update", "重启以更新", "重新啟動以更新";
     // Its tooltip: threads that run, asks that wait.
     TooltipLead: "Pill — ", "Pill：", "Pill：";
     TooltipJoin: ", ", "，", "，";

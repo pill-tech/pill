@@ -4403,6 +4403,16 @@ pub const RAN_UNSCRUBBED: &str = "the program ran, but its output could not be s
 /// for a file is no text: it ran, and none of it is given back.
 pub const RAN_NOT_TEXT: &str = "this integration redacts its output and cannot write non-UTF-8 binary bytes to `output_file`";
 
+/// How a refusal starts whose program had started, for what went wrong after
+/// it did and no other words here say ([`started_then`]).
+pub const STARTED_THEN: &str = "the program had started, but";
+
+/// Why a run was refused once its program had started: [`STARTED_THEN`],
+/// then `why`.
+pub fn started_then(why: &str) -> String {
+    format!("{STARTED_THEN} {why}")
+}
+
 /// Whether a node's refusal of a run ([`IntegrationResult::Refused`]) says
 /// its program had started: one past its time was stopped midway, one whose
 /// end was lost may have finished, one whose input broke off had read some
@@ -4410,7 +4420,7 @@ pub const RAN_NOT_TEXT: &str = "this integration redacts its output and cannot w
 /// does may be done, so it is never said not to be. Told by the node's
 /// words, an older node's too: a test there holds them to these.
 pub fn refused_after_start(why: &str) -> bool {
-    !refused_for_restart(why) && [" timed out after ", "could not be waited for", "`stdin` could not be written", RAN_UNSCRUBBED, RAN_NOT_TEXT].iter().any(|said| why.contains(said))
+    !refused_for_restart(why) && [" timed out after ", "could not be waited for", "`stdin` could not be written", RAN_UNSCRUBBED, RAN_NOT_TEXT, STARTED_THEN].iter().any(|said| why.contains(said))
 }
 
 /// Why a node about to restart onto an update refused an order: nothing of
@@ -11373,9 +11383,22 @@ pub fn scrub_with_forms(text: &str, forms: &[String]) -> String {
 /// other byte kept as it was, a NUL or a byte no UTF-8 starts with
 /// included.
 pub fn scrub_bytes_with_forms(bytes: &[u8], forms: &[String]) -> Vec<u8> {
+    scrubbed_bytes(bytes, forms).unwrap_or_else(|| bytes.to_vec())
+}
+
+/// [`scrub_bytes_with_forms`] of bytes given up for it: with none of `forms`
+/// in them they come back as they are, never a copy (an `output_file`'s may
+/// be megabytes).
+pub fn scrub_owned_bytes_with_forms(bytes: Vec<u8>, forms: &[String]) -> Vec<u8> {
+    scrubbed_bytes(&bytes, forms).unwrap_or(bytes)
+}
+
+/// `bytes` with every run of `forms` as [`REDACTED`]; `None` where there is
+/// none.
+fn scrubbed_bytes(bytes: &[u8], forms: &[String]) -> Option<Vec<u8>> {
     let intervals = merged_match_intervals(bytes, forms);
     if intervals.is_empty() {
-        return bytes.to_vec();
+        return None;
     }
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -11385,7 +11408,7 @@ pub fn scrub_bytes_with_forms(bytes: &[u8], forms: &[String]) -> Vec<u8> {
         at = end;
     }
     out.extend_from_slice(&bytes[at..]);
-    out
+    Some(out)
 }
 
 /// Every byte range `[start, end)` of `haystack` that one of `patterns`
@@ -16560,7 +16583,8 @@ mod tests {
     #[test]
     fn a_refusal_after_the_program_started_is_told_from_one_before() {
         let scrubbed = format!("{RAN_UNSCRUBBED}: none of it is given back");
-        for after in ["stripe timed out after 20s", "stripe could not be waited for: x", "stripe's `stdin` could not be written: broken pipe", scrubbed.as_str(), RAN_NOT_TEXT] {
+        let then = started_then("its standard error could not be opened");
+        for after in ["stripe timed out after 20s", "stripe could not be waited for: x", "stripe's `stdin` could not be written: broken pipe", scrubbed.as_str(), RAN_NOT_TEXT, then.as_str()] {
             assert!(refused_after_start(after), "{after}");
         }
         for before in ["stripe could not start: no such file", "not signed in", "`stdin` is 600000 bytes: at most 512 KiB", "stripe runs at a terminal here: its output cannot be written to `output_file`", ""] {

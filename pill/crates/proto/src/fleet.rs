@@ -460,6 +460,143 @@ pub struct UpdateChecked {
     pub channel: Option<String>,
 }
 
+/// Where the update of the desktop app that runs this hub stands
+/// (`PILL_HUB_DESKTOP_MANAGED=1`), as the app says it (`desktop/src/control.rs`):
+/// the hub and this app go to a release as one, which the app downloads,
+/// checks and puts in itself. Told to every screen in the workspace's row
+/// (`Workspace::desktop_update`), live, and None while there is nothing to say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DesktopUpdateState {
+    pub phase: DesktopUpdatePhase,
+    /// The version the app runs.
+    #[serde(default)]
+    pub running_version: String,
+    /// The newer version `phase` is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    /// How far a download has come, while one is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub install_mode: DesktopInstallMode,
+    /// `fleet.desktop_restart` would put the update in now.
+    #[serde(default)]
+    pub can_restart: bool,
+    /// The version running is new and has not proved itself yet: nothing
+    /// takes its place until it has.
+    #[serde(default)]
+    pub unproven: bool,
+    /// The app holds its updates back for now, and why (a code).
+    #[serde(default)]
+    pub held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_reason: Option<String>,
+    /// Why `phase` is `error`; beside another phase, why the last look found
+    /// nothing new to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<DesktopUpdateFault>,
+    /// Where a build is had by hand, when the app cannot put one in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_url: Option<String>,
+    /// When the app restarts into it by itself, unless that is called off
+    /// first (`fleet.desktop_cancel_restart`): a moment, never what is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_at: Option<Millis>,
+    /// Auto-update asked for that restart, not a person: the hub takes it
+    /// back once it may not restart the app any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart_auto: bool,
+    /// When it last moved.
+    #[serde(default)]
+    pub updated_at_ms: Millis,
+}
+
+impl DesktopUpdateState {
+    /// Whether there is anything to tell a screen: an update to take, one
+    /// under way, or why one did not go.
+    pub fn is_active(&self) -> bool {
+        !matches!(self.phase, DesktopUpdatePhase::Idle | DesktopUpdatePhase::Checking | DesktopUpdatePhase::Unknown)
+    }
+
+    /// The same but for how far a download has come and when it was said:
+    /// what the record keeps moves only when this does not hold.
+    pub fn same_standing(&self, other: &DesktopUpdateState) -> bool {
+        *self == DesktopUpdateState { downloaded_bytes: self.downloaded_bytes, updated_at_ms: self.updated_at_ms, ..other.clone() }
+    }
+}
+
+/// How far the desktop app's update is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopUpdatePhase {
+    /// Nothing newer is known.
+    #[default]
+    Idle,
+    Checking,
+    /// A newer build waits to be downloaded.
+    Available,
+    Downloading,
+    Verifying,
+    /// Downloaded and checked: it goes in when the app is restarted or quit.
+    Ready,
+    /// The app quits to put it in, and opens again.
+    Restarting,
+    Error,
+    /// A phase a newer app says that this hub does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How the desktop app takes an update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopInstallMode {
+    /// The app replaces itself.
+    SelfUpdate,
+    /// It would, but cannot write where it is.
+    ReadOnly,
+    /// Its package manager's to update, or the person's by hand.
+    PackageManager,
+    /// A way a newer app says that this hub does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why the desktop app's update did not go: a code screens have words for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopUpdateFault {
+    Offline,
+    FetchFailed,
+    VerifyFailed,
+    NoSpace,
+    NoDesktopBuild,
+    ReadOnly,
+    PackageManager,
+    SignatureInvalid,
+    Expired,
+    Downgrade,
+    Cancelled,
+    SwapFailed,
+    /// A code a newer app says that this hub does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `hub.desktop_update`: where the update of the desktop app that runs the
+/// hub stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HubDesktopUpdate {
+    /// None: nothing to say of one, or no app says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<DesktopUpdateState>,
+}
+
 /// `workspace.set_release_channel`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetReleaseChannel {

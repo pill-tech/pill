@@ -705,7 +705,7 @@ test("a locked vault: not ready where the hub offers no unlock per lease, connec
     assert.deepEqual(C.areaSays([shut]), { waits: 0, says: "0 of 1 connected" });
     // Offered: locked is how it stands between leases. Its Vault row says so, so its Status has no line, nor its row.
     const rests = at(true, "locked");
-    assert.deepEqual(rests, { word: "Connected", fault: false, why: "Unlocks per lease in Inbox", status: "Locked" }, id);
+    assert.deepEqual(rests, { word: "Connected", fault: false, why: "Unlocks each time in Inbox", status: "Locked" }, id);
     assert.equal(C.readyHealth(rests), true);
     assert.equal(D.healthDetailLine(rests, 1), undefined, "said once, on the Vault row");
     assert.deepEqual([C.statusShort(rests), C.statusHint(rests)], ["", ""]);

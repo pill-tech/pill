@@ -67,6 +67,12 @@ export interface FixtureOptions {
    * alone, and one with none in it is refused, as the hub refuses it. The hub's part of one that ended is skipped.
    */
   desktopManaged?: boolean;
+  /**
+   * How that app's own update stands, as the hub hears it from the app (the row's `desktop_update`, and
+   * `fleet.status`'s): what is said over one ready for its restart, `next`. `fleet.desktop_restart` moves it on to
+   * `restarting`, `fleet.desktop_update` to one that counts down to a restart, and `fleet.desktop_cancel_restart` back. Unset: nothing is said of one, as by a hub from before it.
+   */
+  desktopUpdate?: Record<string, unknown>;
   /** A rollout just started, before its first word of progress: the record's counts still at zero, the first wave. */
   fresh?: boolean;
   /** Some machines are away (the default): queued offline in a rollout. False: every machine is connected. */
@@ -313,7 +319,10 @@ export function install(given: FixtureOptions = {}): void {
   let checkedAt = now - 120_000;
   let checkCode: FleetStatus["check_code"] = raw ? "release_unavailable" : null;
   const ws = { hub_version: hubVersion, ...(available && !opts.liveOnly ? { update_available: available } : {}), ...(rollout ? { fleet: rollout } : {}) };
+  let desktop: Record<string, unknown> | undefined = opts.desktopUpdate && { phase: "ready", running_version: hubVersion, available_version: TO, release_notes: NOTES_MARKDOWN, downloaded_bytes: null, total_bytes: 490_000_000, install_mode: "self_update", can_restart: (opts.desktopUpdate.phase ?? "ready") === "ready", unproven: false, held: false, updated_at_ms: now, ...opts.desktopUpdate };
+  if (desktop) (ws as { desktop_update?: unknown }).desktop_update = desktop;
   const sync = () => {
+    if (desktop) (ws as { desktop_update?: unknown }).desktop_update = desktop;
     ws.hub_version = hubVersion;
     if (available && !opts.liveOnly) (ws as { update_available?: UpdateAvailable }).update_available = available;
     else delete (ws as { update_available?: UpdateAvailable }).update_available;
@@ -337,6 +346,7 @@ export function install(given: FixtureOptions = {}): void {
     check_code: checkCode,
     ...(opts.redpill ? { redpill_enabled: true } : {}),
     ...(opts.desktopManaged !== undefined ? { desktop_managed: opts.desktopManaged, hub_swaps_self: !opts.desktopManaged } : {}),
+    ...(desktop ? { desktop_update: desktop } : {}),
     ...(opts.download && available ? { download: { version: available.version, ready: 0, total: 2, ...opts.download } } : {}),
   });
   const check = async (): Promise<FleetCheck> => {
@@ -376,6 +386,18 @@ export function install(given: FixtureOptions = {}): void {
       }
       case "fleet.update_cancel":
         set({ state: "cancelled" });
+        break;
+      case "fleet.desktop_restart":
+        if (desktop?.can_restart !== true) return { ok: false, reason: "Not restarted: no update is ready to install" };
+        desktop = { ...desktop, phase: "restarting", can_restart: false };
+        break;
+      case "fleet.desktop_update":
+        if (desktop?.phase !== "available") return { ok: false, reason: "Not updated: there is no update to download" };
+        desktop = { ...desktop, phase: "ready", can_restart: true, restart_at: Date.now() + 30_000, updated_at_ms: Date.now() };
+        break;
+      case "fleet.desktop_cancel_restart":
+        if (!desktop) return { ok: false, reason: "Not cancelled: this hub is not run by the desktop app" };
+        desktop = { ...desktop, restart_at: null, updated_at_ms: Date.now() };
         break;
     }
     sync();

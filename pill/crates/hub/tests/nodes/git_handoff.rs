@@ -241,7 +241,7 @@ impl Node {
                 let request = ApplyRequest { folder: &at, branch: &o.branch, bundle: &bundle, bundle_sha256: &o.bundle.sha256, bridge, target_ref: &o.target_ref, expected_commit: &o.expected_commit, checkout: o.checkout, reads_only: false };
                 let base = GitBundleApplied { id: o.id.clone(), ..Default::default() };
                 NodeFrame::GitBundleApplied(match git.apply(&request) {
-                    Ok(a) => GitBundleApplied { target_ref: a.target_ref, commit: a.commit, checked_out: a.checked_out, bridged: a.bridged, root_dir: a.root_dir, ..base },
+                    Ok(a) => GitBundleApplied { target_ref: a.target_ref, commit: a.commit, checked_out: a.checked_out, bridged: a.bridged, root_dir: a.root_dir, shallow: a.shallow, ..base },
                     Err(why) => GitBundleApplied { error: Some(why), ..base },
                 })
             }

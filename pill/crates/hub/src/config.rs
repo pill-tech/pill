@@ -434,6 +434,10 @@ pub struct Config {
     /// (`PILL_MASTER_KEY_HEX`) before its runtime started. None: found as
     /// [`crate::keys::kek`] says.
     pub master_key: Option<crate::keys::Kek>,
+    /// The desktop app that runs this hub, as `pill-hub run` took it out of
+    /// its environment ([`crate::desktop_control::take_env`]). None: no app
+    /// does, or an older one that says nothing of its update.
+    pub desktop_control: Option<crate::desktop_control::Access>,
     /// The version of the app this hub serves, said to every client in its
     /// welcome (`PILL_APP_VERSION`, else the hub's own version and the
     /// commit it was built from, so a rebuild changes it): a client that
@@ -798,6 +802,7 @@ impl Config {
             clients: None,
             clients_room: 1_024,
             master_key: None,
+            desktop_control: None,
             app_version: built_version(),
             decide_chat: None,
             memory_assist: false,

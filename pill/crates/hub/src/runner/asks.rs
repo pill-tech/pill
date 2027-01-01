@@ -83,17 +83,56 @@ const NOT_KNOWN: &str = "that thread is not one the hub knows";
 /// Why a sandbox's link that says it holds a thread's token is refused a run
 /// in it, where the thread is not noted on that link.
 const NOT_IN_SANDBOX: &str = "that thread does not run in this sandbox";
+/// Why a run asked for over a cloud sandbox's link is refused once that link is
+/// let go of, or runs the thread that asked no more.
+const LINK_GONE: &str = "the sandbox that asked to start it no longer runs the thread that asked";
+
+/// What [`Runner::may_leave`] found of a run that may have leave, as
+/// [`Runner::commit_leave`] notes it: never asked again there, as its token is
+/// made in between.
+#[derive(Clone, Copy)]
+struct MayLeave {
+    /// Asked for over a cloud sandbox's link, whose id is no machine's.
+    on_link: bool,
+    /// Asked for from its machine's Isolated VM.
+    from_vm: bool,
+}
+
+/// A run the record started that is given no leave: why, and what its turn's
+/// end is named for.
+struct NoLeave {
+    reason: String,
+    ended: &'static str,
+}
+
+impl NoLeave {
+    /// It may not have leave.
+    fn refused(reason: String) -> NoLeave {
+        NoLeave { reason, ended: "refused-leave" }
+    }
+
+    /// It could not be given leave: its node gone, or its token not made.
+    fn ungranted(reason: String) -> NoLeave {
+        NoLeave { reason, ended: "ungranted" }
+    }
+}
 
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
-    pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+    ///
+    /// `of_link`: it was asked on a cloud sandbox's link, whose id is no
+    /// machine's, though the hub let go of that link since: then nothing is
+    /// asked of the record, or made.
+    pub(super) async fn on_helper(&mut self, node: NodeId, of_link: bool, frame: HelperFrame) {
+        let (caller_node, caller_in_vm) = self.caller_of(&node, of_link, &frame.parent, frame.in_vm);
         let ask = HelperAsk { caller_node, caller_in_vm, ..HelperAsk::from_frame(&node, &frame) };
-        let refused = if self.held_elsewhere(&node, &frame.thread) {
+        let refused = if of_link && !self.outbox.is_sandbox_link(&node) {
+            Some(LINK_GONE.to_owned())
+        } else if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
-        } else if self.outbox.is_sandbox_link(&node) {
+        } else if of_link {
             let row = self.thread(&frame.thread).await;
             self.link_may_start(&node, &frame.parent, &frame.thread, row.as_ref()).await.err()
         } else {
@@ -104,23 +143,24 @@ impl Runner {
                 Err(reason) => Some(reason),
             }
         };
-        let mut answer = if let Some(reason) = refused {
-            HelperAnswer::Refused { asked: frame.thread.clone(), reason }
-        } else {
-            let quiet = self.quiet_under(&frame.parent).await;
-            let decides = ByRecord { record: &self.record };
-            helper::answer(&ask, &decides, &self.tokens, self.clock.now(), quiet).await
+        let started = match refused {
+            Some(reason) => Err(HelperAnswer::Refused { asked: frame.thread.clone(), reason }),
+            None => helper::started(&ask, &ByRecord { record: &self.record }).await,
         };
         // Leave given only where the record takes where it runs: a helper
         // the record will not place on this sandbox's link is refused, its
         // turn ended failed, and never told it may go (`#19755` P2-1).
-        if let HelperAnswer::Granted { thread, .. } = &answer {
-            let thread = thread.clone();
-            if let Err(reason) = self.given_leave(&thread, &ask).await {
-                self.end_turn(&thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason.clone())).await;
-                answer = HelperAnswer::Refused { asked: frame.thread.clone(), reason };
-            }
-        }
+        let answer = match started {
+            Ok(decided) => match self.grant(&decided.thread, &ask, decided.model).await {
+                Ok(granted) => granted,
+                Err(no) => {
+                    let reason = no.reason.clone();
+                    self.end_ungiven(&decided.thread, &ask, no).await;
+                    HelperAnswer::Refused { asked: frame.thread.clone(), reason }
+                }
+            },
+            Err(answer) => answer,
+        };
         match &answer {
             HelperAnswer::Granted { .. } => {}
             HelperAnswer::Refused { reason, .. } => {
@@ -152,7 +192,7 @@ impl Runner {
     /// server that refuses the work of either thread is let go of, and that
     /// thread's token with it ([`Self::leave_refusing_server`]).
     pub(super) async fn on_asker_check(&mut self, node: NodeId, frame: wire::AskerCheck) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+        let (caller_node, caller_in_vm) = self.caller_of(&node, self.outbox.is_sandbox_link(&node), &frame.parent, frame.in_vm);
         let ask = HelperAsk {
             node: node.clone(),
             thread: frame.thread.clone(),
@@ -201,9 +241,9 @@ impl Runner {
     /// only from one that says it reads the question
     /// ([`wire::HELPER_IN_VM_FEATURE`]): taken off as it is read on any other's
     /// line (`nodes::Lanes::helper_in_vm`), which may be gone by now. Neither of a
-    /// cloud sandbox's link, whose id is no machine's.
-    fn caller_of(&self, node: &NodeId, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
-        if self.outbox.is_sandbox_link(node) {
+    /// cloud sandbox's link (`of_link`), whose id is no machine's.
+    fn caller_of(&self, node: &NodeId, of_link: bool, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
+        if of_link {
             return (None, None);
         }
         let in_vm = if said == Some(true) || self.sent_to_vm_of(parent, node) { Some(true) } else { said };
@@ -235,7 +275,7 @@ impl Runner {
 
     /// Whether `node` may ask for a run in `thread`, one the record has: an
     /// Agent-Managed server that does not take its work may not, whoever it
-    /// asks for, and is let go of as in [`Self::given_leave`]. Asked before the
+    /// asks for, and is let go of as in [`Self::may_leave`]. Asked before the
     /// record is, which would queue a turn of the thread's, or have one that
     /// runs ended as refused. One the record has not is a helper it is to make
     /// under the thread that asks, and is weighed as it does. Nor may a
@@ -267,7 +307,8 @@ impl Runner {
     /// ([`Transcripts::take_claiming`]). One the record has not is run by
     /// none, whoever is noted for it: a task for a thread that is no helper of
     /// its is weighed by the record without a look at it. Refused where its
-    /// row cannot be read.
+    /// row cannot be read, and to a sandbox's link the hub has let go of, still
+    /// noted on `parent`: it is no machine.
     pub(super) async fn runs_asker(&self, node: &NodeId, parent: &ThreadId) -> Result<(), String> {
         let view = self.transcripts.view(parent).unwrap_or_default();
         if self.outbox.is_sandbox_link(node) {
@@ -275,7 +316,7 @@ impl Runner {
         }
         let holder = view.runner();
         let ran = view.last_host.is_some() || view.last_seq > 0;
-        if holder.as_ref().map_or(ran, |holder| holder != node) {
+        if view.link.as_ref() == Some(node) || holder.as_ref().map_or(ran, |holder| holder != node) {
             return Err(NOT_HERE.into());
         }
         let id = parent.clone();
@@ -371,17 +412,36 @@ impl Runner {
         frame
     }
 
-    /// A node has leave to run a thread, where it may have it
-    /// ([`Self::may_leave`]), and all that goes with it is noted
-    /// ([`Self::commit_leave`]); else why not.
-    async fn given_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<(), String> {
-        let from_vm = self.may_leave(thread, ask).await?;
-        self.commit_leave(thread, ask, from_vm).await
+    /// Leave for a run the record has started, at once or let go of the queue:
+    /// what its node is told, where it may have it ([`Self::may_leave`]), with
+    /// all that goes with it noted ([`Self::commit_leave`]); else why not, its
+    /// turn the caller's to end ([`Self::end_ungiven`]).
+    ///
+    /// Its token is made, where it has none, only once it may have leave, and
+    /// before anything is noted of it: a run refused leaves none behind in
+    /// `keys.db`, and one whose token could not be made is as it was.
+    async fn grant(&mut self, thread: &ThreadId, ask: &HelperAsk, model: Option<String>) -> Result<HelperAnswer, NoLeave> {
+        let may = self.may_leave(thread, ask).await.map_err(NoLeave::refused)?;
+        let quiet = self.quiet_under(&ask.parent).await;
+        let had_token = self.tokens.has(thread);
+        let granted = helper::leave(ask, thread, model, &self.tokens, self.clock.now(), quiet).map_err(NoLeave::ungranted)?;
+        #[cfg(test)]
+        self.outbox.paused("leave:token").await;
+        // The record will not place it on that sandbox's link, or the link is
+        // gone: the token made for it alone goes too. One `keys.db` will not
+        // drop now is owed there ([`crate::tokens::Tokens::forget`]).
+        if let Err(reason) = self.commit_leave(thread, ask, may).await {
+            if !had_token {
+                let _ = self.tokens.forget(thread);
+            }
+            return Err(NoLeave::refused(reason));
+        }
+        Ok(granted)
     }
 
     /// Whether a node may have leave to run a thread, nothing noted of it yet:
-    /// whether it is asked for from that machine's Isolated VM, as
-    /// [`Self::commit_leave`] is told, or why it may not. Refused on a
+    /// what [`Self::commit_leave`] is told of it, or why it may not. Refused
+    /// where asked for over a sandbox's link let go of since, on a
     /// provider's pool sandbox that may not run its work now
     /// (`SqliteStore::pool_helper_refused`), and where asked for in the name of
     /// a thread `node` no longer runs ([`Self::runs_asker`]), or for one held
@@ -394,8 +454,14 @@ impl Runner {
     /// it is where asked for from there (`ByRecord::decide`): so too where a
     /// thread `parent` helps was sent there since, or where whose helper it is
     /// cannot be read.
-    async fn may_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<bool, String> {
+    async fn may_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<MayLeave, String> {
         let (node, parent) = (&ask.node, &ask.parent);
+        // Asked for over a link, it names no machine ([`Self::caller_of`]): that
+        // link gone, its id is never taken for one's.
+        let on_link = self.outbox.is_sandbox_link(node);
+        if !on_link && ask.caller_node.is_none() {
+            return Err(LINK_GONE.into());
+        }
         // An Agent-Managed server that does not take its work is given
         // neither its token nor the thread: one that waited in the queue may
         // have left the server's project, or the thread over it, since. Noted
@@ -407,7 +473,7 @@ impl Runner {
             return Err(NOT_TAKEN_THERE.into());
         }
         self.asked_from(node, parent).await?;
-        if !self.outbox.is_sandbox_link(node) {
+        if !on_link {
             pool_leave(&self.record, node, thread, self.clock.now()).await?;
         }
         if self.held_elsewhere(node, thread) {
@@ -415,14 +481,21 @@ impl Runner {
         }
         let from_vm = ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node);
         vm_leave(&self.record, thread, ask, from_vm).await?;
-        Ok(from_vm)
+        Ok(MayLeave { on_link, from_vm })
+    }
+
+    /// Whether the sandbox's `link` still runs `parent`: neither let go of, nor
+    /// `parent` taken off it, as its sandbox is torn down before its link goes.
+    fn link_runs(&self, link: &NodeId, parent: &ThreadId) -> Result<(), String> {
+        let runs = self.outbox.is_sandbox_link(link) && self.transcripts.view(parent).and_then(|view| view.runner()).as_ref() == Some(link);
+        if runs { Ok(()) } else { Err(LINK_GONE.into()) }
     }
 
     /// Notes a node's leave to run a thread, once it may have it
-    /// ([`Self::may_leave`], whose word `from_vm` is): the gateway and the
+    /// ([`Self::may_leave`], whose word `may` is): the gateway and the
     /// transcripts know whose it is and where it lives. On a cloud sandbox's link
-    /// the record is told where its run is placed first; refused there, why, with
-    /// nothing noted, and the caller refuses the leave
+    /// the record is told where its run is placed first; refused there, or that
+    /// link let go of since, why, with nothing noted, and the caller refuses it
     /// ([`Self::placed_over_link`]). On a machine it is never refused.
     ///
     /// Its last turn sent to that machine's Isolated VM, and this run, a task
@@ -438,13 +511,13 @@ impl Runner {
     /// is said to be in the VM too, until a turn is sent elsewhere or a later
     /// task runs it on the bare machine. So too where `parent` was sent there
     /// since it asked.
-    async fn commit_leave(&mut self, thread: &ThreadId, ask: &HelperAsk, from_vm: bool) -> Result<(), String> {
+    async fn commit_leave(&mut self, thread: &ThreadId, ask: &HelperAsk, may: MayLeave) -> Result<(), String> {
         let (node, parent) = (&ask.node, &ask.parent);
+        let MayLeave { on_link, from_vm } = may;
         // A helper a cloud sandbox started runs over its link, never as if
         // the link were a node of the workspace.
-        let on_link = self.outbox.is_sandbox_link(node);
         if on_link {
-            self.placed_over_link(thread, node).await?;
+            self.placed_over_link(thread, node, parent).await?;
         }
         // The gateway may be asked about its token before the record's
         // events reach this task.
@@ -475,16 +548,41 @@ impl Runner {
     /// never sent by the hub: the record is told where it runs, with the
     /// provider of the sandbox it runs in, as for a turn the hub sends
     /// (`#19755` P2-1). That is read by what the thread runs over
-    /// ([`Self::note_begun_on_link`]), so the link is noted first, and put back
-    /// as it was where the record refuses the placing: why.
-    async fn placed_over_link(&self, thread: &ThreadId, link: &NodeId) -> Result<(), String> {
+    /// ([`Self::note_begun_on`]), so the link is noted first, and put back as it
+    /// was where the record refuses the placing, or `parent` runs over that link
+    /// no more by then ([`Self::link_runs`]): why.
+    ///
+    /// The hub lets go of a link before it lists the helpers bound to it
+    /// (`SandboxLinks::forget_helpers`), and a helper is bound before that last
+    /// look: one that passes it is on that list, and its turn is ended there. One
+    /// that does not is taken off the link here, maybe before it is listed. Where
+    /// it ran over that link already, what it left open there is settled from here
+    /// ([`Self::gone_with_link`]): nothing else might.
+    async fn placed_over_link(&self, thread: &ThreadId, link: &NodeId, parent: &ThreadId) -> Result<(), String> {
+        self.link_runs(link, parent)?;
         let was = self.transcripts.view(thread).and_then(|view| view.link);
         let bound = self.sandbox_links.as_ref().and_then(|links| links.helper_link(thread));
+        let ran_there = was.as_ref() == Some(link) || bound.as_ref() == Some(link);
         self.transcripts.set(thread, Meta::Link(Some(link.clone())));
         if let Some(links) = &self.sandbox_links {
             links.bind_helper(thread, link);
         }
-        let placed = self.note_begun_on_link(thread).await;
+        let placed = self.note_begun_on(thread, link, true).await;
+        #[cfg(test)]
+        self.outbox.paused("leave:placed").await;
+        let runs = self.link_runs(link, parent);
+        // Never put back on a link that is gone.
+        let (was, bound) = match &runs {
+            Ok(()) => (was, bound),
+            Err(_) => (was.filter(|was| was != link), bound.filter(|bound| bound != link)),
+        };
+        let gone = runs.is_err();
+        let placed = placed.and_then(|told| runs.map(|()| told));
+        // Where it last ran, only once its leave stands: one refused never ran
+        // there.
+        if placed == Ok(true) {
+            self.note_ran_over(thread, link);
+        }
         if placed.is_err() {
             if was.as_ref() != Some(link) {
                 self.transcripts.set(thread, Meta::Link(was));
@@ -493,57 +591,45 @@ impl Runner {
                 links.rebind_helper(thread, bound.as_ref());
             }
         }
-        placed
+        if gone && ran_there {
+            self.gone_with_link(thread, link).await;
+        }
+        placed.map(|_| ())
+    }
+
+    /// `thread`, a helper that ran over the sandbox's `link` before the run now
+    /// refused there, went with it: told as `SandboxLinks::forget_helpers` tells
+    /// it, so that a turn open there never stays open. Said again there, it
+    /// changes nothing. Taken once the refused run is over, it ends no turn but
+    /// that one's.
+    async fn gone_with_link(&self, thread: &ThreadId, link: &NodeId) {
+        let turn = self.thread(thread).await.and_then(|row| row.turn);
+        let _ = self.tx.send(Msg::SandboxGone { thread: thread.clone(), turn, link: link.clone(), why: LINK_GONE.to_owned() });
+        let _ = self.tx.send(Msg::LinkGone { thread: thread.clone() });
     }
 
     /// The record has started a run that waited in the queue: the node that
     /// holds it is given leave. A node that has gone, or has stopped
     /// waiting, runs nothing, and the room is given back: at once when it
-    /// is not connected, and when it says so otherwise.
-    ///
-    /// Its token is made, where it has none, only once it may have leave, and
-    /// before anything is noted of it: a run refused leaves none behind in
-    /// `keys.db`, and one whose token could not be made is as it was.
+    /// is not connected, and when it says so otherwise. One that may not go
+    /// ahead ([`Self::grant`]) is never told it may: its node is told why not.
     pub(super) async fn let_go(&mut self, thread: &ThreadId, ask: HelperAsk) {
         if self.outbox.connection(&ask.node).is_none() {
-            return self.ungranted(thread, &ask, "its node could not be given leave to run it".into()).await;
+            return self.end_ungiven(thread, &ask, NoLeave::ungranted("its node could not be given leave to run it".into())).await;
         }
-        let from_vm = match self.may_leave(thread, &ask).await {
-            Ok(from_vm) => from_vm,
-            Err(reason) => return self.refuse_let_go(thread, &ask, reason).await,
-        };
         let model = self.thread(thread).await.and_then(|row| row.model).or_else(|| ask.model.clone());
-        let quiet = self.quiet_under(&ask.parent).await;
-        let had_token = self.tokens.has(thread);
-        let granted = match helper::leave(&ask, thread, model, &self.tokens, self.clock.now(), quiet) {
+        let granted = match self.grant(thread, &ask, model).await {
             Ok(granted) => granted,
-            Err(reason) => {
-                self.tell_refused(&ask, &reason);
-                return self.ungranted(thread, &ask, reason).await;
+            Err(no) => {
+                self.tell_refused(&ask, &no.reason);
+                return self.end_ungiven(thread, &ask, no).await;
             }
         };
-        // The record will not place it on that sandbox's link: the token made
-        // for it alone goes too. One `keys.db` will not drop now is owed there
-        // ([`crate::tokens::Tokens::forget`]).
-        if let Err(reason) = self.commit_leave(thread, &ask, from_vm).await {
-            if !had_token {
-                let _ = self.tokens.forget(thread);
-            }
-            return self.refuse_let_go(thread, &ask, reason).await;
-        }
         if let Some(frame) = granted.frame(ask.at) {
             let frame = self.said_reads_only(frame).await;
             self.transcripts.send_after(&ask.node, &frame);
         }
         self.offer_tools(&ask.node, thread).await;
-    }
-
-    /// A run that waited in the queue may not go ahead: never told it may, its
-    /// node is told it may not, and the turn the record started ends failed with
-    /// why.
-    async fn refuse_let_go(&mut self, thread: &ThreadId, ask: &HelperAsk, reason: String) {
-        self.tell_refused(ask, &reason);
-        self.end_turn(thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason)).await;
     }
 
     /// Tells the node that asked that the run may not go ahead, and why.
@@ -554,10 +640,11 @@ impl Runner {
         }
     }
 
-    /// Ends the turn the record started of a run that waited in the queue,
-    /// whose node is gone or whose token could not be made: `why`.
-    async fn ungranted(&mut self, thread: &ThreadId, ask: &HelperAsk, why: String) {
-        self.end_turn(thread, format!("turn-ended:{thread}:ungranted:{}", ask.at), HowEnded::Failed, Some(why)).await;
+    /// Ends, failed with why, the turn the record started of a run given no
+    /// leave. A helper made for it stays, never run, until a member or an agent
+    /// settles it.
+    async fn end_ungiven(&mut self, thread: &ThreadId, ask: &HelperAsk, no: NoLeave) {
+        self.end_turn(thread, format!("turn-ended:{thread}:{}:{}", no.ended, ask.at), HowEnded::Failed, Some(no.reason)).await;
     }
 
     // ------------------------------------------------------------------- asks
@@ -964,6 +1051,10 @@ impl Runner {
         }
         if detail["queued"].as_bool().unwrap_or(true) {
             self.unrefuse(&thread);
+            // Something new for it, as any message queued is: no longer at
+            // rest on purpose, and the sweep may ask for it again.
+            self.sweep_rested.remove(&thread);
+            self.swept_idle.remove(&thread);
             self.want(&thread).await;
             return;
         }
@@ -1063,6 +1154,9 @@ impl Runner {
             if answered || !self.fence_holds(&thread) {
                 self.unrefuse(&thread);
             }
+            // Something new for it, as a question queued is (`peer_asked`).
+            self.sweep_rested.remove(&thread);
+            self.swept_idle.remove(&thread);
             self.want(&thread).await;
             return;
         }

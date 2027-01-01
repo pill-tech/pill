@@ -1021,23 +1021,31 @@ impl KeptOutput<'_> {
     /// its machine went away or did not answer it is asked for once more, the
     /// machine back within [`PIECE_RECONNECT_WAIT`]: a dropped connection
     /// costs no paid output. The last, let go of as it is given, is asked
-    /// for once alone.
+    /// for once alone, but only once its machine is back where it went away
+    /// before that: nothing is let go of until it is sent.
     async fn piece(&self, offset: u64, length: u64, last: bool) -> Result<IntegrationResult, String> {
         let op = IntegrationOp::ReadOutputPiece { token: self.spool.token.clone(), offset, length, release: last };
         if last {
+            self.back(&op).await;
             return self.files.integration(self.host, op, PIECE_WAIT).await.map_err(piece_unread);
         }
         match self.files.integration_read(self.host, op.clone(), PIECE_WAIT).await {
             Err(err) if err.is_transport() => {}
             answered => return answered.map_err(|err| piece_unread(err.into_message())),
         }
+        self.back(&op).await;
+        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| piece_unread(err.into_message()))
+    }
+
+    /// Waits until its machine is there to be sent `op`: not at all where it
+    /// is, [`PIECE_RECONNECT_WAIT`] at most.
+    async fn back(&self, op: &IntegrationOp) {
         let back = async {
-            while self.files.integration_ready(self.host, &op).is_err() {
+            while self.files.integration_ready(self.host, op).is_err() {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         };
         let _ = tokio::time::timeout(PIECE_RECONNECT_WAIT, back).await;
-        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| piece_unread(err.into_message()))
     }
 
     /// Has the machine let go of it now, best effort: it does by itself in a
@@ -1563,7 +1571,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // none fails closed, nothing run. The hub's own checks are behind it,
     // its machine connected and able to run this (above) among them, so a
     // call refused by one never spends a yes. A machine that drops between
-    // that check and the send still ends as outcome unknown.
+    // that check and the send was never sent it, and its action says so.
     // However it ends from here (ran, refused, timed out, dropped), its
     // outward action says how ([`preflight::Guard`]).
     let mut preflight = match gate {
@@ -1578,8 +1586,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown. Refused here, as what it was planned
-    // for is gone or what a removed profile left there could not be wiped
-    // first: it was never sent.
+    // for is gone, what a removed profile left there could not be wiped
+    // first, or its machine went before it was queued: it was never sent.
     let planned = profile.as_ref().map_or_else(|| Planned::Connection(connection_id.clone()), |row| Planned::Profile(row.id.clone()));
     let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + grace).await {
         Ok(result) => result,

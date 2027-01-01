@@ -6,6 +6,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { BRIDGE, POLICY, view } from "./cards-fixture.mjs";
 import { V2, cardsV2, id, statesV2 } from "./cards-v2-fixture.mjs";
 
 const J = JSON.stringify;
@@ -163,6 +164,60 @@ test("a hub that does not say cards_ux_v2 draws today's cards, and a kind it doe
   const s = await drawn();
   assert.deepEqual([s.v2, s.blocks, s.first, s.said], [3, 2, 0, 0], "and the second where it does, a card of blocks never by its summary");
   assert.match(await app.run(`document.querySelector('[data-card="${id(41)}"]').innerText`), /Update Pill to see this card/);
+});
+
+test("a mini-app cut in the chat: in the first design nothing lies over its last slider, dragged to its end by a finger, and Expand is the word under it; the second keeps its button", { skip, timeout: 120_000 }, async () => {
+  // A slider across the foot of what shows, on a page `tall` px high: past the first design's 320, or the second's 560.
+  const slider = (n, tall, foot) => ({
+    card: view(n, "interactive_html", null, "Savings"),
+    content: { kind: "interactive_html", title: "Savings", caption: "", subcaption: "", summary: "", page: `<!doctype html>${POLICY}${BRIDGE}<style>*{box-sizing:border-box;margin:0}body{height:${tall}px;padding:${foot - 40}px 14px 0}input{display:block;width:100%;height:28px}</style><input type="range" min="0" max="100" value="0"><script>document.querySelector('input').addEventListener('change',function(){pillCard.action({at:+this.value})})</script>` },
+  });
+  const CARD = (n) => `document.querySelector('[data-card="${id(n)}"]')`;
+  const SHEET = "!!document.querySelector('.iac-card-sheet iframe')";
+  const cut = async (n) => {
+    await app.run(`(${CARD(n)}.querySelector('.iac-frame').scrollIntoView({ block: 'center' }), true)`);
+    await app.until(`${CARD(n)}.querySelector('.iac-frame').classList.contains('is-cut')`, 20_000);
+    await wait(600);
+  };
+  const words = (n) => app.run(`[...${CARD(n)}.querySelectorAll('.iac-card-acts button')].map((b) => b.textContent.trim())`);
+  const shut = async () => {
+    await app.run("(document.querySelector('.iac-card-sheet .u-sheet-x').click(), true)");
+    await app.until(`!(${SHEET})`, 5_000);
+  };
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+  await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  try {
+    await show([slider(61, 330, 320)], []);
+    await cut(61);
+    assert.equal(await app.run(`${CARD(61)}.querySelectorAll('.iac-frame button').length`), 0, "nothing of the app's over the page");
+    const r = await app.run(`(() => { const b = ${CARD(61)}.querySelector('iframe').getBoundingClientRect(); return { from: b.x + 22, to: b.right - 22, y: b.y + 294 }; })()`);
+    const touch = (type, x) => app.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y: r.y }] });
+    await touch("touchStart", r.from);
+    for (let i = 1; i <= 12; i++) (await touch("touchMove", r.from + ((r.to - r.from) * i) / 12), await wait(16));
+    await touch("touchEnd");
+    const said = async () => (await app.run("__pill.inApp.cardActions()")).filter((a) => a.card === id(61)).map((a) => a.payload.at);
+    for (let i = 0; i < 40 && !(await said()).length; i++) await wait(100);
+    assert.deepEqual(await said(), [100], "dragged to its end");
+    // Its thumb, now at that end, is the page's under a tap too.
+    await touch("touchStart", r.to);
+    await touch("touchEnd");
+    await wait(500);
+    assert.equal(await app.run(SHEET), false, "a tap on it opens nothing");
+    assert.deepEqual(await words(61), ["Expand", "Share", "Revoke"]);
+    await app.run(`(${CARD(61)}.querySelector('.iac-card-acts button').click(), true)`);
+    await app.until(SHEET, 10_000);
+    await shut();
+
+    await show([slider(62, 700, 560)], V2);
+    await cut(62);
+    assert.deepEqual(await words(62), [], "no word under it");
+    await app.run(`(${CARD(62)}.querySelector('.iac-frame > .iac-frame-more').click(), true)`);
+    await app.until(SHEET, 10_000);
+    await shut();
+  } finally {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+  }
 });
 
 test("a change its card gives is said as given until a hand is on the line; the keyboard's place shows before it moves", { skip, timeout: 120_000 }, async () => {

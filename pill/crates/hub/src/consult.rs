@@ -1979,7 +1979,8 @@ impl Consults {
     /// ([`supervised_of`]).
     async fn read_thread(&self, wired: &Wired, thread: &ThreadId) -> Result<ThreadRead, String> {
         let id = thread.clone();
-        let (row, reaching, setting, isolated, supervised) = wired
+        let runner = wired.transcripts.view(thread).and_then(|view| view.runner());
+        let (row, reaching, setting, isolated, supervised, holder) = wired
             .record
             .read(move |store| {
                 let Some(row) = store.find::<pill_proto::Thread>(id.as_str())? else { return Ok(None) };
@@ -2008,15 +2009,23 @@ impl Consults {
                     };
                     Ok(Some((reads, pill_proto::rows::helper_parent(thread.parent.as_ref()))))
                 })?;
-                Ok(Some((row, reaching, JobSetting::read(store)?, isolated, supervised_of(asks, reads_only))))
+                // What holds its folder now: what runs it (its node, else
+                // the cloud sandbox's link it was moved to, whose row names
+                // no node), else the node its row names. An Agent-Managed
+                // server its project does not have holds it no more,
+                // whatever the hub still notes of it.
+                let mut holder = None;
+                for node in runner.into_iter().chain(row.node.clone()) {
+                    if !crate::runner::server_refuses_in(store, &row.id, &node)? {
+                        holder = Some(node);
+                        break;
+                    }
+                }
+                Ok(Some((row, reaching, JobSetting::read(store)?, isolated, supervised_of(asks, reads_only), holder)))
             })
             .await
             .map_err(|_| "the hub could not read this thread now: try again".to_owned())?
             .ok_or("this thread is not in the record")?;
-        // What holds its folder now: what runs it (its node, else the
-        // cloud sandbox's link it was moved to, whose row names no node),
-        // else the node its row names.
-        let holder = wired.transcripts.view(thread).and_then(|view| view.runner()).or_else(|| row.node.clone());
         Ok(ThreadRead { row, reaching, setting, isolated, supervised, holder })
     }
 
@@ -3800,6 +3809,25 @@ mod tests {
         consults.call_done(&a, "c1");
         consults.thread_gone(&a);
         assert!(stopped.yes(), "the thread's end stops it");
+    }
+
+    /// #87110 Note 1: an `op_wait` for any of several is back at once for a
+    /// consult that settles right after it looked for one, before it sleeps.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_any_is_back_for_a_consult_that_settles_as_it_looks() {
+        let consults = Arc::new(Consults::default());
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let _running = [live(&consults, "cst_1", &a, "c1", Some("t1"), true), live(&consults, "cst_2", &a, "c2", Some("t1"), true)];
+        let settles = op_of(&consults, "cst_1");
+        let ops = crate::ops::HubOps::new(consults.clone());
+        ops.once_looked(move || settles.publish(json!({ "status": "done", "answer": "A" })));
+        let began = tokio::time::Instant::now();
+        let (said, error) = ops.call(&a, "c3", "op_wait", &AssistantCaller::Work, &json!({ "ids": ["cst_1", "cst_2"], "mode": "any", "wait_ms": 60_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["ops"][0]["answer"].as_str(), said["ops"][0]["already_delivered"].as_bool()), (Some("A"), Some(false)), "{said}");
+        assert_eq!(said["ops"][1]["status"], "still_running", "{said}");
+        assert!(began.elapsed() < Duration::from_secs(5), "woken by its settling, not the wait running out: {:?}", began.elapsed());
     }
 
     /// Delivery happens exactly once: a waiter attached when it settles

@@ -33,8 +33,10 @@ import { machineAwayWord } from "./nodeStorageModel";
 import { placeLane, sentValue, writeRow } from "./writeLane";
 import { Cmd, Confirm, clock, since, useSecond } from "./Overlay";
 import { plainWords } from "../shell/refusals";
+import { standingLine } from "../shell/desktopStanding";
+import { desktopStanding } from "../shell/Update";
 import { LanSetup, PairBox, RelayControl, TailscaleSetup, connectionOf, defaultVia, lanReady } from "./Devices";
-import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesWide } from "./Sandboxes";
+import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesUp, sandboxesWide } from "./Sandboxes";
 import { IntegrationsPart, hostedAreas } from "./Integrations";
 import { PlaceTargetPicker, useTargets } from "./PlaceTargetPicker";
 import { showPlacePicker } from "../thread/execLocation";
@@ -972,7 +974,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <LRows>
           <LRow
             name={hostName()}
-            line={moving() ? t("settings.places.moving", { movingTo: movingTo() }) : hubUp() ? t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")}
+            line={moving() ? t("settings.places.moving", { movingTo: movingTo() }) : hubUp() ? standingLine(desktopStanding(ws())) || t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")}
             value={hubUp() ? (withMachine() ? t("settings.places.hubMachine2") : t("settings.places.standaloneHub")) : t("settingsInline.projectPage.paused")}
             label={hostName() === HUB_LABEL() ? HUB_LABEL() : t("settings.places.hub2", { hostName: hostName() })}
             onOpen={() => props.go("places", ["hub"])}
@@ -1390,6 +1392,7 @@ export function placesTitle(path: string[]): string {
 export const placesArea: AreaDef = {
   Area: (p) => <PlacesArea path={p.path} go={p.go} />,
   title: placesTitle,
+  up: (path) => (path[0] === "sandboxes" && path.length > 1 ? ["sandboxes", ...sandboxesUp(path.slice(1))] : path.slice(0, -1)),
   index: () => [
     { words: "hub machine pause resume turn off", name: "Hub", path: ["hub"] },
     { words: "relay pill.link tailscale local network address pairing", name: "Connection", path: ["connection"] },

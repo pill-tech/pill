@@ -1978,6 +1978,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/plugin"]],
   ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/node"]],
+  ["pill/plugins/integrations/jupyter/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/node"]],
   ["pill/docs/plugins/", ["pill/crates/plugin"]],
@@ -2393,7 +2394,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/public/fonts/JetBrainsMono-latin.woff2",
     "pill/client/app/public/icon-512.png",
     "pill/client/app/src/qr.ts",
-    "fastlane/metadata/android/en-US/",
+    "fastlane/metadata/android/",
     "pill/client/app/public/licenses/",
     "pill/client/app/src/settings/licenses/Licenses.tsx",
     "pill/client/app/src/settings/licenses/catalog.ts",
@@ -4896,14 +4897,15 @@ function ejectBody(entry, e) {
     const shown = e.findings.slice(0, 20);
     lines.push("", "AI attribution on the branch (commit, then the trailer or the `author:`/`committer:`):", ...shown.map((f) => `- ${codeSpan(f)}`));
     if (e.findings.length > shown.length) {
-      // Only the commits named are rewritten, so the rest are named too, by id alone.
-      const ids = (findings) => new Set(findings.map((f) => f.split(" ", 1)[0]));
-      const said = ids(shown);
-      const rest = [...ids(e.findings)].filter((id) => !said.has(id));
-      const on = rest.length === 0 ? "" : `, also on ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? " and others the next run names" : ""}`;
+      // Only the commits named are rewritten, so the rest are named too, each with what is at fault on it (as the
+      // hub does): trailers come first, and the advice resets an author only "where an AI author is named".
+      const faults = (findings) => new Set(findings.map((f) => f.replace(/^(\S+) (?:(author|committer): )?.*$/s, (_, id, who) => `${id} ${who ?? "trailer"}`)));
+      const said = faults(shown);
+      const rest = [...faults(e.findings)].filter((f) => !said.has(f));
+      const on = rest.length === 0 ? "" : `: ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? ", and others the next run names" : ""}`;
       lines.push(`- (and ${e.findings.length - shown.length} more${on})`);
     }
-    lines.push("", "To fix, rewrite the named commits alone, in one pass on the branch:", "", ...e.rewrite);
+    lines.push("", "To fix, on the branch:", "", ...e.rewrite);
     lines.push("", "Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).");
     return lines.join("\n");
   }

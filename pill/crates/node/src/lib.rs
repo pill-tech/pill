@@ -125,6 +125,7 @@ pub mod signin;
 pub mod skill_sync;
 pub mod spotlight;
 pub mod staging;
+pub mod stderr_log;
 pub mod stdio_log;
 pub mod stop;
 pub mod stop_watchdog;

@@ -3,6 +3,10 @@
 // is it edited and written back as UTF-8), an undo history kept as small changes rather than whole copies, and Tab's
 // indent of the lines chosen. Pure, no page: the tests load it as is.
 
+import { encodingOf } from "../../files/textEncoding";
+
+export { encodingOf };
+
 export type Eol = "\n" | "\r\n" | "\r";
 
 /** How a text file is laid out on disk, beyond its words: kept so a save changes only what was edited. */
@@ -61,13 +65,6 @@ export function keepLineEnds(raw: string, lf: string, eol: Eol): string {
 
 /** A text as the UTF-8 bytes a save stores. */
 export const utf8Bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-/** The text encoding a byte-order mark names: UTF-16 (little or big end), else UTF-8. */
-export function encodingOf(head: Uint8Array): "utf-8" | "utf-16le" | "utf-16be" {
-  if (head[0] === 0xff && head[1] === 0xfe) return "utf-16le";
-  if (head[0] === 0xfe && head[1] === 0xff) return "utf-16be";
-  return "utf-8";
-}
 
 /** Bytes as text, in the encoding their byte-order mark names (the mark taken off by the decoder, whichever it is). */
 export const decodeText = (bytes: Uint8Array): string => new TextDecoder(encodingOf(bytes), { fatal: false }).decode(bytes);

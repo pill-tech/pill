@@ -1515,6 +1515,100 @@ async fn a_members_message_before_the_wake_runs_and_the_cut_turn_is_let_go() {
     conn.hands_no_turn_of(&thread, Duration::from_millis(1_500)).await;
 }
 
+/// A member stops the turn a parked carry-on waits for its sandbox in,
+/// with a message of theirs queued behind it: the carry-on goes with the
+/// turn, and what then heads the queue is their message, never taken for
+/// the stopped turn's own. It runs once the sandbox is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_a_parked_carry_on_waits_for_its_sandbox_keeps_the_message_behind_it() {
+    let mut s = setup("sbx-parked-stopped-waking", |config| {
+        parked_quick(config);
+        // Only the provider's own failure ends a wait for the sandbox.
+        config.sandbox_wake_ms = 60_000;
+    })
+    .await;
+    let _tick = ticking(&s.clock);
+    let thread = s.thread("Long work");
+    let (conn, _) = s.turn_open(&thread, "Start").await;
+    s.down(true);
+    drop(conn);
+    s.waits_for_pickup(&thread).await;
+    s.parked(&thread).await;
+    // Let out by the member's message, its wake slow to fail, and only for
+    // now. A moment on by the hub's clock, which keys each failed start.
+    s.refuse(UNREACHED);
+    std::fs::write(s.here.join("slow"), "4").unwrap();
+    s.clock.advance(1_000);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Count the links" }));
+    wait_for("the carry-on's turn to wait for the sandbox", || s.member.thread(thread.as_str()).0["sandbox_status"].is_string()).await;
+    let (row, _) = s.member.thread(thread.as_str());
+    let turn = row["turn"].as_str().expect("its turn").to_owned();
+    assert!(row["queued"][0]["text"].as_str().is_some_and(|text| text.contains(&s.config.carry_on)), "the carry-on heads the queue: {row}");
+
+    s.clock.advance(1_000);
+    s.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the stopped turn to end", || s.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = s.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    let queued = row["queued"].to_string();
+    assert!(!queued.contains(&s.config.carry_on), "the hub's words went with the stop: {row}");
+    assert!(queued.contains("Count the links"), "the member's message was taken for the stopped turn's: {row}");
+
+    // That wake fails under the message's own turn: it waits for the sandbox.
+    wait_for("the member's message parked for the sandbox", || s.hub.transcripts.view(&thread).and_then(|v| v.pending_recovery).is_some_and(|p| p.parked && p.unstarted)).await;
+    let _ = std::fs::remove_file(s.here.join("slow"));
+    s.down(false);
+    let mut conn = s.dialled().await;
+    let (next, last) = conn.run(&thread).await;
+    assert_eq!(next.message.text, "Count the links");
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+}
+
+/// The same with nothing of anyone's behind it, the carry-on let out by the
+/// hub's own next try: stopped while that try waits for its sandbox, the
+/// turn ends, the carry-on with it, and the sandbox back runs neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_a_carry_on_waits_for_its_sandbox_lets_it_go_for_good() {
+    let mut s = setup("sbx-carry-on-stopped-waking", |config| {
+        parked_quick(config);
+        config.sandbox_wake_ms = 60_000;
+    })
+    .await;
+    let _tick = ticking(&s.clock);
+    let thread = s.thread("Long work");
+    let (conn, _) = s.turn_open(&thread, "Start").await;
+    s.down(true);
+    drop(conn);
+    s.waits_for_pickup(&thread).await;
+    s.parked(&thread).await;
+    s.refuse(UNREACHED);
+    std::fs::write(s.here.join("slow"), "4").unwrap();
+    wait_for("the carry-on's turn to wait for the sandbox", || {
+        let (row, _) = s.member.thread(thread.as_str());
+        row["state"] == "running" && row["sandbox_status"].is_string()
+    })
+    .await;
+    let turn = s.member.thread(thread.as_str()).0["turn"].as_str().expect("its turn").to_owned();
+
+    s.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the stopped turn to end", || s.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = s.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(!row["queued"].to_string().contains(&s.config.carry_on), "the hub's words went with the stop: {row}");
+
+    // The wake under way fails first (it takes the 4 s of `slow`): a message
+    // sent before it does would wait on that wake, and be refused with it.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let _ = std::fs::remove_file(s.here.join("slow"));
+    s.down(false);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_ne!(s.member.thread(thread.as_str()).0["state"], "running", "taken up again after its stop");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Count the links" }));
+    let mut conn = s.dialled().await;
+    let (next, _) = conn.run(&thread).await;
+    assert!(next.message.text.contains("Count the links") && !next.message.text.contains(&s.config.carry_on), "{}", next.message.text);
+}
+
 /// P1-1: a message its sandbox was handed and never began, whose next
 /// start finds the sandbox still away before the away wait (here: the hub
 /// restarted, and its look at every thread starts it again), parks for

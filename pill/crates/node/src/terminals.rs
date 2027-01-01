@@ -92,8 +92,10 @@ struct Session {
     meta: Mutex<Meta>,
     /// How it stood when the hub was last told in a `Status` event: the
     /// watched tick says it again only when that changes, whatever a list
-    /// or a look ([`refresh`]) has written to `meta` meanwhile.
-    last_sent: Mutex<Said>,
+    /// or a look ([`refresh`]) has written to `meta` meanwhile. None until a
+    /// first one, and again from each subscribe's answer
+    /// ([`Self::say_again`]): the next tick then says it whatever it is.
+    last_sent: Mutex<Option<Said>>,
     /// The hub has a viewer of it: its live events go to the hub.
     forwarding: AtomicBool,
     /// How often the hub has let go of it: a replay asked for before the
@@ -169,6 +171,15 @@ impl Session {
             host_replies: meta.host_replies,
             clipboard_read: meta.clipboard_read,
         }
+    }
+
+    /// A subscribe was answered with how it stood then, which may differ
+    /// from the last `Status` event and be over before the next tick: that
+    /// tick says how it stands, even if that is what the last event said.
+    /// Called once the answer is on the terminal's lane, so a status said
+    /// ahead of the answer is said again behind it.
+    fn say_again(&self) {
+        *locked(&self.last_sent) = None;
     }
 }
 
@@ -385,6 +396,7 @@ pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
                             }
                         }
                         reply(&node, req, &terminal_id, Ok(TerminalReply::Subscribed { session: info, replay: Vec::new(), gap: gap || !wanted }));
+                        session.say_again();
                     }
                     Err(why) => reply(&node, req, &terminal_id, Err(why)),
                 }
@@ -501,7 +513,7 @@ pub fn open(node: &Arc<Node>, cwd: Option<&str>, cols: u16, rows: u16, shell: Op
     let session = Arc::new(Session {
         id: opened.id.clone(),
         opened_in: (opened.cwd.clone(), real),
-        last_sent: Mutex::new(Said { cwd: Some(opened.cwd.clone()), ..Said::default() }),
+        last_sent: Mutex::new(None),
         meta: Mutex::new(Meta {
             cwd: opened.cwd,
             shell: opened.shell,
@@ -893,14 +905,14 @@ fn status_to_tell(session: &Session, look: Look) -> Option<TerminalEventKind> {
     Some(TerminalEventKind::Status { busy, exited, program, cwd, title })
 }
 
-/// Whether `now` differs from what the hub was last told (`last`), which
-/// it then becomes.
-fn said_anew(last: &Mutex<Said>, now: &Said) -> bool {
+/// Whether `now` differs from what the hub was last told (`last`; none:
+/// nothing it can go by), which it then becomes.
+fn said_anew(last: &Mutex<Option<Said>>, now: &Said) -> bool {
     let mut last = locked(last);
-    if *last == *now {
+    if last.as_ref() == Some(now) {
         return false;
     }
-    *last = now.clone();
+    *last = Some(now.clone());
     true
 }
 
@@ -1150,7 +1162,7 @@ mod tests {
     /// first is still said by the watched tick, once.
     #[test]
     fn a_status_change_a_look_saw_first_is_still_said_once() {
-        let last = Mutex::new(Said::default());
+        let last = Mutex::new(Some(Said::default()));
         // A look sees `vim` start and writes it to `meta` alone.
         let meta = Meta { busy: true, program: Some("vim".into()), ..Meta::default() };
         let now = Said { busy: meta.busy, exited: meta.exited, program: meta.program.clone(), ..Said::default() };
@@ -1159,15 +1171,13 @@ mod tests {
         assert!(said_anew(&last, &Said::default()), "its end was not said");
     }
 
-    /// A tick's look that a reconnect or an unsubscribe overtook says
-    /// nothing to a line that has no viewer, and the next viewer is told.
-    #[test]
-    fn a_look_its_viewer_went_during_is_not_told() {
-        let session = Session {
+    /// A terminal in `/w` with a viewer, last said to be idle.
+    fn watched_idle() -> Session {
+        Session {
             id: "t1".into(),
             opened_in: ("/w".into(), None),
             meta: Mutex::new(Meta { cwd: "/w".into(), ..Meta::default() }),
-            last_sent: Mutex::new(Said { cwd: Some("/w".into()), ..Said::default() }),
+            last_sent: Mutex::new(Some(Said { cwd: Some("/w".into()), ..Said::default() })),
             forwarding: AtomicBool::new(true),
             let_go: AtomicU64::new(0),
             input: mpsc::channel(1).0,
@@ -1176,7 +1186,14 @@ mod tests {
             size_pending: AtomicBool::new(false),
             applying_size: Mutex::new(()),
             reader: Mutex::new(None),
-        };
+        }
+    }
+
+    /// A tick's look that a reconnect or an unsubscribe overtook says
+    /// nothing to a line that has no viewer, and the next viewer is told.
+    #[test]
+    fn a_look_its_viewer_went_during_is_not_told() {
+        let session = watched_idle();
         let look = || Look { busy: true, exited: false, program: Some("vim".into()), cwd: None, title: None };
         let terminals = Terminals::default();
         let session = Arc::new(session);
@@ -1192,6 +1209,23 @@ mod tests {
         let told = TerminalEventKind::Status { busy: true, exited: false, program: Some("vim".into()), cwd: Some("/w".into()), title: None };
         assert_eq!(status_to_tell(&session, look()), Some(told), "the next viewer was not told");
         assert_eq!(status_to_tell(&session, look()), None, "told twice");
+    }
+
+    /// Review 1 N1 (#96204): a viewer told in its subscribe's answer that a
+    /// program runs is told it ended, though it began and ended between two
+    /// ticks and the last event said idle too.
+    #[test]
+    fn a_program_over_right_after_a_subscribe_is_said_to_be() {
+        let session = watched_idle();
+        // The subscribe's own look sees `vim`; its answer says so.
+        let answered = seen(&session, Look { busy: true, exited: false, program: Some("vim".into()), cwd: None, title: None });
+        assert!(answered.busy);
+        session.say_again();
+
+        let idle = || Look { busy: false, exited: false, program: None, cwd: None, title: None };
+        let told = TerminalEventKind::Status { busy: false, exited: false, program: None, cwd: Some("/w".into()), title: None };
+        assert_eq!(status_to_tell(&session, idle()), Some(told), "the viewer was left with busy");
+        assert_eq!(status_to_tell(&session, idle()), None, "told twice");
     }
 
     /// Review 2 M-d: a list's look at one terminal gives up well inside the

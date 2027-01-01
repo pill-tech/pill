@@ -1,217 +1,289 @@
-<main class="u-page sb" id="sb" data-layout="full">
-<header class="sb-top">
-<div class="sb-kpis" id="sb-kpis" role="group" aria-label="Filter by summary"></div>
-<div class="sb-src"><span id="sb-src"></span><button type="button" class="u-btn quiet" id="sb-csv">Export CSV</button></div>
-</header>
-<div class="sb-attn" id="sb-attn" role="status" hidden></div>
-<div class="sb-split" id="sb-split">
-<section class="u-split-list sb-list" aria-label="Shots"><div class="sb-tool"><div id="sb-filter"></div></div><div class="sb-rows" id="sb-rows" role="listbox" aria-label="Shots"></div></section>
-<aside class="u-split-detail u-insp sb-insp" id="sb-insp" aria-label="Selected shot"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["gap","Gaps"],["pick","To pick"],["stale","Stale"],["ok","Picked"]],"default":"all"},
+ {"id":"sort","at":"show","type":"choice","label":"Sort by","options":[["order","Shot order"],["status","Status"],["takes","Most takes"]],"default":"order"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["details","Details"],["history","History"]],"default":["details","history"]}
+]}
+</script>
+<main class="u-page u-wb sk sb" id="sb" data-layout="full">
+<div id="sb-split">
+<section class="u-split-list u-pane" id="sb-list" aria-label="Shots">
+<div class="u-bar">
+<div id="sb-tabs"></div>
+<div class="u-bar-q" id="sb-find" hidden><input class="u-input" id="sb-q" type="search" aria-label="Search shot, beat, clip, note" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="sb-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib" id="sb-sort" aria-label="Sort" aria-haspopup="menu"><pill-icon name="filter"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="sb-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="sb-src"></div><div class="sk-attn" id="sb-attn" hidden></div><div id="sb-rows"></div><p class="u-empty" id="sb-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="sb-insp" aria-label="Selected shot">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="sb-back" aria-label="Back to all shots"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="sb-sign"></span><h2 class="u-bar-t" id="sb-title"></h2><button type="button" class="u-ib" id="sb-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="sb-foot" data-foot><div class="u-acts" id="sb-acts"></div></div>
+<div class="u-pane-body" id="sb-body" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Selects Board: which shots still need a take, which need a pick, which picks went stale. Takes are marked as a script
-   supervisor marks them: the preferred take circled in ink, the alternate in a tone, an NG struck through. */
-.u-page.sb { gap: 12px; padding-bottom: 0; }
-.sb-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
-.sb-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.sb-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
-.sb-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.sb-kpi:hover, .sb-kpi:focus-visible { color: var(--u-text); }
-.sb-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.sb-kpi:focus-visible { background: var(--u-step); }
-.sb-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-.sb-src .u-btn { color: var(--u-text-2); }
-.sb-src .u-btn:hover { color: var(--u-text); }
-.sb-mark { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text-2); font: 500 11.5px/1 var(--u-sans); }
-
-/* The one thing waiting: one flat line, its key word in the fault tone. */
-.sb-attn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--u-rule); }
-.sb-attn[hidden] { display: none; }
-.sb-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
-.sb-attn-w { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.sb-attn-w > :first-child { color: var(--u-text); font: 500 12px/20px var(--u-mono); }
-.sb-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
-.sb-attn-a > .u-btn.quiet { color: var(--u-text-2); }
-.sb-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
-
-/* The tools over the list: tabs, then the search as one soft capsule (no line; a tone up under the caret). */
-.sb-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
-.sb-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; background: var(--u-ground); }
-.sb-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px 0; }
-.sb-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.sb-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.sb-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
-.sb-tool .u-filterbar-q > .u-input { min-height: max(36px, var(--u-tap)); padding: 0 40px 0 38px; border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.sb-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.sb-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-step); }
-.sb-tool .u-filterbar-count { display: none; }
-.sb-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
-.sb-sort { grid-column: 3; grid-row: 2; }
-.sb-tool .u-filterbar-clear, .sb-sort { margin-inline-start: 4px; }
-.sb-tool .u-btn.quiet { color: var(--u-text-2); }
-.sb-tool .u-btn.quiet:hover { color: var(--u-text); }
-
-/* Shots, grouped by scene: the slate number, the beat, its takes, where it stands. */
-.sb-rows { display: flex; flex-direction: column; gap: 2px; padding-bottom: 24px; }
-.sb-scene { padding: 20px 14px 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-.sb-scene:first-child { padding-top: 6px; }
-.sb-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 192px 84px; align-items: center; column-gap: 14px; padding: 10px 14px; border-radius: 12px; scroll-margin: 104px 0 12px; cursor: pointer; }
-.sb-row:hover, .sb-row:focus-visible { background: color-mix(in srgb, var(--u-panel) 60%, var(--u-ground)); }
-.sb-row[aria-selected="true"] { background: var(--u-panel); }
-.sb-row[aria-selected="true"]:focus-visible { background: var(--u-step); }
-.sb-rid { font: 500 12px/18px var(--u-mono); color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.sb-row[aria-selected="true"] > .sb-rid { color: var(--u-text); }
-.sb-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.sb-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; text-wrap: pretty; }
-.sb-rs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.sb-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.sb-none { color: var(--u-text-2); padding: 24px 14px; }
-
-/* A shot's takes in order, the same take in the same column down the board; a wider space where a pickup round begins. */
-.sb-strip { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
-.sb-n { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 7px; border-radius: var(--u-r-pill); color: var(--u-text-2); font: 500 12px/1 var(--u-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sb-n[data-new] { margin-inline-start: 10px; }
-.sb-n[data-ng] { text-decoration: line-through; }
-.sb-n[data-role="alternate"] { background: color-mix(in srgb, var(--u-text) 15%, transparent); color: var(--u-text); }
-.sb-n[data-role="preferred"] { background: var(--u-text); color: var(--u-ground); font-weight: 600; }
-
-/* Where a shot stands, in words with a tone step; never a dot, never a box. */
-.sb-tok { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; font: 500 12px/16px var(--u-sans); white-space: nowrap; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.sb-tok[data-st="gap"], .sb-tok[data-st="pick"], .sb-tok[data-st="stale"] { color: var(--u-text); font-weight: 600; }
-.sb-tok > pill-icon { width: 12px; height: 12px; }
-
-/* Inspector, on the kit's .u-insp: header and actions stay; sections read down. */
-.sb-insp { padding: 0 12px 24px 24px; }
-.sb-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.sb-ihl .sb-more { margin-inline-start: auto; margin-inline-end: -8px; }
-.sb-more { min-width: var(--u-tap); }
-.sb-insp .u-insp-acts > .sb-keep.u-btn.quiet { color: var(--u-text); }
-.sb-lab { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-/* What the shot waits on: a quiet accent on its edge, its facts in two aligned columns. */
-.sb-note { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.sb-note-h { color: var(--u-text); font-weight: 600; }
-.sb-note-w { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.sb-note-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; }
-.sb-note-r > div { display: contents; }
-.sb-note-r dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
-.sb-note-r dd { margin: 0; min-width: 0; color: var(--u-text); font: 400 12px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
-
-/* The two picks as slates: the take large, what was said of it, then its timecode and clip. */
-.sb-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.sb-pick { display: flex; flex-direction: column; min-width: 0; padding: 12px 14px 14px; border-radius: 12px; background: var(--u-panel); font-variant-numeric: tabular-nums; }
-.sb-pick-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 16px; color: var(--u-text-2); }
-.sb-pick-h > pill-icon { width: 14px; height: 14px; }
-.sb-pick-t { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 8px; }
-.sb-pick-n { color: var(--u-text); font: 600 28px/32px var(--u-mono); }
-.sb-pick-d { color: var(--u-text); font: 500 13px/20px var(--u-mono); }
-.sb-pick-w { margin-top: 2px; color: var(--u-text); line-height: 18px; overflow-wrap: break-word; text-wrap: pretty; }
-.sb-pick-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: auto 0 0; padding-top: 14px; }
-.sb-pick-r > div { display: contents; }
-.sb-pick-r dt { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
-.sb-pick-r dd { margin: 0; min-width: 0; color: var(--u-text); font: 400 12px/18px var(--u-mono); overflow-wrap: anywhere; }
-.sb-pick-r dd[data-moved] { font-weight: 600; }
-.sb-pick[data-empty] { justify-content: space-between; gap: 6px; }
-.sb-pick-0 { color: var(--u-text-2); font: 400 12px/18px var(--u-mono); }
-
-/* The take log: one line per take, the two roles as columns with one mark in each. */
-.sb-log { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 12px; }
-.sb-log > .sb-logh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
-.sb-heads { display: grid; grid-template-columns: 64px 64px; margin-inline-end: -6px; text-align: center; }
-.sb-takes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.sb-round { padding: 14px 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.sb-round:first-child { padding-top: 0; }
-.sb-take { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: start; column-gap: 10px; padding: 9px 0; }
-.sb-take > .sb-n { justify-self: start; margin-inline-start: -7px; }
-.sb-take-m { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 2px; }
-.sb-take-n { color: var(--u-text); font-weight: 500; line-height: 18px; overflow-wrap: break-word; }
-.sb-take[data-ng] .sb-take-n { color: var(--u-text-2); }
-.sb-take-s { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font: 400 12px/17px var(--u-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.sb-tc { white-space: nowrap; }
-.sb-role { display: grid; grid-template-columns: 64px 64px; margin: -4px -6px 0 0; }
-.sb-role > button { position: relative; min-height: var(--u-tap); padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-ground); cursor: pointer; }
-.sb-role > button::before { content: ""; position: absolute; inset: calc(50% - 11px) 12px; border-radius: var(--u-r-pill); background: var(--u-step); }
-.sb-role > button:hover::before, .sb-role > button:focus-visible::before { background: color-mix(in srgb, var(--u-text) 34%, var(--u-ground)); }
-.sb-role > button[aria-pressed="true"]::before { background: var(--u-text); }
-.sb-role > button[aria-pressed="true"]:hover::before, .sb-role > button[aria-pressed="true"]:focus-visible::before { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); }
-.sb-role > button[aria-pressed="true"]::after { content: ""; position: absolute; left: calc(50% - 3px); top: calc(50% - 6px); width: 5px; height: 9px; border: solid currentColor; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }
-.sb-role > button:disabled { cursor: default; opacity: 0.4; }
-.sb-role > button:disabled:hover::before { background: var(--u-step); }
-
-/* Phone: the list alone; a shot opens on its own screen with a bar on top and its actions at the foot. */
-.sb-pbar, .sb-pfoot { display: none; }
-.sb[data-narrow] .sb-top { padding: 0 0 10px; row-gap: 8px; }
-.sb[data-narrow] .sb-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
-.sb[data-narrow] .sb-kpi { justify-content: flex-start; align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
-.sb[data-narrow] .sb-kpi > .u-num { font-size: 18px; line-height: 24px; }
-.sb[data-narrow] .sb-kpi[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
-.sb[data-narrow] .sb-src { margin-inline-start: 0; white-space: normal; }
-.sb[data-narrow] .sb-src .u-btn { display: none; }
-.sb[data-narrow] .sb-attn { flex-wrap: nowrap; padding: 4px 0; }
-.sb[data-narrow] .sb-attn-w { flex: 1 1 auto; font-size: 13px; line-height: 20px; }
-.sb[data-narrow] .sb-attn-a > .u-btn { margin-inline-end: -14px; font-size: 13px; }
-.sb[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 4px; width: 100%; }
-.sb[data-narrow] .u-filterbar-tab { gap: 4px; min-width: 44px; font-size: 13px; }
-.u-page.sb[data-narrow][data-detail] { padding-top: 0; }
-.sb[data-narrow] .sb-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.sb[data-narrow] .sb-list { padding-inline-end: 0; }
-.sb[data-narrow] .sb-row { grid-template-columns: 34px minmax(0, 1fr) 192px 84px auto; padding: 12px 10px; min-height: var(--u-tap); }
-.sb[data-narrow] .sb-chev { display: inline; }
-.sb[data-narrow] .sb-insp { padding: 0 0 8px; }
-.sb[data-narrow] .sb-ih { position: static; padding-top: 16px; }
-.sb[data-narrow] .sb-ih .u-insp-meta, .sb[data-narrow] .sb-ih .u-insp-acts { display: none; }
-.sb[data-narrow] .sb-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.sb[data-narrow] .sb-pbar > .sb-pid { font: 600 13px/1 var(--u-mono); }
-.sb[data-narrow] .sb-pbar > :first-child { justify-self: start; }
-.sb[data-narrow] .sb-pbar > :last-child { justify-self: end; }
-.sb[data-narrow] .sb-pfoot { display: flex; flex-wrap: nowrap; }
-.sb[data-narrow] .sb-pfoot > .u-btn { flex: 0 0 auto; }
-.sb[data-narrow] .sb-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.sb[data-narrow][data-detail] .sb-top, .sb[data-narrow][data-detail] > .sb-attn { display: none; }
-.sb[data-narrow] .sb-take { padding: 11px 0; }
-.sb[data-narrow] .sb-role { margin-top: -8px; }
-/* A list beside its inspector is measured by its own width, not the page's: once a beat would be squeezed by its takes,
-   they go under it. */
-.sb:not([data-narrow]) .sb-list { container: sb-list / inline-size; }
-@container sb-list (max-width: 560px) {
-  .sb-row { grid-template-columns: 34px minmax(0, 1fr) auto; row-gap: 5px; align-items: start; }
-  .sb-row > .sb-rid, .sb-row > .sb-tok { line-height: 20px; }
-  .sb-row > .sb-strip { grid-column: 2 / -1; grid-row: 2; margin-inline-start: -7px; }
-  .sb-row > .sb-tok { grid-column: 3; grid-row: 1; }
-  .sb-row .sb-dup { display: none; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-/* Under a phone's width the takes go under the beat. */
-@container u-page (max-width: 560px) {
-  .sb[data-narrow] .sb-row { grid-template-columns: 34px minmax(0, 1fr) auto auto; column-gap: 12px; row-gap: 5px; align-items: start; }
-  .sb[data-narrow] .sb-row > .sb-rid, .sb[data-narrow] .sb-row > .sb-tok { line-height: 20px; }
-  .sb[data-narrow] .sb-row > .sb-strip { grid-column: 2 / 4; grid-row: 2; margin-inline-start: -7px; }
-  .sb[data-narrow] .sb-row > .sb-tok { grid-column: 3; grid-row: 1; }
-  .sb[data-narrow] .sb-row > .sb-chev { grid-column: 4; grid-row: 1; line-height: 20px; }
-  /* The takes under the beat are the count, the NGs and the rounds already. */
-  .sb[data-narrow] .sb-row .sb-dup { display: none; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Selects Board's own. Takes are marked as a script supervisor marks them: the preferred take filled in ink, the alternate on
+   a tone, an NG struck through. */
+.sk { --sk-cols: minmax(120px, 0.9fr) 88px; }
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sb-strip { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.sb-n { display: inline-grid; place-items: center; min-width: 24px; height: 20px; padding: 0 5px; border-radius: var(--u-r-pill); color: var(--u-text-2); font: 500 12px/16px var(--u-mono); }
+.sb-n[data-new] { margin-inline-start: 8px; }
+.sb-n[data-role="alternate"] { background: color-mix(in srgb, var(--u-text) 18%, transparent); color: var(--u-text); }
+.sb-n[data-role="preferred"] { background: var(--u-text); color: var(--u-ground); }
+.sb-n[data-ng] { text-decoration: line-through; }
+.sb-gh { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; }
+@container u-page (max-width: 640px) {
+  .sk-cols, .sk-gh, .sk-row { --sk-cols: auto; }
+  .sb-row > .sb-strip { grid-column: 2 / -1; grid-row: 2; margin-top: 4px; }
+  .sb-row > .sk-w { grid-column: 3; grid-row: 1; }
+}
+.sb-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.sb-pick { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px; border-radius: 16px; }
+.sb-pick-h, .sb-pick .sb-tc, .sb-said { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sb-pick-t { display: flex; align-items: baseline; gap: 8px; font: 500 18px/24px var(--u-mono); }
+.sb-pick-t > span { color: var(--u-text-2); font-size: 12px; }
+.sb-pick-w { line-height: 20px; overflow-wrap: anywhere; }
+.sb-pick .sb-tc, .sb-pick .sb-said { overflow-wrap: anywhere; }
+.sb-takes { margin: 0; padding: 0; list-style: none; container: sb-takes / inline-size; }
+.sb-round { padding: 10px 0 2px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sb-take { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding: 6px 0; }
+.sb-take > .sb-n { justify-self: start; }
+.sb-take-n { display: block; line-height: 20px; overflow-wrap: anywhere; }
+.sb-take[data-ng] .sb-take-n { color: var(--u-text-2); }
+.sb-take .sk-lead { display: block; margin-bottom: 0; }
+.sb-role { display: flex; gap: 2px; margin-inline-end: -8px; }
+.sb-role > .u-btn { gap: 4px; padding-inline: 10px; color: var(--u-text-2); }
+.sb-role > .u-btn[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+@container sb-takes (max-width: 440px) { .sb-role { grid-column: 2 / -1; margin-block-start: 2px; margin-inline-start: -10px; } }
+/* A fact that does not fit goes whole, with its dot. */
+.sk-src > :last-child { height: 16px; white-space: normal; }
+.sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+@container u-page (max-width: 350px) { .sb-row .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; } }
+@media (forced-colors: active) {
+  .sb-n[data-role="alternate"] { outline: 2px dashed; outline-offset: -2px; }
+  .sb-n[data-role="preferred"] { outline: 3px solid; outline-offset: -3px; font-weight: 700; }
 }
 </style>
 <script>
 (function () {
 "use strict";
-/* The sample it shows until a source fills its slots: sample.json, word for word. */
 var SAMPLE = /*sample:begin*/{"links":{"discussion":"Night Ferry selects","outcome":"Night Ferry teaser delivered"},"production":{"title":"Night Ferry","round":2,"day":"Pickup day","fps":24},"takes":{"items":[{"id":"tk-1-01-1","rev":"r1","cells":{"scene":1,"shot":"1-01","beat":"Ferry horn over black water","kind":"picture","take":1,"clip":"clip-1-01-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:04:00:00","tc_out":"01:04:06:00","frames":144,"note":"Horn late"}},{"id":"tk-1-01-2","rev":"r1","cells":{"scene":1,"shot":"1-01","beat":"Ferry horn over black water","kind":"picture","take":2,"clip":"clip-1-01-t2","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:04:16:00","tc_out":"01:04:20:13","frames":109,"note":"Clean"}},{"id":"tk-1-01-3","rev":"r1","cells":{"scene":1,"shot":"1-01","beat":"Ferry horn over black water","kind":"picture","take":3,"clip":"clip-1-01-t3","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:04:30:13","tc_out":"01:04:36:15","frames":146,"note":"Gull in frame"}},{"id":"tk-1-02-1","rev":"r1","cells":{"scene":1,"shot":"1-02","beat":"Deckhand coils the stern line","kind":"picture","take":1,"clip":"clip-1-02-t1","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:04:46:15","tc_out":"01:04:52:15","frames":144,"note":"Focus buzz"}},{"id":"tk-1-02-2","rev":"r1","cells":{"scene":1,"shot":"1-02","beat":"Deckhand coils the stern line","kind":"picture","take":2,"clip":"clip-1-02-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:05:02:15","tc_out":"01:05:07:04","frames":109,"note":"Rope slips"}},{"id":"tk-1-02-3","rev":"r1","cells":{"scene":1,"shot":"1-02","beat":"Deckhand coils the stern line","kind":"picture","take":3,"clip":"clip-1-02-t3","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:05:17:04","tc_out":"01:05:23:06","frames":146,"note":"Slow"}},{"id":"tk-1-02-4","rev":"r1","cells":{"scene":1,"shot":"1-02","beat":"Deckhand coils the stern line","kind":"picture","take":4,"clip":"clip-1-02-t4","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:05:33:06","tc_out":"01:05:37:21","frames":111,"note":"Clean"}},{"id":"tk-1-03-1","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":1,"clip":"clip-1-03-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:05:47:21","tc_out":"01:05:53:21","frames":144,"note":"Case clips rail"}},{"id":"tk-1-03-2","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":2,"clip":"clip-1-03-t2","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:06:03:21","tc_out":"01:06:08:10","frames":109,"note":"Wide"}},{"id":"tk-1-03-3","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":3,"clip":"clip-1-03-t3","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:06:18:10","tc_out":"01:06:24:12","frames":146,"note":"Clean, soft end"}},{"id":"tk-1-03-4","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":4,"clip":"clip-1-03-t4","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:06:34:12","tc_out":"01:06:39:03","frames":111,"note":"Boom in frame"}},{"id":"tk-1-03-5","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":5,"clip":"clip-1-03-t5","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:06:49:03","tc_out":"01:06:55:07","frames":148,"note":"Late cue"}},{"id":"tk-1-03-6","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":6,"clip":"clip-1-03-t6","round":2,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:07:05:07","tc_out":"01:07:10:00","frames":113,"note":"Pickup, tighter"}},{"id":"tk-1-03-7","rev":"r1","cells":{"scene":1,"shot":"1-03","beat":"Mara boards with the cello case","kind":"picture","take":7,"clip":"clip-1-03-t7","round":2,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:07:20:00","tc_out":"01:07:26:06","frames":150,"note":"Pickup, rain"}},{"id":"tk-1-04-1","rev":"r1","cells":{"scene":1,"shot":"1-04","beat":"Gangway lifts from the quay","kind":"picture","take":1,"clip":"clip-1-04-t1","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:07:36:06","tc_out":"01:07:42:06","frames":144,"note":"Crane shadow"}},{"id":"tk-1-04-2","rev":"r1","cells":{"scene":1,"shot":"1-04","beat":"Gangway lifts from the quay","kind":"picture","take":2,"clip":"clip-1-04-t2","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:07:52:06","tc_out":"01:07:56:19","frames":109,"note":"Lens flare"}},{"id":"tk-1-05-1","rev":"r1","cells":{"scene":1,"shot":"1-05","beat":"Wide: ferry leaves the harbour","kind":"picture","take":1,"clip":"clip-1-05-t1","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:08:06:19","tc_out":"01:08:12:19","frames":144,"note":"Drone, steady"}},{"id":"tk-1-05-2","rev":"r1","cells":{"scene":1,"shot":"1-05","beat":"Wide: ferry leaves the harbour","kind":"picture","take":2,"clip":"clip-1-05-t2","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:08:22:19","tc_out":"01:08:27:08","frames":109,"note":"Drone, gust"}},{"id":"tk-1-05-3","rev":"r1","cells":{"scene":1,"shot":"1-05","beat":"Wide: ferry leaves the harbour","kind":"picture","take":3,"clip":"clip-1-05-t3","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:08:37:08","tc_out":"01:08:43:10","frames":146,"note":"Too dark"}},{"id":"tk-2-01-1","rev":"r1","cells":{"scene":2,"shot":"2-01","beat":"Mara at the rail","kind":"picture","take":1,"clip":"clip-2-01-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:08:53:10","tc_out":"01:08:59:21","frames":155,"note":"Wind noise"}},{"id":"tk-2-01-2","rev":"r1","cells":{"scene":2,"shot":"2-01","beat":"Mara at the rail","kind":"picture","take":2,"clip":"clip-2-01-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:09:09:21","tc_out":"01:09:14:21","frames":120,"note":"Clean"}},{"id":"tk-2-01-3","rev":"r1","cells":{"scene":2,"shot":"2-01","beat":"Mara at the rail","kind":"picture","take":3,"clip":"clip-2-01-t3","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:09:24:21","tc_out":"01:09:31:10","frames":157,"note":"Hair in face"}},{"id":"tk-2-01-4","rev":"r1","cells":{"scene":2,"shot":"2-01","beat":"Mara at the rail","kind":"picture","take":4,"clip":"clip-2-01-t4","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:09:41:10","tc_out":"01:09:46:12","frames":122,"note":"Longer hold"}},{"id":"tk-2-02-1","rev":"r1","cells":{"scene":2,"shot":"2-02","beat":"Insert: ticket stub in the wind","kind":"picture","take":1,"clip":"clip-2-02-t1","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:09:56:12","tc_out":"01:10:02:23","frames":155,"note":"Missed focus"}},{"id":"tk-2-02-2","rev":"r1","cells":{"scene":2,"shot":"2-02","beat":"Insert: ticket stub in the wind","kind":"picture","take":2,"clip":"clip-2-02-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:10:12:23","tc_out":"01:10:17:23","frames":120,"note":"Fast"}},{"id":"tk-2-02-3","rev":"r1","cells":{"scene":2,"shot":"2-02","beat":"Insert: ticket stub in the wind","kind":"picture","take":3,"clip":"clip-2-02-t3","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:10:27:23","tc_out":"01:10:34:12","frames":157,"note":"Clean"}},{"id":"tk-2-03-1","rev":"r1","cells":{"scene":2,"shot":"2-03","beat":"Engine room hum","kind":"audio","take":1,"clip":"clip-2-03-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:10:44:12","tc_out":"01:10:50:23","frames":155,"note":"Generator bleed"}},{"id":"tk-2-03-2","rev":"r1","cells":{"scene":2,"shot":"2-03","beat":"Engine room hum","kind":"audio","take":2,"clip":"clip-2-03-t2","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:11:00:23","tc_out":"01:11:05:23","frames":120,"note":"Clean, 48 kHz"}},{"id":"tk-2-03-3","rev":"r1","cells":{"scene":2,"shot":"2-03","beat":"Engine room hum","kind":"audio","take":3,"clip":"clip-2-03-t3","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:11:15:23","tc_out":"01:11:22:12","frames":157,"note":"Clipped"}},{"id":"tk-2-03-4","rev":"r1","cells":{"scene":2,"shot":"2-03","beat":"Engine room hum","kind":"audio","take":4,"clip":"clip-2-03-t4","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:11:32:12","tc_out":"01:11:37:14","frames":122,"note":"Low rumble"}},{"id":"tk-2-04-1","rev":"r1","cells":{"scene":2,"shot":"2-04","beat":"A stranger offers tea","kind":"picture","take":1,"clip":"clip-2-04-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:11:47:14","tc_out":"01:11:54:01","frames":155,"note":"Line flub"}},{"id":"tk-2-04-2","rev":"r1","cells":{"scene":2,"shot":"2-04","beat":"A stranger offers tea","kind":"picture","take":2,"clip":"clip-2-04-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:12:04:01","tc_out":"01:12:09:01","frames":120,"note":"Clean"}},{"id":"tk-2-04-3","rev":"r1","cells":{"scene":2,"shot":"2-04","beat":"A stranger offers tea","kind":"picture","take":3,"clip":"clip-2-04-t3","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:12:19:01","tc_out":"01:12:25:14","frames":157,"note":"Cup spill"}},{"id":"tk-2-04-4","rev":"r1","cells":{"scene":2,"shot":"2-04","beat":"A stranger offers tea","kind":"picture","take":4,"clip":"clip-2-04-t4","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:12:35:14","tc_out":"01:12:40:16","frames":122,"note":"Softer read"}},{"id":"tk-2-04-5","rev":"r1","cells":{"scene":2,"shot":"2-04","beat":"A stranger offers tea","kind":"picture","take":5,"clip":"clip-2-04-t5","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:12:50:16","tc_out":"01:12:57:07","frames":159,"note":"Clean, faster"}},{"id":"tk-2-05-1","rev":"r1","cells":{"scene":2,"shot":"2-05","beat":"Two-shot at the window","kind":"picture","take":1,"clip":"clip-2-05-t1","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:13:07:07","tc_out":"01:13:13:18","frames":155,"note":"Clean"}},{"id":"tk-2-05-2","rev":"r1","cells":{"scene":2,"shot":"2-05","beat":"Two-shot at the window","kind":"picture","take":2,"clip":"clip-2-05-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:13:23:18","tc_out":"01:13:28:18","frames":120,"note":"Reflection"}},{"id":"tk-2-05-3","rev":"r1","cells":{"scene":2,"shot":"2-05","beat":"Two-shot at the window","kind":"picture","take":3,"clip":"clip-2-05-t3","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:13:38:18","tc_out":"01:13:45:07","frames":157,"note":"Wider"}},{"id":"tk-3-01-1","rev":"r1","cells":{"scene":3,"shot":"3-01","beat":"Lighthouse sweep","kind":"picture","take":1,"clip":"clip-3-01-t1","round":1,"usable":true,"pick":"alternate","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:13:55:07","tc_out":"01:14:02:05","frames":166,"note":"Early sweep"}},{"id":"tk-3-01-2","rev":"r1","cells":{"scene":3,"shot":"3-01","beat":"Lighthouse sweep","kind":"picture","take":2,"clip":"clip-3-01-t2","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:14:12:05","tc_out":"01:14:17:16","frames":131,"note":"Clean"}},{"id":"tk-3-02-1","rev":"r1","cells":{"scene":3,"shot":"3-02","beat":"Mara wakes on the bench","kind":"picture","take":1,"clip":"clip-3-02-t1","round":1,"usable":false,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:14:27:16","tc_out":"01:14:34:14","frames":166,"note":"Wrong lens"}},{"id":"tk-3-03-1","rev":"r1","cells":{"scene":3,"shot":"3-03","beat":"Dock lines thrown","kind":"picture","take":1,"clip":"clip-3-03-t1","round":1,"usable":true,"pick":"preferred","picked_rev":"r1","picked_seen":1,"fps":24,"tc_in":"01:14:44:14","tc_out":"01:14:51:12","frames":166,"note":"Clean"}},{"id":"tk-3-03-2","rev":"r1","cells":{"scene":3,"shot":"3-03","beat":"Dock lines thrown","kind":"picture","take":2,"clip":"clip-3-03-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:15:01:12","tc_out":"01:15:06:23","frames":131,"note":"Line misses"}},{"id":"tk-3-03-3","rev":"r1","cells":{"scene":3,"shot":"3-03","beat":"Dock lines thrown","kind":"picture","take":3,"clip":"clip-3-03-t3","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:15:16:23","tc_out":"01:15:20:23","frames":96,"note":"Short"}},{"id":"tk-3-04-1","rev":"r1","cells":{"scene":3,"shot":"3-04","beat":"Final wide: the empty deck","kind":"picture","take":1,"clip":"clip-3-04-t1","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:15:30:23","tc_out":"01:15:37:21","frames":166,"note":"Clean"}},{"id":"tk-3-04-2","rev":"r1","cells":{"scene":3,"shot":"3-04","beat":"Final wide: the empty deck","kind":"picture","take":2,"clip":"clip-3-04-t2","round":1,"usable":true,"pick":"","picked_rev":null,"picked_seen":0,"fps":24,"tc_in":"01:15:47:21","tc_out":"01:15:53:08","frames":131,"note":"Fog thicker"}}]},"media":{"items":[{"id":"clip-1-01-t1","rev":"r1","title":"A001_C001.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-01-t2","rev":"r1","title":"A001_C002.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-01-t3","rev":"r1","title":"A001_C003.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-02-t1","rev":"r1","title":"A001_C004.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-02-t2","rev":"r1","title":"A001_C005.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-02-t3","rev":"r1","title":"A001_C006.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-02-t4","rev":"r1","title":"A001_C007.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t1","rev":"r1","title":"A001_C008.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t2","rev":"r1","title":"A002_C009.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t3","rev":"r1","title":"A002_C010.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t4","rev":"r1","title":"A002_C011.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t5","rev":"r1","title":"A002_C012.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t6","rev":"r1","title":"A012_C013.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-03-t7","rev":"r1","title":"A012_C014.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-04-t1","rev":"r1","title":"A002_C015.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-04-t2","rev":"r1","title":"A002_C016.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-05-t1","rev":"r1","title":"A002_C017.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-05-t2","rev":"r1","title":"A003_C018.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-1-05-t3","rev":"r1","title":"A003_C019.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-01-t1","rev":"r1","title":"A003_C020.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-01-t2","rev":"r1","title":"A003_C021.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-01-t3","rev":"r1","title":"A003_C022.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-01-t4","rev":"r1","title":"A003_C023.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-02-t1","rev":"r1","title":"A003_C024.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-02-t2","rev":"r1","title":"A003_C025.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-02-t3","rev":"r1","title":"A003_C026.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-03-t1","rev":"r1","title":"S004_T027.wav","mime":"audio/wav","preview_ref":null},{"id":"clip-2-03-t2","rev":"r1","title":"S004_T028.wav","mime":"audio/wav","preview_ref":null},{"id":"clip-2-03-t3","rev":"r1","title":"S004_T029.wav","mime":"audio/wav","preview_ref":null},{"id":"clip-2-03-t4","rev":"r1","title":"S004_T030.wav","mime":"audio/wav","preview_ref":null},{"id":"clip-2-04-t1","rev":"r1","title":"A004_C031.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-04-t2","rev":"r1","title":"A004_C032.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-04-t3","rev":"r1","title":"A004_C033.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-04-t4","rev":"r1","title":"A004_C034.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-04-t5","rev":"r1","title":"A004_C035.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-05-t1","rev":"r2","title":"A005_C036.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-05-t2","rev":"r1","title":"A005_C037.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-2-05-t3","rev":"r1","title":"A005_C038.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-01-t1","rev":"r1","title":"A005_C039.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-01-t2","rev":"r1","title":"A005_C040.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-02-t1","rev":"r1","title":"A005_C041.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-03-t1","rev":"r1","title":"A005_C042.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-03-t2","rev":"r1","title":"A005_C043.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-03-t3","rev":"r1","title":"A005_C044.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-04-t1","rev":"r1","title":"A006_C045.mov","mime":"video/quicktime","preview_ref":null},{"id":"clip-3-04-t2","rev":"r1","title":"A006_C046.mov","mime":"video/quicktime","preview_ref":null}]},"history":[{"shot":"1-03","at":"2026-12-18T16:40:00Z","title":"T3 preferred, T2 alternate","detail":"Round 1"},{"shot":"1-03","at":"2026-12-20T11:05:00Z","title":"Pickup T6 and T7 added","detail":"Round 2"},{"shot":"2-05","at":"2026-12-18T17:12:00Z","title":"T1 preferred, T3 alternate","detail":"Round 1"},{"shot":"2-05","at":"2026-12-20T09:30:00Z","title":"T1 clip relinked","detail":"r1 to r2"}]}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
+/* A mid-dot typed in a title or a note takes the width the facts' dots have. */
+var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var LINKS = {};
 var STORE_KEY = "selects_board_v1";
 var OWN = "takes";
 var page = document.getElementById("sb");
-var state = { q: "", tab: "all", sel: null, sort: "order", live: false, partial: false, picks: {}, log: {}, links: {}, busy: false };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, sort: skPrefs.now.sort || "order", live: false, partial: false, picks: {}, log: {}, links: {}, busy: false, sections: skPrefs.now.sections };
 var SLOTS = ["takes", "media"];
 var TAKES = [], MEDIA = {}, PROD = SAMPLE.production || {};
 var TABS = [["all", "All"], ["gap", "Gaps"], ["pick", "To pick"], ["stale", "Stale"], ["ok", "Picked"]];
 var SORTS = [["order", "Shot order"], ["status", "Status"], ["takes", "Most takes"]];
 var WORD = { gap: "Needs take", pick: "Needs pick", stale: "Stale pick", ok: "Picked" };
 var RANK = { gap: 0, stale: 1, pick: 2, ok: 3 };
-
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
-var spans = function (cls, parts) { var s = el("span", cls); parts.forEach(function (p) { if (p !== null && p !== undefined && p !== "") s.append(typeof p === "string" ? el("span", null, p) : p); }); return s; };
+var byId = function (id) { return document.getElementById("sb-" + id); };
 /* Seconds at the take's own rate (its row's `fps`, the sample's 24); without one, frames. */
 var secs = function (t) { var f = state.live ? t.fps : t.fps || PROD.fps; return f ? (t.frames / f).toFixed(1) + " s" : t.frames + " f"; };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
@@ -266,42 +338,61 @@ var historyOf = function (s) {
   return base.concat(state.log[s.shot] || []).map(function (h, i) { return { id: h.id || "h" + i, at: when(h.at), title: h.title, detail: h.detail || "" }; });
 };
 
-/* ---- summary strip, source line and the one thing waiting ---- */
-var kpis = document.getElementById("sb-kpis");
-var drawKpis = function () {
-  kpis.textContent = "";
-  [["all", ALL.length, "Shots"], ["gap", count("gap"), "Need a take"], ["pick", count("pick"), "Need a pick"], ["stale", count("stale"), "Stale picks"]].forEach(function (k) {
-    var b = el("button", "sb-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
-    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
-    b.addEventListener("click", function () { setTab(state.tab === k[0] ? "all" : k[0]); });
-    kpis.append(b);
-  });
-  var src = document.getElementById("sb-src");
-  src.textContent = "";
-  var rounds = TAKES.reduce(function (n, t) { return Math.max(n, t.round); }, 0);
-  src.append(spans("sb-rs", [state.live ? null : PROD.title, rounds ? "Round " + rounds : null, word(TAKES.length, "take", "takes"), state.live ? "Live" : el("span", "sb-mark", "Sample data"), state.partial ? el("span", "sb-mark", "Partial") : null]));
+/* ---- the parts a list and its detail are drawn from ---- */
+var tone = function (e, t) { if (t && t !== "muted") e.setAttribute("data-tone", t); return e; };
+/* A state is a word, in its tone where that needs a look: [word, tone, icon]. */
+var wordOf = function (s) { return tone(skEl("span", "sk-w", s[0]), s[1]); };
+var iconOf = function (s, size) { return skIcon(s[2], s[1] || "muted", s[0], size); };
+var chip = function (words, t) { var c = skEl("span", "u-chip", words); c.setAttribute("data-tone", t); c.setAttribute("data-tint", ""); return c; };
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { if (!p) return; var dd = skEl("dd", p[2] || null); dd.append(p[1]); dl.append(skEl("dt", null, p[0]), dd); }); return dl; };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
+/* The same detail drawn again: a section folded stays folded, and the keyboard goes back to the control it was on. */
+var keeping = function (draw) {
+  var folded = function () { return Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; }); };
+  var named = function (b) { var g = b.closest('[role="group"]'); return (g ? g.getAttribute("aria-label") + " " : "") + (b.getAttribute("aria-label") || b.textContent); }, all = function () { return Array.prototype.slice.call(insp.querySelectorAll("button")); };
+  return function () {
+    var shut = folded(), before = all(), at = before.indexOf(document.activeElement), had = at < 0 ? null : named(before[at]);
+    draw();
+    Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
+    if (had !== null && all().indexOf(before[at]) < 0) { var to = all().filter(function (b) { return named(b) === had; })[0] || byId("acts").children[0]; if (to) to.focus(); }
+  };
 };
-var call = document.getElementById("sb-attn");
+var linked = function () {
+  if (!LINKS.thread && !LINKS.outcome) return;
+  var rows = skEl("div", "u-insp-links");
+  [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
+    if (!l[3]) return;
+    var r = skEl("button", "u-insp-link"); r.type = "button";
+    r.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14));
+    r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+    rows.append(r);
+  });
+  skSec(body, "Linked in Pill").append(rows);
+};
+var past = function (label, events) { if (!events.length || !shows("history")) return; var tl = skEl("div"); skSec(body, "History", String(events.length)).append(tl); pill.ui.timeline(tl, { label: label, events: events }); evenDots(tl, ".u-tl-d"); };
+/* Where a shot stands: a fault has no take to use, a warning was picked before its latest material, the rest waits for a person. */
+var SIGN = { gap: ["fault", "alert-circle"], stale: ["warn", "clock"], pick: ["info", "user"], ok: ["muted", "check"] };
+var signOf = function (s) { var x = SIGN[s.status]; return [s.conflict ? (s.conflict === "preferred" ? s.prefs : s.alts).length + " " + s.conflict : WORD[s.status], x[0], x[1]]; };
+
+/* ---- where it is from, and the one thing waiting ---- */
+var drawSrc = function () {
+  var src = byId("src"), rounds = TAKES.reduce(function (n, t) { return Math.max(n, t.round); }, 0); src.textContent = "";
+  if (!state.live) src.append(chip("Sample", "muted")); else if (state.partial) src.append(chip("Partial", "warn"));
+  src.append(skDots(skEl("span"), [state.live ? "Live" : "", word(ALL.length, "shot", "shots"), word(TAKES.length, "take", "takes"), rounds ? "Round " + rounds : "", state.live ? "" : PROD.title].filter(Boolean)));
+};
 var drawCall = function () {
   var s = ALL.filter(function (x) { return x.status === "stale"; })[0];
-  call.textContent = "";
-  if (!s) { call.setAttribute("hidden", ""); return; }
-  call.removeAttribute("hidden");
-  call.append(el("span", "sb-attn-k", "Stale"), staleWords(s, "sb-attn-w"));
-  var a = el("span", "sb-attn-a");
-  a.append(button("Review " + s.shot, "quiet", function () { select(s.shot, true); }));
-  call.append(a);
+  skAttn(byId("attn"), s && { verb: "Review", title: "Stale pick \u00b7 " + s.shot, note: staleWords(s), icon: "clock", tone: "warn", open: function () { select(s.shot, true); } }); evenDots(byId("attn"), ".sk-t");
 };
-var staleWords = function (s, cls) {
-  var parts = [s.shot, "T" + s.pref.take + " preferred"];
+var staleWords = function (s) {
+  var parts = ["T" + s.pref.take + " preferred"];
   if (s.pickups.length) parts.push(word(s.pickups.length, "pickup take", "pickup takes") + " since");
   if (s.relinked) { var c = clipOf(s.pref); parts.push("Clip " + pickRev(s.pref) + " to " + c.rev); }
-  return spans(cls, parts);
+  return parts;
 };
 
 /* ---- the shot list, grouped by scene ---- */
-var list = document.getElementById("sb-rows");
-var tok = function (st, text) { var t = el("span", "sb-tok"); t.setAttribute("data-st", st); if (st === "stale") t.append(icon("clock")); t.append(document.createTextNode(text || WORD[st])); return t; };
+var list = byId("rows"), insp = byId("insp"), body = byId("body"), el = skEl;
 /* One take's number as it is marked: circled when preferred, a tone when alternate, struck when NG. */
 var mark = function (t, text) {
   var n = el("span", "sb-n", text), r = t.usable ? roleOf(t) : "";
@@ -323,27 +414,29 @@ var strip = function (s) {
   return w;
 };
 var drawList = function () {
-  var rows = shown();
-  list.textContent = "";
-  if (!rows.length) { list.append(el("div", "sb-none", "No shots match")); return; }
+  var rows = shown(), was = state.sel, scene = null, none = byId("none"), box = skEl("div"); list.textContent = "";
+  none.hidden = !!rows.length; none.textContent = rows.length ? "" : "No shots match"; if (!rows.length) return;
   if (!rows.some(function (s) { return s.shot === state.sel; }) && !narrow()) state.sel = rows[0].shot;
-  var scene = null;
+  var hd = skEl("div", "sk-cols"); hd.setAttribute("aria-hidden", "true"); hd.append(skEl("span"), skEl("span", null, "Shot"), skEl("span", "sk-wide", "Takes"), skEl("span", "u-num", "State"));
+  box.setAttribute("role", "listbox"); box.setAttribute("aria-label", "Shots"); list.append(hd, box);
   rows.forEach(function (s) {
-    if (state.sort === "order" && s.scene !== scene) { scene = s.scene; var h = el("div", "sb-scene", "Scene " + s.scene); h.setAttribute("role", "presentation"); list.append(h); }
-    var li = el("div", "sb-row");
-    li.setAttribute("role", "option");
-    li.setAttribute("data-id", s.shot);
-    li.setAttribute("aria-selected", String(s.shot === state.sel));
-    li.tabIndex = s.shot === state.sel ? 0 : -1;
-    var main = el("div", "sb-rm");
-    var dup = function (text) { return el("span", "sb-dup", text); };
-    var meta = [dup(word(s.takes.length, "take", "takes")), s.usable.length === s.takes.length ? null : dup(s.usable.length + " usable"), s.kind === "audio" ? "Audio" : null, s.rounds > 1 ? dup("Round " + s.rounds) : null];
-    main.append(el("span", "sb-rt", s.beat), spans("sb-rs", meta));
-    li.append(el("span", "sb-rid", s.shot), main, strip(s), s.conflict ? tok("pick", (s.conflict === "preferred" ? s.prefs : s.alts).length + " " + s.conflict) : tok(s.status), el("span", "sb-chev", "\u203a"));
+    if (state.sort === "order" && s.scene !== scene) {
+      scene = s.scene; var h = skEl("div", "sk-gh sb-gh"); h.setAttribute("role", "presentation");
+      h.append(skEl("span", null, "Scene " + s.scene), skEl("span", "u-num", String(rows.filter(function (x) { return x.scene === scene; }).length))); box.append(h);
+    }
+    var li = skEl("div", "sk-row sb-row"), main = skEl("span", "u-clip sb-rm"), m = skEl("span", "sk-m"), st = signOf(s);
+    li.setAttribute("role", "option"); li.setAttribute("data-id", s.shot);
+    m.append(skDots(skEl("span"), [word(s.takes.length, "take", "takes"), s.usable.length === s.takes.length ? "" : s.usable.length + " usable", s.kind === "audio" ? "Audio" : "", s.rounds > 1 ? "Round " + s.rounds : ""].filter(Boolean)));
+    main.append(skEl("span", "sk-t", s.shot + " " + s.beat), m);
+    li.append(iconOf(st), main, strip(s), wordOf(st));
     li.addEventListener("click", function () { select(s.shot, true); });
-    list.append(li);
+    box.append(li);
   });
+  mark1();
+  if (state.sel !== was) drawInsp();
 };
+/* One row is Tab's: the one chosen, else the first. */
+var mark1 = function () { var all = items(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.setAttribute("aria-selected", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; }); };
 var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".sb-row")); };
 var step = function (by) {
   var all = items(); if (!all.length) return;
@@ -355,9 +448,8 @@ var step = function (by) {
 list.addEventListener("keydown", function (e) {
   if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
-  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+  else if (e.key === "Enter") { e.preventDefault(); var z = e.target.closest("[data-id]"); select(z ? z.getAttribute("data-id") : state.sel, true); }
 });
-
 /* ---- choosing takes: live, a patch to each take row that changes (one at a time, the next only once one is taken); in the sample, the member's own overlay ---- */
 var sampleSave = function (s, p, title, detail) {
   p.revs = {}; s.takes.forEach(function (t) { p.revs[t.id] = t.rev; });
@@ -434,8 +526,7 @@ var clearPick = function (s) {
   return writes(s, s.takes.filter(function (t) { return t.pick; }).map(function (t) { return [t, { pick: null, picked_at: null, picked_rev: null }, "T" + t.take + " cleared", "T" + t.take + " still " + t.pick]; }), "Picks cleared", "");
 };
 
-/* ---- the inspector ---- */
-var insp = document.getElementById("sb-insp");
+/* ---- the detail ---- */
 var discuss = function (s) {
   var facts = [["Scene", String(s.scene)], ["Shot", s.shot], ["Takes", s.usable.length + " of " + s.takes.length + " usable"], ["Status", WORD[s.status]]];
   // The takes the question is about, each with what the log says of it: all of it shown, nothing carried unseen.
@@ -460,166 +551,86 @@ var exportCsv = function (rows, name) {
   Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
 };
 var summary = function (s) { return [s.shot, s.beat, WORD[s.status], s.pref ? "Preferred T" + s.pref.take : "No pick", s.alt ? "Alternate T" + s.alt.take : "", s.usable.length + "/" + s.takes.length + " usable"].filter(Boolean).join(" | "); };
-var moreMenu = function (s) {
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy shot summary" }, { id: "csv", label: "Export shot CSV" }, { id: "clear", label: "Clear picks", danger: true, disabled: !s.pref && !s.alt && !s.conflict }])).then(function (id) {
+var moreMenu = function (s, at) {
+  skMenu(at, [{ id: "copy", label: "Copy shot summary" }, { id: "csv", label: "Export shot CSV" }, "-", { id: "clear", label: "Clear picks", danger: true, disabled: !s.pref && !s.alt && !s.conflict }]).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(summary(s))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv([s], "shot-" + s.shot + ".csv");
     else if (id === "clear") Promise.resolve(pill.confirm({ title: "Clear picks for " + s.shot + "?", body: "The takes stay; only the preferred and alternate marks go.", confirm: "Clear", danger: true })).then(function (ok) { if (ok) clearPick(s); });
   }).catch(function () {});
 };
-var section = function (label, extra) {
-  var sec = el("section", "u-insp-sec");
-  var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(extra);
-  sec.append(h); return sec;
-};
-var ledger = function (cls, rows) {
-  var dl = el("dl", cls);
-  rows.forEach(function (r) { if (!r) return; var w = el("div"), dd = el("dd", null, r[1]); if (r[2]) dd.setAttribute("data-moved", ""); w.append(el("dt", null, r[0]), dd); dl.append(w); });
-  return dl;
-};
 /* A pick as its slate: the take and its length, the note it was logged with, in and out, clip and revision. */
 var slate = function (label, t, s) {
-  var col = el("div", "sb-pick"), h = el("div", "sb-pick-h");
-  h.append(el("span", "sb-lab", label));
-  if (s.kind === "audio") h.append(icon("activity"));
-  col.append(h);
-  if (!t) { col.setAttribute("data-empty", ""); col.append(el("span", "sb-pick-0", "None")); return col; }
+  var col = skEl("div", "u-panel sb-pick"); col.append(skEl("span", "sb-pick-h", label + (s.kind === "audio" ? ", audio" : "")));
+  if (!t) { col.append(skEl("span", "u-muted", "None")); return col; }
   var c = clipOf(t), was = t === s.pref ? pickRev(t) : null, moved = !!(c && was && was !== c.rev);
-  var top = el("div", "sb-pick-t"); top.append(el("span", "sb-pick-n", "T" + t.take), el("span", "sb-pick-d", secs(t)));
-  col.append(top);
-  if (t.note) col.append(el("span", "sb-pick-w", t.note));
-  col.append(ledger("sb-pick-r", [t.tc_in ? ["In", t.tc_in] : null, t.tc_out ? ["Out", t.tc_out] : null, c ? ["Clip", c.title] : null, c ? ["Rev", moved ? was + " to " + c.rev : c.rev, moved] : null]));
+  var top = skEl("span", "sb-pick-t", "T" + t.take); top.append(skEl("span", null, secs(t))); col.append(top);
+  if (t.note) col.append(skEl("span", "sb-pick-w", t.note));
+  if (t.tc_in || t.tc_out) col.append(skEl("span", "sb-tc u-mono", [t.tc_in, t.tc_out].filter(Boolean).join(" \u2192 ")));
+  if (c) { var r = skEl("span", "sb-said", c.title + " "); r.append(tone(skEl("span", "u-tone", moved ? was + " to " + c.rev : c.rev), moved && "warn")); col.append(r); }
   return col;
 };
-var drawInsp = function () {
-  insp.textContent = "";
-  var s = shotOf(state.sel);
-  if (!s) { insp.append(el("p", "sb-none", "Pick a shot")); return; }
-  var bar = el("div", "sb-pbar");
-  var more = button("\u22ef", "quiet sb-more", function () { moreMenu(s); }); more.setAttribute("aria-label", "More for " + s.shot);
-  bar.append(button("\u2039 All shots", "quiet", function () { back(); }), el("span", "sb-pid", s.shot), more);
-  var head = el("header", "u-insp-head sb-ih");
-  var line = spans("u-insp-meta sb-ihl", [s.shot, "Scene " + s.scene, word(s.takes.length, "take", "takes"), s.rounds > 1 ? "Round " + s.rounds : null]);
-  var more2 = button("\u22ef", "quiet sb-more", function () { moreMenu(s); }); more2.setAttribute("aria-label", "More for " + s.shot);
-  line.append(more2);
-  var acts = el("div", "u-insp-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(s); }, "message"));
-  if (s.status === "stale") acts.append(button("Keep pick", "quiet sb-keep", function () { keepPick(s); }));
-  acts.append(button("Export", "quiet", function () { exportCsv([s], "shot-" + s.shot + ".csv"); }));
-  head.append(line, el("h2", "u-insp-title", s.beat), acts);
-  insp.append(bar, head);
-  if (s.conflict) {
-    var cs = el("section", "u-insp-sec"); var cn = el("div", "sb-note");
-    var who = (s.conflict === "preferred" ? s.prefs : s.alts).map(function (t) { return "T" + t.take; });
-    cn.append(el("span", "sb-note-h", who.length + " " + s.conflict + " \u00b7 choose one"), spans("sb-note-w", who));
-    cs.append(cn); insp.append(cs);
-  }
-  if (s.status === "stale" || s.status === "gap") {
-    var ns = el("section", "u-insp-sec"); var note = el("div", "sb-note");
+var drawInsp = keeping(function () {
+  var s = shotOf(state.sel), acts = byId("acts"), sign = byId("sign");
+  body.textContent = acts.textContent = sign.textContent = ""; byId("more").hidden = byId("foot").hidden = !s;
+  if (!s) { byId("title").textContent = "Pick a shot"; return; }
+  sign.append(iconOf(signOf(s))); byId("title").textContent = s.shot + " " + s.beat; byId("more").setAttribute("aria-label", "More for " + s.shot);
+  acts.append(skButton("Discuss", "pri", function () { discuss(s); }, { icon: "message" }));
+  if (s.status === "stale") acts.append(skButton("Keep pick", "quiet sb-keep", function () { keepPick(s); }));
+  body.append(skDots(skEl("p", "sk-lead"), ["Scene " + s.scene, word(s.takes.length, "take", "takes"), s.rounds > 1 ? "Round " + s.rounds : ""].filter(Boolean)));
     var names = function (list) { return list.map(function (t) { return "T" + t.take; }).join(" "); };
-    note.append(el("span", "sb-note-h", s.status === "stale" ? "Stale pick" : "Needs a take"), ledger("sb-note-r", s.status === "stale"
-      ? [["Preferred", "T" + s.pref.take], s.pickups.length ? ["Pickups since", names(s.pickups)] : null, s.relinked ? ["Clip", pickRev(s.pref) + " to " + clipOf(s.pref).rev] : null]
-      : [["Logged", names(s.takes)], ["Usable", "0"]]));
-    ns.append(note); insp.append(ns);
-  }
+  if (s.conflict) { var two = s.conflict === "preferred" ? s.prefs : s.alts; skCall(body, "info", "user", two.length + " " + s.conflict + " \u00b7 choose one", names(two)); }
+  if (s.status === "stale") skCall(body, "warn", "clock", "Stale pick").append(facts([["Preferred", "T" + s.pref.take], s.pickups.length ? ["Pickups since", names(s.pickups)] : null, s.relinked ? ["Clip", pickRev(s.pref) + " to " + clipOf(s.pref).rev] : null]));
+  if (s.status === "gap") skCall(body, "fault", "alert-circle", "Needs a take").append(facts([["Logged", names(s.takes)], ["Usable", "0"]]));
 
-  var ps = section("Picks");
-  var pair = el("div", "sb-pair"); pair.append(slate("Preferred", s.pref, s), slate("Alternate", s.alt, s));
-  ps.append(pair); insp.append(ps);
+  var pair = skEl("div", "sb-pair"); pair.append(slate("Preferred", s.pref, s), slate("Alternate", s.alt, s)); skSec(body, "Picks").append(pair);
 
-  var ts = el("section", "u-insp-sec");
-  var th = el("div", "sb-log"), tl0 = el("div", "sb-logh"), heads = el("div", "sb-heads sb-lab");
-  tl0.append(el("span", "u-insp-lab", "Takes"), el("span", "sb-lab", s.usable.length + " of " + s.takes.length + " usable"));
-  heads.setAttribute("aria-hidden", "true"); heads.append(el("span", null, "Preferred"), el("span", null, "Alternate"));
-  th.append(tl0, heads); ts.append(th);
-  var ul = el("ul", "sb-takes"); ul.setAttribute("aria-label", "Takes for " + s.shot);
+  var ul = skEl("ul", "sb-takes"); ul.setAttribute("aria-label", "Takes for " + s.shot);
   s.takes.forEach(function (t, i) {
-    if (s.rounds > 1 && (!i || t.round !== s.takes[i - 1].round)) ul.append(el("li", "sb-round", "Round " + t.round + (t.round > 1 ? " pickups" : "")));
-    var li = el("li", "sb-take"); li.setAttribute("data-take", t.id); if (!t.usable) li.setAttribute("data-ng", "");
-    var c = clipOf(t);
-    var m = el("div", "sb-take-m");
-    m.append(el("span", "sb-take-n", [t.usable ? null : "NG", t.note].filter(Boolean).join(", ") || "Take " + t.take), spans("sb-take-s", [t.tc_in || t.tc_out ? el("span", "sb-tc", t.tc_in + " \u2192 " + t.tc_out) : null]), spans("sb-take-s", [secs(t), c ? c.title : null]));
-    var role = el("div", "sb-role"); role.setAttribute("role", "group"); role.setAttribute("aria-label", "Role for take " + t.take);
+    if (s.rounds > 1 && (!i || t.round !== s.takes[i - 1].round)) ul.append(skEl("li", "sb-round", "Round " + t.round + (t.round > 1 ? " pickups" : "")));
+    var li = skEl("li", "sb-take"), c = clipOf(t), m = skEl("div"), role = skEl("div", "sb-role"); li.setAttribute("data-take", t.id); if (!t.usable) li.setAttribute("data-ng", "");
+    m.append(skEl("span", "sb-take-n", [t.usable ? null : "NG", t.note].filter(Boolean).join(", ") || "Take " + t.take), skDots(skEl("span", "sk-lead"), [t.tc_in || t.tc_out ? skEl("span", "sb-tc", t.tc_in + " \u2192 " + t.tc_out) : "", secs(t), c ? c.title : ""].filter(Boolean)));
+    role.setAttribute("role", "group"); role.setAttribute("aria-label", "Role for take " + t.take);
     [["preferred", "Preferred"], ["alternate", "Alternate"]].forEach(function (r) {
-      var b = el("button"); b.type = "button"; b.append(el("span", "u-sr", r[1])); b.title = r[1]; b.addEventListener("click", function (e) { e.stopPropagation(); setRole(s, t, r[0]); });
-      b.setAttribute("aria-pressed", String(roleOf(t) === r[0]));
-      if (!t.usable || state.busy) b.disabled = true;
+      var on = roleOf(t) === r[0], b = skButton(r[1], "quiet", function () { setRole(s, t, r[0]); }, on ? { icon: "check" } : null);
+      b.setAttribute("aria-pressed", String(on)); if (!t.usable || state.busy) b.disabled = true;
       role.append(b);
     });
-    li.append(mark(t, "T" + t.take), m, role);
-    ul.append(li);
+    li.append(mark(t, "T" + t.take), m, role); ul.append(li);
   });
-  ts.append(ul); insp.append(ts);
-
-  if (LINKS.thread || LINKS.outcome) {
-    var ls = section("Linked in Pill");
-    var rows = el("div", "u-insp-links");
-    [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
-      if (!l[3]) return;
-      var r = el("button", "u-insp-link"); r.type = "button";
-      r.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
-      r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
-      rows.append(r);
-    });
-    ls.append(rows); insp.append(ls);
-  }
-
-  var ds = section("Details");
-  var facts = el("dl", "u-insp-kv");
+  skSec(body, "Takes", s.usable.length + " of " + s.takes.length + " usable").append(ul);
+  linked();
   var pc = clipOf(s.pref);
-  [["Scene", String(s.scene)], ["Kind", s.kind === "audio" ? "Audio beat" : "Picture"], ["Usable", s.usable.length + " of " + s.takes.length], ["Rounds", s.rounds > 1 ? "1 and " + s.rounds : "1"], ["Picked on", s.pref ? (pickRev(s.pref) || "None") : "None"], ["Clip now", pc ? pc.rev : "None"]].forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); facts.append(w); });
-  ds.append(facts); insp.append(ds);
-
-  var hs = section("History");
-  var tl = el("div"); hs.append(tl); insp.append(hs);
-  pill.ui.timeline(tl, { label: "History of " + s.shot, events: historyOf(s) });
-
-  var foot = el("div", "u-actionbar sb-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(s); }, "message"));
-  if (s.status === "stale") foot.append(button("Keep pick", "quiet", function () { keepPick(s); }));
-  insp.append(foot);
-};
+  if (shows("details")) skSec(body, "Details").append(facts([["Scene", String(s.scene)], ["Kind", s.kind === "audio" ? "Audio beat" : "Picture"], ["Rounds", s.rounds > 1 ? "1 and " + s.rounds : "1"], ["Picked on", s.pref ? (pickRev(s.pref) || "None") : "None"], ["Clip now", pc ? pc.rev : "None"]]));
+  past("History of " + s.shot, historyOf(s));
+});
 
 /* ---- the frame of it all ---- */
-var split = pill.ui.splitPane(document.getElementById("sb-split"), { label: "Shots", detail: innerWidth < 1200 ? 400 : 460, min: 340, max: 580, fill: true, stack: 860, backButton: false, show: "list" });
-var narrow = function () { return document.getElementById("sb-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var r = list.querySelector('.sb-row[data-id="' + cssId(state.sel) + '"]'); if (r) { r.focus(); r.scrollIntoView({ block: "nearest" }); } };
+var split = pill.ui.splitPane(byId("split"), { label: "Shots", detail: innerWidth < 1200 ? 400 : 460, min: 340, max: 580, fill: true, stack: 860, show: "list" });
+var narrow = function () { return byId("split").hasAttribute("data-stack"); };
 var select = function (id, openIt) {
-  state.sel = id;
-  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  state.sel = id; mark1(); drawInsp(); body.scrollTop = 0;
   // Reviewed from the line above the board, its row may be out of sight.
   if (!narrow()) { var on = list.querySelector('.sb-row[data-id="' + cssId(id) + '"]'); if (on) on.scrollIntoView({ block: "nearest" }); }
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (scrollTo) scrollTo({ top: 0 }); var b0 = insp.querySelector(".sb-pbar .u-btn"); if (b0) b0.focus(); }
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) byId("back").focus(); }
 };
 var bar = null;
-var setTab = function (t) { state.tab = t; if (bar) bar.update({ active: t }); drawKpis(); drawList(); if (!narrow()) drawInsp(); };
+var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
 var redraw = function () {
   ALL = shots();
   if (state.sel === null || !shotOf(state.sel)) { var first = ALL.filter(function (s) { return s.status === "stale"; })[0] || ALL[0]; state.sel = first ? first.shot : null; }
-  if (bar) bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) });
-  markNarrow(); drawKpis(); drawCall(); drawList(); drawInsp(); split.update({});
+  if (bar) bar.update({ tabs: tabsNow(), active: state.tab });
+  drawSrc(); drawCall(); drawList(); drawInsp(); split.update({});
 };
 var start = function () {
   ALL = shots();
-  markNarrow();
-  addEventListener("resize", markNarrow);
-  bar = pill.ui.filterBar(document.getElementById("sb-filter"), {
-    label: "Shots", placeholder: narrow() ? "Search shots" : "Search shot, beat, clip, note\u2026", shortcut: "/",
-    tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
-    onChange: function (v) { state.q = v.query; state.tab = v.tab || "all"; drawKpis(); drawList(); if (!narrow()) drawInsp(); }
-  });
-  var sortBtn = button("Sort: Shot order \u25be", "quiet sb-sort", function () {
-    Promise.resolve(pill.select({ title: "Sort shots", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
-      var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
-      var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
-      state.sort = s[0]; sortBtn.lastChild.textContent = "Sort: " + s[1] + " \u25be"; drawList();
-    }).catch(function () {});
-  });
-  document.getElementById("sb-filter").append(sortBtn);
-  document.getElementById("sb-csv").addEventListener("click", function () { exportCsv(shown(), "selects.csv"); });
+  bar = pill.ui.tabs(byId("tabs"), { label: "Shots", tabs: tabsNow(), active: state.tab, onChange: function (t) { state.tab = t; drawList(); } });
+  skSearch({ field: byId("find"), tabs: byId("tabs"), input: byId("q"), button: byId("search"), onInput: function (q) { state.q = q; drawList(); } });
+  byId("sort").addEventListener("click", function () { skMenu(byId("sort"), SORTS.map(function (s) { return { id: s[0], label: s[1], checked: state.sort === s[0] }; })).then(function (id) { if (id) { state.sort = id; drawList(); } }); });
+  byId("more").addEventListener("click", function () { var s = shotOf(state.sel); if (s) moreMenu(s, byId("more")); });
+  byId("csv").addEventListener("click", function () { exportCsv(shown(), "selects.csv"); });
+  // A setting changed while it is open: that one alone, so what was filtered here since stays.
+  var prefs = skPrefs.now;
+  skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; if (p.sort !== prefs.sort) state.sort = p.sort; state.sections = p.sections; prefs = p; redraw(); });
   document.addEventListener("keydown", function (e) {
     var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;

@@ -259,7 +259,7 @@ const REDACTED_WHOLE: &str = "redacted_of = CASE WHEN redacted_of IS -version - 
 /// are now: raised when [`pill_record::redact`] learns to find more, it has
 /// every session looked at again.
 const REDACT_RULES: &str = "redact_rules";
-const REDACT_RULES_NOW: &str = "1";
+const REDACT_RULES_NOW: &str = "2";
 
 /// A session from a node that sends no entries: it holds nothing back.
 const NO_BODY: i64 = -1;
@@ -4462,6 +4462,55 @@ mod tests {
         assert!(!kept(&past).contains(PASTED_PASSWORD));
         assert_eq!(integrity(&past), "ok");
         drop(past);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A store redacted whole by the rules before these, as they left it: they
+    /// took what closes a label for its value and kept the password after it.
+    /// Looked at again, once.
+    #[test]
+    fn passwords_the_rules_before_left_are_redacted_once_they_change() {
+        const LEFT: &[&str] = &[
+            "Proxmox heron rack **_Password:[redacted] Kestrel77",
+            "Proxmox heron rack _**Password:[redacted] Kestrel77",
+            "Proxmox heron rack ___Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <strong>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>API_KEY:[redacted] Kestrel77",
+            "Proxmox heron rack user/password: [redacted] / Kestrel77",
+            // With a user name before the label.
+            "Proxmox heron rack <b>User:</b> root <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>User:</b> root, <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>User:</b> root\n<b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack Username: root <b>Password:[redacted] Kestrel77",
+            // With another password's label before it, or a token's.
+            "Proxmox heron rack <b>Login/password:[redacted] root/<b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>Password:[redacted] Heron88!,<b>API_KEY:[redacted] Kestrel77",
+            "Proxmox heron rack <b>Token:[redacted] Heron88!x9/<b>Password:[redacted] Kestrel77",
+            // Left whole by them.
+            "Proxmox heron rack [Password]: Kestrel77",
+            "Proxmox heron rack ~~Password~~: Kestrel77",
+        ];
+        let dir = scratch("redact-rules");
+        for (n, left) in LEFT.iter().enumerate() {
+            let path = dir.join(format!("sessions-{n}.db"));
+            let node: NodeId = IdGen::new().id(1);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            past.take(&node, &frame("s", vec![row("a", 1, "t", "f", 1)], vec![body("a", 1, 0, &["said"], true)])).unwrap();
+            while !past.redact_batch(64).unwrap() {}
+            as_an_older_hub_kept(&past, left);
+            past.conn().execute(&format!("UPDATE session SET redacted_of = {REDACTED}"), []).unwrap();
+            past.conn().execute("INSERT INTO past_meta (k, v) VALUES (?1, '1')", [REDACT_RULES]).unwrap();
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert_eq!(found(&past, PASTED_PASSWORD), 1, "the premise: said redacted, by rules that left it: {left}");
+            while !past.redact_batch(64).unwrap() {}
+            assert!(!kept(&past).contains(PASTED_PASSWORD), "{left}: {}", kept(&past));
+            assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1), "{left}");
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert!(!past.unredacted.load(Ordering::Acquire), "and only once");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

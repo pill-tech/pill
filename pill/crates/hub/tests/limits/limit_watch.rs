@@ -3830,3 +3830,88 @@ async fn a_restart_resumes_a_hidden_thread_whose_run_again_found_no_account() {
     assert!(!said_not_watched_again(&hub, &thread), "{}", hub.log_tail());
     carries_on(&mut client, &mut node, &thread, 3).await;
 }
+
+/// B44: a thread stopped at a limit, sent on by its watch and taken out of
+/// the queue as it waited for room, stays at rest across a hub restart: the
+/// hub neither watches it again nor resumes it, until something new comes
+/// for it. With `taken_back`, its one message is taken off the queue too,
+/// so nothing on its row says it was cancelled.
+async fn a_cancelled_stop_rests_through_a_restart(name: &str, taken_back: bool) {
+    let scratch = Scratch::new(name);
+    let mut hub = HubProcess::start(&scratch.dir, NEVER_HELD);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 1, "when_full": { "then": "queue" } }));
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    asked_and_stopped(&mut client, &mut node, &thread, failed(&quota("6 seconds"))).await;
+    // Another takes the room before the limit is over, so the watch's
+    // resume waits for it.
+    let holder = room_held(&mut client, &mut node).await;
+    wait("its resume, waiting for room", Duration::from_secs(30), || (client.thread(&thread).0["state"] == "queued").then_some(()));
+    client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": thread } }));
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "asleep", "{row}");
+    let head = row["queued"][0]["id"].as_str().expect("its message, put back").to_owned();
+    assert!(head.starts_with("failed-"), "{row}");
+    if taken_back {
+        client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
+        assert!(nothing_queued(&client.thread(&thread).0));
+    }
+    room_freed(&mut node, &holder).await;
+    no_turn_of(&mut node, &tid, Duration::from_millis(2_000)).await;
+
+    let resumes = format!("resuming thread {thread} after its limit");
+    let before = hub.log_text().matches(&resumes).count();
+    let (mut client, mut node) = restarted(&mut hub, node, &node_id, &key).await;
+    // Several looks of the watch.
+    no_turn_of(&mut node, &tid, Duration::from_millis(6_000)).await;
+    assert_eq!(hub.log_text().matches(&resumes).count(), before, "resumed again: {}", hub.log_tail());
+    let (row, _) = client.thread(&thread);
+    assert_eq!((&row["state"], nothing_queued(&row)), (&json!("asleep"), taken_back), "{row}");
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Go on now" }));
+    turn_of(&mut node, &tid, QUICK).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_thread_taken_out_of_the_queue_is_not_resumed_after_a_restart() {
+    a_cancelled_stop_rests_through_a_restart("limit-watch-cancelled-restart", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_thread_whose_cancelled_message_was_taken_back_is_not_resumed_after_a_restart() {
+    a_cancelled_stop_rests_through_a_restart("limit-watch-taken-back-restart", true).await;
+}
+
+/// A running turn whose wait for a resource was cancelled was not taken out
+/// of the queue for its turn: stopped at a limit after, its thread is
+/// resumed as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_wait_for_a_resource_never_keeps_a_stopped_thread_from_being_resumed() {
+    let scratch = Scratch::new("limit-watch-resource-cancelled");
+    let hub = HubProcess::start(&scratch.dir, NEVER_HELD);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let holder = client.created("thread.create", json!({ "title": "Holds the printer", "harness": "a-harness" }));
+    let printer = client.created("resource.add", json!({ "name": "The printer", "at_once": 1 }));
+    client.done("resource.take", json!({ "resource": printer, "by": { "kind": "thread", "thread": holder } }));
+    let thread = client.created("thread.create", json!({ "title": "Count", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": ASKED }));
+    let turn = turn_of(&mut node, &tid, QUICK).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &tid, 1)).await;
+    let took = client.done("resource.take", json!({ "resource": printer, "by": { "kind": "thread", "thread": thread } }));
+    assert_eq!(took["output"]["kind"], "queued", "the premise: it waits for the printer: {took}");
+    client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": thread } }));
+    assert_eq!(client.thread(&thread).0["state"], "running", "the premise: its turn runs on");
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 2, failed(&quota("3 seconds"))))).await;
+    let resumed = turn_of(&mut node, &tid, Duration::from_secs(25)).await;
+    assert!(resumed.message.text.contains(ASKED), "{:?}", resumed.message.text);
+}

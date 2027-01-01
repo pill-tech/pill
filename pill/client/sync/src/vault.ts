@@ -964,7 +964,13 @@ export function unreadBySource(entries: readonly Pick<VaultEntry, "source_id" | 
   const unread = entries.filter((e) => e.provenance_unread);
   return new Map(sources.map((s) => [s.id, unread.filter((e) => unreadMayBeOf(e, s)).length] as const).filter(([, n]) => n > 0));
 }
-/** The one word a source's status row says: the worst of what stands (never `Synced` beside a conflict). */
+/**
+ * Whether source `s` was changed since a sync of it failed, and none has gone through yet: a new credential or another filter
+ * lifts its hold and proves nothing. A sync that goes well clears the code, so one still there is not over.
+ */
+const unproven = (s: Pick<VaultSource, "status">): boolean =>
+  !!s.status.last_error_code && !s.status.halted && !s.status.consecutive_failures && !s.status.failed_writebacks && !s.status.pending_writebacks;
+/** The one word a source's status row says: the worst of what stands (never `Synced` beside a conflict, nor before a sync has gone through since one failed). */
 export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.paused) return "paused";
   if (massHeld(s)) return "held";
@@ -975,6 +981,8 @@ export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.status.conflict_count > 0) return "conflicts";
   if (!s.status.last_pull_at) return "never";
   if (s.status.pending_writebacks > 0) return "pending";
+  // One moved to where its manager runs is no longer in the wrong place, and has yet to sync there.
+  if (unproven(s)) return s.status.last_error_code === "locality_mismatch" ? "never" : "failing";
   return "synced";
 }
 export const HEALTH_WORDS: Readonly<Record<SourceHealth, string>> = {
@@ -1112,8 +1120,8 @@ const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalit
 };
 /**
  * Where a source must move before it can sync, or null. Only on the hub's own word (`locality_mismatch`): a hub that
- * says nothing of it is never second-guessed. The code outlives a rename or a pause, which lift the hold and mend
- * nothing, and is over once the source stands where its manager runs.
+ * says nothing of it is never second-guessed. The code outlives an edit that lifts the hold and leaves it where it is (on
+ * an older hub, any), and is over once the source stands where its manager runs.
  */
 export const misplacedTo = (s: Pick<VaultSource, "provider" | "locality" | "status">): SyncLocalityKind | null => (s.status.last_error_code === "locality_mismatch" ? placeWanted(s) : null);
 /** Holds the place of words not known yet: a line as high as theirs, that says nothing. */
@@ -1501,6 +1509,8 @@ export function sourceNeed(s: VaultSource, now: number, unread: number | null = 
   if (st.failed_writebacks > 0) return { source: s, words: `${st.failed_writebacks} ${st.failed_writebacks === 1 ? "change" : "changes"} not sent`, act: "review" };
   if (st.consecutive_failures >= FAILS_SHOWN) return { source: s, words: said || HEALTH_WORDS.failing, act: "review" };
   if (st.pull_behind_since && now - st.pull_behind_since > DAY_MS) return { source: s, words: `Behind ${spanShort(now - st.pull_behind_since)}`, act: "review" };
+  // Nothing tries it again by itself.
+  if (s.schedule.every === "manual" && unproven(s) && sourceHealth(s) === "failing") return { source: s, words: said || HEALTH_WORDS.failing, act: "review" };
   return null;
 }
 /** Every source that needs its owner, those held first. `unread`: `unreadBySource`, null while the list is on its way. */

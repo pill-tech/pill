@@ -1898,6 +1898,8 @@ pub fn cloud_init(install: &str, join: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use pill_git_confine::testing::write_program;
 
     /// One test at a time names the `ssh` the hub runs (`PILL_HUB_SSH`).
     #[cfg(unix)]
@@ -2027,9 +2029,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh");
         let pid_file = dir.join("tunnel.pid");
-        std::fs::write(&fake, format!("#!/bin/sh\ncase \" $* \" in *\" -N \"*) case \" $* \" in *refused*) echo 'ssh: connect to host refused port 22: Connection refused' >&2; exit 255;; esac; echo $$ > '{}'; exec sleep 600;; esac\nexit 0\n", pid_file.display())).unwrap();
+        write_program(&fake, &format!("case \" $* \" in *\" -N \"*) case \" $* \" in *refused*) echo 'ssh: connect to host refused port 22: Connection refused' >&2; exit 255;; esac; echo $$ > '{}'; exec sleep 600;; esac\nexit 0", pid_file.display()));
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         // Named by one test at a time.
         let _named = SSH_NAMED.lock().await;
         std::env::set_var("PILL_HUB_SSH", &fake);
@@ -2088,13 +2089,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tunnels_to_where_the_gateway_was_end_as_soon_as_it_moves() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-agent-moved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["ssh", "pill-gateway"] {
-            std::fs::write(dir.join(name), "#!/bin/sh\nexec sleep 60\n").unwrap();
-            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_program(&dir.join(name), "exec sleep 60");
         }
         let _named = SSH_NAMED.lock().await;
         std::env::set_var("PILL_HUB_SSH", dir.join("ssh"));
@@ -2156,13 +2155,11 @@ mod tests {
     async fn a_tunnel_opened_without_the_gateway_is_opened_anew_as_soon_as_the_gateway_is_ready() {
         use pill_gateway::link::{GatewayLink, LinkSettings};
         use pill_proto::{Envelope, Output};
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-agent-ready-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["ssh", "pill-gateway"] {
-            std::fs::write(dir.join(name), "#!/bin/sh\nexec sleep 60\n").unwrap();
-            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_program(&dir.join(name), "exec sleep 60");
         }
         let _named = SSH_NAMED.lock().await;
         std::env::set_var("PILL_HUB_SSH", dir.join("ssh"));
@@ -2272,21 +2269,11 @@ mod tests {
     #[cfg(unix)]
     impl Servers {
         async fn start(name: &str) -> Servers {
-            use std::os::unix::fs::PermissionsExt;
             let dir = std::env::temp_dir().join(format!("pill-agent-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            for (program, script) in [("ssh", "#!/bin/sh\ncase \" $* \" in *\" -N \"*) exec sleep 60;; esac\nexit 0\n"), ("pill-gateway", "#!/bin/sh\nexec sleep 60\n")] {
-                std::fs::write(dir.join(program), script).unwrap();
-                std::fs::set_permissions(dir.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            // Busy while a child another test forked meanwhile holds the
-            // descriptor it was written by (wiki
-            // `engineering/test-fixture-exec-safety`).
-            let by = std::time::Instant::now() + Duration::from_secs(10);
-            while let Err(err) = std::process::Command::new(dir.join("ssh")).status() {
-                assert!(err.raw_os_error() == Some(libc::ETXTBSY) && std::time::Instant::now() < by, "the stand-in ssh does not run: {err}");
-                tokio::time::sleep(Duration::from_millis(10)).await;
+            for (program, script) in [("ssh", "case \" $* \" in *\" -N \"*) exec sleep 60;; esac\nexit 0"), ("pill-gateway", "exec sleep 60")] {
+                write_program(&dir.join(program), script);
             }
             std::env::set_var("PILL_HUB_SSH", dir.join("ssh"));
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
@@ -2624,14 +2611,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_node_let_go_before_a_round_noted_it_is_tidied_by_its_token() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-agent-let-go-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh");
         let said = dir.join("said.log");
-        std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n", said.display())).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&fake, &format!("printf '%s\\n' \"$*\" >> '{}'\nexit 0", said.display()));
         let _named = SSH_NAMED.lock().await;
         std::env::set_var("PILL_HUB_SSH", &fake);
         let nodes = AgentNodes::new(&dir, Weak::new());
@@ -2738,9 +2723,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh-keygen");
-        std::fs::write(&fake, "#!/bin/sh\ncase \" $* \" in *\" -y \"*) echo 'ssh-ed25519 AAAArebuilt'; exit 0;; esac\nfor a in \"$@\"; do f=\"$a\"; done\nhead -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n' > \"$f\"\necho \"ssh-ed25519 AAAA$(cat \"$f\")\" > \"$f.pub\"\n").unwrap();
+        write_program(&fake, "case \" $* \" in *\" -y \"*) echo 'ssh-ed25519 AAAArebuilt'; exit 0;; esac\nfor a in \"$@\"; do f=\"$a\"; done\nhead -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n' > \"$f\"\necho \"ssh-ed25519 AAAA$(cat \"$f\")\" > \"$f.pub\"");
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("PILL_HUB_SSH_KEYGEN", &fake);
         let nodes = AgentNodes::new(&dir, Weak::new());
         let (shop, other): (ProjectId, ProjectId) = ("prj_01JD0000000000000000000001".parse().unwrap(), "prj_01JD0000000000000000000002".parse().unwrap());
@@ -2843,13 +2827,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_gateway_is_started_again_for_loopback_only_for_a_server_or_a_sandbox() {
         use crate::sandbox_links::{Binding, BindingState, DEFAULT_INBOUND};
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-agent-needs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("pill-gateway");
-        std::fs::write(&program, "#!/bin/sh\ntrap 'exit 0' TERM\ni=0\nwhile [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&program, "trap 'exit 0' TERM\ni=0\nwhile [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done");
         for by_server in [true, false] {
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
             let mut config = crate::Config::at(dir.join(format!("hub-{by_server}")));
@@ -2995,25 +2977,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_scripts_end_their_own_node_alone_and_tidy_its_boot_line() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("pill-agent-scripts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (pill, home, bin) = (root.join("server/.pill"), root.join("home"), root.join("bin"));
-        for dir in [pill.join("bin"), home.clone(), bin.clone(), root.join("other")] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let exec = |path: &Path, text: &str| {
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let node = "#!/bin/sh\nwhile :; do sleep 1; done\n";
-        exec(&pill.join("bin/pill-node"), node);
-        exec(&root.join("other/pill-node"), node);
+        std::fs::create_dir_all(&home).unwrap();
+        let node = "while :; do sleep 1; done";
+        write_program(&pill.join("bin/pill-node"), node);
+        write_program(&root.join("other/pill-node"), node);
         let tab = root.join("crontab.txt");
         std::fs::write(&tab, "0 3 * * * backup # theirs\n").unwrap();
         // Read whole before it is written, as the real one does (a pipe's
         // stages run at once).
-        exec(&bin.join("crontab"), &format!("#!/bin/sh\ncase \"$1\" in -l) cat '{0}' 2>/dev/null || exit 1;; -) t=\"$(cat)\"; printf '%s\\n' \"$t\" > '{0}';; esac\n", tab.display()));
+        write_program(&bin.join("crontab"), &format!("case \"$1\" in -l) cat '{0}' 2>/dev/null || exit 1;; -) t=\"$(cat)\"; printf '%s\\n' \"$t\" > '{0}';; esac", tab.display()));
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let run = |script: &str, args: &[&str], stdin: &str| {
             use std::io::Write;

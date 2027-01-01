@@ -1221,6 +1221,43 @@ fn a_remote_mcp_may_send_an_api_key_in_an_allowlisted_header() {
     assert!(IntegrationManifest::from_value(typo).is_err(), "an unknown key is refused when read");
 }
 
+/// The word before a key in `authorization`: `Bearer` unless the manifest
+/// says `api_key` (Elastic's Kibana), never one it writes itself, and never
+/// beside a header that carries the key bare.
+#[test]
+fn a_remote_mcps_key_goes_after_an_allowlisted_scheme() {
+    use integ::ApiKeyAuthScheme::{ApiKey, Bearer};
+    let with = |spec: Value| {
+        let mut manifest = remote_key_manifest();
+        set(&mut manifest, &["auth", "remote_mcp_api_key"], spec);
+        manifest
+    };
+    for (spec, scheme) in [(json!({}), Bearer), (json!({ "auth_scheme": "bearer" }), Bearer), (json!({ "auth_scheme": "api_key" }), ApiKey), (json!({ "header": "authorization", "auth_scheme": "api_key" }), ApiKey)] {
+        let manifest = parse(with(spec.clone()));
+        assert_eq!(manifest.check(None, true), Ok(()), "{spec}");
+        let key = manifest.remote_mcp_api_key(None).unwrap();
+        assert_eq!((key.header, key.auth_scheme), ("authorization", scheme), "{spec}");
+    }
+    assert_eq!((Bearer.word(), ApiKey.word()), ("Bearer", "ApiKey"));
+    for header in ["x-api-key", "api-key", "x-browser-use-api-key"] {
+        for scheme in ["bearer", "api_key"] {
+            says(&wrong(with(json!({ "header": header, "auth_scheme": scheme }))), "auth.remote_mcp_api_key.auth_scheme is only for header authorization");
+        }
+    }
+    for word in [json!("basic"), json!("ApiKey"), json!("Bearer"), json!("api_key\r\nx-evil: 1"), json!(""), json!(1)] {
+        assert!(IntegrationManifest::from_value(with(json!({ "auth_scheme": word }))).is_err(), "{word}");
+    }
+    // Left out, a manifest is written back as it was.
+    assert!(serde_json::to_value(parse(with(json!({})))).unwrap()["auth"]["remote_mcp_api_key"].get("auth_scheme").is_none());
+
+    // Kibana's own fixed header goes beside it, as any vendor's does.
+    let mut kibana = with(json!({ "auth_scheme": "api_key" }));
+    set(&mut kibana, &["runtime", "remote_mcp_headers"], json!({ "kbn-xsrf": "true" }));
+    let kibana = parse(kibana);
+    assert_eq!(kibana.check(None, true), Ok(()));
+    assert_eq!(kibana.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap()[0].headers, BTreeMap::from([("kbn-xsrf".to_owned(), "true".to_owned())]));
+}
+
 /// A bundle of hosted servers behind one sign-in (Google Workspace's):
 /// `runtime.remote_mcp_servers` instead of `remote_mcp_url`, each filled
 /// for a profile in the manifest's order, the first the one the sign-in is
@@ -5957,9 +5994,41 @@ fn blender_runs_baku_and_your_browser_pairs_its_extension() {
     assert_eq!(blender.license, "GPL-3.0-or-later");
     assert_eq!(blender.profile_spec().config_dir_env.as_deref(), Some("BAKU_RUNTIME_DIR"), "each profile's Baku runtime is its own");
     let install = blender.install.as_ref().unwrap();
-    assert_eq!(install.version.as_deref(), Some("0.6.0"));
+    assert_eq!(install.version.as_deref(), Some("0.7.5"));
     assert_eq!(install.sha256.keys().copied().collect::<Vec<_>>(), vec![PlatformTarget::DarwinArm64, PlatformTarget::LinuxX86_64]);
     assert_eq!(blender.auth.test_args, strings(&["--session", "pill-setup", "session.ping"]));
+    // Baku 0.7 can replace itself, pair this machine with a render farm, run
+    // any program behind its GPU queue and install extensions: none through Pill.
+    for words in [
+        &["update"][..],
+        &["update", "--check"],
+        &["--pretty", "update", "--channel", "dev"],
+        &["--", "update"],
+        &["worker", "join", "-"],
+        &["--session", "shot01", "worker", "host", "ab"],
+        &["gpu", "run", "--", "/bin/sh", "-c", "id"],
+        &["--session", "shot01", "gpu", "run", "--", "sh"],
+        &["extension", "install", "./pkg", "--fetch-assets"],
+        &["ext", "install", "./pkg"],
+        &["extension", "fetch"],
+        &["ext", "fetch", "some.id"],
+    ] {
+        assert!(blocked(blender, words), "{words:?}");
+    }
+    // Its new local work still runs, and so do the calls beside the blocked ones.
+    for words in [
+        &["gpu", "status"][..],
+        &["ext", "list"],
+        &["extension", "describe", "baku.blood-motion"],
+        &["changelog", "--since", "0.6.0"],
+        &["fluid", "solve", "--scene", "blood", "--frames", "24"],
+        &["--session", "shot01", "bake.physics", "--kind", "CLOTH"],
+        &["edit", "export", "--project", "reel", "--out", "take"],
+        &["--session", "shot01", "render.frame", "--path", "/tmp/a.png"],
+        &["--session", "pill-setup", "session.ping"],
+    ] {
+        assert!(!blocked(blender, words), "{words:?}");
+    }
 
     let browser = by["your-browser"];
     assert_eq!(browser.display(), "Your Browser");
@@ -6643,6 +6712,9 @@ fn the_audit_script_and_schema_refuse_the_headers_the_validator_does() {
         quoted.captures_iter(body).map(|c| c[1].to_owned()).collect()
     };
     assert_eq!(list("REMOTE_KEY_HEADERS"), integ::REMOTE_MCP_API_KEY_HEADERS);
+    let schemes = [integ::ApiKeyAuthScheme::Bearer, integ::ApiKeyAuthScheme::ApiKey].map(|scheme| (serde_json::to_value(scheme).unwrap(), scheme.word()));
+    assert!(script.contains(&format!("const REMOTE_KEY_SCHEMES = {{ {} }};", schemes.iter().map(|(name, word)| format!("{}: '{word}'", name.as_str().unwrap())).collect::<Vec<_>>().join(", "))));
+    assert_eq!(schema_json()["$defs"]["remote_mcp_api_key_spec"]["properties"]["auth_scheme"]["enum"], json!(schemes.map(|(name, _)| name)));
     assert_eq!(list("REMOTE_HEADERS_FORBIDDEN"), integ::REMOTE_MCP_FORBIDDEN_HEADERS);
     assert_eq!(list("REMOTE_HEADER_PREFIXES"), integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES);
     assert!(script.contains(&format!("const REMOTE_HEADERS_MOST = {};", integ::REMOTE_MCP_HEADERS_MOST)));
@@ -8188,7 +8260,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "pandoc",
-            &["--resource-path=.:/etc", "--resource-path=a:~/x", "https://example.com/a.md", "--metadata=link:/etc/x"],
+            &["--resource-path=.:/etc", "--resource-path=a:~/x", "https://example.com/a.md", "--metadata=link:/etc/x", "file:%2Fetc%2Fhosts", "FILE:%2e%2e/x", "--template=file:%2Fetc%2Fhosts", "--resource-path=.:file:%2Fetc"],
             &["--resource-path=.:images", "geometry:margin=1in", "title=Report", "--citeproc", "--bibliography", "refs.bib", "gfm", "-t", "notes.docx", "date:2026-12-22"],
         ),
     ];

@@ -19,6 +19,7 @@ import { go, hashOf, openThread, phone, place } from "../route";
 import type { Place } from "../route";
 import { the, useRow, useRows } from "../sync";
 import "../i18n/catalogs/en/panels";
+import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
 import { str } from "../ui";
 import { useModel } from "../model";
@@ -34,8 +35,9 @@ import { movedIn } from "../thread/messageable";
 import { REF_DRAG_START, menuTookHold, pointerDragging } from "../attach/drag";
 import { entityDetail, entityOf, openEntity, resolveEntityDetail, titleNow } from "../attach/entities";
 import { KIND_LABEL, agoWords } from "../attach/entityMeta";
-import { useViews } from "../views/data";
-import { pinOf } from "../views/model";
+import { openView, useViews, viewPlace } from "../views/data";
+import { openCustomize } from "../views/openCustomize";
+import { pinOf, titleOf } from "../views/model";
 import { toggleDeliverablePin } from "../views/pins";
 import { copiedWord, copyFailedWord } from "./say";
 import { toast } from "./Toast";
@@ -398,6 +400,24 @@ export function ContextMenuHost(): JSX.Element {
     };
   };
 
+  /** A View's row in the sidebar: opened, customized, and its link. */
+  const forView = (el: HTMLElement): Built | null => {
+    const v = views().find((x) => x.id === el.dataset.view);
+    if (!v) return null;
+    const title = titleOf(v);
+    return {
+      label: t("panels.kit.menu.of", { title }),
+      lines: [
+        { id: "open", label: t("common.open"), icon: "i-go", run: () => openView(v) },
+        { id: "customize", label: t("views.customize.customize"), icon: "i-edit", run: () => openCustomize(v) },
+        "-",
+        ...linkRows(viewPlace(v)),
+      ],
+      target: { kind: "view", id: v.id },
+      preview: { kind: t("common.view"), title, chips: [projectName(v.project)].filter(Boolean) },
+    };
+  };
+
   const build = (hit: Hit): Built | null => {
     switch (hit.kind) {
       case "thread":
@@ -412,6 +432,8 @@ export function ContextMenuHost(): JSX.Element {
         return forEntity(hit.el);
       case "inbox":
         return forInbox(hit.el);
+      case "view":
+        return forView(hit.el);
     }
   };
 

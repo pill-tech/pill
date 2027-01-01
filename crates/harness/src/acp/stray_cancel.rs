@@ -17,7 +17,9 @@
 //!   its Cascade still ran on as the cancel came, the next prompt first
 //!   drains that run, meets the cancel there and never reaches the model: it
 //!   streams its cancel echo ([`super::cancel_echo`]) and settles
-//!   `cancelled`.
+//!   `cancelled`. Where the cancel ends its run instead, its reply is an
+//!   execution error that says only so (`Agent execution error: context
+//!   canceled`).
 //!
 //! That next prompt carries the steers (or the member's next message), and a
 //! clean settle, or the reply's text, confirms them (`Steered`): the
@@ -26,16 +28,28 @@
 //! [`StrayCancelWatch`] watches the one prompt sent right after a stray
 //! cancel. Until it shows anything else, text that may still be one of the
 //! agent's known answers to the cancel ([`STRAY_REPLIES`], agy's
-//! [`ECHOES`]) is held back (from the transcript, and from confirming a
-//! steer). The prompt counts as spent on the cancel
-//! ([`StrayCancelWatch::spent`]) when it settled with nothing but such an
-//! answer (the echo only where it settled `cancelled`, as agy always does),
-//! or settled `cancelled` or failed with no progress at all. The run then
-//! sends it once more, with the same steers owing the same boundaries. The
-//! cancel is spent by then: the re-send is not watched.
+//! [`ECHOES`], or an execution error of agy's) is held back (from the
+//! transcript, and from confirming a steer). The prompt counts as spent on
+//! the cancel ([`StrayCancelWatch::spent`]) when it settled with nothing but
+//! such an answer (the echo only where it settled `cancelled`, as agy always
+//! does; the execution error only where it names a cancellation and nothing
+//! else, [`is_cancelled_run`]), or settled `cancelled` or failed with no
+//! progress at all. The run then sends it once more, with the same steers
+//! owing the same boundaries. The cancel is spent by then: the re-send is not
+//! watched.
+//!
+//! An execution error of any other cause is the prompt's own failure: it is
+//! let go ([`StrayCancelWatch::release_failure`]) before the turn's end is
+//! read for one, and the turn fails on it. So is it where the prompt never
+//! settles ([`StrayCancelWatch::end_unsettled`]); an answer to the cancel is
+//! dropped there, its steers left for the engine to send again.
 
 use super::cancel_echo::ECHOES;
-use zeron_proto::AgentEvent;
+use super::provider_error::is_our_cancel;
+use zeron_proto::{
+    AGENT_EXECUTION_ERROR_SAID, AgentEvent, BARE_EXECUTION_ERROR_CAP, agent_execution_error,
+    bare_execution_error,
+};
 
 /// What an agent answers a prompt with when it spends a stray cancel on it.
 const STRAY_REPLIES: &[&str] = &["Stopped waiting for another Hermes process on this session."];
@@ -84,7 +98,8 @@ impl StrayCancelWatch {
     /// (its stop reason was `cancelled`), was spent on the stray cancel:
     /// watched to its end, and it answered only with a known reply (agy's
     /// echo counts only where it settled `cancelled`: ended otherwise, the
-    /// words are an answer), or settled `cancelled` or failed with nothing
+    /// words are an answer) or with its run cancelled ([`is_cancelled_run`],
+    /// however it settled), or settled `cancelled` or failed with nothing
     /// held.
     pub(crate) fn spent(&self, result_ok: bool, cancelled: bool) -> bool {
         if !self.watching {
@@ -94,7 +109,9 @@ impl StrayCancelWatch {
         if held.is_empty() {
             return !result_ok || cancelled;
         }
-        is_one_of(held, STRAY_REPLIES) || (cancelled && is_one_of(held, ECHOES))
+        is_one_of(held, STRAY_REPLIES)
+            || (cancelled && is_one_of(held, ECHOES))
+            || is_cancelled_run(held)
     }
 
     /// The events to emit for `events`, in order: held text is released
@@ -142,18 +159,64 @@ impl StrayCancelWatch {
             vec![AgentEvent::TextDelta { text: held }]
         }
     }
+
+    /// The prompt settled, or ends unanswered: an execution error held that
+    /// names any cause but a cancellation (a 502, a 429 racing the cancel) is
+    /// its own failure. It goes out, so the turn's end is read as failing on
+    /// it. Whatever else is held stays, for [`Self::spent`].
+    pub(crate) fn release_failure(&mut self) -> Vec<AgentEvent> {
+        if bare_execution_error(&self.held).is_none() || self.holds_cancelled_run() {
+            return Vec::new();
+        }
+        self.release()
+    }
+
+    /// The turn ends on a prompt that never settled and is not sent once
+    /// more: its agent died, fell silent, or is retired. The prompt's own
+    /// failure goes out ([`Self::release_failure`]) and the watch ends. What
+    /// else it held may be the agent's answer to the stray cancel (its run
+    /// cancelled, above all): that is no reply, so it is never shown and
+    /// confirms no steer.
+    pub(crate) fn end_unsettled(&mut self) -> Vec<AgentEvent> {
+        let own = self.release_failure();
+        self.drop_reply();
+        own
+    }
+
+    /// All the prompt in flight has said is that its run was cancelled
+    /// ([`is_cancelled_run`]): it never answered.
+    pub(crate) fn holds_cancelled_run(&self) -> bool {
+        is_cancelled_run(&self.held)
+    }
 }
 
-/// `text` (leading whitespace aside) is a known reply, or could still grow
-/// into one; whitespace after a complete one is still held.
+/// `text` (leading whitespace aside) is a known reply or agy's bare
+/// execution error, or could still grow into one; whitespace after a complete
+/// one is still held.
 fn may_be_reply(text: &str) -> bool {
     let text = text.trim_start();
+    if AGENT_EXECUTION_ERROR_SAID.starts_with(text) {
+        return true;
+    }
+    if text.starts_with(AGENT_EXECUTION_ERROR_SAID) {
+        // One line, as `bare_execution_error` reads it.
+        let said = text.trim_end();
+        return said.len() <= BARE_EXECUTION_ERROR_CAP && !said.contains(['\n', '\r', '`']);
+    }
     STRAY_REPLIES.iter().chain(ECHOES).any(|reply| {
         reply.starts_with(text)
             || text
                 .strip_prefix(reply)
                 .is_some_and(|rest| rest.trim().is_empty())
     })
+}
+
+/// `text` is agy's bare execution error and says only that its run was
+/// cancelled (`Agent execution error: context canceled`), as the error a turn
+/// would end on is read ([`is_our_cancel`]): never one that names an HTTP
+/// status, whatever else it says.
+fn is_cancelled_run(text: &str) -> bool {
+    bare_execution_error(text).is_some_and(|said| is_our_cancel(&agent_execution_error("", said)))
 }
 
 /// `text` (trimmed) is one of `replies`, its closing period optional.
@@ -229,6 +292,103 @@ mod tests {
                 assert!(!watch.spent(true, false), "ended of itself: an answer");
                 assert_eq!(texts(&watch.release()), said, "and shown as one");
             }
+        }
+    }
+
+    #[test]
+    fn agys_cancelled_run_split_at_every_point_spends_the_prompt_however_it_settled() {
+        for said in [
+            "Agent execution error: context canceled",
+            "Agent execution error: Post \"https://x\": context canceled",
+            "\nAgent execution error: rpc error: code = Canceled desc = context canceled\n",
+        ] {
+            for cut in 1..said.len() {
+                let mut watch = watched();
+                let out = watch.pass_all(vec![text(&said[..cut]), text(&said[cut..])]);
+                assert!(out.is_empty(), "{said:?} cut at {cut}: {out:?}");
+                assert!(watch.release_failure().is_empty(), "no failure of its own");
+                assert!(watch.is_watching());
+                for (ok, cancelled) in [(true, false), (true, true), (false, false)] {
+                    assert!(watch.spent(ok, cancelled), "{said:?} cut at {cut}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_execution_error_of_its_own_is_let_go_before_the_end_is_read() {
+        for said in [
+            "Agent execution error: model unreachable: Error 502, Message: Bad Gateway",
+            "Agent execution error: could not find doneCh for checkpoint",
+            "Agent execution error: Error 429, Message: context canceled, Status: 429 Too Many Requests",
+        ] {
+            let mut watch = watched();
+            assert!(watch.pass_all(vec![text(said)]).is_empty(), "{said:?}");
+            assert!(!watch.spent(true, false), "{said:?}");
+            assert_eq!(texts(&watch.release_failure()), said);
+            assert!(!watch.is_watching(), "{said:?}");
+        }
+        // What is no execution error stays held for `spent`.
+        for said in [HERMES, "Agent execution error:", "Agent exec"] {
+            let mut watch = watched();
+            assert!(watch.pass_all(vec![text(said)]).is_empty(), "{said:?}");
+            assert!(watch.release_failure().is_empty(), "{said:?}");
+            assert!(watch.is_watching(), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_never_settled_shows_its_own_failure_and_never_a_cancelled_run() {
+        for (said, shown) in [
+            ("Agent execution error: context canceled", ""),
+            (
+                "Agent execution error: Error 502",
+                "Agent execution error: Error 502",
+            ),
+            (HERMES, ""),
+            ("Agent exec", ""),
+        ] {
+            let mut watch = watched();
+            assert!(watch.pass_all(vec![text(said)]).is_empty(), "{said:?}");
+            assert_eq!(watch.holds_cancelled_run(), said.ends_with("canceled"));
+            assert_eq!(texts(&watch.end_unsettled()), shown, "{said:?}");
+            assert!(!watch.is_watching(), "{said:?}");
+            assert!(watch.end_unsettled().is_empty(), "once: {said:?}");
+        }
+    }
+
+    /// The last characters of an error may come late, held by the banner
+    /// gate as the start of a link: joined onto what is held, never ahead.
+    #[test]
+    fn a_late_tail_joins_the_error_held() {
+        let mut watch = watched();
+        assert!(
+            watch
+                .pass_all(vec![text("Agent execution error: refused the aut")])
+                .is_empty()
+        );
+        assert!(watch.pass_all(vec![text("h")]).is_empty());
+        assert_eq!(
+            texts(&watch.end_unsettled()),
+            "Agent execution error: refused the auth"
+        );
+    }
+
+    #[test]
+    fn prose_about_an_execution_error_is_released() {
+        let long = format!(
+            "Agent execution error: {}",
+            "x".repeat(BARE_EXECUTION_ERROR_CAP)
+        );
+        for said in [
+            "Agent executed it.",
+            "Agent execution error: context canceled\nI ran it again.",
+            "Agent execution error: `context canceled`",
+            long.as_str(),
+        ] {
+            let mut watch = watched();
+            assert_eq!(texts(&watch.pass_all(vec![text(said)])), said);
+            assert!(!watch.spent(true, true), "{said:?}");
         }
     }
 

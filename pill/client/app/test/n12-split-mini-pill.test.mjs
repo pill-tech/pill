@@ -492,7 +492,7 @@ test("desktop: a file over a pane: ⌘⌥] and ⌘⌥[ go into it, never the wor
       await app.run(`(document.querySelector(${J(`${pane} .cmp [contenteditable=true], ${pane} .cmp textarea`)}).focus(), true)`);
       await wait(100);
     };
-    const size = (width) => app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    const size = (width) => app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 0, mobile: false });
 
     await words(SECONDARY);
     assert.equal(await app.run(`__pill.split.beside(${J(b)}, 'over.txt', 'Over the second pane')`), true);

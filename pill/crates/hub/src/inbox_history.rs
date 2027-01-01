@@ -445,6 +445,12 @@ fn thread_facts(names: &mut Names, sight: &Sight, thread: Option<&ThreadId>) -> 
 /// The project an ask or a notice that names none is filed in: its
 /// thread's (`of_thread`, [`thread_facts`]), or, where that is a hidden
 /// check-in the hub has swept, that one's still, though it is never named.
+///
+/// A thread a member removed keeps its project here ([`Names::thread`]), so
+/// what a project was asked and told stays in its History. The Inbox's lists
+/// and Notice Focus part from this on purpose: they read the device's copy,
+/// which holds no removed thread, and show such a notice as Home's (the
+/// app's `noticeProject.ts`).
 fn filed_in(names: &Names, sight: &Sight, own: Option<&ProjectId>, of_thread: Option<ProjectId>, thread: Option<&ThreadId>) -> Result<Option<ProjectId>, StoreError> {
     match own.cloned().or(of_thread) {
         Some(project) => Ok(Some(project)),

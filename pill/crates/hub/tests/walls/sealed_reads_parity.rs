@@ -603,7 +603,13 @@ async fn the_owners_assistant_sealed_in_reads_no_assistant_routine() {
     });
     let me = w.me();
     let mine = ThreadId::parse(&w.mine).unwrap();
+    // Moved behind the wall as a record from before such a move was
+    // refused (`#8067` P2-1) left it: the compartment opened in the file for
+    // the move, then sealed again.
+    let sealed = w.sealed.clone();
+    w.change::<pill_proto::Compartment>(&sealed, |c| c.sealed = false).await;
     w.apply(me.clone(), Command::ThreadMove(ThreadMove { thread: mine.clone(), project: Some(project(&vault)) })).await;
+    w.change::<pill_proto::Compartment>(&sealed, |c| c.sealed = true).await;
 
     let sealed_in = thread(&w.mine);
     assert!(w.row(&sealed_in, "routines", &theirs).await.is_some(), "the premise: it sees the vault's routines");

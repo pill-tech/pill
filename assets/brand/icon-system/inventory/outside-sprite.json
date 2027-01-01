@@ -87,7 +87,7 @@
   {"file": "pill/client/app/src/chat/inApp.ts", "kind": "typed", "n": 7, "why": "The emoji a kept reaction may be, read as its tapback: matched, never drawn"},
   {"file": "pill/client/app/src/thread/actionUi/parsers/github.ts", "kind": "typed", "why": "The mark gh prints before a passed run or job: matched when reading output, never drawn"},
   {"file": "pill/client/app/src/design/board9a.css", "kind": "typed", "why": "The caret at the end of words still being written, round where asked: a character of the text"},
-  {"file": "pill/crates/hub/stock_views/", "kind": "typed", "n": 243, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, a row's, Back's and More's sign, typed in the View's own words"},
+  {"file": "pill/crates/hub/stock_views/", "kind": "typed", "n": 180, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, a row's, Back's and More's sign, typed in the View's own words"},
   {"file": "pill/crates/hub/src/cards/templates.rs", "kind": "arrow", "why": "A done step's tick on a card drawn as a picture for a chat, which has no sprite"},
   {"file": "pill/crates/hub/stock_views/investing_markets/catalysts/index.html", "kind": "arrow", "n": 2, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a row's chevron and a menu's, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/investing_markets/deal_pipeline/index.html", "kind": "arrow", "n": 2, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a row's chevron and a menu's, as the kit's fold draws its own"},
@@ -96,7 +96,5 @@
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/exceptions/index.html", "kind": "arrow", "n": 5, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, Back's, a row's, a link's and Next's chevron, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/inbound_shipments/index.html", "kind": "arrow", "n": 5, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, Back's, a row's, a link's and Next's chevron, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/stock_cover/index.html", "kind": "arrow", "n": 5, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, Back's, a row's, a link's and Next's chevron, as the kit's fold draws its own"},
-  {"file": "pill/crates/hub/stock_views/legal/redline_decisions/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's chevron, as the kit's fold draws its own"},
-  {"file": "pill/crates/hub/stock_views/video_production/selects_board/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: the tick of a chosen role"},
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/stock_cover/index.html", "kind": "element", "why": "Chart"}
 ]

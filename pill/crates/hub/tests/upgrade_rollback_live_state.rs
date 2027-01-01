@@ -23,7 +23,7 @@
 //! of that version.
 //!
 //! Run with `cargo test -p pill-hub --test upgrade_rollback_live_state`,
-//! and with `--features next-schema` for the real twenty-third step.
+//! and with `--features next-schema` for the real twenty-fourth step.
 
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../record/tests/common/mod.rs"]
@@ -205,6 +205,16 @@ fn frozen(at: u32) -> Connection {
         assert_eq!(migrate_with(&mut conn, at, None, MIGRATIONS).unwrap(), at);
     }
     conn
+}
+
+/// Tables every open makes, at whatever version, and no step of its own
+/// (`schema::ensure_rollback_tables`, `schema::ensure_job_key_scrub`, and
+/// `curated_state` with the check of the curated index).
+const EVERY_OPEN_MAKES: [&str; 5] = ["board_seq_floor", "curated_state", "job_key_scrub", "rollback_reconciled", "rollback_rev_gaps"];
+
+/// The tables the steps after schema `at` make, up to this build's.
+fn made_after(at: u32) -> BTreeSet<String> {
+    table_names(&frozen(CURRENT_SCHEMA_VERSION)).difference(&table_names(&frozen(at))).cloned().collect()
 }
 
 /// The shape of a record this build makes new.
@@ -1935,11 +1945,9 @@ fn a_live_record_from_schema_20_upgrades_to_21_with_its_views_approvals_as_they_
     upgrade_and_check(&path, &state, &before, 20);
     let after = table_names(&raw(&path));
     assert!(tables.is_subset(&after), "no table is dropped");
-    // Those every open makes, at whatever version, and no step of its own
-    // (`schema::ensure_rollback_tables`, `schema::ensure_job_key_scrub`, and
-    // `curated_state` with the check of the curated index).
-    #[cfg(not(feature = "next-schema"))]
-    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "job_key_scrub", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
+    let later = made_after(20);
+    assert_eq!(after.difference(&tables).filter(|table| !later.contains(*table)).map(String::as_str).collect::<Vec<_>>(), EVERY_OPEN_MAKES);
+    assert_eq!(shape(&frozen(20)), shape(&frozen(21)), "the step changes no table");
     assert_eq!(integrity(&path), "ok");
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
@@ -1950,10 +1958,10 @@ fn a_live_record_from_schema_20_upgrades_to_21_with_its_views_approvals_as_they_
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// A record of the release before this one (schema 21: a sandbox's RAM is a
-/// whole number of GiB), full, brought to schema 22: every row kept and no
-/// table changed. The schema 21 build refuses it then, untouched, rather
-/// than fail on a workspace whose sandbox provider says half a GiB.
+/// A record of schema 21 (a sandbox's RAM is a whole number of GiB), full,
+/// brought to schema 22 and after: every row kept and no table changed by
+/// the step. The schema 21 build refuses it then, untouched, rather than
+/// fail on a workspace whose sandbox provider says half a GiB.
 #[test]
 fn a_live_record_from_schema_21_upgrades_to_22_with_no_table_changed() {
     let _serial = serial();
@@ -1965,9 +1973,9 @@ fn a_live_record_from_schema_21_upgrades_to_22_with_no_table_changed() {
     upgrade_and_check(&path, &state, &before, 21);
     let after = table_names(&raw(&path));
     assert!(tables.is_subset(&after), "no table is dropped");
-    // Those every open makes, as from schema 20 above.
-    #[cfg(not(feature = "next-schema"))]
-    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "job_key_scrub", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
+    let later = made_after(21);
+    assert_eq!(after.difference(&tables).filter(|table| !later.contains(*table)).map(String::as_str).collect::<Vec<_>>(), EVERY_OPEN_MAKES);
+    assert_eq!(shape(&frozen(21)), shape(&frozen(22)), "the step changes no table");
     assert_eq!(integrity(&path), "ok");
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
@@ -1978,29 +1986,74 @@ fn a_live_record_from_schema_21_upgrades_to_22_with_no_table_changed() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// The step that comes next: a record of this release (schema 22), full,
+/// A record of the release before this one (schema 22: no row says how
+/// replies are read aloud), full, brought to schema 23: every row kept and
+/// `r_tts` made empty, the one table the step adds. Read aloud is then set,
+/// and a thread's change to it asked. The schema 22 build refuses that
+/// record, untouched, rather than open it and fail on the open ask, whose
+/// command it does not know.
+#[test]
+fn a_live_record_from_schema_22_upgrades_to_23_with_its_read_aloud_table() {
+    let _serial = serial();
+    let scratch = Scratch::new("v22");
+    let path = scratch.0.join("record.db");
+    let (state, before) = fixture(&path, 22, true);
+    let tables = table_names(&raw(&path));
+    assert!(!tables.contains("r_tts"), "no r_tts before schema 23");
+    progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
+    upgrade_and_check(&path, &state, &before, 22);
+    let conn = raw(&path);
+    let after = table_names(&conn);
+    assert!(tables.is_subset(&after), "no table is dropped");
+    assert_eq!(count(&conn, "r_tts"), 0, "nothing backfilled");
+    drop(conn);
+    assert_eq!(table_names(&frozen(23)).difference(&table_names(&frozen(22))).map(String::as_str).collect::<Vec<_>>(), ["r_tts"], "the one table the step adds");
+
+    let mut store = SqliteStore::open(&path).unwrap();
+    let set = |args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "tts.set_config", "args": args })).unwrap() };
+    let cloud = set(serde_json::json!({ "mode": "api", "provider": "openai", "api_model": "gpt-4o-mini-tts", "key_ref": "tts:openai" }));
+    store.apply(&Envelope::new("read-aloud", Actor::Member { member: state.owner.clone() }, cloud), state.now + 2 * HOUR).unwrap();
+    assert_eq!(store.find::<Tts>(TTS_KEY).unwrap().unwrap().config.key_ref, "tts:openai");
+    let moved = set(serde_json::json!({ "key_ref": "tts:other" }));
+    let asked = store.apply(&Envelope::new("read-aloud-asked", World::agent(&state.threads[0]), moved), state.now + 2 * HOUR).unwrap();
+    let Output::Raised { ask } = asked.output else { panic!("not asked: {:?}", asked.output) };
+    drop(store);
+    let body: String = raw(&path).query_row("SELECT body FROM r_ask WHERE id = ?1", [ask.id.as_str()], |row| row.get(0)).unwrap();
+    assert!(body.contains("tts.set_config"), "the premise: {body}");
+    assert_eq!(integrity(&path), "ok");
+
+    let bytes = std::fs::read(&path).unwrap();
+    let mut old_reader = raw(&path);
+    for err in [migrate_to(&mut old_reader, 22, &MIGRATIONS[..22]).unwrap_err(), migrate_with(&mut old_reader, 22, None, &MIGRATIONS[..22]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { supported: 22, .. }), "{err}");
+    }
+    drop(old_reader);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
+}
+
+/// The step that comes next: a record of this release (schema 23), full,
 /// is brought one step on (with `--features next-schema`, by the real
-/// twenty-third step through the store; without it, by the same kind of step
+/// twenty-fourth step through the store; without it, by the same kind of step
 /// run directly), every row kept and the new table filled from every event.
-/// The schema 23 file is then refused by a schema 22 reader and writer
+/// The schema 24 file is then refused by a schema 23 reader and writer
 /// alike, and not a byte of it changes.
 #[test]
 fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     let _serial = serial();
     let scratch = Scratch::new("next");
     let path = scratch.0.join("record.db");
-    // Without the feature the record is at 22 already and nothing is
-    // dropped; with it, the twenty-third step's table is derived from the events.
-    let (_state, before) = fixture(&path, 22, true);
+    // Without the feature the record is at 23 already and nothing is
+    // dropped; with it, the twenty-fourth step's table is derived from the events.
+    let (_state, before) = fixture(&path, 23, true);
     progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
 
     #[cfg(feature = "next-schema")]
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 23);
+        assert_eq!(store.schema_version().unwrap(), 24);
         assert_same_typed(&typed(&store), &before.typed);
         drop(store);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 23 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 24 }]);
     }
     #[cfg(not(feature = "next-schema"))]
     {
@@ -2012,11 +2065,11 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
             )
         }
         let mut steps = MIGRATIONS.to_vec();
-        steps.push(Migration { to: 23, name: "every event's kind, backfilled and indexed", up: event_kinds });
+        steps.push(Migration { to: 24, name: "every event's kind, backfilled and indexed", up: event_kinds });
         let mut conn = raw(&path);
-        assert_eq!(migrate_to(&mut conn, 23, &steps).unwrap(), 23);
+        assert_eq!(migrate_to(&mut conn, 24, &steps).unwrap(), 24);
         drop(conn);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 23 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 24 }]);
     }
     assert_eq!(integrity(&path), "ok");
     let after = dump(&path);
@@ -2027,23 +2080,23 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     assert!(events > 50, "{events} events");
     assert_eq!(after["event_kinds"].len(), events, "the new table holds every event");
 
-    // A build of schema 22 refuses the schema 23 record and leaves it as it
+    // A build of schema 23 refuses the schema 24 record and leaves it as it
     // was: not one byte of the file, nor a row.
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
-    for err in [migrate_to(&mut old_reader, 22, &MIGRATIONS[..22]).unwrap_err(), migrate_with(&mut old_reader, 22, None, &MIGRATIONS[..22]).unwrap_err()] {
-        assert!(matches!(err, MigrateError::Newer { found: 23, supported: 22 }), "{err}");
+    for err in [migrate_to(&mut old_reader, 23, &MIGRATIONS[..23]).unwrap_err(), migrate_with(&mut old_reader, 23, None, &MIGRATIONS[..23]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { found: 24, supported: 23 }), "{err}");
         assert!(err.to_string().contains("newer pill-hub"), "{err}");
     }
-    assert_eq!(user_version(&old_reader).unwrap(), 23);
+    assert_eq!(user_version(&old_reader).unwrap(), 24);
     drop(old_reader);
     #[cfg(not(feature = "next-schema"))]
     {
-        // This build is the schema 22 one: its store refuses it too, to
+        // This build is the schema 23 one: its store refuses it too, to
         // write or to read.
         for opened in [SqliteStore::open(&path).err(), SqliteStore::open_reader(&path).err()] {
             let err = opened.expect("a newer record is refused");
-            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 23, supported: 22 })), "{err:?}");
+            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 24, supported: 23 })), "{err:?}");
         }
     }
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");

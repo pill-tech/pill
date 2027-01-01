@@ -257,12 +257,13 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(upd, /return s\.kind === "settings-page" && s\.area === "updates";/);
   assert.match(upd, /const card = \(\) => \(onUpdates\(\) && !visible\(\) \? null : offer\(\)\);/);
   assert.match(upd, /createEffect\(offer, \(o\) => \{\s*if \(!o \|\| o === lastSaid\) return;/);
-  // Drawn once per offer; again only for its Restart, which waits while the app's file is moved into Applications.
-  assert.match(upd, /createEffect\(\(\) => \(\{ o: card\(\), wait: held\(\) \}\), \(\{ o, wait \}\) => \{/);
-  assert.match(upd, /const redraw = wait !== waited && !!o\?\.startsWith\("install"\) && isToastOpen\(UPDATE_TOAST\);\s*waited = wait;\s*if \(o === drawn && !redraw\) return;/);
+  // Drawn once per offer; again only for how its button stands: Restart, which waits while the app's file is moved into
+  // Applications, or View update where a restart cannot put it in.
+  assert.match(upd, /createEffect\(\(\) => \(\{ o: card\(\), how: drawsWith\(\) \}\), \(\{ o, how \}\) => \{/);
+  assert.match(upd, /const redraw = how !== drawnWith && !!o\?\.startsWith\("install"\) && isToastOpen\(UPDATE_TOAST\);\s*drawnWith = how;\s*if \(o === drawn && !redraw\) return;/);
   assert.doesNotMatch(upd, /openSystem\("Places"/);
   assert.match(upd, /id: UPDATE_TOAST,[\s\S]*?duration: 0,\s*silent: true,/);
-  assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : quiet\(\) \? null : staged\(\) \? `install \$\{staged\(\)\}` : found\(\) \? `available \$\{found\(\)\}` : null\);/);
+  assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : quiet\(\) \? null : staged\(\) \? `install \$\{stagedKey\(staged\(\)!\)\}` : found\(\) \? `available \$\{found\(\)\}` : null\);/);
   assert.doesNotMatch(upd, /class="updr"|class="upd"/, "no banner of its own");
   // Both notices read the dock's one leaf (`shell/dockOn.ts`): over the dock only while it shows, and quiet while a flow's
   // foot has put it away (`footsUp() === 0`), never `Dock.tsx`, which reaches the sidebar. The one offered waits for a dock

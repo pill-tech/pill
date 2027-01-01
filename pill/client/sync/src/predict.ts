@@ -298,15 +298,9 @@ export function noteDrawn(a: Row): Row {
   return out;
 }
 
-/**
- * One part's answer drawn over an ask: the part answered, and the ask gone from the copy (null) once every part asked
- * now (`when.ts`: a part a condition leaves out is not) and required has its answer, as the record decides it
- * (`Ask::active_parts`).
- */
-function answerOne(ask: Row, a: Row, ctx: { member: string; now: number }): Row | null {
-  // A secret's value is never drawn ahead of the hub: the ask stays as it is until the hub has kept it.
-  if (keepsSecret(ask, a)) return ask;
-  const parts = (ask.parts as Row[]).map((part): Row =>
+/** An ask's parts with one part's answer drawn on it; one answered already keeps the answer it has. */
+function answeredParts(ask: Row, a: Row, ctx: { member: string; now: number }): Row[] {
+  return (ask.parts as Row[]).map((part): Row =>
     part.id === a.part && !part.answer
       ? {
           ...part,
@@ -323,6 +317,17 @@ function answerOne(ask: Row, a: Row, ctx: { member: string; now: number }): Row 
         }
       : part,
   );
+}
+
+/**
+ * One part's answer drawn over an ask: the part answered, and the ask gone from the copy (null) once every part asked
+ * now (`when.ts`: a part a condition leaves out is not) and required has its answer, as the record decides it
+ * (`Ask::active_parts`).
+ */
+function answerOne(ask: Row, a: Row, ctx: { member: string; now: number }): Row | null {
+  // A secret's value is never drawn ahead of the hub: the ask stays as it is until the hub has kept it.
+  if (keepsSecret(ask, a)) return ask;
+  const parts = answeredParts(ask, a, ctx);
   const asked = activePartIds(parts);
   const answered = parts.filter((p) => p.required !== false && asked.has(String(p.id))).every((p) => p.answer);
   // An ask that is answered is no longer open, and leaves the copy.
@@ -416,6 +421,17 @@ interface Wave {
   things: Told[];
   /** A message of its own (a deliverable's wake: its things' words, one after another), not a told one. */
   whole?: boolean;
+  /** A told one that carries the member's direct word (`handsWord`), on a thread that may carry one (`mayCarry`). */
+  directed?: boolean;
+}
+
+/**
+ * Whether a thread may carry a member's direct word (`reduce/direct.rs::of_message`): not a contact's conversation, nor
+ * one a routine opened.
+ */
+function mayCarry(row: Row): boolean {
+  const tag = obj(row.assistant);
+  return obj(row.origin).kind !== "routine" && (tag !== row.assistant || tag.contact_tier === "owner");
 }
 
 /**
@@ -457,7 +473,10 @@ function wakeEdits(ctx: Context, thread: string, waves: Wave[], closing: Readonl
     const text = told ? `${WHAT_HAPPENED}${wave.things.map((t) => `\n- ${t.text}`).join("")}` : wave.things.map((t) => t.text).join("\n");
     // `heads`: what the hub's copy will hold of it, word for word, so the thread's screen knows that copy as this one
     // whatever else the hub joins in with it, queued or steered (`app/src/thread/pending.ts`).
-    drawn.push({ id: key, text, by: { kind: "hub" }, at: ctx.now, local: true, cmd: ctx.id, heads: wave.things.flatMap((t) => t.heads) });
+    // `directed_by`: the member's word, as the hub's message will carry it: it says which told message it joins
+    // (`hub.rs::same_word`).
+    const word: Row = wave.directed && mayCarry(row) ? { directed_by: { member: ctx.member, depth: 0, root_thread: thread } } : {};
+    drawn.push({ id: key, text, by: { kind: "hub" }, at: ctx.now, local: true, cmd: ctx.id, heads: wave.things.flatMap((t) => t.heads), ...word });
   }
   if (!row || !drawn.length) return [];
   // Woken here, with no turn of its own yet (`woke`): at the head of the queue, the screen draws the wake where the turn
@@ -489,17 +508,54 @@ function answeredThing(ask: Row): Told | undefined {
   return { text: `${head}:\n  If you still need something from them, raise a new ask.`, heads: [head] };
 }
 
-/** Each asking thread's wake for the asks an answer closes (`closed`, by id, as they were before it): one per thread. */
+/**
+ * Whether the answers an ask closes with hand the member's direct word to the asker (`reduce/ask.rs::told_asker`, by
+ * `hands_word`): every part asked now and answered goes ahead with what it asked. Never a No, words of his own in place
+ * of what a part offers, a command on another machine, nor any answer on an ask to share a card.
+ */
+function handsWord(ask: Row): boolean {
+  const parts = ask.parts as Row[];
+  if (parts.some((p) => p.id === "share" && obj(p.spec).kind === "choice")) return false;
+  const asked = activePartIds(parts);
+  return parts.filter((p) => p.answer && asked.has(String(p.id))).every(carriesWord);
+}
+
+/** One part's answer, for `handsWord` (`reduce/ask.rs::carries_word`): one of a kind not known here carries nothing. */
+function carriesWord(part: Row): boolean {
+  const spec = obj(part.spec);
+  const of = obj(spec.of);
+  const command = obj(of.command);
+  if (spec.kind === "change" && of.kind === "setting" && command.name === "job.start" && obj(command.args).node != null) return false;
+  switch (obj(obj(part.answer).value).kind) {
+    case "yes":
+    case "always":
+    case "chosen":
+    case "given":
+    case "files":
+    case "model":
+      return true;
+    case "text":
+      return spec.kind === "text";
+    default:
+      return false;
+  }
+}
+
+/**
+ * Each asking thread's wake for the asks an answer closes (`closed`, by id, with the answers they close with): one per
+ * thread, carrying the member's word only where every ask it tells of hands it on (`reduce/ask.rs::tell_each`).
+ */
 function answeredWakes(ctx: Context, closed: Map<string, Row>): Edit[] {
-  const by = new Map<string, Told[]>();
+  const by = new Map<string, { things: Told[]; directed: boolean }>();
   for (const ask of closed.values()) {
     const thread = str(ask.thread);
     const thing = answeredThing(ask);
     if (!thread || !thing) continue;
-    by.set(thread, [...(by.get(thread) ?? []), thing]);
+    const was = by.get(thread);
+    by.set(thread, { things: [...(was?.things ?? []), thing], directed: (was?.directed ?? true) && handsWord(ask) });
   }
   const ids = new Set(closed.keys());
-  return [...by].flatMap(([thread, things]) => wakeEdits(ctx, thread, [{ part: "", things }], ids));
+  return [...by].flatMap(([thread, told]) => wakeEdits(ctx, thread, [{ part: "", ...told }], ids));
 }
 
 /**
@@ -2061,7 +2117,7 @@ export const PREDICT: Record<string, Predict> = {
     if (keepsSecret(ask, a) || leasesSecret(ask, a, vaultLocked(ctx))) return [];
     const row = answerOne(ask, a, ctx);
     // Closed by this answer: the thread that asked is told, and woken (`reduce/ask.rs::told_asker`).
-    const woken = row === null ? answeredWakes(ctx, new Map([[id, ask]])) : [];
+    const woken = row === null ? answeredWakes(ctx, new Map([[id, { ...ask, parts: answeredParts(ask, a, ctx) }]])) : [];
     return [{ kind: "ask", key: id, row }, ...woken];
   },
 
@@ -2094,17 +2150,21 @@ export const PREDICT: Record<string, Predict> = {
     const a = obj(args);
     const answers = Array.isArray(a.answers) ? (a.answers as Json[]).map(obj) : [];
     const drawn = new Map<string, Row | null>();
-    // Each ask as it was before the answers, while it was open: those they close wake their threads.
+    // Each ask that was open, with every answer given it here (one after it closed too): those they close wake their
+    // threads.
     const opened = new Map<string, Row>();
     for (const one of answers) {
       const id = str(one.ask);
       if (!id) continue;
       const ask = drawn.has(id) ? drawn.get(id) : ctx.get("ask", id);
+      const given = { ...one, through: a.through ?? "" };
+      const closing = opened.get(id);
+      if (!ask && closing) opened.set(id, { ...closing, parts: answeredParts(closing, given, ctx) });
       if (!ask || !Array.isArray(ask.parts)) continue;
       // A secret lease's answer waits for the hub, here as alone (`leasesSecret`): the rest of the batch is drawn.
       if (leasesSecret(ask, one, vaultLocked(ctx))) continue;
-      if (!drawn.has(id) && ask.state === "open") opened.set(id, ask);
-      drawn.set(id, answerOne(ask, { ...one, through: a.through ?? "" }, ctx));
+      if (ask.state === "open") opened.set(id, keepsSecret(ask, given) ? ask : { ...ask, parts: answeredParts(ask, given, ctx) });
+      drawn.set(id, answerOne(ask, given, ctx));
     }
     // Each ask the answers close tells its thread, one wake for each thread (`reduce/ask.rs::tell_each`).
     const closed = new Map([...opened].filter(([id]) => drawn.get(id) === null));

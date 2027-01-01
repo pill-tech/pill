@@ -210,7 +210,7 @@ export const KINDS: Readonly<Record<Collection, readonly string[]>> = {
   core: [
     "workspace", "project", "outcome", "role", "rule", "place", "provider", "queue_entry", "member", "contact",
     "model", "account", "sign_in", "harness", "node", "channel", "channel_rule", "routine", "connection",
-    "resource", "playbook", "hold", "source", "plugin", "git_account", "compartment", "device", "dictation", "wiki_page", "wiki_review_schedule",
+    "resource", "playbook", "hold", "source", "plugin", "git_account", "compartment", "device", "dictation", "tts", "wiki_page", "wiki_review_schedule",
     // Never a wiki's pictures (`wiki_asset`): read on demand (`wiki.asset_list`, `wiki.asset_read`), never synced.
     // Outward actions a thread recorded (a charge, an email, a booking), with the ids a reply may carry.
     "outward_action",
@@ -269,6 +269,8 @@ export function keyOf(kind: string, row: Row): string {
       return "workspace";
     case "dictation":
       return "dictation";
+    case "tts":
+      return "tts";
     case "model":
     case "account":
     case "harness":
@@ -529,6 +531,15 @@ export type Get =
   | { t: "get"; req: number; what: "dictation_chunk"; id: string; seq: number; pcm_b64: string }
   | { t: "get"; req: number; what: "dictation_end"; id: string }
   | { t: "get"; req: number; what: "dictation_abort"; id: string }
+  /** How read aloud stands on the hub: settings, local models and their downloads, presets. */
+  | { t: "get"; req: number; what: "tts_status" }
+  /**
+   * Speak `text` with the hub's local model or cloud provider. Answered by `tts_started` (or `tts_error`), then
+   * `tts_chunk`s to this line alone and `tts_end` or `tts_error`. A new session of this line ends the one before.
+   */
+  | { t: "get"; req: number; what: "tts_speak"; rate?: number; session_id: string; text: string; voice?: string }
+  /** A spoken session called off at once. Answered by an empty `got`. */
+  | { t: "get"; req: number; what: "tts_cancel"; session_id: string }
   /** A harness's own account on the member's machines: how it stands, or a sign-in started, called off, or a sign-out on `node`. */
   | { t: "get"; req: number; what: "harness_sign_in"; node?: string; harness: string; action: HarnessSignInAction }
   /** An installed harness's CLI on the member's machines: how it stands (`status`), looked up now (`check`), or an update applied or called off on `node`. */
@@ -1068,6 +1079,16 @@ export interface DictationResultGot {
   cleanup_warning?: string; provider?: string; model?: string; duration_ms?: number; error?: string; needs_setup?: boolean;
 }
 export interface DictationStatusGot { t: "dictation_status"; req: number; status: Json }
+/** How read aloud stands on the hub. */
+export interface TtsStatusGot { t: "tts_status"; req: number; status: Json }
+/** A spoken session began: its audio follows. */
+export interface TtsStartedFrame { t: "tts_started"; req: number; session_id: string }
+/** A piece of a spoken session's audio, whole on its own, `seq` from 0 with no gap. */
+export interface TtsChunkFrame { t: "tts_chunk"; session_id: string; seq: number; audio_base64: string; mime_type: string; sample_rate: number; channels: number }
+/** A spoken session's audio is all sent. */
+export interface TtsEndFrame { t: "tts_end"; session_id: string }
+/** A spoken session could not begin (`req` set), or stopped. */
+export interface TtsErrorFrame { t: "tts_error"; req?: number; session_id: string; error: string }
 /** What is asked of a harness's own account on a machine. */
 export type HarnessSignInAction = "status" | "start" | "cancel" | "logout";
 /** One window of a subscription's usage: `used_percent` is above 100 when over quota. */
@@ -1208,7 +1229,7 @@ export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
   | Pong | Bye | HealthFrame | SignInLink | VerificationRequiredFrame | VerificationClearedFrame | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | DeviceChallenge | DeviceKeyKept | SecretIntakeReply | ReadGot
-  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
+  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | TtsStatusGot | TtsStartedFrame | TtsChunkFrame | TtsEndFrame | TtsErrorFrame | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
 // ------------------------------------------------------------ reading, writing
@@ -1223,7 +1244,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   close: ["thread"],
   page: ["req", "thread", "before", "after", "around", "limit"],
   detail: ["req", "thread", "seq"],
-  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
+  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url", "text", "voice"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
   pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads", "live_screens_received"],
@@ -1281,6 +1302,11 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   usage_settings: ["req", "settings"],
   dictation_result: ["req", "ok", "text", "raw_text", "cleaned_text", "used_cleanup", "cleanup_warning", "provider", "model", "duration_ms", "error", "needs_setup"],
   dictation_status: ["req", "status"],
+  tts_status: ["req", "status"],
+  tts_started: ["req", "session_id"],
+  tts_chunk: ["session_id", "seq", "audio_base64", "mime_type", "sample_rate", "channels"],
+  tts_end: ["session_id"],
+  tts_error: ["req", "session_id", "error"],
   harness_sign_in: ["req", "harness", "nodes"],
   harness_updates: ["req", "harness", "nodes"],
   cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor"],

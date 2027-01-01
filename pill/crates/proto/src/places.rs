@@ -1525,8 +1525,8 @@ impl SandboxProvider {
             let named_default = res.size("default");
             let mut base = (res.default_vcpu.or(named_default.map(|d| d.vcpu)), res.default_ram_gb.or(named_default.map(|d| d.ram_gb)));
             if let Some(cap) = self.sizing.max_size.as_deref().and_then(|n| res.size(n)) {
-                // Neither said: it is not known, so held to the cap too.
-                if base == (None, None) || base.0.is_some_and(|v| v > cap.vcpu) || base.1.is_some_and(|r| r > cap.ram_gb) {
+                // One it does not say is not known, so held to the cap too.
+                if base.0.is_none_or(|v| v > cap.vcpu) || base.1.is_none_or(|r| r > cap.ram_gb) {
                     shape.size = Some(cap.name.clone());
                     base = (Some(cap.vcpu), Some(cap.ram_gb));
                 }
@@ -2291,6 +2291,21 @@ pub struct PluginCheck {
     pub detail: String,
 }
 
+impl PluginCheck {
+    /// The check in one line, `name: detail`. What a plugin was asked is
+    /// often said in the detail already (`describe: the plugin exited 3`):
+    /// a name it starts with is not said again.
+    pub fn said(&self) -> String {
+        if self.detail.is_empty() {
+            return self.name.clone();
+        }
+        match self.detail.strip_prefix(&self.name) {
+            Some(rest) if rest.starts_with(": ") => self.detail.clone(),
+            _ => format!("{}: {}", self.name, self.detail),
+        }
+    }
+}
+
 /// How a channel plugin holds a burst of messages before a turn: its own,
 /// declared in its manifest. Shown, never set by a member.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2344,7 +2359,7 @@ impl PluginValidation {
 
     /// Every failed check as one refusal.
     pub fn refusal(&self) -> String {
-        let failed: Vec<String> = self.failed().iter().map(|c| if c.detail.is_empty() { c.name.clone() } else { format!("{}: {}", c.name, c.detail) }).collect();
+        let failed: Vec<String> = self.failed().iter().map(|c| c.said()).collect();
         format!("the plugin at {} cannot be attached. {}", self.path, failed.join("; "))
     }
 }
@@ -2818,7 +2833,7 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
         "instabox.sh" => SandboxResources {
             max_vcpu: Some(16),
             max_ram_gb: Some(32),
-            gpus: gpus(&["RTX4090", "L4", "RTX5090", "A100", "H100"]),
+            gpus: gpus(&["T4", "RTX4090", "L4", "RTX5090", "A100", "PRO6000", "H100"]),
             macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(24), xcode_preinstalled: false }),
             windows: Some(SandboxWindowsSpec { sizes: sizes(&[("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(8), license_surcharge: true }),
             android: Some(SandboxAndroidSpec { default_vcpu: Some(4), default_ram_gb: Some(8), template: Some("android".into()) }),
@@ -2977,6 +2992,24 @@ pub fn os_release(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A detail that opens with the check's own name is said once: a member
+    /// read `describe: describe: the plugin did not answer in JSON`.
+    #[test]
+    fn a_checks_name_is_said_once_before_what_was_found() {
+        let check = |name: &str, detail: &str| PluginCheck { name: name.into(), ok: false, detail: detail.into() };
+        for (name, detail, said) in [
+            ("describe", "describe: the plugin did not answer in JSON", "describe: the plugin did not answer in JSON"),
+            ("count", "no `active` number", "count: no `active` number"),
+            ("name", "names differ", "name: names differ"),
+            ("probe: sends a reply", "none came", "probe: sends a reply: none came"),
+            ("program", "", "program"),
+        ] {
+            assert_eq!(check(name, detail).said(), said);
+        }
+        let v = PluginValidation { path: "/lab".into(), checks: vec![check("describe", "describe: the plugin exited 3"), check("count", "it printed its secret")], ..PluginValidation::default() };
+        assert_eq!(v.refusal(), "the plugin at /lab cannot be attached. describe: the plugin exited 3; count: it printed its secret");
+    }
 
     #[test]
     fn a_sandbox_providers_name_holds_no_control_or_invisible_character() {
@@ -4373,6 +4406,30 @@ mod tests {
         assert_eq!(lab.check_job_request(&job(None, None)).unwrap(), JobShape { size: Some("small".into()), ..JobShape::default() });
     }
 
+    /// A Max job size set by name holds an unsized job on a provider that
+    /// says half of its default: the half it does not say may be past it.
+    #[test]
+    fn a_max_size_by_name_holds_an_unsized_job_whose_default_is_half_said() {
+        let sizes = vec![SandboxSizeSpec::new("small", 2, 4), SandboxSizeSpec::new("big", 8, 16)];
+        let capped = |default_vcpu: Option<u32>, default_ram_gb: Option<u32>, max_vcpu: Option<u32>| {
+            let mut lab = custom(SandboxResources { sizes: sizes.clone(), default_vcpu, default_ram_gb: default_ram_gb.map(RamGb::gib), max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() });
+            lab.sizing = SandboxJobSizing { max_size: Some("big".into()), max_vcpu, ..Default::default() };
+            lab.check_job_request(&job(None, None))
+        };
+        // The half it says is within `big`, at it, or past it: made at `big` alike.
+        for vcpu in [4, 8, 16] {
+            assert_eq!(capped(Some(vcpu), None, None), as_size("big"), "{vcpu} vCPUs");
+        }
+        for ram_gb in [8, 16, 32] {
+            assert_eq!(capped(None, Some(ram_gb), None), as_size("big"), "{ram_gb} GiB");
+        }
+        // Both said and within: left to its default. Neither said: held.
+        assert_eq!(capped(Some(8), Some(16), None), Ok(JobShape::default()));
+        assert_eq!(capped(None, None, None), as_size("big"));
+        // A Max vCPU under that size too: its numbers, the lower of each.
+        assert_eq!(capped(Some(4), None, Some(6)), Ok(JobShape { vcpu: Some(6), ram_gb: Some(16), ..JobShape::default() }));
+    }
+
     /// A ceiling set by number alone holds an unsized job on a provider
     /// that says no default (or half of one): never left open.
     #[test]
@@ -4426,16 +4483,12 @@ mod tests {
         assert!(!heavy_jobs_rule(&[modal]).unwrap().contains("GPU heavy jobs"));
         let mut insta = integrated("instabox.sh", true);
         insta.sizing.allow_gpu = true;
-        insta.sizing.max_gpu = Some("RTX4090".into());
-        for blocked in ["L4", "A100", "H100"] {
-            assert!(insta.check_job_request(&job(None, Some(blocked))).is_err(), "{blocked}");
-        }
-        insta.sizing.max_gpu = Some("L4".into());
-        for ok in ["RTX4090", "L4"] {
-            assert!(insta.check_job_request(&job(None, Some(ok))).is_ok(), "{ok}");
-        }
-        for blocked in ["RTX5090", "A100", "H100"] {
-            assert!(insta.check_job_request(&job(None, Some(blocked))).is_err(), "{blocked}");
+        let cheapest_first = ["T4", "RTX4090", "L4", "RTX5090", "A100", "PRO6000", "H100"];
+        for (most, max_gpu) in cheapest_first.iter().enumerate() {
+            insta.sizing.max_gpu = Some((*max_gpu).into());
+            for (at, gpu) in cheapest_first.iter().enumerate() {
+                assert_eq!(insta.check_job_request(&job(None, Some(gpu))).is_ok(), at <= most, "{gpu} under {max_gpu}");
+            }
         }
     }
 

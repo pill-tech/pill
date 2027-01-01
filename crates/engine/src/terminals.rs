@@ -2226,27 +2226,33 @@ mod initial_command_tests {
                 &home_of_its_own(root.path()),
             )
             .unwrap();
-        let wait_for = |want: bool| {
-            let terminals = &terminals;
-            let id = session.id.clone();
-            async move {
-                tokio::time::timeout(AT_MOST, async {
-                    loop {
-                        if terminals.status(&id).unwrap().busy == want {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                })
-                .await
-                .is_ok()
-            }
+        let idle = || async {
+            tokio::time::timeout(AT_MOST, async {
+                while terminals.status(&session.id).unwrap().busy {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .is_ok()
         };
-        assert!(wait_for(false).await, "an idle shell isn't busy");
+        assert!(idle().await, "an idle shell isn't busy");
         terminals.write(&session.id, "sleep 30\n").unwrap();
-        assert!(wait_for(true).await, "a program in the foreground is");
+        // Busy alone may be a program of the machine's `/etc/profile`, which
+        // a login shell runs first: the wait is for the `sleep` itself.
+        let is_the_sleep = |pid: u32| {
+            let ps = std::process::Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().expect("ps runs");
+            String::from_utf8_lossy(&ps.stdout).trim() == "sleep 30"
+        };
+        tokio::time::timeout(AT_MOST, async {
+            while !terminals.foreground_process(&session.id).unwrap().is_some_and(is_the_sleep) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("sleep never ran");
+        assert!(terminals.status(&session.id).unwrap().busy, "a program in the foreground is");
         terminals.write(&session.id, "\u{3}").unwrap();
-        assert!(wait_for(false).await, "and isn't once it's interrupted");
+        assert!(idle().await, "and isn't once it's interrupted");
         assert!(!terminals.status(&session.id).unwrap().exited);
         terminals.close(&session.id).unwrap();
         assert!(terminals.status(&session.id).is_err());
@@ -2385,6 +2391,13 @@ mod initial_command_tests {
                 .filter(|comm| names.iter().any(|name| name == comm.trim_end()))
                 .count()
         }
+        /// Whether `pid` is the `sleep 600` typed below. A login shell
+        /// first runs the programs of the machine's `/etc/profile`, each in
+        /// the foreground for a moment; and a program is its shell's copy
+        /// until its exec.
+        fn is_the_sleep(pid: u32) -> bool {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == b"sleep\x00600\x00")
+        }
 
         let root = tempfile::tempdir().unwrap();
         let terminals = Terminals::new();
@@ -2394,7 +2407,7 @@ mod initial_command_tests {
         terminals.write(&stuck.id, "trap '' HUP; sleep 600\n").unwrap();
         let program = tokio::time::timeout(AT_MOST, async {
             loop {
-                if let Some(pid) = terminals.foreground_process(&stuck.id).unwrap() {
+                if let Some(pid) = terminals.foreground_process(&stuck.id).unwrap().filter(|pid| is_the_sleep(*pid)) {
                     return pid;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2428,7 +2441,9 @@ mod initial_command_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // What held it outlived the close: nothing above waited on its end.
-        assert!(std::path::Path::new(&format!("/proc/{program}")).exists(), "the program ended with its terminal: the test shows nothing");
+        // (A killed program nobody has reaped keeps its `/proc` folder, but
+        // no command line.)
+        assert!(is_the_sleep(program), "the program ended with its terminal: the test shows nothing");
     }
 
     /// A shell a signal ended says which; one that exits says none.

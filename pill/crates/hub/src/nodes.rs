@@ -178,12 +178,15 @@ fn is_another_process(before: Option<&str>, hello: &Hello) -> bool {
 
 /// Whether the record has a thread living anywhere but on the machine `node`:
 /// on another, or in a cloud sandbox of its own (never both,
-/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet.
+/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet. One
+/// whose last turn the hub placed on no machine (`Thread::turn_off_machines`)
+/// lives on none until its next is placed, whatever else its row names.
 pub(crate) fn lives_elsewhere(row: &pill_proto::Thread, node: &NodeId) -> bool {
-    match &row.node {
-        Some(named) => named != node,
-        None => row.sandbox_provider.is_some(),
-    }
+    row.turn_off_machines.is_some()
+        || match &row.node {
+            Some(named) => named != node,
+            None => row.sandbox_provider.is_some(),
+        }
 }
 
 /// What a read says of a node's update from its last word on it
@@ -1062,8 +1065,9 @@ impl Lanes {
             let task = tokio::spawn(async move {
                 let _open = open;
                 while let Some((frame, taking)) = rx.recv().await {
-                    // A link's was cut to its own threads' as it was read:
-                    // theirs still, though its sandbox was let go since.
+                    // A link's was cut to its own threads' as it was handed
+                    // to its lane: theirs still, though its sandbox was let
+                    // go since.
                     let frame = match frame {
                         NodeFrame::Usage(usage) if of_link => {
                             inner.take_usage(&node, usage, true).await;
@@ -1074,7 +1078,7 @@ impl Lanes {
                     // None of these frames closes the connection. It may
                     // have ended by now: how a source stood on it is then
                     // passed over ([`Msg::SourceState`]).
-                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false).await;
+                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false, of_link).await;
                     drop(taking);
                 }
             });
@@ -2508,6 +2512,13 @@ impl Nodes {
     /// present connection, and no longer once that ends.
     pub fn is_sandbox_link(&self, id: &NodeId) -> bool {
         self.inner.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(id)
+    }
+
+    /// Whether `id` is an Agent-Managed server, as noted before its line was
+    /// routable ([`Inner::note_managed`]); a node the hub could read no row
+    /// of counts as one ([`welcome_mark`]).
+    pub(crate) fn is_agent_managed(&self, id: &NodeId) -> bool {
+        self.inner.managed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(id)
     }
 
     /// Whether `id` is a node whose hello named the sandbox provider it runs
@@ -5630,8 +5641,8 @@ impl Inner {
 
     /// What [`Inner::take_within`] does with a frame once parsed, `bytes`
     /// long as read. A sandbox link's is cut to what a link may say here, as
-    /// it is read, before a lane has it: its sandbox may be let go while it
-    /// waits there, and [`Inner::take_frame`] would then take it as a
+    /// it is handed to its lane, not as it is read: its sandbox may be let go
+    /// while it waits there, and [`Inner::take_frame`] would then take it as a
     /// machine's. Its usage is not cut again as its lane takes it
     /// ([`Inner::take_usage`]): a thread let go in between still used it.
     #[allow(clippy::too_many_arguments)]
@@ -5662,7 +5673,7 @@ impl Inner {
         match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
             Hand::Late => Err(Late),
-            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted).await),
+            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted, lanes.of_link).await),
         }
     }
 
@@ -5816,8 +5827,8 @@ impl Inner {
 
     /// Keeps the usage a node said, and tells it the last batch held.
     /// `of_link`: it is a sandbox's link's, cut to the threads the link ran as
-    /// it was read ([`Inner::said_by_link`]). They are not looked at again:
-    /// the link may have let them go while it waited in its lane.
+    /// it was handed to its lane ([`Inner::said_by_link`]). They are not
+    /// looked at again: the link may have let them go while it waited there.
     async fn take_usage(&self, node: &NodeId, frame: pill_proto::wire::UsageFrame, of_link: bool) {
         // The prompt cache lifetimes each thread's harness was seen
         // writing: what its pre-expiry compaction is timed against
@@ -5849,9 +5860,11 @@ impl Inner {
     /// may have ended by the time a lane takes its frame (a node's state
     /// never goes to one). `state_noted`: what it says of a thread was
     /// taken into the thread's seat already, as it was read
-    /// ([`Inner::note_state_read`]), and is not again. Returns a reason when
-    /// the connection is to be closed.
-    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool) -> Option<String> {
+    /// ([`Inner::note_state_read`]), and is not again. `of_link`: that
+    /// connection was a cloud sandbox's link's ([`Lanes::of_link`]), which the
+    /// hub may have let go of by now. Returns a reason when the connection is to
+    /// be closed.
+    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool, of_link: bool) -> Option<String> {
         let mut frame = frame;
         if self.outbox.is_sandbox_link(node) {
             frame = self.said_by_link(node, frame)?;
@@ -5985,7 +5998,7 @@ impl Inner {
                 let _ = self.runner.send(Msg::State { node: node.clone(), conn, frame });
             }
             NodeFrame::Helper(frame) => {
-                let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });
+                let _ = self.runner.send(Msg::Helper { node: node.clone(), of_link, frame });
             }
             NodeFrame::AskerCheck(frame) => {
                 let _ = self.runner.send(Msg::AskerCheck { node: node.clone(), frame });
@@ -8865,7 +8878,7 @@ mod silent_cut_tests {
     async fn link_takes(inner: &Arc<Inner>, link: &NodeId, conn: u64, frame: NodeFrame) -> (Option<String>, mpsc::Receiver<Out>) {
         let (line, rx) = inner.outbox.line();
         inner.outbox.put(link, conn, line);
-        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false).await;
+        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false, true).await;
         if taken.is_some() && inner.outbox.take(link, conn) {
             inner.link_went_away(link);
         }
@@ -8975,7 +8988,7 @@ mod silent_cut_tests {
             async move {
                 let (line, _rx) = inner.outbox.line();
                 inner.outbox.put(&node, conn, line);
-                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false).await;
+                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false, false).await;
                 if taken.is_some() {
                     assert!(inner.outbox.take(&node, conn));
                 }
@@ -9300,7 +9313,7 @@ mod silent_cut_tests {
         let sent = SentCatalogs::default();
         let end = || failed_end(THREAD, 1, Some(pill_proto::wire::TurnEnd::Failed), BANNER, &grant);
 
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         // At once, on the reader's own task.
         assert_eq!(spoiled_out(&grants, &node), Some(("ag-1".to_owned(), "ya29.one".to_owned(), true)), "let go as the end was read");
         let next = grants.lease_needed(&sibling, "antigravity", &Default::default(), &[], &turn(SIBLING, "s1"), now).expect("another node's turn leases");
@@ -9332,7 +9345,7 @@ mod silent_cut_tests {
         assert_eq!(feedback_told(&router).len(), 1, "no second report");
 
         // Its node sends the end again: taken already.
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(feedback_told(&router).len(), 1, "a repeat is not told");
         world.end().await;
@@ -9369,7 +9382,7 @@ mod silent_cut_tests {
             ("a refused request", failed, REFUSED, &leased, None),
             ("no limit", failed, "the model said something wrong", &leased, None),
         ];
-        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false);
+        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false, false);
         for (n, (what, how, error, grant, meta)) in cases.into_iter().enumerate() {
             let id = format!("thr_01JD000000000000000000001{n}");
             granted_on_lease(&grants, &node, turn(&id, "m1"), now).await;
@@ -10436,7 +10449,8 @@ mod silent_cut_tests {
     /// reads it: kept and bounded, kept while it is away, cleared when it
     /// comes back on a version without node diagnostics, and never kept
     /// from a sandbox's link. Which rows each reader reads (Agent-Managed
-    /// servers, sandboxes) is `node_diag::tests`' matrix.
+    /// servers, sandboxes) is the test after this one, and
+    /// `node_diag::tests`' matrix.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_nodes_look_is_kept_bounded_and_read_as_each_reader_sees_it() {
         use pill_proto::node_diag::{FileSize, NodeDiagnostics, StoreSize, MOST_LOGS, MOST_NAME_CHARS};
@@ -10543,7 +10557,7 @@ mod silent_cut_tests {
         assert_eq!(older["flags"][0]["detail"], crate::node_diag::OLDER_NODE);
         // A look still in hand from the connection before is not put back.
         let late = NodeFrame::Diagnostics(NodeDiagnostics { at: 8, ..Default::default() });
-        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false).await, None);
+        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false, false).await, None);
         assert!(held(&nodes).is_none(), "a late look stays cleared");
         drop(socket);
         until_online(false).await;
@@ -10556,6 +10570,71 @@ mod silent_cut_tests {
         let _ = link_takes(&inner, &link, 3, NodeFrame::Diagnostics(NodeDiagnostics { at: 1, ..Default::default() })).await;
         assert!(!inner.now.lock().unwrap().contains_key(&link), "a sandbox's link keeps no look");
         listening.abort();
+        world.end().await;
+    }
+
+    /// DUR-3d m1: `node.diagnostics` over rows in the record: a workspace
+    /// machine, `Shop`'s Agent-Managed server and a provider's sandbox, each
+    /// paired with the hub. The member reads the machine and the server, a
+    /// thread of `Shop` the same, one of another project (and one of none)
+    /// the machine alone; the sandbox, no one. What a reader is not shown is
+    /// refused by id word for word as an id nothing is paired as.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_managed_server_is_read_by_its_own_project_and_the_member_alone() {
+        let world = World::start("node-diagnostics-scope").await;
+        let (_, ours) = project_with_thread(&world, "Shop").await;
+        let (_, theirs) = project_with_thread(&world, "Other").await;
+        let home = Actor::Thread { thread: thread_made(&world, "Errands", serde_json::json!({})).await };
+        let server = server_of(&world, &ours).await;
+        applied(&world, "provider", "sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).await;
+        let sandbox = match applied(&world, "sandbox", "node.pair", serde_json::json!({ "name": "boat-1", "public_key": crate::keys::digest("the sandbox's own key") })).await {
+            Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let provider = world.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+        let said = pill_proto::command::NodeReported { node: sandbox.clone(), os: String::new(), capacity: None, sandbox: Some(provider), threads_dir: None, home: None };
+        world.hub.record.hub("sandbox-said", Command::HubNodeReported(said)).await.unwrap();
+        crate::mirror(&world.hub.record, &world.hub.keys).await.unwrap();
+
+        let rows = world.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+        let row = |id: &NodeId| rows.iter().find(|row| &row.id == id).unwrap();
+        assert!(row(&server).agent_managed.is_some() && row(&sandbox).sandbox.is_some() && row(&world.node).is_machine(), "the premise: one of each");
+        let paired: Vec<NodeId> = world.hub.nodes.list().into_iter().map(|report| report.id).collect();
+        assert!([&world.node, &server, &sandbox].iter().all(|id| paired.contains(id)), "the premise: the hub holds all three");
+
+        let read = |actor: &Actor, args: serde_json::Value| {
+            let (record, places, now, actor) = (world.hub.record.clone(), world.hub.places.clone(), world.clock.now(), actor.clone());
+            async move {
+                let with = crate::registry::ReadWith { now, transcripts: None, past: None, places: Some(&*places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                crate::board::read(&record, &with, &actor, pill_proto::reads::NODE_DIAGNOSTICS_READ, args).await
+            }
+        };
+        let ghost: NodeId = pill_proto::IdGen::new().id(99);
+        let me = Actor::Member { member: world.owner.clone() };
+        for (who, actor, sees_server) in [("the member", &me, true), ("its project's thread", &ours, true), ("another project's thread", &theirs, false), ("a thread of no project", &home, false)] {
+            let answer = read(actor, serde_json::json!({})).await.unwrap();
+            let mut told: Vec<String> = answer["nodes"].as_array().unwrap().iter().map(|node| node["node"].as_str().unwrap().to_owned()).collect();
+            let mut want = vec![world.node.to_string()];
+            want.extend(sees_server.then(|| server.to_string()));
+            told.sort();
+            want.sort();
+            assert_eq!(told, want, "{who}: {answer}");
+            assert_eq!(answer.to_string().contains(SERVER), sees_server, "{who}: {answer}");
+
+            let unknown = read(actor, serde_json::json!({ "node": ghost })).await.unwrap_err();
+            for (id, shown) in [(&world.node, true), (&server, sees_server), (&sandbox, false)] {
+                match read(actor, serde_json::json!({ "node": id })).await {
+                    Ok(one) => {
+                        assert!(shown, "{who} reads {id}: {one}");
+                        assert_eq!((one["nodes"].as_array().unwrap().len(), one["nodes"][0]["node"].as_str()), (1, Some(id.as_str())), "{who}");
+                    }
+                    Err(why) => {
+                        assert!(!shown, "{who} is refused {id}: {why}");
+                        assert_eq!(why.replace(id.as_str(), "it"), unknown.replace(ghost.as_str(), "it"), "{who}");
+                    }
+                }
+            }
+        }
         world.end().await;
     }
 
@@ -11823,13 +11902,13 @@ mod silent_cut_tests {
         let carries = |installed: bool| NodeFrame::Carries(serde_json::from_value(serde_json::json!({ "harnesses": [{ "name": "x", "installed": installed }] })).unwrap());
         let (older, mut older_rx) = inner.outbox.line();
         inner.outbox.put(&node, 1, older);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert_eq!(kinds_sent(&mut older_rx), ["harness"], "ordered what it lacks, on its own connection");
 
         let (newer, mut newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false).await, None);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false, false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert!(world.nodes.carries(&node).unwrap().harnesses[0].installed, "what the newer one carries stays");
         assert!(inner.settings.orders(&node).is_empty(), "among the settings too");
         assert!(kinds_sent(&mut newer_rx).is_empty(), "nothing is ordered of it");
@@ -11947,15 +12026,15 @@ mod silent_cut_tests {
         let (newer, _newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
         let open = || inner.transcripts.may_be_open_on(&node);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert!(open().is_empty(), "never taken: {:?}", open());
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&thread), Some(&1), "said again on the newer one");
 
         assert!(inner.outbox.take(&node, 2));
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
         world.end().await;
@@ -12013,7 +12092,7 @@ mod silent_cut_tests {
             // Said later on each: the older one's, read late, is passed over.
             let (_, vm, cua) = machine_said("the older one", &old_holder);
             for late in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false, false).await, None);
             }
 
             // Reports are kept in the order they are said: once another
@@ -12039,7 +12118,7 @@ mod silent_cut_tests {
             // The newer one's own word later is kept.
             let (_, vm, cua) = machine_said("the newer one, later", &new_holder);
             for later in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false, false).await, None);
             }
             let until = Instant::now() + Duration::from_secs(10);
             let (_, vm, cua) = said_by("the newer one, later");
@@ -13763,8 +13842,8 @@ mod silent_cut_tests {
         }
     }
 
-    /// What a sandbox's link may say is settled as it is read, before a
-    /// lane has it: its sandbox let go meanwhile, nothing only a machine
+    /// What a sandbox's link may say is settled as it is handed to its
+    /// lane: its sandbox let go meanwhile, nothing only a machine
     /// says waits there, nor usage of a thread it does not run, to be taken
     /// as a machine's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

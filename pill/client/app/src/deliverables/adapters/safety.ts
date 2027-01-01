@@ -117,12 +117,13 @@ export function previewDoc(html: string): string {
  */
 const IMPORTS = /(?:^|[;}\n\r\u2028\u2029])[^\S\n\r\u2028\u2029]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)[^"';=/]){0,20000}\bfrom\s*)["']/;
 /** The same asked for as it runs: `import("react")`, its name in any quotes (`codeOf` writes them all as `""`). */
-const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*"/;
+const IMPORT_CALL = /(?<![.\w$#])import\s*\(\s*"/;
 /**
  * What stands before a `/` that opens a regular expression; after anything else, it divides. `+` and `-` are here, `++` and
  * `--` are not (`n++ / 2`), nor is `of`: minified code has variables of that name (`of/2`). A `.` is not, a spread's `...` is.
+ * A property named by one of the words here is not that keyword (`o.default / 2`, `this.#default / 2`).
  */
-const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<!\+)\+|(?<!-)-|\.{3}|(?<![.\w$])(?:return|default|typeof|case|in|do|else|void|delete|throw|yield|await))$/;
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<!\+)\+|(?<!-)-|\.{3}|(?<![.\w$#])(?:return|default|typeof|case|in|do|else|void|delete|throw|yield|await))$/;
 /** What ends a line of a script, and so a `//` comment. */
 const LINE_END = /[\n\r\u2028\u2029]/g;
 
@@ -157,8 +158,9 @@ function templateEnd(js: string, at: number): number {
  * A script's code alone, for `IMPORTS` and `IMPORT_CALL` to read: its comments taken out, and each string, template and
  * regular expression written `""`. So an import with a comment among its names is seen whole, and the words of one in a
  * comment, a JSDoc type or a string are not taken for one. Read once, end to end. Not a parser: a regular expression right
- * after a `)`, a `}` or a loop's `of` is read as a division. A quote or backtick in it then opens a string that is not there:
- * an import after it can be missed, or words in a string taken for one.
+ * after a `)`, a `}` or a loop's `of` is read as a division, and what is in it as code. A quote or backtick in it then opens
+ * a string that is not there, and a sign, a keyword or an escaped `/` before its closing `/` (`/\d+/`, `/do/`, `/\//`) a
+ * regular expression or a comment: an import after it can be missed, or words in a string taken for one.
  */
 function codeOf(js: string): string {
   const marks = /\/[/*]?|["'`{}]/g;

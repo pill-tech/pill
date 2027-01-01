@@ -48,7 +48,7 @@
   "binary_name": "mcp-remote",
   "install": {
     "strategy": "npm",
-    "version": "0.19.0",
+    "version": "0.21.1",
     "package_spec": "mcp-remote",
     "no_auto_update": true
   },
@@ -115,6 +115,12 @@
       },
       {
         "flag": "--use-id-token"
+      },
+      {
+        "flag": "--negotiate"
+      },
+      {
+        "flag": "--negotiate-spn"
       },
       {
         "flag": "--skip-issuer-metadata-validation"

@@ -3421,8 +3421,9 @@ impl fmt::Debug for RemoteMcpOauthClient {
 /// never a pattern, so a manifest can never name `Host`, `Cookie`,
 /// `Transfer-Encoding`, `Content-Length`, a hop-by-hop header or one the
 /// MCP transport sets itself (`Mcp-Session-Id`). `authorization` carries
-/// the key as `Bearer <key>`; every other carries it bare. A vendor that
-/// needs another one is added here, in review.
+/// the key after its scheme ([`ApiKeyAuthScheme`]: `Bearer <key>` unless the
+/// manifest says another); every other carries it bare. A vendor that needs
+/// another one is added here, in review.
 pub const REMOTE_MCP_API_KEY_HEADERS: &[&str] = &["authorization", "x-api-key", "api-key", "x-browser-use-api-key"];
 
 /// The header a hosted MCP server's API key goes in, as
@@ -3430,6 +3431,29 @@ pub const REMOTE_MCP_API_KEY_HEADERS: &[&str] = &["authorization", "x-api-key", 
 /// not on the list.
 pub fn remote_mcp_api_key_header(name: &str) -> Option<&'static str> {
     REMOTE_MCP_API_KEY_HEADERS.iter().copied().find(|allowed| allowed.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The word an API key goes after in `Authorization`
+/// (`auth.remote_mcp_api_key.auth_scheme`): a strict allowlist, never text a
+/// manifest writes. A vendor that needs another one is added here, in review.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyAuthScheme {
+    /// `Authorization: Bearer <key>`.
+    #[default]
+    Bearer,
+    /// `Authorization: ApiKey <key>` (Elasticsearch's and Kibana's).
+    ApiKey,
+}
+
+impl ApiKeyAuthScheme {
+    /// The word as it is sent.
+    pub fn word(self) -> &'static str {
+        match self {
+            ApiKeyAuthScheme::Bearer => "Bearer",
+            ApiKeyAuthScheme::ApiKey => "ApiKey",
+        }
+    }
 }
 
 /// The most tools `auth.remote_mcp_api_key.read_only_tools` may name.
@@ -3466,9 +3490,13 @@ pub struct RemoteMcpApiKeySpec {
     pub secret: Option<String>,
     /// The header it goes in, one of [`REMOTE_MCP_API_KEY_HEADERS`] written
     /// exactly (lower case, as the schema's enum takes it). Left out:
-    /// `authorization`, as `Bearer <key>`.
+    /// `authorization`, as `Bearer <key>` or as [`Self::auth_scheme`] says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    /// The word the key goes after in `authorization`, and only there: every
+    /// other header carries it bare. Left out: `bearer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_scheme: Option<ApiKeyAuthScheme>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_enforcement: Option<ApiKeyReadOnlyEnforcement>,
     /// The tools a Read-only grant may list and call, by name: only with
@@ -3508,6 +3536,12 @@ impl RemoteMcpApiKeySpec {
             Some(name) => REMOTE_MCP_API_KEY_HEADERS.iter().copied().find(|allowed| allowed == name),
         }
     }
+
+    /// The word the key goes after in `authorization`: as written, else
+    /// `Bearer`.
+    pub fn auth_scheme(&self) -> ApiKeyAuthScheme {
+        self.auth_scheme.unwrap_or_default()
+    }
 }
 
 /// A `remote_mcp` integration's API-key way, resolved
@@ -3520,9 +3554,11 @@ pub struct RemoteMcpApiKey {
     pub secret: String,
     /// Its `env` name, as the member's setup sends it.
     pub env: String,
-    /// One of [`REMOTE_MCP_API_KEY_HEADERS`]: `authorization` carries
-    /// `Bearer <key>`, every other the key bare.
+    /// One of [`REMOTE_MCP_API_KEY_HEADERS`]: `authorization` carries the
+    /// key after [`Self::auth_scheme`], every other the key bare.
     pub header: &'static str,
+    /// The word before the key in `authorization`.
+    pub auth_scheme: ApiKeyAuthScheme,
     /// `Some`: a Read-only grant may list and call these tools alone (the
     /// way's `tool_allowlist`, else the manifest's
     /// `runtime.tier_tools.read_only`). `None`: tool annotations hold it.
@@ -8422,7 +8458,7 @@ impl IntegrationManifest {
         } else {
             self.runtime.tier_tools.as_ref().and_then(|levels| levels.read_only.clone())
         };
-        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned(), test_reaches_only: spec.test_reaches_only })
+        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, auth_scheme: spec.auth_scheme(), read_only_tools, test_tool: way.test_mcp_tool.cloned(), test_reaches_only: spec.test_reaches_only })
     }
 
     /// One profile's remote-MCP OAuth client: `auth.remote_mcp_oauth` with
@@ -8827,8 +8863,8 @@ impl IntegrationManifest {
     /// `auth.remote_mcp_api_key`, and an `api_key_guided` way of a
     /// `remote_mcp` integration whether it says one or not: only there; a
     /// secret sent that is one text secret of the way (its only one where
-    /// none is named), a header on [`REMOTE_MCP_API_KEY_HEADERS`], a
-    /// Read-only grant held by an allowlist only where it names its tools,
+    /// none is named), a header on [`REMOTE_MCP_API_KEY_HEADERS`], a scheme
+    /// only in `authorization`, a Read-only grant held by an allowlist only where it names its tools,
     /// and a probe a Read-only grant may call. Nothing that runs a program:
     /// no `test_args`, `login_args` or `logout_args`.
     fn check_remote_mcp_api_key(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
@@ -8859,6 +8895,9 @@ impl IntegrationManifest {
         }
         if spec.header().is_none() {
             wrong.push(format!("{here}.header {:?} is not a header a key may be sent in: one of {}, in lower case", spec.header.as_deref().unwrap_or_default(), REMOTE_MCP_API_KEY_HEADERS.join(", ")));
+        }
+        if spec.auth_scheme.is_some() && spec.header() != Some("authorization") {
+            wrong.push(format!("{here}.auth_scheme is only for header authorization: every other header carries the key bare"));
         }
         let allowlist = spec.read_only_enforcement() == ApiKeyReadOnlyEnforcement::ToolAllowlist;
         if allowlist && spec.read_only_tools.is_empty() {

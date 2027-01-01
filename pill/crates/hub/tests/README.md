@@ -52,7 +52,7 @@ what a group's tests change must be harmless to one another:
 | `integrations` | Integrations: called, suggested and watched |
 | `limits` | Limits met, waited out and lifted, and the leases and claims kept meanwhile |
 | `link` | The link between hub, nodes and clients, and what is asked over it |
-| `media` | Dictation and transcription |
+| `media` | Dictation, transcription and read aloud |
 | `memory` | What memory keeps: the wiki, pages, decisions and guides, and the planner that finds them |
 | `models` | Models, harnesses and the accounts and providers that serve them |
 | `nodes` | Nodes: their places, jobs, Git and desktops, stand-in and real |

@@ -2386,7 +2386,7 @@ fn the_owners_assistant_watches_nothing_sealed_and_tells_missing_alike() {
 /// him lands in it. Before the seal it did all of it.
 #[test]
 fn the_owners_assistant_thread_in_a_sealed_compartment_reaches_nothing() {
-    let mut s = setup();
+    let (mut s, path) = setup_on_disk("sealed-reaches-nothing");
     let mine = owners_assistant(&mut s);
     let home = s.w.project("Home");
     let ops = s.w.project("Ops");
@@ -2405,8 +2405,8 @@ fn the_owners_assistant_thread_in_a_sealed_compartment_reaches_nothing() {
     assert!(row_of(&s.w, &mine).queued.last().unwrap().text.contains("Before the seal, to you"));
     s.w.ok(World::agent(&mine), reply(&first));
 
-    let sealed: CompartmentId = made(&s.w.ok(s.w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })));
-    s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home.clone(), compartment: Some(sealed) }));
+    // Sealed since, as a record from before sealing refused it left it.
+    sealed_in_on_disk(&mut s.w, &path, &mine, &home);
     let made_before = s.w.store.all::<A2aMessage>().unwrap().len();
     let worker_before = row_of(&s.w, &worker).queued.len();
 
@@ -2445,14 +2445,12 @@ struct Watched {
     open: SubscriptionId,
     /// One removed: its id is a removed row's marker.
     gone: SubscriptionId,
+    /// Where its record is on disk.
+    path: std::path::PathBuf,
 }
 
 fn watched(name: &str) -> Watched {
-    let dir = std::env::temp_dir().join(format!("pill-assistant-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("record.db");
-    let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+    let (mut s, path) = setup_on_disk(name);
     let w = walled(&mut s);
     let watch = |target: SubTarget| Command::AssistantSubscriptionUpsert(SubscriptionUpsert { id: None, target, note: "tell me".into(), on: true });
     let mut hidden: Vec<(&'static str, SubscriptionId)> = Vec::new();
@@ -2502,7 +2500,7 @@ fn watched(name: &str) -> Watched {
     }
     assert!(s.w.store.find::<Subscription>(gone.as_str()).unwrap().is_none());
     assert!(s.w.store.find::<Subscription>(MISSING_SUBSCRIPTION).unwrap().is_none());
-    Watched { s, w, hidden, open, gone }
+    Watched { s, w, hidden, open, gone, path }
 }
 
 fn unwatch(id: &str) -> Command {
@@ -2591,7 +2589,7 @@ fn the_owners_assistant_overwrites_no_subscription_it_does_not_reach_and_tells_m
 /// is not there.
 #[test]
 fn only_the_owners_assistant_thread_removes_a_subscription_and_tells_none_apart() {
-    let Watched { mut s, w, hidden, open, gone } = watched("unwatch-others");
+    let Watched { mut s, w, hidden, open, gone, .. } = watched("unwatch-others");
     let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
     let hers = conversation(&s.w, &maya).id;
     let rows = subscriptions(&s.w);
@@ -2617,7 +2615,7 @@ fn only_the_owners_assistant_thread_removes_a_subscription_and_tells_none_apart(
 /// removes them.
 #[test]
 fn a_sealed_owners_assistant_thread_removes_and_changes_no_subscription_and_tells_none_apart() {
-    let mut s = setup();
+    let (mut s, path) = setup_on_disk("sealed-subscriptions");
     let mine = owners_assistant(&mut s);
     let home = s.w.project("Home");
     let ops = s.w.project("Ops");
@@ -2626,8 +2624,8 @@ fn a_sealed_owners_assistant_thread_removes_and_changes_no_subscription_and_tell
     let watch = |target: SubTarget| Command::AssistantSubscriptionUpsert(SubscriptionUpsert { id: None, target, note: "tell me".into(), on: true });
     let open: SubscriptionId = made(&s.w.ok(World::agent(&mine), watch(SubTarget::Thread { thread: worker.clone() })));
     let needs: SubscriptionId = made(&s.w.ok(World::agent(&mine), watch(SubTarget::NeedsYou)));
-    let sealed: CompartmentId = made(&s.w.ok(s.w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })));
-    s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home.clone(), compartment: Some(sealed) }));
+    // Sealed since, as a record from before sealing refused it left it.
+    sealed_in_on_disk(&mut s.w, &path, &mine, &home);
     let across: SubscriptionId = made(&s.w.ok(s.w.member(), watch(SubTarget::Project { project: home.clone() })));
 
     let rows = subscriptions(&s.w);
@@ -2826,6 +2824,56 @@ fn line_settings_and_traffic() {
 fn owners_assistant(s: &mut Setup) -> ThreadId {
     s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hi"));
     s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.unwrap()
+}
+
+/// A setup on a record on disk, so a test can write a row as a record from
+/// before a change refused it holds it. Gives the record's path.
+fn setup_on_disk(name: &str) -> (Setup, std::path::PathBuf) {
+    let path = disk_path(name);
+    let dir = path.parent().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    (setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap())), path)
+}
+
+/// Where a record on disk named `name` is kept ([`setup_on_disk`],
+/// [`watched`]).
+fn disk_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("pill-assistant-{name}-{}", std::process::id())).join("record.db")
+}
+
+/// Seals (or opens) a compartment straight on disk, settling nothing: as a
+/// record from before `compartment.update` and `project.set_compartment`
+/// refused putting the owner's assistant thread behind a sealed wall left
+/// it.
+fn seal_on_disk(path: &std::path::Path, compartment: &CompartmentId, sealed: bool) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let changed = conn
+        .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), compartment.as_str()])
+        .unwrap();
+    assert_eq!(changed, 1, "{compartment} rewritten");
+}
+
+/// The owner's assistant thread put behind a sealed wall as a record from
+/// before moves and seals refused it left it: `project`'s compartment
+/// (made, open, when it has none) is sealed on disk once the project holds
+/// `thread`, moved there by the member while it was open.
+fn sealed_in_on_disk(w: &mut World, path: &std::path::Path, thread: &ThreadId, project: &ProjectId) {
+    let compartment = match w.store.find::<Project>(project.as_str()).unwrap().unwrap().compartment {
+        Some(compartment) => compartment,
+        None => {
+            let made_one: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: format!("Sealed {project}"), sealed: false })));
+            w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: project.clone(), compartment: Some(made_one.clone()) }));
+            made_one
+        }
+    };
+    seal_on_disk(path, &compartment, false);
+    if w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().project.as_ref() != Some(project) {
+        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: thread.clone(), project: Some(project.clone()) }));
+    }
+    seal_on_disk(path, &compartment, true);
+    assert!(w.store.find::<Compartment>(compartment.as_str()).unwrap().unwrap().sealed, "the premise: sealed");
+    assert_eq!(w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().project.as_ref(), Some(project), "the premise: behind the wall");
 }
 
 fn new_thread(title: &str, project: Option<&ProjectId>) -> Command {
@@ -10699,10 +10747,12 @@ struct Undoable {
     /// one's removal.
     open_made: AuditId,
     open_removed: AuditId,
+    /// Where its record is on disk.
+    path: std::path::PathBuf,
 }
 
 fn undoable(name: &str) -> Undoable {
-    let Watched { mut s, w, hidden: subs, open, gone } = watched(name);
+    let Watched { mut s, w, hidden: subs, open, gone, path } = watched(name);
     let watch = |target: SubTarget| Command::AssistantSubscriptionUpsert(SubscriptionUpsert { id: None, target, note: "tell me".into(), on: true });
     let mut hidden: Vec<(String, AuditId)> = Vec::new();
     // Each made across the wall, sealed since, or on what is gone: its
@@ -10750,7 +10800,7 @@ fn undoable(name: &str) -> Undoable {
         assert!(s.w.store.find::<AuditEntry>(id.as_str()).unwrap().is_some(), "{why}: there");
     }
     assert!(s.w.store.find::<AuditEntry>(MISSING_AUDIT).unwrap().is_none());
-    Undoable { s, w, hidden, open_made, open_removed }
+    Undoable { s, w, hidden, open_made, open_removed, path }
 }
 
 /// `#8634` L1: the owner's assistant undoes no change it does not reach: a
@@ -10840,7 +10890,7 @@ fn the_member_and_the_hub_still_undo_sealed_changes() {
 /// any change is read. Nothing is written; the member still undoes them.
 #[test]
 fn a_sealed_owners_assistant_thread_undoes_nothing_and_tells_none_apart() {
-    let mut s = setup();
+    let (mut s, path) = setup_on_disk("sealed-undo");
     let mine = owners_assistant(&mut s);
     let home = s.w.project("Home");
     let ops = s.w.project("Ops");
@@ -10854,7 +10904,12 @@ fn a_sealed_owners_assistant_thread_undoes_nothing_and_tells_none_apart() {
     let sealed: CompartmentId = made(&s.w.ok(s.w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })));
     s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed.clone()) }));
     let across: SubscriptionId = made(&s.w.ok(s.w.member(), watch(SubTarget::Project { project: vault.clone() })));
-    s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home.clone(), compartment: Some(sealed) }));
+    // Home moved into the sealed compartment since, as a record from before
+    // such a move refused it left it: put there while the compartment is
+    // open, then sealed again on disk.
+    seal_on_disk(&path, &sealed, false);
+    s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home.clone(), compartment: Some(sealed.clone()) }));
+    seal_on_disk(&path, &sealed, true);
 
     let open_made = changes_about(&s.w, open.as_str())[0].id.clone();
     let across_made = changes_about(&s.w, across.as_str())[0].id.clone();
@@ -10946,7 +11001,7 @@ fn the_owners_assistant_still_undoes_changes_on_open_work() {
 /// thread that is sealed in, or not there, none at all.
 #[test]
 fn the_assistants_lists_give_its_thread_only_what_it_reaches() {
-    let Undoable { mut s, w, hidden, open_made, open_removed } = undoable("lists");
+    let Undoable { mut s, w, hidden, open_made, open_removed, path } = undoable("lists");
     let open_sub = s.w.store.find::<AuditEntry>(open_made.as_str()).unwrap().unwrap().subject.id;
     let needs: SubscriptionId = made(&s.w.ok(World::agent(&w.mine), Command::AssistantSubscriptionUpsert(SubscriptionUpsert { id: None, target: SubTarget::NeedsYou, note: "bills".into(), on: true })));
     let me = Some(&w.mine);
@@ -11002,7 +11057,8 @@ fn the_assistants_lists_give_its_thread_only_what_it_reaches() {
     let nobody = ThreadId::parse(MISSING_THREAD).unwrap();
     assert!(s.w.store.assistant_subscriptions_list(Some(&nobody)).unwrap().is_empty());
     // Moved by the member into the sealed project, with a helper under it.
-    s.w.ok(s.w.member(), Command::ThreadMove(ThreadMove { thread: w.mine.clone(), project: Some(w.vault.clone()) }));
+    // Moved as a record from before such a move refused it left it.
+    sealed_in_on_disk(&mut s.w, &path, &w.mine, &w.vault);
     let mut under = common::new_thread(None, "Look it up");
     under.parent = Some(ThreadParent { thread: w.mine.clone(), parent_as: ParentAs::Helper });
     let helper: ThreadId = made(&s.w.ok(s.w.member(), Command::ThreadCreate(under)));
@@ -11516,7 +11572,10 @@ fn assistant_rows(w: &World) -> AssistantRows {
 }
 
 fn behind() -> Behind {
-    let mut s = setup();
+    behind_in(setup())
+}
+
+fn behind_in(mut s: Setup) -> Behind {
     let mine = owners_assistant(&mut s);
     let launch = s.w.project("Launch");
     let vault = s.w.project("Vault");
@@ -11806,12 +11865,15 @@ fn the_owners_assistant_changes_no_sealed_routine_and_tells_missing_alike() {
 /// still changes them.
 #[test]
 fn a_sealed_owners_assistant_thread_changes_nothing_of_the_assistant() {
-    let mut b = behind();
+    let (on_disk, path) = setup_on_disk("sealed-changes-nothing");
+    let mut b = behind_in(on_disk);
     let by_member = b.s.w.ok(b.s.w.member(), set_tier(&b.personal, Tier::Trusted));
     let Output::Audited { audit_id: open_change, .. } = by_member.output else { panic!("{:?}", by_member.output) };
     // Open, it may undo it.
     assert!(b.s.w.store.assistant_audit_list(Some(&b.mine)).unwrap().iter().any(|e| e.id == open_change), "the premise: an open change");
-    b.s.w.ok(b.s.w.member(), Command::ThreadMove(ThreadMove { thread: b.mine.clone(), project: Some(b.vault.clone()) }));
+    // Moved behind the wall as a record from before such a move refused it
+    // left it.
+    sealed_in_on_disk(&mut b.s.w, &path, &b.mine, &b.vault);
     assert_eq!(b.s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.as_ref(), Some(&b.mine), "the premise: still his assistant thread");
 
     let place = b.s.place.clone();
@@ -13125,4 +13187,297 @@ fn changes_never_call_another_machine_the_hub() {
         let place = s.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&other)).expect("its place").id;
         assert_eq!(moved_to(&mut s, &guest, target(&place)), format!("Guest: now runs on {CONTAINER}"));
     }
+}
+
+// ------------- `#8067` P2-1: the owner's assistant thread kept out of sealed walls
+
+const KEPT_UNSEALED: &str = "the owner's assistant thread cannot be moved into a sealed compartment";
+const SEALED_ASSISTANT: &str = "the owner's assistant thread is in a sealed compartment: it reaches nothing from there";
+const SEALED_SENDER: &str = "that thread is in a sealed compartment: nothing of it reaches the owner's assistant";
+
+fn compartment(w: &mut World, name: &str, sealed: bool) -> CompartmentId {
+    made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: name.into(), sealed })))
+}
+
+fn moved(thread: &ThreadId, project: Option<&ProjectId>) -> Command {
+    Command::ThreadMove(ThreadMove { thread: thread.clone(), project: project.cloned() })
+}
+
+fn put_in(project: &ProjectId, compartment: Option<&CompartmentId>) -> Command {
+    Command::ProjectSetCompartment(ProjectSetCompartment { project: project.clone(), compartment: compartment.cloned() })
+}
+
+/// A move of a project, or a seal, refused for leaving the owner's
+/// assistant thread behind the wall, naming it.
+fn kept_unsealed(refused: &Rejected) -> bool {
+    matches!(refused, Rejected::Conflict { reason } if reason.contains("would leave the owner's assistant thread in a sealed compartment: move it out of"))
+}
+
+/// `#8067` P2-1: the owner's assistant thread, live, is moved into no
+/// sealed project, by the member and the hub alike, from Home or from an
+/// open project: refused, nothing written, and it stays. Into an open
+/// project and back to Home it moves; any other thread of his still moves
+/// into sealed work by the member's hand.
+#[test]
+fn the_owners_assistant_thread_is_moved_behind_no_sealed_wall_by_anyone() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let open = s.w.project("Open");
+    let vault = s.w.project("Vault");
+    let sealed = compartment(&mut s.w, "Sealed", true);
+    s.w.ok(s.w.member(), put_in(&vault, Some(&sealed)));
+    let member = s.w.member();
+    for (from, actor) in [(None, member.clone()), (None, Actor::Hub), (Some(&open), member.clone()), (Some(&open), Actor::Hub)] {
+        if row_of(&s.w, &mine).project.as_ref() != from {
+            s.w.ok(member.clone(), moved(&mine, from));
+        }
+        let revision = s.w.store.revision();
+        let refused = s.w.refused(actor.clone(), moved(&mine, Some(&vault)));
+        assert_eq!(refused, Rejected::Conflict { reason: KEPT_UNSEALED.into() }, "{actor:?} from {from:?}");
+        assert_eq!(s.w.store.revision(), revision, "{actor:?}: nothing was written");
+        assert_eq!(row_of(&s.w, &mine).project.as_ref(), from, "{actor:?}: it stays");
+    }
+    // Into an open project, and back to Home: it moves.
+    s.w.ok(Actor::Hub, moved(&mine, None));
+    s.w.ok(Actor::Hub, moved(&mine, Some(&open)));
+    s.w.ok(member.clone(), moved(&mine, None));
+    assert!(row_of(&s.w, &mine).project.is_none());
+    // Another thread of his is not his assistant thread.
+    let notes = s.w.thread(None, "notes");
+    s.w.ok(member, moved(&notes, Some(&vault)));
+    assert_eq!(row_of(&s.w, &notes).project.as_ref(), Some(&vault));
+}
+
+/// `#8067` P2-1: nor is it put behind a sealed wall by a thread above it
+/// (its root, as a record may hold one) moving there: refused as moving it
+/// would be. Into an open project its root still moves.
+#[test]
+fn a_thread_above_the_owners_assistant_thread_is_moved_behind_no_sealed_wall() {
+    let (mut s, path) = setup_on_disk("assistant-under-a-root");
+    let mine = owners_assistant(&mut s);
+    let root = s.w.thread(None, "Errands");
+    let open = s.w.project("Open");
+    let vault = s.w.project("Vault");
+    let sealed = compartment(&mut s.w, "Sealed", true);
+    s.w.ok(s.w.member(), put_in(&vault, Some(&sealed)));
+    // His assistant thread under another thread, past any check a command makes.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let parent = serde_json::to_string(&ThreadParent { thread: root.clone(), parent_as: ParentAs::Helper }).unwrap();
+    let changed = raw.execute("UPDATE r_thread SET body = json_set(body, '$.parent', json(?1)) WHERE id = ?2", [parent.as_str(), mine.as_str()]).unwrap();
+    assert_eq!(changed, 1, "{mine} reparented");
+    drop(raw);
+    assert_eq!(row_of(&s.w, &mine).parent.map(|p| p.thread), Some(root.clone()), "the premise: under its root");
+
+    let revision = s.w.store.revision();
+    let refused = s.w.refused(s.w.member(), moved(&root, Some(&vault)));
+    assert_eq!(refused, Rejected::Conflict { reason: "Moving Errands would leave the owner's assistant thread in a sealed compartment".into() }, "names the thread moved");
+    assert_eq!(s.w.store.revision(), revision, "nothing was written");
+    assert!(row_of(&s.w, &root).project.is_none(), "it stays");
+    s.w.ok(s.w.member(), moved(&root, Some(&open)));
+    assert_eq!(row_of(&s.w, &root).project.as_ref(), Some(&open));
+}
+
+/// `#8067` P2-1: a project holding the owner's assistant thread is moved
+/// into no sealed compartment: refused naming it, nothing written. Into an
+/// open compartment it moves, and into the sealed one once the thread is
+/// moved out.
+#[test]
+fn a_project_holding_the_owners_assistant_thread_is_moved_into_no_sealed_compartment() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let home = s.w.project("Home");
+    let sealed = compartment(&mut s.w, "Sealed", true);
+    let open = compartment(&mut s.w, "Open", false);
+    s.w.ok(s.w.member(), moved(&mine, Some(&home)));
+    let compartment_of = |w: &World| w.store.find::<Project>(home.as_str()).unwrap().unwrap().compartment;
+
+    let revision = s.w.store.revision();
+    let refused = s.w.refused(s.w.member(), put_in(&home, Some(&sealed)));
+    assert!(kept_unsealed(&refused), "{refused:?}");
+    assert!(refused.to_string().contains("Home"), "names the project: {refused}");
+    assert_eq!(s.w.store.revision(), revision, "nothing was written");
+    assert_eq!(compartment_of(&s.w), None, "it stays");
+    // Into an open compartment, it moves; from there into the sealed one, still refused.
+    s.w.ok(s.w.member(), put_in(&home, Some(&open)));
+    assert!(kept_unsealed(&s.w.refused(s.w.member(), put_in(&home, Some(&sealed)))));
+    assert_eq!(compartment_of(&s.w), Some(open));
+    // Moved out first: it moves.
+    s.w.ok(s.w.member(), moved(&mine, None));
+    s.w.ok(s.w.member(), put_in(&home, Some(&sealed)));
+    assert_eq!(compartment_of(&s.w), Some(sealed));
+}
+
+/// `#8067` P2-1: a compartment holding a project with the owner's
+/// assistant thread is not sealed: refused naming it, nothing written.
+/// Sealed once the thread is moved out, or once it is archived (a thread
+/// archived holds nothing back).
+#[test]
+fn a_compartment_holding_the_owners_assistant_thread_is_sealed_only_once_it_is_moved_out_or_archived() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let home = s.w.project("Home");
+    let other = s.w.project("Other");
+    let walled = compartment(&mut s.w, "Walled", false);
+    s.w.ok(s.w.member(), put_in(&other, Some(&walled)));
+    s.w.ok(s.w.member(), put_in(&home, Some(&walled)));
+    s.w.ok(s.w.member(), moved(&mine, Some(&home)));
+    let seal = |on: bool| Command::CompartmentUpdate(CompartmentUpdate { compartment: walled.clone(), name: None, sealed: Some(on) });
+    let is_sealed = |w: &World| w.store.find::<Compartment>(walled.as_str()).unwrap().unwrap().sealed;
+
+    let revision = s.w.store.revision();
+    let refused = s.w.refused(s.w.member(), seal(true));
+    assert!(kept_unsealed(&refused), "{refused:?}");
+    assert_eq!(s.w.store.revision(), revision, "nothing was written");
+    assert!(!is_sealed(&s.w), "it stays open");
+    // Moved out: sealed.
+    s.w.ok(s.w.member(), moved(&mine, None));
+    s.w.ok(s.w.member(), seal(true));
+    assert!(is_sealed(&s.w));
+    // Opened again and moved back in: refused again; archived, sealed.
+    s.w.ok(s.w.member(), seal(false));
+    s.w.ok(s.w.member(), moved(&mine, Some(&home)));
+    assert!(kept_unsealed(&s.w.refused(s.w.member(), seal(true))));
+    s.w.ok(s.w.member(), Command::ThreadArchive(OnThread { thread: mine.clone() }));
+    s.w.ok(s.w.member(), seal(true));
+    assert!(is_sealed(&s.w));
+}
+
+/// `#8067` P2-1 (Step 3): a compartment is not sealed with the owner's
+/// assistant thread (live) in an archived project of it: archiving a
+/// project leaves its threads live, so it would be sealed in all the same.
+/// Refused naming the project, nothing written; sealed once it is moved out.
+#[test]
+fn a_compartment_is_not_sealed_with_the_owners_assistant_thread_in_an_archived_project_of_it() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let parked = s.w.project("Parked");
+    let walled = compartment(&mut s.w, "Walled", false);
+    s.w.ok(s.w.member(), put_in(&parked, Some(&walled)));
+    s.w.ok(s.w.member(), moved(&mine, Some(&parked)));
+    s.w.ok(s.w.member(), Command::ProjectArchive(OnProject { project: parked.clone() }));
+    assert_eq!(s.w.store.find::<Project>(parked.as_str()).unwrap().unwrap().state, ProjectState::Archived, "the premise: archived");
+    assert_ne!(row_of(&s.w, &mine).state, ThreadState::Archived, "the premise: it stays live");
+    let seal = Command::CompartmentUpdate(CompartmentUpdate { compartment: walled.clone(), name: None, sealed: Some(true) });
+    let is_sealed = |w: &World| w.store.find::<Compartment>(walled.as_str()).unwrap().unwrap().sealed;
+
+    let revision = s.w.store.revision();
+    let refused = s.w.refused(s.w.member(), seal.clone());
+    assert!(kept_unsealed(&refused), "{refused:?}");
+    assert!(refused.to_string().contains("move it out of Parked first"), "names the project: {refused}");
+    assert_eq!(s.w.store.revision(), revision, "nothing was written");
+    assert!(!is_sealed(&s.w), "it stays open");
+    // Nor is it moved from there straight behind another sealed wall.
+    let vault = s.w.project("Vault");
+    let sealed = compartment(&mut s.w, "Sealed", true);
+    s.w.ok(s.w.member(), put_in(&vault, Some(&sealed)));
+    assert_eq!(s.w.refused(s.w.member(), moved(&mine, Some(&vault))), Rejected::Conflict { reason: KEPT_UNSEALED.into() });
+    // Moved out: sealed.
+    s.w.ok(s.w.member(), moved(&mine, None));
+    s.w.ok(s.w.member(), seal);
+    assert!(is_sealed(&s.w));
+}
+
+/// `#8067` P2-2 (Step 3): the owner's assistant thread, archived and then
+/// sealed in (its compartment sealed while it was archived, as an archived
+/// one holds nothing back), is not brought back behind the wall, by
+/// `thread.unarchive` nor by the member's message: refused, nothing
+/// written, and it stays archived. Unsealed, or its project moved out, it
+/// comes back by either.
+#[test]
+fn the_owners_assistant_thread_is_not_restored_behind_a_sealed_wall() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let home = s.w.project("Home");
+    let walled = compartment(&mut s.w, "Walled", false);
+    s.w.ok(s.w.member(), put_in(&home, Some(&walled)));
+    s.w.ok(s.w.member(), moved(&mine, Some(&home)));
+    let seal = |on: bool| Command::CompartmentUpdate(CompartmentUpdate { compartment: walled.clone(), name: None, sealed: Some(on) });
+    let archive = || Command::ThreadArchive(OnThread { thread: mine.clone() });
+    let unarchive = || Command::ThreadUnarchive(OnThread { thread: mine.clone() });
+    let send = || Command::ThreadSend(ThreadText { thread: mine.clone(), text: "Back to work".into(), mentions: Vec::new(), execution_target: None, draft: None });
+    const KEPT_SEALED: &str = "the owner's assistant thread cannot be restored in a sealed compartment: unseal its project or move the project out first";
+    let refused_both = |s: &mut Setup, why: &str| {
+        for (how, command) in [("unarchive", unarchive()), ("send", send())] {
+            let revision = s.w.store.revision();
+            let refused = s.w.refused(s.w.member(), command);
+            assert_eq!(refused, Rejected::Conflict { reason: KEPT_SEALED.into() }, "{why}: {how}");
+            assert_eq!(s.w.store.revision(), revision, "{why}: {how}: nothing was written");
+            assert_eq!(row_of(&s.w, &mine).state, ThreadState::Archived, "{why}: {how}: it stays archived");
+        }
+    };
+
+    // Archived, then sealed in: neither path brings it back.
+    s.w.ok(s.w.member(), archive());
+    s.w.ok(s.w.member(), seal(true));
+    refused_both(&mut s, "sealed");
+    // Unsealed: unarchived.
+    s.w.ok(s.w.member(), seal(false));
+    s.w.ok(s.w.member(), unarchive());
+    assert_ne!(row_of(&s.w, &mine).state, ThreadState::Archived, "unsealed: unarchived");
+    // Archived and sealed in again: refused again; unsealed, the member's message brings it back.
+    s.w.ok(s.w.member(), archive());
+    s.w.ok(s.w.member(), seal(true));
+    refused_both(&mut s, "sealed again");
+    s.w.ok(s.w.member(), seal(false));
+    s.w.ok(s.w.member(), send());
+    assert_ne!(row_of(&s.w, &mine).state, ThreadState::Archived, "unsealed: sent back");
+    // Archived and sealed in once more: its project moved out of the wall, either path brings it back.
+    for (how, command) in [("unarchive", unarchive()), ("send", send())] {
+        s.w.ok(s.w.member(), archive());
+        s.w.ok(s.w.member(), seal(true));
+        refused_both(&mut s, how);
+        s.w.ok(s.w.member(), put_in(&home, None));
+        s.w.ok(s.w.member(), command);
+        assert_ne!(row_of(&s.w, &mine).state, ThreadState::Archived, "moved out: {how}");
+        // Back in the open compartment, for the next round.
+        s.w.ok(s.w.member(), seal(false));
+        s.w.ok(s.w.member(), put_in(&home, Some(&walled)));
+    }
+}
+
+/// `#8067` P2-2 (Step 3): only bringing it back is refused. Live behind the
+/// wall already (a record from before moves and seals refused it), what the
+/// member types to it is still kept as a draft; archived there, it is not,
+/// as no message of his would bring it back.
+#[test]
+fn a_draft_to_the_owners_assistant_thread_left_live_behind_a_sealed_wall_is_kept() {
+    let (mut s, path) = setup_on_disk("sealed-draft");
+    let mine = owners_assistant(&mut s);
+    let home = s.w.project("Home");
+    sealed_in_on_disk(&mut s.w, &path, &mine, &home);
+    let draft = |at: Millis| Command::ComposerDraftPut(ComposerDraftPut { target: mine.to_string(), words: "Half a".into(), client_updated_at: at, ..Default::default() });
+    s.w.ok(s.w.member(), draft(1));
+    s.w.ok(s.w.member(), Command::ThreadArchive(OnThread { thread: mine.clone() }));
+    let refused = s.w.refused(s.w.member(), draft(2));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("cannot be restored in a sealed compartment")), "{refused:?}");
+}
+
+/// `#8067` m3: the owner's assistant thread a record left behind a sealed
+/// wall (from before moves and seals refused it) is told it is sealed in
+/// when it sends agent-to-agent, the words `owner_side` and the hub's
+/// reads give it; another thread sealed in is still told as a sealed
+/// sender. Nothing it holds back elsewhere: an unrelated project is still
+/// sealed, another thread still moved into sealed work, and moved out to
+/// Home by the member it sends again.
+#[test]
+fn a_sealed_owners_assistant_thread_is_told_it_is_sealed_in_when_it_sends_agent_to_agent() {
+    let (mut s, path) = setup_on_disk("sealed-a2a-words");
+    let mine = owners_assistant(&mut s);
+    let home = s.w.project("Home");
+    let ops = s.w.project("Ops");
+    let worker = s.w.thread(Some(&ops), "deploy");
+    let secret = s.w.thread(Some(&home), "audit");
+    sealed_in_on_disk(&mut s.w, &path, &mine, &home);
+    let to_worker = || Command::AssistantA2aSend(A2aSend { id: None, to: Some(A2aParty::Thread { thread: worker.clone() }), on_behalf: None, kind: A2aKind::Request, text: "Ship it?".into(), urgent: false, spend: None });
+
+    assert_eq!(s.w.refused(World::agent(&mine), to_worker()), Rejected::NotAllowed { reason: SEALED_ASSISTANT.into() });
+    assert_eq!(s.w.refused(World::agent(&secret), to_worker()), Rejected::NotAllowed { reason: SEALED_SENDER.into() });
+
+    let later = s.w.project("Later");
+    let since = compartment(&mut s.w, "Sealed since", true);
+    s.w.ok(s.w.member(), put_in(&later, Some(&since)));
+    let notes = s.w.thread(None, "notes");
+    s.w.ok(s.w.member(), moved(&notes, Some(&later)));
+    s.w.ok(s.w.member(), moved(&mine, None));
+    s.w.ok(World::agent(&mine), to_worker());
 }

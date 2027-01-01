@@ -1013,6 +1013,8 @@ test("a module's imports are read from its code, never from its comments, string
     'let n = i-- / 2; const s = "/"; import("x")',
     'let n = of/2; const s = "/"; import("x")',
     'let n = o.default / 2; const s = "/"; import("x")',
+    // Nor is a private field's name a keyword.
+    ...["default", "in", "do"].map((name) => `let n = this.#${name} / 2; const s = "/"; import("x")`),
     // Every line end JavaScript has ends a comment, starts a statement, and closes a literal left open.
     ...["\r", "\u2028", "\u2029"].flatMap((end) => [
       `go() // it's${end}import("x")`,
@@ -1023,7 +1025,8 @@ test("a module's imports are read from its code, never from its comments, string
     ]),
     "x = 'a\rimport('x')",
     'const s = "a\u2028b\u2029c"; import("x")',
-    // A regular expression after `)`, `}` or a loop's `of` is read as a division: with no quote in it, nothing is lost.
+    // A regular expression after `)`, `}` or a loop's `of` is read as a division: with no quote in it, nor a sign before its
+    // closing `/`, nothing is lost.
     'if (a) /b/.test(c); import("x")',
     'if (a) {}\n/b/.test(c); import("x")',
     'for (const m of /b/.exec(c)) go(m); import("x")',
@@ -1042,10 +1045,16 @@ test("a module's imports are read from its code, never from its comments, string
     'const t = `\nimport a from "x"\n`',
     '// import("x")\u2028go()\r// import("x")\u2029go()',
     'const s = "a\u2028import(\'x\')"',
-    // Known limits, not wanted: the same, with a backtick in it, hides the import after it (`codeOf`).
+    // A private method of that name is not the import.
+    'this.#import("x")',
+    // Known limits, not wanted: the same, with a backtick in it, or a sign, a keyword or an escaped `/` before its closing
+    // `/`, hides the import after it (`codeOf`).
     'if (a) /`/.test(c); import("x")',
     'if (a) {}\n/`/.test(c); import("x")',
     'for (const m of /`/.exec(c)) go(m); import("x")',
+    'if (a) /\\d+/.test(c); import("x")',
+    'if (a) /do/.test(c); import("x")',
+    'if (a) /\\//.test(c); import("x")',
   ])
     assert.equal(SAFE.linksScripts(module(js)), false, js);
   // Past 4 MiB, as read once the reader asks: answered, never thrown out of the engine's stack, and in no more than 15s of CPU.
@@ -1595,10 +1604,13 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // small pieces with the page let in between), which says it is past its bound with `../library/bounds`' error; no hub.
       const inflating = f === "safety.ts" && /^\.\.\/library\/(inflate|bounds)$/.test(m[1]);
       // `../office/officeFormats`: pure extension/MIME helpers (no side effects), for `deliverableExt`.
+      // waves/active #65402: `../../files/textEncoding`, pure (bytes in, an encoding's name out): one byte-order mark rule for a text read
+      // whole and one read a window at a time (`../../files/stream`); only by `textEdit.ts`, which the rest read it from.
+      const encoding = f === "textEdit.ts" && m[1] === "../../files/textEncoding";
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || written || inflating || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || written || inflating || encoding || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");

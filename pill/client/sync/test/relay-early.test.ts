@@ -139,7 +139,8 @@ interface Dial {
 const packed = (frame: object): Bytes => concat(new Uint8Array([1, 0]), text.encode(JSON.stringify(frame)));
 const unpacked = (bytes: Uint8Array): Record<string, unknown> => JSON.parse(new TextDecoder().decode(bytes.subarray(2))) as Record<string, unknown>;
 
-async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial) => void) {
+/** `onDial`: called as each dial is made (which it is, from 1), before anything of its answer. */
+async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial) => void, onDial?: (n: number) => void) {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const dials: Dial[] = [];
@@ -223,6 +224,7 @@ async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial
         shut: (code, reason = "") => this.end(code, reason),
       };
       dials.push(this.dial);
+      onDial?.(dials.length);
       const hello = async (bytes: Uint8Array) => {
         const done = await answer(bytes);
         if (!done) return this.end(4000, "handshake failed");
@@ -627,8 +629,8 @@ const welcome = (given?: Given) => ({ t: "welcome", member: "m", rev: 5, batch_m
 /** Welcomes each hello, giving the key `given` says (none: a hub from before it). */
 const greets = (given: () => Given | undefined) => (dial: Dial) => void dial.say(welcome(given())).then(() => dial.say({ t: "caught_up", rev: 5 }));
 /** A world whose hub does. */
-async function greeting(t: TestContext) {
-  const w: Awaited<ReturnType<typeof world>> = await world(t, { relay: "carries", hub: "reads" }, greets(() => w.given()));
+async function greeting(t: TestContext, onDial?: (n: number) => void) {
+  const w: Awaited<ReturnType<typeof world>> = await world(t, { relay: "carries", hub: "reads" }, greets(() => w.given()), onDial);
   return w;
 }
 const quick = { waitFirst: 20, waitMost: 50, dialMost: 5_000 };
@@ -676,16 +678,18 @@ test("what changed while the line was dialled is said when it opens", async (t) 
 
 test("an early hello that no longer says what the device holds is never built on: the line is dialled again", async (t) => {
   let held = 0;
-  const w = await greeting(t);
+  let copy!: { have: { core: number } };
+  // Changed as the first dial is made: its hello is sealed by then, and the line cannot have opened yet.
+  const w = await greeting(t, (n) => {
+    if (n === 1) copy.have.core = held + 7;
+  });
   rememberRelayHint(w.target, w.hint());
   const { engine, pill, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", relay: w.target, ...quick, offline: true } as never);
   try {
-    const copy = (engine as unknown as { copy: { have: { core: number } } }).copy;
+    copy = (engine as unknown as { copy: typeof copy }).copy;
     held = copy.have.core;
     const line = (engine as unknown as { line: { dial(): void } }).line;
     line.dial();
-    await until(() => w.dials.length === 1, 5_000, "dialled");
-    copy.have.core = held + 7;
     await until(() => pill.status.caughtUp, 5_000, "caught up");
     assert.equal(w.dials.length, 2);
     assert.equal((w.dials[0]!.heard[0]!.have as { core: number }).core, held);

@@ -34,8 +34,17 @@
   blocked at every level: see
   [below](#blocked-token-commands-runtimeblocked_subcommands-2026-12-29).
 - **Another token, and the machine's folders.** `--token`, `--local-dir` and
-  `--cache-dir` are refused at Read-only, as is `--revision` on `hf cache
-  verify`: see [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+  `--cache-dir` are refused at Read-only: see
+  [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+- **Printing a local file.** `hf models card`, `hf datasets card` and `hf
+  spaces card` are blocked at every level: see
+  [below](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31). So is
+  `--revision` on `hf cache verify`: see
+  [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+- **The token in a plain environment.** The eleven commands that take
+  `-e`/`--env` refuse it with `HF_TOKEN` in the value, and refuse
+  `--env-file`, at every level: see
+  [below](#the-token-in-a-plain-environment-blocked_flag_value_substrings-and-blocked_flags-2026-12-31).
 - **Paid actions.** `hf jobs`, `hf endpoints` and `hf sandbox` spend money
   on the member's account; they stay available (no artificial fences) and
   the safety notes ask for confirmation of cost.
@@ -69,6 +78,27 @@ has an alias in the pinned 2.7.0 (`cli/auth.py`).
   page.
 - **`hf auth token`** prints the profile's own token. digitalocean, flyctl and
   heroku block theirs too.
+
+## Blocked card commands (`runtime.blocked_subcommands`, 2026-12-31)
+
+`hf models card`, `hf datasets card` and `hf spaces card` print a repo's
+`README.md`, but when their argument is the path of a file they open that file
+instead (`RepoCard.load`, `repocard.py`). Run on 2.7.0, each printed all of
+`/proc/self/environ`, the profile's `HF_TOKEN` in it. Refused at every level,
+as `hf auth token` is. None has an alias in the pinned 2.7.0 (`cli/models.py`,
+`cli/datasets.py`, `cli/spaces.py`).
+
+A card can still be read:
+
+- **Standard and Admin:** `hf cp hf://<repo>/README.md -` prints it, with
+  `datasets/` or `spaces/` ahead of the repo for those. The source of a copy to
+  `-` can only be a file on the Hub (`_run_cp`, `cli/_cp.py`).
+- **Every level:** `hf download <repo> README.md` saves it in the profile's
+  cache and prints the file's path.
+
+This stops reads that print a local file by accident or by a planted argument.
+It doesn't keep the token from a Standard or Admin caller set on having it:
+those levels may upload the machine's files and hand jobs its environment.
 
 ## Extensions run as `hf <name>` (`runtime.tier_subcommands`, 2026-12-31)
 
@@ -164,7 +194,8 @@ Left out on purpose:
   tokens, `cache rm` and `prune` delete downloads, and `extensions remove`
   deletes an extension.
 - **`datasets sql`** runs any SQL given to it in DuckDB, which can read and
-  write local files.
+  write local files. Standard and Admin keep it: see
+  [below](#datasets-sql-at-standard-and-admin-2026-12-31).
 - **`webhooks info`** prints the webhook's signing secret (`WebhookInfo.secret`,
   `hf_api.py`). `webhooks list` leaves that out, but prints each webhook's
   URL: see below.
@@ -173,11 +204,11 @@ Left out on purpose:
   `credentials`, and doesn't say their values are left out. `endpoints list`
   prints chosen fields, neither of these among them.
 - **`models card`, `datasets card` and `spaces card`** print a local file when
-  their argument is the path of one (`RepoCard.load`, `repocard.py`), such as
-  a token kept in `HF_HOME`. `hf download <repo> README.md` saves the card in
-  the profile's cache and prints only the file's path, so a caller on the
-  hosting machine can open it, and one on another machine can't read a card's
-  text at Read-only.
+  their argument is the path of one, and are
+  [blocked at every level](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31).
+  `hf download <repo> README.md` prints only the saved file's path, so a caller
+  on the hosting machine can open it, and one on another machine can't read a
+  card's text at Read-only.
 
 Some reads show what the member put in clear, or part of a secret:
 
@@ -199,7 +230,12 @@ as encrypted, and its API's schema gives names alone.
 - `--token` (global, Read-only)
 - `--local-dir` (global, Read-only)
 - `--cache-dir` (global, Read-only)
-- `cache verify --revision` (Read-only)
+- `cache verify --revision` (every level)
+- `--env-file` on `jobs run`, `jobs uv run`, `jobs scheduled run`, `jobs
+  scheduled uv run`, `spaces variables add`, `repos create`, `repos
+  duplicate`, `endpoints deploy`, `sandbox create`, `sandbox exec` and
+  `sandbox spawn` (every level): see
+  [below](#the-token-in-a-plain-environment-blocked_flag_value_substrings-and-blocked_flags-2026-12-31)
 
 ### `--token`
 
@@ -247,20 +283,136 @@ short form or an alias.
   `utils/_verification.py`): the file's text is taken for a commit and printed
   in the error. Run on 2.7.0, it printed the token kept in `HF_HOME` and all of
   `/proc/self/environ`, and with a file that holds a folder's path it listed
-  that folder. `cache verify` still checks the default revision.
+  that folder. `cache verify` still checks the default revision, and no level
+  can check another.
 
-Refused at Read-only alone: a Standard or Admin run may write files anyway.
+`--local-dir` and `--cache-dir` are refused at Read-only alone: a Standard or
+Admin run may write files anyway. `cache verify --revision` is refused at every
+level, since what it prints can be the profile's own token, as with `hf auth
+token`.
 
-**Still open: `--revision` on `download`,** also written `hf://<repo>@<revision>`.
-When the Hub answers that a repo is missing or gated, `download` looks the
-revision up as a file in the same way (`file_download.py`,
-`_snapshot_download.py`). It prints the text only if that text is itself a path
-out of the cache, such as one that starts with `/`: run on 2.7.0, it did not
-print a kept token. It is left alone because a download at a pinned version is
-an everyday read. `download` would also save the commit's hash at such a path,
-but only for a revision the Hub knows, and the Hub answered 404 to every one
-tried that starts with `/` or holds `..` (2026-12-31). The other commands that
-take `--revision` only send it to the Hub.
+**Still open: `--revision` on `download`,** also written
+`hf://<repo>@<revision>`. When the Hub can't be reached, or answers with an
+error such as a missing or gated repo, `download` looks the revision up as a
+file in the same way (`file_download.py`, `_snapshot_download.py`). It prints
+the text only if that text is itself a path out of the cache, such as one that
+starts with `/`: run on 2.7.0, it did not print a kept token. It is left alone
+because a download at a pinned version is an everyday read. `download` would
+also save the commit's hash at such a path, but only for a revision the Hub
+knows, and the Hub answered 404 to every one tried that starts with `/` or
+holds `..` (2026-12-31). The other commands that take `--revision` only send
+it to the Hub.
+
+## The token in a plain environment (`blocked_flag_value_substrings` and `blocked_flags`, 2026-12-31)
+
+Eleven commands take `-e`/`--env` and `--env-file` in the pinned 2.7.0. The
+whole command tree was read from the parser: no other command takes either, and
+none of the eleven has an alias. A name given without a value, such as `-e
+HF_TOKEN` or a line `HF_TOKEN` in the file, gets its value from `hf`'s own
+environment (`parse_env_map`, `cli/_cli_utils.py`), where the profile's token
+is. The value then goes where it is not kept as a secret:
+
+| Command | Where the token went |
+|---|---|
+| `jobs run`, `jobs uv run`, `jobs scheduled run`, `jobs scheduled uv run` | printed by `hf`, and the job's `environment` |
+| `spaces variables add`, `repos create`, `repos duplicate` | the Space's variables |
+| `endpoints deploy` | the endpoint's `env` |
+| `sandbox create` | the `environment` of the job it runs in; with `--pool` (read, not run), the sandbox's own on a shared host |
+| `sandbox exec`, `sandbox spawn` | the environment of the command in the sandbox |
+
+- **A Space's variables are the worst of these.** Hugging Face documents them
+  as public and as copied to duplicates of the Space, so on a public Space the
+  token is published. `spaces variables ls` prints them, at Read-only too.
+- **A job's environment** is kept by the Hub in clear, where `jobs list` and
+  `jobs inspect` print it. `hf jobs` also prints it itself
+  (`_print_job_summary`, `cli/jobs.py`): on stdout with `--dry-run`, on stderr
+  before a real job is sent.
+- **The other seven** print no environment before they send it, and printed no
+  token when run. Their calls were answered with an error or by a stand-in, so
+  what they print after a real answer was read in the source alone: `endpoints
+  deploy` prints the API's whole answer (`endpoint.raw`), which would show the
+  token if the API sends `env` back.
+
+**How it was run.** On 2.7.0 with a made-up token, never against the Hub. The
+four `jobs` commands printed the token for `-e HF_TOKEN`, `--env HF_TOKEN`,
+`--env-file /proc/self/environ` and an `--env-file` holding the line
+`HF_TOKEN`; with `-s HF_TOKEN` and `--secrets-file` they printed `***`. The
+other seven sent it for the same four and for `--env-file -`, read from what a
+local server was sent. For `endpoints deploy` the address of its API, fixed in
+the code, was changed to that server; for `sandbox exec` and `spawn` the
+running sandbox was replaced, and what it was asked to run was read. Where they
+take `-s`, `-s HF_TOKEN` went to the `secrets` field.
+
+Refused on all eleven, at every level:
+
+- **`-e` and `--env` with `HF_TOKEN` in the value**, any ASCII case
+  (`runtime.blocked_flag_value_substrings`).
+- **`--env-file`**, whatever the file (`runtime.blocked_flags`): Pill doesn't
+  read the file, so it can't tell a safe one from `/proc/self/environ`.
+
+**Format flags.** Most commands take `--no-truncate`, `--json`, `--quiet`, `-q`
+and `--format <x>` out of a call before the parser reads it
+(`_consume_format_flags_for_leaf`, `cli/_cli_utils.py`), and no other flag. So
+`-e --no-truncate HF_TOKEN` is `-e HF_TOKEN` to `hf`, while the rule on `-e`
+sees `--no-truncate` as its value. Run on 2.7.0, each of the five sent the token
+that way on `spaces variables add`, `repos create`, `repos duplicate`,
+`endpoints deploy` and `sandbox create`. There a value with `HF_TOKEN` in it is
+refused after those five flags too. The four `jobs` commands, `sandbox exec`
+and `sandbox spawn` pass their last words on to a program (`_is_pass_through`),
+so `hf` leaves those flags in place, and they need no such rule.
+
+What to use: `-e NAME=value` for a plain value, `-s HF_TOKEN` for the token,
+and `-s` or `--secrets-file` for any other secret. For a Space that exists,
+that is `spaces secrets add`. `sandbox exec` and `sandbox spawn` take no `-s`:
+give the token to the sandbox at `sandbox create`, where `--pool` refuses `-s`
+and takes `--forward-hf-token`.
+
+What it costs:
+
+- **Any value with `HF_TOKEN` in it** is refused, such as `-e
+  HF_TOKEN_PATH=/x`.
+- **Words after the value count as values too**, up to the next flag; `--` is
+  not one. `hf jobs run -e FOO=bar python:3.12 python x.py HF_TOKEN` and `hf
+  sandbox exec -e FOO=bar <id> -- printenv HF_TOKEN` are refused. With another
+  flag after the `-e` value, such as `-e FOO=bar --flavor cpu-basic`, it runs.
+- **The same after a format flag**, on the five commands with that rule: `-s
+  --json HF_TOKEN` is refused, and so is a plain word with `HF_TOKEN` in it
+  right after one, as in `hf repos create --json me/HF_TOKEN-demo`. `-s HF_TOKEN
+  --json` and `--json -e FOO=bar -s HF_TOKEN` run.
+- **The program's own flags are read as `hf`'s**, on the `jobs` commands,
+  `sandbox exec` and `sandbox spawn`. A `-e`, `--env` or `--env-file` that
+  belongs to the program is held to the same rules, after `--` too, and a
+  cluster of short flags with an `e` in it counts as `-e`: `bash -ec "...
+  $HF_TOKEN"`, `grep -e HF_TOKEN` and `docker run --env-file .env` are refused;
+  `bash -c "... $HF_TOKEN"`, `bash -ec 'ls'` and `sed -e 's/a/b/'` are not.
+  Only `jobs run` leaves the flags after the image to the program, and `sandbox
+  exec` and `spawn` those after `--`; run on 2.7.0, the other three `jobs`
+  commands took a trailing `-e HF_TOKEN` for themselves and printed the token.
+
+This stops the token being shown by accident or by a planted argument. It
+doesn't keep it from a Standard or Admin caller set on having it: `-s HF_TOKEN`
+hands it to a job, Space, endpoint or sandbox that runs what the caller chose,
+and so does `sandbox create --forward-hf-token`.
+
+## `datasets sql` at Standard and Admin (2026-12-31)
+
+`hf datasets sql` is left out of Read-only and runs at Standard and Admin. It
+hands the caller's SQL to DuckDB and limits only DuckDB's dot commands
+(`_raise_on_forbidden_query`, `_dataset_viewer.py`), so a query can read and
+write any file the run can reach.
+
+- **As Pill installs it, it doesn't run.** `huggingface_hub` names `duckdb` in
+  its `testing`, `dev` and `all` extras alone, and Pill installs no extra. On a
+  fresh `uv` install of 2.7.0 it stopped with `DuckDB is required`.
+- **With DuckDB there, it reads local files.** `hf` uses the Python module, or
+  else a `duckdb` program on `PATH`. Run on 2.7.0 with the module added, `SELECT
+  content FROM read_text('<path>')` printed a local file, and with
+  `/proc/self/environ` the profile's `HF_TOKEN`. The `duckdb` program was read
+  in the source, not run.
+
+Accepted: querying datasets is what the command is for, no flag of it narrows
+what a query may read, and those levels already read and write the machine's
+files (`upload`, `cp`, `sync`, `download --local-dir`).
 
 ## Re-audit
 
@@ -278,6 +430,19 @@ revoke a token. Then match both kinds of list to the new version:
   Read its options too: one that names a folder or a file of the machine is
   kept from Read-only in `blocked_flags`.
   Keep the list above the same as the manifest's (a test compares them).
+
+Check too, for [the token in a plain environment](#the-token-in-a-plain-environment-blocked_flag_value_substrings-and-blocked_flags-2026-12-31):
+
+- **Which commands take `-e`, `--env` or `--env-file`**, in the whole tree:
+  each needs its own entries. In the manifest the longer command comes first
+  where one can be read as the other (`jobs`), so that a call is refused by its
+  own entry.
+- **Which of them are still pass-through** (`_is_pass_through`,
+  `cli/_cli_utils.py`): in 2.7.0 the four `jobs` commands, `sandbox exec` and
+  `sandbox spawn`. One that no longer is needs the five format-flag entries, or
+  `-e --no-truncate HF_TOKEN` gets past its rules.
+- **Which flags `_consume_format_flags_for_leaf` takes out**: a new one needs
+  an entry on every command that is not pass-through.
 
 ## Sign-in sheet (2026-12-14)
 

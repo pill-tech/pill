@@ -82,13 +82,15 @@
 //!   is never changed: formatting, `inputmode` and the caret of the page's
 //!   own field depend on it. The cardholder's name and a list are left as
 //!   they are. A field emptied and refused (`not_taken`) stays drawn as
-//!   dots, whatever is put in it next. Residual: a page that copies the
-//!   value elsewhere, or puts another field in its place, paints that
-//!   itself; one that takes the mark off each time it is put back, from an
-//!   observer of its own, is given up on after 64 in a row (else neither
-//!   would let the page go on) and ends with it readable, until it is
-//!   filled again; and one that resets the field's style, then drops the
-//!   adopted sheet, changes nothing of the field's that is watched.
+//!   dots, whatever is put in it next; so does a filled one its page reuses
+//!   for another field (cosmetic: it only hides too much). Residual: a page
+//!   that copies the value elsewhere, or puts another field in its place,
+//!   paints that itself; one that takes the mark off each time it is put
+//!   back, from an observer of its own, is given up on after 64 in a row
+//!   (else neither would let the page go on) and ends with it readable,
+//!   until it is filled again; and one that resets the field's style, then
+//!   drops the adopted sheet, changes nothing of the field's that is
+//!   watched.
 //! - **A list** (`<select>`, as expiry months and years often are): its
 //!   choices are read and matched here ([`pick_choice`]: `01`, `1`,
 //!   `01 - January`, `Jan`; `2028` or `28`; a zero-based month list), and
@@ -812,10 +814,14 @@ macro_rules! mask {
       const watch = new MutationObserver(() => {
         if (dots()) return;
         if (left === 0) { kept.delete(el); return watch.disconnect(); }
-        if (left === 64) setTimeout(() => { if (left > 0) left = 64; }, 0);
+        if (left === 64) setTimeout(() => { left = 64; }, 0);
         left -= 1;
         mask();
-        watch.takeRecords();
+        // Ours alone, unless marking it had the page take it off again. Not
+        // `dots()`: a field that is not rendered (its host has no slot for
+        // it now) has no computed style, so each of ours would count as one
+        // more of the page's.
+        if (el.getAttribute(mark) === '1' && el.style.webkitTextSecurity === 'disc') watch.takeRecords();
       });
       watch.observe(el, { attributes: true, attributeFilter: ['style', mark] });
       kept.add(el);

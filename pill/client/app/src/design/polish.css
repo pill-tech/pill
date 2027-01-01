@@ -87,7 +87,7 @@ html[data-u-at="phone"] :is(.ppr.ppj,.onb .onb-pairw .ppr.ppj){grid-template-col
 .onb-seal .wmk-cap{display:block;width:34px;height:34px}
 
 /* ── A file carried between its places (shell/morph.ts) ───────────────────────────────────────────────────────────── */
-/* The pictures of the page a transition holds: never in the way of a press on the page itself. */
+/* The pictures of the page a transition holds take no press. Nor does the page under them, while it is held: `shell/morphPress.ts`. */
 html[data-morph]::view-transition{pointer-events:none}
 /* The side a row starts at, and the way out from behind what follows it. */
 html[data-morph]{--mf-start:0%;--mf-out:48px}

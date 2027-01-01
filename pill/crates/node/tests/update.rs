@@ -301,11 +301,19 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
     ONE.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
 }
 
+/// `order` run to its end. However it fails, while it stages or once it
+/// committed (its trust state not saved, its swap failing), the node drains
+/// no more by the time the hub hears so, nor after.
 async fn run(ctx: &Ctx, order: &UpdateOrder) -> (Said, Option<update::Restart>) {
     let _one = serial().await;
     let said = Mutex::new(Vec::new());
-    let report = |state: NodeUpdateState, failure: Option<&update::Failure>| said.lock().unwrap().push((state, failure.cloned()));
+    let report = |state: NodeUpdateState, failure: Option<&update::Failure>| {
+        assert!(state != NodeUpdateState::Failed || !update::draining(), "said to have failed, still draining: {failure:?}");
+        said.lock().unwrap().push((state, failure.cloned()));
+    };
     let plan = update::run_order(ctx, order, &report, async {}).await;
+    // Looked at before the next test's update may drain.
+    assert!(!update::draining(), "ended: drains no more");
     (said.into_inner().unwrap(), plan)
 }
 
@@ -375,7 +383,12 @@ async fn a_signed_release_is_staged_swapped_and_done_once_the_hub_welcomes_it() 
     let Boot::Trial(trial) = update::on_start(&install.data, NEW) else { panic!("a trial") };
     assert_eq!(trial.boots, 1);
     assert!(update::take_outcome(&install.data).is_none());
+    // What it clears once is not marked done until it is past its trial.
+    let cleared = install.data.join("integrations").join(".jupyter-profiles-cleared-v1");
+    pill_node::integrations::start(&install.data);
+    assert!(!cleared.exists());
     let report = update::welcomed(&install.data, NEW, None).expect("done");
+    assert!(cleared.is_file());
     assert_eq!((report.id.as_str(), report.state), ("u1", NodeUpdateState::Done));
     assert!(update::read_pending(&install.data).is_none());
     // The next hello says so, and once welcomed it is gone.
@@ -627,8 +640,9 @@ async fn a_tampered_artifact_is_refused_and_nothing_changes() {
 }
 
 /// [#44028] Swapped, the node still drains for as long as the update holds
-/// it, until the restart has closed the node: no job comes in between the
-/// drain and the stop. Refused, it never drains past its end.
+/// it, until the restart has closed the node: no remote command comes in
+/// between the drain and the stop (any other job may, and is cut by the
+/// restart). Refused, it never drains past its end.
 #[tokio::test]
 async fn the_node_still_drains_once_swapped_until_its_hold_is_let_go() {
     let _one = serial().await;

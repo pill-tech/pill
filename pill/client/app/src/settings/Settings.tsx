@@ -1063,6 +1063,8 @@ export interface AreaDef {
   says?: () => string;
   /** How many things wait for the member there; the row then ends in the count (desktop) or the words in the fault colour (phone). */
   waits?: () => number;
+  /** What waits is nothing gone wrong: its row is drawn as any other, its count beside it. */
+  calm?: () => boolean;
   /** The page is a list or a table: the column is 1200 wide, not 760. */
   wide?: (path: string[]) => boolean;
   /** The page above one inside the area; left out, one step up the path. */
@@ -1300,7 +1302,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                     <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
-                        return <LRow find={a.name} name={said(a.name)} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
+                        return <LRow find={a.name} name={said(a.name)} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0 && !defs()[a.id]?.calm?.()} onOpen={() => open(a.id)} />;
                       }}
                     </For>
                   </LRows>
@@ -1333,7 +1335,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
-                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
+                      <button type="button" class="us-side-row" data-calm={defs()[a.id]?.calm?.() ? "" : undefined} aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
                         <span class="us-side-t">{said(a.name)}</span>
                         <AreaMark area={a.id} />
                         <Show when={waits()}>

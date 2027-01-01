@@ -34,6 +34,7 @@
 mod appimage;
 #[cfg(any(windows, test))]
 mod console_peers;
+mod control;
 mod device_token;
 mod downloads;
 mod files_native;
@@ -100,6 +101,9 @@ struct Shell {
     instance: Mutex<Option<single_instance::Guard>>,
     /// The app's own update: looked for, downloaded and put in (`update`).
     updater: Arc<update::UpdaterService>,
+    /// Where the hub this app starts hears of that update and asks for its
+    /// restart (`control`): none when no port could be had for it.
+    control: Option<control::Access>,
     /// Pill's AppImage in the applications menu: none unless it runs from one (`appimage`).
     #[cfg(target_os = "linux")]
     appimage: Option<Arc<appimage::AppImageService>>,
@@ -260,6 +264,65 @@ async fn media_proxy_info(window: tauri::WebviewWindow, app: AppHandle) -> Resul
     media_proxy::shared().await.map_err(|e| format!("the media proxy: {e}"))
 }
 
+/// This app, as the hub asks it to restart (`control`).
+struct ThisApp(AppHandle);
+
+impl control::Desk for ThisApp {
+    fn restart(&self) -> Result<String, control::Refusal> {
+        update::restart_desktop(&self.0)
+    }
+
+    fn leave(&self) {
+        update::leave(&self.0);
+    }
+
+    fn download(&self, auto_restart: bool) -> Result<String, control::Refusal> {
+        control::begun(self.0.state::<Shell>().updater.download(auto_restart))
+    }
+
+    fn schedule_restart(&self, delay_ms: u64, auto: bool) -> Result<String, control::Refusal> {
+        control::outcome(self.0.state::<Shell>().updater.schedule_restart(delay_ms, auto))
+    }
+
+    fn cancel_restart(&self, auto: bool) -> Result<String, control::Refusal> {
+        control::called_off(self.0.state::<Shell>().updater.cancel_restart(auto))
+    }
+}
+
+/// What is told where the app's update stands, given a state of it.
+type Stands = Arc<dyn Fn(&update::UpdaterState) + Send + Sync>;
+
+/// Tells the hub (`board`) and the Menu Bar's menu where the app's update
+/// stands. Called with the updater's own lock held (`UpdaterService::on_state`),
+/// so nothing it does asks the updater for its state.
+fn tell_of_update(app: &AppHandle, updater: &Arc<update::UpdaterService>, board: control::Board) -> Stands {
+    let (app, updater) = (app.clone(), Arc::downgrade(updater));
+    Arc::new(move |state| {
+        let Some(updater) = updater.upgrade() else { return };
+        let now = updater.standing(state);
+        tray::offer_update(&app, now.restarts_to());
+        board.show(now);
+    })
+}
+
+/// How often what the updater does not tell is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// Looks at where the update stands every [`LOOK_EVERY`]: that this version
+/// has proved itself, or that Pill is being moved, is no move of the update's.
+/// One that was asked for, and could not go in for either, is then counted down.
+fn watch_update(updater: &Arc<update::UpdaterService>, stands: Stands) {
+    let updater = Arc::downgrade(updater);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let Some(updater) = updater.upgrade() else { return };
+            updater.ripen();
+            updater.see(|state| stands(state));
+        }
+    });
+}
+
 /// Starts the hub, unless a start is under way.
 fn start(app: AppHandle) {
     let boot = app.state::<Shell>().boot.clone();
@@ -280,7 +343,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
         if saved.mode != workspace::Mode::Local {
             return boot_with_no_hub(app.clone(), finish, &saved, probation);
         }
-        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()), &shell.starts, &shell.quitting));
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()).with_control(shell.control.clone()), &shell.starts, &shell.quitting));
         let handle = app.clone();
         match booted {
             Ok(running) => {
@@ -1112,6 +1175,7 @@ fn main() {
             update::pill_updater_download,
             update::pill_updater_cancel,
             update::pill_updater_restart,
+            update::pill_updater_cancel_restart,
             update::pill_updater_set_channel,
             i18n::set_app_locale,
             #[cfg(target_os = "linux")]
@@ -1142,10 +1206,24 @@ fn main() {
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
             let updater = update::UpdaterService::new(&data);
+            // Its port is taken before the hub is started, which is told it.
+            let bound = control::bind().map_err(|err| hub::say(&data, &format!("the hub is not told of the app's own update: {err}"))).ok();
+            let control = bound.as_ref().map(control::Bound::access);
+            let board = control::Board::new(updater.standing(&updater.state()));
+            let stands = tell_of_update(app.handle(), &updater, board.clone());
             let to_page = app.handle().clone();
+            let told = stands.clone();
             updater.on_state(move |state| {
                 let _ = to_page.emit_to(notify::MAIN, update::STATE_EVENT, state);
+                told(state);
             });
+            // The countdown's end quits Pill whether or not a window is open.
+            let to_leave = app.handle().clone();
+            updater.on_due(move || update::leave(&to_leave));
+            if let Some(bound) = bound {
+                tauri::async_runtime::spawn(bound.serve(board, Arc::new(ThisApp(app.handle().clone()))));
+            }
+            watch_update(&updater, stands);
             #[cfg(target_os = "linux")]
             let appimage = appimage::AppImageService::new(&data, &updater);
             #[cfg(target_os = "linux")]
@@ -1165,6 +1243,7 @@ fn main() {
                 quitting: AtomicBool::new(false),
                 instance: Mutex::new(instance),
                 updater,
+                control,
                 #[cfg(target_os = "linux")]
                 appimage,
             });
@@ -1443,6 +1522,7 @@ mod boot_tests {
             quitting: AtomicBool::new(false),
             instance: Mutex::new(None),
             updater: crate::update::UpdaterService::new(&data),
+            control: None,
             #[cfg(target_os = "linux")]
             appimage: None,
             data,

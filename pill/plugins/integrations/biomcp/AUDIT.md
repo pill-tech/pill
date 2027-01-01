@@ -27,7 +27,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 - **Where each sum came from:** upstream publishes a `<asset>.sha256` file beside every archive, and GitHub publishes each asset's `digest: sha256:…`. All three agree.
 - **Recomputed, not copied:** all five archives and their `.sha256` files were downloaded in a clean cloud sandbox and each archive's SHA-256 recomputed with `sha256sum`; every one matched its upstream `.sha256` file.
 - **Program inside the archive** (listed in the same job): every archive holds one file at its root, `biomcp` on macOS and Linux (tar.gz, mode `0755`) and `biomcp.exe` on Windows (zip).
-- **`asset_pattern`:** left out. The program is `biomcp` on four platforms and `biomcp.exe` on Windows, and the installer's placeholders (`{os}`, `{arch}`, `{goarch}`, `{platform}`, `{version}`) have no `.exe` suffix, so no single pattern names both. This follows the five-platform precedent (`typst`, `pandoc`, `quarto`, `your-browser`) until a per-platform `asset_pattern` exists. A scratch check during the audit unpacked each real archive with `installer::extract_verified_archive_asset`, naming `biomcp` (or `biomcp.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused.
+- **`asset_pattern`:** left out. The program is `biomcp` on four platforms and `biomcp.exe` on Windows, and the installer's placeholders (`{os}`, `{arch}`, `{goarch}`, `{platform}`, `{version}`) have no `.exe` suffix, so no single pattern names both; with no pattern pinned, the node takes the shallowest file named `biomcp` (`biomcp.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead. A scratch check during the audit unpacked each real archive with `installer::extract_verified_archive_asset`, naming `biomcp` (or `biomcp.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused.
 
 ## Runtime
 
@@ -69,7 +69,7 @@ Run in clean cloud sandboxes:
 
 ## Known gaps and follow-ups
 
-- A per-platform `asset_pattern` (`biomcp` / `biomcp.exe`) waits on installer support for one.
+- Per-platform `asset_patterns` (`biomcp` / `biomcp.exe`) could pin the program's path in each archive; until then the node finds it by name (see `asset_pattern` above).
 - The optional API keys (NCBI, Semantic Scholar, OpenFDA, OncoKB, NCI, DisGeNET, UMLS, AlphaGenome) could become optional secrets in a later version, once `auth` can carry optional keys alongside `flow: none`.
 - **Why `profiles.config_dir_env` is not `BIOMCP_CACHE_DIR`**. `v0.9.3` does read `BIOMCP_CACHE_DIR` (`src/cache/config.rs`, `resolve_cache_config`), but Pill sets a `config_dir_env` variable to the profile's root folder, the same folder that holds the profile's `config/`, `data/`, `cache/` and `state/`. BioMCP treats its cache root as wholly its own:
   - In a clean cloud sandbox, with `BIOMCP_CACHE_DIR` set to a profile-like folder, one `get gene BRAF` changed that folder to `0700` and put `.biomcp-key-locks/`, `.biomcp-operation.lock`, `.body-limit-cache-v1`, `.body-limit-cache-v1.lock` and `http/` in it.

@@ -39,7 +39,11 @@ mod logins;
 /// unseen (`the_rules_change_only_with_their_version`).
 ///
 /// Version 2: logins as people write them down ([`logins`]).
-pub(crate) const RULES_VERSION: u32 = 2;
+/// Version 3: a label closed by nested emphasis, an HTML tag or a bracket
+/// (`**_Password:_** …`, `<b>Password:</b> …`, `[Password]: …`), a password
+/// below its user name with the next label after it, and what version 2 left
+/// after a label it took the closing marks of for its value.
+pub(crate) const RULES_VERSION: u32 = 3;
 
 /// A stable stamp of the words secrets are told by, as the tables of this
 /// file hold them: another where any of them is changed.
@@ -680,7 +684,9 @@ fn assignments(text: &str) -> String {
         // Prose only after a short name (`Token: the budget`), never after
         // a password's or a key's (`password: changeme`).
         let words = !long && colon && spaced && prose(value);
-        if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words && !variable(value) {
+        // Nor what closes around the name: `**_Password:_** …`.
+        let closes = !spaced && bytes.get(p).is_some_and(u8::is_ascii_whitespace) && logins::closes_label(value);
+        if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words && !closes && !variable(value) {
             out.push_str(&text[last..value_start]);
             out.push_str(VALUE);
             last = value_start + value.len();
@@ -837,7 +843,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (2, "06da2b1cf9786a11228546d46aabb393e7acc46a7fc88660144dcaa7a9d022b0");
+        const MADE_AT: (u32, &str) = (3, "d42e89f5c7687881eb2905b916e54154821c85d3085f9f8be720b12892c0cbd4");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1093,14 +1099,93 @@ mod tests {
             // Emphasis that closes after the mark.
             ("_Password:_ kestrel", "kestrel"),
             ("_User:_ root _Password:_ Kestrel;77", "Kestrel;77"),
+            // Emphasis of two kinds, nested either way, the mark in or out.
+            ("**_Password:_** kestrel", "kestrel"),
+            ("_**Password:**_ kestrel", "kestrel"),
+            ("***Password:*** kestrel", "kestrel"),
+            ("__*Password:*__ kestrel", "kestrel"),
+            ("___Password:___ kestrel", "kestrel"),
+            ("**_Password_**: kestrel", "kestrel"),
+            ("_**Password**_: kestrel", "kestrel"),
+            ("**_Password:_** **kestrel**", "kestrel"),
+            ("**_Pass:_** Kestrel77", "Kestrel77"),
+            ("**_Token:_** a1b2c3d4e5f6g7", "a1b2c3d4e5f6g7"),
+            ("**_Password:_**\nKestrel77", "Kestrel77"),
+            ("user: root _**Password:**_ kestrel", "kestrel"),
+            ("user: root _**Pass:**_ dragonfly", "dragonfly"),
+            ("**_User:_** root **_Password:_** kestrel", "kestrel"),
+            // Struck through, in HTML, or in brackets.
+            ("~~Password:~~ kestrel", "kestrel"),
+            ("~~Password~~: kestrel", "kestrel"),
+            ("<b>Password:</b> kestrel", "kestrel"),
+            ("<B>Password:</B> kestrel", "kestrel"),
+            ("<b>Password:</b>\nKestrel77", "Kestrel77"),
+            ("<li><strong>Password</strong>: kestrel</li>", "kestrel"),
+            ("<b>User:</b> root <b>Password:</b> kestrel", "kestrel"),
+            ("[Password]: kestrel", "kestrel"),
+            ("[Password:] kestrel", "kestrel"),
+            ("**[Password]:** kestrel", "kestrel"),
+            ("[**Password**]: Kes/trel77", "Kes/trel77"),
+            ("(Password): kestrel", "kestrel"),
+            ("(Password:) kestrel", "kestrel"),
+            ("user: root [Pass]: dragonfly", "dragonfly"),
             // Over lines.
             ("host: 192.0.2.10\nuser: root\nKestrel77!", "Kestrel77!"),
             ("https://192.0.2.10:8006\nroot / Kestrel77!", "Kestrel77!"),
             ("192.0.2.10\r\nroot\r\nKestrel77!\r\nrack 4", "Kestrel77!"),
             ("Username\nroot\nPassword\nKestrel77!", "Kestrel77!"),
             ("user: root@pam\npass: dragonfly", "dragonfly"),
+            // Below its user name or label, the next label after it.
+            ("root\nKestrel77!,host: 192.0.2.10", "Kestrel77!"),
+            ("root\nKestrel77!, host: 192.0.2.10", "Kestrel77!"),
+            ("https://192.0.2.10\nroot\nKestrel77! | **host:** a | user: ops", "Kestrel77!"),
+            ("user: root\nKestrel77!;host: 192.0.2.10", "Kestrel77!"),
+            ("Password:\nKestrel77, host: rack4", "Kestrel77"),
             ("| User | Password |\n| root | Kestrel77! |", "Kestrel77!"),
             ("| Host | Root password | Rack |\n|---|:---:|---|\n| pve | `Kestrel77!` | r4 |", "Kestrel77!"),
+            // A label in emphasis, a tag or brackets, then an account or the
+            // next label: neither is the password, what follows it is.
+            ("https://pve.example.com:8006 <strong>Username / Password</strong>: admin / Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 <b>User / password:</b> root / Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 ~~user/password~~: root / Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 [password]: root / Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 **_User / password:_** root / Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 _**Password**_: root / Kestrel77!", "Kestrel77!"),
+            ("[Password]: password: Kestrel77!", "Kestrel77!"),
+            ("<b>Password</b>: pass: Kestrel77!", "Kestrel77!"),
+            ("<b>Login/password</b>: root / Kestrel77!", "Kestrel77!"),
+            ("[Password]: password is Kestrel77!", "Kestrel77!"),
+            ("192.0.2.10\n[password]:\nroot\nKestrel77!", "Kestrel77!"),
+            ("_**Creds:**_ Kestrel77!", "Kestrel77!"),
+            // A tag right after a user name opens the next field.
+            ("<b>User:</b> root <b>password= Kestrel77!</b>", "Kestrel77!"),
+            ("<strong>User:</strong> root <strong>password= Kestrel77!</strong>", "Kestrel77!"),
+            ("<b>User:</b> root <b>api_key= Kestrel77!</b>", "Kestrel77!"),
+            ("<b>User:</b> root <b>secret= Kestrel77!</b>", "Kestrel77!"),
+            ("<b>User:</b> root <b>db_password= Kestrel77!</b>", "Kestrel77!"),
+            ("<b>User:</b> root <b>password=</b> Kestrel77!", "Kestrel77!"),
+            ("<b>User:</b> root <b>Password</b> is Kestrel77!", "Kestrel77!"),
+            ("<h3>Password:</h3> Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 <b>User:</b> [**pass=Kestrel77!**] rack4b", "Kestrel77!"),
+            // In a tag of its own, whatever comes after the tag.
+            ("https://192.0.2.10 root / <code>Kestrel77!</code>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root / <b>Kestrel77!</b>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root <code>Kestrel77!</code>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root <b>Kestrel77!</b>: works", "Kestrel77!"),
+            ("Username: root <code>S3cretAbc=</code>", "S3cretAbc="),
+            ("Creds: root / <b>Kestrel77:</b> works", "Kestrel77"),
+            ("<b>User:</b> root\n<b>Kestrel77!</b>", "Kestrel77!"),
+            ("<b>User:</b> root <b>Root password:</b> Kestrel77!", "Kestrel77!"),
+            // Brackets that are no link's and no function's.
+            ("[Pass=]K3s/trel.77!", "K3s/trel.77!"),
+            ("(Pass:)Kestrel77! {note}", "Kestrel77!"),
+            ("(Pass=)Kestrel77! => works", "Kestrel77!"),
+            ("[Password]: K3s/trel.77!", "K3s/trel.77!"),
+            ("[Password]:\nKestrel77!", "Kestrel77!"),
+            ("[User]: root\n[Password]:\nKestrel77!", "Kestrel77!"),
+            ("(Password):\nKestrel77!", "Kestrel77!"),
+            ("(Password): Kestrel77! => works", "Kestrel77!"),
+            ("(Password): Kestrel77! {note}", "Kestrel77!"),
             // Commands.
             ("Password:\u{a0}kestrel", "\u{a0}kestrel"),
             ("password for a\u{a0}host is Kestrel77", "Kestrel77"),
@@ -1108,6 +1193,9 @@ mod tests {
             ("sshpass -p 'kestrel heron' ssh root@192.0.2.10", "kestrel heron"),
             ("curl -sk -u ops:kestrel https://192.0.2.10/api", "kestrel"),
             ("mysql --password Kestrel77 app", "Kestrel77"),
+            // An address as the value goes whole, its own login in it too.
+            ("DB_PASSWORD=postgres://user:P@ss#Kestrel77@db.example.com/prod", "postgres://user:P@ss#Kestrel77@db.example.com/prod"),
+            ("Password: https://user:Kestrel77!@example.com/T000/B000/Heron88x9Zq", "https://user:Kestrel77!@example.com/T000/B000/Heron88x9Zq"),
         ] {
             assert_eq!(text.matches(password).count(), 1, "one place to look: {text}");
             let safe = text.replace(password, VALUE);
@@ -1172,6 +1260,32 @@ mod tests {
             "see https://example.com CapabilityTier::Admin, &[\"run2x\"]",
             "opens `/login?token=` and 8 to 256 of `A-Za-z0-9`",
             "--password \"$notary_password\" --team",
+            // Brackets and tags that are a link's, a call's or code's.
+            "[password]: docs/password.md",
+            "[password]: https://example.com/password",
+            "[password]: #password",
+            "[password]: ../docs/password.html#reset-2fa",
+            "[password](docs/password): rotated yearly",
+            "check(password): returns2x",
+            "row[password]: returns2x",
+            "const ok = (password): boolean => true",
+            "async (password): Promise<void> => {",
+            "if (password):\n    return2x",
+            ".th[data-pw~=\"ge600\"] .na-rec{display:grid}",
+            "`password:` is required",
+            // The next field after a user name, in a tag.
+            "<b>User:</b> root <b>Port:</b> 8006",
+            "<b>User:</b> root <b>Env:</b> prod",
+            "<strong>User:</strong> root <strong>Port:</strong> 8006",
+            "<b>Creds:</b> root / <b>Port:</b> 8006",
+            "Creds: root / <b>Port: 8006</b>",
+            "<b>User:</b> root <b>timeout= 30</b>",
+            // A word in a tag after a user name is a word all the same.
+            "<b>User:</b> root <b>Proxmox</b> node",
+            "<b>User:</b> root <i>heron</i> node",
+            "<b>User:</b> root <code>ssh</code> node",
+            // Below an account, more than the next label after it.
+            "192.0.2.10\nroot\nbuild2026x failed, host: down",
             "pwd: /home/ops/work2",
             // Who said it, and what a user did.
             "User: deploy 3f9c2ab to staging2x",
@@ -1197,6 +1311,131 @@ mod tests {
         }
     }
 
+    /// The user name beside a password stays where a mark sets the two apart,
+    /// and a password that is an account's name goes where it is alone.
+    #[test]
+    fn a_label_of_both_gives_the_user_name_and_hides_the_password() {
+        for (text, kept) in [
+            ("https://192.0.2.10:8006 [password]: root / Kestrel77!", "https://192.0.2.10:8006 [password]: root / [redacted]"),
+            ("<b>Login/password</b>: root / Kestrel77!", "<b>Login/password</b>: root / [redacted]"),
+            ("[Password]: root", "[Password]: [redacted]"),
+            ("https://192.0.2.10:8006 <b>Password</b>: root@pam Kestrel77!", "https://192.0.2.10:8006 <b>Password</b>: [redacted] [redacted]"),
+            ("user/password: root / Kestrel77!", "user/password: [redacted] / [redacted]"),
+            ("Username and password: ops / dragonfly", "Username and password: [redacted] / [redacted]"),
+            ("<b>Password</b>: <b>password Kestrel77!</b>", "<b>Password</b>: [redacted] [redacted]</b>"),
+            ("[Password]: user:Kestrel77!", "[Password]: [redacted]"),
+            ("[Password]: #Kestrel77!", "[Password]: [redacted]"),
+            ("[password]: user:root Kestrel77!", "[password]: [redacted] [redacted]"),
+            ("<b>Password</b>: user:ops Kestrel77!", "<b>Password</b>: [redacted] [redacted]"),
+            ("<b>Password:</b> login=root / Kestrel77!", "<b>Password:</b> login=root / [redacted]"),
+            ("<b>User:</b> root <b>Kestrel77!</b>", "<b>User:</b> root <b>[redacted]</b>"),
+            ("[Password]: admin, host: rack4", "[Password]: [redacted], host: rack4"),
+            ("<b>User:</b> root <b>password= Kestrel77!</b>", "<b>User:</b> root <b>password= [redacted]</b>"),
+            // Two addresses: neither is a user name beside the other.
+            ("<b>Login/password</b>: https://root:Kestrel77!@192.0.2.10/Heron88x9Zq / (passphrase):redis://user:Osprey77!@localhost", "<b>Login/password</b>: [redacted] / (passphrase):[redacted]"),
+        ] {
+            assert_eq!(secrets(text), kept, "{text}");
+            assert_eq!(secrets(kept), kept, "once redacted, left as it is");
+        }
+    }
+
+    /// A character of more than one byte anywhere in a login is read past
+    /// whole: no text stops the redactor.
+    #[test]
+    fn a_login_is_read_with_any_character_anywhere_in_it() {
+        for (text, kept) in [
+            ("“User / password: root / Kestrel77!", "“User / password: [redacted] / [redacted]"),
+            ("“login / password: Kestrel77!", "“login / password: [redacted]"),
+            ("日本/password: Kestrel77!", "日本/password: [redacted]"),
+            ("é and **Password:** Kestrel77!", "é and **Password:** [redacted]"),
+        ] {
+            assert_eq!(secrets(text), kept, "{text}");
+        }
+        for text in [
+            "user / password: root / Kestrel77!",
+            "**_Login and password:_** user:root Kestrel77!",
+            "<b>Creds:</b> root / Kestrel77! <b>Host:</b> rack4",
+            "**_Root password:[redacted] Kestrel77 **_Host:_** rack",
+            "<b>Password:[redacted] Kestrel77 <b>Host:</b> rack",
+            "<b>User:</b> root (<b>Password:[redacted] Kestrel77!",
+            "<b>Password:[redacted] Kestrel77!,<b>API_KEY:[redacted] Heron88!x9",
+            "https://192.0.2.10 [Password]: root@pam Kestrel77!\n(Token): docs/x.md#a",
+        ] {
+            for at in 0..=text.len() {
+                for other in ["é", "“", "日本", "👍", "\u{a0}", "İ"] {
+                    // It panics where a slice starts inside a character.
+                    let _ = secrets(&format!("{}{other}{}", &text[..at], &text[at..]));
+                }
+            }
+        }
+    }
+
+    /// The rules before version 3 took what closed a label for its value, and
+    /// kept the password after it: what they made is redacted again. What
+    /// they redacted rightly stays as it is.
+    #[test]
+    fn what_earlier_rules_left_after_a_label_is_redacted_again() {
+        for (stored, kept) in [
+            ("**_Password:[redacted] Kestrel77", "**_Password:[redacted] [redacted]"),
+            ("_**Password:[redacted] Kestrel77 rack", "_**Password:[redacted] [redacted] rack"),
+            ("___Password:[redacted] Kestrel77", "___Password:[redacted] [redacted]"),
+            ("<b>Password:[redacted] Kestrel77", "<b>Password:[redacted] [redacted]"),
+            ("<strong>Password:[redacted] dragonfly", "<strong>Password:[redacted] [redacted]"),
+            ("**_Root password:[redacted] Kestrel77", "**_Root password:[redacted] [redacted]"),
+            ("**_Token:[redacted] Kestrel77x9Qw2", "**_Token:[redacted] [redacted]"),
+            ("<b>API_KEY:[redacted] Kestrel77x9Qw2", "<b>API_KEY:[redacted] [redacted]"),
+            ("**_Password:[redacted]\nKestrel77", "**_Password:[redacted]\n[redacted]"),
+            ("**_Password:[redacted] Kestrel77 **_Host:_** rack", "**_Password:[redacted] [redacted] **_Host:_** rack"),
+            ("<b>Password:[redacted] Kestrel77 <b>Host:</b> rack", "<b>Password:[redacted] [redacted] <b>Host:</b> rack"),
+            ("user/password: [redacted] / Kestrel77!", "user/password: [redacted] / [redacted]"),
+            // A user name before the label does not take it for a password.
+            ("<b>User:</b> root <b>Password:[redacted] Kestrel77!", "<b>User:</b> root <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root, <b>Password:[redacted] Kestrel77!", "<b>User:</b> root, <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root\n<b>Password:[redacted] Kestrel77!", "<b>User:</b> root\n<b>Password:[redacted] [redacted]"),
+            ("Username: root <b>Password:[redacted] Kestrel77!", "Username: root <b>Password:[redacted] [redacted]"),
+            ("<b>Creds:</b> root / <b>Password:[redacted] Kestrel77!", "<b>Creds:</b> root / <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root <b>API_KEY:[redacted] Kestrel77x9Qw2", "<b>User:</b> root <b>API_KEY:[redacted] [redacted]"),
+            ("**User:** root **_Password:[redacted] Kestrel77!", "**User:** root **_Password:[redacted] [redacted]"),
+            // Nor with something joined before it, which may be a password.
+            ("<b>User:</b> root (<b>Password:[redacted] Kestrel77!", "<b>User:</b> root (<b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root - 🔑<b>Password:[redacted] Kestrel77!", "<b>User:</b> root - 🔑<b>Password:[redacted] [redacted]"),
+            ("<b>Creds:</b> root / rack<td><b>Password:[redacted] Kestrel77!", "<b>Creds:</b> root / rack<td><b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root Heron88!<b>Password:[redacted] Kestrel77!", "<b>User:</b> root [redacted]<b>Password:[redacted] [redacted]"),
+            // A label before it does not take it for its own password.
+            ("<b>Login/password:[redacted] root/<b>Password:[redacted] Kestrel77!", "<b>Login/password:[redacted] [redacted]<b>Password:[redacted] [redacted]"),
+            ("<b>Password:[redacted] Kestrel77!,<b>API_KEY:[redacted] Heron88!x9", "<b>Password:[redacted] [redacted],<b>API_KEY:[redacted] [redacted]"),
+            ("**_Password:[redacted] Kestrel77!<br>**_API_KEY:[redacted] Heron88!x9", "**_Password:[redacted] [redacted]**_API_KEY:[redacted] [redacted]"),
+            ("<b>Password:[redacted] Kestrel77!🔑<b>Password:[redacted] Heron88!x9", "<b>Password:[redacted] [redacted]<b>Password:[redacted] [redacted]"),
+            ("<b>API_KEY:[redacted] tiger,<b>Password:[redacted] Kestrel77!", "<b>API_KEY:[redacted] tiger,<b>Password:[redacted] [redacted]"),
+            // Nor where nothing is between the two.
+            ("<b>Login/password:[redacted] password:[redacted] Kestrel77!", "<b>Login/password:[redacted] password:[redacted] [redacted]"),
+            ("<b>Login/password:[redacted] <b>Password:[redacted] Kestrel77!", "<b>Login/password:[redacted] <b>Password:[redacted] [redacted]"),
+            // Nor does a token's label, whose own value may be left as well.
+            ("<b>Token:[redacted] Kestrel77!/<b>Password:[redacted] Heron88!x9", "<b>Token:[redacted] [redacted]<b>Password:[redacted] [redacted]"),
+            ("<b>Token:[redacted] <b>Password:[redacted] Kestrel77!", "<b>Token:[redacted] <b>Password:[redacted] [redacted]"),
+            // In quotes, all of it is the password.
+            ("Password: \"Kestrel,password:[redacted] Heron88!\"", "Password: \"[redacted]\""),
+            ("Token: \"Kestrel77x9Qw2,password:[redacted] Heron88!\"", "Token: \"[redacted]\""),
+            // And with more right after the mark.
+            ("Password: Kestrel77!,password:[redacted]Heron88!x9", "Password: [redacted]"),
+        ] {
+            assert_eq!(secrets(stored), kept, "{stored}");
+            assert_eq!(secrets(kept), kept, "and once");
+        }
+        for whole in [
+            "password:[redacted] heron rack",
+            "**Password:[redacted] heron rack",
+            "**_Password:[redacted] heron_** rack",
+            "<b>Password:[redacted] heron</b> rack",
+            "<p>DB_PASSWORD=[redacted] heron</p>",
+            "<pre>DB_PASSWORD=[redacted]\nDEBUG=true</pre>",
+            "foo*** password:[redacted] heron rack",
+            "<b>Password:[redacted] <b>User:</b> root",
+        ] {
+            assert_eq!(secrets(whole), whole, "{whole}");
+        }
+    }
+
     /// Four times the text takes some four times as long, never sixteen.
     #[test]
     fn many_logins_read_the_text_once() {
@@ -1209,6 +1448,10 @@ mod tests {
             "root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password ", "user:a(", "root:(", "key:(", "pass: “a ", "pw: “a ", "pw: ‘a ", "pw: \"a ", "pw: 'a ",
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
             "root K3a,host:", "root K3a,host: ", "user: a;key=",
+            "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
+            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ",
+            // With no space, so that each value goes on past what is looked at.
+            "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));
@@ -1623,10 +1866,10 @@ mod tests {
         /// most the marks around it stay. One that starts with a quote and
         /// holds it again may read as a quoted value, and is left out.
         #[test]
-        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..15) {
+        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..22) {
             // With no label it must itself read as one: a letter and a digit,
             // and no mail address, link or label (`pw`).
-            let password = if matches!(way, 12 | 13) { format!("K3{}", password[2..].replace(['@', ':', 'w', 'W'], "x")) } else { password };
+            let password = if matches!(way, 12 | 13 | 21) { format!("K3{}", password[2..].replace(['@', ':', 'w', 'W'], "x")) } else { password };
             let bare = password.trim_start_matches(['*', '_']);
             let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
             prop_assume!(!quoted);
@@ -1646,6 +1889,13 @@ mod tests {
                 ("login: root / ", ",host: 192.0.2.10"),
                 ("https://192.0.2.10 root ", ",user: ops"),
                 ("_Password:_ ", " ok"),
+                ("**_Password:_** ", " ok"),
+                ("_**Password:**_ ", ""),
+                ("_**Password**_: ", " ok"),
+                ("~~Password:~~ ", " ok"),
+                ("<b>Password:</b> ", " ok"),
+                ("(Password): ", " ok"),
+                ("192.0.2.10\nroot\n", ",user: ops"),
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
             let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);

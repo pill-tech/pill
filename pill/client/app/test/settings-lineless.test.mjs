@@ -1053,6 +1053,9 @@ const SURFACES = `(() => {
   };
 })()`;
 
+/** A token's colour as the page draws it. */
+const TONE = (token) => `(() => { const e = document.querySelector('.main .us-page').appendChild(document.createElement('i')); e.style.background = 'var(${token})'; const c = getComputedStyle(e).backgroundColor; e.remove(); return c; })()`;
+
 /** Link's wallet as the page reads it (`integration.wallet_list`), stood in on the sync worker's line as
  *  stripe-link-shots.mjs does: a real hub reads it from `link-cli`, and no Link account is ever reached. */
 const WALLET = (wallet) => `(() => {
@@ -1125,9 +1128,9 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WALLET({ profiles: [account(personal, "Personal"), account(business, "Business")] }) });
     const managed = await attachServers(app, kids);
 
-    // Two files Memory's upload can't read (nothing is sent), so there is a file after a file.
+    // Two files Memory's upload can't read (nothing is sent), so there is a file after a file: the first wrong twice.
     const refused = ["one", "two"].map((n) => join(files, `${n}.session.jsonl`));
-    for (const f of refused) writeFileSync(f, '{"pill_session": 1, "id": "lineless"}\n{"from": "robot", "text": "Hello"}\n');
+    refused.forEach((f, i) => writeFileSync(f, `{"pill_session": 1, "id": "lineless"}\n{"from": "robot", "text": "Hello"}\n${i ? "" : "Hello\n"}`));
     const pickRefused = async () => {
       await app.until(`!!document.querySelector('.mmy input[data-pick=files]')`, 15_000);
       const { result } = await app.send("Runtime.evaluate", { expression: `document.querySelector('.mmy input[data-pick=files]')` });
@@ -1203,6 +1206,32 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
             await wait(200);
             await app.shot(join(SHOTS, `${name.toLowerCase().replace(/[^a-z]+/g, "-")}-${w}-${mode === "ink" ? "dark" : "light"}.png`));
           }
+          // The page above is one that is there, by its name: never the page itself again ("Page"), nor a part of the address.
+          const above = { "Agent-managed servers": "Cloud sandboxes", "A plugin's checks": "Add cloud sandboxes" }[name];
+          if (above) {
+            const crumb = await app.run(`document.querySelector('.us-page .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null`);
+            if (crumb !== above) bad.push(`${at} stands under ${J(crumb)}, want ${J(above)}`);
+          }
+          // The panels the kit's list reset (.u-page ul) would leave with no inset: a row stands 12 in from both edges,
+          // 16 on the phone as every panel's there, and never on the panel's top or foot (a check's row has 8 of its own);
+          // the corner is a panel's, and so is the tone, never a control's.
+          const panel = { "Memory's refused files": [".mmbad", 12], "A plugin's checks": [".apc", 4] }[name];
+          if (panel) {
+            const [sel, block] = panel;
+            const want = [...(phone ? [16, 16, block, block, "16px"] : [12, 12, block, block, "12px"]), await app.run(TONE("--u-panel"))];
+            const got = await app.run(`(() => { const p = document.querySelector('.us-page ${sel}'); const b = p.getBoundingClientRect(); const a = p.firstElementChild.getBoundingClientRect(); const z = p.lastElementChild.getBoundingClientRect(); return [a.left - b.left, b.right - a.right, a.top - b.top, b.bottom - z.bottom, getComputedStyle(p).borderRadius, getComputedStyle(p).backgroundColor]; })()`);
+            if (got.some((v, i) => (typeof v === "number" ? Math.abs(v - want[i]) > 0.5 : v !== want[i]))) bad.push(`${at} rows stand ${J(got)} inside ${sel}, want ${J(want)}`);
+          }
+          if (name === "Memory's refused files") {
+            // Several problems under one file are told apart by a bullet each, inside the panel; one alone has none.
+            const marks = await app.run(`[...document.querySelectorAll('.us-page .mmbad .mmpr')].map((u) => [u.children.length, getComputedStyle(u).listStyleType, getComputedStyle(u).paddingInlineStart])`);
+            if (J(marks) !== J([[2, "disc", "16px"], [1, "none", "0px"]])) bad.push(`${at} the problems are listed ${J(marks)}`);
+          }
+          if (name === "A plugin's checks") {
+            // What failed is said once on the screen, in its own row; the hub's line on the whole is a screen reader's alone.
+            const said = await app.run(`(() => { const s = document.querySelector('.us-page .apv .aps'); const b = s.getBoundingClientRect(); return [document.querySelector('.us-page .apc li.bad .apcd').textContent, s.textContent, s.getAttribute('role'), b.width <= 1 && b.height <= 1]; })()`);
+            if (J(said) !== J(["The plugin did not answer in JSON", "Describe: the plugin did not answer in JSON", "status", true])) bad.push(`${at} the failed check reads ${J(said)}`);
+          }
           if (!phone) continue;
           const s = await app.run(SURFACES);
           if (!s.outer.length) bad.push(`${at} no surface measured`);
@@ -1215,10 +1244,10 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
           const inset = await app.run(`(() => { const p = document.querySelector('.us-page .pcn').getBoundingClientRect(); return [...document.querySelectorAll('.us-page .pcn > li')].map((li) => { const b = li.firstElementChild.getBoundingClientRect(); return [b.left - p.left, p.right - b.right]; }); })()`);
           for (const [l, r] of inset) if (Math.abs(l - 16) > 0.5 || Math.abs(r - 16) > 0.5) bad.push(`${at} a way in stands ${l} and ${r} inside its panel, want 16`);
           // The measure itself, tried: a panel made wider than the phone shows in the page's scroller, never in the document.
-          const panel = `document.querySelector('.us-page .pcn').style`;
-          await app.run(`(${panel}.setProperty('min-width', '600px', 'important'), true)`);
+          const ways = `document.querySelector('.us-page .pcn').style`;
+          await app.run(`(${ways}.setProperty('min-width', '600px', 'important'), true)`);
           const wide = await app.run(SURFACES);
-          await app.run(`(${panel}.removeProperty('min-width'), true)`);
+          await app.run(`(${ways}.removeProperty('min-width'), true)`);
           if (!(wide.scrollerH > 1) || wide.hScroll > 1) bad.push(`${at} a 600px panel was not told by the scroller alone: page ${wide.hScroll}, scroller ${wide.scrollerH}`);
         }
       }

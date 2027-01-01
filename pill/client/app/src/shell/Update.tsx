@@ -1,11 +1,12 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import type { Row } from "@pill/sync";
 import { hasFeature } from "../features";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
-import { status, useRow, useRowsLoaded } from "../sync";
+import { lineDown, neverWent, status, useRow, useRowsLoaded } from "../sync";
 import { useModel } from "../model";
-import { live, updateFields } from "../fleet/data";
+import { act, live, updateFields } from "../fleet/data";
 import { prefsOf } from "../settings/notificationsModel";
 import { plainVersion } from "../fleet/words";
 import { go, phone, place, settingsAt } from "../route";
@@ -21,9 +22,10 @@ import { MIN_AWAY_MS, RESUME_MS, answers, autoReloadHold, freshReload, markAutoR
 import type { ChunkOfferReason, Hold, Probe } from "./freshReload";
 import { screensComeWithApp } from "../platform";
 import { str } from "../ui";
-import { TOAST_ACTION_MS } from "../kit/say";
 import { readUpdater, restartRefused, underWay, updaterApi } from "./desktopUpdater";
 import type { UpdaterApi, UpdaterState } from "./desktopUpdater";
+import { countsDown, pendingRestart, readStanding, remoteRefusal, restartWaits, inHand as standingInHand, standingOf } from "./desktopStanding";
+import type { DesktopStanding } from "./desktopStanding";
 import { appImage, restartSoon } from "./appImage";
 import { appImageMoving } from "./appImageMoving";
 import { hubIsThisComputer } from "./link";
@@ -76,7 +78,7 @@ let began: string | null = null;
 export function takeDesktopUpdate(): Promise<UpdaterState | null> {
   began = desktop()?.version ?? null;
   stopped = null;
-  return askUpdater((u) => u.download());
+  return askUpdater((u) => u.download({ autoRestart: true }));
 }
 
 /** The version whose download the person stopped: Auto-update does not begin it again by itself. */
@@ -86,19 +88,91 @@ export function cancelDesktopUpdate(): Promise<UpdaterState | null> {
   return askUpdater((u) => u.cancel());
 }
 
-/** "Restart" pressed on the toast while threads run: Updates asks first, once it is open. */
-const [restartAsked, setRestartAsked] = createSignal(false, { ownedWrite: true });
+/**
+ * Where the update of the desktop app that runs this hub stands, by the workspace's row `ws`: from its own shell in the
+ * app itself, from the hub on any other screen of it (`desktopStanding.ts`). None from a hub that says nothing of it.
+ */
+export const desktopStanding = (ws: Row | undefined): DesktopStanding | null =>
+  standingOf(desktop(), desktopMode() === "local", hasFeature("desktop_update_control") ? readStanding(updateFields(ws).desktop) : null);
+
+/** Whether `me`, the member's own row, may restart it from here: in the app itself anyone at it, elsewhere the owner alone. */
+export const mayRestart = (s: DesktopStanding | null, me: Row | null | undefined): boolean => !!s?.canRestart && maySteer(s, me);
+/** Whether `me` may take its update from here, or call off the restart it counts down to. */
+export const maySteer = (s: DesktopStanding | null, me: Row | null | undefined): boolean => !!s && (s.at === "here" || (me?.role === "owner" && !me.revoked));
+
+/** The restart asked for and not decided yet, of each app: this window's own, and that of the hub it is a screen of. */
+const restartingApp: Partial<Record<DesktopStanding["at"], Promise<boolean>>> = {};
+/**
+ * Restarts it into its update: whether it goes. What refused it is said, once: pressed again while the build is still
+ * being checked, it is the same press.
+ */
+export function restartDesktop(at: DesktopStanding["at"]): Promise<boolean> {
+  return (restartingApp[at] ??= restartOnce(at).finally(() => delete restartingApp[at]));
+}
+
+async function restartOnce(at: DesktopStanding["at"]): Promise<boolean> {
+  if (at === "here") {
+    const d = await askUpdater((u) => u.restartToUpdate());
+    if (!d) toast({ text: restartRefused(updaterRefused()), tone: "fault" });
+    return d?.phase === "restarting";
+  }
+  const out = await act("fleet.desktop_restart");
+  // The line gone once it was asked may be the restart itself, and the app says that it updates (`Updating.tsx`). One
+  // that never went is none.
+  if (out.ok || status()?.updating || (lineDown(out.reason) && !neverWent(out.reason))) return true;
+  toast({ text: remoteRefusal(out.reason), tone: "fault" });
+  return false;
+}
+
+/** Updates it from another screen: it downloads, then restarts by itself. Whether it began; what refused it is said. */
+export async function updateDesktopThere(): Promise<boolean> {
+  const out = await act("fleet.desktop_update");
+  if (!out.ok) toast({ text: remoteRefusal(out.reason), tone: "fault" });
+  return out.ok;
+}
+
+/** Calls off the restart it counts down to: whether that went. The update stays ready; its toast is not put up for it here. */
+export async function cancelDesktopRestart(s: DesktopStanding): Promise<boolean> {
+  const was = putOff();
+  setPutOff(`${s.at} ${s.state.version}`);
+  if (await calledOff(s.at)) return true;
+  setPutOff(was);
+  toast({ text: t("shell.update.restartNotCancelled"), tone: "fault" });
+  return false;
+}
+
+async function calledOff(at: DesktopStanding["at"]): Promise<boolean> {
+  if (at === "hub") return (await act("fleet.desktop_cancel_restart")).ok;
+  const d = await askUpdater((u) => u.cancelRestart?.() ?? u.getState());
+  // Restarting, it counts down no more either: too late.
+  return !!d && d.restart_at === null && d.phase !== "restarting";
+}
+
+/** "Restart" pressed away from Updates while threads run: Updates asks first, once it is open, and restarts whose it was. */
+const [restartAsked, setRestartAsked] = createSignal<false | DesktopStanding["at"]>(false, { ownedWrite: true });
 export { restartAsked, setRestartAsked };
 
-/** The version of the desktop app's staged update the person put off: its toast stays away until a newer one is staged. */
+/** "Restart", pressed on the toast or in Health: at once where no thread would be stopped, else Updates asks first. */
+export async function pressRestart(at: DesktopStanding["at"], running: { loaded: () => boolean; rows: () => readonly unknown[] }): Promise<void> {
+  if (!running.loaded() || running.rows().length > 0) {
+    setRestartAsked(at);
+    return go(settingsAt("updates"));
+  }
+  // It did not go: Updates says why.
+  if (!(await restartDesktop(at))) go(settingsAt("updates"));
+}
+
+/** How long the hub has to begin the restart Auto-update asks for, before the update is said to wait for one. */
+const COUNT_SOON_MS = 1_500;
+/** The staged update the person put off (`stagedKey`): its toast stays away until a newer one is staged. */
 const [putOff, setPutOff] = createSignal<string | null>(null, { ownedWrite: true });
+/** The staged update whose "View update" was pressed, as it stood: said again once it can be put in. */
+const [viewedStaged, setViewedStaged] = createSignal<string | null>(null, { ownedWrite: true });
 /**
  * The desktop app's own newer version, on another device's hub, that the person waved away: apart from that hub's offer
  * (`waved`), which may be of the same version and go before this does.
  */
 const [ownWaved, setOwnWaved] = createSignal<string | null>(null, { ownedWrite: true });
-/** The staged version the person has seen: on Updates, or for as long as its toast stays. It is not put up again. */
-let readySeen: string | null = null;
 
 /** The update the person waved away: it stays away until a newer one comes. */
 const [dismissed, setDismissed] = createSignal<string | null>(null, { ownedWrite: true });
@@ -281,9 +355,10 @@ export const UPDATE_TOAST = "app-update";
  * The release found is said only while the member's In-app alerts for updates are on (Settings, Notifications);
  * "Update ready" always is: the page runs behind its hub until it reloads.
  * Between the two, in the desktop app: its own update is staged, "0.3.0 ready", whose "Restart" puts it in
- * (Updates asks first while threads run on this computer). It follows the same In-app alerts, and leaves by itself as
- * any toast with an action does: the update goes in at the next quit all the same. Seen on Updates, it is not put up
- * after. One that failed is said too, whatever the alerts: "0.3.0 not installed", "0.3.0 not downloaded".
+ * (Updates asks first while threads run on this computer). It follows the same In-app alerts, and stays until it is
+ * pressed or put off: waved away, it is still said in Settings, Places and Health. Every other screen of the hub that
+ * app runs says the same of it, from the hub, and its owner restarts it from there; where it cannot be put in now, or
+ * by them, the button is "View update". One that failed is said too, whatever the alerts: "0.3.0 not installed", "0.3.0 not downloaded".
  * Connected to another device's hub, the app follows its own track and settings, never that hub's: its newer version is
  * offered as a release found is, whatever that hub runs.
  * Each offer is said once by the app's announcer as it appears; the toast holds no live region (`silent`).
@@ -333,8 +408,9 @@ export function UpdateBanner(): JSX.Element {
     const v = f.available?.version ?? null;
     if (!v || v === waved() || v === viewed()) return null;
     if (live(f.rollout) && f.rollout.target_version === v) return null;
-    // The desktop app has it in hand: its own toast says when it is ready.
-    if (inHand(v)) return null;
+    // The desktop app has it in hand: its own toast says when it is ready. So it does of any it has in hand, on every
+    // screen of its hub: what is only available is never said over what is on its way in.
+    if (inHand(v) || standingInHand(desktopStanding(m.workspace()))) return null;
     return v;
   };
   const offeredByHub = () => updateFields(m.workspace()).available?.version ?? null;
@@ -348,7 +424,10 @@ export function UpdateBanner(): JSX.Element {
   /** The hub is this app's own: its workspace's track and settings are the app's too. */
   const local = () => desktopMode() === "local";
   const track = () => (str(m.workspace()?.release_channel) === "redpill" ? "redpill" : "stable");
-  /** Auto-update, or downloads ahead of it, takes what the shell found: in the background, put in at the next quit. */
+  /**
+   * Auto-update, or downloads ahead of it, takes what the shell found: in the background, and nothing restarts for it.
+   * Whether Auto-update may restart into it is the hub's to say once it is ready (`crates/hub/src/desktop_control.rs`).
+   */
   const takes = (d: UpdaterState): boolean => {
     const f = updateFields(m.workspace());
     // Not while the app's file is being moved into Applications: taken once that is done.
@@ -396,37 +475,54 @@ export function UpdateBanner(): JSX.Element {
       },
     );
   }
-  /** Staged, and not put off. */
-  const staged = () => {
+  /**
+   * Staged, and not put off: this app's own first, else the one of the desktop app whose hub this is. `can`: it goes in
+   * at a press here; else `waits` is why not, where there is more to say than that it waits.
+   */
+  const staged = (): { at: DesktopStanding["at"]; version: string; can: boolean; waits: string } | null => {
+    if (!alerts()) return null;
+    const s = desktopStanding(m.workspace());
     const d = desktop();
-    return alerts() && d?.phase === "ready" && d.version && d.version !== putOff() ? d.version : null;
+    // One that restarts by itself is said on its own (`DesktopCountdown.tsx`), and so is one that is about to.
+    const own = d?.phase === "ready" && d.version && d.restart_at === null ? { at: "here" as const, version: d.version, can: s?.at !== "here" || s.canRestart, waits: s?.at === "here" ? restartWaits(s) : "" } : null;
+    // Its hub gone to update is that restart: it may go before the word that it does.
+    const theirs = s?.at === "hub" && !status()?.updating && pendingRestart(s) && !countsDown(s) ? { at: s.at, version: s.state.version!, can: mayRestart(s, me() as Row | null | undefined), waits: restartWaits(s) } : null;
+    return [own, theirs].find((x) => x && !(mayCount() && (x.at === "hub" || local()) && rested() !== stagedKey(x)) && stagedKey(x) !== putOff() && `${stagedKey(x)} ${x.can}` !== viewedStaged()) ?? null;
   };
-  // The threads a restart would stop: those of the hub this app runs. Another device's hub goes on without it.
-  const running = useRowsLoaded("thread", () => (staged() && local() ? { kind: "thread", where: { state: "running" } } : null));
-  let restarting = false;
+  const stagedKey = (x: { at: string; version: string }) => `${x.at} ${x.version}`;
+  // Auto-update has a restart begin as the update is ready: the hub is given a moment to, so "0.3.0 ready" is never
+  // put up only to be taken away.
+  const mayCount = () => ["all", "non_interrupting"].includes(updateFields(m.workspace()).autoUpdate);
+  const [rested, setRested] = createSignal("", { ownedWrite: true });
+  createEffect(
+    () => {
+      const s = desktopStanding(m.workspace());
+      return pendingRestart(s) ? `${s!.at} ${s!.state.version}` : "";
+    },
+    (key) => {
+      if (!key || key === untrack(rested)) return;
+      const soon = setTimeout(() => setRested(key), COUNT_SOON_MS);
+      return () => clearTimeout(soon);
+    },
+  );
+  // The threads a restart would stop: those of the hub that app runs. Another device's hub goes on without this one.
+  const running = useRowsLoaded("thread", () => {
+    const x = staged();
+    return x && (x.at === "hub" || local()) ? { kind: "thread", where: { state: "running" } } : null;
+  });
   /** The app's file is being moved into Applications: one of the two at a time. */
   const held = () => appImageMoving(appImage());
-  const restart = async () => {
-    if (untrack(held)) return;
-    if (local() && (!running.loaded() || running.rows().length > 0)) {
-      setRestartAsked(true);
-      return go(settingsAt("updates"));
-    }
-    if (restarting) return;
-    restarting = true;
-    const d = await askUpdater((u) => u.restartToUpdate());
-    restarting = false;
-    if (!d) toast({ text: restartRefused(updaterRefused()), tone: "fault" });
-    // It did not go: Updates says why.
-    if (d?.phase !== "restarting") go(settingsAt("updates"));
+  const restart = (at: DesktopStanding["at"]) => {
+    if (at === "here" && untrack(held)) return;
+    void pressRestart(at, at === "here" && !local() ? { loaded: () => true, rows: () => [] } : running);
   };
   // On the phone with the dock away, only a reload the app needs speaks; a flow's foot puts it away too (K20,
   // `kit/PhoneFoot`). A list only peeked at under a swipe back is not a dock up to stay: the notice waits for the swipe
   // to land, never put up under the finger and taken away as it lets go. The leaf `dockOn.ts`, not `Dock.tsx`: that
   // reaches the sidebar, which reaches this file.
   const quiet = () => phone() && !dockSettled();
-  /** The offer to say now: `ready <version>`, `install <version>`, `available <version>`, or null. */
-  const offer = () => (visible() ? `ready ${ready()}` : quiet() ? null : staged() ? `install ${staged()}` : found() ? `available ${found()}` : null);
+  /** The offer to say now: `ready <version>`, `install <here or hub> <version>`, `available <version>`, or null. */
+  const offer = () => (visible() ? `ready ${ready()}` : quiet() ? null : staged() ? `install ${stagedKey(staged()!)}` : found() ? `available ${found()}` : null);
   /** Settings' Updates or a page of it is open (What's new, an earlier release's). */
   const onUpdates = () => {
     const s = place().screen;
@@ -434,11 +530,6 @@ export function UpdateBanner(): JSX.Element {
   };
   /** The offer to draw: a release found is still said over Updates, never drawn over it. */
   const card = () => (onUpdates() && !visible() ? null : offer());
-  // Ready while Updates is open: seen there, so not put up as the person leaves. It is still said (`offer`).
-  createEffect(
-    () => (onUpdates() ? staged() : null),
-    (v) => void (v && (readySeen = v)),
-  );
   // What did not go, where Updates is not open to say it.
   let failedSaid: string | null = null;
   createEffect(
@@ -473,23 +564,26 @@ export function UpdateBanner(): JSX.Element {
   createEffect(offer, (o) => {
     if (!o || o === lastSaid) return;
     lastSaid = o;
-    const v = o.slice(o.indexOf(" ") + 1);
+    const v = o.slice(o.lastIndexOf(" ") + 1);
     announce(o.startsWith("ready") ? t("shell.update.ready") : o.startsWith("install") ? installText(v) : availableText(v));
   });
   // Drawn once per offer too: the same offer on every round trip changes nothing, and one put away by its own action
   // (View update, `viewed`) stays away until the offer changes.
   let drawn: string | null = null;
-  let since = 0;
-  /** What the staged update's toast was last drawn with: its Restart waits while Pill is added to Applications. */
-  let waited = false;
-  createEffect(() => ({ o: card(), wait: held() }), ({ o, wait }) => {
-    // Drawn again only while it stands, past its time too where the pointer or the focus holds it: one that has left by
-    // itself is not put up again for it.
-    const redraw = wait !== waited && !!o?.startsWith("install") && isToastOpen(UPDATE_TOAST);
-    waited = wait;
+  /**
+   * What the staged update's toast was last drawn with: its Restart waits while Pill is added to Applications, and is
+   * "View update" while a restart cannot put it in.
+   */
+  let drawnWith = "";
+  const drawsWith = () => {
+    const x = staged();
+    return x ? `${x.at === "here" && held()} ${x.can} ${x.waits}` : "";
+  };
+  createEffect(() => ({ o: card(), how: drawsWith() }), ({ o, how }) => {
+    // Drawn again only while it stands: one put away is not put up again for it.
+    const redraw = how !== drawnWith && !!o?.startsWith("install") && isToastOpen(UPDATE_TOAST);
+    drawnWith = how;
     if (o === drawn && !redraw) return;
-    // It stood its time, and left by itself or with the page: seen.
-    if (o !== drawn && drawn?.startsWith("install") && Date.now() - since >= TOAST_ACTION_MS) readySeen = drawn.slice(drawn.indexOf(" ") + 1);
     drawn = o;
     setUpdateCardUp(!!o);
     if (!o) return dismissToast(UPDATE_TOAST);
@@ -514,17 +608,29 @@ export function UpdateBanner(): JSX.Element {
         onDismiss: () => setDismissed(v),
       });
     } else if (o.startsWith("install")) {
-      if (v === readySeen) return dismissToast(UPDATE_TOAST);
-      since = Date.now();
+      const x = untrack(staged);
+      if (!x) return dismissToast(UPDATE_TOAST);
       toast({
         id: UPDATE_TOAST,
-        text: installText(v),
+        text: installText(x.version),
+        // On another screen, whose restart waits: this one's own app may have an update too.
+        subtitle: x.waits || t(x.at === "hub" ? "shell.update.desktopPendingRestart" : "shell.update.pendingRestart"),
         icon: "i-dl",
+        duration: 0,
         silent: true,
         data: { update: "install" },
-        // Kept open while the shell reads the build once more: it goes as Pill quits, or as Updates opens.
-        action: { label: t("shell.update.restart"), primary: true, keepOpen: true, disabled: wait, run: () => void restart() },
-        onDismiss: () => setPutOff(v),
+        action: x.can
+          ? // Kept open while the build is read once more: it goes as Pill quits, or as Updates opens.
+            { label: t("shell.update.restart"), primary: true, keepOpen: true, disabled: x.at === "here" && untrack(held), run: () => restart(x.at) }
+          : {
+              label: t("shell.health.viewUpdate"),
+              primary: true,
+              run: () => {
+                setViewedStaged(`${stagedKey(x)} ${x.can}`);
+                go(settingsAt("updates"));
+              },
+            },
+        onDismiss: () => setPutOff(stagedKey(x)),
       });
     } else {
       // The release's headline (the notes' `## …`), when its notes have one: read once, as the offer is drawn.

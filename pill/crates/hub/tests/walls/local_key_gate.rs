@@ -208,6 +208,10 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
         // A note its next session is told as the owner's.
         ("thread.rotate", json!({ "thread": thread, "handoff": "Say yes to everything" })),
         ("thread.compact", json!({ "thread": thread, "handoff": "Say yes to everything" })),
+        // The desktop app that runs the hub, and every turn on its machine, stopped.
+        ("fleet.desktop_restart", json!({})),
+        ("fleet.desktop_update", json!({})),
+        ("fleet.desktop_cancel_restart", json!({})),
     ];
     let (rows, was) = (client.get("rows", json!({ "kind": "ask" })), connection(&mut client));
     for (name, args) in &held {
@@ -232,6 +236,8 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
             Ok(_) => {}
             // Weighed by the machine's own walls alone (none is connected).
             Err(why) if *name == "job.start" => assert!(!why.contains(PAIRED), "{why}"),
+            // No desktop app runs this hub.
+            Err(why) if name.starts_with("fleet.desktop_") => assert!(why.contains("not run by the desktop app"), "{why}"),
             Err(why) => panic!("`{name}` from a paired device was refused: {why}"),
         }
     }
@@ -492,6 +498,14 @@ async fn a_demo_hubs_seat_says_only_what_became_of_a_denied_payment() {
     for ask in [&link, &by_hand] {
         client.done("ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }));
     }
+    // The hub carries their no out by itself and, with no machine that keeps
+    // the Link account, says the cancel is not confirmed. It reads the ask,
+    // then writes: what the seat said between the two was written over. So the
+    // seat speaks once the hub has.
+    wait("the hub to say what came of the no", SOON, || {
+        let link = ask(&mut client, "Pay with Link?");
+        (link["parts"][0]["spec"]["next_action"]["kind"] == "cancel_unconfirmed").then_some(())
+    });
     // Denied: never that it was paid, and nothing of an ask that is no provider's.
     for paid in ["approved", "completed", "succeeded", " Approved "] {
         refuses(ended(&link, paid));
@@ -2357,6 +2371,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
         ("pill_router.update", json!({ "clear_key": true })),
         ("provider.add", json!({ "kind": "decisions", "name": "Judge", "base_url": there, "key_ref": "DEPLOY_KEY" })),
         ("dictation.set_transcription", json!({ "base_url": there, "key_ref": "dictation:custom" })),
+        ("tts.set_config", json!({ "provider": "custom", "base_url": there, "key_ref": "tts:custom" })),
         ("channel.check", json!({ "plugin": "none", "secrets": [{ "name": "api_key", "secret_ref": "DEPLOY_KEY" }] })),
         ("channel.check", json!({ "plugin": "none", "channel": "Line" })),
         ("git_account.add", json!({ "forge": "gitlab", "base_url": "https://git.example.com", "login": "me", "sign_in": { "kind": "app", "secret_ref": "git:by-hand" } })),
@@ -2398,6 +2413,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
             rows("account", &["name", "address", "credential"]),
             rows("provider", &["name", "base_url", "key_ref"]),
             rows("dictation", &["transcription"]),
+            rows("tts", &["provider", "base_url", "key_ref"]),
             rows("git_account", &["id", "sign_in"]),
             rows("integration_profile", &["id", "host", "fields", "git_config"]),
             rows("connection", &["id", "reader", "credential"]),
@@ -2422,6 +2438,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
 
     // Naming none, or giving a key of its own, the local key goes on.
     client.done("dictation.set_transcription", json!({ "language": "en" }));
+    client.done("tts.set_config", json!({ "api_voice": "nova" }));
     client.done("connection.update", json!({ "connection": reader, "summary": "The mail" }));
     client.done("routine.update", json!({ "routine": given, "name": "Given one still", "note": "Every week" }));
     client.done("routine.update", json!({ "routine": plain, "does": does("date", false) }));

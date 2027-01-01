@@ -14,7 +14,8 @@
 // In the desktop app its own update is a section here too, taken without leaving the page: found, downloaded, checked,
 // and put in as Pill restarts (`shell/desktopUpdater.ts`). Where the app updates its hub (`desktop_managed`), that is
 // the hub's update as well: no rollout is offered for it, only for the machines behind it; and a browser or a phone on
-// that hub says where it is updated from.
+// that hub says how the app's update stands, as the hub hears it from the app, with a restart into it for the owner
+// (`shell/desktopStanding.ts`); from a hub that says nothing of it, only where it is updated from.
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -28,7 +29,10 @@ import { HUB_WAVE, QUIET_MS, elapsed, lastHeard, percent, rolloutShare, size, ro
 import type { Step } from "../fleet/progress";
 import { hubUpdating } from "../shell/Updating";
 import { hubFeed } from "../shell/WhatsNew";
-import { askUpdater, cancelDesktopUpdate, desktopUpdate, followUpdater, restartAsked, setRestartAsked, takeDesktopUpdate, updaterRefused } from "../shell/Update";
+import { restartSeconds, restartingWords } from "../shell/DesktopCountdown";
+import { askUpdater, cancelDesktopRestart, cancelDesktopUpdate, desktopStanding, desktopUpdate, followUpdater, mayRestart, maySteer, restartAsked, restartDesktop, setRestartAsked, takeDesktopUpdate, updateDesktopThere, updaterRefused } from "../shell/Update";
+import { inHand, pendingRestart, readStanding, restartWaits, standingLine, standingOf } from "../shell/desktopStanding";
+import type { DesktopStanding } from "../shell/desktopStanding";
 import { appImage } from "../shell/appImage";
 import { appImageMoving } from "../shell/desktopAppImage";
 import { APPLICATIONS } from "./find";
@@ -57,6 +61,7 @@ import { LActs, LEmpty, LLink, LPage, LRow, LRows, LSection, LTable } from "./De
 import type { AreaDef, AreaProps } from "./areaPage";
 import { notFound } from "./shared";
 import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/shell";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { said } from "./findWords";
@@ -79,7 +84,7 @@ export const AUTO_UPDATES: Array<{ value: AutoUpdate; name: string }> = [
 ];
 /** A mode's second line, under the choice. */
 export const autoLine = (a: AutoUpdate, app = false): string =>
-  app && a !== "off" ? t("settings.updates.downloadAutomaticallyInstallQuit") : a === "all" ? t("settings.updates.installEveryReleaseTrackAutomatically") : a === "non_interrupting" ? t("settings.updates.installUpdatesDontInterruptRunning") : t("settings.updates.checkAutomaticallyStartUpdatesManually");
+  app && a !== "off" ? t(a === "all" ? "settings.updates.downloadAutomaticallyRestart" : "settings.updates.downloadAutomaticallyRestartIdle") : a === "all" ? t("settings.updates.installEveryReleaseTrackAutomatically") : a === "non_interrupting" ? t("settings.updates.installUpdatesDontInterruptRunning") : t("settings.updates.checkAutomaticallyStartUpdatesManually");
 
 /** How a release found reaches the member: "In-app", "In-app · Push", "Push" or "Off". */
 export function updatesSaid(p: Prefs): string {
@@ -178,6 +183,8 @@ export function updatesLine(ws: Row | undefined): string {
   const f = updateFields(ws);
   const r = f.rollout;
   if (live(r)) return headline(r!);
+  const own = standingLine(desktopStanding(ws));
+  if (own) return own;
   if (f.available) return offerName(f.available);
   return plainVersion(f.hubVersion);
 }
@@ -289,7 +296,7 @@ function NotePart(props: { block: NoteBlock }): JSX.Element {
 /** Whether the hub says anything about versions: a hub from before fleet updates shows none. */
 export const hasUpdates = (ws: Row | undefined): boolean => {
   const f = updateFields(ws);
-  return !!f.hubVersion || !!f.available || !!f.rollout;
+  return !!f.hubVersion || !!f.available || !!f.rollout || !!standingLine(desktopStanding(ws));
 };
 
 // ------------------------------------------------------------------ words the pages say, worked out with no page
@@ -301,6 +308,8 @@ export function updatesAreaLine(ws: Row | undefined, checkCode?: string | null):
   if (r && r.state === "halted") return t("settings.updates.updateStopped2");
   if (r && r.state === "paused") return t("settings.updates.updatePaused2");
   if (r && r.state === "rolling") return headline(r);
+  const own = standingLine(desktopStanding(ws));
+  if (own) return own;
   if (f.available) return offerName(f.available);
   return checkCode ? t("settings.updates.couldntCheck") : t("settings.updates.upDate");
 }
@@ -498,8 +507,8 @@ const [hubManaged, setHubManaged] = createSignal<boolean | null>(null, { ownedWr
 /** The area's line on the list, as `says` gives it: "Couldn't check" once the last look failed. */
 export const updatesSays = (ws: Row | undefined): string => updatesAreaLine(ws, lastLookFailed() ? "failed" : null);
 
-/** The area's row on the list of Settings: "Update stopped" is counted, as what waits on the member. */
-export const updatesWaits = (ws: Row | undefined): number => (updateFields(ws).rollout?.state === "halted" ? 1 : 0);
+/** The area's row on the list of Settings: "Update stopped" and an update that waits for a restart are counted, as what waits on the member. */
+export const updatesWaits = (ws: Row | undefined): number => (updateFields(ws).rollout?.state === "halted" || pendingRestart(desktopStanding(ws)) ? 1 : 0);
 
 /** The Nodes table shows: while a rollout has machines in it, and while nodes alone are offered an update (behind the hub). */
 export const showNodes = (r: FleetRollout | null | undefined, a: UpdateAvailable | null | undefined): boolean => showMachines(r) || a?.updates_hub === false;
@@ -600,6 +609,8 @@ export const updatesArea: AreaDef = {
   index: updatesIndex,
   says: () => updatesSays(workspaceRow()),
   waits: () => updatesWaits(workspaceRow()),
+  // An update that waits for its restart is nothing gone wrong: a rollout that stopped is.
+  calm: () => updateFields(workspaceRow()).rollout?.state !== "halted",
   wide: (path) => updatesWide(path, workspaceRow()),
 };
 
@@ -1000,7 +1011,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   );
   const advancedId = uid("upv");
 
-  const [asking, setAsking] = createSignal<"" | "start" | "cancel" | "machines" | "restart">("", { ownedWrite: true });
+  const [asking, setAsking] = createSignal<"" | "start" | "cancel" | "machines" | "restart" | "restart-hub" | "update-hub">("", { ownedWrite: true });
   // The hub goes with it, unless the hub runs a newer release already and the nodes alone catch up (`updates_hub`).
   const start = async () => {
     const v = available();
@@ -1076,7 +1087,62 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const behind = () => machinesBehind(st()?.nodes, available()?.version ?? "");
   const fleetOffer = createMemo(() => fleetOfferOf(available(), managed(), behind()));
   /** The hub updates from the desktop app, and this is not it: a browser, a phone, another computer's Pill. */
-  const elsewhere = () => (managed() && !ownHub() && available()?.updates_hub !== false ? available() : null);
+  const elsewhere = () => (managed() && !ownHub() && !theirs() && available()?.updates_hub !== false ? available() : null);
+  /**
+   * That app's own update, as the hub hears it: one it can take, once it has it in hand, or why it did not go. The row says how it
+   * stands; how far a download has come is the last read's, which moves no row.
+   */
+  const theirs = createMemo((): DesktopStanding | null => {
+    const s = desktopStanding(m.workspace());
+    const takes = s?.state.phase === "available" && s.state.install_mode === "self_update";
+    if (s?.at !== "hub" || !(s.state.phase === "error" || takes || inHand(s))) return null;
+    const now = readStanding(st()?.desktop_update);
+    return now && now.state.phase === s.state.phase && sameRelease(now.state.version, s.state.version) ? { ...s, state: { ...s.state, bytes_done: now.state.bytes_done, bytes_total: now.state.bytes_total } } : s;
+  });
+  createEffect(
+    () => onScreen() && pageShown() && theirs()?.state.phase === "downloading",
+    (on) => {
+      if (!on) return;
+      const every = setInterval(() => void fetchNow(), POLL_ROLLING_MS);
+      return () => clearInterval(every);
+    },
+  );
+  const [theirsBusy, setTheirsBusy] = createSignal(false, { ownedWrite: true });
+  const restartTheirs = async () => {
+    if (theirsBusy()) return;
+    setTheirsBusy(true);
+    try {
+      // Gone ahead, it stays busy: the hub goes next, and what is drawn over the page says so.
+      if (await restartDesktop("hub")) await new Promise((done) => setTimeout(done, RESTART_GOES_MS));
+    } finally {
+      setTheirsBusy(false);
+      setAsking("");
+    }
+  };
+  const updateTheirs = async () => {
+    if (theirsBusy()) return;
+    setTheirsBusy(true);
+    try {
+      await updateDesktopThere();
+    } finally {
+      setTheirsBusy(false);
+      setAsking("");
+    }
+  };
+  /** Calls off the restart that comes by itself, from its section here: there whatever was put away of its window and toast. */
+  const [callingOff, setCallingOff] = createSignal(false, { ownedWrite: true });
+  const callOff = async (s: DesktopStanding | null) => {
+    if (callingOff() || !s) return;
+    setCallingOff(true);
+    try {
+      await cancelDesktopRestart(s);
+    } finally {
+      setCallingOff(false);
+    }
+  };
+  /** Asks first while threads run, as its restart does: it comes by itself once the update is ready. */
+  const askUpdateTheirs = () => (!threads.loaded() || runningThreads().length > 0 ? (setWhy(""), setAsking("update-hub")) : void updateTheirs());
+  const askTheirs = () => (!threads.loaded() || runningThreads().length > 0 ? (setWhy(""), setAsking("restart-hub")) : void restartTheirs());
   // A release the hub found and the shell has not: the shell looks for it too, once each.
   let lookedFor = "";
   createEffect(
@@ -1143,11 +1209,11 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const askRestart = () => (ownHub() && (!threads.loaded() || runningThreads().length > 0) ? (setWhy(""), setAsking("restart")) : void restartOwn());
   // "Restart" on the toast, while threads run: asked here.
   createEffect(
-    () => restartAsked() && own()?.phase === "ready",
+    () => (restartAsked() === "hub" ? pendingRestart(theirs()) && "restart-hub" : restartAsked() === "here" && own()?.phase === "ready" && "restart"),
     (ask) => {
       if (!ask) return;
       setRestartAsked(false);
-      setAsking("restart");
+      setAsking(ask);
     },
   );
   onCleanup(() => setRestartAsked(false));
@@ -1217,7 +1283,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       if (shown ? askedFailed() : ownLookFailed(d) || (d.checked_at === null && checkFailed())) return t("settings.updates.couldntCheckUpdates");
       return shown ? "" : t("settings.updates.upDate");
     }
-    if (available() || live(rollout())) return askedFailed() ? t("settings.updates.couldntCheckUpdates") : "";
+    if (available() || theirs() || live(rollout())) return askedFailed() ? t("settings.updates.couldntCheckUpdates") : "";
     return checkFailed() ? t("settings.updates.couldntCheckUpdates") : t("settings.updates.upDate");
   };
   // One button that pauses or resumes, so focus stays on it as the update turns.
@@ -1363,16 +1429,23 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               beside={!!fleetOffer()}
               interrupts={ownHub() ? runningThreads().length : 0}
               released={d().published_at ? released({ published_at: d().published_at! }) : ""}
-              busy={ownBusy() || adding()}
+              busy={ownBusy() || adding() || callingOff()}
               onTake={() => void takeOwn()}
               onCancel={() => void steerOwn(cancelDesktopUpdate, () => t("settings.updates.notCancelled"))}
               onRestart={askRestart}
+              onCancelRestart={() => void callOff(standingOf(desktopUpdate(), true, null))}
               onAddToApplications={() => (props.go("general", []), reveal(APPLICATIONS, ".us-page"))}
             />
           )}
         </Show>
 
-        {/* The hub updates from the desktop app, and this is a browser, a phone or another computer: where, never a button that cannot. */}
+        {/* The hub updates from the desktop app, and this is a browser, a phone or another computer: how it stands there, and
+            the owner's restart into it. */}
+        <Show when={theirs()}>
+          {(s) => <RemoteDesktopUpdate standing={s()} may={mayRestart(s(), me() as Row | null | undefined)} owner={maySteer(s(), me() as Row | null | undefined)} interrupts={runningThreads().length} busy={theirsBusy() || callingOff()} onUpdate={askUpdateTheirs} onRestart={askTheirs} onCancelRestart={() => void callOff(s())} />}
+        </Show>
+
+        {/* From a hub that says nothing of it, or one only available: where, never a button that cannot. */}
         <Show when={elsewhere()}>
           {(a) => (
             <LSection name={offerName(a())} class="upa upv" data={{ "data-from-desktop": "" }}>
@@ -1394,7 +1467,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               action={{
                 label: managed() ? t("settings.updates.updateMachines2") : t("settings.updates.update3"),
                 // At most one main action on a page: the desktop app's own comes first.
-                primary: !own() || underWay(own()),
+                primary: (!own() || underWay(own())) && (!theirs() || underWay(theirs()!.state)),
                 onPress: () => (managed() ? updateMachines(a()) : update(a())),
                 disabled: busy() || live(rollout()),
               }}
@@ -1517,7 +1590,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                 <LRows>
                   <LChoice
                     find={SCHEDULE} name={said(SCHEDULE)}
-                    line={managed() && !autoOff() ? t("settings.updates.machinesOnly") : scheduleLine(schedule(), autoOff(), defaults()?.timezone?.in_use)}
+                    line={scheduleLine(schedule(), autoOff(), defaults()?.timezone?.in_use)}
                     value={schedule().timing}
                     options={SCHEDULES}
                     disabled={autoOff()}
@@ -1567,6 +1640,26 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         onCancel={() => setAsking("")}
       />
       <Confirm
+        open={asking() === "restart-hub"}
+        title={t("settings.updates.restartUpdate")}
+        lead={t("settings.updates.desktopReopens", { plainVersion: plainVersion(theirs()?.state.version) })}
+        ok={t("settings.updates.restart")}
+        stops={stopsNow()}
+        busy={theirsBusy()}
+        onOk={() => void restartTheirs()}
+        onCancel={() => setAsking("")}
+      />
+      <Confirm
+        open={asking() === "update-hub"}
+        title={t("settings.updates.updateToAsk", { plainVersion: plainVersion(theirs()?.state.version) })}
+        lead={t("settings.updates.restartsThere")}
+        ok={t("settings.updates.update3")}
+        stops={stopsNow()}
+        busy={theirsBusy()}
+        onOk={() => void updateTheirs()}
+        onCancel={() => setAsking("")}
+      />
+      <Confirm
         open={asking() === "cancel"}
         title={t("settings.updates.cancelUpdate", { plainVersion: plainVersion(rollout()?.target_version) })}
         lead={t("settings.updates.machinesUpdatedStayUpdatedRest")}
@@ -1583,8 +1676,137 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   );
 }
 
-/** How long after Update is pressed the Cancel in its place takes no press. */
+/** How long after a button is pressed the one that then stands in its place (Update's Cancel, Cancel's Restart) takes no press. */
 const CANCEL_AFTER_MS = 600;
+/** How long a restart that goes ahead is given to take the hub with it, before its button can be pressed again. */
+const RESTART_GOES_MS = 10_000;
+
+/** How far an update that moves has come: its word, the bytes of a download, and the bar (one that sweeps while no share is known). */
+function UpdateBar(props: { update: UpdaterState; label: string }): JSX.Element {
+  const bar = () => updaterBar(props.update);
+  return (
+    <div class="upg" data-progress data-state="rolling">
+      <div class="upg-h">
+        <span class="upg-n">{props.label}</span>
+        <Show when={props.update.phase === "downloading"}>
+          <span class="upg-p num">
+            <span data-bytes>{bytesWords(props.update)}</span>
+            <Show when={bar().pct !== null}>
+              <span data-pct>{`${bar().pct}%`}</span>
+            </Show>
+          </span>
+        </Show>
+      </div>
+      <span
+        class={bar().pct === null ? "pfm ind" : "pfm"}
+        role="progressbar"
+        aria-label={`${bar().label} ${plainVersion(props.update.version)}`}
+        aria-valuemin={bar().pct === null ? undefined : "0"}
+        aria-valuemax={bar().pct === null ? undefined : "100"}
+        aria-valuenow={bar().pct === null ? undefined : String(bar().pct)}
+      >
+        <span style={bar().pct === null ? undefined : { width: `${bar().pct}%` }} />
+      </span>
+    </div>
+  );
+}
+
+/** That it waits for its restart; and, while that comes by itself, in how long. */
+function PendingRestart(props: { at: DesktopStanding["at"] }): JSX.Element {
+  const s = () => restartSeconds(props.at);
+  return <span class="num" data-pending>{s() === null ? t("shell.update.pendingRestart") : restartingWords(s()!)}</span>;
+}
+
+/**
+ * The Cancel that stands in the button's place while the restart of the app at `at` comes by itself. Called off, the
+ * button is Restart to update again, under the same pointer: the second click of a double click never restarts
+ * (`unless`).
+ */
+function countdownCancel(at: DesktopStanding["at"], callOff: () => void) {
+  let pressed = -Infinity;
+  return {
+    runs: () => restartSeconds(at) !== null,
+    cancel: () => ((pressed = performance.now()), callOff()),
+    unless: (restart: () => void) => () => void (performance.now() - pressed > CANCEL_AFTER_MS && restart()),
+  };
+}
+
+/** The threads it would stop, while any run. */
+function Interrupts(props: { n: number }): JSX.Element {
+  return (
+    <Show when={props.n}>
+      <LRow find="Interrupts" name={t("settings.updates.interrupts")} value={<span data-interrupts>{t(props.n === 1 ? "settings.updates.runningThreads2.one" : "settings.updates.runningThreads2.many", { n: props.n })}</span>} />
+    </Show>
+  );
+}
+
+/**
+ * The update of the desktop app that runs this hub, on any other screen of the hub: how it stands, and the owner's
+ * Update, which that computer takes from there to its restart by itself, or his restart into one that is ready.
+ */
+function RemoteDesktopUpdate(props: { standing: DesktopStanding; may: boolean; owner: boolean; interrupts: number; busy: boolean; onUpdate: () => void; onRestart: () => void; onCancelRestart: () => void }): JSX.Element {
+  const countdown = countdownCancel("hub", () => props.onCancelRestart());
+  const d = () => props.standing.state;
+  const offered = () => d().phase === "available";
+  const ready = () => d().phase === "ready";
+  const waits = () => restartWaits(props.standing);
+  const notes = createMemo((): NoteBlock[] => (ready() ? offeredNotes(d().notes ?? undefined) : []));
+  const byHand = () => d().install_mode !== "self_update";
+  // Kept in its place while this version settles or the app is moved, not to be pressed: it can be in a moment.
+  const action = () => {
+    if (!props.owner) return undefined;
+    if (offered()) return { label: t("settings.updates.update3"), primary: true, onPress: props.onUpdate, disabled: props.busy };
+    if (!ready() || byHand()) return undefined;
+    if (countdown.runs()) return { label: t("settingsInline.form.cancel"), onPress: countdown.cancel, disabled: props.busy };
+    return { label: t("settings.updates.restartUpdate2"), primary: true, onPress: countdown.unless(props.onRestart), disabled: !props.may || props.busy };
+  };
+  return (
+    <LSection find={updaterTitle(d())} name={updaterTitle(d())} class={underWay(d()) ? "upa upu upd" : "upa upd"} data={{ "data-desktop-remote": d().phase }} action={action()}>
+      <Show when={underWay(d())}>
+        <UpdateBar update={d()} label={updaterBar(d()).label} />
+      </Show>
+      <Show when={offered()}>
+        <LRows>
+          <LRow find="Installs on" name={t("settings.updates.installsOn")} value={<span data-scope="desktop">{t("settings.updates.desktopApp")}</span>} />
+          <Show when={d().bytes_total}>
+            <LRow find="Size" name={t("settings.updates.size")} value={<span class="num">{size(d().bytes_total!)}</span>} />
+          </Show>
+          <LRow find="Restart" name={t("settings.updates.restartHeld")} value={t("settings.updates.afterDownload")} />
+          <Interrupts n={props.interrupts} />
+        </LRows>
+      </Show>
+      <Show when={ready()}>
+        <LRows>
+          <LRow find="Status" name={t("settingsInline.updates.status")} value={<PendingRestart at="hub" />} />
+          <Show when={waits()}>
+            <LRow find="Restart" name={t("settings.updates.restartHeld")} value={<span data-waits>{waits()}</span>} />
+          </Show>
+          <Show when={!byHand()}>
+            <LRow find="On desktop quit" name={t("settings.updates.desktopQuit")} value={t("settings.updates.installsAutomatically")} />
+          </Show>
+          <Interrupts n={props.interrupts} />
+        </LRows>
+        <Show when={notes().length}>
+          <details class="pfn-g upd-n" data-notes>
+            <summary>
+              <span class="pfn-gt">{t("settings.updates.releaseNotes")}</span>
+              <Ic i="i-chev" class="ic s pfn-cv" />
+            </summary>
+            <div class="pfn-gb">
+              <Notes blocks={notes()} />
+            </div>
+          </details>
+        </Show>
+      </Show>
+      <Show when={d().phase === "error"}>
+        <LRows>
+          <LRow find="Reason" name={t("settingsInline.updates.reason")} value={<span role="alert">{faultWords(d().error_code)}</span>} fault />
+          <LLink find="Download manually" name={t("settings.updates.downloadManually")} href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
+        </LRows>
+      </Show>
+    </LSection>
+  );
+}
 
 /**
  * The desktop app's own update, one section from the offer to the restart. In the app whose hub this is it is named for
@@ -1592,7 +1814,8 @@ const CANCEL_AFTER_MS = 600;
  * beside that hub's own update, so it is named "Desktop app" and says what runs and what is newer in rows. Its one button
  * stays where it is from Update to Cancel to Restart.
  */
-function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: boolean; interrupts: number; released: string; busy: boolean; onTake: () => void; onCancel: () => void; onRestart: () => void; onAddToApplications: () => void }): JSX.Element {
+function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: boolean; interrupts: number; released: string; busy: boolean; onTake: () => void; onCancel: () => void; onRestart: () => void; onCancelRestart: () => void; onAddToApplications: () => void }): JSX.Element {
+  const countdown = countdownCancel("here", () => props.onCancelRestart());
   const d = () => props.update;
   const moving = () => underWay(d());
   /** The app cannot replace itself where it is installed: where a build is had, and what is done with it. */
@@ -1609,7 +1832,8 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
   const action = () => {
     if (none() || byHand() || d().phase === "restarting") return undefined;
     if (moving()) return { label: t("settingsInline.form.cancel"), onPress: stop, disabled: false };
-    if (d().phase === "ready") return { label: t("settings.updates.restartUpdate2"), primary: true, onPress: props.onRestart, disabled: props.busy };
+    if (d().phase === "ready" && countdown.runs()) return { label: t("settingsInline.form.cancel"), onPress: () => void (performance.now() - taken > CANCEL_AFTER_MS && countdown.cancel()), disabled: props.busy };
+    if (d().phase === "ready") return { label: t("settings.updates.restartUpdate2"), primary: true, onPress: countdown.unless(props.onRestart), disabled: props.busy };
     if (d().phase === "error") return { label: t("settings.updates.retry"), primary: true, onPress: take, disabled: props.busy };
     // Beside another hub's own Update, it says whose it is.
     return { label: t("settings.updates.update3"), name: props.ownHub ? undefined : t("settings.updates.updateDesktopApp"), primary: true, onPress: take, disabled: props.busy };
@@ -1621,29 +1845,7 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
   return (
     <LSection find={props.ownHub ? (byHand() ? `${version()} available` : updaterTitle(d())) : "Desktop app"} name={props.ownHub ? (byHand() ? t("settings.updates.available3", { version: version() }) : updaterTitle(d())) : t("settings.updates.desktopApp")} class={moving() ? "upa upu upd" : "upa upd"} data={{ "data-desktop": d().phase }} action={action()}>
       <Show when={moving()}>
-        <div class="upg" data-progress data-state="rolling">
-          <div class="upg-h">
-            <span class="upg-n">{label()}</span>
-            <Show when={d().phase === "downloading"}>
-              <span class="upg-p num">
-                <span data-bytes>{bytesWords(d())}</span>
-                <Show when={bar().pct !== null}>
-                  <span data-pct>{`${bar().pct}%`}</span>
-                </Show>
-              </span>
-            </Show>
-          </div>
-          <span
-            class={bar().pct === null ? "pfm ind" : "pfm"}
-            role="progressbar"
-            aria-label={`${bar().label} ${version()}`}
-            aria-valuemin={bar().pct === null ? undefined : "0"}
-            aria-valuemax={bar().pct === null ? undefined : "100"}
-            aria-valuenow={bar().pct === null ? undefined : String(bar().pct)}
-          >
-            <span style={bar().pct === null ? undefined : { width: `${bar().pct}%` }} />
-          </span>
-        </div>
+        <UpdateBar update={d()} label={label()} />
       </Show>
       <Show when={!moving()}>
         <LRows>
@@ -1653,10 +1855,9 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
           </Show>
           <Switch>
             <Match when={d().phase === "ready"}>
+              <LRow find="Status" name={t("settingsInline.updates.status")} value={<PendingRestart at="here" />} />
               <LRow find="On quit" name={t("settings.updates.quit")} value={t("settings.updates.installsAutomatically")} />
-              <Show when={props.interrupts}>
-                <LRow find="Interrupts" name={t("settings.updates.interrupts")} value={<span data-interrupts>{t(props.interrupts === 1 ? "settings.updates.runningThreads2.one" : "settings.updates.runningThreads2.many", { n: props.interrupts })}</span>} />
-              </Show>
+              <Interrupts n={props.interrupts} />
             </Match>
             <Match when={d().phase === "error" && !byHand()}>
               <LRow find="Reason" name={t("settingsInline.updates.reason")} value={<span role="alert">{faultWords(d().error_code)}</span>} fault />

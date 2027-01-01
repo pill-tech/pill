@@ -14,11 +14,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  BUILTIN_STEPS,
   BoardState,
   DryBoard,
   FileState,
   HOSTED_WORKFLOWS,
   HubBoard,
+  MAX_STEP_INCIDENTS,
   MemoryState,
   STATE_KEYS,
   UsageError,
@@ -1797,6 +1799,45 @@ test("CI parity: pill-node's vault_fill tests in a real Chrome", () => {
   const [, job] = /^  rust-node:\n((?:(?: {4}.*)?\n)+)/m.exec(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
   assert.ok(job.includes(`working-directory: ${step.cwd}\n`));
   assert.ok(job.includes(`run: ${command}\n`), command);
+});
+
+test("vault-fill-chrome.sh runs every ignored vault_fill test, in CHROME, else PILL_CHROME_BIN", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "vault-fill-chrome-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A cargo that says what it was given, and that `ran` tests passed.
+  writeFileSync(join(dir, "cargo"), '#!/bin/sh\necho "chrome=$CHROME args=$*"\necho "test result: ok. $RAN passed; 0 failed"\n');
+  chmodSync(join(dir, "cargo"), 0o755);
+  const run = (env, ran = 1) => spawnSync("bash", [join(dirname(SCRIPT), "ci/vault-fill-chrome.sh")], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, RAN: String(ran), ...env } });
+  const both = run({ CHROME: "/a/chrome", PILL_CHROME_BIN: "/b/chrome" });
+  assert.equal(both.status, 0, both.stderr);
+  assert.match(both.stdout, /^chrome=\/a\/chrome args=test --locked --lib vault_fill:: -- --ignored /m);
+  assert.match(run({ PILL_CHROME_BIN: "/b/chrome" }).stdout, /^chrome=\/b\/chrome /m);
+  assert.match(run({ CHROME: "", PILL_CHROME_BIN: "/b/chrome" }).stdout, /^chrome=\/b\/chrome /m);
+  assert.equal(run({ CHROME: "/a/chrome" }, 0).status, 1, "no test ran");
+});
+
+test("every built-in step can have an incident open at once, inside the hub's 32 labels a post", () => {
+  assert.ok(BUILTIN_STEPS.filter((s) => s !== "verify-cmd").length <= MAX_STEP_INCIDENTS, "a new step wants room: raise MAX_STEP_INCIDENTS");
+  const lockLabels = 6; // kind, lock, holder, run, claimed_at, head
+  assert.ok(lockLabels + STATE_KEYS.length + MAX_STEP_INCIDENTS <= 32);
+});
+
+test("CI parity: the stamped hub's User-Agent test, last of rust-pill, by the name ci.yml and the test file give it", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const file = "pill/crates/hub/tests/fleet/outbound_user_agent.rs";
+  const tree = ["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs"];
+  const name = "rust: stamped hub's User-Agent";
+  const steps = fullSuite(has([...tree, file]));
+  assert.equal(steps.at(-1).name, name, "after every step that wants pill-hub unstamped");
+  assert.equal(steps.at(-1).cwd, "pill");
+  assert.equal(slugOf(name), "rust-stamped-hub-s-user-agent", "built-in: plain slug");
+  assert.ok(!fullSuite(has(tree)).some((s) => s.name === name), "a commit from before the test has no such step");
+  assert.deepEqual(fullSuite(has([...tree, file]), { suite: ["rust-node"] }), [], "--suite picks");
+  const [, version, asked] = / && PILL_BUILD_VERSION=(\S+) cargo nextest run --locked --no-tests=fail -p pill-hub --test fleet -E 'test\(=(\S+)\)'$/.exec(steps.at(-1).cmd);
+  const root = fileURLToPath(new URL("../../..", import.meta.url));
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  assert.ok(ci.includes(`PILL_BUILD_VERSION: "${version}"`) && ci.includes(`TEST: ${asked}\n`), "the version and test ci.yml's hub-stamped names");
+  assert.ok(readFileSync(join(root, file), "utf8").includes(`async fn ${asked.replace("outbound_user_agent::", "")}()`), "a test there is");
 });
 
 test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a tree without the script runs the workspace whole", (t) => {

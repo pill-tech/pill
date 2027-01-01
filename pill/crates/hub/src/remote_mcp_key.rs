@@ -461,7 +461,7 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
     // never changes anything. Held to the manifest's Read-only ceiling too
     // (`runtime.tier_tools`).
     let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, target.key.read_only_tools.as_deref()).with_tier_tools(None, target.entry.mcp_tier_tools(CapabilityTier::ReadOnly).1);
-    let auth = McpAuth::api_key(target.key.header, &kept.access_token);
+    let auth = McpAuth::api_key(target.key.header, target.key.auth_scheme, &kept.access_token);
     let site = match site_of(&target.entry, &target.row, &target.key) {
         Ok(site) => site,
         Err(why) => return Tested::Unreachable(why),
@@ -689,6 +689,68 @@ pub(crate) mod tests {
         let (passed, told) = said(test(&hub.way, &unread).await);
         assert!(passed && told.contains("answered and listed 2 tools") && told.contains("can't check the key") && !told.contains("took the key"), "{told}");
         assert!(service.asked.lock().unwrap().is_empty(), "its key goes to its own server alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Kibana: it answers nothing without `Authorization: ApiKey <key>`
+    /// (`401`) and its `kbn-xsrf` header (`400`), and opens no session.
+    struct Kibana(&'static str, std::sync::Mutex<Vec<HttpRequest>>);
+
+    impl Transport for Kibana {
+        async fn send(&self, request: HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            use crate::remote_mcp::HttpResponse;
+            let status = match (request.header("authorization") == Some(&format!("ApiKey {}", self.0)), request.header("kbn-xsrf")) {
+                (false, _) => 401,
+                (true, None) => 400,
+                (true, Some(_)) => 200,
+            };
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            self.1.lock().unwrap().push(request);
+            if status != 200 {
+                return Ok(HttpResponse { status, ..HttpResponse::default() });
+            }
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} } }),
+                Some("tools/list") => json!({ "tools": [{ "name": "list_browser_profiles" }] }),
+                Some("tools/call") => json!({ "content": [] }),
+                _ => return Ok(HttpResponse { status: 202, ..HttpResponse::default() }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string().into_bytes();
+            Ok(HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// A server that takes its key as `ApiKey` is tested with it so, its
+    /// fixed header beside it, on every request; the same key sent as
+    /// `Bearer` is refused there. A thread's calls carry what the test does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_sent_as_apikey_is_taken_where_bearer_is_refused() {
+        use pill_plugin::integration::ApiKeyAuthScheme;
+        const KEY: &str = "ZWxhc3RpYy1pZDplbGFzdGljLWtleQ==";
+        let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub("mcp-key-scheme", None).await;
+        let kibana = std::sync::Arc::new(Kibana(KEY, Default::default()));
+        hub.way.remote_mcp_oauth.set_transport(kibana.clone());
+        let send = |name: &'static str, args: Value| hub.way.send(owner.clone(), None, name, args, vec![]);
+        send("integration.connect", json!({ "integration_id": "browser-use-cloud" })).await.expect("connected");
+        send("integration.profile_add", json!({ "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.expect("added");
+        // Browser Use's server, standing in for a Kibana.
+        let mut target = key_target(&hub.way, &json!({ "integration_id": "browser-use-cloud", "profile_id": "work" }), None).await.unwrap().expect("a hosted server's key");
+        target.entry.manifest.runtime.remote_mcp_headers.insert("kbn-xsrf".into(), "true".into());
+        let url = target.entry.remote_mcp_url(None, &Default::default()).unwrap();
+        for (scheme, sent) in [(None, format!("Bearer {KEY}")), (Some(ApiKeyAuthScheme::ApiKey), format!("ApiKey {KEY}"))] {
+            store(&hub.way).save(&sign_in_key(&target), &kept_key(KEY, &url).unwrap(), 1).unwrap();
+            target.entry.manifest.auth.remote_mcp_api_key.as_mut().unwrap().auth_scheme = scheme;
+            target.key = target.entry.manifest.remote_mcp_api_key(None).unwrap();
+            let result = tested(&hub.way, &target).await;
+            assert_eq!(matches!(result, Tested::Passed(1)), scheme.is_some(), "{scheme:?}: {result:?}");
+            assert_eq!(matches!(result, Tested::Refused { .. }), scheme.is_none(), "{scheme:?}: {result:?}");
+            let seen: Vec<HttpRequest> = kibana.1.lock().unwrap().drain(..).collect();
+            assert!(!seen.is_empty() && seen.iter().all(|asked| asked.url == url && asked.header("authorization") == Some(&sent) && asked.header("kbn-xsrf") == Some("true")), "{scheme:?}: {seen:?}");
+            let auth = crate::integrations::remote_mcp_auth(&target.entry, None).unwrap();
+            let call = crate::remote_mcp::mcp_post_request(&url, auth.credential(Some(KEY)), &Default::default(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
+            assert_eq!(call.header("authorization"), Some(sent.as_str()), "a thread's call");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

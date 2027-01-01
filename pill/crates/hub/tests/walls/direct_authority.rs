@@ -26,6 +26,10 @@ async fn started(name: &str) -> (Scratch, Hub, Client, i64) {
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
+    // The list of tools is made the first time it is asked for, seconds on a
+    // machine under load: for a turn, by the runner, which seats no new thread
+    // (so none's token is good) until it is made. Made here, before any.
+    hub.tools.digest();
     let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     (scratch, hub, member, t0)
 }

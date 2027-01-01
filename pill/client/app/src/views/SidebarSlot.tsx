@@ -10,19 +10,21 @@
 //
 // Reordered by drag (a mouse's own, or a finger's after a short hold so a scroll stays a scroll) or by Alt+Arrow on a
 // focused row: each move is one `sidebar_page.update_meta` with `before` or `after` (the record works out the rank).
+// On a hub with settings for Views a row has a menu, Customize in it: a right click, the menu key, or a finger held still.
 // The same drag off the rows is a reference, as a thread's or an outcome's is (`viewDrag.ts`): dropped on a composer, a
 // comment, a project or Home it is attached there, never moved.
 
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { hasFeature } from "../features";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
 import { ensureFieldVisible, scrollPane } from "../shell/scrollWithin";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
-import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, type ViewRow } from "./model";
+import { canCustomize, iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
 import { nameDir } from "../hive/nameDir";
@@ -198,6 +200,8 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
               type="button"
               class={viewBadges() ? "row nvw vw-row" : "row vw-row"}
               data-view={v().id}
+              // Its menu (a right click, the menu key, a finger held): kit/ContextMenuHost.tsx `forView`.
+              data-view-menu={hasFeature("view_customize") && canCustomize(v()) ? "" : undefined}
               aria-current={open() === v().id ? "page" : undefined}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               onClick={() => openView(v(), slugs())}

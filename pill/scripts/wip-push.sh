@@ -131,7 +131,7 @@ if [ -n "$trailers$identities" ]; then
     *) onto="$base" ;;
   esac
   advice="$(wip_rewrite_advice "$base" "$onto" "$head" "$trailers" "$identities")" || wip_die "nothing was pushed, and git failed on where the branch left $onto"
-  wip_say "to fix, rewrite the named commits alone, in one pass:"
+  wip_say "to fix:"
   printf '%s\n' "$advice" | sed 's/^/  /' >&2
   again="push again"
   # A lease only from wip/<slug> itself (the check above refuses it elsewhere).

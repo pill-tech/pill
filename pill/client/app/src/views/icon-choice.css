@@ -707,6 +707,8 @@ html[data-u-at="phone"] .vw-screen .vw-bar-ic {
 html[data-u-at="phone"] .vw-screen .u-bar-who:has(.vw-switch) {
   grid-template-columns: minmax(0, auto) auto;
   align-items: center;
+  /* The way to another View stands by the name, however wide the row is. */
+  justify-content: start;
 }
 html[data-u-at="phone"] .vw-screen .u-bar-end > .vw-switch {
   width: 44px;

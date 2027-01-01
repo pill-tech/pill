@@ -303,7 +303,9 @@ a measurement that differs by cell, has one line for them all (a
 `content-overflow`, one for each element first to stick out). A failed gate
 prints why beside every new Tier 1 breach (a redirect's HTTP status and
 `Location`), so the job's own log says it when `gate.json` is gone with its
-sandbox.
+sandbox. Tier 1 also times a small synced write as it starts and says it beside
+its totals (`disk at start`): on a machine whose disk is `STALLED`, installs
+that time out are not a plugin's fault to look for first.
 
 When every change is inside built-ins' own folders (or is a document the
 programs never read), only those are tried, with any that sign in with them or

@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { demoAtRest, openApp, openAppWithRoom } from "./browser.mjs";
+import { demoAtRest, openApp as openDemo, openAppWithRoom as openDemoWithRoom } from "./browser.mjs";
 import { hubRead, registerKept } from "./deliverables-seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -31,6 +31,25 @@ const waitFor = async (what, ok, ms = 10_000) => {
   while (!ok()) {
     if (Date.now() > end) throw new Error(`not in time: ${what}`);
     await sleep(100);
+  }
+};
+
+/** The demo, a wait on a swipe that runs out saying what became of the row and its finger (`swipeSaid`). */
+const openApp = async (opts) => telling(await openDemo(opts));
+const openAppWithRoom = async (opts) => telling(await openDemoWithRoom(opts));
+/**
+ * The demo at rest, for a test that holds a row of the list: a thread whose turn starts leaves the list for Working, and
+ * its row is taken off the page with the finger on it (the swipe is never heard again). So no seeded turn is left to
+ * start or end while a row is measured and swiped.
+ */
+const openAtRest = async ({ signal, ...opts }) => {
+  const app = await openAppWithRoom({ ...opts, quiet: true, signal });
+  try {
+    await demoAtRest(app);
+    return app;
+  } catch (e) {
+    await app.close();
+    throw e;
   }
 };
 
@@ -71,27 +90,12 @@ const heightNow = (li) => `(() => { const l = ${li}; const face = l.querySelecto
  * never changes, its title keeps to one line while swiped; then it is closed again.
  */
 async function twoLines(app, f, sel, close) {
-  // The list draws a window of rows at a time, and the seed's node may move a thread while it works: the row is held by
-  // the element itself, and the walk tried again once if that element is drawn anew under the finger.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await twoLinesOnce(app, f, sel, close);
-      return;
-    } catch (e) {
-      const gone = await app.run(`!(window.__tl && window.__tl.isConnected)`).catch(() => true);
-      if (attempt >= 2 || !gone) throw e;
-      console.log(`step: (the row was drawn anew under the finger; once more) ${String(e.message ?? e).slice(0, 120)}`);
-      await app.until(`!document.querySelector('li[data-sw]')`, 3000).catch(() => {});
-    }
-  }
-}
-async function twoLinesOnce(app, f, sel, close) {
   await app.until(`!!(${sel})`, 10_000);
   await app.run(reveal(sel));
   await sleep(300);
-  await app.until(`(window.__tl = (${sel})) && !!window.__tl`, 10_000);
+  // Held by the element itself, found and measured in one step: the row measured is the row swiped.
   const li = `window.__tl`;
-  const rest = await app.run(heightNow(li));
+  const rest = await app.until(`(window.__tl = (${sel})) && ${heightNow(li)}`, 10_000);
   assert.ok(rest.lines >= 2, `a title on two lines at rest: ${J(rest)}`);
   const finger = await f.press(li);
   await finger.to(-100);
@@ -156,14 +160,66 @@ const sheetNow = `(() => { const s = document.querySelector(${J(SHEET)}); if (!s
 const named = `((e) => { const c = e?.className; return (typeof c === 'string' ? c : c?.baseVal) || e?.nodeName || String(e); })`;
 /**
  * What the page received from a swipe, kept for a failure to print: the pointer events and scrolls, captured on the
- * document, the first 60 (`window.__ev`). `trace` starts it afresh, `untrace` lets it go.
+ * document, the first 60 (`window.__ev`), each with its time since the finger came down, and where that was. A finger
+ * still for 350 ms lifts the row to drag, for 420 ms opens its menu (a `pointercancel` of the page's own): neither is a
+ * swipe any more. Each finger put down starts it afresh (`mark`).
  */
-const trace = `(() => { window.__evOff?.(); const ev = (window.__ev = []); const types = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'dragstart', 'scroll']; const on = (e) => { if (ev.length < 60) ev.push(e.type + ':' + (e.pointerType || '') + ':' + ${named}(e.target)); }; for (const t of types) document.addEventListener(t, on, true); window.__evOff = () => { for (const t of types) document.removeEventListener(t, on, true); window.__evOff = null; }; return true; })()`;
-const untrace = `(window.__evOff?.(), true)`;
+const trace = `(() => { window.__evOff?.(); const ev = (window.__ev = []); let t0 = performance.now(); const types = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'dragstart', 'scroll']; const on = (e) => { if (e.type === 'pointerdown' && window.__swiped) window.__swiped.at ??= [e.clientX, e.clientY]; if (e.type === 'pointerdown') t0 = performance.now(); if (ev.length < 60) ev.push(Math.round(performance.now() - t0) + 'ms ' + e.type + (e.isTrusted ? '' : ' (the page\\'s own)') + ':' + (e.pointerType || '') + ':' + ${named}(e.target)); }; for (const t of types) document.addEventListener(t, on, true); window.__evOff = () => { for (const t of types) document.removeEventListener(t, on, true); window.__evOff = null; }; return true; })()`;
+/** Before a finger goes down on `el`: its row and where it stands kept (`window.__swiped`), the trace started. */
+const mark = (el) => `(() => { const e = ${el}; const l = e?.closest?.('li') ?? e; const r = l?.getBoundingClientRect(); window.__swiped = { el: l, was: r && [r.left, r.top, r.width, r.height].map(Math.round), at: null }; return ${trace}; })()`;
+/** The row the last finger went down on, as it is now; what lies where the finger came down; what the page received. */
+const swipeSaid = `(() => { const s = window.__swiped; if (!s?.el) return { row: null, ev: window.__ev }; const l = s.el, r = l.getBoundingClientRect(), hit = s.at && document.elementFromPoint(...s.at); return { row: l.querySelector('.one,.l1,.mbi-t,.ags-t')?.textContent.slice(0, 40) ?? ${named}(l), isConnected: l.isConnected, sw: l.dataset.sw ?? null, swFull: l.dataset.swFull !== undefined, was: s.was, now: [r.left, r.top, r.width, r.height].map(Math.round), at: s.at, hit: hit ? ${named}(hit) : null, hitInRow: !!hit && l.contains(hit), dragging: document.documentElement.dataset.dragging ?? null, menu: !!document.querySelector('[data-slot=menu-content]'), ev: window.__ev }; })()`;
+/** `app`, its waits on a swipe (`data-sw`, `data-sw-full`) saying `swipeSaid` when they run out. */
+function telling(app) {
+  const until = app.until;
+  app.until = (expression, ...rest) =>
+    until(expression, ...rest).catch(async (e) => {
+      if (!/dataset\.sw|\[data-sw/.test(expression)) throw e;
+      const said = await app.run(swipeSaid).then(J, (x) => `no diagnostics: ${x.message}`);
+      throw new Error(`${e.message}\nthe swiped row: ${said}`, { cause: e });
+    });
+  return app;
+}
 
-/** A finger on the page: down at a point, moved by steps, and lifted. */
+/** How far a finger has gone once every reader of it (the drag's 8px, the swipe's 10px, the browser's own 15px) has heard it move. */
+const MOVED_PX = 16;
+/**
+ * A finger put down at a point, moved by steps from there, and lifted. Its first moves are sent with the touch itself, not
+ * after the page has answered it: an answer slow to come back would keep the first move back with it, and a finger still for
+ * 350 ms holds the row (`trace`) rather than swipes it.
+ */
+function fingerAt(app, x, y) {
+  const sent = [];
+  const send = (type, px, py) => {
+    const p = app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: px, y: py, id: 1 }] });
+    // Waited for in `answered`: one that failed throws there.
+    p.catch(() => {});
+    sent.push(p);
+  };
+  const answered = () => Promise.all(sent.splice(0));
+  let moved = false;
+  send("touchStart", x, y);
+  return {
+    /** On to `dx`, `dy` from where it came down, by equal steps. */
+    async to(dx, dy = 0, steps = 8) {
+      for (let i = 1; i <= steps; i++) {
+        const [mx, my] = [(dx * i) / steps, (dy * i) / steps];
+        send("touchMove", x + mx, y + my);
+        moved ||= Math.hypot(mx, my) >= MOVED_PX;
+        if (!moved && i < steps) continue;
+        await answered();
+        await sleep(16);
+      }
+    },
+    async lift() {
+      send("touchEnd");
+      await answered();
+    },
+  };
+}
+
+/** Fingers on the page's elements: put down on one, moved by steps, and lifted. */
 function fingers(app) {
-  const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
   const box = (el) => app.run(`(() => { const r = (${el}).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
   return {
     box,
@@ -176,39 +232,30 @@ function fingers(app) {
     async press(el, { from = "right" } = {}) {
       await app.run(reveal(el));
       await sleep(150);
+      await app.run(mark(el));
       const b = await box(el);
       const x = from === "right" ? b.x + b.w - 24 : b.x + 16;
       const y = b.y + b.h / 2;
-      await touch("touchStart", x, y);
-      return {
-        async to(dx, steps = 8) {
-          for (let i = 1; i <= steps; i++) {
-            await touch("touchMove", x + (dx * i) / steps, y);
-            await sleep(16);
-          }
-        },
-        lift: () => touch("touchEnd"),
-      };
+      const finger = fingerAt(app, x, y);
+      return { to: (dx, steps) => finger.to(dx, 0, steps), lift: finger.lift };
     },
     async drag(el, dx, dy, { from = "right", steps = 10 } = {}) {
       // In view first: a row half under the column's foot is touched on the foot.
       await app.run(reveal(el));
       await sleep(150);
+      await app.run(mark(el));
       const b = await box(el);
       const x = from === "right" ? b.x + b.w - 24 : b.x + 16;
       const y = b.y + b.h / 2;
-      await touch("touchStart", x, y);
-      for (let i = 1; i <= steps; i++) {
-        await touch("touchMove", x + (dx * i) / steps, y + (dy * i) / steps);
-        await sleep(16);
-      }
-      await touch("touchEnd");
+      const finger = fingerAt(app, x, y);
+      await finger.to(dx, dy, steps);
+      await finger.lift();
     },
   };
 }
 
 test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a routine's runs, a wake", async (t) => {
-  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  const app = await openAtRest({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
@@ -251,14 +298,8 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
     const SETTLE = SHORT;
     const at = await app.run(`${rowOf(SETTLE)}.querySelector('.row .one').getBoundingClientRect().left`);
     const restH = await app.run(`Math.round(${rowOf(SETTLE)}.getBoundingClientRect().height)`);
-    await app.run(trace);
     await f.drag(rowOf(SETTLE), -150, 0);
-    await app.until(`${rowOf(SETTLE)}?.dataset.sw === 'open'`).catch(async (e) => {
-      // Read without throwing: a row gone from the list must not hide why the wait ran out.
-      const why = await app.run(`(() => { const l = ${rowOf(SETTLE)}; return { row: !!l, sw: l?.dataset.sw, ta: l ? getComputedStyle(l).touchAction : null, ev: window.__ev }; })()`).catch((d) => `no diagnostics: ${d.message}`);
-      throw new Error(`${e.message}\n${J(why)}`);
-    });
-    await app.run(untrace);
+    await app.until(`${rowOf(SETTLE)}?.dataset.sw === 'open'`);
     const tiles = await app.run(shown(rowOf(SETTLE)));
     assert.deepEqual(tiles.map((t) => t.label), [`More actions for ${SETTLE}`, `Settle ${SETTLE}`], J(tiles));
     assert.deepEqual(tiles.map((t) => t.text), ["", "Settle"], J(tiles));
@@ -326,7 +367,7 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
 
     await step("a title on two lines: swiped part of the way and open, the row keeps its height, the title one line");
     const TWO = "Weekly sync on the release checklist, the dashboard proxy and the nightly rebuild plan";
-    cmd(app.hub, "thread.rename", { thread: id(first[1]), title: TWO });
+    assert.ok(madeId(cmd(app.hub, "thread.create", { project, title: TWO })), "a thread of the test's own");
     await app.until(`(${names}).includes(${J(TWO)})`, 20_000);
     // Shut by a tap on its own face: a tap on a heading (`h3.cl`) folds its half, and would change what the list holds.
     await twoLines(app, f, rowOf(TWO), async (li) => (await f.press(li, { from: "left" })).lift());
@@ -556,18 +597,8 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
     // On the routine's own page (its runs' threads; the page lost its `#rt-<id>` wrapper with the routine page's redesign).
     const runRow = `document.querySelector(${J(`.main .rtr[data-thread-id="${run}"]`)})?.closest('li')`;
     await app.until(`!!${runRow}`, 20_000);
-    await app.run(`(window.__li = ${runRow}, true)`);
-    await app.run(trace);
     await f.drag(runRow, -150, 0);
-    await app.until(`${runRow}?.dataset.sw === 'open'`).catch(async (e) => {
-      // Read without throwing: a row gone from the page (no box, no style) must not hide why the wait ran out.
-      const b = await f.box(runRow).catch(() => null);
-      const why = await app
-        .run(`(() => { const l = ${runRow}; const b = ${J(b)}; const hit = b && document.elementFromPoint(b.x + b.w - 24, b.y + b.h / 2); return { row: !!l, same: l === window.__li, sw: l?.dataset.sw, ta: l ? getComputedStyle(l).touchAction : null, box: b, hit: hit ? ${named}(hit) : null, inRow: !!hit && !!l && l.contains(hit), ev: window.__ev }; })()`)
-        .catch((d) => `no diagnostics: ${d.message}`);
-      throw new Error(`${e.message}\n${J(why)}`);
-    });
-    await app.run(untrace);
+    await app.until(`${runRow}?.dataset.sw === 'open'`);
     assert.deepEqual((await app.run(shown(runRow))).map((t) => t.label), ["More actions for A run to settle", "Settle A run to settle"]);
     await sleep(400);
     assert.equal((await app.run(geometry(runRow))).face.transform, "none", "a run's row stays put");
@@ -597,7 +628,7 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
 // swipe once never reached its mark there (`fullAt`, shell/swipe.ts). A swipe part of the way only opens the two pills
 // (icons alone, 44px targets) beside the title, which stays put; one across the row settles.
 test("a long swipe settles on the column at its narrowest, where the actions fill the row; a shorter one opens them", async (t) => {
-  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  const app = await openAtRest({ width: 834, height: 1194, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
@@ -770,15 +801,11 @@ test("the phone Inbox, a row swiped: right, its title runs to where the lit band
     const project = rows(app.hub, "thread").find((t) => t.id === ask.thread)?.project ?? null;
     const li = `document.querySelector('.main.mbi li.mbi-r[data-ask-id="${ask.id}"]')`;
     const swiped = async (dx, x) => {
+      await app.run(mark(li));
       const b = await f.box(li);
-      const y = b.y + b.h / 2;
-      const touch = (type, px) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: px, y, id: 1 }] });
-      await touch("touchStart", x);
-      for (let i = 1; i <= 10; i++) {
-        await touch("touchMove", x + (dx * i) / 10);
-        await sleep(16);
-      }
-      await touch("touchEnd");
+      const finger = fingerAt(app, x, b.y + b.h / 2);
+      await finger.to(dx, 0, 10);
+      await finger.lift();
       await app.until(`${li}?.dataset.sw === 'open'`, 3000);
       await sleep(400);
     };
@@ -835,15 +862,12 @@ async function touchOnly(app) {
 }
 /** A finger down at `x` on the row's middle, moved by `dx`; held where it is with `hold` (its `back` and `lift` given), else let go and the row waited open. */
 async function swipeAt(app, li, x, dx, { hold = false } = {}) {
+  await app.run(mark(li));
   const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { y: r.top + r.height / 2 }; })()`);
-  const touch = (type, px) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: px, y: b.y, id: 1 }] });
-  await touch("touchStart", x);
-  for (let i = 1; i <= 12; i++) {
-    await touch("touchMove", x + (dx * i) / 12);
-    await sleep(16);
-  }
-  if (hold) return { back: (to) => touch("touchMove", x + to), lift: () => touch("touchEnd") };
-  await touch("touchEnd");
+  const finger = fingerAt(app, x, b.y);
+  await finger.to(dx, 0, 12);
+  if (hold) return { back: (to) => finger.to(to, 0, 1), lift: finger.lift };
+  await finger.lift();
   await app.until(`${li}?.dataset.sw === 'open'`, 3000);
   await sleep(400);
 }
@@ -1083,7 +1107,7 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
 // A tablet's pills are icons alone, 6px inside: the one a long swipe gives the whole room keeps its icon 20px from the
 // pill's round end, as a phone's does (Review 1, waves/active #53746: the 6px once outranked it).
 test("a tablet's long swipe, held: Settle's and Pin's icons stand 20px inside the pill, left to right and right to left", async (t) => {
-  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  const app = await openAtRest({ width: 834, height: 1194, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
@@ -1256,17 +1280,12 @@ for (const [width, height] of [[390, 844], [834, 1194]])
       const right = async (lift = true) => {
         await app.run(`(window.__ag = ${li}, true)`);
         const b = await f.box(li);
-        const y = b.y + b.h / 2;
-        const touch = (type, x) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
-        const x = b.x + b.w / 3;
-        await touch("touchStart", x);
-        for (let i = 1; i <= 10; i++) {
-          await touch("touchMove", x + i * 11);
-          await sleep(16);
-        }
-        if (lift) await touch("touchEnd");
+        await app.run(mark(li));
+        const finger = fingerAt(app, b.x + b.w / 3, b.y + b.h / 2);
+        await finger.to(110, 0, 10);
+        if (lift) await finger.lift();
         await app.until(`${li}?.dataset.sw === ${J(lift ? "open" : "move")} && ${li}.dataset.swDir === 'right'`, 3000);
-        return { on: (dx) => touch("touchMove", x + 110 + dx), lift: () => touch("touchEnd") };
+        return { on: (dx) => finger.to(110 + dx, 0, 1), lift: finger.lift };
       };
 
       await step("swiped right, open on Pin and Unread: settled elsewhere, it closes");
@@ -1837,6 +1856,12 @@ test("an iPad's trackpad over the kit's icon buttons: Find, Dismiss, Approve, Wr
   }
 });
 
+/**
+ * In the page: what `go` does at once, the rows it lets go kept closing (`data-sw="close"`, 220 ms, kit/swipeRow.ts)
+ * until `shut()`. A busy page draws too few frames in 220 ms to read; the row's own fades still run on their own time.
+ */
+const keepClosing = `((go) => { const real = window.setTimeout, kept = []; window.setTimeout = (fn, ms, ...args) => (ms === 220 ? kept.push(() => fn(...args)) : real(fn, ms, ...args)); try { go(); } finally { window.setTimeout = real; } return { rows: kept.length, since: performance.now(), shut: () => { for (const f of kept.splice(0)) f(); } }; })`;
+
 test("the tablet Inbox: a row swiped while its neighbour still closes shows no hairline between them, either way round; it fades back once both are shut", async (t) => {
   const app = await openApp({ width: 834, height: 1194, signal: t.signal });
   try {
@@ -1852,17 +1877,21 @@ test("the tablet Inbox: a row swiped while its neighbour still closes shows no h
     for (const [what, first, then] of [["the one over it closing", over, under], ["the one under it closing", under, over]]) {
       const b = await app.run(`(() => { const r = (${first}).getBoundingClientRect(); return { left: r.left }; })()`);
       await swipeAt(app, first, b.left + 220, -110);
-      // The next row taken up at once, each frame read until the first has shut (.22s).
-      const frames = await app.run(`(async () => {
+      // The next row taken up at once, each frame read until the first has shut: its .22s, and four frames at least.
+      const { rows: closingRows, seen: frames } = await app.run(`(async () => {
         const a = ${first}, l = ${then}, r = l.getBoundingClientRect(), y = r.top + r.height / 2, x = r.left + 220, seen = [];
         const at = (type, px) => l.querySelector(':scope > .ar').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', isPrimary: true, clientX: px, clientY: y }));
-        at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40);
-        for (let i = 0; i < 40 && (i < 4 || a.dataset.sw); i++) { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); }
+        const read = async () => { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); };
+        const kept = ${keepClosing}(() => { at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40); });
+        while (seen.length < 4 || performance.now() - kept.since < 220) await read();
+        kept.shut();
+        await read();
         window.__up = () => { at('pointermove', x - 4); at('pointerup', x - 4); return true; };
-        return seen;
+        return { rows: kept.rows, seen };
       })()`);
       console.log(`hairline, ${what}: ${J(frames)}`);
       if (what.startsWith("the one over")) await picture(app, "4-tablet-hairline-while-neighbour-closed", await app.run(around(then, 60)));
+      assert.equal(closingRows, 1, `${what}: the first row's close kept (kit/swipeRow.ts closes in 220 ms)`);
       const both = frames.filter(([a, l]) => a === "close" && l === "move");
       assert.ok(both.length >= 3, `${what}: read while one closes under the other's swipe: ${J(frames)}`);
       assert.ok(frames.every(([, l, o]) => l !== "move" || o === "0"), `${what}: no hairline along the lit row: ${J(frames)}`);
@@ -1871,16 +1900,23 @@ test("the tablet Inbox: a row swiped while its neighbour still closes shows no h
       await app.until(`${line} === '1'`, 3000);
       // Both let go, one just after the other: neither is lit, so the line comes back as they close, not after.
       await swipeAt(app, first, b.left + 220, -110);
-      const closing = await app.run(`(async () => {
+      const { rows: letGo, delay, seen: closing } = await app.run(`(async () => {
         const a = ${first}, l = ${then}, r = l.getBoundingClientRect(), y = r.top + r.height / 2, x = r.left + 220, seen = [];
         const at = (type, px) => l.querySelector(':scope > .ar').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 78, pointerType: 'touch', isPrimary: true, clientX: px, clientY: y }));
-        at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40);
+        const read = async () => { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); };
+        const one = ${keepClosing}(() => { at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40); });
         await new Promise((f) => requestAnimationFrame(f));
-        at('pointermove', x - 4); at('pointerup', x - 4);
-        for (let i = 0; i < 40 && l.dataset.sw; i++) { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); }
-        return seen;
+        const two = ${keepClosing}(() => { at('pointermove', x - 4); at('pointerup', x - 4); });
+        const delay = getComputedStyle(${under}, '::before').transitionDelay;
+        // Both kept closing for their .22s and until the line is seen on its way, 40 frames at most.
+        while (seen.length < 40 && (seen.length < 4 || performance.now() - two.since < 220 || !(Number(seen.at(-1)[2]) > 0))) await read();
+        one.shut(); two.shut();
+        await read();
+        return { rows: one.rows + two.rows, delay, seen };
       })()`);
       console.log(`hairline, both closing, ${what}: ${J(closing)}`);
+      assert.equal(letGo, 2, `${what}: both rows' closes kept (kit/swipeRow.ts closes in 220 ms)`);
+      assert.equal(delay, "0s", `${what}: the line starts back as the rows are let go`);
       const shut = closing.filter(([a, l]) => a === "close" && l === "close");
       assert.ok(shut.length >= 3 && Number(shut.at(-1)[2]) > 0, `${what}: the line fades back while both close: ${J(closing)}`);
       await app.until(`!document.querySelector('li[data-sw]') && ${line} === '1'`, 3000);

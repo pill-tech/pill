@@ -39,6 +39,8 @@ const VIEWS = {
 };
 const read = (slug, file) => readFileSync(join(ROOT, slug, file), "utf8");
 const json = (slug, file) => JSON.parse(read(slug, file));
+/** What a View adds to the shared sheet and script, which have a test of their own (stock-views-kit3-shared.test.mjs). */
+const ownOf = (html) => html.replace(/\/\*sheet:begin\*\/[\s\S]*\/\*sheet:end\*\//, "").replace(/\/\*parts:begin\*\/[\s\S]*\/\*parts:end\*\//, "");
 // The sample a bundle embeds, between its `sample:begin` and `sample:end` comment markers in its one script.
 const embedded = (html) => {
   const m = /var SAMPLE = \/\*sample:begin\*\/([\s\S]*?)\/\*sample:end\*\/;/.exec(html);
@@ -75,6 +77,7 @@ class El {
   get className() { return this.getAttribute("class") || ""; }
   set className(v) { this.setAttribute("class", v); }
   get id() { return this.getAttribute("id") || ""; }
+  set id(v) { this.setAttribute("id", v); }
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null; }
   get firstChild() { return this.childNodes[0] ?? null; }
@@ -83,6 +86,10 @@ class El {
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   hasAttribute(k) { return this.attrs.has(k); }
   removeAttribute(k) { this.attrs.delete(k); }
+  get hidden() { return this.hasAttribute("hidden"); }
+  set hidden(v) { if (v) this.setAttribute("hidden", ""); else this.removeAttribute("hidden"); }
+  prepend(...nodes) { const rest = this.childNodes.slice(); for (const n of rest) n.parentNode = null; this.childNodes = []; this.append(...nodes, ...rest); }
+  replaceChildren(...nodes) { this.textContent = ""; this.append(...nodes); }
   append(...nodes) {
     for (let n of nodes) {
       if (typeof n === "string") n = new Text(n);
@@ -174,9 +181,13 @@ const page = (items, size = 100) => (slot, input) => {
  */
 async function run(html, o = {}) {
   const doc = new Doc();
+  // Its settings, as the page holds them, then its markup.
+  const settings = doc.createElement("script");
+  settings.id = "pill-customize"; settings.textContent = /<script type="application\/json" id="pill-customize">([\s\S]*?)<\/script>/.exec(html)[1];
+  doc.body.append(settings);
   parse(doc, html.slice(html.indexOf("<main"), html.indexOf("</main>") + 7));
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].pop()[1];
-  const did = { lists: [], refused: [], writes: [], discuss: [], toasts: [], subs: {}, storeSubs: {}, ready: 0, calls: [], sets: [], dirty: [], store: {} };
+  const did = { lists: [], refused: [], writes: [], discuss: [], toasts: [], subs: {}, storeSubs: {}, ready: 0, calls: [], sets: [], dirty: [], store: {}, menus: [] };
   for (const [k, v] of Object.entries(o.store ?? {})) did.store[k] = { value: plain(v), entry_rev: 1 };
   let answer = o.contract ?? (() => ({ ok: true, data: { items: [], next: null } }));
   let write = o.write ?? ((slot, op, input, opts) => ({ ok: true, data: { id: input.id, rev: String(Number(opts.expectedRev) + 1 || 2) }, rev: "g2" }));
@@ -184,7 +195,10 @@ async function run(html, o = {}) {
   const pill = {
     ui: {
       splitPane: (el) => { if (o.narrow) el.setAttribute("data-stack", ""); el.setAttribute("data-show", "list"); return { show: (w) => el.setAttribute("data-show", w), update() {}, destroy() {} }; },
-      filterBar: (el, opts) => { did.bar = opts; return { update() {}, destroy() {} }; },
+      // Kit 3's: the tabs over the list, what they count, and a list in its groups.
+      tabs: (el, opts) => { did.bar = { ...opts }; return { update(n) { Object.assign(did.bar, n); }, focus() {}, destroy() {} }; },
+      groupedList: (el, opts) => { did.groups = { ...opts }; return { update(n) { Object.assign(did.groups, n); }, focus() {}, destroy() {} }; },
+      splitButton: () => ({ update() {}, focus() {}, destroy() {} }),
       timeline: (el, opts) => { did.timeline = opts; return { update() {}, destroy() {} }; },
       diffViewer: () => ({ update() {}, destroy() {}, changes: () => 0 }),
     },
@@ -214,7 +228,7 @@ async function run(html, o = {}) {
     call: async (tool, args) => { did.calls.push({ tool, args }); const rows = (o.records?.[args.collection] ?? []).map((r) => Object.fromEntries((args.fields ?? Object.keys(r)).map((f) => [f, r[f]]))); return { tool, read: true, answer: { rows, next_cursor: null } }; },
     data: { list: async () => [] },
     discuss: async (b) => { did.discuss.push(plain(b)); return true; },
-    menu: async () => o.menu ?? null, select: async () => o.select ?? null, confirm: async () => true,
+    menu: async (m) => { did.menus.push(plain(m.items)); return o.menu ?? null; }, select: async () => o.select ?? null, confirm: async () => true,
     toast: (m) => did.toasts.push(m), export: { csv: async () => true }, clipboard: { write: async (t) => { did.copied = t; return true; } }, open: async () => true,
     dirty: (d) => did.dirty.push(d !== false), saved: () => did.dirty.push(false),
     ready: () => { did.ready++; },
@@ -232,6 +246,10 @@ async function run(html, o = {}) {
     text: () => doc.body.textContent,
     $$: (sel) => doc.querySelectorAll(sel),
     $: (sel) => doc.querySelector(sel),
+    /** Whether it says its rows are made up: the chip its source line opens with. */
+    sample: () => doc.querySelector(".sk-src .u-chip")?.textContent === "Sample",
+    /** What a tab counts. */
+    tally: (id) => did.bar.tabs.find((t) => t.id === id).count,
     btn: (sel, label) => doc.querySelectorAll(sel).find((b) => b.textContent.trim() === label) ?? null,
     key: (k, more = {}) => doc.dispatch("keydown", { key: k, target: doc.body, ...more }),
     /** A slot's feed told something changed, with new answers from here on. */
@@ -262,7 +280,8 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     const m = json(slug, "manifest.json");
     assert.deepEqual(Object.keys(m), KEYS);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, 3);
+    assert.equal(m.template_version, "2.0.0", "a changed bundle is a new version, or a View already made of it is never offered the change");
     assert.equal(m.template_id, `video_production.${slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
     assert.ok(m.template_id.length <= 96);
@@ -292,15 +311,16 @@ for (const [slug, want] of Object.entries(VIEWS)) {
   test(`${slug}: the bundle passes the page lint, holds nothing banned and embeds its sample verbatim`, () => {
     const html = read(slug, "index.html");
     const m = json(slug, "manifest.json");
-    assert.deepEqual(lintPage(html), []);
+    assert.deepEqual(lintPage(html, { kit: 3 }), []);
+    const own = ownOf(html);
     assert.ok(Buffer.byteLength(html) < 256 * 1024, "one small file");
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|https?:|position:\s*fixed|\d+d?vh\b|rgba?\(|hsla?\(/i);
     assert.doesNotMatch(html, /orange|amber/i, "no orange outside the logo");
     assert.doesNotMatch(html, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u, "no emoji");
     assert.doesNotMatch(html, /\b(spg|del|thr|prj|ask|nod|out|itm)_[0-9A-HJKMNP-TV-Z]{20,}\b/, "no raw id");
     assert.doesNotMatch(html, /Sidebar page|\bNode\b/, "no retired word");
-    assert.match(html, /^<main class="u-page /);
-    assert.equal((html.match(/<script\b/g) ?? []).length, 1, "one script");
+    assert.match(html, /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk /, "its settings, then its page");
+    assert.equal((html.match(/<script>/g) ?? []).length, 1, "one script");
     assert.deepEqual(embedded(html), json(slug, "sample.json"));
     // Linked in Pill is found by title in the View's own project, never by a baked id.
     const links = json(slug, "sample.json").links;
@@ -308,9 +328,9 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     assert.ok(html.includes('pill.call("record.rows", args)'), "Linked in Pill through record.rows");
     assert.ok(html.includes('fields: ["id", "title"], limit: 100') && html.includes("next_cursor"), "ids and titles, a page at a time");
     // Pill geometry and flat tone steps: no box outlines or rings anywhere; separation is tone or a hairline rule.
-    assert.doesNotMatch(html, /border:\s*1px|inset 0 0 0|outline:\s*1px/);
-    assert.ok(html.includes(`u-insp`) && html.includes("u-insp-kv") && html.includes("u-insp-links"), "the kit's inspector");
-    for (const call of ["pill.discuss(", "pill.contract.call(", "pill.ready()", "pill.ui.splitPane(", "pill.ui.filterBar("]) assert.ok(html.includes(call), call);
+    assert.doesNotMatch(own, /border:\s*1px|inset 0 0 0|outline:\s*1px/);
+    assert.ok(html.includes(`id="${want.prefix}-insp"`) && own.includes('"sk-dl"') && html.includes("u-insp-links"), "a detail of facts and links");
+    for (const call of ["pill.discuss(", "pill.contract.call(", "pill.ready()", "pill.ui.splitPane(", "pill.ui.tabs("]) assert.ok(html.includes(call), call);
     // It reads exactly the slots its manifest declares, and lists them (never writes them).
     assert.ok(html.includes("var input = { limit: 100 };") && !/limit: 200/.test(html), "100 rows a page, never more");
     const slots = JSON.parse(/var SLOTS = (\[[^\]]*\]);/.exec(html)[1]);
@@ -321,10 +341,10 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     if (WRITES[slug]) assert.ok(html.includes(`writeRow("${WRITES[slug]}"`), "writes its own table"); else assert.doesNotMatch(html, /writeRow\("/);
     // P2-8: phone inputs keep the kit's type (no font shorthand on a field). M1: the fault tone only on a fault word.
     assert.doesNotMatch(html, /(textarea|input|select)[^{}]*\{[^}]*\bfont:/);
-    if (slug === "delivery_matrix") assert.doesNotMatch(html, /\.dm-attn-k \{[^}]*--u-fault/, "Master m7 is no fault");
+    if (slug === "delivery_matrix") assert.match(own, /skAttn\(byId\("attn"\), stale\.length \? \{[^}]*tone: "warn"/, "Master m7 is no fault");
     // Phone: its own back bar and a foot of actions; the inspector never boxes its sections.
-    assert.ok(html.includes(`\\u2039 All `), "a back bar names what it returns to");
-    assert.ok(html.includes(`u-actionbar ${want.prefix}-pfoot`));
+    assert.match(html, new RegExp(`<button type="button" class="u-ib u-bar-back" id="${want.prefix}-back" aria-label="Back to all [a-z]+">`), "a back bar names what it returns to");
+    assert.match(html, new RegExp(`id="${want.prefix}-foot" data-foot><div class="u-acts" id="${want.prefix}-acts">`));
   });
 }
 
@@ -427,7 +447,7 @@ for (const slug of Object.keys(VIEWS)) {
     const h = await run(html(slug));
     assert.equal(h.did.ready, 1);
     assert.ok(h.$$(ROWS[slug]).length > 0);
-    assert.match(h.text(), /Sample data/);
+    assert.equal(h.sample(), true);
     assert.deepEqual(h.did.refused, []);
     assert.ok(h.did.lists.every((l) => l.input.limit === 100));
     assert.deepEqual([...new Set(h.did.lists.map((l) => l.slot))].sort(), slots);
@@ -459,11 +479,12 @@ test("selects_board: live, it pages through 130 takes, shows none of the sample,
   assert.equal(h.$$(".sb-row").length, 65);
   assert.deepEqual(h.did.lists.filter((l) => l.slot === "takes").map((l) => l.input), [{ limit: 100 }, { limit: 100, cursor: "100" }]);
   assert.match(h.text(), /Live/);
-  assert.doesNotMatch(h.text(), /Sample data|Night Ferry|Mara|A00\d_C/);
+  assert.equal(h.sample(), false);
+  assert.doesNotMatch(h.text(), /Night Ferry|Mara|A00\d_C/);
   assert.match(h.text(), /4\.0 s/, "seconds at the rows' own 25 fps, never a fixed 24");
   await h.tell("takes", () => ({ ok: false, code: "unavailable" }));
   assert.equal(h.$$(".sb-row").length, 65, "a failed reload keeps the live rows");
-  assert.doesNotMatch(h.text(), /Sample data/);
+  assert.equal(h.sample(), false);
 });
 
 test("selects_board P1: live, a pick is a patch to the take's own row (id, fresh key, its rev), the old pick cleared after; said only once taken", async () => {
@@ -500,7 +521,7 @@ test("selects_board P1: a refused, raced or unknown write says so, changes nothi
 
 test("selects_board P2-1/P2-2: live only from its own takes; a slot that fails keeps its last rows", async () => {
   const onlyMedia = await run(html("selects_board"), { contract: page({ takes: [], media: [clip_(9)] }) });
-  assert.match(onlyMedia.text(), /Sample data/, "shared media alone never flips it live");
+  assert.equal(onlyMedia.sample(), true, "shared media alone never flips it live");
   const h = await run(html("selects_board"), { contract: page(SB_LIVE) });
   h.$('.sb-row[data-id="L-1"]').click();
   assert.match(h.text(), /L1\.mov/);
@@ -513,22 +534,22 @@ test("selects_board P2-1/P2-2: live only from its own takes; a slot that fails k
 
 test("selects_board: Keep pick on the sample's pickup shot is the member's own, compare-and-set; refused, it says so and keeps nothing", async () => {
   const h = await run(html("selects_board"));
-  assert.match(h.$("#sb-kpis").textContent, /2Stale picks/);
-  h.btn(".u-insp-acts .u-btn", "Keep pick").click();
+  assert.equal(h.tally("stale"), 2);
+  h.btn("#sb-acts .u-btn", "Keep pick").click();
   await settle();
-  assert.match(h.$("#sb-kpis").textContent, /1Stale picks/);
+  assert.equal(h.tally("stale"), 1);
   assert.match(h.$("#sb-attn").textContent, /2-05/);
   assert.deepEqual(h.did.writes, [], "the sample never writes a contract");
   const kept = h.did.store["member:selects_board_v1:sample"];
   assert.equal(kept.value.picks["1-03"].seen, 2);
   assert.equal(h.did.sets[0].expectedRev, 0);
   const no = await run(html("selects_board"), { storeRefuse: () => true });
-  no.btn(".u-insp-acts .u-btn", "Keep pick").click();
+  no.btn("#sb-acts .u-btn", "Keep pick").click();
   await settle(80);
   assert.ok(no.did.toasts.includes("Not saved \u00b7 Retry"));
   assert.ok(!no.did.toasts.some((t) => /kept/.test(t)));
   // m2: a refused save leaves the board as it was.
-  assert.match(no.$("#sb-kpis").textContent, /2Stale picks/);
+  assert.equal(no.tally("stale"), 2);
 });
 
 /* Caption Timing, live: a settings row and cues of its own. */
@@ -540,7 +561,8 @@ test("caption_timing: live, it pages through 130 cues on its own settings; none 
   const live = await run(html("caption_timing"), { contract: page({ cues, source: [] }) });
   assert.equal(live.$$(".ct-row").length, 130);
   assert.match(live.text(), /Live/);
-  assert.doesNotMatch(live.text(), /Sample data|night-ferry|Dernier ferry/);
+  assert.equal(live.sample(), false);
+  assert.doesNotMatch(live.text(), /night-ferry|Dernier ferry/);
 });
 
 test("caption_timing P2-3: timing comes from its own settings row: none, a ratio rate, other languages, the missing one named", async () => {
@@ -561,7 +583,7 @@ test("caption_timing P2-2: its source is the asset its settings name, never the 
   assert.match(h.text(), /episode-2\.mov/);
   assert.doesNotMatch(h.text(), /other-view\.mov/);
   const shared = await run(html("caption_timing"), { contract: page({ cues: [], source: assets }) });
-  assert.match(shared.text(), /Sample data/, "shared assets alone never flip it live");
+  assert.equal(shared.sample(), true, "shared assets alone never flip it live");
 });
 
 test("caption_timing P1: a nudge is a draft (dirty) until Save, which patches the cue's own row with its rev; then clean", async () => {
@@ -571,7 +593,7 @@ test("caption_timing P1: a nudge is a draft (dirty) until Save, which patches th
   assert.equal(h.did.dirty.at(-1), true);
   assert.deepEqual(h.did.writes, [], "nothing written by a nudge");
   assert.match(h.text(), /Draft/);
-  h.btn(".u-insp-acts .u-btn", "Save").click();
+  h.btn("#ct-acts .u-btn", "Save").click();
   await settle(60);
   assert.equal(h.did.writes.length, 1);
   const w = h.did.writes[0];
@@ -599,29 +621,29 @@ test("caption_timing P2-4/P2-5: a row changed under a draft says Source changed 
   await h.tell("cues", page({ cues: moved, source: [] }));
   h.$('.ct-row[data-id="c1"]').click();
   assert.match(h.text(), /Source changed/);
-  assert.equal(h.btn(".u-insp-acts .u-btn", "Save").disabled, true);
-  h.btn(".ct-note-a .u-btn", "Keep mine").click();
-  assert.equal(h.btn(".u-insp-acts .u-btn", "Save").disabled, false);
+  assert.equal(h.btn("#ct-acts .u-btn", "Save").disabled, true);
+  h.btn(".sk-call .sk-acts .u-btn", "Keep mine").click();
+  assert.equal(h.btn("#ct-acts .u-btn", "Save").disabled, false);
 });
 
 test("caption_timing P2-6: an overlap two cues back is caught; Fix overlap trims the cue that ends last", async () => {
   const h = await run(html("caption_timing"), { contract: page({ cues: [settingsRow(), cue(1, 0, 100), cue(2, 10, 20), cue(3, 30, 40)], source: [] }) });
-  assert.match(h.$("#ct-kpis").textContent, /2Overlaps/);
+  assert.equal(h.tally("overlap"), 2);
   h.$('.ct-row[data-id="c3"]').click();
-  h.btn(".u-insp-acts .u-btn", "Fix overlap").click();
+  h.btn(".sk-call .sk-acts .u-btn", "Fix overlap").click();
   h.$("#ct-save").click();
   await settle(60);
   assert.deepEqual(h.did.writes.map((w) => [w.input.id, w.input.cells]), [["c1", { end_f: 28 }]]);
-  assert.match(h.$("#ct-kpis").textContent, /1Overlaps/, "cue 2 still lies inside cue 1");
+  assert.equal(h.tally("overlap"), 1, "cue 2 still lies inside cue 1");
 });
 
 test("caption_timing: Fix overlap in the sample trims cue 23 to 711; Undo (Ctrl+Z too) puts it back; Save keeps it the member's own", async () => {
   const h = await run(html("caption_timing"));
-  assert.match(h.$("#ct-kpis").textContent, /1Overlaps/);
+  assert.equal(h.tally("overlap"), 1);
   h.btn("#ct-attn .u-btn", "Fix overlap").click();
-  assert.match(h.$("#ct-kpis").textContent, /0Overlaps/);
+  assert.equal(h.tally("overlap"), 0);
   h.key("z", { ctrlKey: true });
-  assert.match(h.$("#ct-kpis").textContent, /1Overlaps/);
+  assert.equal(h.tally("overlap"), 1);
   h.btn("#ct-attn .u-btn", "Fix overlap").click();
   h.$("#ct-save").click();
   await settle(60);
@@ -638,7 +660,7 @@ test("caption_timing M5/M6: an SRT is numbered as written, a cue with no line sk
   assert.equal(h.did.copied, "1\n00:00:01,667 --> 00:00:02,667\nDeux \u2192\nfin\n");
   h.$('.ct-row[data-id="c2"]').click();
   h.$$(".ct-nudge")[1].querySelectorAll(".u-btn").find((b) => b.textContent === "+1f").click();
-  assert.equal(h.btn(".u-insp-acts .u-btn", "Undo").disabled, true, "already at the end of picture: nothing to undo");
+  assert.equal(h.btn("#ct-acts .u-btn", "Undo").disabled, true, "already at the end of picture: nothing to undo");
   assert.ok(!h.did.dirty.includes(true), "nothing was drafted");
 });
 
@@ -646,20 +668,21 @@ test("caption_timing M5/M6: an SRT is numbered as written, a cue with no line sk
 const MATRIX = { episode: "Ep 2", master: { current: "m2", previous: "m1", locked: "2026-12-20T18:10:00Z", change: "Recut", duration: "00:00:30:00" }, languages: ["EN"], destinations: [{ id: "web", name: "Web", format: "MP4", frame: "1920\u00d71080", aspect: "16:9", audio: "Stereo", loudness: "\u221214 LUFS", peak: "\u22121.0 dBTP", captions: "VTT sidecar", langs: ["EN"] }], cells: [{ dest: "web", lang: "EN", output: "o7", check: null, checked_on: "m2", measured: null, receipt: null }] };
 const OUTS = Array.from({ length: 120 }, (_, i) => ({ id: `o${i}`, rev: "m2", title: `out-${i}.mp4`, mime: "video/mp4", preview_ref: null }));
 
-test("delivery_matrix P2-2/P2-7: shared outputs never flip it live; Set up, + Destination and + Language build the matrix by compare-and-set", async () => {
+test("delivery_matrix P2-2/P2-7: shared outputs never flip it live; Set up, Destination and Language build the matrix by compare-and-set", async () => {
   const h = await run(html("delivery_matrix"), { contract: page({ outputs: OUTS, checks: [] }) });
-  assert.match(h.text(), /Sample data/);
+  assert.equal(h.sample(), true);
   assert.equal(h.did.lists.filter((l) => l.slot === "outputs").length, 2, "paged on");
   h.btn("#dm-setup .u-btn", "Set up for this project").click();
   await settle(60);
   assert.match(h.text(), /No deliveries set up/);
   assert.match(h.text(), /Live/);
-  assert.doesNotMatch(h.text(), /Sample data|Night Ferry|YouTube/);
-  h.btn("#dm-setup .u-btn", "+ Destination").click();
+  assert.equal(h.sample(), false);
+  assert.doesNotMatch(h.text(), /Night Ferry|YouTube/);
+  h.btn("#dm-setup .u-btn", "Destination").click();
   h.$("#dm-setup input").value = "Web";
   h.btn("#dm-setup .u-btn", "Add").click();
   await settle(60);
-  h.btn("#dm-setup .u-btn", "+ Language").click();
+  h.btn("#dm-setup .u-btn", "Language").click();
   h.$("#dm-setup input").value = "de";
   h.btn("#dm-setup .u-btn", "Add").click();
   await settle(60);
@@ -672,21 +695,21 @@ test("delivery_matrix P2-2/P2-7: shared outputs never flip it live; Set up, + De
 test("delivery_matrix P1: a raced set reads again and applies once more; refused it says Not saved; over the cap it says so", async () => {
   let once = true;
   const raced = await run(html("delivery_matrix"), { contract: page({ outputs: OUTS, checks: [] }), store: { "delivery_matrix_v1:live": { matrix: MATRIX } }, race: () => { const r = once; once = false; return r; } });
-  raced.btn("#dm-setup .u-btn", "+ Language").click();
+  raced.btn("#dm-setup .u-btn", "Language").click();
   raced.$("#dm-setup input").value = "FR";
   raced.btn("#dm-setup .u-btn", "Add").click();
   await settle(80);
   assert.deepEqual(raced.did.sets.map((s) => s.expectedRev), [1, 2], "read again at the raced entry_rev");
   assert.ok(raced.did.toasts.includes("FR added"));
   const refused = await run(html("delivery_matrix"), { store: { "delivery_matrix_v1:live": { matrix: MATRIX } }, storeRefuse: () => true });
-  refused.btn("#dm-setup .u-btn", "+ Language").click();
+  refused.btn("#dm-setup .u-btn", "Language").click();
   refused.$("#dm-setup input").value = "FR";
   refused.btn("#dm-setup .u-btn", "Add").click();
   await settle(80);
   assert.ok(refused.did.toasts.includes("Not saved \u00b7 Retry"));
   assert.ok(!refused.did.toasts.includes("FR added"));
   const big = await run(html("delivery_matrix"), { store: { "delivery_matrix_v1:live": { matrix: { ...MATRIX, episode: "x".repeat(50000) } } } });
-  big.btn("#dm-setup .u-btn", "+ Language").click();
+  big.btn("#dm-setup .u-btn", "Language").click();
   big.$("#dm-setup input").value = "FR";
   big.btn("#dm-setup .u-btn", "Add").click();
   await settle(80);
@@ -698,7 +721,8 @@ test("delivery_matrix P2-7: a kept matrix naming what it never declared is made 
   const bad = { ...MATRIX, cells: MATRIX.cells.concat([{ dest: "ghost", lang: "EN", output: "o1" }, { dest: "web", lang: "XX", output: "o2" }]) };
   const h = await run(html("delivery_matrix"), { contract: page({ outputs: OUTS, checks: [] }), store: { "delivery_matrix_v1:live": { matrix: bad } } });
   assert.equal(h.$$(".dm-cell").length, 1);
-  h.did.bar.onChange({ query: "web", tab: "all" });
+  h.$("#dm-q").value = "web";
+  h.$("#dm-q").dispatch("input");
   assert.equal(h.$$(".dm-cell").length, 1);
   await h.pushStore("delivery_matrix_v1:live", { matrix: { ...MATRIX, languages: ["EN", "FR"], destinations: [{ ...MATRIX.destinations[0], langs: ["EN", "FR"] }] } });
   assert.equal(h.$$(".dm-cell").length, 2);
@@ -709,11 +733,11 @@ test("delivery_matrix M4/M1: the true peak is held to its destination's ceiling;
   h.$('.dm-cell[data-id="broadcast:FR"]').click();
   const off = h.$$(".dm-mr [data-off]").map((e) => e.textContent);
   assert.ok(off.some((t) => /dBTP/.test(t)), `Broadcast's \u22122.0 dBTP ceiling flags ${off}`);
-  h.$$("#dm-kpis button").find((b) => /Missing/.test(b.textContent)).click();
+  h.did.bar.onChange("missing");
   await settle();
   assert.equal(h.$$(".dm-cell").length, 11);
   assert.equal(h.$$(".dm-cell[data-dim]").length, 8);
-  assert.equal(h.$$('[role="row"]').length, 4, "a header row and one per destination shown");
+  assert.equal(h.$$("#dm-grid tr").length, 4, "a header row and one per destination shown");
 });
 
 /* ---- Step 4b (Review 2 #46751): half-done picks, first reads, the setup bar ---- */
@@ -751,7 +775,7 @@ test("selects_board P2-A: a pick whose second sheet is cancelled says what was t
 test("P2-B: a first read that fails is read again through the backoff (Selects goes live); Delivery applies a first read that lands late or fails", async () => {
   let first = true;
   const sb = await run(html("selects_board"), { contract: (slot, input) => { if (slot === "takes" && first) { first = false; return { ok: false, code: "unavailable" }; } return page(SB_LIVE)(slot, input); } });
-  assert.match(sb.text(), /Sample data/);
+  assert.equal(sb.sample(), true);
   await settle(2600);
   assert.equal(sb.$$(".sb-row").length, 2);
   assert.match(sb.text(), /Live/);
@@ -768,7 +792,7 @@ test("P2-B: a first read that fails is read again through the backoff (Selects g
 
 test("delivery_matrix P2-C: a reload or another's change never takes what is being typed in the setup bar", async () => {
   const h = await run(html("delivery_matrix"), { contract: page({ outputs: OUTS, checks: [] }), store: { "delivery_matrix_v1:live": { matrix: MATRIX } } });
-  h.btn("#dm-setup .u-btn", "+ Destination").click();
+  h.btn("#dm-setup .u-btn", "Destination").click();
   const input = h.$("#dm-setup input");
   assert.equal(h.doc.activeElement, input, "focused as the form opens");
   input.value = "Festival screen";
@@ -790,7 +814,7 @@ test("delivery_matrix m1/m6: a destination with no ceiling says Not set; the cap
   assert.doesNotMatch(h.$("#dm-insp").textContent, /1\.0 dBTP/);
   assert.match(h.$(".dm-mr").textContent, /True peak\u2013Not set/);
   const wide = await run(html("delivery_matrix"), { store: { "delivery_matrix_v1:live": { matrix: { ...MATRIX, episode: "\u20ac".repeat(17000) } } } });
-  wide.btn("#dm-setup .u-btn", "+ Language").click();
+  wide.btn("#dm-setup .u-btn", "Language").click();
   wide.$("#dm-setup input").value = "FR";
   wide.btn("#dm-setup .u-btn", "Add").click();
   await settle(80);
@@ -802,7 +826,7 @@ test("caption_timing m5: a save whose answer was lost but landed is no draft aft
   const h = await run(html("caption_timing"), { contract: page(fx), write: landing(fx, () => "landed") });
   h.$('.ct-row[data-id="c1"]').click();
   h.$$(".ct-nudge")[1].querySelectorAll(".u-btn").find((b) => b.textContent === "+1f").click();
-  h.btn(".u-insp-acts .u-btn", "Save").click();
+  h.btn("#ct-acts .u-btn", "Save").click();
   await settle(250);
   assert.ok(h.did.toasts.some((t) => /May have saved/.test(t)));
   h.$('.ct-row[data-id="c1"]').click();
@@ -845,17 +869,14 @@ test("selects_board n1/n3: a later write lost or raced is said as may have lande
 
 /* ---- The visual polish: one mark per meaning, held where a picture alone would not hold it ---- */
 for (const slug of Object.keys(VIEWS)) {
-  test(`${slug}: the fault tone is a word or a hairline, never a fill; its search has no line; no brief carries a context`, () => {
-    const css = /<style>([\s\S]*?)<\/style>/.exec(html(slug))[1].replace(/\/\*[\s\S]*?\*\//g, "");
+  test(`${slug}: the fault tone is a word, an icon or a hairline, never a fill; its search has no line; no brief carries a context`, () => {
+    const css = /<style>([\s\S]*?)<\/style>/.exec(ownOf(html(slug)))[1].replace(/\/\*[\s\S]*?\*\//g, "");
     const faults = [...css.matchAll(/([^{}]+)\{([^{}]*--u-fault[^{}]*)\}/g)];
-    assert.ok(faults.length > 0);
-    for (const [, sel, body] of faults) {
-      for (const d of body.split(";").filter((x) => x.includes("--u-fault"))) {
-        const hairline = /^\s*border-inline-start:\s*2px/.test(d) || (/^\s*background:\s*var\(--u-fault\)$/.test(d) && /width:\s*2px/.test(body));
-        assert.ok(/^\s*color:/.test(d) || hairline, `${sel.trim()} {${d}}`);
-      }
-    }
-    assert.match(css, /\.u-filterbar-q > \.u-input \{[^}]*border: 0; border-radius: var\(--u-r-pill\)/);
+    // A state's tone is the shared sheet's (`data-tone`); what is left is drawn by the View: the strip's lines, a figure off its limit.
+    assert.equal(faults.length, { selects_board: 0, caption_timing: 3, delivery_matrix: 1 }[slug]);
+    for (const [, sel, body] of faults) for (const d of body.split(";").filter((x) => x.includes("--u-fault"))) assert.match(d, /^\s*(?:color: var\(--u-fault\)|border-(?:inline-start|bottom):\s*[23]px solid var\(--u-fault\))$/, `${sel.trim()} {${d}}`);
+    assert.match(html(slug), /<div class="u-bar-q" id="[a-z]+-find" hidden><input class="u-input"/, "the bar's own search");
+    assert.doesNotMatch(css, /u-bar-q|\.u-input[^{]*\{[^}]*border/, "which the View draws no line on");
     assert.doesNotMatch(html(slug), /\bcontext\b/);
   });
 }
@@ -869,7 +890,7 @@ test("selects_board: a shot's takes are marked in the list, its picks said as sl
   assert.match(h.$('.sb-row[data-id="1-03"] .sb-strip').getAttribute("aria-label"), /T3 preferred/);
   h.$('.sb-row[data-id="1-03"]').click();
   const [pref, alt] = h.$$(".sb-pick").map((e) => e.textContent);
-  assert.match(pref, /^PreferredT3\d+\.\d s.*In\d\d:\d\d:\d\d:\d\dOut\d\d:\d\d:\d\d:\d\dClip.+\.movRevr1$/);
+  assert.match(pref, /^PreferredT3\d+\.\d s.*\d\d:\d\d:\d\d:\d\d \u2192 \d\d:\d\d:\d\d:\d\d.+\.mov r1$/);
   assert.match(alt, /^AlternateT2/);
   assert.equal(h.$$('.sb-role [aria-pressed="true"]').length, 2, "one mark in each column");
   assert.deepEqual(h.$$(".sb-round").map((e) => e.textContent), ["Round 1", "Round 2 pickups"]);
@@ -878,7 +899,7 @@ test("selects_board: a shot's takes are marked in the list, its picks said as sl
   assert.ok(facts.includes("T3 preferred") && facts.includes("T2 alternate") && facts.some((f) => / pickup$/.test(f)), String(facts));
   // Relinked since it was picked: the slate says both revisions.
   h.$('.sb-row[data-id="2-05"]').click();
-  assert.match(h.$$(".sb-pick")[0].textContent, /Revr1 to r2$/);
+  assert.match(h.$$(".sb-pick")[0].textContent, /\.mov r1 to r2$/);
 });
 
 test("caption_timing: every line in the list says its reading speed, the one over the limit marked; the strip has a time under it", async () => {
@@ -887,19 +908,19 @@ test("caption_timing: every line in the list says its reading speed, the one ove
   const over = h.$$(".ct-v[data-over]");
   assert.deepEqual([...new Set(over.map((e) => e.closest(".ct-row").getAttribute("data-id")))], ["cue-12"]);
   assert.deepEqual(h.$$(".ct-tick").map((e) => e.textContent), ["00:00", "00:05", "00:10", "00:15", "00:20", "00:25", "00:30", "00:35", "00:40"]);
-  assert.match(h.$(".ct-note-r").textContent, /Cue 23 ends00:00:30:00Cue 24 starts00:00:29:17Over by7 frames/);
+  assert.match(h.$(".sk-call .sk-dl").textContent, /Cue 23 ends00:00:30:00Cue 24 starts00:00:29:17Over by7 frames/);
   const two = await run(html("caption_timing"), { contract: page({ cues: [settingsRow(), cue(1, 0, 96, { en: "First line\nand the second" })], source: [] }) });
   assert.equal(two.$('.ct-row[data-id="c1"] .ct-lt').textContent, "First line\nand the second", "a line break is kept as written");
   assert.match(two.$(".ct-line-h").textContent, /2 lines, longest 14/);
   // What a missing or a fast line has room for is said beside it: 20 frames at 24 fps, 20 characters a second.
   h.$('.ct-row[data-id="cue-30"]').click();
-  assert.match(h.$(".ct-note-r").textContent, /FR lineNoneRoom for16 chars/);
+  assert.match(h.$(".sk-call .sk-dl").textContent, /FR lineNoneRoom for16 chars/);
 });
 
 test("delivery_matrix: a language says how many of its deliveries are checked, a destination shows its picture shape, a checked cell is told from one that needs work", async () => {
   const h = await run(html("delivery_matrix"));
   const cells = json("delivery_matrix", "sample.json").matrix.destinations;
-  const heads = h.$$('#dm-grid [role="columnheader"]').slice(1);
+  const heads = h.$$("#dm-grid thead th").slice(1);
   assert.deepEqual(heads.map((e) => e.textContent.replace(/\d+\//, "/")), ["EN", "FR", "DE", "AR"].map((l) => `${l}/${cells.filter((d) => d.langs.includes(l)).length}`));
   assert.equal(heads.reduce((n, e) => n + Number(/(\d+)\//.exec(e.textContent)[1]), 0), 8, "the 8 checked, split by language");
   const reels = h.$$(".dm-ar i").map((i) => [parseInt(i.style.width, 10), parseInt(i.style.height, 10)]);
@@ -909,43 +930,37 @@ test("delivery_matrix: a language says how many of its deliveries are checked, a
   assert.match(h.$('.dm-cell[data-id="youtube:AR"]').textContent, /MissingNo file/);
   // The sheet names each requirement once: the specification under it never repeats one.
   h.$('.dm-cell[data-id="youtube:FR"]').click();
-  assert.deepEqual(h.$$(".u-insp-kv dt").map((e) => e.textContent), ["Format", "Audio", "Aspect", "Languages"]);
+  assert.deepEqual(h.$$(".sk-dl").at(-1).querySelectorAll("dt").map((e) => e.textContent), ["Format", "Audio", "Aspect", "Languages"]);
   h.key("d");
   assert.ok(h.did.discuss.at(-1).facts.some((f) => f[0] === "Required" && /LUFS/.test(f[1])));
 });
 
 /* Owner note on the Group A sign-off ("Text sizing is not uniform", Delivery's Evidence): one value size a panel. */
 test("inspector rows: every value is one size and one face, never the frame's own size (13px on a desk, 15px on a phone) beside it", async () => {
-  const VALUES = {
-    selects_board: [".sb-note-r dd", ".sb-pick-r dd", ".sb-pick-0"],
-    caption_timing: [".ct-note-r dd", ".ct-nudge > .ct-at", ".ct-read"],
-    delivery_matrix: [".dm-note-r dd", ".dm-mr > .dm-mv", ".dm-ev dd > .dm-evv, .dm-ev dd > .dm-cs, .dm-ev dd > .dm-tok"],
-  };
-  for (const [slug, rules] of Object.entries(VIEWS).map(([k]) => [k, VALUES[k]])) {
-    const css = /<style>([\s\S]*?)<\/style>/.exec(html(slug))[1].replace(/\/\*[\s\S]*?\*\//g, "");
-    const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
-    for (const rule of rules) {
-      const body = blocks.find(([sel]) => sel === rule)?.[1];
-      assert.ok(body && /(^|[ ;])font: 400 12px\/\d+px var\(--u-mono\)/.test(body), `${slug} ${rule}: ${body}`);
-    }
+  // The shared sheet sets a detail's facts (`.sk-dl`); a View sizes none of them again, and its own figures are the page's size.
+  for (const slug of Object.keys(VIEWS)) {
+    const css = /<style>([\s\S]*?)<\/style>/.exec(ownOf(html(slug)))[1].replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.doesNotMatch(css, /\.sk-dl/, slug);
+    const own = { selects_board: [], caption_timing: [".ct-at"], delivery_matrix: [] }[slug];
+    for (const rule of own) assert.match(css, new RegExp(`\\${rule} \\{[^}]*font: 500 var\\(--u-fs\\)/20px var\\(--u-mono\\)`), `${slug} ${rule}`);
+    if (slug === "delivery_matrix") assert.doesNotMatch(css, /\.dm-(?:mr|code|cs)(?: :is\([^)]*\))? \{[^}]*font(?:-size)?: /, "measured figures too");
   }
   const h = await run(html("delivery_matrix"));
   for (const id of ["youtube:EN", "youtube:FR", "youtube:AR"]) {
     h.$(`.dm-cell[data-id="${id}"]`).click();
-    const vals = h.$$(".dm-evv");
+    const vals = h.$$('.u-isec[aria-label="Evidence"] .sk-dl dd');
     assert.equal(vals.length, 3, `${id}: Output, Check, Receipt`);
-    assert.deepEqual([...new Set(vals.map((v) => v.getAttribute("class")))], ["dm-evv"], `${id}: one class, one size`);
+    assert.ok(vals.every((v) => !v.className || v.className === "u-mono"), `${id}: one size, an id in mono`);
   }
 });
 
 /* Post-rollout polish m1-m3 (waves/active #50197); measured in Chrome by stock-views-video-production-browser.test.mjs. */
 test("a narrow split pane is measured by the list's own width, never on a phone; a caption is as tall as its lines without field-sizing", async () => {
-  for (const [slug, p] of [["selects_board", "sb"], ["delivery_matrix", "dm"]]) {
-    assert.ok(html(slug).includes(`.${p}:not([data-narrow]) .${p}-list { container: ${p}-list / inline-size; }`), slug);
-    assert.ok(html(slug).includes(`@container ${p}-list (max-width: 560px)`), slug);
-  }
-  assert.match(html("delivery_matrix"), /\.dm-tool \{[^}]*grid-template-columns: minmax\(180px, 1fr\) auto auto/);
-  assert.match(html("delivery_matrix"), /\n\.dm-grid \{[^}]*flex: none;[^}]*repeat\(var\(--dm-langs, 4\), minmax\(min-content, 1fr\)\)[^}]*overflow-x: auto;/);
+  for (const slug of ["selects_board", "caption_timing", "delivery_matrix"]) assert.ok(ownOf(html(slug)).includes(".u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }"), slug);
+  // The matrix scrolls inside its own frame, never the page: a language is at least 104px, its heads and its destinations stay.
+  assert.match(html("delivery_matrix"), /#dm-grid \{ flex: 1 1 auto; min-height: 0; overflow: auto;/);
+  assert.match(html("delivery_matrix"), /\n\.dm-mx \{ min-width: calc\(200px \+ 104px \* var\(--dm-langs, 4\)\)/);
+  assert.match(html("delivery_matrix"), /\.dm-mx tbody th \{ position: sticky; inset-inline-start: 0;/);
   const h = await run(html("caption_timing"), { contract: page({ cues: [settingsRow(), cue(1, 0, 48)], source: [] }) });
   h.$('.ct-row[data-id="c1"]').click();
   const ta = h.$$(".ct-line textarea")[0];

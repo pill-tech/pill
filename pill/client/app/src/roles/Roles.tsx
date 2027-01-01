@@ -7,7 +7,7 @@
 // of its threads run at once. Wide, five columns under their heads; narrower, the controls under who it is. A role is
 // added or edited in the kit's sheet.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { PlaceTargets, Row } from "@pill/sync";
@@ -30,7 +30,7 @@ import { hasFeature } from "../features";
 import { Select } from "../Select";
 import { Advanced } from "../settings/Advanced";
 import { CACHE_TTLS, ROTATE_ROLE, presetOptions, roleAdvancedChange, roleAdvancedSays } from "../settings/advancedWords";
-import { chipSpeedWord } from "../kit/modelPick";
+import { chipSpeedWord, sameValue } from "../kit/modelPick";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
 import { useAct } from "../settings/Form";
@@ -70,11 +70,53 @@ const COLUMNS = 980;
 /** A role's harness, model, effort and speed (none: Standard), as the model picker takes them. */
 export const choiceOf = (r: Row | null | undefined) => ({ model: str(r?.model) || null, harness: str(r?.harness) || null, effort: str(r?.effort) || null, speed: str(r?.speed) || null, source: str(r?.source) || null, place: null });
 
-/** What a role's change says of its source: only one the member picked, and only where several are offered. */
-const sourceArgs = (now: { model: string | null; harness: string | null; source?: string | null }, role: Row): { source?: string } => {
-  const source = sourcesOn() ? sourceSaid(now, role) : undefined;
+/** What the model picker hands back for a role: a speed or a source it does not name is none. */
+type RunsOnPick = { model: string | null; harness: string | null; effort: string | null; speed?: string | null; source?: string | null };
+
+/**
+ * What a role's change says of its source: only one the member picked, and only where several are offered. `out`: the
+ * pick still out, if any, which a source gone back to is another than, though it is the role's own.
+ */
+const sourceArgs = (now: { model: string | null; harness: string | null; source?: string | null }, role: Row, out?: RunsOnPick): { source?: string } => {
+  const source = sourcesOn() ? (sourceSaid(now, role) ?? (out && sourceSaid(now, out))) : undefined;
   return source ? { source } : {};
 };
+
+/**
+ * Saves what a row's role runs on, and says what its picker shows. The device draws no model ahead of the hub
+ * (`role.update`, sync/src/predict.ts), and the picker drops a pick equal to what it shows: shown from the row alone, a
+ * pick gone straight back on before the hub answered would never be sent. So a pick shows from the moment it is made,
+ * and the row speaks again once the last pick is answered and the row is as new as the last one the hub took; none
+ * taken, at once.
+ */
+function useRunsOn(role: () => Row) {
+  const own = createMemo(() => choiceOf(role()), { equals: sameValue });
+  const [shown, setShown] = createSignal({ v: untrack(own) }, { ownedWrite: true, equals: (a, b) => a.v === b.v });
+  /** The revision the role's row is shown from: none while a pick is out. */
+  const [from, setFrom] = createSignal(0, { ownedWrite: true });
+  createEffect(
+    () => [own(), Number(role().rev ?? 0) >= from()] as const,
+    ([v, told]) => void (told && setShown({ v })),
+  );
+  let sent = 0;
+  let taken = 0;
+  const pick = async (c: RunsOnPick) => {
+    if (!c.model) return;
+    const mine = ++sent;
+    const was = shown().v;
+    setFrom(Infinity);
+    setShown({ v: { model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null } });
+    try {
+      // The speed is always said with its model: Standard as empty, which clears the role's own.
+      const a = await send("role.update", { role: str(role().id), model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? "", ...sourceArgs(c, role(), was) }).answer;
+      if (a.ok) taken = a.rev;
+    } catch {
+      // Never reached the hub, or its answer was lost: the row says what the role has.
+    }
+    if (mine === sent) setFrom(taken);
+  };
+  return { value: () => shown().v, pick };
+}
 
 /** Where a role's threads run, read once for the whole page: every row and the sheet share it. */
 type Where = { targets: Accessor<PlaceTargets | null>; inherited: Accessor<Inherited>; tight: Accessor<boolean> };
@@ -228,6 +270,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
   const fixed = () => !!props.role.project_role;
   const desc = () => str(props.role.text).trim() || (fixed() ? (ROLE_HELP[str(props.role.name).toLowerCase()] ?? "") : "");
   const { why, act } = useAct(t("roles.notRemoved"));
+  const on = useRunsOn(() => props.role);
   // Up to six live stages at once; the rest are cached stills until hovered or focused.
   const [hot, setHot] = createSignal(false, { ownedWrite: true });
   // Its menu: refine it in a new discussion with Hive, or remove it at once (a project's Hive and Workhorse stay).
@@ -260,9 +303,8 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
               allowSource={sourcesOn()}
               none={t("roles.w.chooseModel")}
               label={(v, row) => joinFacts([t("roles.engineOf", { role: label() }), chipSpeedWord(row, v)].filter(Boolean))}
-              value={choiceOf(props.role)}
-              // The speed is always said with its model: Standard as empty, which clears the role's own.
-              onChange={(c) => c.model && send("role.update", { role: str(props.role.id), model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? "", ...sourceArgs(c, props.role) })}
+              value={on.value()}
+              onChange={(c) => void on.pick(c)}
             />
           </span>
         </span>

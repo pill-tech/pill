@@ -1,6 +1,7 @@
 //! The node's own look at its disk, its logs and its stores, sent to a hub
 //! that takes it ([`NODE_DIAGNOSTICS_FEATURE`]) after every welcome and
-//! every [`EVERY`] while connected ([`NodeFrame::Diagnostics`]). The hub
+//! every [`EVERY`] while connected ([`NodeFrame::Diagnostics`]), and once
+//! more as a retention sweep ends or its settings change. The hub
 //! keeps the last one for `node.diagnostics`, which any thread the hub
 //! lets read it, a cloud sandbox's included, reads with no ask: nothing is
 //! asked of the node, so a node in trouble is read without being touched.
@@ -30,7 +31,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use pill_proto::node_diag::{bounded_name, DiskRoom, FileSize, LeftOut, NodeDiagnostics, RetentionSummary, StoreSize, MOST_LOGS};
@@ -56,12 +57,11 @@ const LOG_DIRS: &[&str] = &["", "engine/logs"];
 struct State {
     /// The hub of this connection takes looks, and the node is no sandbox.
     takes: AtomicBool,
-    /// Look now, off the clock: after a welcome.
+    /// Look now, off the clock: after a welcome, a sweep, or a change of
+    /// the sweep's settings ([`look_soon`]).
     wake: tokio::sync::Notify,
     /// The loop of looks is running.
     started: OnceLock<()>,
-    /// How the last retention sweep ended.
-    last_sweep: Mutex<Option<RetentionSummary>>,
 }
 
 fn state() -> &'static State {
@@ -86,18 +86,29 @@ pub fn welcomed(node: &Arc<Node>, hub_takes: bool, sandbox: bool) {
     }
 }
 
-/// How a retention sweep ended, for the next look: its stores past their
-/// caps held to [`MOST_LOGS`], each name to its bound.
-pub fn note_sweep(mut summary: RetentionSummary) {
+/// Has the node look again now rather than at its next round, where its
+/// hub takes looks: something a look says has just changed.
+pub fn look_soon() {
+    let state = state();
+    if state.takes.load(Ordering::Acquire) {
+        state.wake.notify_one();
+    }
+}
+
+/// How a retention sweep of `node`'s ended, for its next look, taken now:
+/// its stores past their caps held to [`MOST_LOGS`], each name to its bound.
+pub fn note_sweep(node: &Node, mut summary: RetentionSummary) {
     summary.over_cap.truncate(MOST_LOGS);
     for over in &mut summary.over_cap {
         over.harness = bounded_name(&over.harness);
     }
-    *state().last_sweep.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary);
+    node.shared.retention.note_ended(summary);
+    look_soon();
 }
 
-/// One look at once, then one every [`EVERY`] or after a welcome, sent
-/// while the line is up to a hub that takes it.
+/// One look at once, then one every [`EVERY`] or as it is woken
+/// ([`look_soon`], a welcome), sent while the line is up to a hub that
+/// takes it.
 async fn run(node: Arc<Node>) {
     let state = state();
     loop {
@@ -115,9 +126,11 @@ async fn run(node: Arc<Node>) {
     }
 }
 
-/// One look at the node as it is now.
+/// One look at the node as it is now. With its sweep off, how the last one
+/// ended is left out, read from the settings at each look: what a sweep
+/// under way as it was turned off says after is left out too.
 fn look_now(node: &Node) -> NodeDiagnostics {
-    let sweep = state().last_sweep.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let sweep = crate::retention::live_config(node).enabled.then(|| node.shared.retention.ended()).flatten();
     let uptime_ms = u64::try_from(crate::link::mono_ms()).unwrap_or(0);
     look(&node.shared.config.data, stdio(), sweep, uptime_ms, now_ms())
 }
@@ -306,14 +319,76 @@ mod tests {
 
     /// How a sweep ended is in the next look, its stores past their caps
     /// held to their bounds.
-    #[test]
-    fn a_sweep_noted_is_in_the_next_look() {
+    #[tokio::test]
+    async fn a_sweep_noted_is_in_the_next_look() {
         use pill_proto::node_diag::{OverCapStore, MOST_NAME_CHARS};
+        let place = crate::node::test_node::Place::new("diag-noted");
+        let node = place.node().await;
+        assert_eq!(look_now(&node).retention, None, "before the first");
         let over: Vec<OverCapStore> = (0..MOST_LOGS + 2).map(|i| OverCapStore { harness: format!("{i}{}", "c".repeat(200)), over_bytes: 7, ..Default::default() }).collect();
-        note_sweep(RetentionSummary { at: 9, bytes_taken: 100, over_cap_bytes: 56_800_000_000, pages_reclaimed: 3, errors: 1, over_cap: over });
-        let sweep = state().last_sweep.lock().unwrap().clone().unwrap();
+        note_sweep(&node, RetentionSummary { at: 9, bytes_taken: 100, over_cap_bytes: 56_800_000_000, pages_reclaimed: 3, errors: 1, over_cap: over });
+        let sweep = look_now(&node).retention.unwrap();
         assert_eq!((sweep.at, sweep.bytes_taken, sweep.over_cap_bytes, sweep.pages_reclaimed, sweep.errors), (9, 100, 56_800_000_000, 3, 1));
         assert_eq!(sweep.over_cap.len(), MOST_LOGS);
         assert!(sweep.over_cap.iter().all(|o| o.harness.chars().count() == MOST_NAME_CHARS && o.over_bytes == 7));
+    }
+
+    /// A cleanup the member asks for, through the hub or `pill-node gc`'s
+    /// socket, is in the next look as a scheduled sweep is; a dry run never
+    /// is. With the sweep turned off none is, one that ends after included;
+    /// turned on again, the last one is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cleanup_asked_for_is_in_the_next_look_and_none_is_while_the_sweep_is_off() {
+        use crate::retention::{ask_running_node, bind_gc_socket, live_config, run_gc, serve_gc, NodeHost};
+        use pill_proto::storage::NodeRetentionSettings;
+        const MIB: u64 = 1 << 20;
+        let place = crate::node::test_node::Place::new("diag-gc");
+        let node = place.node().await;
+        let sweeps = |enabled: bool| {
+            let retention = NodeRetentionSettings { enabled: Some(enabled), harness_max_mb: Some(1), ..Default::default() };
+            node.shared.set_settings(pill_proto::wire::Settings { retention, ..Default::default() });
+        };
+        sweeps(true);
+        // A session written just now, past the cap: kept, and said why.
+        let session = place.data().join("homes/claude-code/.claude/projects/-work/11111111-1111-4111-8111-111111111111.jsonl");
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        std::fs::write(&session, vec![b'x'; 3 * MIB as usize]).unwrap();
+
+        run_gc(&node, true).await.unwrap();
+        assert_eq!(look_now(&node).retention, None, "a dry run is no sweep");
+        run_gc(&node, false).await.unwrap();
+        let swept = look_now(&node).retention.expect("the hub's cleanup is said");
+        assert_eq!(swept.over_cap_bytes, 2 * MIB, "{swept:?}");
+        assert_eq!(swept.over_cap.len(), 1, "{swept:?}");
+        let over = &swept.over_cap[0];
+        assert_eq!((over.harness.as_str(), over.total_bytes, over.over_bytes), ("claude-code", 3 * MIB, 2 * MIB));
+        assert_eq!((over.resumable_bytes, over.placed_bytes, over.recent_bytes, over.left_bytes), (0, 0, 3 * MIB, 0));
+
+        // The socket's, once the store fits again. (Its path is short: a
+        // Mac's temporary folder leaves little room for a socket's.)
+        std::fs::remove_file(&session).unwrap();
+        let socket = std::env::temp_dir().join(format!("pn-{}.sock", std::process::id()));
+        let (host, live) = (Arc::new(NodeHost(node.clone())), node.clone());
+        let serving = tokio::spawn(serve_gc(bind_gc_socket(&socket).unwrap(), host, Arc::new(move || live_config(&live))));
+        let ask = |dry_run: bool| {
+            let socket = socket.clone();
+            async move { tokio::task::spawn_blocking(move || ask_running_node(&socket, dry_run)).await.unwrap().unwrap() }
+        };
+        ask(true).await;
+        assert_eq!(look_now(&node).retention.as_ref(), Some(&swept), "a dry run leaves the last sweep's");
+        ask(false).await;
+        let by_socket = look_now(&node).retention.expect("the socket's cleanup is said");
+        assert_eq!((by_socket.over_cap_bytes, by_socket.over_cap.len()), (0, 0), "{by_socket:?}");
+        assert!(by_socket.at >= swept.at);
+
+        sweeps(false);
+        assert_eq!(look_now(&node).retention, None, "turned off");
+        run_gc(&node, false).await.unwrap();
+        assert_eq!(look_now(&node).retention, None, "nor one that ends while it is off");
+        sweeps(true);
+        assert!(look_now(&node).retention.is_some_and(|last| last.at >= by_socket.at), "turned on again: the last one");
+        serving.abort();
+        let _ = std::fs::remove_file(&socket);
     }
 }

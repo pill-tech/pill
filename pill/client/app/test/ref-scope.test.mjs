@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { refScope } from "./ref-scope.mjs";
+import { propReadsOutside, refScope } from "./ref-scope.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = resolve(APP, "test/fixtures/ref-scope/refs.tsx");
@@ -89,4 +89,22 @@ test("no ref in the app registers a cleanup or makes a memo, effect, root or com
   const byHand = (u) => READ_BY_HAND.some((e) => listed(u, e));
   assert.deepEqual(unresolved.filter((u) => !byHand(u)).map((u) => `${u.at}: ${u.ref}${u.path ? ` -> ${u.path.join(" -> ")}` : ""}`), [], "every ref, and every call in one, is read");
   for (const e of READ_BY_HAND) assert.ok(unresolved.some((u) => listed(u, e)), `${e.join(": ")} is read now: take it off READ_BY_HAND`);
+});
+
+test("Words reads what its caller gives in its own computations alone, never in its ref, an effect's callback or a frame", () => {
+  // Every way it once did, and the ways that are its own.
+  const was = `function Words(props: { text: string; live?: boolean; wiki?: string }) {
+  let root!: HTMLElement;
+  const kept = createMemo(() => ({ text: props.text }));
+  const wiki = () => props.wiki;
+  createEffect(() => props.live, () => paint(props.text));
+  requestAnimationFrame(() => root.append(props.text));
+  return <div ref={(el) => { root = el; el.textContent = props.text; }} class={props.live ? "on" : ""}>{props.text}</div>;
+}`;
+  assert.deepEqual(propReadsOutside(was, "Words").map((r) => Number(r.split(":")[0])), [4, 5, 5, 6, 7], "each read outside is found, a memo's and the JSX's own are not");
+  assert.deepEqual(
+    propReadsOutside(readFileSync(resolve(APP, "src/md/Words.tsx"), "utf8"), "Words"),
+    [],
+    "a caller's `text={shut() ? \"\" : words()}` makes a memo as it is read, which halts the app in dev there (PRIMITIVE_IN_EFFECT_CALLBACK): read it in `words` or `given`, and use `told`",
+  );
 });

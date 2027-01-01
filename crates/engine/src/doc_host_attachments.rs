@@ -197,6 +197,7 @@ impl DocHost {
         chat_id: &str,
         payload: &SessionCommandPayload,
         transfers: &[AttachmentTransfer],
+        by_agent: bool,
     ) -> Result<Option<String>, EngineError> {
         let behind = self.inner.store.has_active_held_send(chat_id)?;
         if !behind && transfers.is_empty() {
@@ -212,6 +213,7 @@ impl DocHost {
             chat_id,
             HeldBody::Command {
                 payload: payload.clone(),
+                by_agent,
             },
             transfers,
             matches!(route, AttachmentRoute::Store { also_peer: true }),
@@ -410,6 +412,7 @@ impl DocHost {
             chat_id,
             HeldBody::Command {
                 payload: entry.payload.clone(),
+                by_agent: entry.by_agent,
             },
             transfers,
             matches!(route, AttachmentRoute::Store { also_peer: true }),
@@ -635,7 +638,7 @@ impl DocHost {
         };
         let mut escort = None;
         match &send.payload.body {
-            HeldBody::Command { payload } => {
+            HeldBody::Command { payload, by_agent } => {
                 let commands = handle.doc.read_commands()?;
                 if !commands.iter().any(|c| c.id == send.id) {
                     let now = now_ms();
@@ -653,6 +656,7 @@ impl DocHost {
                         expires_at: Some(now + self.command_ttl(&send.chat_id)),
                         status: SessionCommandStatus::Pending,
                         resolution: None,
+                        by_agent: *by_agent,
                     };
                     handle.doc.queue_command(&entry)?;
                     escort = Some(entry);
@@ -861,6 +865,7 @@ impl DocHost {
             expires_at: Some(now + CLOUD_COMMAND_TTL_MS),
             status: SessionCommandStatus::Rejected,
             resolution: Some("attachments never arrived".into()),
+            by_agent: false,
         };
         // The command first: were the take to fail, the row is still queued
         // and nothing is lost; the other way round, it could be.

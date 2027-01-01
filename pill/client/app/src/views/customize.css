@@ -1,0 +1,768 @@
+/* The Customize panel (`CustomizePanel.tsx`): beside a View from 960px of window, a sheet over its foot under that. Flat steps of
+   tone alone: the panel a step over the View's ground, its controls a step over the panel, no edge drawn round either. */
+
+/* ── The way in: `Customize` in the View's bar, its icon alone where the bar is narrow ─────────────────────────── */
+.vw-screen .vwc-btn.is-icon {
+  width: var(--u-tap);
+  min-width: var(--u-tap);
+  padding: 0;
+}
+.vw-screen .vwc-btn.is-icon > span {
+  display: none;
+}
+/* Alone, its icon is all there is to read: in the ink of the `…` beside it. */
+.vw-screen .vwc-btn.is-icon > .u-ic {
+  width: 18px;
+  height: 18px;
+  color: var(--u-text);
+}
+/* A phone's bar: clear of the way to another View, whose own target reaches past its glyph. */
+html[data-u-at="phone"] .vw-screen .vwc-btn {
+  margin-inline-start: 8px;
+}
+/* The line's own word (`Reconnecting`) stands before it there, and is as clear of that way. */
+html[data-u-at="phone"] .vw-screen .u-bar-tools > .sy-st:has(~ .vwc-btn) {
+  margin-inline-start: 8px;
+}
+.vw-screen .vwc-btn[aria-expanded="true"] {
+  background-color: var(--u-step);
+}
+.vw-screen .vwc-btn[aria-expanded="true"] > .u-ic {
+  color: var(--u-text);
+}
+/* Under a finger its tone is 36 in the 44 that takes the tap. */
+@media (pointer: coarse) {
+  .vw-screen .vwc-btn {
+    box-sizing: border-box;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .vw-screen .vwc-btn.is-icon {
+    border: 4px solid transparent;
+    border-radius: var(--u-r-pill);
+  }
+}
+html[data-u-at="phone"] .vw-screen .vwc-btn.is-icon {
+  box-sizing: border-box;
+  border: 4px solid transparent;
+  background-clip: padding-box;
+}
+/* A phone's bar with the line's word and Customize in it: the project by its tile alone, its name still read out, so the View keeps
+   its own. Only a crumb with a tile (`data-root`), and only beside the button: every other View's bar is as it was. */
+html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr {
+  min-width: 0;
+}
+html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr-it[data-root] {
+  flex: none;
+  min-width: 0;
+}
+html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr-it[data-root] .u-cr-l {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html[data-u-at="phone"] .vw-screen .sy-st:not([hidden]) ~ .vwc-btn {
+  margin-inline-start: 0;
+}
+
+/* ── Beside the View ─────────────────────────────────────────────────────────────────────────────────────────── */
+.bd .app.r27 > .main.vw-host[data-customize="side"] {
+  grid-template-columns: minmax(0, 1fr) var(--vwc-w, 400px);
+}
+.vwc {
+  --vwc-pad: 16px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--u-panel);
+  container-type: inline-size;
+}
+/* The edge between them: 12px to press under a mouse, 20 under a finger, nothing drawn until it is reached for. */
+.vwc-edge {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -6px;
+  z-index: 3;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.vwc-edge::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 5px;
+  width: 2px;
+  background: transparent;
+}
+.vwc-edge:is([data-dragging], :focus-visible)::before {
+  background: color-mix(in srgb, var(--u-text) 32%, transparent);
+}
+@media (hover: hover) {
+  .vwc-edge:hover::before {
+    background: color-mix(in srgb, var(--u-text) 24%, transparent);
+  }
+}
+@media (pointer: coarse) {
+  .vwc-edge {
+    inset-inline-start: -10px;
+    width: 20px;
+  }
+  .vwc-edge::before {
+    inset-inline-start: 9px;
+  }
+}
+
+/* ── Over the View's foot ────────────────────────────────────────────────────────────────────────────────────── */
+/* Its two heights: Compact, its grab, head and foot; Half, a part of the pane. The View stands above the first from the
+   moment the sheet is there, and is not laid out again between the two. */
+.main.vw-host[data-customize="sheet"] {
+  --vwc-foot: max(12px, var(--u-safe-b));
+  --vwc-compact: calc(20px + 44px + 8px + 44px + var(--vwc-foot));
+  position: relative;
+}
+.main.vw-host[data-customize="sheet"] > .vw-screen {
+  height: calc(100% - var(--vwc-compact));
+}
+.vwc[data-form="sheet"] {
+  --vwc-half: 56;
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 3;
+  width: 100%;
+  max-width: 640px;
+  height: calc(var(--vwc-half) * 1% + var(--u-lift, 0px));
+  max-height: calc(100% - 8px);
+  margin-inline: auto;
+  border-radius: var(--_sheet-r, 20px) var(--_sheet-r, 20px) 0 0;
+  box-shadow: var(--_sheet-edge, 0 0 0 transparent), var(--u-shadow-float); /* taste-skill-ignore: a sheet over the page */
+  overflow: hidden;
+}
+.vwc[data-form="sheet"][data-detent="compact"] {
+  height: calc(var(--vwc-compact) + var(--u-lift, 0px));
+}
+/* A setting's own words being typed with the keys up: what they leave, never half of it. */
+html[data-u-kb] .vwc[data-form="sheet"][data-detent="half"]:focus-within {
+  height: calc(100% - 8px);
+}
+.vwc-grab {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Pressed over 44px: the head's own air under it, short of the head's controls, which stand over it. */
+.vwc-grab::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -24px;
+}
+.vwc-grab::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--_sheet-grab, var(--u-text-2));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vwc[data-form="sheet"]:not([data-settled]) {
+    animation: u-up var(--_sheet-t, 320ms) var(--u-ease-nav) backwards;
+    transition: height var(--_sheet-t, 320ms) var(--u-ease-nav);
+  }
+  .vwc[data-form="side"] {
+    animation: u-fade 160ms linear backwards;
+  }
+}
+
+/* ── Its parts ───────────────────────────────────────────────────────────────────────────────────────────────── */
+.vwc-h {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(var(--u-bar) + 1px);
+  padding-inline: var(--vwc-pad) 8px;
+  pointer-events: none;
+}
+/* Beside the View, on its bar's own line (title-line.css). */
+.vwc[data-form="side"] > .vwc-h {
+  height: 56px;
+}
+.vwc[data-form="sheet"] > .vwc-h {
+  height: 44px;
+  min-height: 44px;
+}
+.vwc-h > * {
+  pointer-events: auto;
+}
+.vwc .vwc-t {
+  flex: none;
+  outline: 0;
+  font: var(--u-t-name);
+}
+/* Where the View is from gives way first: whose its settings are is what is to be known before one is changed. */
+.vwc-lin {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: pre;
+}
+.vwc-lin > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vwc-lin > .vwc-who {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.vwc-x {
+  margin-inline-start: auto;
+}
+.vwc-b {
+  flex: 1 1 0;
+  min-height: 0;
+  /* A scrollbar that takes room (Windows, Linux, a Mac with a mouse) stands in the panel's own margin: the rows keep their
+     width, and their end edge stays over the foot's and the `×`. */
+  padding: 0;
+  padding-inline-start: var(--vwc-pad);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  /* What goes on under the foot fades into it. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+}
+.vwc-b > * {
+  width: calc(100cqi - 2 * var(--vwc-pad));
+}
+/* Its air above and under is what scrolls, never padding: Compact, nothing of it is left between the head and the foot. */
+.vwc-b::before,
+.vwc-b::after {
+  content: "";
+  display: block;
+  height: 4px;
+}
+.vwc-b::after {
+  height: 16px;
+}
+.vwc-f {
+  flex: none;
+  padding: 8px var(--vwc-pad) 16px;
+}
+.vwc[data-form="sheet"] > .vwc-f {
+  padding-bottom: var(--vwc-foot);
+}
+.vwc-g + .vwc-g,
+.vwc-end + .vwc-g {
+  margin-top: 24px;
+}
+.vwc .vwc-g > h3 {
+  margin-bottom: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+
+/* One setting: its name at the start, its control at the end, a row's height for a finger. */
+.vwc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+}
+.vwc-l {
+  flex: 1 1 auto;
+  min-width: 96px;
+  overflow-wrap: anywhere;
+  font: var(--u-t-ui);
+}
+.vwc-row:has(> .u-seg) {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+.vwc .vwc-row > .u-seg {
+  flex: none;
+  max-width: 100%;
+  /* Under a long name, still at the row's end. */
+  margin-inline-start: auto;
+}
+/* Each as wide as its words (a phone's kit shares the track out evenly), and at least as wide as it is tall: narrower, its ends
+   are rounder than the track's and cut across it. */
+.vwc .vwc-row > .u-seg > button {
+  flex: 1 0 auto;
+  min-width: var(--u-tap);
+  padding-inline: 12px;
+}
+/* The one chosen, as Settings and Vault say it (settings-next.css): a step nearer the text than its track. */
+.vwc .u-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 26%, var(--u-step));
+}
+.vwc-row.vwc-tog {
+  flex-direction: row;
+}
+/* As tall as every other row: its switch takes a finger's 44 by itself. */
+html[data-u-at="phone"] .vwc .vwc-tog {
+  padding-block: 0;
+}
+.vwc-val {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vwc-c {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+/* A row that opens: pressed over its whole width, its hover reaching past its words to the panel's own air. */
+.vwc button.vwc-open {
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) {
+  .vwc button.vwc-open:hover {
+    background: var(--u-hover);
+  }
+}
+.vwc-open[aria-expanded="true"] > .vwc-c {
+  transform: rotate(180deg);
+}
+.vwc .vwc-pick {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 62%;
+  height: var(--u-tap);
+  padding-inline: 12px 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.vwc-pick > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vwc-pick > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+
+/* A number: one pill, its two steps at its ends. */
+.vwc-num {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.vwc .vwc-num-i {
+  width: auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.vwc-unit {
+  margin-inline: 2px 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.vwc .u-ib[aria-disabled="true"] {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+.vwc-text:has(> [data-state="error"]) {
+  padding-block: 8px;
+}
+/* A setting's name like every other's, not a form's heading; its field at the row's end, or under it to say what is wrong. */
+.vwc .vwc-text .u-field > label {
+  font: var(--u-t-ui);
+}
+.vwc .vwc-text .u-field:not([data-state="error"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 44px;
+}
+.vwc .vwc-text .u-field:not([data-state="error"]) > label {
+  flex: 1 1 auto;
+  min-width: 96px;
+  overflow-wrap: anywhere;
+}
+.vwc .vwc-text .u-field:not([data-state="error"]) > .u-input {
+  flex: 0 1 62%;
+}
+
+/* A list chosen from, opened under its row on the control's own step. */
+.vwc-set {
+  margin-block: 4px 8px;
+  padding: 4px;
+  border-radius: var(--u-r-window);
+  background: var(--u-control);
+  /* What stands on it is a step back the other way. */
+  --u-surf: var(--u-control);
+  --u-step: var(--u-panel);
+}
+.vwc-set > .u-search {
+  margin: 4px 4px 8px;
+}
+.vwc-set > ul {
+  max-height: 308px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* A finger that reaches the list's end goes on scrolling the sheet. */
+.vwc[data-form="sheet"] .vwc-set > ul {
+  overscroll-behavior: auto;
+}
+.vwc-opt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--u-row);
+}
+.vwc-opt[data-lifted] {
+  opacity: 0.4;
+}
+.vwc-opt[data-land]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--u-text);
+  pointer-events: none;
+}
+.vwc-opt[data-land="before"]::before {
+  top: -1px;
+}
+.vwc-opt[data-land="after"]::before {
+  bottom: -1px;
+}
+.vwc .vwc-ck {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: var(--u-row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.vwc .vwc-ck[aria-checked="true"] {
+  color: var(--u-text);
+}
+.vwc-ck > bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .vwc .vwc-ck:hover {
+    color: var(--u-text);
+  }
+}
+.vwc-tick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.vwc-ck[aria-checked="true"] > .vwc-tick {
+  background: var(--u-button);
+}
+.vwc-tick > .u-ic {
+  width: 12px;
+  height: 12px;
+  color: var(--u-on-button);
+  stroke-width: var(--ic-w-s, 2.25);
+}
+/* The two steps are quieter than what they move, and with a mouse are there as the row is reached for. */
+.vwc .vwc-mv {
+  color: var(--u-text-2);
+}
+.vwc .vwc-mv:is(:hover, :focus-visible) {
+  color: var(--u-text);
+}
+@media (hover: hover) and (pointer: fine) {
+  .vwc .vwc-opt:not(:hover, :focus-within) > .vwc-mv {
+    opacity: 0;
+  }
+}
+.vwc-grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--u-tap);
+  height: var(--u-tap);
+  color: var(--u-text-2);
+  cursor: grab;
+  touch-action: none;
+}
+.vwc-grip > .u-ic {
+  width: 16px;
+  height: 16px;
+}
+.vwc-none {
+  padding: 8px;
+  color: var(--u-text-2);
+}
+
+/* The way back to the View's own settings. */
+.vwc-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 44px;
+  margin-top: 8px;
+}
+
+/* Its last versions: number, what made it, when. */
+.vwc-vn {
+  flex: none;
+  min-width: 24px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+/* Beside its number whichever way it reads: each is as wide as its words, and the time goes to the end. */
+.vwc-vw {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vwc-va {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Under a finger, and on the phone ─────────────────────────────────────────────────────────────────────────────
+   Every control is painted 36 in the 44 that takes the tap, as Settings paints its own (settings2.css, settings-next.css):
+   a clear border above and below, the fill kept off it, its ends round to match. So two in a row never touch. Said twice, for
+   a finger's window and the phone's frame, as there. */
+@media (pointer: coarse) {
+  .vwc .vwc-pick,
+  .vwc .vwc-num,
+  .vwc .vwc-reset,
+  .vwc .vwc-undo,
+  .vwc .u-input {
+    box-sizing: border-box;
+    height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .vwc .vwc-num > .u-ib {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin-block: -4px;
+    padding: 4px;
+    background-clip: content-box;
+  }
+  .vwc .vwc-num > .u-ib:is(:hover, :active):not(:disabled) {
+    background-clip: content-box;
+  }
+  .vwc .vwc-row > .u-seg {
+    align-items: center;
+    box-sizing: border-box;
+    height: 44px;
+    padding-block: 0;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .vwc .vwc-row > .u-seg > button {
+    border-block: 6px solid transparent;
+    border-radius: 16px / 22px;
+    background-clip: padding-box;
+  }
+  .vwc .vwc-row:has(> .u-seg) {
+    padding-block: 0;
+  }
+  .vwc .vwc-f > .u-btn {
+    box-sizing: border-box;
+    border-block: 2px solid transparent;
+    border-radius: 20px / 22px;
+    background-clip: padding-box;
+  }
+  /* The kit's fill of a press is a shorthand, which puts the clip back. */
+  .vwc .u-btn.u-btn:is(:hover, :active):not(:disabled),
+  .vw-screen .vwc-btn.u-btn.u-btn:is(:hover, :active) {
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] .vwc .vwc-pick,
+html[data-u-at="phone"] .vwc .vwc-num,
+html[data-u-at="phone"] .vwc .vwc-reset,
+html[data-u-at="phone"] .vwc .vwc-undo,
+html[data-u-at="phone"] .vwc .u-input {
+  box-sizing: border-box;
+  height: 44px;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .vwc .vwc-num > .u-ib {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  margin-block: -4px;
+  padding: 4px;
+  background-clip: content-box;
+}
+html[data-u-at="phone"] .vwc .vwc-num > .u-ib:is(:hover, :active):not(:disabled) {
+  background-clip: content-box;
+}
+html[data-u-at="phone"] .vwc .vwc-row > .u-seg {
+  align-items: center;
+  box-sizing: border-box;
+  height: 44px;
+  padding-block: 0;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .vwc .vwc-row > .u-seg > button {
+  border-block: 6px solid transparent;
+  border-radius: 16px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .vwc .vwc-row:has(> .u-seg) {
+  padding-block: 0;
+}
+html[data-u-at="phone"] .vwc .vwc-f > .u-btn {
+  box-sizing: border-box;
+  border-block: 2px solid transparent;
+  border-radius: 20px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .vwc .u-btn.u-btn:is(:hover, :active):not(:disabled),
+html[data-u-at="phone"] .vw-screen .vwc-btn.is-icon.u-btn:is(:hover, :active) {
+  background-clip: padding-box;
+}
+
+/* High Contrast paints every step one colour: there each part that is only a step has an edge of the system's. */
+@media (forced-colors: active) {
+  .vwc[data-form="side"] {
+    border-inline-start: 1px solid ButtonBorder;
+  }
+  .vwc[data-form="sheet"] {
+    border-top: 1px solid ButtonBorder;
+  }
+  .vwc-grab::after,
+  .vwc-edge:is([data-dragging], :hover, :focus-visible)::before,
+  .vwc-opt[data-land]::before {
+    background: Highlight;
+  }
+  .vwc :is(.vwc-pick, .vwc-num, .vwc-set, .vwc-tick) {
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+    color: ButtonText;
+  }
+  .vwc-ck[aria-checked="true"] > .vwc-tick {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .vwc-ck[aria-checked="true"] > .vwc-tick > .u-ic {
+    color: HighlightText;
+  }
+  .vwc-b {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  /* The kit's fills here are `!important` shorthands, which put the clip back. */
+  .vwc :is(.vwc-pick, .vwc-num, .vwc-reset, .vwc-undo, .u-input, .vwc-f > .u-btn, .vwc-row > .u-seg, .vwc-row > .u-seg > button) {
+    background-clip: padding-box !important;
+  }
+  .vw-screen .vwc-btn[aria-expanded="true"] {
+    box-shadow: inset 0 0 0 1px Highlight;
+  }
+  /* A choice's ring (no-focus-outline.css) stands on what is painted of it, not on the box that takes the tap. */
+  html[data-u-at="phone"] .vwc .vwc-row > .u-seg > button:focus-visible {
+    outline-offset: -8px !important;
+  }
+  html[data-u-at="phone"] .vwc .vwc-row > .u-seg > button[aria-checked="true"]:focus-visible {
+    outline-offset: -10px !important;
+  }
+}
+@media (forced-colors: active) and (pointer: coarse) {
+  .vwc .vwc-row > .u-seg > button:focus-visible {
+    outline-offset: -8px !important;
+  }
+  .vwc .vwc-row > .u-seg > button[aria-checked="true"]:focus-visible {
+    outline-offset: -10px !important;
+  }
+}

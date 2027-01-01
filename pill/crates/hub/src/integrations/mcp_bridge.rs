@@ -164,11 +164,12 @@ pub struct RemoteMcpAuth {
 
 impl RemoteMcpAuth {
     /// How a request goes under `secret` (a sign-in's access token, or the
-    /// kept API key): in the API key's own header, else as a bearer token.
+    /// kept API key): in the API key's own header and scheme, else as a
+    /// bearer token.
     pub fn credential<'a>(&self, secret: Option<&'a str>) -> Option<crate::remote_mcp::McpAuth<'a>> {
         let secret = secret?;
         Some(match &self.api_key {
-            Some(key) => crate::remote_mcp::McpAuth::api_key(key.header, secret),
+            Some(key) => crate::remote_mcp::McpAuth::api_key(key.header, key.auth_scheme, secret),
             None => crate::remote_mcp::McpAuth::bearer(secret),
         })
     }

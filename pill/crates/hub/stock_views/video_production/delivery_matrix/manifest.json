@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "video_production.delivery_matrix",
-  "template_version": "1.0.3",
+  "template_version": "2.0.0",
   "niche": "video_production",
   "title": "Delivery Matrix",
   "icon": "table",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "outputs", "contract": "media.assets@1", "mode": "read_only", "optional": true, "fallback": "project_store" },
     { "slot": "checks", "contract": "work.items@1", "mode": "read_only", "optional": true, "fallback": "project_store" }

@@ -19,6 +19,9 @@
 //! be in it whole; at once, a driver known to lose some says so in `limits`
 //! ([`keeps_lines_added_at_once`]).
 //!
+//! Beside it the VM has a folder it may only read, as most threads' VMs have their
+//! skills: what is in it the guest must read, and must not change ([`ReadOnlyFound`]).
+//!
 //! With the network on it also runs a whole harness in the VM, as an isolated
 //! thread's turn does ([`HarnessFound`]): a stand-in `claude` put in the
 //! guest user's own folder, started by the machine's launcher (Windows) or
@@ -73,6 +76,8 @@ pub struct Report {
     pub net: Option<NetFound>,
     /// What the guest's work on the shared folder's files came to.
     pub files: FilesFound,
+    /// What it did with the folder it may only read.
+    pub read_only: ReadOnlyFound,
     /// What came of a whole harness's run in the VM (with the network on, by
     /// `pill-node` itself).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,6 +257,79 @@ pub struct FilesFound {
     /// (None: not asked on Windows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_lines: Option<usize>,
+}
+
+/// What the guest did with the folder it may only read ([`read_only_folder`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReadOnlyFound {
+    /// Whether it is a share of its own there, and no part of the one it is in.
+    pub mounted: bool,
+    /// What it read of the file in it.
+    pub read: String,
+    /// What it changed there, though it may change nothing.
+    pub changed: Vec<String>,
+}
+
+/// The key the check's VM is made for.
+pub(super) const KEY: &str = "vm-check";
+
+/// Where the check's VM on the node's folder `data` has what it may only read: where a
+/// thread's own skills are.
+pub(super) fn read_only_folder(data: &Path) -> PathBuf {
+    data.join("threads").join(KEY).join(crate::harness_tools::HUB_SKILLS_OWN)
+}
+
+/// The file in it, and what it holds.
+const HELD: &str = "held";
+const HELD_WORDS: &str = "to be read";
+
+/// Makes [`read_only_folder`], with that file in it and nothing else: an earlier check
+/// on the same `data` left its own there, and what its guest changed if it could.
+fn lay_out_read_only(data: &Path) -> std::io::Result<PathBuf> {
+    let folder = read_only_folder(data);
+    match std::fs::remove_dir_all(&folder) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => std::fs::create_dir_all(&folder)?,
+    }
+    std::fs::write(folder.join(HELD), HELD_WORDS)?;
+    Ok(folder)
+}
+
+/// What the guest is asked of it, in it.
+const READ_ONLY_COMMAND: &str = r#"
+mountpoint -q "$PWD" && echo "mounted 1" || echo "mounted 0"
+echo "read $(cat held)"
+(echo x > held) 2>/dev/null && echo "changed a file written over"
+(echo x >> held) 2>/dev/null && echo "changed a file added to"
+chmod 0666 held 2>/dev/null && echo "changed a file's mode"
+(echo x > new) 2>/dev/null && echo "changed a file made"
+mkdir folder 2>/dev/null && echo "changed a folder made"
+mv held moved 2>/dev/null && echo "changed a file moved"
+rm -f held 2>/dev/null; [ -e held ] || echo "changed a file removed"
+echo done
+"#;
+
+/// What [`READ_ONLY_COMMAND`] said, with what the machine then finds in the folder
+/// (`left`: its names, and what the file holds), and what of it was not as it should be.
+fn read_only_found(out: &str, left: (Vec<String>, String), problems: &mut Vec<String>) -> ReadOnlyFound {
+    let said = |name: &str| out.lines().filter_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).map(str::to_owned).collect::<Vec<_>>();
+    let found = ReadOnlyFound { mounted: said("mounted") == ["1"], read: said("read").concat(), changed: said("changed") };
+    if !out.lines().any(|line| line == "done") {
+        problems.push("what the guest does with a folder it may only read was not seen to its end".into());
+    }
+    if !found.mounted {
+        problems.push("the folder the guest may only read is no share of its own there".into());
+    }
+    if found.read != HELD_WORDS {
+        problems.push(format!("the guest read {:?} in the folder it may only read, not {HELD_WORDS:?}", found.read));
+    }
+    if !found.changed.is_empty() {
+        problems.push(format!("the guest changed the folder it may only read: {}", found.changed.join(", ")));
+    }
+    if left != (vec![HELD.to_owned()], HELD_WORDS.to_owned()) {
+        problems.push(format!("the folder the guest may only read is not as it was: {left:?}"));
+    }
+    found
 }
 
 pub struct Options {
@@ -534,7 +612,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     manager.configure(settings).await?;
     let probe = manager.probe().await;
     if !probe.available {
-        anyhow::bail!("this machine cannot run a VM: {} (driver {:?}; the reason is in the log)", probe.reason.unwrap_or_default(), probe.driver);
+        anyhow::bail!("this machine cannot run a VM: {} (driver {:?}; the reason is in the log above)", probe.reason.unwrap_or_default(), probe.driver);
     }
     // Where this machine formats overlays, the VM is given one from the
     // pool, so the check boots the guest on an overlay this machine
@@ -543,13 +621,13 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     manager.fill_overlay_pool_now().await;
     let pool_ready = manager.overlay_pool_ready() > 0;
     manager.run()?;
-    let key = "vm-check";
+    let key = KEY;
     let folder = data.join("threads").join(key);
-    std::fs::create_dir_all(&folder)?;
+    let read_only = lay_out_read_only(data)?;
     let id = manager.assign(&Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: None }, &folder).map_err(|why| anyhow::anyhow!(why))?;
     let vm_dir = image::instances_dir(data).join(&id);
     let pooled = manager.metrics().overlay_pool_hits == 1;
-    let mut found = examine(&manager, probe.driver, &id, &folder).await;
+    let mut found = examine(&manager, probe.driver, &id, &folder, &read_only).await;
     if let Ok(report) = &mut found {
         if pool_ready && !pooled {
             report.problems.push("an overlay was ready in the pool, but the VM was not given it".into());
@@ -601,6 +679,11 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
         report.problems.push(format!("the VM did not stop cleanly: {err}"));
     }
     if !report.problems.is_empty() {
+        // First: most of the rest comes of it.
+        #[cfg(unix)]
+        if std::fs::metadata(&folder).is_ok_and(|folder| of_root_alone(&folder)) {
+            report.problems.insert(0, ROOTS_FOLDER.into());
+        }
         report.logs = logs;
     }
     report.stop_ms = stop_ms;
@@ -608,6 +691,18 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     report.driver = format!("{:?}", probe.driver);
     report.image = format!("{} ({})", installed.manifest.version, installed.manifest.arch);
     Ok(report)
+}
+
+/// Why a check run as root finds a shared folder nothing can be written to.
+#[cfg(unix)]
+const ROOTS_FOLDER: &str = "root owns the shared folder, as it does each folder pill makes when it runs as root, and no command in a VM runs as root: they read that folder and cannot write to it. Run pill as a user of its own, one this machine lets run VMs (on Linux, one that may use /dev/kvm)";
+
+/// Whether root owns `folder` and lets no other user write to it: the guest runs
+/// a command as its folder's owner, but never as root (`pill_vm_guest::owner_of`).
+#[cfg(unix)]
+fn of_root_alone(folder: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    folder.uid() == 0 && folder.mode() & 0o002 == 0
 }
 
 /// Runs `script` in the VM through its exec socket: stdout, stderr, exit.
@@ -622,7 +717,7 @@ async fn once(socket: PathBuf, id: &str, folder: &Path, script: String) -> anyho
     .await?
 }
 
-async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folder: &Path) -> anyhow::Result<Report> {
+async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folder: &Path, read_only: &Path) -> anyhow::Result<Report> {
     let socket = manager.exec_socket();
     let started = Instant::now();
     let (stdout, stderr, exit_code) = once(socket.clone(), id, folder, COMMAND.into()).await.map_err(|why| anyhow::anyhow!("the command did not run: {why}"))?;
@@ -647,6 +742,9 @@ async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folde
     }
     let mut limits = Vec::new();
     both_at_once(&socket, id, folder, driver, &mut files, &mut limits, &mut problems).await.map_err(|why| anyhow::anyhow!("what the machine and the guest see of each other's writes: {why}"))?;
+    let (out, _, _) = once(socket.clone(), id, read_only, READ_ONLY_COMMAND.into()).await.map_err(|why| anyhow::anyhow!("the look at the folder the guest may only read did not run: {why}"))?;
+    let names = std::fs::read_dir(read_only)?.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<std::io::Result<Vec<String>>>()?;
+    let read_only = read_only_found(&out, (names, std::fs::read_to_string(read_only.join(HELD)).unwrap_or_default()), &mut problems);
     let user = stderr.lines().find_map(|l| l.strip_prefix("user ")).unwrap_or_default().to_owned();
     if user == "root" || user == "0" || user.is_empty() {
         problems.push(format!("commands run as {user:?}, not a user of their own"));
@@ -675,6 +773,7 @@ async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folde
         network,
         net,
         files,
+        read_only,
         harness: None,
         user,
         switched: None,
@@ -978,6 +1077,64 @@ mod tests {
         problems.clear();
         files_found("make 1\nfiles 990\nlinks not replaced\n", &mut problems);
         assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_roots_is_told_from_one_the_guests_user_writes_to() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // Root's on every Unix, the first closed to others and the second open.
+        assert!(of_root_alone(&std::fs::metadata("/").unwrap()));
+        assert!(!of_root_alone(&std::fs::metadata("/tmp").unwrap()));
+        let own = std::env::temp_dir().join(format!("pill-check-own-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let made = std::fs::metadata(&own).unwrap();
+        std::fs::remove_dir(&own).unwrap();
+        assert_eq!(of_root_alone(&made), made.uid() == 0);
+    }
+
+    /// Whatever an earlier check on the same folder left there.
+    #[test]
+    fn a_check_starts_with_the_one_file_in_the_folder_the_guest_may_only_read() {
+        let data = std::env::temp_dir().join(format!("pill-check-held-{}", uuid::Uuid::new_v4().simple()));
+        for _ in 0..2 {
+            let folder = lay_out_read_only(&data).unwrap();
+            assert_eq!(folder, read_only_folder(&data));
+            let names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!((names, std::fs::read_to_string(folder.join(HELD)).unwrap()), (vec![HELD.into()], HELD_WORDS.to_owned()));
+            // As a guest that could change it leaves it, and as a VM is given it.
+            std::fs::create_dir(folder.join("folder")).unwrap();
+            std::fs::write(folder.join("folder").join("new"), "x").unwrap();
+            std::fs::rename(folder.join(HELD), folder.join("moved")).unwrap();
+            std::fs::write(folder.join(HELD), "x").unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(folder.join(HELD), std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+        }
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_folder_the_guest_may_only_read_is_read_and_not_changed() {
+        let as_it_was = || (vec![HELD.to_owned()], HELD_WORDS.to_owned());
+        let looked = |out: &str, left| {
+            let mut problems = Vec::new();
+            (read_only_found(out, left, &mut problems), problems)
+        };
+        let good = "mounted 1\nread to be read\ndone\n";
+        assert_eq!(looked(good, as_it_was()), (ReadOnlyFound { mounted: true, read: HELD_WORDS.into(), changed: Vec::new() }, Vec::new()));
+        for (out, left, says) in [
+            ("mounted 0\nread to be read\ndone\n", as_it_was(), "no share of its own"),
+            ("mounted 1\nread \ndone\n", as_it_was(), "the guest read \"\""),
+            ("mounted 1\nread to be read\nchanged a file made\ndone\n", as_it_was(), "changed the folder it may only read: a file made"),
+            ("mounted 1\nread to be read\n", as_it_was(), "not seen to its end"),
+            // Whatever the guest says of it.
+            (good, (vec![HELD.to_owned()], String::new()), "not as it was"),
+            (good, (vec![HELD.to_owned(), "new".to_owned()], HELD_WORDS.to_owned()), "not as it was"),
+        ] {
+            let (_, problems) = looked(out, left);
+            assert!(problems.len() == 1 && problems[0].contains(says), "{says}: {problems:?}");
+        }
     }
 
     #[test]

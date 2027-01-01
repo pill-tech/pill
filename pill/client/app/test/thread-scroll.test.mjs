@@ -805,20 +805,41 @@ for (const [width, height] of [
 
       step("a fling down that coasts on past the reader's last input (about 2 s, no input after its first wheel): reaching the end holds it there again");
       const flung = await app.run(`({ moves: window.__t.moves.length, writes: window.__t.log.length, at: Math.round(performance.now()) })`);
+      // The fling's own scrolls, made in the page from its wheel on: one in every frame drawn, however long a frame takes, as
+      // momentum's come, ending at the end. Never a round trip to the test apart: on a busy machine those come several
+      // frames apart, or the first after the reader's wheel is no longer remembered, as no fling's do. No wheel, key or
+      // finger after the first.
+      const LONG = 2_000;
+      await app.run(`(() => {
+        const s = ${MSGS}, t = window.__t;
+        t.wheels = 0;
+        s.addEventListener('wheel', () => {
+          if (t.wheels++) return;
+          t.coast = new Promise((done) => {
+            const from = performance.now(), at = [];
+            let last = 0;
+            requestAnimationFrame(function go() {
+              const now = performance.now() - from, left = s.scrollHeight - s.clientHeight - s.scrollTop;
+              at.push(Math.round(now));
+              t.drag(Math.max(2, now >= ${LONG} ? left : (left * (now - last)) / (${LONG} - last)));
+              last = now;
+              if (now >= ${LONG}) done(at);
+              else requestAnimationFrame(go);
+            });
+          });
+        }, { capture: true, passive: true });
+        return true;
+      })()`);
       // That wheel is all that makes the fling the reader's: it has to have reached the thread, not something over it.
-      await app.run(`(window.__t.wheels = 0, ${MSGS}.addEventListener('wheel', () => window.__t.wheels++, { capture: true, passive: true }), true)`);
       await wheel(app, 120);
       await app.until(`window.__t.wheels > 0`, 5_000).catch(async () => assert.fail(`the fling's wheel reached the thread: over it is ${await app.run(`(() => { const r = ${MSGS}.getBoundingClientRect(), n = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return n && n.nodeName + '.' + (n.className || ''); })()`)}`));
-      const COAST = 60;
-      for (let i = 0; i < COAST; i++) {
-        // The fling's own scroll, frame after frame, ending at the end: no wheel, key or finger after the first.
-        await app.run(`(window.__t.drag(Math.max(2, (${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop) / ${COAST - i})), new Promise((r) => requestAnimationFrame(r)))`);
-        await sleep(18);
-      }
+      const coast = await app.run(`window.__t.coast`);
+      assert.ok(coast.at(-1) >= LONG, `the fling went on past the reader's last input: ${J(coast.slice(-5))}`);
+      assert.equal(await app.run(`window.__t.wheels`), 1, "no input after the fling's first wheel");
       const coasted = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && !s.jump && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
       assert.ok(streaming(), "still streaming");
       // Told only if it fails: the last scrolls the app did not write ([when, by, top, gap]) and its writes since the fling.
-      if (!(coasted.gap <= 2 && !coasted.jump)) assert.fail(`held at the end once the fling reached it: ${J({ coasted, flung, moves: await app.run(`window.__t.moves.slice(${flung.moves}).slice(-10)`), writes: await app.run(`window.__t.log.slice(${flung.writes}).map((w) => [Math.round(w.at), Math.round(w.from), Math.round(w.to)])`) })}`);
+      if (!(coasted.gap <= 2 && !coasted.jump)) assert.fail(`held at the end once the fling reached it: ${J({ coasted, flung, coast: coast.slice(-10), moves: await app.run(`window.__t.moves.slice(${flung.moves}).slice(-10)`), writes: await app.run(`window.__t.log.slice(${flung.writes}).map((w) => [Math.round(w.at), Math.round(w.from), Math.round(w.to)])`) })}`);
       await sleep(800);
       const after2 = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && s.h > ${coasted.h} && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
       assert.ok(after2.gap <= 2 && after2.h > coasted.h, `and following the reply again: ${J({ coasted, after2 })}`);

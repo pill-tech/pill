@@ -104,6 +104,13 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("agent-browser", "connect"),
     ("agent-browser", "profiles"),
     ("agent-browser", "mcp"),
+    ("blender", "update"),
+    ("blender", "worker"),
+    ("blender", "gpu run"),
+    ("blender", "extension install"),
+    ("blender", "extension fetch"),
+    ("blender", "ext install"),
+    ("blender", "ext fetch"),
 ];
 
 /// Calls a member's agents make every day: none may be refused.
@@ -1955,11 +1962,12 @@ fn azures_values_never_aim_a_call_elsewhere() {
     }
 }
 
-/// Only Azure names the rules on a flag's value: a new one is looked at here.
+/// Only Azure and Hugging Face name the rules on a flag's value: a new one is
+/// looked at here.
 #[test]
-fn only_azure_holds_flag_values_and_hosts() {
+fn only_azure_and_hugging_face_hold_flag_values_and_hosts() {
     let named: Vec<String> = every_built_in().into_iter().filter(|(_, manifest)| !(manifest.runtime.blocked_flag_value_substrings.is_empty() && manifest.runtime.flag_value_hosts.is_empty() && manifest.runtime.tier_blocked_arg_prefixes.is_empty())).map(|(folder, _)| folder).collect();
-    assert_eq!(named, strings(&["azure"]));
+    assert_eq!(named, strings(&["azure", "huggingface"]));
 }
 
 /// `itm_01MAGMPQAF4YGT20F68XZFDRYD`: at Read-only Bitwarden and OpenBao name
@@ -2652,7 +2660,6 @@ fn a_listed_read_never_takes_a_flag_that_writes_or_prints_a_secret() {
         ("huggingface", &[
             &["download", "me/model", "--local-dir", "/tmp/x"], &["download", "me/model", "zz.pth", "--local-dir=/tmp/x"], &["cache", "verify", "me/model", "--local-dir", "/home/m", "--fail-on-extra-files"],
             &["download", "me/model", "--cache-dir", "/tmp/x"], &["download", "me/model", "--CACHE-DIR=/tmp/x"], &["cache", "ls", "--cache-dir", "/tmp/x"], &["cache", "verify", "me/model", "--cache-dir=/tmp/x"],
-            &["cache", "verify", "me/model", "--revision", "/proc/self/environ"], &["cache", "verify", "me/model", "--revision=../../../token"],
             &["models", "list", "--token", "hf_x"],
         ]),
     ];
@@ -2815,38 +2822,43 @@ fn hugging_face_takes_no_other_token_at_read_only() {
     }
 }
 
-/// The flag, the subcommand its entry names, and commands that take it.
-type HostPathFlag = (&'static str, Option<Vec<String>>, &'static [&'static [&'static str]]);
+/// A flag, and commands that take it.
+type HostPathFlag = (&'static str, &'static [&'static [&'static str]]);
+
+/// `command` with `flag` and a path, in each spelling and place the check reads.
+fn passing_a_path(command: &[&str], flag: &str) -> Vec<Vec<String>> {
+    let command = strings(command);
+    let mut calls = Vec::new();
+    for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag), format!(" {flag}")] {
+        for passed in [vec![said.clone(), "/tmp/x".to_owned()], vec![format!("{said} "), "/tmp/x".to_owned()], vec![format!("{said}=/tmp/x")]] {
+            calls.push([command.clone(), passed.clone()].concat());
+            calls.push([passed.clone(), command.clone()].concat());
+            calls.push([command.clone(), strings(&["--"]), passed].concat());
+        }
+    }
+    calls
+}
 
 /// `itm_01MB5XK5BKMTEVD01FPYJNV6YW`: `--local-dir` writes what a repo holds
 /// over any folder, `hf`'s own code among them, and `--cache-dir` makes a
-/// cache in any folder; `hf cache verify` lists what the folder holds. It also
-/// opens `--revision` as a file when it is a path, and prints the text. All
+/// cache in any folder; `hf cache verify` lists what the folder holds. Both
 /// refused at Read-only, where a download goes to the profile's own cache.
 #[test]
-fn hugging_face_names_no_folder_or_file_of_the_machine_at_read_only() {
+fn hugging_face_names_no_folder_of_the_machine_at_read_only() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let (hf, _) = load("huggingface");
-    let verify = || Some(strings(&["cache", "verify"]));
-    let cases: [HostPathFlag; 3] = [
-        ("--local-dir", None, &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"]]),
-        ("--cache-dir", None, &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"], &["cache", "list"], &["cache", "ls"]]),
-        ("--revision", verify(), &[&["cache", "verify", "me/model"]]),
+    let cases: [HostPathFlag; 2] = [
+        ("--local-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"]]),
+        ("--cache-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"], &["cache", "list"], &["cache", "ls"]]),
     ];
-    for (flag, subcommand, commands) in cases {
-        let entry = BlockedFlag { subcommand, flag: flag.into(), tier: Some(ReadOnly) };
+    for (flag, commands) in cases {
+        let entry = BlockedFlag { subcommand: None, flag: flag.into(), tier: Some(ReadOnly) };
         for command in commands {
             assert!(hugging_face_runs(&hf, ReadOnly, &strings(command)), "{command:?} runs at Read-only without {flag}");
-            for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag), format!(" {flag}")] {
-                for passed in [vec![said.clone(), "/tmp/x".to_owned()], vec![format!("{said} "), "/tmp/x".to_owned()], vec![format!("{said}=/tmp/x")]] {
-                    let command = strings(command);
-                    let dashes = strings(&["--"]);
-                    for argv in [[command.clone(), passed.clone()].concat(), [passed.clone(), command.clone()].concat(), [command.clone(), dashes, passed.clone()].concat()] {
-                        assert_eq!(refused_at(&hf, ReadOnly, &argv).as_ref(), Some(&entry), "{argv:?} at Read-only");
-                        for tier in [Standard, Admin] {
-                            assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
-                        }
-                    }
+            for argv in passing_a_path(command, flag) {
+                assert_eq!(refused_at(&hf, ReadOnly, &argv).as_ref(), Some(&entry), "{argv:?} at Read-only");
+                for tier in [Standard, Admin] {
+                    assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
                 }
             }
             for tier in [Standard, Admin] {
@@ -2866,6 +2878,249 @@ fn hugging_face_names_no_folder_or_file_of_the_machine_at_read_only() {
     ] {
         for tier in [ReadOnly, Standard, Admin] {
             assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// `itm_01MB6G6KNVDKZF86VXQPGM3C9H`: `hf cache verify --revision` and the
+/// three `card` commands open a path as a file and print its text, the
+/// profile's own token in `/proc/self/environ` among them. Refused at every
+/// level, as `hf auth token` is; a card is still read with `cp` or `download`.
+#[test]
+fn hugging_face_cards_and_cache_verify_print_no_local_file() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let entry = BlockedFlag { subcommand: Some(strings(&["cache", "verify"])), flag: "--revision".into(), tier: None };
+    let mut calls = passing_a_path(&["cache", "verify", "me/model"], "--revision");
+    calls.push(strings(&["cache", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    calls.push(strings(&["cache", "verify", "me/model", "--revision=../../../token"]));
+    calls.push(strings(&["cache", "--format", "json", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    for argv in calls {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+        }
+    }
+    let blocked = &hf.runtime.blocked_subcommands;
+    for group in ["models", "datasets", "spaces"] {
+        let want = strings(&[group, "card"]);
+        let upper = group.to_ascii_uppercase();
+        for argv in [
+            &[group, "card", "/proc/self/environ"][..],
+            &[group, "card", "me/x", "--metadata"],
+            &[group, "card", "--text", "../token"],
+            &[group, "--format", "json", "card", "me/x"],
+            &["--format", "json", group, "card", "me/x"],
+            &[group, "--", "card", "me/x"],
+            &[&upper, "Card", "me/x"],
+        ] {
+            let argv = strings(argv);
+            // The runner's own check, then the node's: neither is given a level.
+            assert!(matches!(check_blocked_subcommands(&hf, &argv), Err(RunnerError::Blocked { prefix, .. }) if prefix == want), "{argv:?}");
+            assert_eq!(pill_proto::integrations_exec::blocked_prefix(blocked, &[], &hf.runtime.args, &argv), Some(&want), "{argv:?}");
+        }
+    }
+    for argv in [&["cache", "verify", "me/model"][..], &["download", "me/model", "README.md", "--revision", "v1.0"], &["models", "list", "--search", "card"], &["datasets", "info", "me/card"], &["spaces", "search", "card"]] {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+    for argv in [&["cp", "hf://me/model/README.md", "-"][..], &["cp", "hf://datasets/me/data/README.md", "-"], &["cp", "hf://spaces/me/space/README.md", "-"]] {
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// The `hf jobs` commands that take `-e`, `--env` and `--env-file` in 2.7.0,
+/// each with what its call ends in.
+const HUGGING_FACE_JOB_RUNS: [(&[&str], &[&str]); 4] = [
+    (&["jobs", "run"], &["python:3.12", "python", "train.py"]),
+    (&["jobs", "uv", "run"], &["train.py"]),
+    (&["jobs", "scheduled", "run"], &["@daily", "python:3.12", "python", "train.py"]),
+    (&["jobs", "scheduled", "uv", "run"], &["@daily", "train.py"]),
+];
+
+/// The other commands that take the three in 2.7.0, each with what its call
+/// ends in, and whether `hf` takes its own format flags out of the call before
+/// it reads the rest (`_consume_format_flags_for_leaf`, `cli/_cli_utils.py`).
+const HUGGING_FACE_ENV_COMMANDS: [(&[&str], &[&str], bool); 7] = [
+    (&["spaces", "variables", "add"], &["me/space"], true),
+    (&["repos", "create"], &["me/space", "--type", "space", "--sdk", "docker"], true),
+    (&["repos", "duplicate"], &["org/space", "me/space", "--type", "space"], true),
+    (&["endpoints", "deploy"], &["ep", "--repo", "gpt2", "--framework", "pytorch"], true),
+    (&["sandbox", "create"], &["ubuntu:24.04"], true),
+    (&["sandbox", "exec"], &["sb1", "--", "python", "app.py"], false),
+    (&["sandbox", "spawn"], &["sb1", "--", "python", "app.py"], false),
+];
+
+/// `itm_01MB6NJ6Z8XVS3YXFDMJQJJHGG`, `itm_01MB6VVYJW8TQM4X4W7DFKDC8H`: a bare
+/// `-e HF_TOKEN` takes the profile's token from the environment. `hf jobs`
+/// prints a job's environment before it sends it, in clear, and the others
+/// send it as a plain variable, which a public Space shows to anyone;
+/// `--env-file` does the same with a file. Refused at every level, by the
+/// runner and by the node's own rule. A secret goes by `-s`.
+#[test]
+fn hugging_face_never_puts_the_token_in_a_plain_environment() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let values: [(&str, &[&[&str]]); 2] = [
+        ("-e", &[&["-e", "HF_TOKEN"], &["-e=HF_TOKEN"], &["-eHF_TOKEN"], &["-e", "hf_token"], &["-e", "HF_TOKEN=x"], &["-e", "export HF_TOKEN # x"], &["-e", "A=b\nHF_TOKEN"], &["-de", "HF_TOKEN"], &["-e", "FOO=bar", "-e", "HF_TOKEN"], &[" -e", "HF_TOKEN"]]),
+        ("--env", &[&["--env", "HF_TOKEN"], &["--env=HF_TOKEN"], &["--ENV", "HF_TOKEN"], &["--env", "hf_token"], &["--env", "HF_TOKEN=x"], &["--env", "FOO=bar", "--env=HF_TOKEN"]]),
+    ];
+    let files: [&[&str]; 5] = [&["--env-file", "/proc/self/environ"], &["--env-file=.env"], &["--env-file", "-"], &["--ENV-FILE=.env"], &["-e", "FOO=bar", "--env-file", ".env"]];
+    for (command, rest) in HUGGING_FACE_JOB_RUNS.into_iter().chain(HUGGING_FACE_ENV_COMMANDS.map(|(command, rest, _)| (command, rest))) {
+        let (command, rest) = (strings(command), strings(rest));
+        // Ahead of the image, script or name, between other flags, after `--`,
+        // and last: most read their flags there too.
+        let calls = |passed: &[&str]| {
+            let passed = strings(passed);
+            [
+                [command.clone(), passed.clone(), rest.clone()].concat(),
+                [command.clone(), strings(&["--dry-run"]), passed.clone(), strings(&["--flavor", "cpu-basic"]), rest.clone()].concat(),
+                [command.clone(), strings(&["--"]), passed.clone(), rest.clone()].concat(),
+                [command.clone(), rest.clone(), passed.clone()].concat(),
+                [command[..1].to_vec(), strings(&["--format", "json"]), command[1..].to_vec(), passed, rest.clone()].concat(),
+            ]
+        };
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for (flag, spellings) in values {
+                for argv in spellings.iter().flat_map(|passed| calls(passed)) {
+                    match check_blocked_flag_value_substrings(&hf, Some(tier), &argv) {
+                        Err(RunnerError::BlockedFlagValueSubstring { rule, substring }) => assert_eq!((rule.subcommand.as_ref(), rule.flag.as_deref(), substring.as_str()), (Some(&command), Some(flag), "HF_TOKEN"), "{argv:?} at {tier:?}"),
+                        other => panic!("{argv:?} at {tier:?}: {other:?}"),
+                    }
+                    assert!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+                    assert!(why_refused_at(&hf, tier, &argv).is_some(), "{argv:?} at {tier:?}");
+                }
+            }
+            let entry = BlockedFlag { subcommand: Some(command.clone()), flag: "--env-file".into(), tier: None };
+            let rule = [pill_proto::integrations_exec::BlockedFlagRule { subcommand: entry.subcommand.clone(), flag: entry.flag.clone() }];
+            for argv in files.iter().flat_map(|passed| calls(passed)) {
+                assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+                assert!(pill_proto::integrations_exec::blocked_flag(&rule, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+            }
+        }
+    }
+}
+
+/// The same four commands keep their everyday calls at Standard and Admin, and
+/// what the rules above cost is what `AUDIT.md` says.
+#[test]
+fn hugging_face_jobs_keep_their_everyday_calls() {
+    use CapabilityTier::{Admin, Standard};
+    let (hf, _) = load("huggingface");
+    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+        for tier in [Standard, Admin] {
+            for flags in [
+                &[][..],
+                &["--dry-run"],
+                &["--dry-run", "-e", "FOO=bar"],
+                &["-e", "FOO=bar", "--env", "MODEL=me/model", "--flavor", "a10g-small"],
+                &["-s", "HF_TOKEN"],
+                &["--secrets", "HF_TOKEN", "--env", "FOO=bar"],
+                &["-e", "FOO=bar", "-s", "HF_TOKEN"],
+                &["-e", "FOO=bar", "--secrets=HF_TOKEN"],
+                &["--secrets-file", ".env.secrets"],
+            ] {
+                let argv = [strings(command), strings(flags), strings(rest)].concat();
+                assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+            }
+            let with = |flags: &[&str], after: &[&str]| [strings(command), strings(flags), strings(rest), strings(after)].concat();
+            // A flag of the job's own ends the values of `-e`, `--` does not.
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["--dry-run"][..]), (&["-e", "FOO=bar"], &["--secret-name", "HF_TOKEN"]), (&["-e", "FOO=bar"], &["-c", "print('HF_TOKEN')"]), (&["-s", "HF_TOKEN"], &["HF_TOKEN"])] {
+                assert!(hugging_face_runs(&hf, tier, &with(flags, after)), "{command:?} {flags:?} {after:?} runs at {tier:?}");
+            }
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["HF_TOKEN"][..]), (&["-e", "FOO=bar", "--"], &["HF_TOKEN"]), (&["-e", "HF_TOKEN_PATH=/x"], &[]), (&[], &["-ec", "echo $HF_TOKEN"]), (&[], &["--env-file", ".env"])] {
+                assert!(why_refused_at(&hf, tier, &with(flags, after)).is_some(), "{command:?} {flags:?} {after:?} at {tier:?}");
+            }
+        }
+    }
+    // The commands beside them that take none of the three.
+    for argv in [&["jobs", "rerun", "j1"][..], &["jobs", "logs", "j1"], &["jobs", "scheduled", "trigger", "s1"]] {
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// `itm_01MB6VVYJW8TQM4X4W7DFKDC8H`: most commands of `hf` take the format
+/// flags out of a call before its parser reads it, so `-e --no-truncate
+/// HF_TOKEN` is `-e HF_TOKEN` to them, while the rule on `-e` reads
+/// `--no-truncate` as its value. A rule on each of the five holds what follows.
+/// Each spelling was run on 2.7.0, and sent the token.
+#[test]
+fn hugging_face_holds_a_token_behind_a_format_flag() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let between: [&[&str]; 8] = [&["--no-truncate"], &["--json"], &["--quiet"], &["-q"], &["--format", "json"], &["--format=json"], &["--no-truncate", "--json"], &["--format", "json", "--no-truncate"]];
+    for (command, rest, strips) in HUGGING_FACE_ENV_COMMANDS {
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for (env, format) in ["-e", "--env"].into_iter().flat_map(|env| between.map(|format| (env, format))) {
+                for passed in [[&[env], format, &["HF_TOKEN"]].concat(), [&[env, "FOO=bar", env], format, &["HF_TOKEN"]].concat()] {
+                    for argv in [[command, &passed[..], rest].concat(), [command, rest, &passed[..]].concat()] {
+                        let argv = strings(&argv);
+                        let refused = check_blocked_flag_value_substrings(&hf, Some(tier), &argv).is_err();
+                        // `sandbox exec` and `spawn` read the format flag as the value of `-e`.
+                        assert_eq!(refused, strips, "{argv:?} at {tier:?}");
+                        assert_eq!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), strips, "{argv:?} at {tier:?}, on the node");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The seven keep their everyday calls at Standard and Admin, and what the
+/// rules cost is what `AUDIT.md` says.
+#[test]
+fn hugging_face_env_commands_keep_their_everyday_calls() {
+    use CapabilityTier::{Admin, Standard};
+    let (hf, _) = load("huggingface");
+    let runs: [&[&str]; 22] = [
+        &["spaces", "variables", "add", "me/space", "-e", "DEBUG=1", "--env", "MODEL_ID=gpt2"],
+        &["spaces", "variables", "add", "me/space", "-e", "DEBUG=1", "--json"],
+        &["spaces", "variables", "delete", "me/space", "HF_TOKEN", "--yes"],
+        &["spaces", "secrets", "add", "me/space", "-s", "HF_TOKEN"],
+        &["spaces", "secrets", "add", "me/space", "--secrets-file", ".env.secrets"],
+        &["repos", "create", "me/model", "--private", "--json"],
+        &["repos", "create", "me/space", "--type", "space", "--sdk", "docker", "-e", "FOO=bar", "-s", "HF_TOKEN", "--json"],
+        &["repos", "create", "me/space", "--type", "space", "--json", "-e", "FOO=bar", "-s", "HF_TOKEN"],
+        &["repos", "duplicate", "org/space", "me/space", "--type", "space", "--flavor", "l4x4", "--secrets", "HF_TOKEN", "--private"],
+        &["repos", "duplicate", "org/space", "--type", "space", "--secrets-file", ".env.secrets", "--quiet"],
+        &["endpoints", "deploy", "ep", "--repo", "gpt2", "-e", "MAX_TOKENS=512", "--secrets", "HF_TOKEN", "--format", "json"],
+        &["endpoints", "deploy", "ep", "--format", "json", "--repo", "gpt2", "--secrets=HF_TOKEN"],
+        &["sandbox", "create", "ubuntu:24.04", "-s", "HF_TOKEN", "--no-truncate"],
+        &["sandbox", "create", "--pool", "pool-1", "--env", "LOG_LEVEL=debug", "-q"],
+        &["sandbox", "create", "--json", "--forward-hf-token"],
+        &["sandbox", "exec", "-e", "FOO=bar", "sb1", "--", "python", "app.py"],
+        &["sandbox", "exec", "sb1", "--", "sed", "-e", "s/foo/bar/", "notes.txt"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-ec", "ls"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-c", "echo $HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "tool", "--json", "HF_TOKEN"],
+        &["sandbox", "spawn", "-w", "/app", "-e", "PORT=8000", "sb1", "--", "uvicorn", "app:app"],
+        &["sandbox", "spawn", "sb1", "--", "python", "-m", "http.server", "8000"],
+    ];
+    let cost: [&[&str]; 11] = [
+        &["repos", "create", "me/space", "-e", "HF_TOKEN_PATH=/x"],
+        &["repos", "create", "-e", "FOO=bar", "me/HF_TOKEN-demo"],
+        &["repos", "create", "me/space", "-s", "--json", "HF_TOKEN"],
+        &["repos", "create", "--json", "me/HF_TOKEN-demo"],
+        &["repos", "create", "--format", "json", "me/HF_TOKEN-demo"],
+        &["sandbox", "exec", "-e", "FOO=bar", "sb1", "--", "printenv", "HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "grep", "-e", "HF_TOKEN", "notes.txt"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-ec", "echo $HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "docker", "run", "--env-file", ".env", "img"],
+        &["sandbox", "spawn", "sb1", "--", "grep", "-e", "HF_TOKEN", "notes.txt"],
+        &["sandbox", "spawn", "sb1", "--", "docker", "run", "--env-file", ".env", "img"],
+    ];
+    for tier in [Standard, Admin] {
+        for argv in runs {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+        for argv in cost {
+            assert!(hf.runtime.tier_allows(tier, &strings(argv)) && why_refused_at(&hf, tier, &strings(argv)).is_some(), "{argv:?} at {tier:?}");
         }
     }
 }
@@ -2991,7 +3246,7 @@ fn hugging_face_runs_no_extension_at_any_level() {
 
 /// Whether every rule the manifest gives `tier` lets `argv` run.
 fn hugging_face_runs(hf: &IntegrationManifest, tier: CapabilityTier, argv: &[String]) -> bool {
-    hf.runtime.tier_allows(tier, argv) && check_blocked_subcommands(hf, argv).is_ok() && refused_at(hf, tier, argv).is_none()
+    hf.runtime.tier_allows(tier, argv) && why_refused_at(hf, tier, argv).is_none()
 }
 
 /// A manifest's level as the hub's own rules name it.
@@ -3510,13 +3765,13 @@ fn read_only_output_fences_hold() {
     // Closed (Review 1 P2-1, `itm_01MABZ0QYBR4G024SWNRX0GKG9`): pandoc runs a writer as Lua when
     // the `-t`/`--to` name ends in `lua`, dot or not (`OutputSettings.hs`). `.lua` cannot see
     // these; `runtime.blocked_flag_value_suffixes` refuses them at every level, in every writer
-    // spelling pandoc 3.14 takes (`-t`, `-w`, `--to`, `--wri`, `--writ`, `--write`).
+    // spelling pandoc 3.15 takes (`-t`, `-w`, `--to`, `--wri`, `--writ`, `--write`).
     for call in [&["in.md", "-t", "./wlua"][..], &["in.md", "-t", "wlua+smart"], &["in.md", "--to=w.mylua"]] {
         let argv = strings(call);
         assert!(check_blocked_arg_substrings(&pandoc, &argv).is_ok(), "pandoc: {call:?} holds no .lua");
         assert_eq!(value_suffix_refused(&pandoc, &argv).map(|(_, suffix)| suffix), Some("lua".to_string()), "pandoc: {call:?} runs a no-dot Lua writer");
     }
-    // `--t`, `--w` and `--wr` are ambiguous in pandoc 3.14 (rc=6); `--writer` is unknown.
+    // `--t`, `--w` and `--wr` are ambiguous in pandoc 3.15 (rc=6); `--writer` is unknown.
     let writer_flags: Vec<&str> = pandoc.runtime.blocked_flag_value_suffixes.iter().map(|rule| rule.flag.as_str()).collect();
     assert_eq!(writer_flags, ["-t", "-w", "--to", "--wri", "--writ", "--write"], "pandoc's writer spellings");
     for rule in &pandoc.runtime.blocked_flag_value_suffixes {

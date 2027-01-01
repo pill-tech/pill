@@ -360,6 +360,11 @@ pub struct Workspace {
     /// The rollout of a release to the fleet, under way or the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet: Option<crate::fleet::FleetRollout>,
+    /// Where the update of the desktop app that runs the hub stands. Told
+    /// from what the hub holds live, never from what is kept here, which only
+    /// moves the row on: an app that is gone says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_update: Option<crate::fleet::DesktopUpdateState>,
     /// Whether the hub rolls out a verified release on the track by itself.
     #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdate::is_off")]
     pub auto_update: crate::fleet::AutoUpdate,
@@ -10857,6 +10862,7 @@ row_kinds! {
     BoardGrant => "board_grant": BoardGrant,
     BoardSchema => "board_schema": BoardSchema,
     Dictation => "dictation": crate::dictation::Dictation,
+    Tts => "tts": crate::tts::Tts,
     WikiPage => "wiki_page": WikiPage,
     WikiRevision => "wiki_revision": WikiRevision,
     WikiReviewSchedule => "wiki_review_schedule": WikiReviewSchedule,
@@ -10971,6 +10977,7 @@ impl AnyRow {
             AnyRow::BoardGrant(r) => r.id.to_string(),
             AnyRow::BoardSchema(r) => r.name.clone(),
             AnyRow::Dictation(_) => crate::dictation::DICTATION_KEY.to_owned(),
+            AnyRow::Tts(_) => crate::tts::TTS_KEY.to_owned(),
             AnyRow::WikiPage(r) => r.id.to_string(),
             AnyRow::WikiRevision(r) => wiki_revision_key(&r.page, r.version),
             AnyRow::WikiReviewSchedule(r) => r.project.to_string(),
@@ -11112,6 +11119,7 @@ impl SyncCollection {
                 RowKind::Health,
                 RowKind::Compartment,
                 RowKind::Dictation,
+                RowKind::Tts,
                 RowKind::WikiPage,
                 RowKind::WikiReviewSchedule,
                 RowKind::OutwardAction,
@@ -11584,7 +11592,7 @@ mod tests {
         for kind in RowKind::ALL {
             assert_eq!(RowKind::parse(kind.as_str()), Some(*kind));
         }
-        assert_eq!(RowKind::ALL.len(), 81);
+        assert_eq!(RowKind::ALL.len(), 82);
     }
 
     #[test]

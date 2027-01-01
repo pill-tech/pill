@@ -31,6 +31,7 @@
 import { ENTITY_KINDS, PASTE_CAP, codeSpans, findIds, kindOfId } from "../attach/entityIds";
 import type { Entity, EntityKind, Span } from "../attach/entityIds";
 import { citationBlock, citationBlocks, citationId, excerptOf } from "../dictation/cite";
+import { hidePastes, sentPastes } from "./sentPaste";
 
 /** A token as the editor holds it (`@ui-sdk/core/token-input`'s `Token`). */
 export interface Chip {
@@ -253,6 +254,79 @@ export function withoutVaultChips(text: string): string {
     at = tok.end;
   }
   return (out + text.slice(at)).replace(VAULT_LINK, " ");
+}
+
+/** Every backslash escape taken back, as the hub's `unescape_link_words` does (`\"`, `\[`, `\(`, `\\`). */
+const unescape = (s: string) => s.replace(/\\(.)/g, "$1");
+
+/**
+ * What a chip shown as a link reads as, from the label the hub wrote (`chip_plain` in the hub's `attach.rs`): its words
+ * up to the last ` (` (the id or the path it names), escapes taken back; an entity's title after `kind: `, its quotes
+ * off; a file's name after `file: `, a vault entry's after `vault: `. A label written plainly (`[Payments](pill-ref://…)`) reads as it is.
+ */
+export function chipLabel(raw: string, scheme: "ref" | "att" | "file" | "vault"): string {
+  const cut = raw.lastIndexOf(" (");
+  const head = unescape(cut >= 0 && raw.endsWith(")") ? raw.slice(0, cut) : raw);
+  if (scheme === "ref") {
+    const at = head.indexOf(": ");
+    const title = at >= 0 && /^[a-z_]+$/.test(head.slice(0, at)) ? head.slice(at + 2) : head;
+    return title.replace(/^"(.*)"$/s, "$1");
+  }
+  if (scheme === "vault") return head.startsWith("vault: ") ? head.slice(7) : head;
+  return head.startsWith("file: ") ? head.slice(6) : head;
+}
+
+/** A hub link to an entity, an upload or a file, or a vault chip's: `[label](pill-ref://…)`, `![label](pill-att://…)`. */
+const LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(ref|att|file|vault):\/\/[^)\s]+)\)/g;
+
+/** A node's id as the record writes it (`files/fileLinks.ts`). */
+const NODE_ID = /^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+
+/** One hub link as the composer's own token, so it comes back as a chip; null when it is not one the composer makes. */
+function tokenOf(label: string, href: string, scheme: string): string | null {
+  if (scheme === "ref") {
+    const m = /^pill-ref:\/\/([a-z_]+)\/([a-z]+_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
+    return m && kindOfId(m[2]!) === m[1] ? formatChip(refChip(m[1]!, m[2]!, chipLabel(label, "ref"))) : null;
+  }
+  if (scheme === "att") {
+    const m = /^pill-att:\/\/(att_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
+    return m ? formatChip(attChip(m[1]!, chipLabel(label, "att"))) : null;
+  }
+  if (scheme === "vault") {
+    const name = vaultNameOf(href.slice("pill-vault://".length));
+    return name ? formatChip(vaultChip(name, chipLabel(label, "vault"))) : null;
+  }
+  // As `files/fileLinks.ts` reads one: the node empty (the thread's own machine) or a node's id, the path whole, decoded
+  // and with no control character. Anything else is no file link the hub wrote: left as written.
+  const m = /^pill-file:\/\/([^/]*)\/(.+)$/.exec(href);
+  if (!m || (m[1] && !NODE_ID.test(m[1]))) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(m[2]!);
+  } catch {
+    return null;
+  }
+  return path && !/[\u0000-\u001f\u007f]/.test(path) ? formatChip(fileChip(m[1]!, path)) : null;
+}
+
+/**
+ * The hub's links written back as the composer's tokens, outside code (a link quoted in code stays as written) and outside
+ * a long paste, whose words are its own.
+ */
+export function linksAsTokens(text: string): string {
+  if (!text.includes("](pill-")) return text;
+  const swap = (s: string) => s.replace(LINK, (all, bang: string, label: string, href: string, scheme: string) => {
+      const token = tokenOf(label, href, scheme);
+      // A `!` typed right before a vault chip is the sentence's own.
+      return token === null ? all : scheme === "vault" ? bang + token : token;
+    });
+  let out = "";
+  let at = 0;
+  for (const span of [...codeSpans(hidePastes(text)), ...sentPastes(text)].sort((a, b) => a.start - b.start)) {
+    out += swap(text.slice(at, span.start)) + text.slice(span.start, span.end);
+    at = span.end;
+  }
+  return out + swap(text.slice(at));
 }
 
 /** A quote's words cut to about `most` characters, for a title or a label (never the excerpt itself). */

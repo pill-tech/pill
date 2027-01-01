@@ -795,7 +795,8 @@ test("the stepper: a file two threads share keeps the reader's list, the keyboar
     await sleep(400);
     await t.go({ kind: "deliverable", id: many[3] });
     const steps = `[...document.querySelectorAll(".dlv-sibs button")].map((b) => b.disabled)`;
-    await app.until(`${J(J([true, false]))} === JSON.stringify(${steps})`, 20_000);
+    // Open, not only its steps drawn: the bar that stands in while it opens has them too, and goes with a focus put there.
+    await app.until(`location.hash.includes(${J(many[3])}) && !!document.querySelector(${J(`${MAIN} .dla-md-body`)}) && ${J(J([true, false]))} === JSON.stringify(${steps})`, 20_000);
     assert.equal(await app.run(count), null, "the first of the fifty: nothing before it, and no number");
     await app.run(`(document.querySelector('.dlv-sibs [aria-label="Next file"]').focus(), true)`);
     await t.key("Enter");

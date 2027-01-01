@@ -43,7 +43,8 @@ import { locateBinaries, missingBinariesHint, startHub, waitNodeOnline, PILL_ROO
 import { createSandbox } from "./lib/sandbox.mjs";
 import { runCommand, sleep, startProcess } from "./lib/proc.mjs";
 import { DEFAULT_TRACK, heldBack, loadCatalog, planFor, staticAudit, tally, trackOf, INTERACTIVE_FLOWS } from "./lib/integration-matrix/catalog.mjs";
-import { VERSION_TIMEOUT_MS, builtInHelpers, fakeField, fakeSecret, remoteMcpProbe, versionProbe } from "./lib/integration-matrix/probes.mjs";
+import { VERSION_TIMEOUT_MS, builtInHelpers, fakeField, fakeSecret, remoteMcpProbe, versionProbe, versionTimeoutOf } from "./lib/integration-matrix/probes.mjs";
+import { diskCheck, diskLine } from "./lib/integration-matrix/disk.mjs";
 import { gateBreaches, needsSignIn, noteLine, secretEchoes, verdict } from "./lib/integration-matrix/verdict.mjs";
 import { renderMarkdown } from "./lib/integration-matrix/render.mjs";
 
@@ -57,14 +58,20 @@ export const OWNER_CONNECTED = ["uber", "zoho-cliq", "imessage", "google-places"
 
 /**
  * An install's timeout, with headroom for a full sweep (6 at a time on a busy build sandbox) and still short of a
- * hang: lean4's took 66-84 s alone and 110-180 s in full runs; the node itself gives up at 15 min. A program's
- * `--version` timeout is probes.mjs's VERSION_TIMEOUT_MS.
+ * hang. A program's `--version` timeout is probes.mjs's versionTimeoutOf.
  */
 export const INSTALL_TIMEOUT_S = 600;
+/**
+ * The same for a release too large for a machine's usual caps (`large_install`: Lean's 608 MB toolchain, about a
+ * minute alone and many times that in a full gate on a slow disk). Past the 17 min 15 s the hub itself waits for a
+ * machine's install, so what fails it is Pill's own answer, never this harness giving up on an install Pill would
+ * still finish. Either way out of time, the hub's or this one's, is an `install_timeout`.
+ */
+export const LARGE_INSTALL_TIMEOUT_S = 18 * 60;
 export { VERSION_TIMEOUT_MS };
 
 export function parseArgs(argv) {
-  const o = { tier: "1", os: platform() === "darwin" ? "macos" : "linux", only: null, track: DEFAULT_TRACK, skip: [], concurrency: 6, installTimeout: INSTALL_TIMEOUT_S, testTimeout: 150, healthMs: null, binDir: null, json: null, markdown: null, gate: false, keep: false, staticOnly: false };
+  const o = { tier: "1", os: platform() === "darwin" ? "macos" : "linux", only: null, track: DEFAULT_TRACK, skip: [], concurrency: 6, installTimeout: INSTALL_TIMEOUT_S, largeInstallTimeout: LARGE_INSTALL_TIMEOUT_S, testTimeout: 150, healthMs: null, binDir: null, json: null, markdown: null, gate: false, keep: false, staticOnly: false };
   const list = (v) => String(v).split(",").map((s) => s.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -77,7 +84,7 @@ export function parseArgs(argv) {
       case "--track": o.track = val(); break;
       case "--skip": o.skip = list(val()); break;
       case "--concurrency": o.concurrency = Math.max(1, Math.min(16, Number(val()) || 6)); break;
-      case "--install-timeout": o.installTimeout = Number(val()); break;
+      case "--install-timeout": o.installTimeout = o.largeInstallTimeout = Number(val()); break;
       case "--test-timeout": o.testTimeout = Number(val()); break;
       case "--health-ms": o.healthMs = Number(val()); break;
       case "--bin-dir": o.binDir = val(); break;
@@ -105,6 +112,9 @@ const errorOf = (j) => {
   return typeof e === "string" ? e : e ? JSON.stringify(e) : null;
 };
 const rowId = (j) => outputOf(j)?.row?.id ?? j?.result?.row?.id ?? null;
+
+/** How long `m`'s install may take, in seconds: `--install-timeout`, where given, for every one. */
+export const installTimeoutOf = (m, opts) => (m.large_install ? opts.largeInstallTimeout : opts.installTimeout);
 
 /** Runs a worker over `items`, `n` at a time. */
 async function pool(items, n, work) {
@@ -209,8 +219,9 @@ export async function profileState(hub, id, waits = READ_BACK_WAITS_MS) {
 
 // ------------------------------------------------------------------ one manifest
 
-async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
-  const { call, hub, node, sandbox, opts } = ctx;
+/** Every step of one manifest this OS runs. `ctx.probe` stands in for `versionProbe` in the tests. */
+export async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
+  const { call, hub, node, sandbox, opts, probe = versionProbe } = ctx;
   const t0 = Date.now();
   const steps = acc.steps;
   const local = m.mode !== "remote_mcp";
@@ -222,7 +233,7 @@ async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
   if (local) {
     const a = { integration_id: m.id, node_id: node.id };
     repro.push(cmdLine("integration.install", a));
-    const r = await call("integration.install", a, opts.installTimeout);
+    const r = await call("integration.install", a, installTimeoutOf(m, opts));
     steps.install = { ...short(r), installed: r.out?.installed ?? false, version: r.out?.version ?? null };
   }
   // 2. Connect (Settings' order: after the install).
@@ -280,7 +291,7 @@ async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
   // Run even after a refused install of a program Pill does not ship (Homebrew's, the system's): is it there anyway?
   if (local && m.program && (steps.install?.ok || ["brew_fallback", "system_binary"].includes(m.strategy))) {
     const home = mkdtempSync(join(sandbox.tmp, `v-${m.id}-`));
-    steps.version = await versionProbe({ program: m.program, nodeData: sandbox.nodeData, binDir: hub.bins.dir, env: node.env, home, timeoutMs: VERSION_TIMEOUT_MS });
+    steps.version = await probe({ program: m.program, nodeData: sandbox.nodeData, binDir: hub.bins.dir, env: node.env, home, timeoutMs: versionTimeoutOf(m) });
   }
   // 7. A hosted server's reachability and sign-in discovery.
   if (!local && m.remote_resolved.length) {
@@ -373,6 +384,9 @@ export async function main(argv = process.argv.slice(2)) {
       const hint = missingBinariesHint(bins, { helpers: builtInHelpers(), realNode: true });
       if (hint) throw new Error(hint);
       sandbox = createSandbox({ keep: opts.keep });
+      // Before the hub and its installs share the disk.
+      environment.disk = await diskCheck(sandbox.tmp);
+      console.error(`[matrix] ${diskLine(environment.disk)}`);
       hub = await startHub(sandbox, { bins, extraEnv: { ...trackOf(opts.track).env, ...(opts.healthMs ? { PILL_INTEGRATION_HEALTH_CHECK_MS: String(opts.healthMs) } : {}) } });
       node = await startNode(hub, sandbox);
       const cat = await hub.read("integration.catalog", {});
@@ -464,6 +478,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.markdown) write(opts.markdown, renderMarkdown(report));
   // Each with why: the report itself may not outlive a sandbox whose job failed. Above the totals, which stay the tail.
   for (const b of gate?.breaches ?? []) console.error(`[matrix] breach ${b.id}:${b.kind}: ${noteLine(b.note)}`);
+  // Said again here: the release gate shows only this log's last lines.
+  if (environment.disk) console.error(`[matrix] ${diskLine(environment.disk)}`);
   console.error(`[matrix] ${JSON.stringify(report.totals)}`);
   if (gate?.breaches.length) {
     console.error(`[matrix] GATE FAIL: ${gate.breaches.length} breach(es); first: ${gate.breaches.slice(0, 5).map((b) => `${b.id}:${b.kind}`).join(", ")}`);

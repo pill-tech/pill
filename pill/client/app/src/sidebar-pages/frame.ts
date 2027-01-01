@@ -422,6 +422,18 @@ export function bootFrame(
       for (const [k, v] of entries(vars as Record<string, unknown>)) if (/^--u-[a-z0-9-]+$/.test(k) && typeof v === "string" && !/[<>{};\\]/.test(v)) root.style.setProperty(k, v);
   };
 
+  // The View's settings changed (`pill-customize`, customize.ts): its block's text swapped where it stands, then the page
+  // told (`pill:customize`). The block is looked up as it is needed, the page's own markup being read after this runs. With
+  // none there (the page took it out) nothing is told. Its text is data in a script no browser runs, and stays so.
+  const byId = typeof document.getElementById === "function" ? document.getElementById.bind(document) : null;
+  const tellPage = typeof document.dispatchEvent === "function" ? document.dispatchEvent.bind(document) : null;
+  const customized = (text: unknown) => {
+    const el = byId && typeof text === "string" ? byId("pill-customize") : null;
+    if (!el || !tellPage || el.tagName !== "SCRIPT" || el.getAttribute("type") !== "application/json") return;
+    el.textContent = text as string;
+    tellPage(new Ev("pill:customize"));
+  };
+
   // Unsaved input: the app reloads a Page only while nothing typed in it is unsaved. Search boxes and anything
   // marked `data-pill-transient` are not kept work; a Page can also say so itself (`pill.dirty`, `pill.saved`).
   let dirty = false;
@@ -773,6 +785,7 @@ export function bootFrame(
       }
     } else if (d.t === "ls_sync") synced(d.ops);
     else if (d.t === "tokens") apply(d.mode, d.frame, d.pointer, d.vars);
+    else if (d.t === "customize") customized(d.text);
     else if (d.t === "vouch") {
       if (loaded && !reset) send({ t: "loaded" });
       else wiped();

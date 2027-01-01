@@ -410,9 +410,10 @@ const BRIDGE: &str = r##"  var tauri = function () {
     version: 1,
     getState: function () { return call("pill_updater_get_state"); },
     checkNow: function (req) { return call("pill_updater_check", { channel: channelOf(req && req.channel) }); },
-    download: function () { return call("pill_updater_download"); },
+    download: function (req) { return call("pill_updater_download", { autoRestart: !!req && req.autoRestart === true }); },
     cancel: function () { return call("pill_updater_cancel"); },
     restartToUpdate: function () { return call("pill_updater_restart"); },
+    cancelRestart: function () { return call("pill_updater_cancel_restart"); },
     setChannel: function (channel) { return call("pill_updater_set_channel", { channel: String(channel).slice(0, 32) }); },
     onState: function (cb) { return listen("pill://updater-state", cb); }
   });
@@ -803,7 +804,7 @@ mod tests {
         let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
         let updater = &BRIDGE[start..end];
         assert!(updater.contains("    version: 1,"));
-        let methods = ["getState", "checkNow", "download", "cancel", "restartToUpdate", "setChannel", "onState"];
+        let methods = ["getState", "checkNow", "download", "cancel", "restartToUpdate", "cancelRestart", "setChannel", "onState"];
         for m in methods {
             assert_eq!(updater.matches(&format!("    {m}: function (")).count(), 1, "{m}");
         }
@@ -1328,12 +1329,16 @@ const resolvesTo = async (w, want, what) => {
   await up.checkNow({ channel: "redpill", url: "https://evil.example/" });
   await up.checkNow();
   await up.download();
+  await up.download({ autoRestart: true, url: "https://evil.example/" });
+  await up.download({ autoRestart: "yes" });
   await up.cancel();
   await up.restartToUpdate();
+  await up.cancelRestart();
   await up.setChannel("stable");
   check(JSON.stringify(w.calls.map((c) => [c.cmd, c.args])) === JSON.stringify([
-    ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", {}],
-    ["pill_updater_cancel", {}], ["pill_updater_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
+    ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", { autoRestart: false }],
+    ["pill_updater_download", { autoRestart: true }], ["pill_updater_download", { autoRestart: false }], ["pill_updater_cancel", {}], ["pill_updater_restart", {}],
+    ["pill_updater_cancel_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
   ]), "the updater's commands: " + JSON.stringify(w.calls));
   // The applications menu: there in the AppImage's main window alone, each its own command, no path given.
   for (const other of [s.some, s.none, s.popover, s.connected]) check(!("appimage" in run(other, page()).__PILL_DESKTOP__), "no applications menu elsewhere");

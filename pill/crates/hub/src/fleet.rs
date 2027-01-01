@@ -1805,6 +1805,8 @@ pub struct Fleet {
     timeouts: Timeouts,
     /// The desktop app runs this hub and updates it (`PILL_HUB_DESKTOP_MANAGED=1`).
     desktop_managed: bool,
+    /// What that app says of its own update, and how it is restarted into one.
+    pub desktop: Arc<crate::desktop_control::DesktopControl>,
     /// Set when the hub's own turn came and it was staged: the version,
     /// and whether the swap leaves this machine's node running.
     pub swap: tokio::sync::watch::Sender<Option<SwapTarget>>,
@@ -1917,6 +1919,7 @@ impl Fleet {
             book: Mutex::new(book),
             timeouts,
             desktop_managed,
+            desktop: Arc::default(),
             swap: tokio::sync::watch::channel(None).0,
             last_progress: Mutex::default(),
             checking: tokio::sync::Mutex::new(()),
@@ -1953,6 +1956,15 @@ impl Fleet {
     /// never looks.
     pub fn with_release_check(self: Arc<Self>, ms: Option<u64>) -> Arc<Self> {
         *self.release_check_ms.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = ms;
+        self
+    }
+
+    /// The same fleet, of a hub the desktop app at `access` runs
+    /// ([`crate::Config::desktop_control`]).
+    pub fn with_desktop(self: Arc<Self>, access: Option<crate::desktop_control::Access>) -> Arc<Self> {
+        if let Some(access) = access {
+            self.desktop.set_access(access);
+        }
         self
     }
 
@@ -2265,11 +2277,28 @@ impl Fleet {
         if let Some(rollout) = ws.fleet.clone() {
             self.step_rollout(&ws, rollout).await;
         }
+        self.desktop_auto(&ws).await;
         if self.maybe_auto_start(&ws).await {
             self.wake();
             return;
         }
         self.download_ahead(&ws).await;
+    }
+
+    /// Auto-update of the desktop app that runs this hub, which no rollout
+    /// reaches: what the workspace lets it ask of the app now
+    /// ([`crate::desktop_control::auto_step`]), a download ahead of time among
+    /// it, whether or not a window of the app is open to ask.
+    async fn desktop_auto(&self, ws: &Workspace) {
+        let Some(live) = self.desktop.live() else { return };
+        let open = ws.auto_update_schedule.allows_now(schedule_minute(ws, crate::now_ms()));
+        // Counted only where it decides anything. Not to be read now, they are taken to run.
+        let ready = live.phase == pill_proto::fleet::DesktopUpdatePhase::Ready;
+        let running = match (ws.auto_update, self.record.get()) {
+            (AutoUpdate::NonInterrupting, Some(record)) if ready => record.read(|store| Ok(store.running_threads()?.len())).await.unwrap_or(1),
+            _ => 0,
+        };
+        self.desktop.auto(ws.auto_update, ws.auto_update_download, open, running);
     }
 
     /// The release offered fetched and checked onto the hub's disk ahead of
@@ -3488,6 +3517,8 @@ impl Fleet {
             // swaps itself: neither, it is updated by hand.
             "desktop_managed": self.desktop_managed,
             "hub_swaps_self": self.swaps_self(),
+            // Where that app's own update stands, if it says: live.
+            "desktop_update": self.desktop.live(),
             "nodes": nodes,
             "total": total,
             "artifacts": { "fetches": self.releases.fetches() },
@@ -4434,10 +4465,15 @@ pub async fn status(record: &Record, with: &crate::registry::ReadWith<'_>, actor
 /// `fleet.status` says.
 const NOTES_TOLD_BYTES: usize = 512;
 
-/// The notes of the update offered (`available`) held to
-/// [`NOTES_TOLD_BYTES`], with how long they were (`notes_bytes`) and that
+/// The notes of the update offered (`available`), and those of the desktop
+/// app's (`desktop_update`), held to [`NOTES_TOLD_BYTES`]: the first with how long they were (`notes_bytes`) and that
 /// they were cut (`notes_truncated`): neither where they fit.
 fn bound_notes(said: &mut Value) {
+    if let Some(Value::String(notes)) = said.pointer_mut("/desktop_update/release_notes") {
+        if let (cut, true) = crate::projection::truncate_json_bytes(notes, NOTES_TOLD_BYTES) {
+            *notes = cut;
+        }
+    }
     let Some(notes) = said.pointer("/available/notes").and_then(Value::as_str) else { return };
     let (whole, (cut, true)) = (notes.len(), crate::projection::truncate_json_bytes(notes, NOTES_TOLD_BYTES)) else { return };
     let available = &mut said["available"];

@@ -226,6 +226,74 @@ fn a_split_is_refused_whole_before_anything_is_written() {
     assert_eq!(w.store.all::<WikiRevision>().unwrap().len(), revisions, "no revision kept");
 }
 
+/// Of many parts, the one whose watched paths are refused is named by its
+/// slug, the path by its place: its text may hold a key.
+#[test]
+fn a_part_whose_watched_paths_are_refused_is_named() {
+    let (mut w, p) = world();
+    let me = w.member();
+    let v = need(&w, &p, "guide").version;
+    let pages = w.store.all::<WikiPage>().unwrap();
+    let many: Vec<String> = (0..500).map(|n| format!("src/{n}.rs")).collect();
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (vec!["src/a.rs".into(), "src/b.rs".into(), "https://user:ghp_SECRET@github.com/acme/api:src".into()], "part `a/shipping`: entry 3 of `watch_paths`: "),
+        (vec!["src/a.rs".into(), "ghp_SECRET/../b.rs".into()], "part `a/shipping`: a watched path stays inside the repository"),
+        (vec![" ".into()], "part `a/shipping`: a watched path cannot be empty"),
+        (many, "part `a/shipping`: a page watches at most "),
+    ];
+    for (watch, wanted) in cases {
+        let mut fine = part("Payments", "a/payments");
+        fine.watch_paths = vec!["src/pay.rs".into()];
+        let mut bad = part("Shipping", "a/shipping");
+        bad.watch_paths = watch;
+        let no = w.refused(me.clone(), Command::WikiSplit(split(&p, "guide", v, vec![fine, bad], Some("guide"))));
+        assert!(no.to_string().contains(wanted) && !format!("{no:?}").contains("SECRET"), "{wanted}: {no:?}");
+    }
+    assert_eq!(w.store.all::<WikiPage>().unwrap(), pages, "nothing written");
+}
+
+/// A page split while marked for a commit passes its marks on. A part that
+/// names that commit itself, by its short or its full SHA, keeps it when the
+/// marks are withdrawn; a part that does not is marked for it again.
+#[test]
+fn a_parts_own_commit_stays_when_the_marks_it_inherits_are_withdrawn() {
+    let (short, full) = ("abc1234", "abc1234def5678900000000000000000000000ff");
+    let other = "9999999";
+    for (checked, own) in [(short, full), (full, short), (full, full)] {
+        let (mut w, p) = world();
+        let me = w.member();
+        let check = |commit: &str| {
+            Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(p.clone()), paths: vec!["web/checkout/pay.ts".into()], commit: Some(commit.into()), ..Default::default() })
+        };
+        w.ok(me.clone(), check(checked));
+        w.ok(me.clone(), check(other));
+        let before = need(&w, &p, "guide");
+        assert_eq!(before.review_commits, [checked, other]);
+        let mut payments = part("Payments", "guide/payments");
+        payments.source_commits = vec![own.into()];
+        w.ok(me.clone(), Command::WikiSplit(split(&p, "guide", before.version, vec![payments, part("Shipping", "guide/shipping")], Some("guide"))));
+
+        // Still marked, as the page was: only whose commit it is differs.
+        let (pay, ship) = (need(&w, &p, "guide/payments"), need(&w, &p, "guide/shipping"));
+        assert!(pay.needs_review && ship.needs_review);
+        assert_eq!((&pay.review_paths, &ship.review_paths), (&before.review_paths, &before.review_paths));
+        assert_eq!(pay.review_commits, [other], "{checked}, {own}");
+        assert_eq!(ship.review_commits, [checked, other], "{checked}, {own}");
+
+        for slug in ["guide/payments", "guide/shipping"] {
+            w.ok(me.clone(), Command::WikiClearReview(WikiClearReview { project: Some(p.clone()), slug: Some(slug.into()), ..Default::default() }));
+        }
+        let (pay, ship) = (need(&w, &p, "guide/payments"), need(&w, &p, "guide/shipping"));
+        assert!(!pay.needs_review && !ship.needs_review);
+        assert!(pay.source_commits.iter().any(|c| c == own) && !pay.source_commits.iter().any(|c| c == other), "{checked}, {own}: {:?}", pay.source_commits);
+        assert_eq!(ship.source_commits, ["abc123"], "{checked}, {own}");
+
+        w.ok(me.clone(), check(checked));
+        assert!(!need(&w, &p, "guide/payments").needs_review, "seen for it already: {checked}, {own}");
+        assert!(need(&w, &p, "guide/shipping").needs_review, "nobody looked at it: {checked}, {own}");
+    }
+}
+
 #[test]
 fn a_page_an_open_ask_is_about_is_left_untouched() {
     let (mut w, p) = world();

@@ -4644,6 +4644,24 @@
         "A2.CH16.remaining-hive"
       ]
     },
+    "tts_local_model_download": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads or deletes an on-device speech model (tens to hundreds of MB fetched from the network); the bench reaches no network."
+    },
+    "tts_local_model_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads or deletes an on-device speech model (tens to hundreds of MB fetched from the network); the bench reaches no network."
+    },
+    "tts_set_config": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Read-aloud settings only take effect once the hub speaks (Wave TTS-2) and a client plays the audio; until then no scenario can tell a right setting from a wrong one."
+    },
     "usage_dashboard": {
       "kind": "read",
       "core": null,

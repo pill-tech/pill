@@ -1701,30 +1701,39 @@ function aheadOf(q: Row): Ahead | undefined {
 /** How the ids of the hub's told messages start (`hub.rs::TOLD`). */
 const TOLD_ID = "told:";
 
+/** How the line starts that ends what the hub tells a thread of the items it owns (`hub.rs::OWNER_REACT_LINE`). */
+const OWNER_REACT_AT = "\n- React (your items): ";
+
 /**
  * Whether a queued message is one the hub joins a wake drawn ahead into (`hub.rs::told_open_for`): one it told, in the
  * app, and on no routine's run's doing (`from_routine`): the wake is for what the member did, and waits apart from a
- * run's word on every thread (`hub.rs::same_mark`).
+ * run's word on every thread (`hub.rs::same_mark`). Never what it told the thread of the items it owns, which waits in
+ * a message of its own (`hub.rs::is_owner_message`).
  */
 const joinable = (q: Row) =>
-  q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group && !q.from_routine;
+  q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group && !q.from_routine && !textOf(q).includes(OWNER_REACT_AT);
+
+/** The member whose direct word a queued message carries (`directed_by`), the hub's or a wake's drawn ahead; else nothing. */
+const wordOf = (q: Row): unknown => (q.directed_by as Row | null | undefined)?.member ?? undefined;
 
 /**
  * The wakes drawn ahead (`aheads`, by id) that the turn the sync layer woke the thread for (`woke`) takes: those the hub
  * will have at the head of the queue, all that turn takes. A told one goes where the hub puts it: into the newest told
  * message waiting before it, the hub's or one drawn ahead of it too (an answer that woke nothing, another ask still
- * blocking), else its own place; a message of its own (a deliverable's) always its own. What is told after the thread
+ * blocking), where both carry the same member's word or neither carries one (`hub.rs::same_word`; never an older one
+ * past it), else its own place; a message of its own (a deliverable's) always its own. What is told after the thread
  * was woken joins nothing at the head, which its turn may be taking by then. None where nothing drawn here woke it.
  */
 function wokenTakes(queued: Row[], aheads: ReadonlyMap<string, Ahead>): Set<string> {
   const out = new Set<string>();
   const last = queued.map((q) => aheads.get(String(q.id))?.woke === true).lastIndexOf(true);
-  let open: number | undefined;
+  let open: { place: number; word: unknown } | undefined;
   for (const [idx, q] of queued.slice(0, last + 1).entries()) {
     const a = aheads.get(String(q.id));
-    const place = a?.told ? (open ?? idx) : idx;
+    const word = wordOf(q);
+    const place = a?.told && open && open.word === word ? open.place : idx;
     if (a && place === 0) out.add(String(q.id));
-    if (a?.told || joinable(q)) open = place;
+    if (a?.told || joinable(q)) open = { place, word };
   }
   return out;
 }

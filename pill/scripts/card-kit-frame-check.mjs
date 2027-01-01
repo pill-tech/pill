@@ -69,25 +69,34 @@ async function put(page, own, { mode = "dark", named = mode, kit = KIT, width = 
   await page.goto(`${origin}/`);
   await wear(page, mode, named);
   await page.evaluate(
-    ([html, width, down]) =>
-      new Promise((done) => {
+    ([width, down]) =>
+      new Promise((ready) => {
         const box = document.createElement("div");
         box.className = "iac-frame";
         box.style.cssText = `margin-top:${down}px;width:${width}px;height:560px`;
         const frame = document.createElement("iframe");
-        const channel = "0123456789abcdef01234567";
         frame.setAttribute("sandbox", "allow-scripts allow-forms");
-        frame.src = `/sandbox/frame.html#${channel}`;
-        window.addEventListener("message", (e) => {
-          if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
-          else if (e.data?.pillCard === "size") setTimeout(done, 700);
-        });
+        frame.src = "/sandbox/frame.html#0123456789abcdef01234567";
+        window.addEventListener("message", (e) => e.data?.type === "pill-frame-ready" && ready());
         box.append(frame);
         document.body.append(box);
       }),
-    [handed(own, kit), width, down],
+    [width, down],
   );
-  return page.frames().find((f) => f !== page.mainFrame());
+  const frame = await (await page.$(".iac-frame iframe")).contentFrame();
+  await frame.waitForURL("**/sandbox/frame.html#*");
+  // Firefox may load a frame before it gives it its size: a page written then is 0 wide as its scripts run, and has
+  // nothing to scroll. By a timer, as a frame out of view may be drawn no frames.
+  await frame.evaluate(() => new Promise((done) => { const look = () => (innerWidth > 0 ? done() : setTimeout(look, 5)); look(); }));
+  await page.evaluate(
+    (html) =>
+      new Promise((done) => {
+        window.addEventListener("message", (e) => e.data?.pillCard === "size" && setTimeout(done, 700));
+        document.querySelector(".iac-frame iframe").contentWindow.postMessage({ type: "pill-frame-doc", channel: "0123456789abcdef01234567", html }, "*");
+      }),
+    handed(own, kit),
+  );
+  return frame;
 }
 /** The colour drawn at a point of the page. */
 async function pixel(page, x, y) {
@@ -156,6 +165,8 @@ const PAIRS = {
   "a box that scrolls either way, as tall as what is in it": `<style>.box{overflow:auto !important}</style><body class="stack"><div class="box"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "a box that scrolls down by where it stands on its page": `<style>body > :nth-child(2){overflow-y:auto}</style><body class="stack"><p>Loan</p><div><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "a page where everything takes its time to change": `<style>*{transition:all .2s}</style><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body>`,
+  "a box in a form whose fields are named as what an element says of itself": `<body class="stack"><form>${["attributes", "children", "localName", "namespaceURI"].map((n) => `<input type="hidden" name="${n}">`).join("")}<div style="overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div></div></form></body>`,
+  "a form with a field named as what an element is asked, in a box that scrolls down": `<body class="stack"><div style="overflow-y:auto"><form><input type="hidden" name="contains"><div class="row"><div>${A}</div><div>${B}</div></div></form></div></body>`,
   "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
 };
 // What runs past its room or over another whatever its figures' size, as its page means it to: they keep the size they have
@@ -165,6 +176,8 @@ const ring = (at) => `<svg viewBox="0 0 120 120" width="120" height="120" style=
 const tile = (figure, wide = "") => `<div style="flex:none;${wide}padding:12px;border-radius:16px;background:var(--raised)">${figure}<p class="soft">a month</p></div>`;
 const tiles = (figure, wide) => `<body class="stack"><div style="display:flex;gap:12px;overflow-x:auto">${tile(figure, wide).repeat(4)}</div></body>`;
 const wrapped = (inner) => `<body class="stack"><div style="overflow-x:auto"><div style="display:flex;gap:12px">${inner}</div></div></body>`;
+const menu = (way) => `<body class="stack"><div style="overflow:auto;${way}"><div style="display:flex;gap:12px"><div style="flex:none;width:90px">Menu</div><div style="flex:1;min-width:0;display:flex;gap:12px">${tile(MID).repeat(5)}</div></div></div></body>`;
+const full = (inner, main = "") => `<style>body{box-sizing:border-box;height:500px;display:flex;flex-direction:column}main{flex:1;overflow-y:auto;${main}}</style><body><main>${inner}</main></body>`;
 const KEPT = {
   "a number in a ring, in one cell of a grid": [24, `<body class="stack"><div style="display:grid;place-items:center">${ring("grid-area:1/1")}<div style="grid-area:1/1">${MID}</div></div></body>`],
   "a figure itself in that cell, at its end": [24, `<body class="stack"><div style="display:grid;place-items:center end">${ring("grid-area:1/1")}${MID.replace("class", 'style="grid-area:1/1" class')}</div></body>`],
@@ -180,6 +193,10 @@ const KEPT = {
   "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
   "three large tiles in a row, in a box that scrolls sideways and says it never does down": [46, wrapped(tile(A).repeat(3)).replace("overflow-x:auto", "overflow-x:auto;overflow-y:hidden")],
   "four large tiles in a row, in a box that scrolls either way": [46, wrapped(tile(A).repeat(4)).replace("overflow-x", "overflow")],
+  "five tiles beside a menu, in a box that scrolls either way": [24, menu("")],
+  "five tiles beside a menu, in a box that scrolls either way, right to left": [24, menu("direction:rtl;")],
+  "five tiles in a row, a button placed in the room at their box's side": [24, `<body class="stack"><div style="position:relative;overflow:auto;padding-right:40px"><button style="position:absolute;top:8px;right:0;width:36px;padding:0">+</button><div style="display:flex;gap:12px">${tile(MID).repeat(5)}</div></div></body>`],
+  "five tiles in a row, a rail fixed over the room at its page's side": [24, full(`<nav style="position:fixed;top:0;right:0;width:40px;height:300px"></nav><div style="display:flex;gap:12px">${tile(MID).repeat(5)}</div>`, "padding-right:40px;")],
   "a wide table in a box that scrolls either way": [24, `<body class="stack"><div style="overflow:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
@@ -188,16 +205,24 @@ const KEPT = {
 };
 // Columns too narrow for what is in them alone, in a box that scrolls: made smaller, never drawn over one another. By the
 // text of each and its number, as a word or a picture beside a number is drawn over as well.
-const full = (inner, main = "") => `<style>body{box-sizing:border-box;height:500px;display:flex;flex-direction:column}main{flex:1;overflow-y:auto;${main}}</style><body><main>${inner}</main></body>`;
 const LONG = `<div style="height:900px"></div>`;
 const even = (n, each, gap = 12) => `<div style="display:grid;grid-template-columns:repeat(${n},minmax(0,1fr));gap:${gap}px">${each.repeat(n)}</div>`;
 const padded = `<div style="padding:12px;border-radius:16px;background:var(--raised)">${A}<p class="soft">a month</p></div>`;
 const beside = (what) => `<div style="padding:8px"><div style="display:flex;gap:4px;align-items:center">${what}${A}</div></div>`;
+const words = (at) => full(`<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:${at}">${padded}${`<span class="soft">Due</span>`.repeat(3)}</div>${LONG}`);
+const styled = (style) => padded.replace('style="', `style="box-sizing:border-box;${style}`);
 const NARROW = {
   "four padded tiles in an app's main part, more in it than it shows": full(even(4, padded) + LONG),
   "four padded tiles in an app's main part, not yet full": full(even(4, padded)),
   "four padded tiles in a box that scrolls either way": `<body class="stack"><div style="overflow:auto">${even(4, padded)}</div></body>`,
   "four padded tiles, their columns the main part's own": full(padded.repeat(4) + LONG, "display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;"),
+  "four padded tiles, each in an element of no box, in an app's main part": full(even(4, `<div style="display:contents">${padded}</div>`) + LONG),
+  "four padded tiles placed by the page in an app's main part": full(`<div style="position:relative;height:120px">${[0, 1, 2, 3].map((i) => padded.replace('style="', `style="box-sizing:border-box;position:absolute;top:0;left:${i * 25}%;width:23%;`)).join("")}</div>${LONG}`),
+  "four padded tiles in a line, in an element of no kind, in an app's main part": full(`<x-cards>${styled("display:inline-block;width:23%;").repeat(4)}</x-cards>${LONG}`),
+  "four padded tiles floated, in an element of no kind, in an app's main part": full(`<x-cards>${styled("float:left;width:23%;margin-right:2%;").repeat(4)}</x-cards>${LONG}`),
+  "four padded tiles in a row laid out from its end, in an app's main part": full(`<div style="display:flex;flex-direction:row-reverse;gap:12px">${styled("flex:1;min-width:0;").repeat(4)}</div>${LONG}`),
+  "a padded tile beside short words at its top, in an app's main part": words("start"),
+  "a padded tile beside short words at its foot, in an app's main part": words("end"),
   "four columns of a word and a number in an app's main part": full(even(4, beside(`<span class="soft">Due</span>`)) + LONG),
   "four columns of a picture and a number in an app's main part": full(even(4, beside(`<svg viewBox="0 0 20 20" width="20" height="20" style="flex:none"><circle cx="10" cy="10" r="9" fill="var(--blue)"></circle></svg>`)) + LONG),
 };
@@ -224,11 +249,34 @@ const LOADS = {
 };
 // What a page scrolls smoothly before the kit has looked at the row: to 400 each time, by its `go()`. `[the page, how often]`.
 const smooth = (inner, script) => `<body class="stack">${inner}<script>const s = document.getElementById("s"); const to = () => s.scrollTo({ left: 400, behavior: "smooth" }); ${script}</script></body>`;
+const rowUnder = (by, before = "", as = (row) => row) => `<style>x-row{display:block}${by}{${ROW}}</style>${smooth(before + as(`<div id="s" class="tiles">${tile(A).repeat(4)}</div>`), "to(); const go = () => {}")}`;
+const STARTS = `<script>let made = 0; customElements.define("x-row", class extends HTMLElement { constructor() { super(); made++; } connectedCallback() { made++; } })</script>`;
+// What is asked of the row and what it then does, said where it does not come to its end: every scroll asked for, by the page
+// or the kit, and each place it is seen at. `[ms, what, …]`.
+const WATCH = `<script>
+  var told = [];
+  {
+    const say = (e, ...what) => e.id === "s" && told.push([Math.round(performance.now()), ...what, "at " + Math.round(left.get.call(e)), "of " + (e.scrollWidth - e.clientWidth)]);
+    const left = Object.getOwnPropertyDescriptor(Element.prototype, "scrollLeft");
+    for (const name of ["scrollTo", "scroll", "scrollBy", "scrollIntoView"]) {
+      const was = Element.prototype[name];
+      Element.prototype[name] = function (...to) { say(this, name, JSON.stringify(to)); return was.apply(this, to); };
+    }
+    Object.defineProperty(Element.prototype, "scrollLeft", { ...left, set(to) { say(this, "scrollLeft =", to); left.set.call(this, to); } });
+    for (const type of ["scroll", "scrollend"]) addEventListener(type, (e) => e.target.id && say(e.target, type), true);
+  }
+</script>`;
 const SMOOTH = {
   "as its page is read": [smooth(`<div id="s" style="${ROW}">${tile(A).repeat(4)}</div>`, "to(); const go = () => {}"), 1],
   "as its page is read, a pair on it": [smooth(`${PAIR}<div id="s" style="${ROW}">${tile(A).repeat(4)}</div>`, "to(); const go = () => {}"), 1],
   "as its page is read, by its style": [smooth(`<div id="s" style="${ROW};scroll-behavior:smooth">${tile(A).repeat(4)}</div>`, "s.scrollLeft = 400; const go = () => {}"), 1],
   "each time its page draws it again": [smooth(`<div id="list"></div>`, `const go = () => { list.innerHTML = '<div style="${ROW}">' + ${JSON.stringify(tile(A).repeat(4))} + "</div>"; list.firstChild.id = "s"; document.getElementById("s").scrollTo({ left: 400, behavior: "smooth" }); }`), 3],
+  "dressed by a word that starts as a handler does": [rowUnder("[only]", "", (row) => row.replace("<div", "<div only")), 1],
+  "dressed by the figures in it": [rowUnder(".tiles:has(pill-figure)"), 1],
+  "dressed by what stands before it": [rowUnder("p + .tiles", "<p>Loans</p>"), 1],
+  "dressed as an element of no kind": [rowUnder("x-row", "", (row) => row.replace(/^<div/, "<x-row").replace(/div>$/, "x-row>")), 1],
+  "dressed as an element of the page's own": [rowUnder("x-row", STARTS, (row) => row.replace(/^<div/, "<x-row").replace(/div>$/, "x-row>")), 1],
+  "dressed by an element of the page's own round it": [rowUnder("x-row .tiles", STARTS, (row) => `<x-row>${row}</x-row>`), 1],
   "as its first figure is put in it": [smooth(`<div id="s" style="${ROW}">${tile("").repeat(9)}</div>`, `const go = () => { s.insertAdjacentHTML("beforeend", ${JSON.stringify(tile(A))}); to(); }`), 1],
 };
 
@@ -379,7 +427,7 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
         const drawn = [...document.querySelectorAll("pill-figure, span.soft, svg")].filter((e) => !e.parentElement.closest("pill-figure, svg")).map((e) => { const held = e.localName === "pill-figure"; return { l: (held ? e.firstElementChild : e).getBoundingClientRect().left, r: (held ? e.lastElementChild : e).getBoundingClientRect().right }; }).sort((a, b) => a.l - b.l);
         return { laps: drawn.slice(1).map((s, i) => Math.max(0, +(drawn[i].r - s.l).toFixed(1))), sizes: [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)) };
       });
-      check(at.laps.length > 1 && at.laps.every((l) => l <= 0.5), `${what}: none drawn over another (${at.laps}), at ${at.sizes}px`);
+      check(at.laps.length > 1 && at.laps.every((l) => l <= 0.5) && new Set(at.sizes).size === 1, `${what}: none drawn over another (${at.laps}), at ${at.sizes}px`);
     }
     for (const [what, html] of Object.entries(STAYS)) {
       frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
@@ -402,7 +450,7 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       check(at[0] === 120 && at[1] === style, `${what} its page scrolled as it was read is where it was put, its style as written (${JSON.stringify(at)})`);
     }
     for (const [what, [html, times]] of Object.entries(SMOOTH)) {
-      frame = await put(page, html, { width: 390 });
+      frame = await put(page, WATCH + html, { width: 390 });
       const ends = [];
       for (let i = 0; i < times; i++) {
         ends.push(await frame.evaluate(async () => {
@@ -412,6 +460,8 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
         }));
       }
       check(ends.every((e) => e === 400), `a row of tiles scrolls on smoothly to 400 ${what} (${ends})`);
+      if (html.includes(STARTS)) check((await frame.evaluate(() => made)) === 2, `and that element is started once`);
+      if (ends.some((e) => e !== 400)) console.log(`     ${name}: ${JSON.stringify(await frame.evaluate(() => told))}`);
     }
     // A page's own element round it all is started once, and what the kit asks of its boxes leaves nothing on the page.
     frame = await put(page, `<body class="stack"><script>let made = 0; customElements.define("x-app", class extends HTMLElement { connectedCallback() { made++; this.innerHTML = ${JSON.stringify(`<div style="overflow-y:auto">${PAIR}</div>`)}; } })</script><x-app></x-app></body>`, { width: 390 });

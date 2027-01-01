@@ -189,6 +189,8 @@ export interface ActionFacts {
   text: string;
   category?: ActionCategory;
   toolId?: string;
+  /** How its call stands, when it says so: `failed` for one that came back so. */
+  state?: string;
   /** No action of its own: it stands for this many more, said as a count and of no kind (a script's steps past those kept). */
   more?: number;
 }
@@ -224,8 +226,106 @@ function filesSaid(label: string): number {
 
 const counted = (n: number, one: string, many: (n: number) => string): string => (n === 1 ? one : many(n));
 
+/** What a run counts an action as: its kind, or, for one about messages that sent none, what it did instead. */
+type RollupKind = ActionCategory | "drafted" | "tried" | "unsent" | "emailDraft" | "ask";
+
+/**
+ * How the node says a message that did not go out (`action_label.rs` `OUTWARD`): it waits for a yes, it ended with an
+ * error of its own, or there was nothing to do. Such a one is never counted among those sent.
+ */
+const NOT_SENT: ReadonlyArray<readonly [RegExp, RollupKind]> = [
+  [/^Drafted .+ for approval$/, "drafted"],
+  [/^Tried to /, "tried"],
+  [/^Did not /, "unsent"],
+];
+/** What mail and chats are kept in, looked through or listed by: after a send's verb it makes a title ("Emailed search"), not a send. */
+const MAIL_NOUNS =
+  "drafts?|search(?:es)?|history|checks?|inbox(?:es)?|outbox|mailbox(?:es)?|folders?|labels?|filters?|rules?|triage|lookups?|emails|messages|texts|threads|chats|conversations";
+/**
+ * A line that says something went out to someone, once settled. The rest of the `message` kind looks, drafts or sets up.
+ * The node puts "Reply draft for Dana" and "Message search" in the past too ("Replied draft …"): neither sent a thing.
+ */
+const SENT =
+  /^(?:Sent|Resent|Emailed|Texted|Forwarded|Responded|Reacted|Notified|Reminded|Told|Messaged|Replied|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+/** What opens as `SENT` does and sent nothing: a draft or a look, or a question looked into ("Told whether Dana replied"). */
+const SENT_NOTHING: readonly RegExp[] = [
+  /^(?:Messaged|Replied)\s+(?:drafts?|search|history|check)\b/i,
+  /^(?:Told|Notified|Reminded)\s+(?:whether|if|when)\b/i,
+];
+/** A name as it is written: "Dana", "José", "O'Brien", "Anne-Marie", or one in a script with no capitals. */
+const NAME = String.raw`(?:(?:\p{Lu}['\u2019])?\p{Lu}\p{M}*\p{Ll}[\p{L}\p{M}]*(?:-\p{Lu}[\p{L}\p{M}]*)?|\p{Lo}[\p{L}\p{M}]*)`;
+/** Whom a send names: a name of one or two words, an address, or family as they are called. */
+const WHOM = String.raw`(?:${NAME}(?:\s${NAME})?|[^\s@]+@[^\s@]+\.[\p{L}\p{N}-]+|(?:mom|mum|mama|dad|papa|grandma|grandpa)\b)`;
+/** What opens the thing sent: "the invoice", "my notes". */
+const THE = "(?:the|an?|this|that|these|those|my|our|your|his|her|their)";
+/** A title in the past, by the mail it opens with ("Forwarded emails from accounting"): a send only if `rest` says to whom. */
+const MAIL_TITLE = new RegExp(
+  `^(?:Emailed|Texted|Forwarded|Responded|Notified|Reminded|Told|Messaged|Replied)\\s+(?:(?:email|message|text)\\s+)?(?<mail>(?:${MAIL_NOUNS})(?:\\s+(?:results|${MAIL_NOUNS}))*)\\b(?<rest>.*)$`,
+  "is",
+);
+/** To whom, right after the mail or whom it came from: "to Dana", "from the landlord to accounting". */
+const TO_NEXT = /^(?:\s+from\s+\S+(?:\s+(?!(?:to|about|for|on|in|with|regarding)\s)\S+){0,4})?\s+to\b/i;
+/** Mail that is itself sent on, so more may be said of it before to whom. A search or a folder is not. */
+const MAIL_SENT_ON = /^(?:(?:drafts?|emails|messages|texts|threads|chats|conversations)(?:\s+|$))+$/i;
+/**
+ * To whom, after more words: "about the lease to Dana", "for review to the team". It must be someone, not what is to be
+ * done ("about how to pay"), and the "to" not the topic's own ("about changes to the lease", "about flights to Paris").
+ */
+const TO_LATER = new RegExp(
+  String.raw`^(?:\s+\S+){1,12}?(?<!\s(?:access|changes?|updates?|edits?|answers?|repl(?:y|ies)|responses?|links?|flights?|trains?|trips?|visits?|moves?|\S+[ts]ion))\s+to\s+(?:${WHOM}|(?:${THE}|him|them|me|us|everyone|all)\b)`,
+  "u",
+);
+/**
+ * The same in a model's own words for a command, where the node knows no such verb and leaves it as written ("Email the
+ * invoice to Dana", "Text Dana the address"). These words are nouns too ("Email folders", "Text search"), so one counts
+ * only before what a verb takes: an article or the like, or whom it is for (`who`), who goes on to be told something. A
+ * second one ("Dana and Sam", "Dana and the team") is held to the same.
+ */
+const SEND_ASKED = new RegExp(
+  String.raw`^(?:Email|Text|Forward|Remind)\s+(?:(?:${THE}|its|him|them|me|us|everyone|all)\b|(?<who>${WHOM}(?:\s+and\s+${WHOM})?)(?:\s+and\s+${THE}(?:\s+(?!(?:${MAIL_NOUNS})\b)[\p{L}\p{M}-]+){1,2}?)?(?:['\u2019]s\b|\s+(?:${THE}|about|back|to|with\s+${THE}|and\s+(?:ask|tell|let|remind|invite|thank|request|confirm|attach|send|share|say|cc|CC|follow\s+up))\b))`,
+  "u",
+);
+/** A capitalised word that names no one: a title's ("Email Search and the filters", "Text Extraction with the API"). */
+const NO_NAME = new RegExp(
+  `^(?:${MAIL_NOUNS}|emails?|messages?|texts?|threads?|chats?|conversations?|mail|unread|recent|latest|sent|received|starred|archived|summary|digest|report|list|status|sync|settings|templates?|signatures?|attachments?|notifications?|parsing|processing|forwarding|formatting|cleanup|correspondence|exchanges?|chains?|address(?:es)?|accounts?|contacts?|clients?|repl(?:y|ies)|.+[ts]ion)$`,
+  "i",
+);
+/** Whether a settled line says a message went out, in the node's words or a model's. */
+function saysSent(text: string): boolean {
+  if (SENT.test(text)) {
+    if (SENT_NOTHING.some((said) => said.test(text))) return false;
+    const title = MAIL_TITLE.exec(text)?.groups;
+    if (!title) return true;
+    const { mail = "", rest = "" } = title;
+    return TO_NEXT.test(rest) || (MAIL_SENT_ON.test(mail) && TO_LATER.test(rest));
+  }
+  const asked = SEND_ASKED.exec(text);
+  return !!asked && !asked.groups?.who?.split(/\s+/).some((word) => !word.includes("@") && NO_NAME.test(word));
+}
+/** The tools that write to someone, for a line in words of its own. */
+const SENDS = /^(?:channel_(?:send|react|edit|location_request)|assistant_a2a_(?:send|reply)|assistant_request_reply_once|send_?message)\b/i;
+/** What sends nobody a message, yet is worth its own words in a run's line. */
+const NO_MESSAGE: ReadonlyArray<readonly [RegExp, RollupKind]> = [
+  [/^Drafted an email\b/, "emailDraft"],
+  [/^Raised (?:an )?Inbox ask\b/, "ask"],
+];
+/**
+ * A `message` action is counted as sent only when it says so. A send whose call failed was tried, whatever its line says
+ * (the node leaves it "Sent a message"); a draft or an ask whose call failed, and all else about messages, is a step.
+ */
+function rollupKind(a: ActionFacts): RollupKind {
+  const c = effectiveCategory(a);
+  if (c !== "message") return c;
+  const held = NOT_SENT.find(([said]) => said.test(a.text));
+  if (held) return held[1];
+  const text = settleProgressiveLabel(a.text);
+  const failed = a.state === "failed";
+  if (saysSent(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
+  return (!failed && NO_MESSAGE.find(([said]) => said.test(text))?.[1]) || "other";
+}
+
 /** One kind's phrase, in the past tense, for `n` actions of it (`labels`: theirs, for what tests and files they say). */
-function phrase(category: ActionCategory, n: number, labels: string[]): string {
+function phrase(category: RollupKind, n: number, labels: string[]): string {
   switch (category) {
     case "read": {
       const files = labels.reduce((sum, l) => sum + filesSaid(l), 0);
@@ -253,6 +353,16 @@ function phrase(category: ActionCategory, n: number, labels: string[]): string {
       return counted(n, "checked a thread", (k) => `checked ${k} threads`);
     case "message":
       return counted(n, "sent a message", (k) => `sent ${k} messages`);
+    case "drafted":
+      return counted(n, "drafted a message for approval", (k) => `drafted ${k} messages for approval`);
+    case "tried":
+      return counted(n, "tried to send a message", (k) => `tried to send ${k} messages`);
+    case "unsent":
+      return counted(n, "did not send a message", (k) => `did not send ${k} messages`);
+    case "emailDraft":
+      return counted(n, "drafted an email", (k) => `drafted ${k} emails`);
+    case "ask":
+      return counted(n, "raised an Inbox ask", (k) => `raised ${k} Inbox asks`);
     case "memory":
       return "checked Memory";
     case "media":
@@ -267,7 +377,7 @@ function phrase(category: ActionCategory, n: number, labels: string[]): string {
 }
 
 /** What a kind's phrase counts, for the app's own language: files where its labels say files, tests where all of them ran some. */
-function counts(category: ActionCategory, labels: string[]): { kind: string; n: number } {
+function counts(category: RollupKind, labels: string[]): { kind: string; n: number } {
   if (category === "read" || category === "edit") return { kind: category, n: labels.reduce((sum, l) => sum + filesSaid(l), 0) };
   if (category === "run" && labels.length > 0 && labels.every(isTestRun)) return { kind: "tests", n: labels.length };
   return { kind: category, n: labels.length };
@@ -279,19 +389,20 @@ export const PHRASES_MOST = 3;
 /**
  * What a run of actions did, in a line: each kind once, in the order it first came, in the past tense, joined by
  * commas ("Read 4 files, edited 2 files, ran tests"), the actions past the first `PHRASES_MOST` kinds counted
- * (", and 3 more"), with those a line only counts (`more`). Never says a failure, never a mid-dot. "" for no actions.
+ * (", and 3 more"), with those a line only counts (`more`). What sent no message is never counted as one sent
+ * (`rollupKind`). Never says a failed call, but for a message only tried; never a mid-dot. "" for no actions.
  * In Chinese one 已 stands in front of them all (`已读取 4 个文件，编辑 2 个文件，运行测试`).
  */
 export function summarizeActions(actions: readonly ActionFacts[]): string {
-  const order: ActionCategory[] = [];
-  const by = new Map<ActionCategory, string[]>();
+  const order: RollupKind[] = [];
+  const by = new Map<RollupKind, string[]>();
   let past = 0;
   for (const a of actions) {
     if (a.more !== undefined) {
       past += a.more;
       continue;
     }
-    const c = effectiveCategory(a);
+    const c = rollupKind(a);
     if (!by.has(c)) (order.push(c), by.set(c, []));
     by.get(c)!.push(a.text);
   }
@@ -345,12 +456,14 @@ export interface TraceStepFacts {
   tool?: string;
   category?: ActionCategory;
   visibility?: ActionVisibility;
+  /** What the call returned, once it has. */
+  result?: { isError?: boolean } | null;
 }
 
 /** A subagent's steps in a line, as a run of work's is: its calls by kind, "Thought" for thoughts alone. */
 export function summarizeTraceSteps(rows: readonly TraceStepFacts[]): string {
   const calls = rows.filter((r) => r.kind === "call" && !isInternalAction(r));
-  const line = summarizeActions(calls.map((r) => ({ text: r.label ?? "", category: r.category, toolId: r.tool || undefined })));
+  const line = summarizeActions(calls.map((r) => ({ text: r.label ?? "", category: r.category, toolId: r.tool || undefined, state: r.result?.isError ? "failed" : undefined })));
   if (line) return line;
   if (rows.some((r) => r.kind === "thinking")) return thoughtWord();
   const internal = rows.filter((r) => isInternalAction(r)).length;

@@ -3082,3 +3082,97 @@ fn a_quick_find_waits_for_no_mounts_that_cannot_be_looked_up() {
         until("all its threads end", &|| threads() == 0);
     });
 }
+
+/// What changed lately in a thread's folder names nothing mounted there from a
+/// folder that is never read, though it was looked at before that was mounted;
+/// a project mounted there it does. Where what is mounted cannot be looked up, it
+/// says so, and names nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_folder() {
+    use pill_proto::wire::RecentFiles;
+    use pill_proto::RecentScope;
+    let Some((dir, data)) = in_mounts("what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_folder") else { return };
+    let kept = Machine::lay(&dir, &data);
+    let project = dir.join("disk/project");
+    put(&project.join("project.txt"), "plain");
+    // Of the thread's own there already, so that what is mounted on them changes
+    // no folder's time.
+    let (lent, one) = (kept.own.join("lent"), kept.own.join("one.txt"));
+    put(&lent.join("before.txt"), "own");
+    put(&one, "own");
+    bind(&project, &kept.own.join("project"));
+    // As the node has it, and by a link to it.
+    std::os::unix::fs::symlink(&data, dir.join("linked")).unwrap();
+    for threads in [kept.threads.clone(), dir.join("linked/threads")] {
+        let cache = recent::ThreadCache::new(threads);
+        // (Watched: a look stands until something is said to have changed.)
+        cache.set_watched(true);
+        let ask = |scope: RecentScope| recent::recent(&RecentFiles { id: "r".into(), scope, include_hidden: true, per_thread_limit: Some(50), threads: Some(vec![WALL_OPEN.to_owned()]), ..RecentFiles::default() }, Some(&cache), None);
+        let named = || {
+            let (groups, files) = (ask(RecentScope::Threads), ask(RecentScope::Volumes));
+            assert_eq!((groups.error, files.error.clone()), (None, None));
+            let [group] = groups.threads.as_slice() else { panic!("{:?}", groups.threads) };
+            assert_eq!(group.total_entries as usize, group.entries.len(), "counts only what it names");
+            let mut names: Vec<String> = group.entries.iter().map(|entry| entry.name.clone()).collect();
+            names.sort();
+            let mut files: Vec<String> = files.files.iter().map(|file| file.name.clone()).collect();
+            files.sort();
+            (names, files)
+        };
+        let (names, files) = named();
+        for name in ["before.txt", "one.txt", "ok.txt", "project.txt"] {
+            assert!(names.iter().any(|had| had == name) && files.iter().any(|had| had == name), "{name}: {names:?} {files:?}");
+        }
+        assert!(names.iter().any(|name| name == "lent"));
+        bind(&kept.home.join(".aws/sso"), &lent);
+        assert!(std::process::Command::new("mount").arg("--bind").args([&kept.home.join(".aws/credentials"), &one]).status().unwrap().success());
+        for look in ["kept", "made again"] {
+            let (names, files) = named();
+            for name in ["lent", "before.txt", "token.txt", "one.txt"] {
+                assert!(!names.iter().chain(&files).any(|had| had == name), "{look}: {name}: {names:?} {files:?}");
+            }
+            for name in ["ok.txt", "project.txt"] {
+                assert!(names.iter().any(|had| had == name) && files.iter().any(|had| had == name), "{look}: {name}: {names:?} {files:?}");
+            }
+            cache.mark_all_dirty();
+        }
+        with_no_mountinfo(|| {
+            for scope in [RecentScope::Threads, RecentScope::Volumes, RecentScope::All] {
+                let page = ask(scope);
+                assert!(page.error.is_some() && page.threads.is_empty() && page.files.is_empty(), "{page:?}");
+            }
+        });
+        for on in [&lent, &one] {
+            assert!(std::process::Command::new("umount").arg(on).status().unwrap().success());
+        }
+        assert!(named().0.iter().any(|name| name == "one.txt"));
+    }
+}
+
+/// What the system's index has is said as a walk would say it: none that is
+/// never read, by its path or by what it is, nor what is no longer there.
+#[test]
+fn what_the_index_names_is_held_to_what_a_walk_is() {
+    let dir = tree("index-held", &[("key-one.txt", b"x"), ("key-held.txt", b"x"), ("key-shut.txt", b"x"), ("sub/key-held", b"x"), ("other.txt", b"x")]);
+    std::fs::create_dir_all(dir.join("key-held-folder")).unwrap();
+    let order = SearchFiles { id: "s".into(), query: "key".into(), what: SearchWhat::Names, ..SearchFiles::default() };
+    let query = Query::of(&order).unwrap();
+    let paths: Vec<PathBuf> = ["key-one.txt", "key-held.txt", "key-shut.txt", "sub/key-held", "other.txt", "key-gone.txt", "key-held-folder"].iter().map(|name| dir.join(name)).collect();
+    let said = |limit: u64| {
+        let tally = Tally { files: AtomicU64::new(0), matches: AtomicU64::new(0), limit, limited: AtomicBool::new(false), cut: AtomicBool::new(false) };
+        let (sent, got) = std::sync::mpsc::channel();
+        let never = |path: &Path| path.ends_with("key-shut.txt");
+        let passed = |path: &Path, meta: &std::fs::Metadata| {
+            assert!(meta.is_file(), "asked of files alone: {}", path.display());
+            path.to_string_lossy().contains("key-held")
+        };
+        say_indexed(&dir, paths.clone(), &query, &tally, &AtomicBool::new(false), &sent, &never, &passed);
+        drop(sent);
+        (got.into_iter().map(|found| found.path).collect::<Vec<_>>(), tally.matches.load(Ordering::Acquire))
+    };
+    // (A folder is said, as a walk says it.)
+    assert_eq!(said(10), (vec!["key-one.txt".to_owned(), "key-held-folder".to_owned()], 2));
+    assert_eq!(said(1), (vec!["key-one.txt".to_owned()], 1), "what is not said counts for nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}

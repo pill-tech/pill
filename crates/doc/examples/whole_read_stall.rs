@@ -121,6 +121,7 @@ fn main() {
                         expires_at: None,
                         status: SessionCommandStatus::Pending,
                         resolution: None,
+                        by_agent: false,
                     })
                     .unwrap();
                     queued.push(t.elapsed());

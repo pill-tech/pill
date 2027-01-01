@@ -166,6 +166,47 @@ fn a_check_that_finds_the_same_release_with_another_scope_moves_the_row() {
     assert!(matches!(again.output, Output::Skipped { .. }), "{:?}", again.output);
 }
 
+/// Where the desktop app's update stands moves the row when it stands
+/// elsewhere, never as a download comes in; it is the hub's alone to say, and
+/// the restart into it is no doing of the record's, whoever asks.
+#[test]
+fn the_desktop_apps_update_moves_the_row_only_where_it_stands_elsewhere() {
+    use pill_proto::fleet::{DesktopUpdatePhase, DesktopUpdateState, HubDesktopUpdate};
+    let mut world = World::new();
+    let ws = |world: &World| world.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    let stands = |phase: &str, bytes: u64| {
+        let said = serde_json::json!({ "phase": phase, "running_version": "1.0.2", "available_version": "1.0.3", "downloaded_bytes": bytes, "total_bytes": 300, "install_mode": "self_update", "can_restart": phase == "ready", "updated_at_ms": bytes });
+        HubDesktopUpdate { update: Some(serde_json::from_value::<DesktopUpdateState>(said).unwrap()) }
+    };
+    let none = world.hub(Command::HubDesktopUpdate(HubDesktopUpdate { update: None })).expect("not an error");
+    assert!(matches!(none.output, Output::Skipped { .. }), "{:?}", none.output);
+    assert!(serde_json::to_value(ws(&world)).unwrap().get("desktop_update").is_none(), "a row with none says nothing of it");
+
+    world.hub(Command::HubDesktopUpdate(stands("downloading", 1))).expect("taken");
+    let rev = ws(&world).rev;
+    let more = world.hub(Command::HubDesktopUpdate(stands("downloading", 200))).expect("not an error");
+    assert!(matches!(more.output, Output::Skipped { .. }), "{:?}", more.output);
+    assert_eq!(ws(&world).rev, rev, "more bytes write nothing");
+    let ready = world.hub(Command::HubDesktopUpdate(stands("ready", 300))).expect("taken");
+    assert!(matches!(ready.output, Output::Done), "{:?}", ready.output);
+    let held = ws(&world).desktop_update.unwrap();
+    assert_eq!((held.phase, held.can_restart, held.available_version.as_deref()), (DesktopUpdatePhase::Ready, true, Some("1.0.3")));
+    assert!(ws(&world).rev > rev);
+    let said: Vec<_> = ready.events.iter().filter(|event| event.kind == EventKind::DesktopUpdateSet).map(|event| event.detail.clone()).collect();
+    assert_eq!(said, [serde_json::json!({ "phase": "ready", "version": "1.0.3" })], "the revision moves by it");
+    let rev = ws(&world).rev;
+
+    let member = world.member();
+    world.refused(member.clone(), Command::HubDesktopUpdate(HubDesktopUpdate { update: None }));
+    world.refused(member.clone(), Command::FleetDesktopRestart(Default::default()));
+    world.refused(member.clone(), Command::FleetDesktopUpdate(Default::default()));
+    world.refused(member, Command::FleetDesktopCancelRestart(Default::default()));
+    assert!(ws(&world).desktop_update.is_some(), "as it was");
+    world.hub(Command::HubDesktopUpdate(HubDesktopUpdate { update: None })).expect("taken");
+    assert_eq!(ws(&world).desktop_update, None);
+    assert!(ws(&world).rev > rev, "and gone, every screen is told so too");
+}
+
 /// [B105] The hub steps a cancelled rollout too, and says `cancelled` with
 /// its counts. A report of that kind written before the member started the
 /// same version again never cancels the new rollout; while the rollout is

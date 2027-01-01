@@ -20,13 +20,19 @@ html[data-u-at="phone"] .mmq :is(.mmqm,.mmqw)>.u-seg{flex:1 1 100%}
 .mmck,.mmdone{display:grid;gap:10px;min-width:0}
 .mmsum{margin:0;font:var(--t-name);font-variant-numeric:tabular-nums}
 
-.mmbad{display:grid;gap:8px;max-height:min(320px,40dvh);margin:0;padding:10px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+/* The files it can't read, one panel on the page: a panel's tone (a control's is for what is pressed or typed in), code on
+   it a step past it. Named by its page, so the page's list reset (.u-page ul, unified.css) never takes its inset; the
+   phone's is in settings-surfaces.css. */
+.us-page .mmbad{display:grid;gap:8px;max-height:min(320px,40dvh);margin:0;padding:12px;border-radius:var(--u-r-panel);background:var(--u-panel);list-style:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .mmbad>li{display:grid;gap:4px;min-width:0}
 .mmbad>li+li{padding-top:8px}
 .mmbad b{font:var(--t-name);overflow-wrap:anywhere;white-space:normal}
-.mmpr{display:grid;gap:2px;margin:0;padding:0 0 0 14px;color:var(--text-2);list-style:disc}
+/* One problem stands under its file's name, on its edge; of several, each has a bullet, so one that wraps never runs into
+   the next. */
+.mmpr{display:grid;gap:4px;color:var(--text-2)}
+.mmbad .mmpr:has(>li+li){padding-inline-start:16px;list-style:disc}
 .mmpr>li{overflow-wrap:anywhere}
-.mmpr code,.mmbad code{padding:0 3px;border-radius:4px;background:var(--panel);color:var(--text);font:var(--t-code)}
+.mmbad code{padding:0 3px;border-radius:4px;background:var(--u-control);color:var(--text);font:var(--t-code)}
 
 .mmcp{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding-top:12px;border-top:1px solid var(--u-rule,var(--line))}
 .mmcp>.q{color:var(--u-text-2,var(--text-2))}

@@ -279,14 +279,36 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                 return invalid(ephemeral_upload(folder, workspace.as_deref()));
             }
         }
+        // Nor is a folder it names ever sent where that is another thread's
+        // own in Pill's state: its machine packs none of its state but the
+        // thread's own, so it is refused now, never asked nor failed there.
+        // Before the pull, which lands in the folder sent where it names
+        // none. With none named, its machine packs the folder it runs the
+        // thread in, which only it knows: a thread that edits, given its
+        // starter's Git tree, runs in a worktree of its own
+        // (`<its folder>/tree`), and one moved there in a folder of its own,
+        // while the row keeps the folder given. So the row's says nothing of
+        // what is sent, and the machine refuses it, before the job's command
+        // runs, where the thread does run in another's.
+        if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
+            if lands_in_anothers(ctx, &thread, folder)? {
+                return invalid(SENT_FROM_ANOTHERS);
+            }
+        }
         // One named, or the folder sent, was held to them above
         // (`check_for`), which does not know where the thread's machine
-        // keeps its threads' folders: wherever it lands, never in another's.
-        if let (Some(pull), Some(folder)) = (&sandbox.pull, sandbox.pull_to().or(works_in.as_deref())) {
+        // keeps its threads' folders: it never lands in another's.
+        let named = sandbox.pull_to();
+        if let (Some(pull), Some(folder)) = (&sandbox.pull, named.or(works_in.as_deref())) {
             if let Some(why) = pill_proto::sandbox_jobs::pull_dest_refused(folder, &pull.paths) {
                 return invalid(why);
             }
-            if lands_in_anothers(ctx, &thread, folder)? {
+            // With none named it lands where its machine runs the thread. One
+            // that only reads shares the folder it was given, and its machine
+            // would refuse the files only once the job had run: refused now.
+            // One that edits may run in a worktree of its own (as above), so
+            // that is left to its machine.
+            if (named.is_some() || super::ask::reads_only(ctx, &thread.id)?) && lands_in_anothers(ctx, &thread, folder)? {
                 return invalid(LANDS_IN_ANOTHERS);
             }
         }
@@ -430,12 +452,19 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
 /// Hive starting it for its worker is not told the one that works in.
 const LANDS_IN_ANOTHERS: &str = "the folder a pull lands in (`sandbox.pull.to`, else the folder sent, else the one this thread works in) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is brought back there; name in `sandbox.pull.to` this thread's own folder or another it may write";
 
-/// Whether `folder`, which a pull of `thread`'s lands in, lies where a
-/// machine keeps its threads' own folders and is not `thread`'s: a helper
-/// working in its starter's, say. Its machine never unpacks a pull there,
-/// whoever named it or gave it the folder (`sandbox_jobs`' `folder_guard`:
-/// of its state, the thread's own alone), so none is asked of the member
-/// first. By any name the folder goes ([`pill_proto::thread_workspace_named`],
+/// Why a job is refused where the folder it names to send
+/// [`lands_in_anothers`]. Names no path, as [`LANDS_IN_ANOTHERS`] names none.
+const SENT_FROM_ANOTHERS: &str = "the folder named to send to a sandbox (`sandbox.folder`) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is sent from there; name this thread's own folder or another it may send, leave `sandbox.folder` out to send the one this thread works in, or send none with `upload: false`";
+
+/// Whether `folder`, which a pull of `thread`'s lands in or a job of its
+/// names to send, lies where a machine keeps its threads' own folders and is
+/// not `thread`'s: its starter's, say. Its machine neither packs that folder
+/// nor unpacks a pull there, whoever named it (`sandbox_jobs`'
+/// `folder_guard`: of its state, the thread's own alone), so none is asked of
+/// the member first. Of the folder on the thread's row it says only whose
+/// that is, not whether the thread runs there: one that only reads does, one
+/// that edits gets a worktree of its own where the folder is in Git, and one
+/// moved to a machine without it a folder of its own there. By any name the folder goes ([`pill_proto::thread_workspace_named`],
 /// [`pill_proto::anothers_thread_folder`]). Never for a thread whose folders
 /// are a cloud sandbox's ([`thread_in_cloud_sandbox`]): it works in the
 /// sandbox's workspace, not in the folder it was given.

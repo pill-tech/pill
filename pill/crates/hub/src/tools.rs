@@ -1627,6 +1627,9 @@ const CURATED: &[(&str, &str)] = &[
     ("dictation_vocab_add", "Add a dictation term"),
     ("dictation_local_model_download", "Download a transcription model"),
     ("dictation_local_model_remove", "Remove a transcription model"),
+    ("tts_set_config", "Change how replies are read aloud"),
+    ("tts_local_model_download", "Download a voice model"),
+    ("tts_local_model_remove", "Remove a voice model"),
     ("files_list_on_node", "List a folder on a machine"),
     ("files_read_from_node", "Read a file on a machine"),
     ("files_grep", "Search files on a machine"),
@@ -3406,12 +3409,11 @@ pub const OWNER_ONLY_TOOLS: &[&str] = &[
 
 /// What a thread that only reads (`runner::reads_only_of`: its role, or a
 /// thread it helps up the chain) is never offered, though its kind of
-/// caller is: the deliverable tools that write (registering, committing,
-/// pinning, patching, proposing, answering, leaving or discarding a note,
-/// archiving), and the worker's own changes beside them (a resource taken
-/// or given back, a board channel pinned or muted). The hub refuses a call of them
-/// too ([`READS_ONLY_REFUSED`]), by name or through `tool_run`, and its
-/// prompt names none of them (`prompt::Exposed::held_to_reads_only`).
+/// caller is: the deliverable tools that write, and every other change
+/// named below, each with why. The hub refuses a call of them too, each
+/// kind in its own words ([`reads_only_refused`]), by name or through
+/// `tool_run`, and its prompt names none of them
+/// (`prompt::Exposed::held_to_reads_only`).
 pub const READS_ONLY_HELD: &[&str] = &[
     // A credential kept in the owner's vault (AVW-1).
     crate::vault_store::TOOL,
@@ -3649,9 +3651,11 @@ fn pins_deliverables(arguments: &Value) -> bool {
     }
 }
 
-/// Why a thread that only reads is refused a tool in [`READS_ONLY_HELD`],
-/// or an ask raised with `deliverables` ([`pins_deliverables`]):
-/// said as the deliverable tools say it (`read_only`).
+/// Why a thread that only reads is refused a deliverable tool in
+/// [`READS_ONLY_HELD`] (the other tools there each have their own words,
+/// [`reads_only_refused`]), or an ask raised with `deliverables`
+/// ([`pins_deliverables`]): said as the deliverable tools say it
+/// (`read_only`).
 pub const READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may inspect and compare deliverables and read their notes, never register, commit, pin, edit, propose, settle, archive or answer them, nor leave or discard a note"}"#;
 
 /// The tools of the skills the hub keeps (Slice 4 of
@@ -3742,6 +3746,15 @@ pub const SPOTLIGHT_TOOLS: &[&str] = &["node_spotlight_configure", "node_spotlig
 
 /// Why a thread is refused them on a hub that does not offer them.
 pub const SPOTLIGHT_NOT_OFFERED: &str = "this hub does not offer a Mac's Spotlight exclusions";
+
+/// The tools of read aloud as the hub serves it, a thread's only on a hub
+/// that offers it (`pill_proto::tts::HUB_TTS_FEATURE`): on any other they
+/// are in no list ([`Catalog::without_hub_tts`]), and refused with
+/// [`TTS_NOT_OFFERED`] however a thread sends them (`WayIn::apply`).
+pub const TTS_TOOLS: &[&str] = &["tts_set_config", "tts_local_model_download", "tts_local_model_remove"];
+
+/// Why a thread is refused them on a hub that does not offer them.
+pub const TTS_NOT_OFFERED: &str = "this hub does not offer hub-served Read aloud";
 
 /// Why a thread that only reads is refused a snippet saved or removed.
 pub const SNIPPETS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it reads snippets (`record_rows` with `collection: snippets`), never saves or removes one"}"#;
@@ -7575,6 +7588,17 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer read aloud of its own lists
+    /// them: without [`TTS_TOOLS`]. What a call's arguments are read against
+    /// is as it was, so a call of one is told why it is refused.
+    pub fn without_hub_tts(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| !TTS_TOOLS.contains(&tool.name.as_str()));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer bundles across projects
     /// (`command::CROSS_PROJECT_SETTINGS_FEATURE`) lists them:
     /// `settings_propose` says one project a bundle and at most
@@ -7967,7 +7991,13 @@ impl Tools {
     /// node holds the thread, as a node's own call is.
     #[doc(hidden)]
     pub async fn call_as_thread(&self, thread: &ThreadId, call: &str, tool: &str, arguments: Value) -> (String, Option<String>) {
-        let frame = ToolCallFrame { call: call.to_owned(), thread: thread.clone(), tool: tool.to_owned(), arguments, at: self.way.clock.now() };
+        Box::pin(self.call_as_thread_at(thread, call, self.way.clock.now(), tool, arguments)).await
+    }
+
+    /// [`Tools::call_as_thread`], of a call its node made `at`, by its own
+    /// clock.
+    pub(crate) async fn call_as_thread_at(&self, thread: &ThreadId, call: &str, at: pill_proto::Millis, tool: &str, arguments: Value) -> (String, Option<String>) {
+        let frame = ToolCallFrame { call: call.to_owned(), thread: thread.clone(), tool: tool.to_owned(), arguments, at };
         // A `tool_run` call is the tool it names, as a node's is (one of
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
@@ -9205,9 +9235,9 @@ impl Tools {
                 return (String::new(), Some(why.to_owned()), ArgsWrong::None);
             }
         }
-        // A thread that only reads writes no deliverable, however it calls
-        // (by name, or through `tool_run`): held from its list, and refused
-        // here, since its kind of caller is allowed them.
+        // A thread that only reads makes none of the changes held from it,
+        // however it calls (by name, or through `tool_run`): held from its
+        // list, and refused here, since its kind of caller is allowed them.
         if READS_ONLY_HELD.contains(&frame.tool.as_str()) {
             if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, reads_only_refused(&frame.tool)).await {
                 return (String::new(), Some(why), ArgsWrong::None);
@@ -9247,6 +9277,10 @@ impl Tools {
         // Nor a Mac's Spotlight where its page is not offered: the same.
         if SPOTLIGHT_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE) {
             return (String::new(), Some(SPOTLIGHT_NOT_OFFERED.to_owned()), ArgsWrong::None);
+        }
+        // Nor read aloud where the hub serves none: the same.
+        if TTS_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE) {
+            return (String::new(), Some(TTS_NOT_OFFERED.to_owned()), ArgsWrong::None);
         }
         // An object or list a harness sent as a JSON string, where the
         // tool's schema takes one and no string, is read as that value
@@ -10612,6 +10646,22 @@ pub(crate) mod tests {
         assert!(!off.sandbox_list.iter().any(|tool| SPOTLIGHT_TOOLS.contains(&tool.name.as_str())));
     }
 
+    /// A hub that does not offer read aloud of its own lists no tool of it;
+    /// no other tool differs, and what a call is read against never does.
+    #[test]
+    fn the_read_aloud_tools_are_in_no_list_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_hub_tts());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert!(TTS_TOOLS.iter().all(|name| on.list.iter().any(|tool| tool.name == *name)));
+        // Every tool of a `tts.*` command, so one added later is gated too.
+        let named: Vec<&str> = on.list.iter().map(|tool| tool.name.as_str()).filter(|name| name.starts_with("tts_")).collect();
+        assert!(named.iter().all(|name| TTS_TOOLS.contains(name)), "{named:?}");
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !TTS_TOOLS.contains(&tool.name.as_str())).collect();
+        assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
+        assert!(!off.sandbox_list.iter().any(|tool| TTS_TOOLS.contains(&tool.name.as_str())));
+    }
+
     /// C12: a hub that does not offer snippets lists neither tool of theirs
     /// and names no `snippets` in `record_rows`; one that does, both. No
     /// other tool differs, and what a call is read against never does. Both
@@ -11842,6 +11892,18 @@ pub(crate) mod tests {
         for tool in [crate::ops::WAIT, crate::ops::CANCEL, "consult_model", "render_image", "job_start", "no_such_tool"] {
             assert!(!stoppable_hub_tool(tool), "{tool}");
         }
+    }
+
+    /// The hub's own tools offered as reads are the ones a node is told only
+    /// read (`HUB_TOOL_READS`), but `git_fetch`, which moves refs: one added
+    /// or gone here is added or gone there.
+    #[test]
+    fn the_hubs_own_reads_are_the_ones_a_node_is_told_of() {
+        let mut offered: Vec<String> = hub_tools(None).into_iter().filter(|tool| tool.reads && tool.name != crate::git_handoff::GIT_FETCH).map(|tool| tool.name).collect();
+        let mut told: Vec<String> = pill_proto::reads::HUB_TOOL_READS.iter().map(|tool| (*tool).to_owned()).collect();
+        offered.sort();
+        told.sort();
+        assert_eq!(offered, told);
     }
 
     /// A blocking peer question's call is held what is left of one call's
@@ -14873,20 +14935,11 @@ pub(crate) mod tests {
         // pin or mute, which is the reader's view alone.
         assert!(READS_ONLY_REFUSED.contains("settle, archive") && READS_ONLY_REFUSED.contains("nor leave or discard a note"), "{READS_ONLY_REFUSED}");
         assert!(READS_ONLY_CHANGE_REFUSED.contains("flag a resource it needs"), "{READS_ONLY_CHANGE_REFUSED}");
-        // Every tool held from a reader, not this wave's alone: a deliverable
-        // tool is told the deliverables' words, every other change its own
-        // (never the deliverables' words for something no deliverable is).
-        for name in READS_ONLY_HELD {
-            let said = reads_only_refused(name);
-            assert!(said.contains("\"read_only\"") && serde_json::from_str::<Value>(said).is_ok(), "{name}: {said}");
-            assert_eq!(said == READS_ONLY_REFUSED, name.starts_with("deliverable_"), "{name}: {said}");
-        }
+        // Every other tool held from a reader is pinned to its own words in
+        // `every_tool_held_from_a_reader_is_told_its_own_refusal`.
+        //
         // A rewind is no worker's tool, and no reader's of any kind.
         assert!(READS_ONLY_HELD.contains(&"thread_rewind") && !READS_ONLY_HELD.contains(&"thread_rewind_preview"));
-        assert_eq!(reads_only_refused("thread_rewind"), REWIND_READS_ONLY_REFUSED);
-        let said = reads_only_refused("node_remote_commands_configure");
-        assert_eq!(said, REMOTE_COMMANDS_READS_ONLY_REFUSED);
-        assert!(said.contains("(ask_raise or board_post)") && said.contains("remote command"), "{said}");
         // Each name once in each list.
         for (list, of) in [(WORKER_TOOLS, "WORKER_TOOLS"), (READS_ONLY_HELD, "READS_ONLY_HELD"), (HIVE_TOOLS, "HIVE_TOOLS")] {
             let once: HashSet<&&str> = list.iter().collect();
@@ -14913,6 +14966,80 @@ pub(crate) mod tests {
         for name in HIVE_EXCLUDED {
             assert!(!allowed(name, &AssistantCaller::Hive) && !allowed(name, &WORKER), "{name}");
         }
+    }
+
+    /// Every tool held from a thread that only reads ([`READS_ONLY_HELD`])
+    /// is told exactly its own refusal ([`reads_only_refused`]): a
+    /// deliverable tool the deliverables' words, every other change its
+    /// own (never the deliverables' words for something no deliverable
+    /// is). One row a refusal, naming every held tool once and nothing
+    /// else, so a tool newly held, or an arm swapped, fails here by name.
+    #[test]
+    fn every_tool_held_from_a_reader_is_told_its_own_refusal() {
+        use crate::integrations::{appdrop, git_forge, media_render, outward_email_cal};
+        use crate::{cards, deliverable_providers, deliverables, file_save, file_write, sandbox_screens};
+        let told: &[(&str, &[&str])] = &[
+            (
+                READS_ONLY_REFUSED,
+                &[
+                    "deliverable_register",
+                    deliverables::COMMIT,
+                    "deliverable_pin",
+                    deliverables::PATCH,
+                    deliverables::PROPOSE,
+                    "deliverable_note_update",
+                    deliverable_providers::LINK,
+                    deliverable_providers::SYNC,
+                    deliverable_providers::PURGE,
+                    "deliverable_commit_revision",
+                    "deliverable_resolve_proposal",
+                    "deliverable_note_add",
+                    "deliverable_note_send_batch",
+                    "deliverable_note_discard",
+                    "deliverable_archive",
+                    "deliverable_answer_review",
+                    "deliverable_promote",
+                    deliverables::SAVE,
+                ],
+            ),
+            (READS_ONLY_DISCUSSION_REFUSED, &["discussion_create"]),
+            (READS_ONLY_CHANGE_REFUSED, &["resource_take", "resource_give_back", "board_channel_pref"]),
+            (READS_ONLY_ITEM_UPDATE_REFUSED, &["item_update"]),
+            (REMOTE_COMMANDS_READS_ONLY_REFUSED, &["node_remote_commands_configure"]),
+            (APPDROP_READS_ONLY_REFUSED, &[appdrop::PUBLISH_TOOL]),
+            (PR_CARD_READS_ONLY_REFUSED, &[git_forge::SNAPSHOT_TOOL, git_forge::REFRESH_TOOL]),
+            (OUTWARD_SEND_READS_ONLY_REFUSED, &[outward_email_cal::OUTWARD_SEND_TOOL]),
+            (CARDS_READS_ONLY_REFUSED, &[cards::CREATE, cards::UPDATE, cards::REVOKE]),
+            (SAVE_READS_ONLY_REFUSED, &[file_save::ATTACHMENT_SAVE, file_save::FILES_SAVE_FROM_NODE, file_save::WIKI_ASSET_SAVE]),
+            (DOWNLOAD_LINK_READS_ONLY_REFUSED, &["files_download_link"]),
+            (
+                FILES_WRITE_READS_ONLY_REFUSED,
+                &[file_write::WRITE_TOOL, file_write::EDIT_TOOL, file_write::MOVE_TOOL, file_write::DELETE_TOOL, file_write::MKDIR_TOOL, file_write::SEND_TOOL],
+            ),
+            (RENDER_READS_ONLY_REFUSED, &[media_render::START_TOOL, media_render::UPDATE_TOOL, media_render::CANCEL_TOOL]),
+            (SCREENS_READS_ONLY_REFUSED, &[sandbox_screens::START, sandbox_screens::ACTION, sandbox_screens::STOP]),
+            (VAULT_READS_ONLY_REFUSED, &[crate::vault_store::TOOL]),
+            (REWIND_READS_ONLY_REFUSED, &["thread_rewind"]),
+            (KEPT_ROWS_READS_ONLY_REFUSED, &["sidebar_page_contract_store_upsert"]),
+            (SNIPPETS_READS_ONLY_REFUSED, &["snippet_save", "snippet_remove"]),
+        ];
+        let named: Vec<&str> = told.iter().flat_map(|(_, tools)| tools.iter().copied()).collect();
+        let once: HashSet<&str> = named.iter().copied().collect();
+        assert_eq!(once.len(), named.len(), "the table names a tool twice");
+        let held: HashSet<&str> = READS_ONLY_HELD.iter().copied().collect();
+        let astray: Vec<&&str> = held.symmetric_difference(&once).collect();
+        assert!(astray.is_empty(), "held from a reader or in this table, not both: {astray:?}");
+        // No two refusals alike, or an arm swapped between them would pass.
+        let words: HashSet<&str> = told.iter().map(|(words, _)| *words).collect();
+        assert_eq!(words.len(), told.len(), "two rows say the same");
+        for (words, tools) in told {
+            assert!(words.contains("\"read_only\"") && serde_json::from_str::<Value>(words).is_ok(), "{words}");
+            for tool in *tools {
+                assert_eq!(reads_only_refused(tool), *words, "{tool}");
+                assert_eq!(*words == READS_ONLY_REFUSED, tool.starts_with("deliverable_"), "{tool}: {words}");
+            }
+        }
+        assert!(REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("(ask_raise or board_post)") && REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("remote command"), "{REMOTE_COMMANDS_READS_ONLY_REFUSED}");
     }
 
     /// A wiki's picture is seen (`wiki_asset_read`) by every tier but a
@@ -15294,7 +15421,7 @@ pub(crate) mod tests {
         // and held from a thread that only reads; describing a project is
         // its own Hive's alone, never Home's nor the owner's assistant's.
         assert!(allowed("discussion_create", &WORKER) && !listed("discussion_create", &WORKER) && !listed("discussion_create", &AssistantCaller::Hive));
-        assert!(READS_ONLY_HELD.contains(&"discussion_create") && reads_only_refused("discussion_create").contains("\"read_only\"") && reads_only_refused("deliverable_pin") == READS_ONLY_REFUSED);
+        assert!(READS_ONLY_HELD.contains(&"discussion_create") && reads_only_refused("discussion_create") == READS_ONLY_DISCUSSION_REFUSED && reads_only_refused("deliverable_pin") == READS_ONLY_REFUSED);
         assert!(allowed("project_set_description", &AssistantCaller::Hive) && !listed("project_set_description", &AssistantCaller::Hive));
         for caller in [WORKER, writer.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
             assert!(!allowed("project_set_description", &caller), "{caller:?}");

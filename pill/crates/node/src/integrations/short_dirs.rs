@@ -75,9 +75,9 @@ const OPENS_BROWSER: &[&str] = &["agent-browser", "excalidraw", "lighthouse", "p
 const OWNER: &str = "node";
 
 /// The variable `integration` is told its sockets' folder in, where it has
-/// one.
+/// one: spaces around its id or not, as its profile's folder is found.
 pub(super) fn socket_dir_env(integration: &str) -> Option<&'static str> {
-    SOCKET_DIR_ENV.iter().find(|(id, _)| *id == integration).map(|(_, var)| *var)
+    SOCKET_DIR_ENV.iter().find(|(id, _)| *id == integration.trim()).map(|(_, var)| *var)
 }
 
 /// Whose runs a folder is for: never one for both.

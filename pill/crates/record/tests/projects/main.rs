@@ -22,4 +22,5 @@ mod screens;
 mod settings;
 mod settings_propose;
 mod setup_needs_pill_router;
+mod tts;
 mod whats_new;

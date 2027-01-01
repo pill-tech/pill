@@ -522,10 +522,10 @@ test("a reply in a thread's turns reads flat and whole; words anywhere else (the
   assert.ok(from > 0);
   const figures = [...src.matchAll(/^(.*)\bmarkFigures\(root\);/gm)].filter((m) => m.index > from);
   assert.equal(figures.length, 2, JSON.stringify(figures.map((m) => m[0])));
-  for (const m of figures) assert.match(m[1], /if \(!props\.wiki && inReply\(root\)\)/, `gated: ${m[0].trim()}`);
+  for (const m of figures) assert.match(m[1], /if \(!told\.wiki && inReply\(root\)\)/, `gated: ${m[0].trim()}`);
   // Code is folded in one place, gated the same: laid out, on each press of Wrap and on a resize alike.
   const folds = [...src.matchAll(/\bfoldCode\(/g)].filter((m) => m.index > from);
   assert.equal(folds.length, 1);
-  assert.match(src, /const folds = \(\) => !props\.wiki && inReply\(root\);/);
-  assert.match(src, /const fold = \(\) => \{\s*if \(gone \|\| !root \|\| !folds\(\)\) return;\s*foldCode\(root, whole, !!props\.live, reading\);/);
+  assert.match(src, /const folds = \(\) => !told\.wiki && inReply\(root\);/);
+  assert.match(src, /const fold = \(\) => \{\s*if \(gone \|\| !root \|\| !folds\(\)\) return;\s*foldCode\(root, whole, told\.live, reading\);/);
 });

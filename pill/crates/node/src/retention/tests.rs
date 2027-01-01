@@ -4292,14 +4292,14 @@ fn a_sweeps_summary_carries_each_store_past_its_cap() {
         over_cap_bytes: 1500,
         pages_reclaimed: 4,
         errors: 2,
-        over_cap: vec![OverCap { harness: "claude-code", total_bytes: 3000, over_bytes: 1500, resumable_bytes: 3000, resumable_sessions: 2, left_bytes: 7, ..OverCap::default() }],
+        over_cap: vec![OverCap { harness: "claude-code", total_bytes: 3000, over_bytes: 1500, resumable_bytes: 2000, resumable_sessions: 2, placed_bytes: 600, recent_bytes: 393, left_bytes: 7 }],
         ..Swept::default()
     };
     let summary = swept.summary(99);
     assert_eq!((summary.at, summary.bytes_taken, summary.over_cap_bytes, summary.pages_reclaimed, summary.errors), (99, 10, 1500, 4, 2));
     assert_eq!(
         summary.over_cap,
-        [pill_proto::node_diag::OverCapStore { harness: "claude-code".into(), total_bytes: 3000, over_bytes: 1500, resumable_bytes: 3000, resumable_sessions: 2, left_bytes: 7 }]
+        [pill_proto::node_diag::OverCapStore { harness: "claude-code".into(), total_bytes: 3000, over_bytes: 1500, resumable_bytes: 2000, resumable_sessions: 2, placed_bytes: 600, recent_bytes: 393, left_bytes: 7 }]
     );
 }
 
@@ -5413,6 +5413,76 @@ fn a_second_request_while_a_sweep_runs_is_answered_at_once() {
     drop(flight);
     assert!(first.join().unwrap().is_ok());
     drop(runtime);
+}
+
+/// Whoever has read a sweep's answer may ask for another at once: the last
+/// one is never said to be running still.
+#[cfg(unix)]
+#[test]
+fn a_request_right_after_an_answer_is_never_told_a_sweep_still_runs() {
+    let fake = Fake::new("gc-back-to-back");
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let socket = fake.data.join(GC_SOCKET);
+    let served = Arc::new(OfflineHost::new(&fake.data, Store::open(&fake.data.join("node.sqlite3")).unwrap()).unwrap());
+    runtime.block_on(async {
+        let listener = bind_gc_socket(&socket).unwrap();
+        tokio::spawn(serve_gc(listener, served, Arc::new(Config::default)));
+    });
+    for round in 0..50 {
+        let dry_run = round % 2 == 0;
+        let answered = ask_running_node(&socket, dry_run);
+        assert!(answered.as_ref().is_ok_and(|report| report.dry_run == dry_run), "round {round}: {answered:?}");
+    }
+    drop(runtime);
+}
+
+/// The socket takes another sweep once one is done, before its answer is
+/// written: here nothing can be, until the asker reads.
+#[cfg(unix)]
+#[test]
+fn a_sweep_whose_answer_is_not_yet_written_holds_up_no_other() {
+    use std::io::{ErrorKind, Read, Write};
+    let fake = Fake::new("gc-unread-answer");
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let host = Arc::new(OfflineHost::new(&fake.data, Store::open(&fake.data.join("node.sqlite3")).unwrap()).unwrap());
+    let (mut asker, mut answerer) = std::os::unix::net::UnixStream::pair().unwrap();
+    asker.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    answerer.set_nonblocking(true).unwrap();
+    // Not a byte more fits on the node's side: blank lines, to be trimmed.
+    for chunk in [&[b'\n'; 4096][..], b"\n"] {
+        let full = loop {
+            match answerer.write(chunk) {
+                Ok(sent) => assert!(sent > 0),
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(full.kind(), ErrorKind::WouldBlock, "{full}");
+    }
+    asker.write_all(b"{\"dry_run\":true}\n").unwrap();
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let becomes = |want: bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while busy.load(Ordering::Acquire) != want && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        busy.load(Ordering::Acquire) == want
+    };
+    // The sweep held up until it is seen to be under way.
+    let flight = single_flight();
+    let answering = {
+        let _on = runtime.enter();
+        let stream = tokio::net::UnixStream::from_std(answerer).unwrap();
+        tokio::spawn(answer_gc(stream, host, Config::default(), busy.clone()))
+    };
+    assert!(becomes(true), "the sweep never began");
+    drop(flight);
+    assert!(becomes(false), "still busy with an answer nobody has read");
+    assert!(!answering.is_finished(), "the answer was written before it could be");
+    let mut answer = String::new();
+    asker.read_to_string(&mut answer).unwrap();
+    let report: GcReport = serde_json::from_str(answer.trim()).unwrap();
+    assert!(report.dry_run, "{report:?}");
+    runtime.block_on(answering).unwrap().unwrap();
 }
 
 /// GC-1 R1: an idle open thread's session is set aside (renamed into the

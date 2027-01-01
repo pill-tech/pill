@@ -567,6 +567,9 @@ pub trait Host {
     fn offline(&self) -> bool {
         false
     }
+    /// A sweep that ran (never a dry run) ended so, said as it ends, before
+    /// another can start ([`single_flight`]).
+    fn sweep_ended(&self, _swept: &Swept) {}
 }
 
 /// The node's own [`Host`].
@@ -575,6 +578,10 @@ pub struct NodeHost(pub Arc<Node>);
 impl Host for NodeHost {
     fn data(&self) -> &Path {
         &self.0.shared.config.data
+    }
+    /// For the node's next look at itself, whoever asked for the sweep.
+    fn sweep_ended(&self, swept: &Swept) {
+        crate::diagnostics::note_sweep(&self.0, swept.summary(now_ms()));
     }
     fn journals(&self) -> Option<PathBuf> {
         Some(self.0.engine.journals_dir())
@@ -741,6 +748,8 @@ impl Swept {
                     over_bytes: over.over_bytes,
                     resumable_bytes: over.resumable_bytes,
                     resumable_sessions: over.resumable_sessions as u64,
+                    placed_bytes: over.placed_bytes,
+                    recent_bytes: over.recent_bytes,
                     left_bytes: over.left_bytes,
                 })
                 .collect(),
@@ -919,8 +928,6 @@ pub fn run(node: &Arc<Node>) {
             .await
             {
                 Ok((swept, measured)) => {
-                    // How it ended, for the node's next look at itself.
-                    crate::diagnostics::note_sweep(swept.summary(now_ms()));
                     node.shared.retention.note_sweep(summary_of(&swept, false));
                     if let Some(breakdown) = measured {
                         say(&node, node.shared.retention.measured(&breakdown, config.enabled, None));
@@ -1035,6 +1042,9 @@ pub struct Live {
     /// (never a dry run's): said again as the node connects or its settings
     /// change, unmeasured.
     last_report: Mutex<Option<pill_proto::storage::NodeStorageReport>>,
+    /// How the last sweep that ran ended, each store past its cap among it,
+    /// for the node's look at itself ([`crate::diagnostics`]).
+    ended: Mutex<Option<pill_proto::node_diag::RetentionSummary>>,
 }
 
 /// After a scheduled sweep that took nothing and failed at nothing, the
@@ -1082,6 +1092,16 @@ impl Live {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.1 = sweep_error(summary.errors);
         last.0 = Some(summary);
+    }
+
+    /// How a sweep that ran ended ([`Live::ended`]).
+    pub(crate) fn note_ended(&self, summary: pill_proto::node_diag::RetentionSummary) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
+    }
+
+    /// How the last sweep that ran ended, whether or not the sweep is on now.
+    pub(crate) fn ended(&self) -> Option<pill_proto::node_diag::RetentionSummary> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// A sweep or a measure that stopped.
@@ -1199,13 +1219,15 @@ pub fn live_config(node: &Node) -> Config {
 /// The hub sent the member's retention settings changed: taken at once (the
 /// schedule woken), kept for `pill-node gc` to sweep by while the node is
 /// stopped, and the hub told at once whether the sweep runs on its own now
-/// (the last measure said again, nothing walked).
+/// (the last measure said again, nothing walked; and a look at itself,
+/// which says how the last sweep ended only while the sweep is on).
 pub fn settings_changed(node: &Arc<Node>) {
     let config = live_config(node);
     keep_config(node.store(), &config);
     tracing::info!(automatic = config.enabled, "the node's retention settings changed: taken now");
     let live = &node.shared.retention;
     live.changed.notify_one();
+    crate::diagnostics::look_soon();
     if let Some(report) = live.kept_with(config.enabled) {
         say(node, report);
     }
@@ -1423,6 +1445,7 @@ pub fn sweep_with_mode(host: &impl Host, config: &Config, now: SystemTime, mode:
     }
     if mode.apply() {
         sweep_store_file(host.store(), now, &mut swept);
+        host.sweep_ended(&swept);
     }
     swept
 }
@@ -5571,7 +5594,7 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
     use std::sync::atomic::Ordering;
     let request = serde_json::from_str::<GcRequest>(line.trim());
     let first = request.is_ok() && busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok();
-    let _release = first.then(|| Release(busy.clone()));
+    let release = first.then(|| Release(busy.clone()));
     let reply = match request {
         Ok(_) if !first => serde_json::json!({ "error": "a sweep `pill-node gc` asked for is already running: try again once it is done" }),
         Ok(GcRequest { dry_run }) => match tokio::task::spawn_blocking(move || gc(&*host, &config, SystemTime::now(), dry_run)).await {
@@ -5583,6 +5606,8 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
         },
         Err(err) => serde_json::json!({ "error": format!("not a request `pill-node gc` makes ({{\"dry_run\": bool}}): {err}") }),
     };
+    // Before the answer goes: whoever reads it may ask again at once.
+    drop(release);
 
     let mut text = serde_json::to_string(&reply)?;
     text.push('\n');
@@ -5684,39 +5709,6 @@ fn offline_config(store: &Store) -> (Config, &'static str) {
     }
 }
 
-/// Warnings and errors said as `pill-node gc` runs, on standard error: what
-/// a step could not do is said where it happened, not only counted.
-struct StderrWarnings;
-
-impl tracing::Subscriber for StderrWarnings {
-    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        *meta.level() <= tracing::Level::WARN
-    }
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Said(String, String);
-        impl tracing::field::Visit for Said {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                use std::fmt::Write;
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                } else {
-                    let _ = write!(self.1, " {}={value:?}", field.name());
-                }
-            }
-        }
-        let mut said = Said(String::new(), String::new());
-        event.record(&mut said);
-        eprintln!("pill-node gc: {}:{}{}", event.metadata().level(), if said.0.is_empty() { String::new() } else { format!(" {}", said.0) }, said.1);
-    }
-    fn enter(&self, _span: &tracing::span::Id) {}
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
 /// `pill-node gc [--dry-run] [--json] [--dir <folder>]` ([`GC_USAGE`]).
 pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
     let (mut dry_run, mut json, mut dir) = (false, false, None::<PathBuf>);
@@ -5741,7 +5733,7 @@ pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
         },
     };
     // Warnings on standard error, the report alone on standard output.
-    let _ = tracing::subscriber::set_global_default(StderrWarnings);
+    crate::stderr_log::warnings("gc");
     let report = gc_at(&data, dry_run)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);

@@ -1,9 +1,10 @@
 // When the composer's sync (`composerSync.ts`) is fetched and started: once the hub offers a part of it, and the launch is
 // over, ahead of everything else that comes then (`composerSyncFirst`, the first of App.tsx's `SOON`): until it starts, a
-// draft another device left is not known here, and words typed meanwhile go over it. No launch asks for it, nor does it
-// come under the member's keys (`shell/ahead.ts`). A hub that offers neither part never has it asked for; one that comes
-// to offer one (updated while this page is open) has it then. What was changed on this device meanwhile is told as it
-// starts, as what was changed with no line is.
+// draft another device left is not known here, and words typed meanwhile go over it. No launch asks for it. Its turn waits
+// for a pause in the member's keys and presses, as every part's does (`shell/ahead.ts`): `QUIET_MOST` at most, and no
+// longer once they reach past the first screen (`rush`). A hub that offers neither part never has it asked for; one that
+// comes to offer one after that turn (updated while this page is open) has it then, typing or not. What was changed on
+// this device meanwhile is told as it starts, as what was changed with no line is.
 
 import { createEffect, createMemo, untrack } from "solid-js";
 import { onDraftsWiped } from "./drafts";

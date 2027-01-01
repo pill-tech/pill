@@ -15,6 +15,8 @@
 import { ICON_NAMES, KIT_ICON_NAMES } from "./icons";
 import { BUNDLE_MOST } from "./cache";
 import { BLOCK_ID, blockAt, blockProblems } from "./customize";
+import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName } from "./tags";
+import type { Attr } from "./tags";
 import { TOKEN_NAMES } from "./tokens";
 import { KIT_LEAST, KIT_VERSION } from "./types";
 
@@ -210,21 +212,8 @@ const SRCSETS = new Set(["srcset", "imagesrcset"]);
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
-/** Elements whose body the parser does not read as markup: the lint passes over it (scripts and styles are read apart). */
-const RAW_BODY = new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext"]);
-/** Elements whose body is text, not markup. */
-const TEXT_BODY = new Set(["textarea", "title"]);
 /** Elements that are not content on their own: a bundle of only these (and text-less) is empty. */
 const FRAME_TAGS = new Set(["html", "head", "body", "meta", "title"]);
-
-interface Attr {
-  name: string;
-  /** The value as written. */
-  raw: string;
-  /** The value with its character references read. */
-  value: string;
-  at: number;
-}
 
 interface Tag {
   name: string;
@@ -252,98 +241,9 @@ interface Parsed {
 
 type Event = { kind: "start"; tag: Tag } | { kind: "end"; name: string } | { kind: "text"; text: string };
 
-const NAMED_REFS: Record<string, string> = { colon: ":", tab: "\t", newline: "\n", num: "#", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", sol: "/", period: ".", comma: ",", semi: ";", equals: "=", nbsp: "\u00a0" };
-
-/** Reads the character references in `s` that could hide a colour, a URL or an emoji. */
-function decode(s: string): string {
-  if (!s.includes("&")) return s;
-  return s.replace(/&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8}));?/g, (all, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
-    if (dec || hex) {
-      const cp = dec ? parseInt(dec, 10) : parseInt(hex!, 16);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
-    }
-    return NAMED_REFS[name!.toLowerCase()] ?? all;
-  });
-}
-
-const isSpace = (c: string | undefined) => c === " " || c === "\n" || c === "\t" || c === "\r" || c === "\f";
-
-/**
- * Where a start tag ends, `from` just past its name: after the first `>` that is in no quoted value. A quote opens a value
- * only right after `=`, as the HTML parser reads it, so a stray quote in a name or in a bare value cannot hide the rest of
- * the bundle; an unclosed value runs to the end (the parser drops it all). The hub's `tag_end` ends it alike.
- */
-function tagEnd(html: string, from: number): number {
-  const n = html.length;
-  let i = from;
-  while (i < n) {
-    if (html[i] === ">") return i + 1;
-    if (isSpace(html[i]) || html[i] === "/") {
-      i++;
-      continue;
-    }
-    // An attribute's name, whose first character may be anything.
-    i++;
-    while (i < n && !isSpace(html[i]) && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") i++;
-    let j = i;
-    while (j < n && isSpace(html[j])) j++;
-    if (html[j] !== "=") continue;
-    j++;
-    while (j < n && isSpace(html[j])) j++;
-    const q = html[j];
-    if (q === '"' || q === "'") {
-      const close = html.indexOf(q, j + 1);
-      if (close < 0) return n;
-      i = close + 1;
-    } else {
-      while (j < n && !isSpace(html[j]) && html[j] !== ">") j++;
-      i = j;
-    }
-  }
-  return n;
-}
-
-/** The attributes of the start tag `html[from..end)`, `from` just past its name. */
-function attrsOf(html: string, from: number, end: number): Attr[] {
-  const out: Attr[] = [];
-  let i = from;
-  while (i < end) {
-    while (i < end && (isSpace(html[i]) || html[i] === "/")) i++;
-    if (i >= end || html[i] === ">") break;
-    const s = i;
-    i++;
-    while (i < end && !isSpace(html[i]) && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") i++;
-    const name = html.slice(s, i).toLowerCase();
-    let j = i;
-    while (j < end && isSpace(html[j])) j++;
-    let raw = "";
-    if (html[j] === "=") {
-      j++;
-      while (j < end && isSpace(html[j])) j++;
-      const q = html[j];
-      if (q === '"' || q === "'") {
-        const close = html.indexOf(q, j + 1);
-        const stop = close < 0 || close >= end ? end : close;
-        raw = html.slice(j + 1, stop);
-        i = stop + 1;
-      } else {
-        const v = j;
-        while (j < end && !isSpace(html[j]) && html[j] !== ">") j++;
-        raw = html.slice(v, j);
-        i = j;
-      }
-    }
-    out.push({ name, raw, value: decode(raw), at: s });
-  }
-  return out;
-}
-
-const NAME = /[a-zA-Z][^\s/>]*/y;
-const END_NAME = /[a-zA-Z][^\s/>]*/y;
-
 /** One pass over the bundle: its tags, its text, its style and script bodies. */
 function parse(html: string): Parsed {
-  const lower = html.toLowerCase();
+  const lower = asciiLower(html);
   const n = html.length;
   const out: Parsed = { tags: [], texts: [], styles: [], scripts: [], content: false, events: [] };
   const text = (from: number, to: number, counts = true) => {
@@ -362,8 +262,7 @@ function parse(html: string): Parsed {
     }
     text(i, lt);
     if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      i = end < 0 ? n : end + 3;
+      i = commentEnd(html, lt + 4);
       continue;
     }
     const c = html[lt + 1];
@@ -371,37 +270,29 @@ function parse(html: string): Parsed {
     if (c === "!" || c === "?" || c === "/") {
       const end = html.indexOf(">", lt + 2);
       if (c === "/") {
-        END_NAME.lastIndex = lt + 2;
-        const m = END_NAME.exec(html);
-        if (m && (end < 0 || m.index + m[0].length <= end)) out.events.push({ kind: "end", name: m[0].toLowerCase() });
+        const ended = tagName(html, lt + 2);
+        if (ended && (end < 0 || lt + 2 + ended.length <= end)) out.events.push({ kind: "end", name: asciiLower(ended) });
       }
       i = end < 0 ? n : end + 1;
       continue;
     }
-    NAME.lastIndex = lt + 1;
-    const m = NAME.exec(html);
-    if (!m) {
+    const written = tagName(html, lt + 1);
+    if (!written) {
       text(lt, lt + 1);
       i = lt + 1;
       continue;
     }
-    const name = m[0].toLowerCase();
-    const nameEnd = lt + 1 + m[0].length;
+    const name = asciiLower(written);
+    const nameEnd = lt + 1 + written.length;
     const end = tagEnd(html, nameEnd);
     const tag = { name, at: lt, attrs: attrsOf(html, nameEnd, end) };
     out.tags.push(tag);
     out.events.push({ kind: "start", tag });
     if (!FRAME_TAGS.has(name)) out.content = true;
-    i = end;
-    const selfClosed = html[end - 2] === "/" && html[end - 1] === ">";
-    if ((RAW_BODY.has(name) || TEXT_BODY.has(name)) && !selfClosed) {
-      const close = lower.indexOf(`</${name}`, end);
-      const stop = close < 0 ? n : close;
-      if (name === "script") out.scripts.push({ text: html.slice(end, stop), at: end });
-      else if (name === "style") out.styles.push({ text: html.slice(end, stop), at: end });
-      else if (TEXT_BODY.has(name)) text(end, stop, false);
-      i = stop;
-    }
+    i = bodyEnd(lower, name, end);
+    if (name === "script") out.scripts.push({ text: html.slice(end, i), at: end });
+    else if (name === "style") out.styles.push({ text: html.slice(end, i), at: end });
+    else if (TEXT_BODY.has(name)) text(end, i, false);
   }
   return out;
 }

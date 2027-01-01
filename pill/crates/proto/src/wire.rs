@@ -3293,8 +3293,21 @@ pub fn job_stopped_reason(why: &str) -> String {
 /// [`job_stopped_reason`]), never for anything the command did: the hub
 /// may send it again once the node is back.
 pub fn is_node_shutdown_job_failure(why: &str) -> bool {
-    let said = |prefix: &str| why == prefix || why.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(": "));
-    said(JOB_DRAINING_REFUSED) || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
+    says(why, JOB_DRAINING_REFUSED) || is_node_stopping_job_failure(why)
+}
+
+/// Whether a job failed because its node was stopping already
+/// ([`job_stopping_reason`], [`job_stopped_reason`]): the connection it said
+/// so on takes no job again, and closes soon. Never for one that drains,
+/// which may be called off with its connection still up.
+pub fn is_node_stopping_job_failure(why: &str) -> bool {
+    says(why, JOB_STOPPING_PREFIX) || says(why, JOB_STOPPED_MID_RUN_PREFIX)
+}
+
+/// Whether `why` is `prefix`, alone or with more after `": "`
+/// ([`with_why`]).
+fn says(why: &str, prefix: &str) -> bool {
+    why.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
 #[cfg(test)]
@@ -3314,6 +3327,7 @@ mod job_shutdown_reason_tests {
         assert_eq!(job_draining_reason(""), "The machine is restarting for an update; retry once it is back");
         for known in [job_draining_reason(drain), job_draining_reason(""), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
             assert!(is_node_shutdown_job_failure(&known), "{known}");
+            assert_eq!(is_node_stopping_job_failure(&known), !known.starts_with(JOB_DRAINING_REFUSED), "one that drains may be called off: {known}");
         }
         for other in [
             "",
@@ -3328,7 +3342,7 @@ mod job_shutdown_reason_tests {
             "note: The machine is restarting for an update; retry once it is back",
             "note: The machine stopped while the command was running",
         ] {
-            assert!(!is_node_shutdown_job_failure(other), "{other}");
+            assert!(!is_node_shutdown_job_failure(other) && !is_node_stopping_job_failure(other), "{other}");
         }
     }
 }
@@ -8934,6 +8948,13 @@ pub struct GitBundleApplied {
     pub bridged: bool,
     #[serde(default)]
     pub root_dir: String,
+    /// Whether a shallow boundary is left once applied (`.git/shallow`
+    /// names a root), as the repository holds it after the bridge and the
+    /// fetch: the hub's plan alone can be wrong, as the machine leaves out
+    /// a bridge's new roots its refs already reach. None from a node from
+    /// before, or one that could not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shallow: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -9322,6 +9343,8 @@ mod git_handoff_wire_tests {
                 origin_url: Some("https://github.com/o/r".into()),
                 error: None,
             }),
+            NodeFrame::GitBundleApplied(GitBundleApplied { id: "g5b".into(), commit: "d".repeat(40), shallow: Some(true), ..Default::default() }),
+            NodeFrame::GitBundleApplied(GitBundleApplied { id: "g5c".into(), commit: "d".repeat(40), shallow: Some(false), ..Default::default() }),
         ];
         for answer in answers {
             let text = serde_json::to_string(&answer).unwrap();
@@ -9341,6 +9364,15 @@ mod git_handoff_wire_tests {
         answered.as_object_mut().unwrap().remove("prerequisites_checked");
         let NodeFrame::GitBundleBaseChecked(old) = serde_json::from_value::<NodeFrame>(answered).unwrap() else { panic!("a base check's answer") };
         assert!(old.missing_prerequisites.is_empty() && !old.prerequisites_checked && old.has_base);
+        // Whether a boundary is left is said only when known, and an answer
+        // from before it reads as saying nothing.
+        let mut applied = serde_json::to_value(NodeFrame::GitBundleApplied(GitBundleApplied { id: "g5".into(), commit: "d".repeat(40), shallow: Some(true), ..Default::default() })).unwrap();
+        assert_eq!(applied.get("shallow"), Some(&serde_json::Value::Bool(true)), "{applied}");
+        applied.as_object_mut().unwrap().remove("shallow");
+        let NodeFrame::GitBundleApplied(old) = serde_json::from_value::<NodeFrame>(applied).unwrap() else { panic!("an apply's answer") };
+        assert_eq!(old.shallow, None);
+        let unsaid = serde_json::to_value(NodeFrame::GitBundleApplied(GitBundleApplied { id: "g5".into(), ..Default::default() })).unwrap();
+        assert!(unsaid.get("shallow").is_none(), "{unsaid}");
         assert!(WIRE_FEATURES.contains(&GIT_HANDOFF_FEATURE) && known_features().contains(&GIT_HANDOFF_FEATURE));
     }
 

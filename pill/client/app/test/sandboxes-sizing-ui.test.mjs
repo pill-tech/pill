@@ -188,7 +188,7 @@ test("GPUs: a range in the provider's order, only while GPU jobs are on", () => 
 const INSTABOX = {
   id: "instabox.sh",
   name: "instabox.sh",
-  resources: { sizes: four([2, 4], [4, 8], [8, 16], [16, 32]), default_vcpu: 4, default_ram_gb: 8, max_vcpu: 16, max_ram_gb: 32, macos: { min_lease_hours: 24, vcpu: 12, ram_gb: 16 } },
+  resources: { sizes: four([2, 4], [4, 8], [8, 16], [16, 32]), default_vcpu: 4, default_ram_gb: 8, max_vcpu: 16, max_ram_gb: 32, macos: { min_lease_hours: 24, vcpu: 12, ram_gb: 24 } },
 };
 
 test("macOS: had where the provider says Macs, a chip only while macOS jobs are on, its line tokens alone", () => {
@@ -235,7 +235,7 @@ test("macOS: had where the provider says Macs, a chip only while macOS jobs are 
   assert.deepEqual(sb.sizingOf(row("instabox.sh")), { allow_gpu: false });
   assert.deepEqual(sb.sizingOf(row("instabox.sh", { allow_macos: true })), { allow_gpu: false, allow_macos: true });
   // The note: structured tokens, never a sentence.
-  assert.equal(sb.macosHelp(INSTABOX.resources.macos), "Apple Silicon · 12c/16G · 24h min lease · Xcode CLT");
+  assert.equal(sb.macosHelp(INSTABOX.resources.macos), "Apple Silicon · 12c/24G · 24h min lease · Xcode CLT");
   assert.equal(sb.macosHelp({ min_lease_hours: 24, xcode_preinstalled: true }), "Apple Silicon · 24h min lease · Xcode + iOS Simulator");
   assert.equal(sb.macosHelp({}), "Apple Silicon · Xcode CLT");
   for (const said of [sb.macosHelp(INSTABOX.resources.macos), sb.macosHelp({ min_lease_hours: 24, xcode_preinstalled: true })]) {
@@ -514,6 +514,29 @@ test("Attach a plugin: off until every check passed, but for its own bad name wi
   for (const blank of ["", "  "]) assert.equal(attachable(v("name"), blank), false, "no other name");
   // A sandbox plugin's or a channel's alike: the hub takes the one typed for either.
   assert.equal(attachable(v("name"), "Lab"), true);
+});
+
+test("Attach a plugin: a failed check is said once, in its row, on one panel wherever the form is drawn", async () => {
+  const { checkDetail } = await loadTsx("settings/AttachPlugin");
+  for (const [name, detail, want] of [
+    ["describe", "describe: the plugin did not answer in JSON", "the plugin did not answer in JSON"],
+    ["count", "no `active` number", "no `active` number"],
+    ["name", "names differ", "names differ"],
+    ["errors", "pill-probe-unknown: the plugin exited 3", "pill-probe-unknown: the plugin exited 3"],
+    ["probe: sends a reply", "probe: sends a reply: none came", "none came"],
+    ["probe: sends a reply", "sends none", "sends none"],
+    ["program", "", ""],
+  ]) {
+    assert.equal(checkDetail({ name, detail }), want);
+  }
+  // Hidden only where a failed check's row says it: "the plugin was not checked whole", with every row passed, is drawn.
+  const form = source("settings/AttachPlugin.tsx");
+  assert.match(form, /const told = \(\) => props\.v\.checks\.some\(\(c\) => !c\.ok\);/);
+  assert.match(form, /class=\{props\.v\.ok \? "aps" : told\(\) \? "aps bad sr" : "aps bad"\}/);
+  // Named by its parent, so the page's list reset takes its inset nowhere: Settings, the wizard, the Assistant's page.
+  const css = source("design/r5b-ops.css");
+  assert.match(css, /\.apv>\.apc\{[^}]*padding:4px 12px;border-radius:var\(--u-r-panel\);background:var\(--u-panel\)/);
+  assert.match(css, /html\[data-u-at="phone"\] \.apv>\.apc\{padding-inline:16px;border-radius:var\(--u-r-window\)\}/);
 });
 
 test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {

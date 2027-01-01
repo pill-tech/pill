@@ -353,7 +353,10 @@ test("a thread only kept is read ahead whole through the real hub, and is never 
       await node.ask("cua_hold", { thread, jpeg_base64: "/9j/2Q==", every_ms: 25 });
 
       const warm = pill.watchThread(thread, () => {}, 200, { resting: true });
-      await until(() => pill.thread(thread)?.last === last && pill.thread(thread)!.live, 5_000, "read ahead whole");
+      // Not that it is live: a first picture read off the socket with the pieces has it closed on the hub, and so no longer
+      // live, before the page is told of either.
+      await until(() => pill.thread(thread)?.last === last, 5_000, "read ahead whole");
+      assert.equal(pill.thread(thread)!.after, 0, "from its first piece");
       // The hub finds out at its first picture: closed there, and no more come.
       await until(() => sent() > 0, 5_000, "a first picture");
       await sleep(150);
@@ -364,6 +367,7 @@ test("a thread only kept is read ahead whole through the real hub, and is never 
 
       const pane = pill.watchThread(thread, () => {});
       await until(() => shown > 3, 5_000, "shown: they come");
+      await until(() => pill.thread(thread)!.live, 5_000, "live again, opened on the hub as it was shown");
       const held = pill.thread(thread)!;
       pane.rest(true);
       await sleep(150);

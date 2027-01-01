@@ -1052,7 +1052,12 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   temporary one, and reads none of pill's data, your home folder or other volumes. The temporary
   one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own runs of
   the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
-  list, read, search or change anything in it, and no sandbox job takes it or writes there. No word of the caller's may name a path outside its folder.
+  list, read, search or change anything in it, and no sandbox job takes it or writes there. Agent
+  Browser and Jupyter load programs or code from their profile's folder, so a call of theirs gets
+  empty folders of its own in place of it, and is refused if its manifest would lead it there or
+  have a file written there for it. What earlier calls could have left in Jupyter's is cleared once,
+  as the node starts, and what will not be deleted is moved to where no run looks. No word of the
+  caller's may name a path outside its folder.
 - **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes
@@ -1607,7 +1612,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   signing off a page (`page.sign_off`), releasing a hold that waits for a
   member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
   waits for a time or a task is not held), spending a saved reset
-  (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
+  (`account.spend_reset`), rolling Production back (`integration.web_deploy_rollback`), and updating the desktop
+  app that runs the hub (`fleet.desktop_update`), restarting it into its update (`fleet.desktop_restart`) or calling
+  that restart off (`fleet.desktop_cancel_restart`);
 - taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
   asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
@@ -1629,7 +1636,7 @@ these from a caller that shows the local key alone, and takes them only from a s
 - handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
   these, or sending one that is already in use to another address or program (a model provider, an account, a Git
   account and an integration's profile are held whatever they say, above):
-  - what writes down your dictation (`dictation.set_transcription`);
+  - what writes down your dictation (`dictation.set_transcription`), or reads replies aloud (`tts.set_config`);
   - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
   - checking a Git account's kept token (`git.verify`). A machine keeps a forge
     profile's token under the profile's slug, so whatever frees the slug is held as well: removing the profile
@@ -1780,6 +1787,21 @@ names there give the thread nothing.
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
 never passes it on to its hub, and a hub that has it set says so in its log as it starts.
+
+**The desktop app's update, from another device.** The hub the desktop app starts asks that app a few things
+over the loopback: how its own update stands, to download the one it found, to restart into it at once or in a
+moment, and to call that restart off. The app listens on
+`127.0.0.1` alone, on a port the system picks, and answers only a request that names that very address, comes
+from no web page (any `Origin` is refused) and carries a token made afresh at each launch. The app hands the
+token to its hub in the environment, and the hub takes it out of there before it starts anything: no node,
+plugin or agent inherits it. The app's own watchdog (`pill-watchdog`), which starts the hub again should it stop,
+is given the same environment and keeps it. Another program of your own user could still read it from either
+process; all it could do with it is take or put off an update the app itself found and checked, and what quitting Pill does.
+None of it names a version or an address. These are yours alone (`fleet.desktop_update`, `fleet.desktop_restart`,
+`fleet.desktop_cancel_restart`), from the desktop app or a paired device: no thread, no other member and, once a
+device is paired, not the local key alone. Auto-update, where you turned it on, asks the same by itself within its
+schedule, and never again for a version you called off. The app checks the build's signature and digest again before
+it goes in, however the restart was asked for.
 
 **The desktop app's own token.** The desktop app keeps its device token in the system's key store, one
 item per data folder. It hands the token to its own page in memory each time the page loads, and never

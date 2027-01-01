@@ -41,9 +41,9 @@ export function SlotWait(props: { thread: string; project: string | null; queued
   // composer as a draft: left queued, they would ask for a turn again. A member's message a draft cannot hold (a view's
   // choices, one that came through a channel, one with files) stays queued, in the composer's Queued strip. The hub's,
   // a routine's, a view's and another thread's never come back: they stay queued too, drawn inline in the thread
-  // (`pending.ts::isInlineQueued`), not in the strip. Whatever stays goes with the thread's next turn: the hub's sweep
-  // and its node coming back leave the thread at rest, though a hub restart (which forgets the rest) may start it by
-  // itself. Focus goes to the composer, or to the thread's title, as the line leaves.
+  // (`pending.ts::isInlineQueued`), not in the strip. Whatever stays goes with the thread's next turn: the hub's sweep,
+  // its node coming back and a hub restart all leave the thread at rest, until something new is queued for it or it is
+  // run. Focus goes to the composer, or to the thread's title, as the line leaves.
   const cancel = async () => {
     setWhy("");
     const fallback = t("thread.wait.notCancelled");

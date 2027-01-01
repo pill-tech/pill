@@ -256,6 +256,30 @@ impl ThreadCache {
         Some(scan)
     }
 
+    /// Whether an entry of a look, by its path, is never read for where it
+    /// lies: what is mounted in a thread's folder from one that is
+    /// ([`crate::Beside::shut`]). Asked each time a look is said, never kept with
+    /// it: no folder's time tells that something was mounted in it.
+    pub(crate) fn shut<'a>(&'a self, look: &'a crate::Beside) -> impl Fn(&Path) -> bool + 'a {
+        // (What is mounted is told by resolved paths.)
+        let real = crate::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
+        move |path| {
+            let Ok(rest) = path.strip_prefix(&self.root) else { return look.shut(path, None) };
+            let own = rest.components().next().map(|thread| real.join(thread));
+            look.shut(&real.join(rest), own.as_deref())
+        }
+    }
+
+    /// [`ThreadCache::scans`], with none of what is [`ThreadCache::shut`].
+    fn open_scans(&self, threads: &[String], total: usize, look: &crate::Beside) -> Vec<Arc<ThreadScan>> {
+        let shut = self.shut(look);
+        let open = |scan: Arc<ThreadScan>| {
+            let kept: Vec<Scanned> = scan.entries.iter().filter(|entry| !shut(Path::new(&entry.path))).cloned().collect();
+            if kept.len() == scan.entries.len() { scan } else { Arc::new(ThreadScan { entries: kept, ..(*scan).clone() }) }
+        };
+        self.scans(threads, total).into_iter().map(open).collect()
+    }
+
     /// The folders of `threads`, in that order, each to [`PER_THREAD_SCAN`]
     /// entries, until `total` entries in all: those past it are left out,
     /// never the first named.
@@ -288,7 +312,7 @@ pub fn scan_threads(threads: &Path, only: Option<&[String]>, include_hidden: boo
         Some(only) => only.to_vec(),
         None => cache.newest(THREADS_SCANNED),
     };
-    cache.scans(&names, TOTAL_SCAN).into_iter().map(|scan| visible(&scan, include_hidden)).collect()
+    cache.open_scans(&names, TOTAL_SCAN, &crate::Beside::now()).into_iter().map(|scan| visible(&scan, include_hidden)).collect()
 }
 
 /// A thread's look with its dot names left out, unless asked for.
@@ -399,6 +423,8 @@ pub fn groups(scans: Vec<ThreadScan>, per_thread: usize) -> Vec<RecentThread> {
 /// ones the hub names, in its order, else the newest), and the newest files
 /// across what `index` holds and those threads' folders. Blocking, but
 /// touches only the node's own threads' folders, each only when it changed.
+/// Refused where what is mounted could not be looked up, as a read is: what of
+/// those folders is from one that is never read is then not known.
 pub fn recent(order: &RecentFiles, cache: Option<&ThreadCache>, index: Option<&crate::goto::QuickIndex>) -> RecentFilesPage {
     let began = Instant::now();
     let mut page = RecentFilesPage { id: order.id.clone(), ..RecentFilesPage::default() };
@@ -413,7 +439,11 @@ pub fn recent(order: &RecentFiles, cache: Option<&ThreadCache>, index: Option<&c
                 None => cache.newest(THREADS_SCANNED),
             };
             names.truncate(RECENT_THREADS_SCANNED);
-            cache.scans(&names, TOTAL_SCAN)
+            let look = crate::Beside::now();
+            if let Err(why) = look.looked(&cache.root().to_string_lossy()) {
+                return RecentFilesPage { error: Some(why), ..page };
+            }
+            cache.open_scans(&names, TOTAL_SCAN, &look)
         }
         None => Vec::new(),
     };

@@ -5358,13 +5358,23 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_from(chat_id, payload, transfers, false)
+    }
+
+    fn queue_command_from(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        by_agent: bool,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         // A chat hosted on Cloud: the bytes go to the edge's store first, and
         // the message enters the chat only once they're there.
         if matches!(
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-        ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers)?
+        ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers, by_agent)?
         {
             self.unarchive_on_send(chat_id);
             return Ok(id);
@@ -5390,6 +5400,7 @@ impl DocHost {
             expires_at: Some(now + self.command_ttl(chat_id)),
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent,
         };
         handle.doc.queue_command(&entry)?;
         // Sending a message revives an archived chat: the user is acting in it
@@ -5403,6 +5414,16 @@ impl DocHost {
         self.nudge_remote_host(chat_id);
         self.spawn_command_delivery(chat_id, entry, transfers);
         Ok(id)
+    }
+
+    /// [`Self::queue_command`] for an agent: its host is told
+    /// ([`SessionCommandEntry::by_agent`]).
+    pub fn queue_agent_command(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+    ) -> Result<String, EngineError> {
+        self.queue_command_from(chat_id, payload, Vec::new(), true)
     }
 
     /// A send revives an archived chat on every device (best-effort).
@@ -6863,6 +6884,7 @@ impl DocHost {
                 expires_at: Some(now + self.command_ttl(chat_id)),
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: old.by_agent,
             };
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
@@ -7760,6 +7782,24 @@ impl DocHost {
                     }
                     None => None,
                 };
+                // (An engine from before the mark still heads what an agent
+                // sends another chat.)
+                let by_agent = entry.by_agent
+                    || entry.payload.message_text().is_some_and(|words| {
+                        zeron_proto::agent_messages::agent_message_sender(&words).is_some()
+                    });
+                // An agent doesn't say where a chat runs: the engine it asked
+                // goes by its own row of the chat, which may be behind, or be
+                // one the agent made there. This host's own says. (No agent's
+                // send names a worktree: words that only look like one's do.)
+                if by_agent
+                    && worktree_spec.is_none()
+                    && let Some(ws) = self.workspace()
+                    && let Some(chat) = ws.chat(chat_id)?
+                    && chat.device_id == self.inner.config.device_id
+                {
+                    request.cwd = ws.set_folder(&chat);
+                }
                 // Claim-on-first-command: a run for a chat with no workspace row
                 // creates the row under our device id (we are about to host it).
                 if let Some(ws) = self.workspace() {
@@ -7946,6 +7986,7 @@ impl DocHost {
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,
+                answered_by,
             } => {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
@@ -8004,7 +8045,17 @@ impl DocHost {
                         Some("no pending input request and no prior run config".into()),
                     ));
                 };
-                request.prompt = respond_input_prompt(&questions, answers);
+                // A turn another chat's agent begins says so, as a message
+                // of its would: these are not the person's words.
+                let answer = respond_input_prompt(&questions, answers);
+                request.prompt = match answered_by {
+                    Some(by) => zeron_proto::agent_messages::agent_message(
+                        &by.label,
+                        &by.chat_id,
+                        &answer,
+                    ),
+                    None => answer,
+                };
                 request.prompt_prefix = None;
                 request.resume = None; // dispatch re-derives the harness session
                 request.attachments = Vec::new();
@@ -9183,6 +9234,7 @@ mod stop_target_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 
@@ -9392,6 +9444,7 @@ mod queued_message_prompt_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         };
         let listed = format!("look\n\n{ATTACHMENT_PROMPT_HEADER}\n- pending://up-1/a.png");
         let entry = steer(&listed, vec!["pending://up-2/b.png".into(), "pending://up-1/a.png".into(), "/abs/c.png".into()]);
@@ -10012,6 +10065,7 @@ mod publication_eviction_tests {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: false,
             };
         let request: zeron_proto::RunRequest = serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
@@ -10049,6 +10103,7 @@ mod publication_eviction_tests {
                 SessionCommandPayload::RespondInput {
                     request_id: "q".into(),
                     answers: Vec::new(),
+                    answered_by: None,
                 },
                 Some("m3"),
             ),
@@ -11073,6 +11128,7 @@ mod sent_message_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 
@@ -11236,6 +11292,7 @@ mod sent_message_tests {
     /// reads none, and goes down under its turn as it is told to.
     struct Told {
         prompts: Arc<Mutex<Vec<String>>>,
+        folders: Arc<Mutex<Vec<String>>>,
         dies: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -11274,6 +11331,7 @@ mod sent_message_tests {
             use futures::StreamExt;
             let hold = request.prompt.contains("hold");
             let dies = self.dies.clone();
+            lock(&self.folders).push(request.cwd);
             lock(&self.prompts).push(request.prompt);
             let working = futures::stream::iter([Ok(zeron_proto::AgentEvent::TextDelta { text: "on it".into() })]);
             let over = futures::stream::once(async move {
@@ -11304,6 +11362,7 @@ mod sent_message_tests {
         core: crate::EngineCore,
         handle: Arc<ChatDocHandle>,
         told: Arc<Mutex<Vec<String>>>,
+        folders: Arc<Mutex<Vec<String>>>,
         _dir: tempfile::TempDir,
     }
 
@@ -11314,12 +11373,12 @@ mod sent_message_tests {
 
         fn on(chat: &str, dies: Option<Arc<tokio::sync::Notify>>) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let told = Arc::new(Mutex::new(Vec::new()));
+            let (told, folders) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
             let registry = crate::registry::HarnessRegistry::new();
-            registry.register(Arc::new(Told { prompts: told.clone(), dies }));
+            registry.register(Arc::new(Told { prompts: told.clone(), folders: folders.clone(), dies }));
             let core = crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
             let handle = core.doc_host.open(chat).unwrap();
-            Self { core, handle, told, _dir: dir }
+            Self { core, handle, told, folders, _dir: dir }
         }
 
         fn host(&self) -> &DocHost {
@@ -11409,6 +11468,95 @@ mod sent_message_tests {
             self.core.sessions.shutdown().await;
             self.host().shutdown_workers().await;
         }
+    }
+
+    /// An agent's run goes in the folder this host has for the chat, whatever
+    /// the engine it asked took it for. Anyone else's goes where it says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_run_goes_in_the_folder_its_host_has_for_the_chat() {
+        let rig = Rig::new();
+        let folder = |name: &str| {
+            let at = rig._dir.path().join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            at.to_string_lossy().into_owned()
+        };
+        let (set, other) = (folder("set"), folder("other"));
+        let device = rig.host().device_id().to_owned();
+        rig.core.workspace.create_chat(CHAT, None, Some(&device), None, Some(set.clone())).unwrap();
+        // An engine from before the mark says it is an agent's by its first line alone.
+        let headed = zeron_proto::agent_messages::agent_message("Asker (asker)", "asker", "older");
+        for (id, words, by_agent, runs_in) in
+            [("agents", "agents", true, &set), ("persons", "persons", false, &other), ("older", &headed, false, &set)]
+        {
+            let mut run = SessionCommandEntry { by_agent, ..Rig::run(id, id, words) };
+            if let SessionCommandPayload::Run { request, .. } = &mut run.payload {
+                request.cwd = other.clone();
+            }
+            rig.send(&run);
+            assert_eq!(rig.resolved(id).await.0, SessionCommandStatus::Applied);
+            rig.until(id, || rig.was_told(id) == 1).await;
+            assert_eq!(lock(&rig.folders).last(), Some(runs_in), "{id}");
+        }
+        rig.close().await;
+    }
+
+    /// An answer to a question whose run is gone begins a turn: another
+    /// chat's agent's says who it is from, as its message would, and the
+    /// person's is as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_answer_to_a_gone_run_names_its_chat() {
+        use zeron_proto::agent_messages::agent_message_sender;
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.until("the first runs", || rig.was_told("first") == 1).await;
+        let by = zeron_doc::AnsweredBy { chat_id: "asker".into(), label: "Asker (asker)".into() };
+        for (request, from) in [("q-1", Some(by)), ("q-2", None)] {
+            let question = serde_json::json!({
+                "id": "q", "header": "Pick", "question": "Which one?", "options": [], "multiSelect": false,
+            });
+            rig.handle
+                .doc
+                .push_message(&SessionMessageEntry {
+                    id: format!("asked-{request}"),
+                    role: MessageRole::Assistant,
+                    parts: vec![MessagePart::Input {
+                        id: request.into(),
+                        request_id: request.into(),
+                        questions: vec![serde_json::from_value(question).unwrap()],
+                        resolved: false,
+                        answers: None,
+                    }],
+                    created_at: now_ms(),
+                    device_id: "host".into(),
+                    status: Some(MessageStatus::Complete),
+                    continuation_of: None,
+                    duration_ms: None,
+                })
+                .unwrap();
+            let id = format!("c-{request}");
+            rig.send(&SessionCommandEntry {
+                payload: SessionCommandPayload::RespondInput {
+                    request_id: request.into(),
+                    answers: vec![UserInputAnswer { question_id: "q".into(), labels: vec![format!("words of {request}")] }],
+                    answered_by: from.clone(),
+                },
+                ..pending_steer(&id, &id, false)
+            });
+            assert_eq!(rig.resolved(&id).await, (SessionCommandStatus::Applied, Some("answered as new turn".into())));
+            let words = format!("words of {request}");
+            rig.until(request, || rig.was_told(&words) == 1).await;
+            let prompt = lock(&rig.told).iter().find(|prompt| prompt.contains(&words)).cloned().unwrap();
+            let answer = format!("Answering your earlier question:\nWhich one? — {words}");
+            match from {
+                Some(by) => {
+                    let (sender, body) = agent_message_sender(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+                    assert_eq!((sender.chat_id, body), (by.chat_id, answer.as_str()));
+                }
+                None => assert_eq!(prompt, answer),
+            }
+        }
+        rig.close().await;
     }
 
     /// A Stop finds a run still pending that is past its dispatch, and marks

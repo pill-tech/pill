@@ -10,7 +10,7 @@ import { withoutViewRefs } from "../attach/viewRef";
 import { plainOf } from "../attach/userText";
 import { withoutDictationSignature } from "../dictation/signature";
 import { mayCarryBrief, splitBrief, stripBriefContext } from "./brief";
-import { linksAsTokens } from "./composerHistory";
+import { linksAsTokens } from "./composerModel";
 import { messageWords } from "./copyAndFork";
 import type { Turn } from "./blocks";
 

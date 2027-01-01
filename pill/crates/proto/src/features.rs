@@ -418,6 +418,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // and taken over, and Windows, allowed in Settings. Unsaid, a session's row
     // draws nothing.
     redpill("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // The hub tells where the desktop app's update stands, and takes
+    // `fleet.desktop_restart`, `fleet.desktop_update` and
+    // `fleet.desktop_cancel_restart`, whatever is said here; a hub from before them
+    // does neither, so there the app says only that the update is the desktop
+    // app's.
+    stable("desktop_update_control", "The desktop app's own update on every screen: how it stands, and taking it or restarting into it from another device"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
@@ -432,6 +438,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // it in order with the same `outcome.reorder`. Unsaid, the sidebar lists
     // the outcomes and a project's Overview is as it was.
     redpill("project_overview_v2", "A project's Overview redesigned: what waits and works now in one band, and every outcome in priority order, put in order there"),
+    // Its tools and a thread's commands wait on it while the hub's engine
+    // (TTS-2) and its page in Settings (TTS-3) are made: unsaid, no thread is
+    // offered or may send one, and replies are read aloud in the device's own
+    // voice as before.
+    hidden("hub_tts", "Hub-served Read aloud: local downloadable voice models and cloud TTS APIs"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -770,6 +781,18 @@ mod tests {
     #[test]
     fn native_action_ui_is_offered_only_where_told() {
         let id = "native_action_ui";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        for channel in [Stable, Redpill] {
+            let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+            assert!(!says(None) && says(Some(id)), "{channel:?}");
+        }
+    }
+
+    /// Hidden until the hub speaks and Settings has its page: no build offers
+    /// it of its own accord, and one told to by name does.
+    #[test]
+    fn hub_tts_is_offered_only_where_told() {
+        let id = "hub_tts";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
         for channel in [Stable, Redpill] {
             let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));

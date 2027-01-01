@@ -74,7 +74,18 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password", "verify_token", "host_proof"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
-const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
+const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "tts.set_config", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
+
+/**
+ * Commands that mean what they say only as they are pressed: the desktop app that runs the hub updated, restarted into
+ * its update, or its restart called off, by its owner on another screen. One is sent on the line there is, or one that
+ * comes within a moment (`ONLY_NOW_FOR`), and never again: not on a later line, nor after a reload. Come hours late a
+ * Restart would stop whatever runs by then with nobody watching, and a Cancel would be of no use. It is answered as a
+ * read is: `offline` when it never went, `the line dropped` when it went and its answer was lost, so the screen that
+ * pressed it can say so.
+ */
+const ONLY_NOW: readonly string[] = ["fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
+export const onlyNow = (name: string): boolean => ONLY_NOW.includes(name);
 
 /**
  * Commands that carry a file's bytes, and an integration's own sign-in step on its machine (`integration.owner_step`,
@@ -87,6 +98,7 @@ const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provid
  * address the vendor sent back (a one-time code), and the sign-in lives only as long as the sheet waiting on it.
  */
 const KEPT_OFF: readonly string[] = [
+  ...ONLY_NOW,
   "attachment.upload",
   "wiki.asset_upload",
   "picture.upload",

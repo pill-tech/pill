@@ -22,20 +22,21 @@
   "binary_name": "ba",
   "install": {
     "strategy": "github_release",
-    "version": "0.6.0",
+    "version": "0.7.5",
     "download_urls": {
-      "darwin_arm64": "https://github.com/anomalyco/baku/releases/download/v0.6.0/baku-0.6.0-darwin-arm64.tar.xz",
-      "linux_x86_64": "https://github.com/anomalyco/baku/releases/download/v0.6.0/baku-0.6.0-linux-x64.tar.zst"
+      "darwin_arm64": "https://github.com/anomalyco/baku/releases/download/v0.7.5/baku-0.7.5-darwin-arm64.tar.xz",
+      "linux_x86_64": "https://github.com/anomalyco/baku/releases/download/v0.7.5/baku-0.7.5-linux-x64.tar.zst"
     },
     "sha256": {
-      "darwin_arm64": "c510551d3a95f6fda97b01c07eecbf977d87c73f8168226df780b43e6d285a43",
-      "linux_x86_64": "22701950539b75bafec0cae99d4ede942c3465693bddd0935493ddf4956de2ff"
+      "darwin_arm64": "6d278515793cb5ca39c594d6fa61fb11cb85b132c10b142ef58158d70b4552af",
+      "linux_x86_64": "6fb277ebde27c2454645a63e68ce93a7a7e7de82766e4c98cf35bc5a19a32ac5"
     },
     "no_auto_update": true
   },
   "runtime": {
     "mode": "cli",
     "command": "ba",
+    "blocked_subcommands": [["update"], ["worker"], ["gpu", "run"], ["extension", "install"], ["extension", "fetch"], ["ext", "install"], ["ext", "fetch"]],
     "blocked_flags": [
       { "flag": "--runtime-dir" },
       { "flag": "--socket" },
@@ -63,8 +64,8 @@
     "recommend_when": "Use only for 3D work in Blender: model objects, assemble scenes, set materials, lighting and cameras, and render 3D stills or snapshots headlessly in Baku sessions. Not for video, movie, clip, animation, film or MP4 (FFmpeg), nor CAD (FreeCAD, OpenSCAD).",
     "exclude_terms": ["video", "animation", "animate", "film", "mp4", "mov", "movie", "clip", "footage", "trailer", "reel", "commercial", "cartoon", "teaser", "gif", "webm", "mkv", "avi", "fps", "frame rate", "framerate", "keyframe", "flythrough", "fly-through", "walkthrough", "walk-through", "turntable", "timelapse", "time-lapse", "cutscene", "motion graphics", "title sequence", "logo reveal", "youtube short"],
     "capability_tags": ["modeling", "render", "scenes", "psychoscript", "modeling-3d", "lighting", "materials"],
-    "quick_examples": ["ba guide", "ba describe render.frame", "ba --session shot01 session.ping", "ba --session shot01 session.save", "ba --session shot01 session.shutdown"],
-    "safety_notes": ["Metered renders: media_render_estimate gives local GPU time for a batch of 3D stills; 24 or more frames wait for the owner's Approve. media_render_start with command and output_file_path renders in the background and registers that file; intermediate stills and textures are output_role working_asset with parent_deliverable, the finished still is final_deliverable", "Give every task its own --session name and end only your own sessions: without --session, clients share \"default\".", "Save before session.shutdown: an ended session keeps no unsaved changes.", "GPU renders queue for the card and can take a long time: start with one frame or a contact sheet.", "Use absolute paths for files a session opens or writes.", "There is no Read-only level: looking at a scene starts Blender, and a script can write files."]
+    "quick_examples": ["ba guide", "ba describe render.frame", "ba describe bake.physics", "ba --session shot01 session.ping", "ba --session shot01 session.save", "ba --session shot01 session.shutdown"],
+    "safety_notes": ["Metered renders: media_render_estimate gives local GPU time for a batch of 3D stills; 24 or more frames wait for the owner's Approve. media_render_start with command and output_file_path renders in the background and registers that file; intermediate stills and textures are output_role working_asset with parent_deliverable, the finished still is final_deliverable", "Give every task its own --session name and end only your own sessions: without --session, clients share \"default\".", "Save before session.shutdown: an ended session keeps no unsaved changes.", "GPU renders queue for the card and can take a long time: start with one frame or a contact sheet.", "Use absolute paths for files a session opens or writes.", "ba update, ba worker, ba gpu run and ba extension install or fetch are refused: Pill pins the version, and the rest pair this machine with others, run any program or download code. ba gpu status and ba ext list work.", "There is no Read-only level: looking at a scene starts Blender, and a script can write files."]
   },
   "permissions": {
     "network": []

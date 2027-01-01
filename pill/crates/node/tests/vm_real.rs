@@ -330,7 +330,10 @@ async fn a_real_vms_harness_sessions_are_in_the_next_one() {
         let env = manager.env_for(key).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pill-node"));
-        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--", name, "serve", "--port", &port]);
+        // Named here and not by `env`, which names none where the driver gives no
+        // network (cloud-hypervisor's): these stand-ins ask no model.
+        let egress = manager.egress_socket(&env["PILL_VM"]).to_string_lossy().into_owned();
+        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &egress, "--", name, "serve", "--port", &port]);
         command.envs(&env).env("XDG_CONFIG_HOME", &machine).env("META_API_KEY", "k").env("OPENCODE_CONFIG", machine.join("opencode.json")).env("OPENCODE_PASSWORD", "p").env("PILL_MODEL_KEY", "k");
         let out = command.current_dir(&folder).stdin(std::process::Stdio::null()).output().await.unwrap();
         let (out, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());

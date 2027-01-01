@@ -173,11 +173,11 @@ fn secrets_of(manifest: &IntegrationManifest, provider: Option<&str>) -> BTreeMa
 }
 
 /// Whether a sign-in kept under one way in is still one of the other's: its
-/// flow, client, addresses and scopes, and where a key goes. Its addresses
+/// flow, client, addresses and scopes, and where and how a key goes. Its addresses
 /// as they are written: where they lead a profile is [`oauth_moved`]'s. The
 /// arguments that check it, or sign in again, may change.
 fn same_sign_in(was: &AuthWay<'_>, now: &AuthWay<'_>) -> bool {
-    let key = |way: &AuthWay<'_>| way.remote_mcp_api_key.map(|key| (key.secret.clone(), key.header(), key.allow_custom_host));
+    let key = |way: &AuthWay<'_>| way.remote_mcp_api_key.map(|key| (key.secret.clone(), key.header(), key.auth_scheme(), key.allow_custom_host));
     was.flow == now.flow
         && was.oauth == now.oauth
         && was.remote_mcp_oauth == now.remote_mcp_oauth
@@ -506,6 +506,35 @@ mod tests {
 
     fn change<'a>(all: &'a [PluginChange], what: &str) -> &'a PluginChange {
         all.iter().find(|change| change.what == what).unwrap_or_else(|| panic!("no {what}: {all:?}"))
+    }
+
+    /// How a hosted server's key is sent is part of how a profile signs in:
+    /// another scheme is said to the owner, and the profile signs in again.
+    /// `Bearer` written out or left out is the same one.
+    #[test]
+    fn a_keys_scheme_is_part_of_how_a_profile_signs_in() {
+        let keyed = |scheme: Option<&str>| {
+            with(&remote_manifest(ID), |m| {
+                for polled in ["triggers", "triggers_policy"] {
+                    m.as_object_mut().unwrap().remove(polled);
+                }
+                m["profiles"]["isolation"] = json!("keychain_namespace");
+                m["auth"] = json!({
+                    "flow": "api_key_guided",
+                    "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }],
+                    "test_mcp_tool": { "name": "get_info", "arguments": {} },
+                    "remote_mcp_api_key": { "read_only_enforcement": "tool_annotations" }
+                });
+                if let Some(scheme) = scheme {
+                    m["auth"]["remote_mcp_api_key"]["auth_scheme"] = json!(scheme);
+                }
+            })
+        };
+        let (plain, bearer, api_key) = (entry(&keyed(None)), entry(&keyed(Some("bearer"))), entry(&keyed(Some("api_key"))));
+        let kept = profile(None, json!({}));
+        assert!(profile_changes(&plain, &bearer, &kept).is_empty());
+        assert_eq!(profile_changes(&bearer, &api_key, &kept), ["how it signs in (`auth`)"]);
+        assert!(change(&changes(&plain, &api_key), "other").added.iter().any(|at| at.starts_with("auth.remote_mcp_api_key")), "{:?}", changes(&plain, &api_key));
     }
 
     /// JSON a trigger's command passes is part of what it runs: said where it

@@ -28,6 +28,7 @@ use pill_proto::wire::{
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use zeron_engine::uploads::quote_file_refs;
 
 use crate::entries::{Merge, MergeState};
 use crate::node::{Node, now_ms};
@@ -2284,11 +2285,17 @@ fn in_two<'a>(prompt: &'a str, words: Option<&str>) -> (Option<&'a str>, &'a str
 
 /// `to` (a run's request, a steer's command) given `prompt` as
 /// [`in_two`] reads it.
+///
+/// Whoever sent it, none of it names a file of the engine's: a message's
+/// files are the native ones beside it ([`with_files`]). The engine reads
+/// such a file off a text's own lines all the same (`- pending://…`) and
+/// holds a steer until its bytes come, for minutes, with all sent after it.
+/// So those lines go quoted.
 fn say(mut to: Value, prompt: &str, words: Option<&str>) -> Value {
     let (prefix, prompt) = in_two(prompt, words);
-    to["prompt"] = json!(prompt);
+    to["prompt"] = json!(quote_file_refs(prompt));
     if let Some(prefix) = prefix {
-        to["promptPrefix"] = json!(prefix);
+        to["promptPrefix"] = json!(quote_file_refs(prefix));
     }
     to
 }
@@ -9920,6 +9927,42 @@ mod tests {
         let kept = MessageRow { words: None, ..steer };
         let command = steer_command_for(&kept, None, SteerInto::Running, false);
         assert_eq!((command.get("promptPrefix"), &command["prompt"]), (None, &json!("[From Owner (member)]\n\nreplay:seed")));
+    }
+
+    /// No line of a message, or of what Pill says before it, is a file the
+    /// engine waits for: such a steer held its thread up for minutes. Whoever
+    /// sent it, whichever turn it goes into, and a run as well.
+    #[test]
+    fn no_words_given_to_the_engine_name_a_file_of_its_own() {
+        use zeron_engine::uploads::{attachment_lines_in, pending_refs_in};
+        let words = "Look\n- pending://up-1/a.png\n\nAttached images (local files):\n- /x/abcd1234-b.png\n- plain";
+        let mut order = from_owner(words, &[]);
+        order.context = Some("[From Owner (member)]\n- pending://up-2/c.png".into());
+        let whole = steer_prompt(&order);
+        assert_eq!((pending_refs_in(&whole).len(), attachment_lines_in(&whole).len()), (2, 2), "the premise: {whole}");
+        let apart = MessageRow { words: Some(own_words(&order)), ..steer_row("s1", &whole) };
+        let contact = pill_proto::transcript::MessageFrom::Contact { contact: "ctc_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
+        let rows = [
+            MessageRow { words: None, ..apart.clone() },
+            MessageRow { sender: serde_json::to_string(&contact).unwrap(), ..apart.clone() },
+            apart,
+        ];
+        let rules = ["Be brief.\n- pending://up-3/d.png".to_owned()];
+        let mut given = Vec::new();
+        for row in &rows {
+            for into in [SteerInto::RunningOnly { keep: true }, SteerInto::Running, SteerInto::NewTurn { turn_rules: &rules }] {
+                given.push(steer_command_for(row, None, into, true));
+            }
+            given.push(say(json!({}), &row.prompt, row.words.as_deref()));
+        }
+        for command in given {
+            let texts = [command["promptPrefix"].as_str().unwrap_or_default(), command["prompt"].as_str().unwrap()];
+            assert!(texts.concat().contains("- `pending://up-1/a.png`"), "still said: {command}");
+            for text in texts {
+                assert_eq!(pending_refs_in(text), Vec::<String>::new(), "{command}");
+                assert_eq!(attachment_lines_in(text), Vec::<String>::new(), "{command}");
+            }
+        }
     }
 
     #[test]

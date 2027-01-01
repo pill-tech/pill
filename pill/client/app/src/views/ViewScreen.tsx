@@ -2,7 +2,8 @@
 // app's slim bar (44px on the desktop with no Back, 52px pushed with Back on a phone, the dock away) over the View's
 // sandboxed frame. The bar holds its icon and title (no "Updated … ago": a View's edit time is not its data's), Refresh
 // for a View with datasets, and its actions (Edit with agent, History, About this view, Rename, Move to…, Copy link,
-// Hide from / Pin to sidebar, Delete view).
+// Hide from / Pin to sidebar, Delete view). On a hub that offers it, Customize stands in Edit with agent's place: its panel
+// (`CustomizePanel.tsx`) opens beside the View's page, at `…/customize`, with the frame left as it is.
 //
 // The frame is the S3 runtime's (`mountPage`): the live Dark/Light and frame/pointer tokens pushed in, the member's own
 // store synced across devices, its route kept in the address, the app's overlays for its menus, confirms, selects and
@@ -30,10 +31,12 @@ import { Empty, Fail, Skeleton } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { useModel } from "../model";
-import { discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
+import { discussBrief, go, goBack, hashOf, openThread, phone, place, pressedSinceStep, previousPlace, replacePlace, taskPlace, type Place } from "../route";
+import { dropSidebarPeek, holdSidebarFocus, sidebarWidth } from "../shell/SidebarResize";
+import { columnTakes } from "../shell/sidebarResize";
 import { shownScreen } from "../shell/shownPlace";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { hubConfig, read, status, the } from "../sync";
+import { hubConfig, read, status, the, useRows } from "../sync";
 import { hasFeature } from "../features";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
@@ -44,6 +47,7 @@ import type { AuthClient } from "../sidebar-pages/auth-sheet";
 import type { Fault, PageMount, ThemeState } from "../sidebar-pages";
 import type { OpenTarget } from "../sidebar-pages/types";
 import { KIT_VERSION } from "../sidebar-pages/types";
+import { blockOf, type Block, type Control, type Kept } from "../sidebar-pages/customize";
 import { viewDiscussion } from "./discuss";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { makeLeaveReport } from "./leaveReport";
@@ -63,6 +67,8 @@ import { RenameSheet } from "./RenameSheet";
 import "./icon-choice.css";
 import { MoveSheet } from "./MoveSheet";
 import { DataSourcesSheet } from "./DataSourcesSheet";
+import { CustomizePanel, PANEL_ID, settingsFor } from "./CustomizePanel";
+import { BAR_WORDS_FROM, SIDE_FROM, customOf, foldsFor, panelWidth, rowsIn, saveWidth, savedWidth, valuesIn } from "./customize";
 import { SetupHost } from "../settings/integrations/SetupSheet";
 import type { Contracts } from "./contracts";
 import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
@@ -147,6 +153,20 @@ function themeNow(): ThemeState {
   return { mode: shade, frame: phone() ? "phone" : "desk", pointer: coarse() ? "coarse" : "fine", safeB: safe, kb: 0, palette: palette(), accent: accentOn(prefsInForce().accent, palette()[shade], shade), scale: deviceInForce().fontScale / 100 };
 }
 
+const [windowW, setWindowW] = createSignal(typeof window !== "undefined" ? window.innerWidth : 1440, { ownedWrite: true });
+if (typeof window !== "undefined") window.addEventListener("resize", () => setWindowW(window.innerWidth));
+const device = (): Storage | null => {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+};
+/** The width the Customize panel was dragged to on this device; null for its own. */
+const [wanted, setWanted] = createSignal<number | null>(savedWidth(device()), { ownedWrite: true });
+/** How many pages of a slot's rows are read for a setting's options: enough for the 100 it shows. */
+const OPTION_PAGES = 5;
+
 /** The most a menu waits for the press that asked for it to give the View's frame the focus (a View may ask with no press). */
 const FOCUS_MOST_MS = 200;
 
@@ -224,6 +244,11 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   // Whether the mounted frame said `pill.ready()`: only a failure before it falls back (a mount torn down for a
   // navigation no longer knows).
   let readied = false;
+  // The page mounted, as it was published, and the live version's settings block: undefined until one is read, and the last
+  // one's until a new version is.
+  let mountedHtml = "";
+  const [live, setLive] = createSignal<{ block: Block | null } | undefined>(undefined, { ownedWrite: true });
+  const readLive = (html: string) => void setLive({ block: blockOf(html) });
 
   // The View's own route, kept as the query after its slug: a change of the address reaches the View, and the View's
   // own `route.set` writes the address over (no new entry: a View's filters are not screens).
@@ -231,17 +256,39 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     const s = shownScreen();
     return s.kind === "view" ? { ...(s.params ?? {}) } : {};
   };
-  /** Whether the live address is still this View's (its params aside): what `route.set` may write over. */
-  const onThisView = (): boolean => {
-    const here = untrack(place);
+  // Its settings (`pill-customize`): only on a hub that offers them. `customizing`: the address has the panel open.
+  const customizes = createMemo(() => hasFeature("view_customize"));
+  const customizing = createMemo(() => {
+    const s = shownScreen();
+    return s.kind === "view" && s.customize === true;
+  });
+  const settings = settingsFor(untrack(v).id);
+  /** What is kept for them now, what was changed here and is on its way over it; null where the hub offers none. */
+  const keptSettings = createMemo(() => (customizes() ? settings.values(customOf(v())) : null));
+  /** Whether a place is this View (its params aside). */
+  const isThisView = (p: Place | null): boolean => {
     const view = untrack(v);
-    return here.screen.kind === "view" && here.screen.slug === view.slug && here.project === (view.project ?? null);
+    return p?.screen.kind === "view" && p.screen.slug === view.slug && p.project === (view.project ?? null);
   };
+  /** Whether the live address is still this View's: what `route.set` may write over. */
+  const onThisView = (): boolean => isThisView(untrack(place));
   const routeHeard = new Set<(p: Record<string, string>) => void>();
+  // Opening or closing the panel (its button, Back, Forward) is no move of the View's: its route stays as the View has it
+  // now, written over the entry stepped to, whatever that one kept. A press that opens the View at a route of its own (a
+  // link to it) is a move like any other, the panel closed by it.
+  let panelWas = untrack(customizing);
+  let routeWas = untrack(routeNow);
   createEffect(
-    () => JSON.stringify(routeNow()),
+    () => JSON.stringify([routeNow(), customizing()]),
     () => {
-      const p = routeNow();
+      const [p, panel] = [untrack(routeNow), untrack(customizing)];
+      const same = JSON.stringify(p) === JSON.stringify(routeWas);
+      if (panel !== panelWas) {
+        panelWas = panel;
+        if (!same && onThisView() && !pressedSinceStep()) return replacePlace(viewPlace(untrack(v), routeWas, panel));
+      }
+      if (same) return;
+      routeWas = p;
       for (const fn of [...routeHeard]) fn(p);
     },
   );
@@ -311,7 +358,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         // Only over this View's own address: a View still drawn while a move away waits on its thread (`useShown`), or
         // one already gone, never writes over the move under way.
         if (gone || !onThisView()) return;
-        replacePlace(viewPlace(v(), p));
+        replacePlace(viewPlace(v(), p, untrack(customizing)));
       },
       subscribe: (emit) => {
         routeHeard.add(emit);
@@ -416,6 +463,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     if (gone || began !== boot || !canvas || mount) return;
     const at = untrack(v);
     mounted = ready ? ready.version : view.version;
+    mountedHtml = html;
+    if (mounted === at.version) readLive(html);
     mountedLayout = at.layout;
     readied = false;
     mount = mountPage(
@@ -432,6 +481,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         memberStore: member,
         pageAuth: untrack(preview) === null && the().hasFeature("sidebar_page_auth"),
         pageId: view.id,
+        settings: untrack(keptSettings),
         readyMs: VIEW_READY_MS,
         onReady: () => {
           if (gone) return;
@@ -526,6 +576,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       return void start(next);
     }
     mounted = next.version;
+    mountedHtml = next.html;
     readied = false;
     // The menu, confirm or select the document before this one asked for goes with it.
     overlays.closeAsks();
@@ -568,6 +619,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     bundleOf(view).then(
       (html) => {
         if (gone || !mount || untrack(v).version !== version) return;
+        // Its settings are the ones a change is held to now, whether it is shown yet or waits.
+        readLive(html);
         // An earlier version was opened while this one was read: the live one never loads in its frame, under its bar.
         if (untrack(preview) !== null) return;
         // Shown already, by another read of the same version (its measure changed while this one was read): neither
@@ -588,6 +641,21 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   createEffect(() => `${v().version}|${v().layout}`, follow);
   // Dark and Light, the frame and the pointer: pushed in, never by reloading.
   createEffect(themeNow, (t) => mount?.theme(t));
+  // The View's settings: told to the page where it stands, or (one that hears none) put in as its frame is loaded again,
+  // where it was scrolled to. With something unsaved typed in it that waits for the press a new version waits for.
+  createEffect(
+    () => JSON.stringify(keptSettings()),
+    (text) => {
+      if (!mount?.alive) return;
+      const same = { html: mountedHtml, version: mounted };
+      if (mount.customize(JSON.parse(text) as Kept | null)) {
+        // Put back as the frame has them (refused, or by the member) before the press they waited for: nothing waits.
+        return void setFresh((waits) => (waits?.version === same.version && waits.html === same.html && untrack(v).layout === mountedLayout ? null : waits));
+      }
+      if (mount.dirty) setFresh((waits) => waits ?? same);
+      else show(same);
+    },
+  );
   // The app's language: the kit's own words and the page's `lang` go in as a frame is mounted, so a View open as it
   // changes is mounted again. One with something unsaved typed in it, or an earlier version looked at, keeps its frame
   // until it is next opened.
@@ -710,6 +778,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       mount.pick(true);
     } else discussBrief(editViewBrief(v(), projectName(), null));
   };
+  /** What no setting does: described to an agent, in a new discussion. */
+  const describeChange = () => discussBrief(editViewBrief(v(), projectName(), null));
   const stopPicking = (brief: boolean) => {
     setPicking(false);
     mount?.pick(false);
@@ -772,10 +842,86 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     toast(stockUpdateToast(to, done));
   };
 
+  // Customize: for the live version alone, and one this app can draw. The bar has it; on a phone whose bar has Refresh there
+  // is no room beside the name, and it is first in the menu. Where neither has it, Edit with agent stands as it did.
+  const customizable = () => customizes() && preview() === null && state() !== "newer";
+  const refreshes = () => refreshable(v()).length > 0 && preview() === null;
+  const panel = createMemo(() => customizable() && customizing());
+  const customizeInBar = () => customizable() && !(phone() && refreshes());
+  const openPanel = () => go(viewPlace(v(), routeNow(), true));
+  // Its `×`, the bar's button and the last step down close it in one, whatever its height: `closing` tells its own guard so.
+  let closing = false;
+  const closePanel = () => {
+    closing = true;
+    try {
+      // Back to the View it was opened over, at whatever route that entry has (the View's own now is written over it), so no
+      // Back is spent on the View twice.
+      const behind = previousPlace();
+      if (isThisView(behind) && !(behind!.screen as { customize?: true }).customize) goBack();
+      else go(viewPlace(v(), routeNow()), { replace: true });
+    } finally {
+      closing = false;
+    }
+  };
+  const [paneW, setPaneW] = createSignal(0, { ownedWrite: true });
+  let paneSize: ResizeObserver | undefined;
+  onCleanup(() => paneSize?.disconnect());
+  const hostW = () => paneW() || windowW();
+  const form = (): "side" | "sheet" => (!phone() && windowW() >= SIDE_FROM ? "side" : "sheet");
+  const beside = () => panel() && form() === "side";
+  const panelW = () => panelWidth(hostW(), wanted());
+  const barWords = () => !phone() && hostW() - (beside() ? panelW() : 0) >= BAR_WORDS_FROM;
+  // The sidebar gives the View its room back while the panel would leave it too little, as for a file Expanded.
+  const folds = createMemo(() => beside() && foldsFor(windowW(), columnTakes(windowW(), sidebarWidth()), wanted()));
+  onCleanup(holdSidebarFocus(folds));
+  createEffect(folds, (on) => (on ? dropSidebarPeek : undefined));
+  // Toasts stand over the View meanwhile: beside the panel and under the View's bar (unified.css `.u-toast-stack`).
+  createEffect(
+    () => (panel() ? (beside() ? panelW() : 0) : null),
+    (w) => {
+      if (w === null) return;
+      const root = document.documentElement;
+      root.dataset.uToastUnderBar = "1";
+      root.style.setProperty("--u-toast-beside", `${w}px`);
+      return () => {
+        delete root.dataset.uToastUnderBar;
+        root.style.removeProperty("--u-toast-beside");
+      };
+    },
+  );
+  const members = useRows("member", () => (panel() ? { kind: "member" } : null));
+  const shared = () => members().filter((x) => x.revoked !== true).length > 1;
+  /** The values of a field in the View's own data, for a setting chosen from them: null when its source is not read. */
+  const readOptions = async (from: NonNullable<Control["from"]>): Promise<string[] | null> => {
+    if ("dataset" in from) {
+      const got = await read<{ data?: unknown }>("sidebar_page.dataset_get", { page: untrack(v).id, name: from.dataset });
+      return valuesIn(rowsIn(got.data), from.field);
+    }
+    if (!untrack(dataSources) || !contracts) return null;
+    const rows: Array<Record<string, unknown>> = [];
+    let cursor: unknown;
+    for (let i = 0; i < OPTION_PAGES; i++) {
+      const got = (await contracts.call(from.slot, "list", { limit: 100, ...(cursor ? { cursor } : {}) }, {})) as { ok?: unknown; data?: { next?: unknown } } | null;
+      if (got?.ok !== true) return rows.length ? valuesIn(rows, from.field) : null;
+      rows.push(...rowsIn(got.data));
+      cursor = got.data?.next;
+      if (!cursor || valuesIn(rows, from.field).length >= 100) break;
+    }
+    return valuesIn(rows, from.field);
+  };
+  // Closed, the focus goes back to what opens it: the bar's button, or the menu that has it.
+  let screen: HTMLDivElement | undefined;
+  createEffect(panel, (on, was) => {
+    if (on || !was) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && at.isConnected && !at.closest(".vwc")) return;
+    requestAnimationFrame(() => (screen?.querySelector<HTMLElement>(".vwc-btn") ?? screen?.querySelector<HTMLElement>(".vw-more"))?.focus({ preventScroll: true }));
+  });
+
   const items = (): MenuLine[] => [
     // Where the bar has no Update of its own. Never both: a tenth row would put Delete under an iPad menu's fold.
     ...(phone() && update() ? [{ value: "update", label: tr("views.screen.updateTo", { version: update()!.to }), icon: "i-up" }] : []),
-    { value: "edit", label: tr("views.screen.editWithAgent"), icon: "i-edit" },
+    ...(!customizable() ? [{ value: "edit", label: tr("views.screen.editWithAgent"), icon: "i-edit" }] : customizeInBar() ? [] : [{ value: "customize", label: tr("views.customize.customize"), icon: "i-edit" }, "-" as const]),
     { value: "history", label: tr("views.history.history"), icon: "i-clock" },
     { value: "about", label: tr("views.about.aboutThisView"), icon: "i-tip" },
     ...(dataSources() && v().contracts.length ? [{ value: "sources", label: tr("views.sources.dataSources"), icon: "i-plug" }] : []),
@@ -789,6 +935,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const onItem = (value: string) => {
     if (value === "update") void updateNow();
     else if (value === "edit") editWithAgent();
+    else if (value === "customize") openPanel();
     else if (value === "history" || value === "about" || value === "rename" || value === "move" || value === "sources" || value === "delete") setSheet(value);
     else if (value === "copy") void copyLink();
     else if (value === "pin") void togglePin();
@@ -802,7 +949,18 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
 
   return (
-    <div class="main vw-host">
+    <div
+      class="main vw-host"
+      data-customize={panel() ? form() : undefined}
+      style={beside() ? { "--vwc-w": `${panelW()}px` } : undefined}
+      ref={(el: HTMLDivElement) => {
+        screen = el;
+        if (typeof ResizeObserver === "undefined") return;
+        paneSize?.disconnect();
+        paneSize = new ResizeObserver(() => setPaneW(el.clientWidth));
+        paneSize.observe(el);
+      }}
+    >
     <Page
       class="vw-screen"
       layout="full"
@@ -833,8 +991,22 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           <Show when={viewsV2() && !phone()}>
             <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />
           </Show>
-          <Show when={refreshable(v()).length && preview() === null}>
+          <Show when={refreshes()}>
             <IconBtn icon="i-loop" label={refreshing() ? tr("viewRows.screen.refreshing") : tr("views.screen.refresh")} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
+          </Show>
+          <Show when={customizeInBar()}>
+            <Btn
+              kind="quiet"
+              icon="i-edit"
+              class={barWords() ? "vwc-btn" : "vwc-btn is-icon"}
+              title={barWords() ? undefined : tr("views.customize.customize")}
+              aria-label={tr("views.customize.customize")}
+              aria-expanded={panel() ? "true" : "false"}
+              aria-controls={panel() ? PANEL_ID : undefined}
+              onClick={() => (panel() ? closePanel() : openPanel())}
+            >
+              {tr("views.customize.customize")}
+            </Btn>
           </Show>
           <Menu label={tr("views.screen.viewActions")} triggerClass="u-ib vw-more" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
         </>
@@ -975,6 +1147,27 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       {/* The sign-in sheet Data sources' Connect and Allow writes open over the View (F3). */}
       <SetupHost />
     </Page>
+    {/* Beside the page, never in it or round it: the View's frame is the same element with the panel open or closed. */}
+    <Show when={panel()}>
+      <CustomizePanel
+        view={v()}
+        block={live() === undefined && state() === "failed" ? null : live()?.block}
+        settings={settings}
+        form={form()}
+        host={hostW()}
+        width={panelW()}
+        onWidth={(next, done) => {
+          setWanted(next);
+          if (done) saveWidth(device(), next);
+        }}
+        read={readOptions}
+        shared={shared()}
+        onDescribe={describeChange}
+        onVersions={() => setSheet("history")}
+        closing={() => closing}
+        onClose={closePanel}
+      />
+    </Show>
     </div>
   );
 }

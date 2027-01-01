@@ -245,6 +245,7 @@ test("N3: what a finger takes the fill handle by leaves every badge and list but
   assert.match(css, /\n\.dlv-fill-area\{display:none\}/);
   assert.doesNotMatch(css, /\.dlv-fill-handle::(?:after|before)/);
   assert.match(source("deliverables/office/SpreadsheetEditor.tsx"), /class="dlv-fill-area" hidden aria-hidden="true" data-no-swipe-back/, "a drag on it is never the swipe back's (kit/pullAway.ts)");
+  assert.match(source("deliverables/office/SpreadsheetEditor.tsx"), /<Show when=\{tooled\(\)\}>\s*<div class="dlv-fill-area"/, "kept through an edit's save: each time it came or went, every cell was styled and laid out again");
 });
 
 test("the panes' lines are measured again on a display of another density, each change asked for anew, until the grid goes", async () => {

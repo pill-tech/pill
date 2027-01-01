@@ -1643,7 +1643,8 @@ const UPDATER = (state = {}) => `(() => {
     version: 1,
     getState: () => Promise.resolve({ ...u.state }),
     checkNow: (r) => asked('check', () => (quiet() ? {} : u.offline ? { phase: 'error', version: null, error_code: 'offline' } : u.found ? { ...offered(), channel: r?.channel ?? u.state.channel } : { phase: 'idle', version: null, error_code: null }), { ...r }),
-    download: () => asked('download', () => ({ phase: 'downloading', bytes_done: 0, error_code: null })),
+    download: (r) => asked('download', () => ({ phase: 'downloading', bytes_done: 0, error_code: null }), r?.autoRestart ? { autoRestart: true } : undefined),
+    cancelRestart: () => asked('cancelRestart', () => ({ restart_at: null })),
     cancel: () => asked('cancel', () => ({ phase: 'available', bytes_done: null })),
     restartToUpdate: () => asked('restart', () => ({ phase: 'restarting', bytes_done: null })),
     setChannel: (channel) => asked('channel', () => ({ channel })),
@@ -1729,11 +1730,12 @@ test("The desktop app updates itself from Updates: found, downloaded with its by
     await move(app, { phase: "ready", bytes_done: null });
     await app.until(`${ownPhase} === 'ready'`);
     assert.equal(await app.run(ownName), "0.3.0 ready");
-    assert.deepEqual(await app.run(names(OWN)), ["On quit", "Interrupts"]);
+    assert.deepEqual(await app.run(names(OWN)), ["Status", "On quit", "Interrupts"]);
+    assert.equal(await app.run(value(OWN, "Status")), "Pending restart");
     assert.equal(await app.run(value(OWN, "On quit")), "Installs automatically");
     assert.match(await app.run(value(OWN, "Interrupts")), /^\d+ running threads?$/);
     assert.deepEqual(await app.run(buttons(OWN)), ["Restart to update"]);
-    // The release's own toast, up over Home before this page opened, has left by now; none comes in its place.
+    // Over the page that says it, no toast.
     await app.until(`!(${TOAST})`, 5_000);
     await sleep(500);
     assert.equal(await app.run(`!!(${TOAST})`), false, "its toast over the page that says it");
@@ -1746,6 +1748,7 @@ test("The desktop app updates itself from Updates: found, downloaded with its by
     await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`);
     assert.match(await app.run(`${CONFIRM}.textContent`), /Pill reopens on 0\.3\.0\..*Running threads/);
     assert.deepEqual((await asked(app)).map(([n]) => n), ["download", "cancel", "download"], "restarted before it was agreed to");
+    assert.deepEqual((await asked(app)).filter(([n]) => n === "download").map(([, a]) => a), [{ autoRestart: true }, { autoRestart: true }], "asked for by a person: it restarts by itself");
 
     step("refused while the last update has not proved itself: said, and as ready as before");
     await app.run(`(__updater.refuse = 'settling', true)`);
@@ -1906,7 +1909,10 @@ test("A hub the desktop app updates: its machines update without it, a browser o
   }
 });
 
-test("The desktop app's toasts: a staged update leaves by itself and is not put up again once seen; one that failed is said where Updates is not open", async (t) => {
+/** Settings' list beside a page: the row Updates ends in its count, in no fault's colour, and says `words` to a screen reader. */
+const listed = (app, words) => app.until(`(() => { const r = [...document.querySelectorAll('.us-side-row')].find((x) => x.querySelector('.us-side-t')?.textContent === 'Updates'); return r?.getAttribute('aria-label') === ${J(`Updates, ${words}`)} && r.querySelector('.us-side-n')?.textContent === '1' && 'calm' in r.dataset; })()`, 10_000);
+
+test("The desktop app's toasts: a staged update stays until it is put off, and Settings then says it; one that failed is said where Updates is not open", async (t) => {
   const app = await openApp({ signal: t.signal });
   try {
     step("a swap that failed, as Pill opens again: said, and seen once Updates is open");
@@ -1933,24 +1939,27 @@ test("The desktop app's toasts: a staged update leaves by itself and is not put 
     await sleep(500);
     await noToast(app, "is available");
 
-    step("ready while Updates is open: not put up as it is left, but a newer one is");
+    step("ready while Updates is open: said there alone, and over Home once it is left");
     await updates(app);
     await move(app, { phase: "ready", error_code: null });
     await app.until(`${ownPhase} === 'ready'`);
+    await noToast(app, "0.3.0 ready");
     await close(app);
+    await toastUp(app, "0.3.0 ready");
+    await toastUp(app, "Pending restart");
+
+    step("it stays past any toast's time, until it is put off; then Settings alone says it, until a newer one is ready");
+    await sleep(8_500);
+    await toastUp(app, "0.3.0 ready", 100);
+    await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => /0\\.3\\.0 ready/.test(c.textContent)).querySelector('.u-toast-x').click()`);
+    await app.until(`![...document.querySelectorAll('.u-toast-card')].some((c) => /0\\.3\\.0 ready/.test(c.textContent))`, 5_000);
+    await app.run(`(location.hash = '#/settings', true)`);
+    await listed(app, "0.3.0 · Pending restart");
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     await sleep(800);
     await noToast(app, "0.3.0 ready");
     await move(app, { version: "0.3.1" });
     await toastUp(app, "0.3.1 ready");
-
-    step("it leaves by itself, as any toast with an action, and stays away");
-    await app.until(`![...document.querySelectorAll('.u-toast-card')].some((c) => /0\\.3\\.1 ready/.test(c.textContent))`, 12_000);
-    await app.run(`(location.hash = '#/settings/general', true)`);
-    await sleep(500);
-    await close(app).catch(() => {});
-    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
-    await sleep(800);
-    await noToast(app, "0.3.1 ready");
   } finally {
     await app.close();
   }
@@ -1971,6 +1980,7 @@ test("Auto-update downloads the desktop app's update by itself: only while it is
     await app.until(`__updater.state.phase === 'downloading'`, 15_000);
     await move(app, { bytes_done: 5_000_000 });
     assert.equal(await downloads(), 1);
+    assert.deepEqual((await asked(app)).find(([n]) => n === "download"), ["download"], "had ahead: whether it restarts is the hub's to say");
 
     step("stopped: not begun again, nor after the next look finds it still there");
     await updates(app);
@@ -2165,6 +2175,271 @@ test("With no thread running, the desktop app's toast restarts at once", async (
     await pressToast(app, "0.3.0 ready", "Restart");
     await app.until(`__updater.state.phase === 'restarting'`, 5_000);
     assert.deepEqual((await asked(app)).map(([n]) => n), ["restart"]);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The section of the desktop app's update, on any other screen of its hub. */
+const THEIRS = `${UPD}?.querySelector('section[data-desktop-remote]')`;
+const theirsPhase = `${THEIRS}?.dataset.desktopRemote`;
+
+test("On any other screen of its hub, the desktop app's update waits for a restart in every place that says updates, and its owner restarts it from there", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const of = (desktopUpdate, more = {}) => app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0, ${desktopUpdate ? `desktopUpdate: ${J(desktopUpdate)}, ` : ""}...${J(more)} })`);
+  try {
+    step("a hub that says nothing of it: available, and updated in the desktop app");
+    await of(null);
+    await toastUp(app, "0.3.0 is available");
+    await updates(app);
+    await app.until(`!!${UPD}.querySelector('section[data-from-desktop]')`, 10_000);
+    assert.equal(await app.run(`!!${THEIRS}`), false);
+    await close(app);
+
+    step("it downloads: no more available, and how far it is");
+    await of({ phase: "downloading", downloaded_bytes: 206_000_000 });
+    await app.until(`![...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].some((c) => /is available/.test(c.textContent))`, 5_000);
+    await updates(app);
+    await app.until(`${theirsPhase} === 'downloading'`);
+    assert.equal(await app.run(`${THEIRS}.querySelector('.us-sec-h h2').textContent`), "Update to 0.3.0");
+    assert.deepEqual(await app.run(`[${THEIRS}.querySelector('[data-bytes]').textContent, ${THEIRS}.querySelector('[data-pct]').textContent]`), ["206 MB / 490 MB", "42%"]);
+    assert.equal(await app.run(`!!${UPD}.querySelector('section[data-from-desktop]')`), false, "said twice");
+    assert.deepEqual(await app.run(buttons(THEIRS)), []);
+
+    step("ready: the page says so, with its notes folded and one main action");
+    await of({});
+    await app.until(`${theirsPhase} === 'ready'`);
+    assert.equal(await app.run(`${THEIRS}.querySelector('.us-sec-h h2').textContent`), "0.3.0 ready");
+    assert.deepEqual(await app.run(names(THEIRS)), ["Status", "On desktop quit", "Interrupts"]);
+    assert.deepEqual([await app.run(value(THEIRS, "Status")), await app.run(value(THEIRS, "On desktop quit"))], ["Pending restart", "Installs automatically"]);
+    assert.deepEqual(await app.run(buttons(THEIRS)), ["Restart to update"]);
+    assert.equal(await app.run(`${THEIRS}.querySelector('details[data-notes]').open`), false);
+    assert.match(await app.run(`${THEIRS}.querySelector('details[data-notes]').textContent`), /Faster switching/);
+    await noToast(app, "0.3.0 ready");
+    await noDot(app, UPD);
+
+    step("Settings' list counts it, Places and Health say it, and nothing is said to be wrong");
+    await app.run(`(location.hash = '#/settings', true)`);
+    await listed(app, "0.3.0 · Pending restart");
+    for (const [at, row] of [["places", "the hub's row in the list"], ["places/hub", "Updates on the hub's own page"]]) {
+      await app.run(`(location.hash = '#/settings/${at}', true)`);
+      await app.until(`location.hash === '#/settings/${at}' && [...document.querySelectorAll('.us-page .us-row')].some((r) => /0\\.3\\.0 · Pending restart/.test(r.textContent))`, 10_000).catch((e) => assert.fail(`${row}: ${e.message}`));
+    }
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    assert.deepEqual(await app.run(`(() => { const m = document.querySelector('.sft .hm'); return [m.classList.contains('bad'), m.classList.contains('sync') || /offline/.test(m.title)]; })()`).then(([, said]) => said), true);
+    await app.run(`document.querySelector('.sft .hm').click()`);
+    const row = `document.querySelector('.hp [data-desktop-update]')`;
+    await app.until(`!!${row}`);
+    assert.deepEqual(await app.run(`[${row}.querySelector('.n').textContent, ${row}.querySelector('.v').textContent, ${row}.classList.contains('bad'), ${row}.querySelector('button').textContent.trim()]`), ["Pill", "0.3.0 · Pending restart", false, "Restart"]);
+
+    step("Restart there, threads running: Updates asks first, with what stops");
+    await app.run(`${row}.querySelector('button').click()`);
+    await app.until(`location.hash === '#/settings/updates' && ${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`, 15_000);
+    assert.match(await app.run(`${CONFIRM}.textContent`), /Desktop app reopens on 0\.3\.0\..*Running threads/);
+    assert.deepEqual(await sent(app), [], "asked before it was agreed to");
+    await app.run(click(CONFIRM, "Cancel"));
+    await app.until(`!${CONFIRM}`);
+
+    step("its toast over Home stays, and restarts it the same way; put off, only the lists say it");
+    await close(app);
+    await toastUp(app, "0.3.0 ready");
+    await toastUp(app, "Pending restart");
+    await noToast(app, "is available");
+    await pressToast(app, "0.3.0 ready", "Restart");
+    await app.until(`location.hash === '#/settings/updates' && !!${CONFIRM}`, 15_000);
+    await app.run(click(CONFIRM, "Restart"));
+    await app.until(`${theirsPhase} === 'restarting' && !${CONFIRM}`, 15_000);
+    assert.deepEqual(await sent(app), [{ name: "fleet.desktop_restart", args: {} }]);
+    assert.deepEqual(await app.run(buttons(THEIRS)), []);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The window the countdown to a restart is said in, and the toast in its place. */
+const COUNTDOWN = `document.querySelector('.u-sheet.dcd')`;
+const counts = `/^(Desktop app restarts in|Restarting)/.test(${COUNTDOWN}?.querySelector('#dcd-in')?.textContent ?? '')`;
+const seconds = `Number(${COUNTDOWN}?.querySelector('[data-seconds]')?.textContent.replace('s', ''))`;
+
+test("The owner updates the desktop app from another screen: asked first while threads run, then a countdown that is called off or cut short", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const of = (desktopUpdate, more = {}) => app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0, desktopUpdate: ${J(desktopUpdate)}, ...${J(more)} })`);
+  try {
+    step("available: Update, where it goes, and that it restarts");
+    await of({ phase: "available" });
+    await updates(app);
+    await app.until(`${theirsPhase} === 'available'`, 10_000);
+    assert.equal(await app.run(`${THEIRS}.querySelector('.us-sec-h h2').textContent`), "0.3.0 available");
+    assert.deepEqual(await app.run(names(THEIRS)), ["Installs on", "Size", "Restart", "Interrupts"]);
+    assert.deepEqual([await app.run(value(THEIRS, "Installs on")), await app.run(value(THEIRS, "Restart"))], ["Desktop app", "30s after download"]);
+    assert.deepEqual(await app.run(buttons(THEIRS)), ["Update"]);
+    assert.equal(await app.run(`!!${UPD}.querySelector('section[data-from-desktop]')`), false, "said twice");
+
+    step("threads run: asked first, with what stops");
+    await app.run(click(THEIRS, "Update"));
+    await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Update to 0.3.0?'`, 10_000);
+    assert.match(await app.run(`${CONFIRM}.textContent`), /Desktop app restarts 30s after download\..*Running threads/);
+    assert.deepEqual(await sent(app), []);
+    await app.run(click(CONFIRM, "Update"));
+
+    step("ready: a window counts down, its seconds going, and the pending toast stays away");
+    await app.until(`${counts} && ${seconds} > 20`, 15_000);
+    assert.deepEqual(await sent(app), [{ name: "fleet.desktop_update", args: {} }]);
+    assert.equal(await app.run(`${COUNTDOWN}.querySelector('h2').textContent`), "Restarting to install 0.3.0");
+    assert.match(await app.run(`${COUNTDOWN}.querySelector('[data-interrupts]').textContent`), /^\d+ running threads?$/);
+    assert.deepEqual(await app.run(buttons(COUNTDOWN)), ["Cancel", "Restart now"]);
+    assert.equal(await app.run(`${COUNTDOWN}.querySelector('.dcd-r > span').textContent`), "Desktop app restarts in", "read as this browser's own");
+    const [no, yes] = await app.run(`[...${COUNTDOWN}.querySelectorAll('.u-sheet-f > .u-btn')].map((b) => Math.round(b.getBoundingClientRect().width))`);
+    assert.equal(no, yes, "one width each");
+    assert.equal(await app.run(`${COUNTDOWN}.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON'`), true, "a key meant for the page would press a button");
+    const first = await app.run(seconds);
+    await app.until(`${seconds} < ${first}`, 5_000);
+    await noToast(app, "0.3.0 ready");
+
+    step("put away, it still comes: a toast says so, with its Cancel");
+    await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await toastUp(app, "Restarting to install 0.3.0");
+    await toastUp(app, "Desktop app restarts in ");
+    assert.equal(await app.run(`!!${COUNTDOWN}?.checkVisibility()`), false);
+    assert.equal((await sent(app)).length, 1, "put away is not called off");
+
+    step("its toast put away too, Updates still has a Cancel, in the place of Restart to update");
+    await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => /Restarting to install/.test(c.textContent)).querySelector('.u-toast-x').click()`);
+    await noToast(app, "Restarting to install");
+    assert.match(await app.run(value(THEIRS, "Status")), /^Restarting in \d+s$/);
+    assert.deepEqual(await app.run(buttons(THEIRS)), ["Cancel"]);
+
+    step("called off: it waits for a restart again, without a toast to say so here; a second click of the same press restarts nothing");
+    await app.run(`new Promise((done) => {
+      const at = performance.now();
+      ${button(THEIRS, "Cancel")}.click();
+      const again = () => {
+        const restart = ${button(THEIRS, "Restart to update")};
+        if (restart) restart.click();
+        if (restart || performance.now() - at > 500) return done(!!restart);
+        requestAnimationFrame(again);
+      };
+      again();
+    })`);
+    await app.until(`!!${button(THEIRS, "Restart to update")}`, 10_000);
+    assert.equal(await app.run(`!!${CONFIRM}`), false);
+    await app.until(`${value(THEIRS, "Status")} === 'Pending restart'`, 10_000);
+    assert.deepEqual((await sent(app)).map((c) => c.name), ["fleet.desktop_update", "fleet.desktop_cancel_restart"]);
+    await noToast(app, "Restarting to install");
+    await close(app);
+    await sleep(600);
+    await noToast(app, "0.3.0 ready");
+
+    step("Restart now goes at once, with no second question");
+    await of({ restart_at: Date.now() + 30_000, updated_at_ms: Date.now() });
+    await app.until(counts, 10_000);
+    await app.run(click(COUNTDOWN, "Restart now"));
+    for (let i = 0; i < 50 && !(await sent(app)).length; i++) await sleep(100);
+    assert.deepEqual(await sent(app), [{ name: "fleet.desktop_restart", args: {} }]);
+    await app.until(`!${COUNTDOWN}?.checkVisibility()`, 10_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("In the desktop app its own countdown is its shell's to call off, and one begun while the person types waits in a toast", async (t) => {
+  const app = await openApp({ bare: true, signal: t.signal });
+  try {
+    await app.run(`__pill.fleet.fixture({ state: "none" })`);
+    await withShell(app, { phase: "ready", version: "0.3.0", bytes_total: 490_000_000 });
+    await toastUp(app, "0.3.0 ready", 15_000);
+
+    step("typing: no window over the words");
+    await app.run(`(() => { const i = Object.assign(document.createElement('input'), { id: 'typed', type: 'text' }); document.body.append(i); i.focus(); return true; })()`);
+    await move(app, { restart_at: Date.now() + 30_000 });
+    await toastUp(app, "Restarting to install 0.3.0");
+    await noToast(app, "0.3.0 ready");
+    await sleep(1_500);
+    assert.equal(await app.run(`!!${COUNTDOWN}?.checkVisibility()`), false);
+    assert.equal(await app.run(`document.activeElement.id`), "typed");
+
+    step("done typing: the window, with nothing to interrupt left out");
+    await app.run(`(document.querySelector('#typed').remove(), true)`);
+    await app.until(counts, 10_000);
+    await noToast(app, "Restarting to install");
+    assert.equal(await app.run(`!!${COUNTDOWN}.querySelector('[data-interrupts]')`), false);
+    await app.run(click(COUNTDOWN, "Cancel"));
+    await app.until(`__updater.state.restart_at === null && !${COUNTDOWN}?.checkVisibility()`, 10_000);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["cancelRestart"]);
+    await sleep(600);
+    await noToast(app, "0.3.0 ready");
+
+    step("asked for again: Restart now is the shell's too");
+    await move(app, { restart_at: Date.now() + 30_000 });
+    await app.until(counts, 10_000);
+    assert.equal(await app.run(`${COUNTDOWN}.querySelector('.dcd-r > span').textContent`), "Restarting in", "here it is this app");
+    await app.run(click(COUNTDOWN, "Restart now"));
+    await app.until(`__updater.state.phase === 'restarting' && !${COUNTDOWN}?.checkVisibility()`, 10_000);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["cancelRestart", "restart"]);
+
+    step("counting down over Updates: its button there is Cancel");
+    await move(app, { phase: "available", restart_at: null });
+    await updates(app);
+    await move(app, { phase: "ready", restart_at: Date.now() + 30_000 });
+    await app.until(`!!${button(OWN, "Cancel")}`, 10_000);
+    assert.equal(await app.run(`!!${button(OWN, "Restart to update")}`), false);
+    await app.run(click(OWN, "Cancel"));
+    await app.until(`__updater.state.restart_at === null && !!${button(OWN, "Restart to update")}`, 10_000);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["cancelRestart", "restart", "cancelRestart"]);
+    await close(app);
+
+    step("connected to another computer's hub, this app still says that it restarts, and that nothing there stops for it");
+    await move(app, { phase: "available", restart_at: null });
+    await connected(app);
+    await move(app, { phase: "ready", restart_at: Date.now() + 30_000 });
+    await app.until(counts, 10_000);
+    assert.equal(await app.run(`!!${COUNTDOWN}.querySelector('[data-interrupts]')`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+test("The desktop app's update that cannot be restarted into from here says why, and offers no restart that would be refused", async (t) => {
+  const app = await openApp({ bare: true, signal: t.signal });
+  const of = (desktopUpdate, more = {}) => app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0, desktopUpdate: ${J(desktopUpdate)}, ...${J(more)} })`);
+  try {
+    step("this version still settling: the toast says so and leads to Updates, once");
+    await of({ can_restart: false, unproven: true });
+    await toastUp(app, "Settling after last update");
+    await pressToast(app, "0.3.0 ready", "View update");
+    await app.until(`location.hash === '#/settings/updates' && ${theirsPhase} === 'ready'`, 15_000);
+    assert.equal(await app.run(value(THEIRS, "Restart")), "Settling after last update");
+    assert.equal(await app.run(`${button(THEIRS, "Restart to update")}.disabled`), true);
+    await close(app);
+    await sleep(600);
+    await noToast(app, "0.3.0 ready");
+
+    step("settled: it is said again, and restarts at once with no thread running");
+    await of({});
+    await toastUp(app, "0.3.0 ready");
+    await pressToast(app, "0.3.0 ready", "Restart");
+    for (let i = 0; i < 50 && !(await sent(app)).length; i++) await sleep(100);
+    assert.deepEqual(await sent(app), [{ name: "fleet.desktop_restart", args: {} }]);
+
+    step("refused: why, in the app's own words, and Updates opens");
+    await of({}, { refuse: "Not restarted: this version is still settling after the last update" });
+    await toastUp(app, "0.3.0 ready");
+    await pressToast(app, "0.3.0 ready", "Restart");
+    await toastUp(app, "Last update still finishing");
+    await app.until(`location.hash === '#/settings/updates'`);
+
+    step("installed by a package manager: no button, and why");
+    await of({ can_restart: false, install_mode: "package_manager" });
+    await app.until(`${value(THEIRS, "Restart")} === 'Package manager'`);
+    assert.deepEqual(await app.run(buttons(THEIRS)), []);
+    assert.deepEqual(await app.run(names(THEIRS)), ["Status", "Restart"]);
+
+    step("it did not go: why, and where a build is had by hand");
+    await of({ phase: "error", can_restart: false, fault: "verify_failed" });
+    await app.until(`${theirsPhase} === 'error'`);
+    assert.equal(await app.run(value(THEIRS, "Reason")), "Failed verification");
+    assert.equal(await app.run(`${THEIRS}.querySelector('a').href`), "https://pill.dev/download");
   } finally {
     await app.close();
   }

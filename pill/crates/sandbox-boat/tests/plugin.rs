@@ -2986,6 +2986,30 @@ fn a_refusal_after_a_lost_answer_never_says_nothing_was_made() {
     }
 }
 
+/// A size the plan does not have, or too small for the warm base, is
+/// `size_refused`, asked once: the hub tries the next provider and counts
+/// nothing against boat.dev. With no size asked it keeps what it says, and
+/// after a lost answer it never says nothing was made.
+#[test]
+fn a_size_boat_dev_will_not_give_is_size_refused() {
+    const PLAN: &str = r#"{"error":{"code":"machine_class_plan_required","message":"xlarge needs a larger plan"}}"#;
+    const SMALL: &str = r#"{"error":{"code":"type_too_small","message":"its data would not fit"}}"#;
+    let run = |more: &[&str], answers: &[(u16, &'static str)]| {
+        let mock = Mock::start();
+        mock.state.lock().unwrap().raw_posts = answers.iter().map(|(status, body)| ("/sandboxes", *status, *body)).collect();
+        let args = [&["create", "--thread", "thr_z", "--ttl", "4500", "--job", "job_z"], more].concat();
+        let out = mock.run_with(&args, None, &[("PILL_SANDBOX_BOAT_POLL_MS", "50")]);
+        assert_eq!(out.code, 1, "{more:?}: {}", out.stdout);
+        assert_eq!((asked(&mock).posts, mock.state.lock().unwrap().made), (answers.len(), 0), "{more:?}");
+        out.json["error"]["code"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(run(&["--image", "default", "--size", "xlarge"], &[(403, PLAN)]), "size_refused");
+    assert_eq!(run(&["--image", "xlarge"], &[(403, PLAN)]), "size_refused");
+    assert_eq!(run(&["--image", "default", "--from", "pill-base", "--size", "default"], &[(400, SMALL)]), "size_refused");
+    assert_eq!(run(&["--image", "default", "--from", "pill-base"], &[(403, PLAN)]), "unauthorized");
+    assert_eq!(run(&["--image", "default", "--size", "xlarge"], &[(503, BUSY), (403, PLAN)]), "create_failed");
+}
+
 /// A `503` that says only that boat.dev is busy (its `service_unavailable`,
 /// or one with no code) is asked again twice under the one key, then said
 /// `overloaded`, so the hub asks later. One that names its capacity, last,

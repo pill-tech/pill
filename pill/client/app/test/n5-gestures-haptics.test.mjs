@@ -571,7 +571,7 @@ test("swipe back: a strip marked data-scroll-x keeps the touch only scrolled awa
   assert.equal(SB.mayStart(10, rtlStrip, doc, { getComputedStyle: () => ({ overflowX: "auto" }) }, true), false);
   assert.match(source("shell/swipeBack.ts"), /const KEEPS_TOUCH = `\$\{FIELDS\}, \[role="slider"\], \[data-sw="open"\], \[data-no-swipe-back\]`;/);
   // The shell's wiring: IM-3's Back and lock, and where Back goes (#45371): the list peeked only when it is Back's.
-  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
+  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), browserBack: browserSwipesBack\(platform\.kind, navigator\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
 });
 
 test("swipe back's styles: the pane on the GPU, the phone's list peeking with a parallax under a scrim, right to left by the attribute, still under less motion", () => {

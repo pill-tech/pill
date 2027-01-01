@@ -7,6 +7,7 @@
 //   A full Chrome has a Back of its own on that swipe, which loads the page before this one; `chrome-headless-shell`
 //   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`):
 //   `npm run test:full-chrome` runs this file in one;
+// - the same Back of Chrome's begun past the edge, or over a sheet: held too (`browserBack`), and a list still scrolls;
 // - a tablet, whose sidebar is on screen already: the edge's mark alone, no pane moved, and Back as it is let go.
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)
@@ -145,6 +146,54 @@ test("gate item 3: the phone's Home Inbox, Settings list and project's list, ope
       await sleep(600);
       const after = await app.run(`({ hash: location.hash, mark: !!document.querySelector('.u-swb:not([data-out])'), swb: document.querySelector('.app.r27')?.dataset.swbActive ?? null, same: window.__same === true })`);
       assert.deepEqual(after, { hash, mark: false, swb: null, same: true }, `${name}: an edge swipe stays`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("on a phone's root a full Chrome's own Back is held past the edge and over a sheet too, and a list still scrolls under the finger", { skip }, async (ctx) => {
+  // Short, so the Settings list has more than a screen of rows.
+  const { app, touch, swipe, go } = await phoneApp(ctx, { height: 600 });
+  try {
+    const project = app.world.projects[0];
+    const stays = async (name, x, y) => {
+      const hash = await app.run(`(window.__same = true, location.hash)`);
+      await swipe(x, y, 200);
+      await sleep(600);
+      assert.deepEqual(await app.run(`({ hash: location.hash, same: window.__same === true, mark: !!document.querySelector('.u-swb') })`), { hash, same: true, mark: false }, `${name} from ${x}px: the page is still this one`);
+    };
+    // Each is a root whose own scroller keeps its overscroll to itself: the ones Chrome goes back on.
+    for (const [name, place, ready] of [
+      ["the Settings list", { project: null, screen: { kind: "settings-page" } }, `!!document.querySelector('.us-root')`],
+      ["the project's list", { project, screen: { kind: "none" } }, `!!document.querySelector('.app.r27.side > .col')`],
+    ]) {
+      await go(place, ready);
+      for (const x of [60, 150]) await stays(name, x, 300);
+    }
+
+    // A finger up the list, well aslant (more across than up): the list scrolls, as it does with nothing held.
+    await go({ project: null, screen: { kind: "settings-page" } }, `!!document.querySelector('.us-root')`);
+    const TOP = `Math.max(0, ...[...document.querySelectorAll('.app.r27 *')].map((e) => e.scrollTop))`;
+    assert.equal(await app.run(TOP), 0, "the list at its top");
+    await touch("touchStart", 100, 450);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", 100 + 20 * i, 450 - 15 * i);
+      await sleep(16);
+    }
+    await touch("touchEnd");
+    await app.until(`${TOP} > 40`, 3_000);
+
+    await go({ project: null, screen: { kind: "needs" } }, `!!document.querySelector('.main.mbi h1')`);
+    await app.run(`(document.querySelector('.u-dock-b[data-tab=more]').click(), true)`);
+    const SHEET = `[...document.querySelectorAll('[role="dialog"]')].find((e) => e.checkVisibility())`;
+    await app.until(`!!(${SHEET})`, 5_000);
+    // Past its slide up.
+    await sleep(900);
+    const y = await app.run(`(() => { const r = (${SHEET}).getBoundingClientRect(); return Math.round(r.top + r.height / 2); })()`);
+    for (const x of [6, 60, 150]) {
+      await stays("the More sheet", x, y);
+      assert.ok(await app.run(`!!(${SHEET})`), `from ${x}px: the sheet is still open`);
     }
   } finally {
     await app.close();

@@ -394,7 +394,6 @@ test("an open blocking ask: Escape keeps it; Dismiss ask withdraws it with its n
     const other = raise(app.hub, thread, "Pick the release day (ordinary)", false);
     assert.equal(askRow(app.hub, blocking).blocking, true);
     const before = threadRow(app.hub, thread);
-    const wokenBefore = wakes(app.hub, thread).length;
 
     step("Needs you lists both");
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
@@ -481,21 +480,24 @@ test("an open blocking ask: Escape keeps it; Dismiss ask withdraws it with its n
     const foot = await untilFoot(app, view(other));
     assert.ok(inFoot(foot), `the toast at the ask's foot, its head clear: ${J(foot)}`);
     await askToDismiss(app, view(other), click, { byKey: true });
-    // Counted before the answer below, which tells the same thread of itself.
-    const woken = await waitFor("its thread woken with the note", () => {
-      const now = wakes(app.hub, thread);
-      return now.length > wokenBefore ? now : null;
-    });
-    assert.equal(woken.length, wokenBefore + 1, `told once: ${J(woken).slice(0, 600)}`);
     const answered = cmd(app.hub, "ask.answer", { ask: other, part: "day", value: { kind: "chosen", options: ["mon"] } });
     assert.ok(answered.ok !== false, J(answered).slice(0, 400));
     await click(app, await app.run(centre(`${DIALOG}.querySelector('.akd-go')`)));
     await app.until(`!${dialogOpen} && document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-t')?.textContent.trim() === 'This was already answered.'`, 15_000);
     assert.equal(askRow(app.hub, other).state, "answered");
 
-    step("with a note, its thread is told the note");
+    step("with a note, its thread is told the note and woken");
+    // The dismissal's own wakes, by its command: the other ask's answer above wakes the thread too, in a message of its
+    // own, as the member's direct word is never joined to a note that carries none.
+    const woken = await waitFor("its thread woken with the note", () => {
+      const by = hubEvents(app.hub).find((e) => e.kind === "ask.withdrawn" && e.row?.id === blocking)?.cause?.id;
+      const now = by ? wakes(app.hub, thread).filter((e) => e.cause?.id === by) : [];
+      return now.length ? now : null;
+    });
+    assert.equal(woken.length, 1, `told once: ${J(woken).slice(0, 600)}`);
     // Told as a message queued for its next turn: read while it still waits there (a turn may take it at once).
-    const told = (threadRow(app.hub, thread).queued ?? []).find((m) => (m.text ?? "").includes("We ship whenever the venue is ready."));
+    const [told, ...again] = (threadRow(app.hub, thread).queued ?? []).filter((m) => (m.text ?? "").includes("We ship whenever the venue is ready."));
+    assert.deepEqual(again, [], "the note in one message alone");
     if (told) {
       assert.ok(told.text.includes("Pick the release day (blocking)") && told.text.includes(blocking), told.text);
       assert.ok(told.text.includes("Dismissing is not an answer"), told.text);

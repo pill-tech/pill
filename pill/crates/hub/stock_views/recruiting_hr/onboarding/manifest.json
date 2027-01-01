@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "recruiting_hr.onboarding",
-  "template_version": "1.0.0",
+  "template_version": "2.0.0",
   "niche": "recruiting_hr",
   "title": "Onboarding",
   "icon": "check-square",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     {
       "slot": "milestones",

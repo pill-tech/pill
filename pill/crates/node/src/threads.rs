@@ -3795,6 +3795,40 @@ impl HeldOver {
     }
 }
 
+/// What one pass of a thread's follower adds to its list, to be kept.
+struct Pass {
+    /// Each piece's number, when it was made, and its frame in JSON.
+    pieces: Vec<(u64, i64, String)>,
+    seen: Vec<String>,
+    arrived: Vec<String>,
+    answered: Vec<String>,
+    state: String,
+    /// The turn that ended in it was cut under its harness.
+    cut: bool,
+}
+
+/// Keeps `pass` ([`crate::store::Store::append_following`]), and returns once
+/// it is kept. All of it on the runtime's blocking threads, the wait for the
+/// store included: another write can hold the store for seconds on a slow
+/// disk, and a worker that waited for it would hold up the node's heartbeats
+/// and every other thread's task.
+async fn keep_pass(node: &Arc<Node>, thread: &ThreadId, chat: &str, pass: Pass) -> anyhow::Result<()> {
+    let (node, thread, chat) = (node.clone(), thread.clone(), chat.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let store = node.store();
+        store.append_following(&thread, Some(&chat), &pass.pieces, &pass.seen, &pass.arrived, &pass.answered, &pass.state)?;
+        // A turn cut under its harness is run again when the hub asks for
+        // it again; one that ran to its end or was stopped never is.
+        if pass.cut {
+            for message in &pass.answered {
+                store.turn_cut(&thread, message)?;
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
 /// One thread, for as long as it is live.
 /// Follows `row`'s chat until its thread settles, or its foreground moves to
 /// another chat ([`Note::Rechat`]): true then, for the caller to follow it
@@ -4272,14 +4306,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 let (seq, at) = (piece.seq, piece.at);
                 pieces.push((seq, at, crate::tool_keys::entry_json(piece, scrub.as_deref(), &mut spoken)?));
             }
-            node.store().append_following(&thread, Some(&chat), &pieces, &batch.seen, &batch.arrived, &batch.answered, &batch.state)?;
-            // A turn cut under its harness is run again when the hub asks for
-            // it again; one that ran to its end or was stopped never is.
-            if batch.turn_end == Some(TurnEnd::Cut) {
-                for message in &batch.answered {
-                    node.store().turn_cut(&thread, message)?;
-                }
-            }
+            // Waited for before anything more is read of the chat, so what the
+            // thread's list holds is kept in the order it was made.
+            let cut = batch.turn_end == Some(TurnEnd::Cut);
+            keep_pass(node, &thread, &chat, Pass { pieces, seen: batch.seen, arrived: batch.arrived, answered: batch.answered, state: batch.state, cut }).await?;
             node.link.wake();
             if let Some((used, limit)) = batch.context {
                 node.link.context(ContextFrame { thread: thread.clone(), used, limit, at: now_ms() });
@@ -7799,5 +7829,124 @@ mod server_integrations {
         assert_eq!(server_integration(&servers, "elsewhere"), None);
         assert_eq!(server_integration(&servers, ""), None);
         assert_eq!(server_integration(&[], "better-stack"), None);
+    }
+}
+
+/// A write that holds the store (a slow commit, a checkpoint of its log)
+/// holds up the thread whose list is to be kept, and nothing else on the
+/// runtime. One worker each: were the wait for the store on it, no timer
+/// would fire until the store is let go.
+#[cfg(test)]
+mod kept_off_the_workers {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::node::test_node::{Place, chat_in_engine};
+    use pill_proto::transcript::EntryBody;
+
+    /// Holds the store on a thread of its own, until what is returned is
+    /// dropped (by a test that fails, too).
+    fn hold_store(node: &Arc<Node>) -> std::sync::mpsc::Sender<()> {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (let_go, wait) = std::sync::mpsc::channel::<()>();
+        let node = node.clone();
+        std::thread::spawn(move || {
+            let _db = node.store().hold_db_for_test();
+            held_tx.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        held_rx.recv().unwrap();
+        let_go
+    }
+
+    /// A task that ticks on the runtime, as the node's heartbeat does.
+    fn ticking() -> Arc<AtomicU64> {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let ticked = ticks.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ticked.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        ticks
+    }
+
+    /// Waits on the test's own thread, never on the runtime's timers: they
+    /// stop with its worker.
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let by = std::time::Instant::now() + Duration::from_secs(20);
+        while !so() {
+            assert!(std::time::Instant::now() < by, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn goes_on(ticks: &AtomicU64) {
+        let from = ticks.load(Ordering::Relaxed);
+        until("the runtime goes on while the store is held", || ticks.load(Ordering::Relaxed) >= from + 40);
+    }
+
+    /// The follower itself: what it is told while the store is held is kept
+    /// once it is let go, in the order it was told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_followers_list_waits_for_a_held_store_off_the_runtime() {
+        let place = Place::new("kept-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "busy", None);
+        chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.threads.note_created(&row.chat);
+        ensure(&node, &row.thread);
+        until("the thread is followed", || node.store().live_thread_ids().unwrap().contains(&row.thread));
+        let ticks = ticking();
+        goes_on(&ticks);
+        let (before, rev) = (node.store().kept().unwrap(), node.store().spool_rev());
+
+        let held = hold_store(&node);
+        for text in ["first", "second"] {
+            note(&node, &row.thread, Note::Cua { key: text.into(), open: false, entry: Box::new(EntryBody::Text { text: text.into() }) });
+        }
+        goes_on(&ticks);
+        assert_eq!(node.store().spool_rev(), rev, "nothing is kept while the store is held");
+
+        drop(held);
+        until("both are kept", || node.store().kept().unwrap() >= before + 2);
+        let kept = node.store().kept_after(0, 100).unwrap();
+        let at = |text: &str| kept.iter().position(|(_, _, frame)| frame.contains(&format!("\"{text}\""))).unwrap_or_else(|| panic!("{text} was not kept: {kept:?}"));
+        assert!(at("first") < at("second"), "{kept:?}");
+    }
+
+    /// A cut turn's messages are marked to run again in the same step off the
+    /// runtime, and by the time the follower goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_cut_turn_is_marked_off_the_runtime_too() {
+        let place = Place::new("cut-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "cut", None);
+        for id in ["m1", "m2"] {
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
+            node.store().add_message(&row.thread, &message).unwrap();
+        }
+        let pass = |id: &str, cut| Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec![id.into()], state: "{}".into(), cut };
+        let ticks = ticking();
+
+        let held = hold_store(&node);
+        let keeping = tokio::spawn({
+            let (node, row, cut, ended) = (node.clone(), row.clone(), pass("m1", true), pass("m2", false));
+            async move {
+                keep_pass(&node, &row.thread, &row.chat, cut).await.unwrap();
+                keep_pass(&node, &row.thread, &row.chat, ended).await.unwrap();
+            }
+        });
+        goes_on(&ticks);
+        assert!(!keeping.is_finished(), "it waits for the store");
+
+        drop(held);
+        keeping.await.unwrap();
+        for id in ["m1", "m2"] {
+            assert!(node.store().message_answered(&row.thread, id).unwrap());
+        }
+        assert!(node.store().may_run_again(&row.thread, "m1").unwrap(), "cut: run again when asked for");
+        assert!(!node.store().may_run_again(&row.thread, "m2").unwrap(), "ended: never");
     }
 }

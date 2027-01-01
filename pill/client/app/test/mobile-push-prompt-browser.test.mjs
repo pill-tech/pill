@@ -193,6 +193,27 @@ test("no hub id known: never offered, and nothing noted; offered once it is", as
   }
 });
 
+test("the workspace's row come last, after everything else: its coming alone brings the offer up", async () => {
+  // Held on Settings' own page of it while the copy is made one the row has not come to: null, as the worker says it.
+  await open({}, { direct: true, at: "#/settings/notifications" });
+  await app.until(`!!__pill.the().row("workspace", "workspace")?.connection?.relay?.hub_id`, 10_000);
+  await app.run(`(() => {
+    const p = __pill.the(), w = p.watched.get("r:workspace:workspace"), row = w.value;
+    const say = (value) => { w.value = value; for (const fn of [...w.listeners]) fn(value, false); };
+    p.bySub.delete(w.sub);
+    window.__come = () => say(row);
+    say(null);
+    return true;
+  })()`);
+  await app.run(`(location.hash = '#/', true)`);
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false);
+  assert.equal(await app.run(KEPT), null);
+  // The line's status, new on every round trip, has the offer looked at again too: said no more, only the row is left to.
+  await app.run(`(__pill.the().statusListeners.clear(), window.__come(), true)`);
+  await app.until(UP, 10_000);
+});
+
 test("notifications off: not offered, and nothing noted; turned on, it comes up", async () => {
   try {
     await allow(false);

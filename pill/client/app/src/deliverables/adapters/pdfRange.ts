@@ -155,9 +155,12 @@ export class RangeReader {
     return this.reminting !== null;
   }
 
-  /** The host's address, changed by this reader's own re-mint: read from it from now on. */
+  /**
+   * The host's address, changed by this reader's own re-mint: read from it from now on. One held on this device (a file
+   * that moved to pill.link) is never taken, as nothing here may fetch it: its holder reads it.
+   */
   adopt(url: string): void {
-    if (url && url !== this.url) {
+    if (isTicketAddress(url) && url !== this.url) {
       this.url = url;
       this.since = this.now();
     }

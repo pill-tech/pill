@@ -12,14 +12,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
 import { useWaiting } from "../assistant/act";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, hashOf, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
+import { type GoOpts, type Place, OTHER_OUTCOME, drawer, go as goTo, hashOf, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
 import { armedDragProps, clearOwnDrag, dragProps, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
 import { useWarmTop } from "../hive/warmTop";
-import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
+import { cancelWarmIntent, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { askReuse, projectTerminalPlace, resolveProjectTerminalTarget } from "../terminal/projectTarget";
@@ -28,7 +28,6 @@ import { nodeOnline } from "../files/online";
 import { useMoreKept } from "./moreKept";
 import { foldCount } from "../paging";
 import { sendSaid } from "./sendSaid";
-import { viaWords } from "../hubConfig";
 import { toast } from "../kit/Toast";
 import { READING_PICK_FIELDS, hiddenThreadsReading, hiddenThreadsUnreadCount, readTeller, readThread, useHubMarks, useThreadReading, visited } from "../seen";
 import type { Reading } from "../seen";
@@ -41,7 +40,7 @@ import { arrived, arriving, openNewProject } from "../project/newProjectState";
 import { failing, runsOf } from "../runs/model";
 import { listedRoutine } from "../runs/listed";
 import { OUTCOME_PAGE, OUTCOME_STEP, heldFolds } from "./outcomeFolds";
-import { ASSISTANT_NAME, Ic, Pg, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
+import { ASSISTANT_NAME, Ic, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
 import { REMOVED, chatsOf } from "../chat/chat";
 import { BulkBar, DRAG_TYPE, SnoozeMenu, SweepPill, ThreadActions, dragging, restore, setDragging, settleManySaid, settleSaid, useThreadGroups, wakeLabel } from "./settle";
 import { createSweep, lastPointerType, sweepActive } from "./sweep";
@@ -73,28 +72,21 @@ import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/first-over-settings.css";
 import { useSync } from "./hub";
-import { lineMs, lowBandwidthRead } from "../lowBandwidth";
-import { leaveOther } from "./leave";
-import { desktopMode } from "./workspace";
-import { hubLines, lineFault, healthNote, lineNote, lowBandwidthFacts, lowBandwidthNote, showSignInAgain, signInAgain, signsItselfIn } from "./link";
-import { getPlatform } from "../platform";
+import { lowBandwidthRead } from "../lowBandwidth";
+import { desktopStanding } from "./Update";
+import { inHand, standingLine } from "./desktopStanding";
+import type { DesktopStanding } from "./desktopStanding";
+import { lineFault, healthNote, lineNote, lowBandwidthNote } from "./link";
 import { newKeys, searchKeys } from "./keyHints";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
-import type { SyncProgress } from "./link";
 import { SyncChromeStatus, SyncOfflineBar } from "./InitialSync";
 import { SessionChromeSlot } from "./SessionChromePill";
-import { linkWordSaid } from "./link";
 import type { LinkWord } from "./link";
-import { plainWords } from "./refusals";
 import "../i18n/catalogs/en/shell";
-import { localeNow } from "../i18n/current";
 import { t } from "../i18n/t";
 import { announce } from "./Announcer";
 import { useProjectRoles, useRoleLoads } from "../roles/load";
-import { lagWords, memoryWords } from "./lag";
-import { checkFacts, checkName, checkRef, checkWord } from "./checks";
-import { diagnosisOf, fixBrief, forAgent } from "./fix";
-import type { Diagnosis } from "./fix";
+import { lagWords } from "./lag";
 import { inboxCountAt, inboxCounts } from "./inbox";
 import { integrationRows } from "../settings/integrations/rows";
 import { placeState } from "../settings/placesWords";
@@ -112,6 +104,8 @@ import { later, nothing } from "../kit/later";
 
 /** Settings' list of areas, the column's body while the member is in Settings: asked for ahead with Settings (`App.tsx`, `SOON`). */
 export const SettingsSide = later(() => import("../settings/Settings"), "SettingsSide", nothing);
+/** The health mark's panel, drawn once the mark is pressed: asked for ahead the same way. */
+export const HealthPanel = later(() => import("./HealthPanel"), "HealthPanel", nothing);
 
 // What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
 // down from the screen it replaces (`GoOpts.under`).
@@ -3141,17 +3135,6 @@ function RolesRow(props: { project: string }): JSX.Element {
   );
 }
 
-const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-
-const PLACE_WORDS = { up: "shell.health.up", updating: "shell.health.updating", reconnecting: "shell.health.reconnecting" } as const;
-
-/** A machine's state in a word or two, as Health and Settings' Places both say it. */
-export function placeWords(x: Row): string {
-  const state = placeState(x);
-  if (state !== "offline") return t(PLACE_WORDS[state]);
-  return x.away_since ? t("shell.health.offlineSince", { time: hhmm(Number(x.away_since)) }) : t("common.offline");
-}
-
 /** What is wrong, in a few words beside the mark: the first harness not working, else the first place away. The panel says why. */
 export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): string {
   // The device's last health row is kept while the line is down: what it says is not now.
@@ -3174,224 +3157,16 @@ export function faultEnd(said: string): string {
 /** The faults that start with a name, in every language: what follows it is the end. */
 const NAMED_FAULTS = ["shell.health.offlineNamed", "shell.health.notWorkingNamed"] as const;
 
-/** Opens a new Home thread whose brief is the fix: its title on the chip, the full prompt folded under it. */
-export function openFix(d: Diagnosis): void {
-  discussBrief(fixBrief(d));
-}
-
-function FixButton(props: { subject: string; diagnosis: () => Diagnosis; onFix: (d: Diagnosis) => void }): JSX.Element {
-  return (
-    <button type="button" class="ib hfx" aria-label={t("shell.fix.named", { name: props.subject })} title={t("shell.fix.named", { name: props.subject })} onClick={() => props.onFix(forAgent(props.diagnosis))}>
-      <Ic i="i-wrench" />
-    </button>
-  );
-}
-
-/**
- * One check that is not well: named from its row (a channel's name, a git account's forge and login), never by its
- * key. Its Fix says the same in its title and facts; the hub's own prompt goes to the agent folded, as it is.
- */
-function CheckItem(props: { c: Row; onFix: (d: Diagnosis) => void }): JSX.Element {
-  const ref = () => checkRef(props.c.of);
-  const row = useRow(ref().kind, () => (ref().kind && ref().key ? ref().key : null));
-  const name = () => checkName(props.c.of, row());
-  const word = () => checkWord(props.c.state);
-  return (
-    <li class="hl bad hfl">
-      <span class="n">{name()}</span>
-      <span class="v">{word()}</span>
-      <FixButton
-        subject={name()}
-        onFix={props.onFix}
-        diagnosis={() => {
-          const d = diagnosisOf(props.c.diagnostic, {
-            title: t("shell.fix.title.state", { name: name(), state: localeNow() === "en" ? word().toLowerCase() : word() }),
-            facts: [[t("shell.fix.since"), props.c.since ? hhmm(Number(props.c.since)) : ""]],
-            look: t("shell.fix.look.check", { name: name() }),
-          });
-          const facts = checkFacts(d.facts);
-          return { ...d, title: t("shell.fix.title.state", { name: name(), state: localeNow() === "en" ? word().toLowerCase() : word() }), facts: facts.length ? facts : [[t("shell.fix.state"), word()]] };
-        }}
-      />
-    </li>
-  );
-}
-
-/** The health mark's panel: the hub, each machine, each harness, each check and memory, each said in a word or two. Each one that is wrong has a Fix. */
-export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; sync?: SyncProgress; onFix: (d: Diagnosis) => void; onReview?: () => void }): JSX.Element {
-  const model = useModel();
-  // The way the line is on now, in words (plain text: no dot, no mark): while it is open, catching up or not.
-  const via = () => (status()?.line === "open" ? viaWords(status(), hubConfig()) : null);
-  const recall = () => (props.h?.recall ?? {}) as Row;
-  const harnesses = () => (props.h?.harnesses as Row[] | undefined) ?? [];
-  const places = () => ((props.h?.places as Row[] | undefined) ?? []).filter((x) => str(x.kind) !== "hub");
-  const checks = () => ((props.h?.checks as Row[] | undefined) ?? []).filter((x) => str(x.state) && str(x.state) !== "good");
-  const mem = () => memoryWords(recall());
-  // Letting go of the other device can take a few seconds: said on the button, which takes no second press.
-  const [leaving, setLeaving] = createSignal(false);
-  const again = () => {
-    if (desktopMode() !== "connected") return void signInAgain(undefined, undefined, getPlatform());
-    if (leaving()) return;
-    setLeaving(true);
-    void leaveOther();
-  };
-  return (
-    <>
-      <section class="hs" aria-label={t("common.hub")}>
-        <ul>
-          <li class={props.line === "Offline" || props.line === "Signed out" ? "hl bad" : "hl"} data-line={props.line}>
-            <span class="n">{t("common.hub")}</span>
-            <span class="v">{linkWordSaid(props.line)}</span>
-            <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
-            <Show when={showSignInAgain(props.line, signsItselfIn())}>
-              <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
-                {leaving() ? t("shell.health.disconnecting") : t("shell.health.signInAgain")}
-              </button>
-            </Show>
-          </li>
-          <Show when={via()}>
-            <li class="hl">
-              <span class="n">{t("shell.health.connection")}</span>
-              <span class="v">{via()}</span>
-            </li>
-          </Show>
-          <Show when={lowBandwidthNote(lowBandwidthRead())}>
-            {(said) => (
-              <li class="hl hfl" data-low-bandwidth="">
-                <span class="n">{said()}</span>
-                <span class="v num">{lowBandwidthFacts(lowBandwidthRead().mode, lineMs())}</span>
-                <button type="button" class="btn hup" aria-label={t("shell.health.changeLowBandwidth")} onClick={() => (props.onReview?.(), go(settingsAt("devices", "connections")))}>
-                  {t("common.change")}
-                </button>
-              </li>
-            )}
-          </Show>
-          <Show when={status()?.hubKeyChanged}>
-            <li class="hl bad">
-              <span class="n">{t("shell.health.hubKey")}</span>
-              <span class="v">{t("shell.health.changed")}</span>
-              <button type="button" class="btn hsi" onClick={() => (props.onReview?.(), go(settingsAt("devices", "connections")))}>
-                {t("common.review")}
-              </button>
-            </li>
-          </Show>
-          <Show when={rollingOut(model.workspace())}>
-            {(r) => (
-              <li class="hl hfl" data-updating="">
-                <span class="n">Pill</span>
-                <span class="v num">{plainVersion(r().target_version) ? t("shell.health.updatingTo", { version: plainVersion(r().target_version) }) : t("shell.health.updating")}</span>
-                <button type="button" class="btn hup" aria-label={t("shell.health.viewUpdate")} onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
-                  {t("common.view.verb")}
-                </button>
-              </li>
-            )}
-          </Show>
-        </ul>
-      </section>
-      <Show when={places().length}>
-        <section class="hs" aria-label={t("common.machines")}>
-          <h3>{t("common.machines")}</h3>
-          <ul>
-            <For each={places()}>
-              {(x) => (
-                <li class={placeState(x) === "offline" ? "hl bad hfl" : "hl"} data-updating={placeState(x) === "updating" ? "" : undefined} data-reconnecting={placeState(x) === "reconnecting" ? "" : undefined}>
-                  <span class="n">{str(x.name)}</span>
-                  <span class="v">{placeWords(x)}</span>
-                  <Show when={placeState(x) === "offline"}>
-                    <FixButton
-                      subject={str(x.name) || t("shell.fix.thisMachine")}
-                      onFix={props.onFix}
-                      diagnosis={() =>
-                        diagnosisOf(x.diagnostic, {
-                          title: t("shell.fix.title.offline", { name: str(x.name) || t("shell.fix.aMachine") }),
-                          facts: [[t("shell.fix.offlineSince"), x.away_since ? hhmm(Number(x.away_since)) : ""]],
-                          look: t("shell.fix.look.machine", { name: str(x.name) || t("shell.fix.thatMachine") }),
-                        })
-                      }
-                    />
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-      <Show when={harnesses().length}>
-        <section class="hs" aria-label={t("common.harnesses")}>
-          <h3>{t("common.harnesses")}</h3>
-          <ul>
-            <For each={harnesses()}>
-              {(x) => (
-                <li class={x.working ? "hl" : "hl bad hfl"}>
-                  <span class="n">
-                    <Pg harness={str(x.name)} />
-                    {harnessName(str(x.name))}
-                  </span>
-                  <span class="v">{x.working ? t("shell.health.working") : t("shell.health.notWorking")}</span>
-                  <Show when={!x.working}>
-                    <FixButton
-                      subject={harnessName(str(x.name))}
-                      onFix={props.onFix}
-                      diagnosis={() =>
-                        diagnosisOf(x.diagnostic, {
-                          title: t("shell.fix.title.notWorking", { name: harnessName(str(x.name)) }),
-                          facts: [[t("shell.fix.why"), plainWords(x.why, "")]],
-                          look: t("shell.fix.look.harness", { name: harnessName(str(x.name)) }),
-                        })
-                      }
-                    />
-                  </Show>
-                  <Show when={!x.working && plainWords(x.why, "")}>{(why) => <span class="hwy">{why()}</span>}</Show>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-      <Show when={checks().length}>
-        <section class="hs" aria-label={t("shell.health.checks")}>
-          <h3>{t("shell.health.checks")}</h3>
-          <ul>
-            <For each={checks()}>{(c) => <CheckItem c={c} onFix={props.onFix} />}</For>
-          </ul>
-        </section>
-      </Show>
-      <Show when={recall().known}>
-        <section class="hs" aria-label={t("common.memory")}>
-          <ul>
-            <li class={mem().bad ? "hl bad hfl" : "hl"} data-recall={str(recall().state) || undefined}>
-              <span class="n">{t("common.memory")}</span>
-              <span class="v num">{mem().word}</span>
-              <Show when={mem().bad}>
-                <FixButton
-                  subject={t("common.memory")}
-                  onFix={props.onFix}
-                  diagnosis={() =>
-                    diagnosisOf(recall().diagnostic, {
-                      title: recall().answering === false ? t("shell.fix.title.memorySilent") : t("shell.fix.title.memoryBehind", { time: lagWords(Number(recall().behind_s ?? 0)) }),
-                      facts: [
-                        [t("shell.fix.behind"), lagWords(Number(recall().behind_s ?? 0))],
-                        [t("common.waiting"), String(Number(recall().pending ?? 0))],
-                        [t("shell.fix.notRead"), String(Number(recall().failed ?? 0))],
-                        [t("shell.fix.error"), plainWords(recall().error, "")],
-                      ],
-                      look: t("shell.fix.look.memory"),
-                    })
-                  }
-                />
-              </Show>
-            </li>
-          </ul>
-        </section>
-      </Show>
-    </>
-  );
-}
-
 /** The rollout of Pill to its machines under way now: null once paused, stopped or over (Updates says those). */
-const rollingOut = (ws: Row | undefined): FleetRollout | null => {
+export const rollingOut = (ws: Row | undefined): FleetRollout | null => {
   const { rollout } = updateFields(ws);
   return rollout?.state === "rolling" ? rollout : null;
+};
+
+/** The desktop app's own update while it has it in hand (`desktopStanding.ts`): null for one only available, or that failed. */
+export const inHandNow = (ws: Row | undefined): DesktopStanding | null => {
+  const s = desktopStanding(ws);
+  return inHand(s) ? s : null;
 };
 
 /** That rollout in a few calm words; null with none. */
@@ -3404,7 +3179,8 @@ const updatingNote = (r: FleetRollout | null): string | null => {
 /**
  * The health and the member, as the sidebar's foot, the phone's dock (More's dot) and the More sheet all say them: one
  * source, so the three never disagree. `well` is false while the line is down or the hub says a part is not working;
- * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates,
+ * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates
+ * or waits for the restart that does,
  * else while a slow line is spared (`low`, those words alone).
  */
 export function useHealthSummary() {
@@ -3427,8 +3203,9 @@ export function useHealthSummary() {
   // Calm words while the line is not settled (connecting, syncing, reconnecting): never a fault's. A returning
   // device's quick reconnect and catch-up say nothing (`lingering` waits a moment before they are said).
   const model = useModel();
-  // Pill rolls out to its machines, with no fault and no line to say first: the foot's icon says so too.
-  const updating = () => (well() && !sync().lingering ? updatingNote(rollingOut(model.workspace())) : null);
+  // Pill rolls out to its machines, or its desktop app has an update in hand, with no fault and no line to say first: the
+  // foot's icon says so too. Never a fault: an update that waits for a restart is as well as can be.
+  const updating = () => (well() && !sync().lingering ? (updatingNote(rollingOut(model.workspace())) ?? (standingLine(inHandNow(model.workspace())) || null)) : null);
   // What loads by itself is held on a slow line: never a fault (`well`), and said only where nothing else is.
   const spared = () => (sync().lingering ? null : lowBandwidthNote(lowBandwidthRead()));
   const note = () => healthNote({ well: well(), syncing: sync().lingering ? lineNote(sync().word, sync().progress) : null, updating: updating(), low: spared() });
@@ -3476,7 +3253,7 @@ export function Foot(): JSX.Element {
           <Ic i={updating() ? "i-dl" : "i-pulse"} class={!well() ? "ic fi" : undefined} />
         </PopoverTrigger>
         <PopoverContent class={phone() ? "hp upop pksh" : "hp upop"} aria-label={t("shell.health.health")} anchor=".sft" side="top" align="start" sideOffset={4} alignOffset={8} collisionPadding={8}>
-          <HealthPanel h={health()} line={line()} sync={sync().progress} onFix={(d) => (setOpen(false), openFix(d))} onReview={() => setOpen(false)} />
+          <HealthPanel h={health()} line={line()} sync={sync().progress} onLeave={() => setOpen(false)} />
         </PopoverContent>
       </Popover>
     </div>

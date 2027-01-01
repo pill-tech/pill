@@ -7,7 +7,8 @@
 //! `freelist_count`: never a row read or written), a secret, an absolute
 //! path (each file is named from the node's folder, so no account name
 //! rides along), or anything a thread wrote. Nothing in it is asked of the node or changes it: the
-//! node looks on its own, at most every few minutes, and a hub keeps the
+//! node looks on its own, every few minutes and as a retention sweep ends
+//! or its settings change, and a hub keeps the
 //! last look while the node is away, so a node in trouble can still be
 //! read from anywhere the hub answers.
 
@@ -44,8 +45,9 @@ pub struct NodeDiagnostics {
     /// The node's stores (its own file of pieces, its engine's documents).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stores: Vec<StoreSize>,
-    /// How the last retention sweep ended. None before the first, or with
-    /// the sweep off. (What waits for the hub's acknowledgement is in the
+    /// How the last retention sweep ended, on its schedule or asked for by
+    /// the member (never a dry run). None before the first, or while the
+    /// sweep is off on its schedule. (What waits for the hub's acknowledgement is in the
     /// node's heartbeat, `unacknowledged`, never here.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<RetentionSummary>,
@@ -156,6 +158,14 @@ pub struct OverCapStore {
     pub resumable_bytes: u64,
     #[serde(default)]
     pub resumable_sessions: u64,
+    /// Sessions placed for a thread to go on from, held there. Zero from a
+    /// node that does not say it.
+    #[serde(default)]
+    pub placed_bytes: u64,
+    /// Sessions written too lately to go. Zero from a node that does not
+    /// say it.
+    #[serde(default)]
+    pub recent_bytes: u64,
     /// Sessions that could go and did not (a removal failed, or usage
     /// could not be read first): tried again next sweep.
     #[serde(default)]
@@ -188,11 +198,14 @@ mod tests {
                 over_cap_bytes: 56_800_000_000,
                 pages_reclaimed: 0,
                 errors: 0,
-                over_cap: vec![OverCapStore { harness: "claude".into(), total_bytes: 60 << 30, over_bytes: 56_800_000_000, resumable_bytes: 50 << 30, resumable_sessions: 41, left_bytes: 0 }],
+                over_cap: vec![OverCapStore { harness: "claude".into(), total_bytes: 60 << 30, over_bytes: 56_800_000_000, resumable_bytes: 50 << 30, resumable_sessions: 41, placed_bytes: 6 << 30, recent_bytes: 4 << 30, left_bytes: 0 }],
             }),
         };
         let back: NodeDiagnostics = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
         assert_eq!(back, full);
+        // A store as a node said it before what is placed and recent was.
+        let store: OverCapStore = serde_json::from_str(r#"{"harness":"claude","total_bytes":9,"over_bytes":4,"resumable_bytes":7,"resumable_sessions":1,"left_bytes":2}"#).unwrap();
+        assert_eq!(store, OverCapStore { harness: "claude".into(), total_bytes: 9, over_bytes: 4, resumable_bytes: 7, resumable_sessions: 1, placed_bytes: 0, recent_bytes: 0, left_bytes: 2 });
     }
 
     #[test]

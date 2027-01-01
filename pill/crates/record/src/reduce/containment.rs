@@ -701,6 +701,8 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
         | C::NodeDisableOnHub(_)
         | C::DictationLocalModelDownload(_)
         | C::DictationLocalModelRemove(_)
+        | C::TtsLocalModelDownload(_)
+        | C::TtsLocalModelRemove(_)
         | C::IntegrationPluginApprove(_)
         | C::IntegrationPluginRemove(_) => vec![Machines::Every],
         // A skill is laid out wherever the threads it is for run.

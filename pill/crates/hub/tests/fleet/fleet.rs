@@ -17,7 +17,7 @@
 //! hub already on the newest release offers the node build it names to the
 //! machines behind it alone, and rolls it out without itself (never one
 //! expired); and a thread reads the machines' updates but never a sandbox's
-//! node, sealed work's or not.
+//! node, sealed work's or not, nor another project's Agent-Managed server.
 
 use crate::common;
 
@@ -41,6 +41,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 const FROM: &str = "0.1.0";
 const TO: &str = "0.2.0";
+/// A cloud built-in an Agent-Managed server is attached through.
+const CLOUD: &str = "hetzner-cloud";
 
 /// Writes a signed release of `version` into the mirror.
 fn publish(mirror: &Path, version: &str, seq: u64) -> String {
@@ -666,6 +668,95 @@ async fn a_thread_never_sees_a_sandbox_node_sealed_work_runs_on() {
         let skipped = client.get("read", json!({ "name": "fleet.status", "args": { "state": "skipped" } }));
         assert_eq!(skipped["nodes"], json!([]), "{skipped}");
     }
+}
+
+/// Attaches an Agent-Managed server as `thread` through the cloud
+/// integration's `Work` profile, on the member's yes, and joins it: its
+/// node, `n` of the ids made here.
+async fn attached(hub: &Hub, member: &mut Client, thread: &str, label: &str, n: i64) -> NodeId {
+    let sent = as_thread(hub, thread).done("agent_node.attach", json!({ "integration_id": CLOUD, "profile": "work", "label": label, "transport": "outbound_join", "purpose": "Serve the project" }));
+    let ask = &sent["output"]["ask"];
+    let (id, part) = (ask["id"].as_str().unwrap_or_else(|| panic!("no ask was raised: {sent}")), &ask["parts"][0]["id"]);
+    let answered = member.done("ask.answer", json!({ "ask": id, "part": part, "value": { "kind": "yes" } }));
+    let token = answered["output"]["token"].as_str().unwrap_or_else(|| panic!("no token: {answered}"));
+    let node: NodeId = IdGen::new().id(n);
+    let mut said = hello(node.as_str(), &format!("{}{n:016}", "k".repeat(24)), FROM, true, None);
+    said["join"] = json!(token);
+    said["machine"] = json!("ubuntu-4gb");
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{}", hub.node_address())).await.expect("the hub's node line");
+    socket.send(Message::Text(said.to_string())).await.expect("the hello is sent");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), socket.next()).await.expect("an answer to the join") {
+            Some(Ok(Message::Text(text))) => {
+                assert!(matches!(serde_json::from_str::<HubFrame>(&text), Ok(HubFrame::Welcome(_))), "{label} did not join: {text}");
+                return node;
+            }
+            Some(Ok(_)) => continue,
+            other => panic!("{label} did not join: {other:?}"),
+        }
+    }
+}
+
+/// An Agent-Managed server is told of in `fleet.status` to the member and
+/// to its own project's threads alone: never to another project's, to a
+/// Home thread, nor across a sealed wall, either way. The workspace's own
+/// machine stays told to every thread whose work reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_sees_its_own_projects_agent_managed_servers_alone() {
+    let scratch = Scratch::new("fleet-agent-managed");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(common::now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    member.done("integration.connect", json!({ "integration_id": CLOUD }));
+    member.created("integration.profile_add", json!({ "integration_id": CLOUD, "name": "Work" }));
+
+    let shop = member.created("project.create", json!({ "name": "Shop" }));
+    let other = member.created("project.create", json!({ "name": "Other" }));
+    let client_a = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let ops = member.created("thread.create", json!({ "title": "Ops", "harness": "a-harness", "project": shop }));
+    let elsewhere = member.created("thread.create", json!({ "title": "Elsewhere", "harness": "a-harness", "project": other }));
+    let audit = member.created("thread.create", json!({ "title": "Audit", "harness": "a-harness", "project": client_a }));
+    let home = member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
+
+    // The workspace's own machine, an open project's server and a sealed
+    // project's.
+    let office: NodeId = IdGen::new().id(1);
+    member.done("node.pair", json!({ "id": office, "name": "office", "public_key": pill_hub::keys::digest("office-key") }));
+    let shop_box = attached(&hub, &mut member, &ops, "Shop box", 2).await;
+    let audit_box = attached(&hub, &mut member, &audit, "Audit box", 3).await;
+    for (node, project) in [(&shop_box, &shop), (&audit_box, &client_a)] {
+        let row = member.get("row", json!({ "kind": "node", "id": node }))["row"].clone();
+        assert_eq!(row["agent_managed"]["owner_project"], project.as_str(), "the premise: {row}");
+    }
+
+    let every = [(&office, "office"), (&shop_box, "Shop box"), (&audit_box, "Audit box")];
+    let told = |client: &mut Client, who: &str, wanted: &[&NodeId]| {
+        let read = status(client);
+        let mut listed: Vec<&str> = read["nodes"].as_array().unwrap().iter().map(|n| n["node"].as_str().unwrap()).collect();
+        let mut wanted: Vec<&str> = wanted.iter().map(|n| n.as_str()).collect();
+        listed.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(listed, wanted, "{who}: {read}");
+        assert_eq!(read["total"], wanted.len(), "{who}: {read}");
+        // Nor anywhere else in the answer, by id or by name.
+        let said = read.to_string();
+        for (node, name) in every.iter().filter(|(node, _)| !wanted.contains(&node.as_str())) {
+            assert!(!said.contains(node.as_str()) && !said.contains(name), "{who} is told of {name}: {read}");
+        }
+    };
+    told(&mut member, "the member", &[&office, &shop_box, &audit_box]);
+    told(&mut as_thread(&hub, &ops), "the Shop's thread", &[&office, &shop_box]);
+    told(&mut as_thread(&hub, &elsewhere), "another project's thread", &[&office]);
+    told(&mut as_thread(&hub, &home), "a Home thread", &[&office]);
+    told(&mut as_thread(&hub, &audit), "the sealed project's thread", &[&audit_box]);
 }
 
 /// A machine taking an update says so in `hub.status` and in its row of

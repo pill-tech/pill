@@ -722,11 +722,18 @@ async fn a_failing_source_backs_off_and_a_refused_credential_halts() {
     assert!(matches!(synced.output, Output::VaultSynced { error: Some(ref e), .. } if e == "bad_credential"), "{:?}", synced.output);
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(status.halted && status.consecutive_failures == 2, "{status:?}");
-    // The owner mends it: halt and failures cleared, due again.
+    // A rename mends nothing: halted as it was, and not tried again.
+    h.owner("vault.source_update", json!({ "id": id, "label": "Proton (work)" })).await.unwrap();
+    h.hub.way.vault_sync_tick().await;
+    let renamed = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!((renamed.label.as_str(), renamed.status), ("Proton (work)", status));
+    // The owner mends it: halt and failures cleared, due again; why it halted
+    // is told until a sync goes through.
     proton.vault.lock().unwrap().fail_with = None;
     h.owner("vault.source_update", json!({ "id": id, "credential": "pat-new-0123456789" })).await.unwrap();
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(!status.halted && status.consecutive_failures == 0, "{status:?}");
+    assert_eq!(status.last_error_code.as_deref(), Some("bad_credential"));
     h.hub.way.vault_sync_tick().await;
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(status.last_pull_at.is_some() && status.last_error_code.is_none(), "{status:?}");
@@ -4305,6 +4312,82 @@ async fn lost_vaults_a_scope_names_are_settled_one_by_one() {
     assert_eq!((well.halted, well.last_error_code, well.lost_vaults, well.item_count), (false, None, vec![], 2));
 }
 
+/// What the owner let go of is deleted once its grace is over, with its policy,
+/// though its source is halted for another vault, paused, or synced only when
+/// asked: with no pull of it, and nothing else of it touched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_past_its_grace_goes_though_its_source_is_not_pulled() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let pulls = || proton.vault.lock().unwrap().pulls;
+    for how in ["halted", "paused", "manual"] {
+        let h = Hub::start(&format!("past-grace-{how}")).await;
+        let keys = &h.hub.way.keys;
+        let vault = |one: &str| format!("Grace{how}{one}");
+        let vid = |one: &str| format!("v{}", vault(one));
+        let at = |one: &str, id: &str, label: &str| in_vault(&vault(one), &format!("{}:{id}", vid(one)), label, "one");
+        let (a, b, c) = (vid("A"), vid("B"), vid("C"));
+        let id = proton_of_every_vault(&h, "mirror", &[&a, &b, &c], vec![at("A", "1", "Mail"), at("A", "2", "Wiki"), at("B", "1", "Bank"), at("C", "1", "Club")]).await;
+        for name in ["pp/bank", "pp/club"] {
+            granted(&h, name).await;
+        }
+        // One vault is let go of; the other halts it, but where that is not
+        // what is looked at.
+        let lists: &[&str] = if how == "halted" { &[&a] } else { &[&a, &c] };
+        proton_lists(Some(lists));
+        let ran = serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "gone_vaults": [b] })).await.unwrap().output).unwrap();
+        assert_eq!(ran["tombstoned"].as_u64(), Some(1), "{how}: {ran}");
+        match how {
+            "paused" => drop(h.owner("vault.source_update", json!({ "id": id, "paused": true })).await.unwrap()),
+            "manual" => drop(h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "manual" } })).await.unwrap()),
+            _ => {}
+        }
+        // Deleted here, and owed as long: a pull alone tells it is gone there.
+        keys.set_provenance("pp/wiki", &Provenance { sync_state: SyncState::Failed, tombstoned_at: Some(h.hub.way.clock.now()), ..keys.provenance("pp/wiki").unwrap() }).unwrap();
+        let (was, before) = (status(&h, &id).await, pulls());
+        assert_eq!(was.halted, how == "halted", "{how}: the premise");
+
+        h.clock.advance(v::VAULT_TOMBSTONE_GRACE_MS - 1);
+        h.hub.way.vault_sync_tick().await;
+        assert!(keys.provenance("pp/bank").unwrap().tombstoned() && has_policy(&h, "pp/bank").await, "{how}: kept for its grace");
+        h.clock.advance(1);
+        // Never beside a run of its source.
+        let held = Running::take(&id).expect("none under way");
+        h.hub.way.vault_sync_tick().await;
+        assert!(keys.secret_kept("pp/bank"), "{how}: left to the next");
+        drop(held);
+        h.hub.way.vault_sync_tick().await;
+        assert!(!keys.secret_kept("pp/bank") && !has_policy(&h, "pp/bank").await, "{how}: gone, and its policy");
+        for name in ["pp/mail", "pp/wiki", "pp/club"] {
+            assert!(keys.secret_kept(name), "{how}: {name}");
+        }
+        assert!(has_policy(&h, "pp/club").await, "{how}");
+        assert_eq!((status(&h, &id).await, pulls()), (was, before), "{how}: neither pulled nor said to be mended");
+    }
+}
+
+/// With no pull of its source, nothing past its grace goes while an item of a
+/// manager that gives new ids is not read: a pull may know it for one of its
+/// own. Read again, it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_past_its_grace_waits_for_an_item_not_read() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let h = Hub::start("past-grace-unread").await;
+    let keys = &h.hub.way.keys;
+    let id = proton_of_every_vault(&h, "mirror", &["vGraceUnreadA", "vGraceUnreadB"], vec![in_vault("GraceUnreadA", "vGraceUnreadA:1", "Mail", "one"), in_vault("GraceUnreadB", "vGraceUnreadB:1", "Bank", "one")]).await;
+    h.owner("vault.source_update", json!({ "id": id, "paused": true })).await.unwrap();
+    keys.set_provenance("pp/bank", &Provenance { sync_state: SyncState::Tombstoned, tombstoned_at: Some(h.hub.way.clock.now()), ..keys.provenance("pp/bank").unwrap() }).unwrap();
+    h.clock.advance(v::VAULT_TOMBSTONE_GRACE_MS);
+    provenance_reads(&h, "pp/mail", false);
+    h.hub.way.vault_sync_tick().await;
+    assert!(keys.secret_kept("pp/bank"));
+    provenance_reads(&h, "pp/mail", true);
+    h.hub.way.vault_sync_tick().await;
+    assert!(!keys.secret_kept("pp/bank") && keys.secret_kept("pp/mail"));
+}
+
 /// A write-back refused while a vault is still told as lost is backed off from
 /// as any is, though what is told stays the lost vault: never tried again at
 /// each tick until it is given up on.
@@ -4695,6 +4778,141 @@ async fn a_lost_proton_vault_halts_its_source_and_costs_nothing() {
     assert_eq!(halted(&status(&h, &id).await), (false, None));
     let ran = sync(&h, &id, "both").await;
     assert_eq!((ran["error"].is_null(), halted(&status(&h, &id).await)), (true, (false, None)), "{ran}");
+}
+
+/// What the source's last pull met is over once a pull goes through, never for
+/// a write-back that does: a Manual source is changed, and what it owes is
+/// sent with no pull made. One refused on the way is backed off from, and does
+/// not stand in for the pull's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pulls_error_outlives_an_edit_and_the_write_back_after_it() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("pull-unproven").await;
+    let both = ["vProvenA", "vProvenB"];
+    let items = vec![in_vault("ProvenA", "vProvenA:1", "Wiki", "one"), in_vault("ProvenB", "vProvenB:1", "Bank", "one")];
+    let id = proton_of_every_vault(&h, "mirror", &both, items).await;
+    h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "manual" } })).await.unwrap();
+    let ran = || {
+        let vault = proton.vault.lock().unwrap();
+        (vault.pulls, vault.pushes)
+    };
+    let mut n = 0;
+    // A vault it lists no more, its sign-in refused, and its app locked.
+    for (code, met) in [("share_not_found", None), ("bad_credential", Some(vs::SyncError::BadCredential)), ("provider_locked", Some(vs::SyncError::Locked))] {
+        for refused_first in [false, true] {
+            let case = format!("{code}, refused first: {refused_first}");
+            n += 1;
+            proton_lists(Some(if met.is_none() { &both[..1] } else { &both[..] }));
+            proton.vault.lock().unwrap().fail_with = met.clone();
+            sync(&h, &id, "pull").await;
+            proton.vault.lock().unwrap().fail_with = None;
+            let failed = status(&h, &id).await;
+            assert_eq!((failed.last_error_code.as_deref(), failed.halted), (Some(code), v::error_halts(code)), "{case}: the premise");
+            save(&h, "pp/wiki", &format!("Wiki {n}"), json!({ "username": "alice@example.com", "password": "one", "urls": ["https://wiki.com/login"] })).await.unwrap();
+            // Long past any backoff of the pull's.
+            h.clock.advance(2 * 24 * 3600 * 1000);
+
+            let change = if code == "bad_credential" { json!({ "id": id, "credential": format!("pst_new{n}23456789") }) } else { json!({ "id": id, "scope": { "deny_domains": [format!("n{n}.example")] } }) };
+            h.owner("vault.source_update", change).await.unwrap();
+            let changed = status(&h, &id).await;
+            assert_eq!((changed.halted, changed.consecutive_failures, changed.last_error_code.as_deref()), (false, 0, Some(code)), "{case}");
+
+            let before = ran();
+            if refused_first {
+                proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::Provider("rate_limited".into()));
+                h.hub.way.vault_sync_tick().await;
+                proton.vault.lock().unwrap().fail_with = None;
+                assert_eq!(owed(&h, &id), [("pp/wiki".to_owned(), 1)], "{case}: the premise");
+                let now = status(&h, &id).await;
+                assert_eq!((now.last_error_code.as_deref(), now.last_error_at), (Some(code), Some(h.hub.way.clock.now())), "{case}: backed off from now");
+                h.hub.way.vault_sync_tick().await;
+                assert_eq!((ran(), owed(&h, &id)), (before, vec![("pp/wiki".to_owned(), 1)]), "{case}: not at once again");
+                h.clock.advance(5 * 60 * 1000);
+            }
+            h.hub.way.vault_sync_tick().await;
+            assert_eq!(ran(), (before.0, before.1 + 1), "{case}: written back, and nothing pulled");
+            let now = status(&h, &id).await;
+            assert_eq!((now.pending_writebacks, now.halted, now.last_error_code.as_deref()), (0, false, Some(code)), "{case}: no pull says it is over");
+
+            proton_lists(Some(&both));
+            assert!(sync(&h, &id, "pull").await["error"].is_null(), "{case}");
+            let now = status(&h, &id).await;
+            assert_eq!((now.halted, now.last_error_code), (false, None), "{case}: a pull does");
+        }
+    }
+}
+
+/// Nor is it over as what the source owes is let go: made pull only by the
+/// change that lifts its halt, or by one that lifts none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pulls_error_outlives_the_write_backs_let_go() {
+    use pill_vault_sync::memory::MEMORY_MODE;
+    let h = Hub::start("let-go-unproven").await;
+    let keys = &h.hub.way.keys;
+    // As a pull notes each: a lost vault is no failure of its run.
+    for (code, failures) in [("share_not_found", 0), ("bad_credential", 1), ("provider_locked", 1)] {
+        let halts = v::error_halts(code);
+        let pulled = |status: &mut VaultSourceStatus| {
+            status.halted = halts;
+            status.consecutive_failures = failures;
+            status.last_error_code = Some(code.into());
+            status.last_error_at = Some(1);
+        };
+        let (id, names) = synced_vault(&h, &format!("LetGoMended {code}"), &["One"]).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        seed(&h, &id, pulled).await;
+        h.owner("vault.source_update", json!({ "id": id, "settings": { MEMORY_MODE: "read_only" }, "direction": "pull_only" })).await.unwrap();
+        let now = status(&h, &id).await;
+        assert_eq!((now.pending_writebacks, now.halted, now.last_error_code.as_deref()), (0, false, Some(code)), "{code}");
+        sync(&h, &id, "pull").await;
+        assert_eq!(status(&h, &id).await.last_error_code, None, "{code}: a pull says it is over");
+
+        // Halted as it was: by the direction itself, or a rename the hub sets
+        // it beside; and whether or not a write-back was refused so too.
+        for (n, change) in [json!({ "direction": "pull_only" }), json!({ "label": "Renamed" })].into_iter().enumerate() {
+            for refused_so in [false, true] {
+                if !halts {
+                    continue;
+                }
+                let case = format!("{code}, {change}, {refused_so}");
+                let (id, names) = synced_vault(&h, &format!("LetGoHalted {code} {n} {refused_so}"), &["One"]).await;
+                edit(&h, &names[0], "local-edit").await.unwrap();
+                if refused_so {
+                    keys.writeback_failed(&id, &names[0], code).unwrap();
+                }
+                writes_back_no_more(&h, &id).await;
+                seed(&h, &id, pulled).await;
+                let mut update = change.clone();
+                update["id"] = json!(id);
+                h.owner("vault.source_update", update).await.unwrap();
+                let source = h.workspace().await.vault_sources.iter().find(|source| source.id == id).unwrap().clone();
+                assert_eq!((source.direction, source.status.pending_writebacks), (SyncDirection::PullOnly, 0), "{case}: the premise");
+                assert_eq!((source.status.halted, source.status.last_error_code.as_deref()), (true, Some(code)), "{case}");
+            }
+        }
+    }
+}
+
+/// A delete found done upstream went through: the error its first try met is
+/// told no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_found_done_ends_the_error_of_its_first_try() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("delete-done").await;
+    let (id, names) = synced_vault(&h, "DeleteDone", &["One"]).await;
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "timed_out" })).await;
+    sync(&h, &id, "push").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.pending_writebacks, now.last_error_code.as_deref()), (1, Some("timed_out")), "the premise");
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "not_found" })).await;
+    let ran = sync(&h, &id, "push").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), None), "{ran}");
+    let now = status(&h, &id).await;
+    assert_eq!((now.pending_writebacks, now.last_error_code, now.last_error_at), (0, None, None));
+    assert_eq!(now.last_push_at, Some(h.hub.way.clock.now()));
 }
 
 /// On a hub: a login moved to another vault keeps its name and the access the

@@ -867,6 +867,10 @@ event_kinds! {
     /// What the hub updates by itself, when, or whether it downloads ahead
     /// changed: `{auto_update, schedule, auto_download}`.
     AutoUpdateSet => "workspace.auto_update_set",
+    /// The update of the desktop app that runs the hub stands elsewhere:
+    /// `{phase, version}`; or there is nothing to say of one: `{cleared:
+    /// true}`. Never how far a download has come.
+    DesktopUpdateSet => "workspace.desktop_update_set",
     /// The hub found a release it had not offered: `{version, channel,
     /// updates_hub, updates_nodes, interrupts_threads}`; or the one it
     /// offered is offered no more: `{version, cleared: true}`.
@@ -999,6 +1003,16 @@ event_kinds! {
     DictationModelRequested => "dictation.model_requested",
     /// A local model was removed: `{model_id}`.
     DictationModelRemoved => "dictation.model_removed",
+    /// How replies are read aloud changed: `{mode, local_model,
+    /// local_voice, provider, base_url, wire_format, api_model, api_voice,
+    /// key_ref}`. Never a key, never text.
+    TtsConfigSet => "tts.config_set",
+    /// A local speech model was asked to be downloaded: `{model_id,
+    /// activate?}`.
+    TtsModelRequested => "tts.model_requested",
+    /// A local speech model was removed, or only its runner's install
+    /// stopped: `{model_id, runner_only?}`.
+    TtsModelRemoved => "tts.model_removed",
 }
 
 /// The caller-chosen id of a command, so a retry is harmless.

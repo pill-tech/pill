@@ -29,6 +29,10 @@
 //! - the end of a refused turn the hub cut (its node back without it), which
 //!   is told as no end, lets it in the same; so does its node's word that
 //!   it rests, with no end to come.
+//! - its node's word that the thread's background work is done, on which the
+//!   record weighs the queue too, is told the record only once that end is
+//!   in, however long it takes, across its node's going away too; or once
+//!   the thread waits no more.
 //!
 //! Run with `cargo test -p pill-hub --test duplicate_work refused_begun_reweigh::`.
 
@@ -470,5 +474,113 @@ async fn an_end_taken_as_a_newer_turn_runs_lets_it_in_once_its_node_rests() {
     waits_on(&mut w, &woken, &woken_id).await;
     says(&mut w, &woken_id, LiveState::Warm, 3).await;
     let_in_at_the_spare_room(&mut w, &woken).await;
+    w.node.close().await;
+}
+
+/// The longest a word that the work is done waits for pieces its node gave
+/// and the hub does not hold (`HOLD_CLEAR_BEHIND_MAX`), with its grace and
+/// its looks: past it, only the refused turn holds that word back.
+const PAST_BEHIND_MAX: Duration = Duration::from_millis(6_500);
+
+/// Whether the record holds `thread` as having background work.
+fn holds(client: &mut Client, thread: &str) -> bool {
+    client.thread(thread).0["holds_work"] == true
+}
+
+/// The record told that `thread`'s background work is done, in time.
+fn told_done(client: &mut Client, thread: &str) {
+    wait("its background work, done", WITHIN, || (!holds(client, thread)).then_some(()));
+}
+
+/// A thread kept out ([`kept_out`]) that the record holds as having
+/// background work, as its node said.
+async fn kept_out_holding_work(w: &mut World) -> (String, ThreadId) {
+    let (woken, woken_id) = kept_out(w).await;
+    w.node.send(&NodeFrame::State(StateFrame { thread: woken_id.clone(), state: LiveState::Running, at: now_ms(), last_seq: 1, holds_work: false, holds_background: true })).await;
+    wait("its background work, held", WITHIN, || holds(&mut w.client, &woken).then_some(()));
+    (woken, woken_id)
+}
+
+/// For `long` no turn of `thread` starts, it waits in the queue, and the
+/// record is not told that its background work is done.
+async fn waits_holding_work(w: &mut World, thread: &str, thread_id: &ThreadId, long: Duration) {
+    let until = tokio::time::Instant::now() + long;
+    while tokio::time::Instant::now() < until {
+        waits_on(w, thread, thread_id).await;
+        assert!(holds(&mut w.client, thread), "its work is not told done while the refused turn's end is out");
+    }
+}
+
+/// Its node says its background work is done and that it rests, before the
+/// refused turn's end: told of that, the record would weigh the queue. It is
+/// not, past the grace and past the longest wait for pieces missing, until
+/// that end is in; then the thread is let in and its work told done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_background_work_done_lets_nothing_in_before_the_refused_turns_end() {
+    for rest in [LiveState::Warm, LiveState::Asleep] {
+        let mut w = world(&format!("reweigh-work-done-{rest:?}"), true).await;
+        let (woken, woken_id) = kept_out_holding_work(&mut w).await;
+        says(&mut w, &woken_id, rest, 2).await;
+        waits_holding_work(&mut w, &woken, &woken_id, PAST_BEHIND_MAX).await;
+        ends(&mut w, &woken_id, 2).await;
+        let_in_at_the_spare_room(&mut w, &woken).await;
+        told_done(&mut w.client, &woken);
+        w.node.close().await;
+    }
+}
+
+/// The same across its node's going away and coming back, that end still to
+/// come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_background_work_done_lets_nothing_in_while_its_node_is_away_with_that_end() {
+    let mut w = world("reweigh-work-done-away", true).await;
+    let (woken, woken_id) = kept_out_holding_work(&mut w).await;
+    says(&mut w, &woken_id, LiveState::Warm, 2).await;
+    let mut w = comes_back_running_none(w, PAST_BEHIND_MAX).await;
+    says(&mut w, &woken_id, LiveState::Warm, 2).await;
+    waits_holding_work(&mut w, &woken, &woken_id, QUIET).await;
+    ends(&mut w, &woken_id, 2).await;
+    let_in_at_the_spare_room(&mut w, &woken).await;
+    told_done(&mut w.client, &woken);
+    w.node.close().await;
+}
+
+/// With no place that has room, the refused turn's end lets nothing in, and
+/// its background work is told done all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_no_room_its_background_work_is_told_done_once_the_refused_turns_end_is_in() {
+    let mut w = world("reweigh-work-done-no-room", false).await;
+    let (woken, woken_id) = kept_out_holding_work(&mut w).await;
+    says(&mut w, &woken_id, LiveState::Warm, 2).await;
+    waits_holding_work(&mut w, &woken, &woken_id, QUIET).await;
+    ends(&mut w, &woken_id, 2).await;
+    told_done(&mut w.client, &woken);
+    waits_on(&mut w, &woken, &woken_id).await;
+    w.node.close().await;
+}
+
+/// No end to come: its node's word that it rests, its background work done,
+/// lets the thread in and has that work told done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_no_end_to_come_its_background_work_done_lets_it_in() {
+    let mut w = world("reweigh-work-done-no-end", true).await;
+    let (woken, woken_id) = kept_out_holding_work(&mut w).await;
+    says(&mut w, &woken_id, LiveState::Warm, 1).await;
+    let_in_at_the_spare_room(&mut w, &woken).await;
+    told_done(&mut w.client, &woken);
+    w.node.close().await;
+}
+
+/// Its wait dropped, the thread is let in nowhere, and its background work
+/// is told done with the refused turn's end still out: never held for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_background_work_is_told_done_without_that_end_once_it_waits_no_more() {
+    let mut w = world("reweigh-work-done-dropped", true).await;
+    let (woken, woken_id) = kept_out_holding_work(&mut w).await;
+    says(&mut w, &woken_id, LiveState::Warm, 2).await;
+    w.client.done("thread.interrupt", json!({ "thread": woken }));
+    told_done(&mut w.client, &woken);
+    assert_ne!(w.client.thread(&woken).0["state"], "queued");
+    assert_eq!(starts(&mut w.client, &woken), Vec::<Value>::new(), "no turn of it started");
     w.node.close().await;
 }

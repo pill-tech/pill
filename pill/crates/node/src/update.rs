@@ -2353,8 +2353,9 @@ pub async fn run_cancellable_saying<D: Future<Output = ()>>(ctx: &Ctx, order: &U
 
 /// [`run_cancellable_saying`], the node still said to drain ([`draining`])
 /// once it swapped, for as long as the [`Draining`] given back is held: held
-/// until the restart closes the node ([`request_restart`]), no job comes in
-/// between the drain and the stop ([`crate::jobs::arrival_refusal`]). Called
+/// until the restart closes the node ([`request_restart`]), no remote command
+/// comes in between the drain and the stop. Any other job sent then is still
+/// taken, and cut by the restart ([`crate::jobs::arrival_refusal`]). Called
 /// off or failed, the node drains no more by the time it returns.
 pub async fn run_cancellable_holding<D: Future<Output = ()>>(ctx: &Ctx, order: &UpdateOrder, report: &Report<'_>, progress: &Progress<'_>, drain: D, cancel: &Cancel) -> Option<(Restart, Draining)> {
     if ctx.sandbox {
@@ -2666,11 +2667,12 @@ pub fn take(node: &Arc<Node>, order: UpdateOrder) {
         };
         let held = run_cancellable_holding(&ctx, &order, &report, &progress, drain, &cancel).await;
         // Swapped: held until the restart. Otherwise `ending` lets go. The
-        // node still drains until the restart has closed it: a job sent
-        // between the two is refused, never taken and cut.
+        // node still drains until the restart has closed it: a remote
+        // command sent between the two is refused, never taken and cut. Any
+        // other job sent then is taken, and cut by the restart.
         if let Some((plan, draining)) = held {
             ending.0 = None;
-            request_restart(&node, plan, format!("the node is restarting on version {}", order.version));
+            request_restart(&node, plan, format!("the machine is restarting on version {}", order.version));
             drop(draining);
         }
     });
@@ -3014,9 +3016,10 @@ pub fn welcomed(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> Opt
 
 /// [`welcomed`], under the update lock: the outcome said and the pending
 /// update gone, and an old app renamed out of the way (to a name no later
-/// update takes) for its caller to remove, the lock let go.
+/// update takes) for its caller to remove, the lock let go. Then what waited
+/// for the trial's end ([`crate::integrations::trial_over`]).
 fn welcome(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> (Option<UpdateReport>, Option<PathBuf>) {
-    let Ok(_held) = lock(data) else { return (None, None) };
+    let Ok(held) = lock(data) else { return (None, None) };
     if let Some(sent) = sent
         && read_outcome(data).as_ref() == Some(sent)
     {
@@ -3044,6 +3047,8 @@ fn welcome(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> (Option<
         }
     }
     tracing::info!(id = %pending.id, from = %pending.from, to = %pending.to, "update done: the hub welcomed the new binary");
+    drop(held);
+    crate::integrations::trial_over(data);
     (Some(UpdateReport { id: pending.id, version: pending.to, state: NodeUpdateState::Done, error: None, code: None, progress: None }), old_app)
 }
 

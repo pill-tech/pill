@@ -686,6 +686,8 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     "insufficient_capacity",
     "no_ready_machine",
     "out of capacity",
+    // Stopped again, by no member, as it was woken.
+    crate::sandbox_links::STOPPED_WHILE_REACHED,
     // A stop under way that outlasted the wake asked for: it wakes once
     // stopped. Never `sandbox_paused`, which waits for someone.
     "sandbox_stopping",
@@ -765,14 +767,66 @@ fn without_addresses(said: &str) -> String {
     out
 }
 
-/// Each reason a sandbox start failed, lowercase and with no address in it
-/// ([`without_addresses`]): those of every provider tried, where none of
+/// `said` with what follows the `/` a path starts with left out, up to a
+/// space, a quote, a `(`, a `)`, a `;`, a `:` or a `,`: a repository's folder is
+/// named for it (`/home/user/work/billing/.git`), and so is what is in it.
+/// A path starts a word, or stands after a quote, a `(` or a `=`: a `/`
+/// within one (`i/o timeout`, `http/1.1`) starts none.
+fn without_paths(said: &str) -> String {
+    const QUOTES: [char; 5] = ['`', '\'', '"', '\u{2018}', '\u{2019}'];
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find('/') {
+        out.push_str(&rest[..at]);
+        let starts = out.chars().next_back().is_none_or(|c| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, '(' | '='));
+        out.push('/');
+        rest = &rest[at + 1..];
+        if starts {
+            rest = rest.find(|c: char| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, '(' | ')' | ';' | ':' | ',')).map_or("", |end| &rest[end..]);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the hub says around the name of a required repository that cannot be
+/// seeded, as its project has it (`crate::sandbox_git::seeds_of_for`),
+/// lowercase.
+const UNSEEDABLE_REPO: (&str, &str) = ("the project's repository ", " cannot be seeded: ");
+
+/// `said` with the name of a required repository that cannot be seeded left
+/// out ([`UNSEEDABLE_REPO`]), and where it is said again in quotes: as it is,
+/// or with no `/` last, as `crate::sandbox_git::repo_url` says it.
+fn without_unseedable_repo(said: &str) -> String {
+    let (before, after) = UNSEEDABLE_REPO;
+    let named = said.split_once(before).and_then(|(head, rest)| rest.split_once(after).map(|(name, why)| (head, name, why)));
+    let Some((head, name, why)) = named else { return said.to_owned() };
+    let mut why = why.replace(&format!("`{name}`"), "``");
+    let bare = name.trim().trim_end_matches('/').trim();
+    if !bare.is_empty() && bare != name {
+        why = why.replace(&format!("`{bare}`"), "``");
+    }
+    format!("{head}{before}{after}{why}")
+}
+
+/// `said` (lowercase) with these names in it left out, so none is read as why
+/// it failed: addresses ([`without_addresses`]), the name of a required
+/// repository that cannot be seeded ([`without_unseedable_repo`]) and
+/// absolute paths ([`without_paths`]). Any other name is read still: a file
+/// Git names by its path in the repository (`public/404.html`), a provider's,
+/// a forge profile's.
+fn without_names(said: &str) -> String {
+    without_paths(&without_unseedable_repo(&without_addresses(said)))
+}
+
+/// Each reason a sandbox start failed, lowercase and with no name in it
+/// ([`without_names`]): those of every provider tried, where none of
 /// several could make it, else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
     let why = why.trim().to_lowercase();
     match why.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => split_reasons(each).into_iter().map(str::trim).filter(|said| !said.is_empty()).map(without_addresses).collect(),
-        None => vec![without_addresses(&why)],
+        Some(each) => split_reasons(each).into_iter().map(str::trim).filter(|said| !said.is_empty()).map(without_names).collect(),
+        None => vec![without_names(&why)],
     }
 }
 
@@ -881,7 +935,7 @@ fn sandbox_reason_permanent(said: &str) -> bool {
     let (words, token) = read_reason(said);
     SANDBOX_START_PERMANENT.iter().any(|word| words.contains(word))
         || SANDBOX_START_PERMANENT_STATUS.iter().any(|code| has_status(&words, code))
-        || token.is_some_and(|passes| !passes.unwrap_or_else(|| says_transient(&words)))
+        || token.is_some_and(|passes| !passes.unwrap_or_else(|| words_say_transient(&words)))
 }
 
 /// Whether one provider's reason (lowercase) says its start failed for
@@ -891,7 +945,7 @@ fn sandbox_reason_permanent(said: &str) -> bool {
 /// token's machine is away or slow ([`seed_token_passes`]).
 fn sandbox_reason_transient(said: &str) -> bool {
     let (words, token) = read_reason(said);
-    !sandbox_reason_permanent(said) && (says_transient(&words) || crate::sandboxes::is_provider_paused_text(&words) || token == Some(Some(true)))
+    !sandbox_reason_permanent(said) && (words_say_transient(&words) || crate::sandboxes::is_provider_paused_text(&words) || token == Some(Some(true)))
 }
 
 /// Whether `said` (lowercase) holds words of a sandbox start or wake that
@@ -900,8 +954,15 @@ fn sandbox_reason_transient(said: &str) -> bool {
 /// that reads its own words for good first
 /// ([`crate::sandbox_links::transfer_wake_passes`], which waits out any
 /// pause nothing for good is said beside; a start or wake waits out only a
-/// provider paused by its operator, [`sandbox_reason_transient`]).
+/// provider paused by its operator, [`sandbox_reason_transient`]). Names in it
+/// say nothing ([`without_names`]).
 pub(crate) fn says_transient(said: &str) -> bool {
+    words_say_transient(&without_names(said))
+}
+
+/// [`says_transient`] of a reason whose names are left out already
+/// ([`sandbox_start_reasons`]).
+fn words_say_transient(said: &str) -> bool {
     SANDBOX_START_TRANSIENT.iter().any(|word| said.contains(word)) || SANDBOX_START_TRANSIENT_STATUS.iter().any(|code| has_status(said, code))
 }
 
@@ -3738,6 +3799,8 @@ mod tests {
             "resume: boat.dev could not be reached: no answer within 25 s",
             "Boat has no room to wake this thread's sandbox now: no other thread's sandbox there is idle to put to sleep (full). It stays asleep and wakes with a later turn.",
             "Boat is busy and cannot wake this thread's sandbox now (rate limited). It stays asleep and wakes with a later turn.",
+            // Stopped again by its provider's operator as it was woken.
+            "Proxmox Threads 1's sandbox stopped while being reached. It stays asleep and wakes with a later turn.",
             "Home Sandbox is at capacity",
             "endpoint: 503 Service Unavailable",
             "create: the plugin did not answer in time",
@@ -3760,6 +3823,8 @@ mod tests {
         let permanent = [
             "auth: create: 401 unauthorized: the key was refused",
             "create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: resume: HTTP 403",
             "create: 404",
             "create: 402 Payment Required",
             "create: invalid api key",
@@ -3857,6 +3922,97 @@ mod tests {
         assert_eq!(without_addresses("the plugin gave no https:// address"), "the plugin gave no https:// address");
         // What it stands in goes on after it.
         assert_eq!(without_addresses("a (https://x.invalid/billing): b (http://y.invalid/401); c http://z.invalid; d"), "a (https://): b (http://); c http://; d");
+    }
+
+    /// #itm_01MAMNGEW05CWB8EPT054A7N4A: nor is a repository's name said
+    /// without its address: the folder it is checked out in, of several
+    /// (`crate::sandbox_git::dir_of`), and a required one that cannot be
+    /// seeded, named as its project has it. Each reads as one of any other
+    /// name does.
+    #[test]
+    fn a_repositorys_folder_or_name_never_says_why_a_start_failed() {
+        let several = |why: &str| format!("no sandbox provider could make this thread's sandbox: Lab: {why}; Mock: unauthorized: create: no");
+        for name in ["web", "billing", "authentication", "disabled", "sealed", "unsupported-api", "rate_limit", "timeout", "401", "503"] {
+            let failed = |said: &str| format!("https://github.com/acme/{name}.git could not be seeded: its checkout failed: {said}");
+            // Cut off, or the way to it slow: for now, whatever its folder.
+            for said in [
+                format!("fatal: Unable to create '/home/user/work/{name}/.git/index.lock': File exists. (it exited 137)"),
+                format!("mkdir: cannot create directory \u{2018}/home/user/work/{name}/.git\u{2019}: Connection timed out"),
+                format!("tar: /home/user/work/{name}/.git: Cannot open: Connection timed out"),
+                format!("error: unable to write file (/home/user/work/{name}) (it exited 143)"),
+            ] {
+                for why in [failed(&said), several(&failed(&said))] {
+                    assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                    assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+                }
+            }
+            // Refused for good beside it still is.
+            for said in [format!("/home/user/work/{name}: 403 forbidden"), format!("rm: '/home/user/work/{name}': unsupported (it exited 137)")] {
+                let why = failed(&said);
+                assert!(is_permanent_sandbox_start_error(&why) && !is_transient_sandbox_start_error(&why), "for good: {why}");
+            }
+            // Neither, whatever its folder or its name.
+            for why in [
+                failed(&format!("fatal: cannot write '/home/user/work/{name}/.git/index': No space left on device")),
+                format!("the project's repository acme/{name} cannot be seeded: its Git account is gone; set one for it in the project's settings"),
+                format!("the project's repository github.com:acme/{name} cannot be seeded: it names no forge profile or Git account; set one for it in the project's settings"),
+                format!("the project's repository acme//{name} cannot be seeded: `acme//{name}` is not a repository's path"),
+            ] {
+                assert!(!is_transient_sandbox_start_error(&why) && !is_permanent_sandbox_start_error(&why), "neither: {why}");
+            }
+        }
+        // What is no name is read as it was: a word with a `/` in it, a
+        // status after one, a path's end.
+        assert_eq!(without_names("read tcp 10.0.0.7: i/o timeout"), "read tcp 10.0.0.7: i/o timeout");
+        assert_eq!(without_names("http/1.1 503; auth/unauthorized"), "http/1.1 503; auth/unauthorized");
+        assert_eq!(without_names("the plugin gave no https:// address"), "the plugin gave no https:// address");
+        assert_eq!(without_names("get /v1/billing: 402, '/w/401' (/w/503); at=/w/sealed"), "get /: 402, '/' (/); at=/");
+        assert_eq!(without_names("a / b //billing/x c /"), "a / b / c /");
+        assert_eq!(without_names("the project's repository acme/billing was archived"), "the project's repository acme/billing was archived");
+    }
+
+    /// A required repository its project names with a `/` last is said again
+    /// without it (`crate::sandbox_git::repo_url`): left out there too.
+    #[test]
+    fn a_repository_named_with_a_slash_last_never_says_why_a_start_failed() {
+        for name in ["web", "billing", "disabled", "timeout", "rate_limit"] {
+            for (named, again) in [
+                (format!("acme//{name}/"), format!("acme//{name}")),
+                (format!("github.com:acme/{name}/"), format!("github.com:acme/{name}")),
+                (format!("acme//{name} /"), format!("acme//{name}")),
+                (format!("acme/./{name}//"), format!("acme/./{name}")),
+            ] {
+                let why = format!("the project's repository {named} cannot be seeded: `{again}` is not a repository's path");
+                assert!(!is_transient_sandbox_start_error(&why) && !is_permanent_sandbox_start_error(&why), "neither: {why}");
+            }
+        }
+        // Nothing but a `/`: no name to leave out.
+        assert_eq!(without_names("the project's repository / cannot be seeded: `` is not a repository's path"), "the project's repository  cannot be seeded: `` is not a repository's path");
+    }
+
+    /// A status said right after a path, in parentheses, is read.
+    #[test]
+    fn a_status_right_after_a_path_is_read() {
+        assert_eq!(without_names("post /v1/billing(403)"), "post /(403)");
+        let refused = "create: POST /v1/sandboxes(403)";
+        assert!(is_permanent_sandbox_start_error(refused) && !is_transient_sandbox_start_error(refused), "{refused}");
+        let down = "create: POST /v1/sandboxes(503)";
+        assert!(is_transient_sandbox_start_error(down) && !is_permanent_sandbox_start_error(down), "{down}");
+    }
+
+    /// What a seeding reads as cut off (`crate::sandbox_git`) is told by the
+    /// failure's words, never by the folder it was in.
+    #[test]
+    fn a_folder_never_says_a_failure_passes() {
+        for name in ["web", "timeout", "rate_limit", "503"] {
+            let lasting = format!("its checkout failed: fatal: cannot write '/workspace/{name}/.git/index': no space left on device");
+            assert!(!says_transient(&lasting), "not for now: {lasting}");
+            for said in ["connection timed out", "(it exited 137)", "503 service unavailable"] {
+                let passing = format!("its checkout failed: tar: /workspace/{name}/.git: {said}");
+                assert!(says_transient(&passing), "for now: {passing}");
+            }
+        }
+        assert!(!says_transient("https://github.com/acme/timeout.git could not be seeded: no space left on device"));
     }
 
     /// #itm_01MAQ61WGTNREDX574SESXPS4A: a repository not cloned as the

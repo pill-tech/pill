@@ -403,15 +403,33 @@ import { createSignal } from "solid-js";
 import { videoAdapter } from ${JSON.stringify(resolve(SRC, "deliverables/adapters/MediaAdapter.tsx"))};
 import { pdfAdapter } from ${JSON.stringify(resolve(SRC, "deliverables/adapters/PdfAdapter.tsx"))};
 import { DeliverableHostContext } from ${JSON.stringify(resolve(SRC, "deliverables/hostContext.ts"))};
+import { dropLocalFile, holdLocalRange } from ${JSON.stringify(resolve(SRC, "deliverables/localBytes.ts"))};
+import { RelayRangeSource } from ${JSON.stringify(resolve(SRC, "files/relayRange.ts"))};
+
+/** Every address the page's code fetches, one refused before it leaves the page (\`local:\`) counted too. */
+const fetched: string[] = [];
+const pageFetch = window.fetch.bind(window);
+window.fetch = (input: any, init?: any) => {
+  fetched.push(typeof input === "string" ? input : (input.url ?? String(input)));
+  return pageFetch(input, init);
+};
+/** A file held here as one read by range over pill.link is: \`asked\` counts the blocks read of it. */
+async function overRelay(path: string) {
+  const bytes = new Uint8Array(await (await pageFetch(path)).arrayBuffer());
+  const log = { asked: 0 };
+  const range = new RelayRangeSource(async (from: number, n: number) => (log.asked++, { bytes: bytes.slice(from, from + n), size: bytes.length }));
+  return { log, url: holdLocalRange(range, () => range.close()) };
+}
 
 const rev = (id: string, seq: number) => ({ id, deliverable: "del_t", seq, state: "committed", parents: [], actor: { kind: "hub" }, created_at: 0, byte_size: 1000 });
 
 /**
  * Mounts one adapter under a host that re-mints as DeliverableView does: the fresh address is set as the adapter's
- * fileUrl before it is handed back, \`opts.remintDelay\` (10ms) after it is asked. Every fresh address is the same kind as the first (\`/hang/…\` never answers,
+ * fileUrl before it is handed back, \`opts.remintDelay\` (10ms) after it is asked. \`opts.moved\`: the fresh address
+ * instead, the adapter told of it well before the host's answer (\`first: "the view"\`) or well after. Every fresh address is the same kind as the first (\`/hang/…\` never answers,
  * \`/gone/…\` is 404 for good, \`/err/…\` is 500).
  */
-function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: number } = {}) {
+function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: number; placement?: "compare"; moved?: { url: string; first: "the view" | "the reader" } } = {}) {
   const [url, setUrl] = createSignal(first);
   const [revision, setRevision] = createSignal<any>(rev("rev_1", 1));
   const log = { remints: 0 };
@@ -422,6 +440,14 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
     remintFileUrl: async () => {
       await new Promise((r) => setTimeout(r, opts.remintDelay ?? 10));
       log.remints += 1;
+      if (opts.moved) {
+        const { url: to, first } = opts.moved;
+        if (first === "the view") {
+          setUrl(to);
+          await new Promise((r) => setTimeout(r, 100));
+        } else setTimeout(() => setUrl(to), 100);
+        return to;
+      }
       const next = base + (log.remints + 1);
       setUrl(next);
       return next;
@@ -439,7 +465,7 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
           deliverable={deliverable}
           revision={revision()}
           fileUrl={url()}
-          placement="fullpage"
+          placement={opts.placement ?? "fullpage"}
           theme="light"
           dimPaper={false}
           readOnly={false}
@@ -467,7 +493,7 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
   };
 }
 
-(window as any).__t = { mount };
+(window as any).__t = { mount, overRelay, dropLocalFile, fetched };
 (window as any).__ready = true;
 `;
 
@@ -565,6 +591,39 @@ const largePage = { held: false };
 const PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 
 /**
+ * A PDF of six pages, each saying its number after 600 KB of its own (more than pdf.js asks for at a time), its page
+ * tree at the end: a page not turned to yet is not read yet.
+ */
+const LONG_PDF = (() => {
+  const parts = [];
+  const at = [];
+  let size = 0;
+  const put = (text) => {
+    parts.push(text);
+    size += text.length;
+  };
+  const obj = (n, body) => {
+    at[n] = size;
+    put(`${n} 0 obj\n${body}\nendobj\n`);
+  };
+  const N = 6;
+  put("%PDF-1.4\n");
+  for (let i = 0; i < N; i++) {
+    const text = `${" ".repeat(600_000)}\nBT /F1 24 Tf 20 100 Td (Page ${i + 1}) Tj ET`;
+    obj(10 + i, `<</Length ${text.length}>>stream\n${text}\nendstream`);
+  }
+  obj(1, "<</Type/Catalog/Pages 2 0 R>>");
+  obj(2, `<</Type/Pages/Kids[${Array.from({ length: N }, (_, i) => `${4 + i} 0 R`).join(" ")}]/Count ${N}>>`);
+  obj(3, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>");
+  for (let i = 0; i < N; i++) obj(4 + i, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 3 0 R>>>>/Contents ${10 + i} 0 R>>`);
+  const xref = size;
+  put(`xref\n0 ${N + 10}\n0000000000 65535 f \n`);
+  for (let n = 1; n < N + 10; n++) put(`${String(at[n]).padStart(10, "0")} 00000 n \n`);
+  put(`trailer<</Size ${N + 10}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`);
+  return Buffer.from(parts.join(""), "latin1");
+})();
+
+/**
  * A page built by Vite as the app builds it (`files`: its entry and neighbours, written inside the app so their imports
  * resolve from its node_modules), served by a stand-in hub (`/hang/…` never answers, `/gone/…` is 404, `/err/…` is 500,
  * `/pdf/…` is a PDF), and opened in headless Chrome. `hits`: every path asked for.
@@ -582,6 +641,8 @@ async function harness(files, plugins = [], { block = null } = {}) {
   const hung = new Set();
   /** `/log/<ticket>`: a long log read by Range; a ticket in `expired` answers 404 (it ran out); `hold` keeps one read. */
   const log = { reads: [], expired: new Set(), hold: false, held: [] };
+  /** `/long/<ticket>`: `LONG_PDF` read by Range; a ticket in `longGone` answers 404 (it ran out). */
+  const longGone = new Set();
   let server;
   let page;
   const close = async () => {
@@ -616,6 +677,7 @@ async function harness(files, plugins = [], { block = null } = {}) {
       if (path.startsWith("/gone/")) return void res.writeHead(404, { "content-type": "text/plain" }).end("no such ticket");
       if (path.startsWith("/err/")) return void res.writeHead(500, { "content-type": "text/plain" }).end("broken");
       if (path.startsWith("/pdf/")) return void res.writeHead(200, { "content-type": "application/pdf" }).end(PDF);
+      if (path.startsWith("/long/")) return void (longGone.has(path) ? res.writeHead(404, { "content-type": "text/plain" }).end("no such ticket") : serveFilm(req, res, LONG_PDF, "application/pdf"));
       if (path.startsWith("/film/")) {
         const bytes = FILMS.get(path.slice(6));
         return void (bytes ? serveFilm(req, res, bytes) : res.writeHead(404).end());
@@ -668,7 +730,7 @@ async function harness(files, plugins = [], { block = null } = {}) {
   const releaseLog = () => {
     for (const answer of log.held.splice(0)) answer();
   };
-  return { page, hits, release, close, log, releaseLog };
+  return { page, hits, release, close, log, releaseLog, longGone };
 }
 
 describe("P1-N1: the adapters in Chrome", () => {
@@ -1079,6 +1141,60 @@ describe("P1-N1: the adapters in Chrome", () => {
     assert.ok(reads.includes("/gone/p1") && reads.includes("/gone/p2"), `read the first address and the fresh one: ${reads}`);
     assert.ok(reads.length <= 3, `a bounded number of reads, no loop: ${reads}`);
     assert.ok(!reads.some((r) => r !== "/gone/p1" && r !== "/gone/p2"), `no third address: ${reads}`);
+  });
+
+  for (const [i, first] of ["the view", "the reader"].entries())
+    test(`a PDF whose ticket runs out as its file moves to pill.link, ${first} told first: opened again from there on the page it was on, that address never fetched`, async () => {
+      const ticket = `/long/p${i}`;
+      const words = `(window.__p.el.querySelector(".textLayer")?.textContent ?? "").trim()`;
+      const turn = async (n) => {
+        await page.run(`(() => { const b = [...window.__p.el.querySelectorAll("button")].find((x) => window.__tool(x) === "Next page"); b.click(); return true; })()`);
+        await page.until(`${words} === "Page ${n}"`);
+      };
+      await page.run(`(async () => {
+        __t.fetched.length = 0;
+        window.__r = await __t.overRelay("/long/whole");
+        window.__p = __t.mount("pdf", ${JSON.stringify(ticket)}, { moved: { url: window.__r.url, first: ${JSON.stringify(first)} } });
+        return true;
+      })()`);
+      try {
+        await page.until(`${words} === "Page 1"`);
+        await turn(2);
+        assert.equal(await page.run(`window.__p.log.remints`), 0);
+        // Idle past the ticket's time: the next page is asked for, refused, and minted again as an address held here.
+        h.longGone.add(ticket);
+        await turn(3);
+        await turn(4);
+        const s = await page.run(`({ remints: window.__p.log.remints, url: window.__p.url(), held: window.__r.url, asked: window.__r.log.asked, fetched: [...__t.fetched], notice: window.__p.el.querySelector(".dla-notice-t")?.textContent ?? null, lost: !!window.__p.el.querySelector(".dla-lost") })`);
+        const say = JSON.stringify(s);
+        assert.equal(s.remints, 1, say);
+        assert.equal(s.url, s.held, say);
+        assert.ok(s.asked > 1, `read over the line: ${say}`);
+        assert.ok(s.fetched.includes(ticket) && !s.fetched.some((u) => /^(?:local|blob):/.test(u)), `never fetched: ${say}`);
+        assert.equal(s.notice, null, say);
+        assert.equal(s.lost, false, say);
+      } finally {
+        await page.run(`(window.__p.dispose(), __t.dropLocalFile(window.__r.url), true)`);
+      }
+    });
+
+  test("a PDF read whole (Compare) whose ticket ran out as its file moved to pill.link: read from there, that address never fetched", async () => {
+    h.longGone.add("/long/c1");
+    const s = await page.run(`(async () => {
+      __t.fetched.length = 0;
+      const r = await __t.overRelay("/long/whole");
+      const t = __t.mount("pdf", "/long/c1", { placement: "compare", moved: { url: r.url, first: "the view" } });
+      const words = () => (t.el.querySelector(".textLayer")?.textContent ?? "").trim();
+      const end = Date.now() + 15000;
+      while (words() !== "Page 1" && Date.now() < end) await __sleep(50);
+      // Past the host's answer, which the whole read waits on.
+      await __sleep(500);
+      const out = { words: words(), remints: t.log.remints, fetched: [...__t.fetched], notice: t.el.querySelector(".dla-notice-t")?.textContent ?? null };
+      t.dispose();
+      __t.dropLocalFile(r.url);
+      return out;
+    })()`);
+    assert.deepEqual(s, { words: "Page 1", remints: 1, fetched: ["/long/c1"], notice: null });
   });
 
   test("a PDF answered 500: never re-minted, the error at once", async () => {

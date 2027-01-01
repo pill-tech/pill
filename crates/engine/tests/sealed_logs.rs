@@ -114,7 +114,7 @@ impl Log {
 
 fn queue(doc: &SessionDoc, id: &str, payload: SessionCommandPayload) {
     let now = chrono::Utc::now().timestamp_millis();
-    doc.queue_command(&SessionCommandEntry { id: id.into(), payload, issued_by: "viewer".into(), issued_at: now, based_on: None, expires_at: None, status: SessionCommandStatus::Pending, resolution: None }).expect("queued");
+    doc.queue_command(&SessionCommandEntry { id: id.into(), payload, issued_by: "viewer".into(), issued_at: now, based_on: None, expires_at: None, status: SessionCommandStatus::Pending, resolution: None, by_agent: false }).expect("queued");
 }
 
 async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {

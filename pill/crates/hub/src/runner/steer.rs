@@ -283,6 +283,48 @@ pub(super) struct FoldRun {
     pub(super) parts: Vec<pill_proto::ChannelMessagePart>,
 }
 
+/// A stretch of steers that did not reach their turn as the record is
+/// asked to queue it (`hub.steer_folded`), behind `after`, in order
+/// ([`Runner::fold`], or [`Runner::queue_returned`] for one its node handed
+/// back): its words, its sender and tags, and what its channel line said,
+/// as it came: the channel and sender there, what it answers and each
+/// message it joins, its files, whose run it was, when it was sent and
+/// whether `thread.send_attached` wrote it.
+pub(super) fn late_folded(thread: &ThreadId, run: &FoldRun, after: Option<String>) -> SteerFolded {
+    // Every field of the line named: one a steer gains is decided here,
+    // never dropped unseen. Whether its words keep a reply is the runner's
+    // alone, as before.
+    let ChannelSteer { via, via_id, via_from, via_group, via_event, attachments, keeps_reply: _, via_reply_to, via_reply_to_text, via_parts, via_from_name, via_unproven, routine, local_key, attached, opened_file, sent_at } = run.channel.clone();
+    SteerFolded {
+        thread: thread.clone(),
+        text: run.text.clone(),
+        by: run.by.clone(),
+        mentions: run.mentions.clone(),
+        after,
+        via,
+        via_id,
+        via_from,
+        via_group,
+        via_event,
+        attachments,
+        front: false,
+        failed: false,
+        via_reply_to,
+        via_reply_to_text,
+        via_parts,
+        via_unproven,
+        via_from_name,
+        from_routine: routine,
+        local_key,
+        attached,
+        opened_file,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
+        sent_at,
+        in_transcript: false,
+    }
+}
+
 /// [`Runner::awaits_resend`] of a durable steer that went out, from the
 /// node that runs its thread now (`runner`), the node and connection it
 /// went out on this run of the hub (`sent_on`), the node it last went out
@@ -1888,6 +1930,15 @@ impl Runner {
         others_held(&self.again_steered, thread, message)
     }
 
+    /// Whether `message`, a run again of `thread`'s (an `AGAIN` id), holds
+    /// more than the hub's own prompts: someone else's words
+    /// ([`Runner::holds_others`]), files, or any words that are none of those
+    /// prompts. What is noted of whose words it holds is gone after a restart;
+    /// what it says is not.
+    pub(super) fn carries_words(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
+        self.holds_others(thread, message) || !message.attachments.is_empty() || hub_prompt_rest_for(&message.text, &self.run_again_prompts(), true).is_none_or(|rest| !rest.is_empty())
+    }
+
     /// The summary noted for the message `id` of `thread`'s that holds
     /// someone else's words folded into the hub's ([`Runner::again_steered`]).
     pub(super) fn steered_summary(&self, thread: &ThreadId, id: &str) -> Option<&'static str> {
@@ -2288,35 +2339,7 @@ impl Runner {
         let mut unqueued = Vec::new();
         let mut rest = rest.into_iter();
         for run in rest.by_ref() {
-            let channel = run.channel.clone();
-            let folded = Command::HubSteerFolded(SteerFolded {
-                thread: thread.clone(),
-                text: run.text.clone(),
-                by: run.by.clone(),
-                mentions: run.mentions.clone(),
-                after: after.clone(),
-                via: channel.via,
-                via_id: channel.via_id,
-                via_from: channel.via_from,
-                via_group: channel.via_group,
-                via_event: channel.via_event,
-                attachments: channel.attachments,
-                front: false,
-                failed: false,
-                via_reply_to: channel.via_reply_to,
-                via_reply_to_text: channel.via_reply_to_text,
-                via_parts: channel.via_parts,
-                via_unproven: channel.via_unproven,
-                via_from_name: channel.via_from_name,
-                from_routine: channel.routine,
-                local_key: channel.local_key,
-                attached: channel.attached,
-                opened_file: channel.opened_file,
-                coalesced_ids: Vec::new(),
-                coalesced_from: Vec::new(),
-                sent_at: channel.sent_at,
-                in_transcript: false,
-            });
+            let folded = Command::HubSteerFolded(late_folded(thread, &run, after.clone()));
             // Queued (its event asks for the thread's turn), or the thread
             // is archived and takes nothing more.
             match self.record.hub(format!("{prefix}steer-folded:{thread}:{}", run.ids.join("+")), folded).await {

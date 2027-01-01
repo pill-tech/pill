@@ -20,7 +20,8 @@
 
 use std::ffi::OsString;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use pill_proto::integrations_exec::{interpreter_family, IntegrationRunSpec};
 use sha2::{Digest, Sha256};
@@ -69,13 +70,16 @@ pub(crate) fn materialize_source(data: &Path, name: &str, source: &str, what: &s
 
 /// [`materialize_source`] into `below`, folders one inside the other under
 /// the runtime folder (`<data>/integrations/runtime/<folder>/…/<name>`): each
-/// one path component, made `0700` and no link as its parents are.
+/// one name ([`one_name`]), made `0700` and no link as its parents are. Its
+/// temporary file is in the runtime folder itself: one a node killed as it
+/// wrote leaves is never in a folder whose every file a program reads.
 pub(crate) fn materialize_source_in(data: &Path, below: &[&str], name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
     let root = data.join(super::DIR);
-    let mut dir = root.join(RUNTIME);
+    let runtime = root.join(RUNTIME);
+    let mut dir = runtime.clone();
     let mut folders = vec![root, dir.clone()];
     for folder in below {
-        if folder.is_empty() || folder.contains(['/', '\\']) || *folder == "." || *folder == ".." {
+        if !one_name(folder) {
             return Err(format!("{what}'s folder `{folder}` is not one name"));
         }
         dir.push(folder);
@@ -88,11 +92,64 @@ pub(crate) fn materialize_source_in(data: &Path, below: &[&str], name: &str, sou
     if kept_as_shipped(&file, source) {
         return Ok(file);
     }
-    write_read_only(&dir, &file, name, source).map_err(|err| format!("{what} could not be written: {err}"))?;
+    write_read_only(&runtime, &file, name, source).map_err(|err| format!("{what} could not be written: {err}"))?;
     if !kept_as_shipped(&file, source) {
         return Err(format!("{what} could not be written as shipped: the run was not started"));
     }
     Ok(file)
+}
+
+/// Whether `name` is one folder's or file's name on every system: no path, no
+/// `.` or `..`, no NUL, and no `:` (on Windows a drive, `C:` or `C:name`,
+/// which would replace the path it is joined to, or a file's other stream).
+fn one_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    !name.contains(['/', '\\', ':', '\0']) && matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
+}
+
+/// Removes from `dir`, one of the node's own folders already checked to be no
+/// link, every file and link but those named in `kept`. A folder that is not
+/// is never emptied: it is refused.
+pub(crate) fn remove_strays(dir: &Path, kept: &[&str], what: &str) -> Result<(), String> {
+    let unread = |err: std::io::Error| format!("the folder of {what} could not be read: {err}");
+    for entry in std::fs::read_dir(dir).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| kept.contains(&name)) {
+            continue;
+        }
+        // Gone already (another run removed it): nothing to do.
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(unread(err)),
+        };
+        if kind.is_dir() {
+            return Err(format!("the folder of {what} holds a folder ({}): the run was not started", name.to_string_lossy()));
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("the folder of {what} holds {} and it could not be removed: {err}", name.to_string_lossy())),
+        }
+    }
+    Ok(())
+}
+
+/// How long before a step that failed is tried again ([`tried`]).
+pub(crate) const AGAIN: Duration = Duration::from_millis(20);
+
+/// `step`, tried up to four times. On Windows a file that another first run
+/// has open, or is replacing, can for a moment be neither read nor replaced;
+/// each try takes what the other made if it is as shipped.
+pub(crate) fn tried<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for _ in 0..3 {
+        if let Ok(done) = step() {
+            return Ok(done);
+        }
+        std::thread::sleep(AGAIN);
+    }
+    step()
 }
 
 /// Whether `file` is `source` as shipped: a regular file (not a link),
@@ -114,10 +171,11 @@ pub(crate) fn kept_as_shipped(file: &Path, source: &str) -> bool {
     std::fs::read(file).is_ok_and(|bytes| bytes == source.as_bytes())
 }
 
-/// `source` written beside where it goes (`0600`), made `0444` and renamed
-/// into place over whatever was there.
-fn write_read_only(dir: &Path, file: &Path, name: &str, source: &str) -> std::io::Result<()> {
-    let temp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+/// `source` written to a temporary file in `temporary` (`0600`), a folder on
+/// the disk it goes to, made `0444` and renamed into place over whatever was
+/// there.
+fn write_read_only(temporary: &Path, file: &Path, name: &str, source: &str) -> std::io::Result<()> {
+    let temp = temporary.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = (|| -> std::io::Result<()> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -176,6 +234,28 @@ fn file_url(path: &Path) -> Result<String, String> {
         }
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tried_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_that_fails_for_a_moment_is_tried_again_after_a_pause_and_no_more_than_that() {
+        let after = |failures: u32| {
+            let mut tries = 0;
+            let started = std::time::Instant::now();
+            let made = tried(|| {
+                tries += 1;
+                if tries > failures { Ok(tries) } else { Err(format!("in use {tries}")) }
+            });
+            assert!(started.elapsed() >= AGAIN * (tries - 1), "{tries} tries with no pause between");
+            (made, tries)
+        };
+        assert_eq!(after(0), (Ok(1), 1));
+        assert_eq!(after(3), (Ok(4), 4));
+        assert_eq!(after(9), (Err("in use 4".to_owned()), 4));
+    }
 }
 
 #[cfg(all(test, unix))]

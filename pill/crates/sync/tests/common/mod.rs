@@ -1421,6 +1421,11 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::BoardGap(_) => "board_gap",
         FeedFrame::DictationResult(_) => "dictation_result",
         FeedFrame::DictationStatus(_) => "dictation_status",
+        FeedFrame::TtsStatus(_) => "tts_status",
+        FeedFrame::TtsStarted(_) => "tts_started",
+        FeedFrame::TtsChunk(_) => "tts_chunk",
+        FeedFrame::TtsEnd(_) => "tts_end",
+        FeedFrame::TtsError(_) => "tts_error",
         FeedFrame::HarnessSignIn(_) => "harness_sign_in",
         FeedFrame::HarnessUpdates(_) => "harness_updates",
         FeedFrame::Board(_) => "board",
@@ -1762,6 +1767,8 @@ impl Client {
             | FeedFrame::UsageSettings(pill_proto::usage::UsageSettingsGot { req, .. })
             | FeedFrame::DictationResult(pill_proto::client::DictationResultGot { req, .. })
             | FeedFrame::DictationStatus(pill_proto::client::DictationStatusGot { req, .. })
+            | FeedFrame::TtsStatus(pill_proto::client::TtsStatusGot { req, .. })
+            | FeedFrame::TtsStarted(pill_proto::client::TtsStarted { req, .. })
             | FeedFrame::HarnessSignIn(pill_proto::client::HarnessSignInGot { req, .. })
             | FeedFrame::HarnessUpdates(pill_proto::client::HarnessUpdatesGot { req, .. })
             | FeedFrame::SidebarPageAuth(pill_proto::client::SidebarPageAuthGot { req, .. })
@@ -1775,7 +1782,11 @@ impl Client {
                 self.replies.insert(*req, frame.clone());
             }
             FeedFrame::TerminalEvent(event) => self.terminal_events.push(event.clone()),
-            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::LiveScreenHeld(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) | FeedFrame::VerificationRequired(_) | FeedFrame::VerificationCleared(_) => {}
+            // A spoken session that never began answers its request.
+            FeedFrame::TtsError(pill_proto::client::TtsError { req: Some(req), .. }) => {
+                self.replies.insert(*req, frame.clone());
+            }
+            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::LiveScreenHeld(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) | FeedFrame::VerificationRequired(_) | FeedFrame::VerificationCleared(_) | FeedFrame::TtsChunk(_) | FeedFrame::TtsEnd(_) | FeedFrame::TtsError(_) => {}
             FeedFrame::Board(changed) => self.boards.push(changed.clone()),
             FeedFrame::Deliverables(changed) => self.deliverables.push(changed.clone()),
             FeedFrame::BoardFrame(pushed) => self.board_frames.push(pushed.clone()),

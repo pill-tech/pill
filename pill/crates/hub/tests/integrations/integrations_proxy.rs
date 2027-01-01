@@ -12798,6 +12798,48 @@ async fn a_large_output_file_outlives_one_dropped_connection() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// A studio away as the last piece comes up is waited for: nothing is let go
+/// of until that piece is asked for, so it is asked for once it is back, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_files_last_piece_waits_for_its_machine_to_be_back() {
+    use pill_proto::integrations_exec::OutputSpool;
+    let features = streaming_features();
+    let mut w = World::open("integrations-output-file-stream-last", &features, Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let bytes: Vec<u8> = (0..(1024 * 1024 + 99u32)).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let (address, id, key) = (w.hub.address(), w.studio_id.clone(), w.studio_key.clone());
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/a.bin" })).await;
+    laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+    studio_keeps(&mut w, OutputSpool { token: KEPT_TOKEN.into(), bytes: bytes.len() as u64, sha256: sha256_of(&bytes) }, None).await;
+    let World { studio, laptop, thread, .. } = &mut w;
+    let (gone, away) = tokio::sync::oneshot::channel();
+    let streams = async {
+        use base64::Engine as _;
+        let order = tokio::time::timeout(QUICK, studio.until("the first piece asked for", order_of)).await.expect("the studio is asked");
+        let IntegrationOp::ReadOutputPiece { offset: 0, length, release: false, .. } = order.op else { panic!("{:?}", order.op) };
+        let result = IntegrationResult::OutputPiece { offset: 0, size: bytes.len() as u64, base64: base64::engine::general_purpose::STANDARD.encode(&bytes[..length as usize]) };
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        // Gone before the laptop has kept that piece, so before the last is
+        // asked for; back a while after it would have been.
+        studio.hang_up().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        gone.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        *studio = World::studio_dials(&address, &id, &key, &features).await;
+        studio_streams(studio, &bytes, true, |_, piece| piece).await
+    };
+    let saves = async {
+        away.await.unwrap();
+        stand_in_saves(laptop, thread, Commit::Committed, None).await
+    };
+    let (asked, served) = tokio::join!(streams, saves);
+    assert_eq!(asked, [(1 << 20, 99, true)], "asked for once, when it is back");
+    assert!(served.kept == bytes && served.commit.is_some() && !served.aborted);
+    assert_eq!(w.result(&call).await.error, None);
+    let _ = (&w.hub, &w.laptop_id);
+}
+
 /// A studio that restarts or stops before a large output is read back says
 /// its read never ran: the caller is told the output is lost and the command
 /// ran, never that it did not, which would have it run again.
@@ -13485,7 +13527,7 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
         assert!(!ids_in(&listed["integrations"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {listed}");
         for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
             let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-            assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{said}: {why}");
+            assert!(why.contains(&format!("{said} is not offered yet")), "{said}: {why}");
         }
     }
     for task in ["search Linear issues", "run Postgres migrations on Supabase", "refund a customer payment and check subscription invoices", "triage the top crash errors in Sentry"] {
@@ -13625,7 +13667,7 @@ async fn calendar_and_contacts_is_offered_only_by_a_hub_that_says_so() {
                 continue;
             }
             let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-            assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+            assert!(why.contains(&format!("{said} is not offered yet")), "{name}: {said}: {why}");
         }
         if offered {
             w.client.done("integration.connect", json!({ "integration_id": "vdirsyncer", "default_node": studio }));
@@ -13682,7 +13724,7 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
             } else {
                 for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
                     let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-                    assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+                    assert!(why.contains(&format!("{said} is not offered yet")), "{name}: {said}: {why}");
                 }
             }
         }

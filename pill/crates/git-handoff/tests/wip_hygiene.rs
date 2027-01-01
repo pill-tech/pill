@@ -6,8 +6,8 @@
 //! pass: from the oldest of them on a straight run; when a merge sits from
 //! it up, with `--rebase-merges` from where the branch left the nearest of
 //! origin's branches that holds none of them, so what it merged in stays as
-//! it is, and a check after that no file changed, as one does when a merge
-//! edited by hand is made again. The advice is followed as told here, and
+//! it is, and a check after that no file changed since before the rebase, as
+//! one does when a merge edited by hand is made again. The advice is followed as told here, and
 //! what comes of it goes up.
 //! A commit already on origin's `main` (or on the branch pushed to) is
 //! never blamed. Without the setting (the default) nothing more is checked.
@@ -253,8 +253,10 @@ const PUT_BACK: &str = "put back what the merge held";
 
 /// Follows the refusal in `dir` as told, in its one rebase: a stop at each
 /// commit it names and no other, amended there once as it says. Merges kept,
-/// it says to check the files against the old head, and how to put back what
-/// a merge made again lost: done too, so the files are always as they were.
+/// it says to keep the head from before the rebase, to check the files
+/// against it after, and how to put back what a merge made again lost: done
+/// too, so the files are always as they were, a commit `dir` has over the
+/// one refused included.
 /// Returns the rewritten head.
 fn follow(dir: &Path, why: &str) -> String {
     let old = sh(dir, &["rev-parse", "HEAD"]);
@@ -267,6 +269,14 @@ fn follow(dir: &Path, why: &str) -> String {
     std::fs::write(&editor, format!("awk -v named='{shas}' 'BEGIN {{ split(named, at, \" \") }} {marks}' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n")).unwrap();
     let editor = format!("sequence.editor=sh '{}'", editor.display());
     let args = rebase_args(why);
+    let kept_merges = args[0] == "--rebase-merges";
+    let pre = "refs/worktree/pre-rebase";
+    let keep = format!("  2. keep the branch's head from before the rebase: `git update-ref {pre} HEAD`\n  3. `git rebase -i --rebase-merges ");
+    let (check, restore) = (format!("check that `git diff {pre} HEAD` is empty"), format!("`git restore --source={pre} --staged --worktree :/`"));
+    assert_eq!((why.contains(&keep), why.contains(&check), why.contains(&restore), why.contains("git diff")), (kept_merges, kept_merges, kept_merges, kept_merges), "{why}");
+    if kept_merges {
+        sh(dir, &["update-ref", pre, "HEAD"]);
+    }
     let mut rebase = vec!["-c", editor.as_str(), "rebase", "-q", "-i"];
     rebase.extend(args.iter().map(String::as_str));
     sh(dir, &rebase);
@@ -291,11 +301,8 @@ fn follow(dir: &Path, why: &str) -> String {
         stops += 1;
     }
     assert_eq!(stops, named.len(), "one stop for each named commit: {why}");
-    let (check, restore) = (format!("check that `git diff {} HEAD` is empty", &old[..12]), format!("`git restore --source={} --staged --worktree :/`", &old[..12]));
-    let kept_merges = args[0] == "--rebase-merges";
-    assert_eq!((why.contains(&check), why.contains(&restore), why.contains("git diff")), (kept_merges, kept_merges, kept_merges), "{why}");
-    if kept_merges && !sh(dir, &["diff", &old[..12], "HEAD"]).is_empty() {
-        sh(dir, &["restore", &format!("--source={}", &old[..12]), "--staged", "--worktree", ":/"]);
+    if kept_merges && !sh(dir, &["diff", pre, "HEAD"]).is_empty() {
+        sh(dir, &["restore", &format!("--source={pre}"), "--staged", "--worktree", ":/"]);
         sh(dir, &["commit", "-q", "-m", PUT_BACK]);
     }
     assert_eq!(sh(dir, &["rev-parse", "HEAD^{tree}"]), sh(dir, &["rev-parse", &format!("{old}^{{tree}}")]), "no file changed: {why}");
@@ -372,7 +379,8 @@ fn a_merged_main_above_the_oldest_is_rewritten_from_where_it_left_main_never_rep
 /// A merge edited by hand with no conflict (a file changed, one added, one
 /// removed) is made again above a rewritten commit without the edit, and the
 /// rebase says nothing: the check it is told to end with finds it, and what
-/// it says to do puts all of it back.
+/// it says to do puts all of it back. The branch having gone on since it was
+/// refused, what came after is no loss, and is never undone.
 #[test]
 fn an_edit_made_by_hand_in_a_merge_is_found_missing_and_put_back() {
     let w = World::new("hand-edited-merge");
@@ -395,7 +403,18 @@ fn an_edit_made_by_hand_in_a_merge_is_found_missing_and_put_back() {
     let why = w.push(&top, "wip/feat-x").unwrap_err();
     let (dir, fixed) = followed(&w, &why);
     assert_eq!(sh(&dir, &["log", "-1", "--format=%s"]), PUT_BACK, "the merge made again had lost it");
-    assert_eq!(sh(&dir, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), "A\tadded.txt\nD\tgone.txt\nM\tlib.txt");
+    let lost = "A\tadded.txt\nD\tgone.txt\nM\tlib.txt";
+    assert_eq!(sh(&dir, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), lost);
+    // The same refusal, followed where the branch holds more by now: a file
+    // added, and a fix to one the refused commit has.
+    let on = follower(&w, "gone-on");
+    commit(&on, "later.txt", "feat: later");
+    std::fs::write(on.join("two.txt"), "fixed since").unwrap();
+    sh(&on, &["commit", "-q", "-a", "-m", "fix: two"]);
+    follow(&on, &why);
+    assert_eq!(sh(&on, &["log", "-3", "--format=%s"]), format!("{PUT_BACK}\nfix: two\nfeat: later"));
+    assert_eq!(sh(&on, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), lost, "only what the merge lost");
+    assert_eq!((on.join("later.txt").exists(), std::fs::read_to_string(on.join("two.txt")).unwrap().as_str()), (true, "fixed since"));
     assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 

@@ -77,6 +77,7 @@ fn main() {
         "pill_updater_download",
         "pill_updater_cancel",
         "pill_updater_restart",
+        "pill_updater_cancel_restart",
         "pill_updater_set_channel",
         "set_app_locale",
         "pill_appimage_get_state",

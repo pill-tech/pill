@@ -9,7 +9,7 @@
 // as the app starts, so the first screen does not wait for it; text drawn
 // before it is ready shows as plain lines and is rendered once it is.
 
-import { createEffect, createMemo, createSignal, getOwner, onSettled, runWithOwner } from "solid-js";
+import { createEffect, createMemo, createSignal, getOwner, onSettled, runWithOwner, untrack } from "solid-js";
 import type { Owner } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
@@ -536,6 +536,9 @@ const FADE = { animation: "fadeIn", duration: 180 } as const;
 /** A fenced block in the text: the highlighter is worth loading. */
 const hasCode = (text: string) => text.includes("```") || text.includes("~~~");
 
+/** The same things given again: nothing that reads them has anything to do. */
+const sameGiven = <T extends object>(a: T, b: T): boolean => (Object.keys(b) as (keyof T)[]).every((k) => a[k] === b[k]);
+
 /**
  * Markdown text: an agent's message, a page, an ask's context. `live` while
  * it is still arriving (it completes unfinished syntax and fades new words
@@ -581,6 +584,31 @@ export function Words(props: {
   let r: Renderer | undefined;
   loadWords();
   let gone = false;
+  // Everything the caller gives is read here, in these words' own computations, and nowhere else: a prop given as a
+  // condition (`text={shut() ? "" : words()}`) makes a memo as it is read, which Solid's development runtime refuses in
+  // a ref and in an effect's callback, where a paint runs (PRIMITIVE_IN_EFFECT_CALLBACK, which halts the app). `words` is
+  // new each time the text or `live` is told again, and that alone paints them; the rest is taken up by the next paint.
+  const words = createMemo(() => ({ text: props.text, live: !!props.live }));
+  const given = createMemo(
+    () => ({
+      id: props.id,
+      thread: props.thread,
+      messageable: props.messageable !== false,
+      wiki: props.wiki,
+      hubImages: !!props.hubImages,
+      project: props.project ?? "",
+      stillImages: !!props.stillImages,
+      web: props.web,
+      noteTo: props.noteTo,
+      onPaint: props.onPaint,
+      plain: props.plain,
+    }),
+    { equals: sameGiven },
+  );
+  // Both as last told, as plain values: what a paint, a frame and the highlighter's arrival read.
+  let told = untrack(() => ({ ...given(), ...words() }));
+  // Drawn with the element itself, so nothing that measures it as it mounts finds it empty.
+  const first = told.plain ?? told.text;
   // A thread's pictures, drawn in place; with no thread (a page, an ask) there are none. Drawn under these words' own
   // owner, taken here: they are mounted from a paint, which runs in an effect's callback, where there is none.
   const owner = getOwner();
@@ -597,7 +625,7 @@ export function Words(props: {
       if (gone || !root) return;
       const blocks = entries.filter((e) => e.target.matches(CODE_BLOCK));
       if (blocks.length < entries.length) focusTables(root);
-      if (!props.live && blocks.some((e) => foldedAt.get(e.target) !== sizeOf(e.target))) refold();
+      if (!told.live && blocks.some((e) => foldedAt.get(e.target) !== sizeOf(e.target))) refold();
     });
     const now = new Set<Element>(folds() ? root.querySelectorAll(CODE_BLOCK) : []);
     for (const box of root.querySelectorAll(".pz-tw")) {
@@ -666,7 +694,7 @@ export function Words(props: {
   const whole = new Set<number>();
   const wrapAll = createMemo(() => prefsInForce().code_wrap === true);
   // A thread's reply only (`inReply`): its long code is cut with Show all.
-  const folds = () => !props.wiki && inReply(root);
+  const folds = () => !told.wiki && inReply(root);
   // Each code block's size as last folded: a resize the fold itself made is not measured again.
   const foldedAt = new WeakMap<Element, string>();
   const sizeOf = (el: Element) => `${(el as HTMLElement).offsetWidth}x${(el as HTMLElement).offsetHeight}`;
@@ -675,9 +703,9 @@ export function Words(props: {
   let reading: Map<number, number> | undefined;
   const fold = () => {
     if (gone || !root || !folds()) return;
-    foldCode(root, whole, !!props.live, reading);
+    foldCode(root, whole, told.live, reading);
     // Still arriving, nothing was measured and nothing is on a resize: folded once the words are all in.
-    if (props.live) return;
+    if (told.live) return;
     reading = undefined;
     for (const block of root.querySelectorAll(CODE_BLOCK)) foldedAt.set(block, sizeOf(block));
   };
@@ -692,7 +720,7 @@ export function Words(props: {
   };
   const code = () => {
     // A wiki page's Copy says "Copied" itself; elsewhere (a thread's column, which holds no live region) the announcer does.
-    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce, wrapAll, fold);
+    if (!gone && root) markCode(root, copies, owner, wraps, told.wiki ? undefined : announce, wrapAll, fold);
   };
   // The member's choice changed: every block they did not set by hand follows where it stands, and is folded again (one
   // cut before and after stands as tall either way, so no resize tells of it).
@@ -715,48 +743,44 @@ export function Words(props: {
     r.disconnect();
     r = undefined;
   });
-  // Plain until the renderer is here; then rendered, and kept up to date.
-  createEffect(
-    () => make(),
-    (m) => {
-      if (!m || r || !root) return;
-      root.textContent = "";
-      root.classList.remove("plain");
-      const thread = props.thread;
-      const wiki = props.wiki;
-      const web = props.web !== undefined;
-      let hub: HtmlOptions | null = null;
-      if (web) pictures = undefined;
-      else if (wiki) pictures = inlineImages(() => "", () => false, owner, () => props.wiki ?? wiki);
-      else if (thread && inThread(root)) pictures = inlineImages(() => props.thread ?? thread, () => props.messageable !== false, owner, undefined, { noteTo: () => props.noteTo });
-      else if (props.hubImages) {
-        const project = () => props.project ?? "";
-        hub = hubPictures(() => !!project());
-        // Only what the hub keeps, checked again for each placeholder: a file or a wiki picture with no project is never
-        // read, however its placeholder came to be. Read with no thread, its notes on no draft.
-        pictures = inlineImages(() => "", () => false, owner, project, {
-          still: !!props.stillImages,
-          noteTo: () => props.noteTo,
-          keep: (src) => {
-            const ref = imageRef(src);
-            return !!ref && mayDraw(ref, "hub", !!project());
-          },
-        });
-      }
-      const options: HtmlOptions = {
-        ...(web ? webWords(() => props.web ?? "") : wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
-        ...(props.id ? { idPrefix: `${props.id}-` } : {}),
-      };
-      // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
-      // project's wiki pictures may be drawn, as that is asked on each paint.
-      const kind = () => (web ? `web ${props.web ?? ""}` : wiki ? "wiki" : hub ? `hub${props.project ? "+" : ""}` : pictures ? "thread" : "words");
-      const given = { ...options, ...(plugins ? { plugins } : {}) };
-      r = m.dom(root, given, keptFormatter(kind, given, m.html));
-      r.connect();
-      live.set(r, { paint: () => paint(), options });
-      paint();
-    },
-  );
+  // The renderer is here: the words are drawn by it from now on.
+  const begin = (m: Make) => {
+    root.textContent = "";
+    root.classList.remove("plain");
+    const { thread, wiki } = told;
+    const web = told.web !== undefined;
+    let hub: HtmlOptions | null = null;
+    // A picture reads whose it is as it is drawn and as it is opened, in computations and presses of its own: from
+    // `given`, so it follows a change. What a paint asks is read from `told`.
+    if (web) pictures = undefined;
+    else if (wiki) pictures = inlineImages(() => "", () => false, owner, () => given().wiki ?? wiki);
+    else if (thread && inThread(root)) pictures = inlineImages(() => given().thread ?? thread, () => given().messageable, owner, undefined, { noteTo: () => given().noteTo });
+    else if (told.hubImages) {
+      hub = hubPictures(() => !!told.project);
+      // Only what the hub keeps, checked again for each placeholder: a file or a wiki picture with no project is never
+      // read, however its placeholder came to be. Read with no thread, its notes on no draft.
+      pictures = inlineImages(() => "", () => false, owner, () => given().project, {
+        still: told.stillImages,
+        noteTo: () => given().noteTo,
+        keep: (src) => {
+          const ref = imageRef(src);
+          return !!ref && mayDraw(ref, "hub", !!told.project);
+        },
+      });
+    }
+    const options: HtmlOptions = {
+      ...(web ? webWords(() => told.web ?? "") : wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
+      ...(told.id ? { idPrefix: `${told.id}-` } : {}),
+    };
+    // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
+    // project's wiki pictures may be drawn, as that is asked on each paint.
+    const kind = () => (web ? `web ${told.web ?? ""}` : wiki ? "wiki" : hub ? `hub${told.project ? "+" : ""}` : pictures ? "thread" : "words");
+    const made = { ...options, ...(plugins ? { plugins } : {}) };
+    r = m.dom(root, made, keptFormatter(kind, made, m.html));
+    r.connect();
+    live.set(r, { paint: () => paint(), options });
+    paint();
+  };
   // What the words name, as chips (`attach/entityMarks.ts`); marked again once ids read late resolve.
   const marks = () => {
     // Ids resolved after the paint are made chips then, and the cells holding them sized again: a table that overflows
@@ -771,18 +795,18 @@ export function Words(props: {
   // and lists are not looked for twice. Only for words with something to read once laid out: most of a thread's have no
   // code, no table and no `onPaint`, and a frame asked for each would be one more per turn as a fling draws them.
   const LAID = '[data-markdown="code-block"], .pz-tw';
-  const lays = () => !!props.onPaint || watched.size > 0 || !!root.querySelector(LAID);
+  const lays = () => !!told.onPaint || watched.size > 0 || !!root.querySelector(LAID);
   let laid = 0;
   const layout = () => {
     laid = 0;
     if (gone || !root) return;
     code();
     // A thread's reply only (`inReply`), read once it is on the page.
-    if (!props.wiki && inReply(root)) markFigures(root);
+    if (!told.wiki && inReply(root)) markFigures(root);
     fold();
     focusTables(root);
     watchSizes();
-    props.onPaint?.(root);
+    told.onPaint?.(root);
   };
   onSettled(() => () => {
     if (laid) cancelAnimationFrame(laid);
@@ -791,12 +815,12 @@ export function Words(props: {
   const paint = () => {
     if (gone) return;
     if (!r) {
-      if (root) root.textContent = props.plain ?? props.text;
+      if (root) root.textContent = told.plain ?? told.text;
       return;
     }
     // An entity the hub linked is drawn from its in-app form: the renderer keeps no `pill-ref://` address.
-    const text = props.web === undefined ? hashRefLinks(props.text) : props.text;
-    const streaming = !!props.live;
+    const text = told.web === undefined ? hashRefLinks(told.text) : told.text;
+    const streaming = told.live;
     if (hasCode(text)) highlighter();
     // Once, as the reply ends, and before its last words are drawn: the thread is still where the reader has it.
     if (arriving && !streaming && folds()) reading = readBlocks(root);
@@ -809,7 +833,7 @@ export function Words(props: {
     if (streaming ? folds() : folded.includes("data-whole")) root.setAttribute("data-drawing", "");
     r.update(text, streaming, streaming, streaming && !lessMotion() ? FADE : false, "block");
     if (streaming) caretIn(root);
-    linkFiles(root, props.thread);
+    linkFiles(root, told.thread);
     code();
     // The renderer takes off what it did not write, so each block is said whole (or cut) again at once: left for the
     // frame, whatever read the layout first would find the reply that much shorter and clamp the thread's scroll. The
@@ -820,15 +844,21 @@ export function Words(props: {
     // Chips first: the cells are then sized by the titles they show.
     marks();
     markCells(root);
-    if (!props.wiki && inReply(root)) markFigures(root);
+    if (!told.wiki && inReply(root)) markFigures(root);
     markLists(root);
     pictures?.sync(root);
-    props.onPaint?.(root);
+    told.onPaint?.(root);
     if (!laid && lays()) laid = requestAnimationFrame(layout);
   };
+  // Plain until the renderer is here; then rendered, and kept up to date. One effect, so `told` is always the newest by
+  // the time anything is drawn.
   createEffect(
-    () => [props.text, props.live] as const,
-    () => paint(),
+    () => ({ make: make(), words: words(), given: given() }),
+    (to, was) => {
+      told = { ...to.given, ...to.words };
+      if (to.make && !r && root) begin(to.make);
+      if (to.words !== was?.words) paint();
+    },
   );
   // The app's own words among these (a chip's state, a code block's name and its button) are written as they are painted:
   // said again where they stand as the app changes its language.
@@ -839,14 +869,13 @@ export function Words(props: {
   const lang = createMemo(() => (props.lang ? props.lang() : langNow(props.text)));
   return (
     <div
-      ref={(el) => {
-        root = el;
-        if (!r) el.textContent = props.plain ?? props.text;
-      }}
+      ref={(el) => (root = el)}
       class={`pz-w${make() ? "" : " plain"}${props.hubImages && !props.wiki ? " pz-hi" : ""}${props.class ? ` ${props.class}` : ""}`}
       data-markdown="root"
       lang={lang()}
-    />
+    >
+      {first}
+    </div>
   );
 }
 

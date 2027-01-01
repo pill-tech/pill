@@ -17,7 +17,7 @@ import { ScreenTrail } from "./shell/ScreenTrail";
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Place, Screen } from "./route";
-import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
+import { Column, Foot, Header, HealthPanel, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
 import { Dock, MoreSheet, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
@@ -54,7 +54,8 @@ import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/thread
 import { hasDraft } from "./drafts";
 
 import { Composer, SnippetModal, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
-import { UpdateBanner } from "./shell/Update";
+import { UpdateBanner, desktopStanding, desktopUpdate } from "./shell/Update";
+import { countsDown, standingOf } from "./shell/desktopStanding";
 import { AppImageCard, AppImageSaid } from "./shell/appImageHome";
 import { UpdatingHub, updatingOverDock } from "./shell/Updating";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
@@ -123,6 +124,7 @@ const DismissHost = host(() => import("./asks/DismissAsk"), "DismissHost");
 const ReviewHost = host(() => import("./review/Review"), "ReviewHost");
 const DeliverableOverlayHost = host(() => import("./deliverables/DeliverableOverlay"), "DeliverableOverlayHost");
 const SharedSurfaceHost = host(() => import("./deliverables/sharedSurface"), "SharedSurfaceHost");
+const DesktopCountdownHost = host(() => import("./shell/DesktopCountdown"), "DesktopCountdownHost");
 const WhatsNewHost = host(() => import("./shell/WhatsNew"), "WhatsNewHost");
 const MobileOtaHost = host(() => import("./shell/MobileOtaModal"), "MobileOtaHost");
 const MobilePushPromptHost = host(() => import("./shell/MobilePushPrompt"), "MobilePushPromptHost");
@@ -132,7 +134,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, MobilePushPromptHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, DesktopCountdownHost, WhatsNewHost, MobileOtaHost, MobilePushPromptHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, HealthPanel, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -621,6 +623,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
     mini: !!mini(),
     surface: place().screen.kind === "deliverable" || place().screen.kind === "view",
     overlay: !!overlayShown(),
+    // Half a minute at most: said at once, on a page just opened too.
+    restart: !pop && (countsDown(standingOf(desktopUpdate(), true, null)) || countsDown(desktopStanding(model.workspace()))),
   }), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   createEffect(wanted, (w) => {
     const parts: Part[] = [];
@@ -633,6 +637,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
     if (w.mini) parts.push(MiniActivityPill);
     if (w.surface) parts.push(SharedSurfaceHost);
     if (w.overlay) parts.push(DeliverableOverlayHost);
+    if (w.restart) parts.push(DesktopCountdownHost);
     for (const p of parts) if (!p.here()) void p.preload().catch(() => undefined);
   });
   // Opened on no address of its own: where this device's Open on says (Settings, General, This device).
@@ -985,6 +990,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           <DeliverableOverlayHost />
           <Show when={!pop}>
             <UpdateBanner />
+            <DesktopCountdownHost paused={() => sync().gate || appLocked()} />
             <AppImageSaid />
             <WhatsNewHost />
             <MobileOtaHost paused={() => sync().gate || appLocked()} />

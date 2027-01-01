@@ -96,12 +96,26 @@ pub struct Walked {
     pub unreadable: Vec<(PathBuf, String)>,
 }
 
+/// Whether a walk is to stop where it is: nobody waits for it any more.
+pub type Stop<'a> = &'a dyn Fn() -> bool;
+
 /// Every entry under `root` that is not a folder, through every folder.
 /// `root` itself not read is an error.
 pub fn walk(root: &Path, lister: Lister) -> io::Result<Walked> {
+    walk_until(root, lister, &|| false)
+}
+
+/// [`walk`], until `stop` says so: no folder is listed from then on, and the
+/// walk is an error ([`io::ErrorKind::TimedOut`]), never the part it found.
+/// Asked apart from the listing, whose own `TimedOut` (a network disk's, say)
+/// is that one folder's and does not end the walk.
+pub fn walk_until(root: &Path, lister: Lister, stop: Stop) -> io::Result<Walked> {
     let mut walked = Walked::default();
     let mut folders = vec![root.to_owned()];
     while let Some(dir) = folders.pop() {
+        if stop() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let listed = match list(&dir, lister) {
             Ok(listed) => listed,
             Err(err) if dir == root => return Err(err),
@@ -252,6 +266,22 @@ mod tests {
         let walked = walk(Path::new("/r"), &|dir| tree.read(dir)).unwrap();
         assert_eq!(tree.reads_of("/r/b"), 1);
         assert_eq!(walked.unreadable.iter().map(|(dir, _)| dir.clone()).collect::<Vec<_>>(), [PathBuf::from("/r/b")]);
+    }
+
+    /// A walk told to stop lists no folder still waiting, and is an error; a
+    /// folder whose own listing timed out is counted, and the walk goes on.
+    #[test]
+    fn a_walk_told_to_stop_lists_no_more_folders() {
+        let tree = sample();
+        let listed = || tree.reads.borrow().values().sum::<usize>();
+        let err = walk_until(Path::new("/r"), &|dir| tree.read(dir), &|| listed() == 2).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(listed(), 2, "the root and one of its two folders");
+
+        let tree = sample().failing("/r/b", &[io::ErrorKind::TimedOut]);
+        let walked = walk(Path::new("/r"), &|dir| tree.read(dir)).unwrap();
+        assert_eq!(walked.unreadable.iter().map(|(dir, _)| dir.clone()).collect::<Vec<_>>(), [PathBuf::from("/r/b")]);
+        assert_eq!(names(&walked), ["/r/a/one.jsonl", "/r/top.jsonl"]);
     }
 
     /// The root not read is an error, whatever the error, after one more

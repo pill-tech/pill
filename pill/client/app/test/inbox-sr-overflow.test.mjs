@@ -180,6 +180,7 @@ const EXEMPT = new Map([
   ["design/thread-tools.css :: .th .hdt>.hdt-c", "the thread header's title words"],
   ["onboarding/flow/flow.css :: .ofl .acx-one>.acx-said:empty", "an empty status line, kept for what it says next"],
   ['thread/actionUi/action-ui.css :: .th:not([data-pw~="ge600"]) .na-table thead', "a native action's table head on a narrow pane, its column names kept for a screen reader"],
+  ['views/customize.css :: html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) .u-cr-it[data-root] .u-cr-l', "a phone's View bar beside its sync state and Customize, the project's word given way to its mark"],
   ["runs/runs2.css :: .rt-col-runs > h2", "a routine's Runs heading, at its column's start, where the Runs / Setup choice over it says the word"],
 ]);
 

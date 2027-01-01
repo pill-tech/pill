@@ -758,9 +758,9 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const held = new Set(noticeRows().map((n) => str(n.id)));
     return s.ids.every((id) => held.has(id));
   });
-  // The notices are counted once they, the first page and their posting threads have loaded (a notice posted with a
-  // thread alone takes its project from that thread, a step after the notices load); a poster the copy does not hold
-  // (deleted) is answered for like any other, and one never answered for holds the count up for 1.5s at most. Keyed on
+  // The notices are counted once they, the first page and the threads they are filed by have loaded (one that names no
+  // project takes that of who posted it, else of the thread it is about, a step after the notices load); a thread the copy
+  // does not hold is answered for like any other, and one never answered for holds the count up for 1.5s at most. Keyed on
   // memos: `noticesLoaded` reads the sync status, which every post moves, and an effect never compares, so keyed on it
   // the graces would start over with each command sent or answered.
   const noticesIn = createMemo(noticesLoaded);

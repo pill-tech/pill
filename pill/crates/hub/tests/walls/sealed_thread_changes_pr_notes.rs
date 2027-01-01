@@ -37,7 +37,7 @@ use common::*;
 use pill_hub::transcripts::Meta;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::command::*;
-use pill_proto::wire::{ChangedFile, ChangesFrame, HubFrame, NodeFrame, ReadChanges};
+use pill_proto::wire::{ChangedFile, ChangesFrame, HubFrame, NodeFrame};
 use pill_proto::*;
 use serde_json::json;
 
@@ -52,7 +52,6 @@ struct World {
     hub: Hub,
     owner: MemberId,
     member: Client,
-    node: StandIn,
     node_id: NodeId,
     next: u64,
 }
@@ -72,7 +71,9 @@ impl World {
         member.done("node.pair", json!({ "id": node_id, "name": "the laptop", "public_key": pill_hub::keys::digest(NODE_KEY) }));
         member.harness("a-harness");
         let (node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
-        World { _scratch: scratch, hub, owner, member, node, node_id, next: 0 }
+        said_connected(&hub, &node_id).await;
+        serve(node);
+        World { _scratch: scratch, hub, owner, member, node_id, next: 0 }
     }
 
     fn me(&self) -> Actor {
@@ -200,34 +201,15 @@ impl World {
     /// The review comments `thread.changes` gives `reader` (a thread, by its
     /// token; none, the member) for `of`'s diff: their words, sorted. The
     /// node is asked for the files and answers with the one file every
-    /// comment is on.
+    /// comment is on ([`serve`]).
     async fn notes(&mut self, reader: Option<&ThreadId>, of: &ThreadId) -> Vec<String> {
         self.hub.transcripts.set(of, Meta::Node(self.node_id.clone()));
         let mut client = match reader {
             Some(thread) => connect_thread(&self.hub, thread, T0),
             None => Client::connect(&self.hub.config.socket, json!({ "kind": "member", "member": self.owner.to_string(), "key": self.hub.keys.local_key() })),
         };
-        let answer = loop {
-            let args = json!({ "thread": of });
-            let pending = tokio::task::spawn_blocking(move || {
-                let answer = client.ask(json!({ "do": "read", "name": "thread.changes", "args": args }));
-                (client, answer)
-            });
-            match tokio::time::timeout(Duration::from_secs(3), self.node.until("the read of the changes", read_of)).await {
-                Ok(read) => {
-                    let patch = "diff --git a/src/page.ts b/src/page.ts\n--- a/src/page.ts\n+++ b/src/page.ts\n@@ -1 +1 @@\n-old\n+new\n";
-                    let file = ChangedFile { path: PATH.into(), status: "modified".into(), additions: 1, deletions: 1, patch: patch.into(), ..ChangedFile::default() };
-                    self.node.send(&NodeFrame::Changes(ChangesFrame { files: vec![file], additions: 1, deletions: 1, ..ChangesFrame::to(read.id.clone(), read.thread.clone()) })).await;
-                    break pending.await.unwrap().1;
-                }
-                // The node was not counted connected yet: asked again.
-                Err(_) => {
-                    let (back, answer) = pending.await.unwrap();
-                    assert!(answer.to_string().contains("machine"), "refused before the node was asked: {answer}");
-                    client = back;
-                }
-            }
-        };
+        let request = json!({ "do": "read", "name": "thread.changes", "args": { "thread": of } });
+        let answer = tokio::task::spawn_blocking(move || client.ask(request)).await.unwrap();
         assert_eq!(answer["ok"], true, "{answer}");
         let notes = answer["result"]["notes"].as_array().unwrap_or_else(|| panic!("no notes: {answer}"));
         let mut words: Vec<String> = notes
@@ -249,12 +231,31 @@ impl World {
     }
 }
 
-fn read_of(frame: &HubFrame) -> Option<ReadChanges> {
-    if let HubFrame::ReadChanges(read) = frame {
-        Some(read.clone())
-    } else {
-        None
-    }
+/// The node: answers every read of a thread's changes, whenever it comes,
+/// with the one file every comment is on.
+///
+/// On a task of its own, so what the hub sends is read as it is sent. A test
+/// that read it only while it waited for an answer, and for so long, left a
+/// read that came later in the line, and answered that one in place of the
+/// next: the hub then waited out its whole time on the next, and said the
+/// machine did not answer.
+fn serve(mut node: StandIn) {
+    tokio::spawn(async move {
+        loop {
+            let Ok(frame) = node.next(Duration::from_secs(600)).await else { return };
+            match frame {
+                HubFrame::ReadChanges(read) => {
+                    let patch = "diff --git a/src/page.ts b/src/page.ts\n--- a/src/page.ts\n+++ b/src/page.ts\n@@ -1 +1 @@\n-old\n+new\n";
+                    let file = ChangedFile { path: PATH.into(), status: "modified".into(), additions: 1, deletions: 1, patch: patch.into(), ..ChangedFile::default() };
+                    node.send(&NodeFrame::Changes(ChangesFrame { files: vec![file], additions: 1, deletions: 1, ..ChangesFrame::to(read.id, read.thread) })).await;
+                }
+                HubFrame::CreateThread(create) => node.applied(&create.id).await,
+                HubFrame::Settings(settings) => node.applied(&settings.id).await,
+                HubFrame::Tools(tools) => node.applied(&tools.id).await,
+                _ => {}
+            }
+        }
+    });
 }
 
 fn in_projects(projects: &[&ProjectId]) -> Reach {

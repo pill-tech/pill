@@ -415,7 +415,7 @@ fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
 /// Where a comment whose body starts at `from` (just past `<!--`) ends, as
 /// HTML ends it: an abrupt `<!-->` or `<!--->`, else the first `-->` or
 /// `--!>`, else the end of the page.
-fn comment_end(html: &str, from: usize) -> usize {
+pub(crate) fn comment_end(html: &str, from: usize) -> usize {
     let rest = &html[from..];
     if rest.starts_with('>') {
         return from + 1;
@@ -444,7 +444,7 @@ fn comment_end(html: &str, from: usize) -> usize {
 /// `</style`, `</title`, `</textarea`) is from
 /// `from`, as HTML finds it: the name whole, then whitespace, `/` or `>`
 /// (`</scriptx>` ends nothing).
-fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
+pub(crate) fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
     let bytes = html.as_bytes();
     let mut at = from;
     while let Some(found) = find_ci(html, close, at) {
@@ -467,7 +467,7 @@ pub(crate) fn tag_name_end(bytes: &[u8], at: usize) -> usize {
 /// first `>` that is in no attribute's quoted value. A quote opens a value
 /// only right after `=`, so a stray one (`<p it's>`) hides nothing of the
 /// page after it; a value left open runs to the page's end. The app's
-/// `tagEnd` ends it alike.
+/// `tagEnd` ends it alike, and the smoke check stamps scripts by it.
 pub(crate) fn tag_end(html: &str, at: usize) -> usize {
     let bytes = html.as_bytes();
     let space = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_whitespace);
@@ -676,8 +676,9 @@ fn markup(found: &mut Found, text: &str, base: usize) {
 /// reads it (its character references decoded).
 fn tag(found: &mut Found, tag: &str, base: usize) {
     let inner = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
-    // A name ends at whitespace or `/`: `<script/src=…>` is a script.
-    let name_end = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+    // A name ends at ASCII whitespace or `/`: `<script/src=…>` is a script,
+    // and one with a no-break space after its name is none.
+    let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
     let name = inner[..name_end].to_ascii_lowercase();
     match name.as_str() {
         "h1" => found.at("h1", base, "<h1>"),
@@ -770,7 +771,7 @@ pub(crate) fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, us
                 let close = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
                 (&text[(j + 1).min(close)..close], (close + 1).min(bytes.len()))
             } else {
-                let end = text[j..].find(|c: char| c.is_whitespace()).map_or(bytes.len(), |e| j + e);
+                let end = text[j..].find(|c: char| c.is_ascii_whitespace()).map_or(bytes.len(), |e| j + e);
                 (&text[j..end], end)
             };
             out.push((name, Some(value), base + start));
@@ -800,7 +801,7 @@ fn customize_tags(html: &str) -> Vec<(usize, bool)> {
             }
             let end = tag_end(text, i).min(bytes.len());
             let inner = text[i + 1..end].trim_end_matches('>');
-            let name_end = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+            let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
             let id = attributes(&inner[name_end..], 0).into_iter().find(|(name, ..)| name.eq_ignore_ascii_case("id")).and_then(|(_, value, _)| value);
             if id.is_some_and(|id| html_unescape(id) == crate::sidebar_page_customize::BLOCK_ID) {
                 out.push((region.start + i, script_seen));
@@ -2805,7 +2806,7 @@ impl Kit2 {
                     self.text(found, &text[text_from..i]);
                     let end = tag_end(text, i).min(bytes.len());
                     let inner = text[i..end].trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
-                    let name_end = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+                    let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
                     let name = inner[..name_end].to_ascii_lowercase();
                     let attrs = attributes(&inner[name_end..], 0).into_iter().map(|(attr, value, _)| (attr.to_ascii_lowercase(), value.map(html_unescape))).collect();
                     self.event(found, Event::Start { name, attrs, at: base + i });
@@ -2814,7 +2815,7 @@ impl Kit2 {
                 Some(b'/') if bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic) => {
                     self.text(found, &text[text_from..i]);
                     let end = text[i..].find('>').map_or(bytes.len(), |e| i + e + 1);
-                    let name_end = text[i + 2..end].find(|c: char| c.is_whitespace() || c == '/' || c == '>').map_or(end, |e| i + 2 + e);
+                    let name_end = text[i + 2..end].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>').map_or(end, |e| i + 2 + e);
                     self.event(found, Event::End { name: text[i + 2..name_end].to_ascii_lowercase() });
                     end
                 }

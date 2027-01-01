@@ -3,6 +3,120 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.6",
+      "released_at": "2026-12-31",
+      "title": "Isolated VM Harnesses, Cross-Screen Desktop Update Control, and Safer Vault Recovery",
+      "summary": "Brings Cursor, Devin, fx, Grok, Hermes, and Codex Security pipeline scans into Isolated VMs with host-only credentials and tightened VM helper confinement; adds cross-screen Desktop update status and remote restart controls for workspace owners; and introduces in-place recovery for missing or inaccessible synced Vault sources alongside dot-masked checkout card entry and automatic Stripe Link cancellation recovery. Also adds surgical section reading and patching for Views, a one-time mobile notifications prompt, Dia Browser v0.1.16, Word table and Slides undo fixes, faster cloud sandbox handoffs and queue fairness, smarter provider-outage retries, welcome-gated secret commands, and systemd-scoped Linux jobs.",
+      "highlights": [
+        {
+          "id": "isolated-vm-harnesses-and-helper-confinement",
+          "title": "Cursor, Devin, fx, Grok, Hermes, and Codex Security scans in Isolated VMs",
+          "description": "Cursor, Devin, fx, Grok, Hermes, and Codex Security pipeline scans now run end-to-end inside Isolated VMs on macOS and Linux using verified guest builds while credentials stay strictly on the host machine and are injected by Pill Node's egress proxy. Credentials are never placed inside the guest, and any run that cannot be isolated is refused rather than falling back to the host. Isolated VM helpers on macOS and Linux are also locked down so they can spawn only threads without forking child processes, bind proxy sockets inside sealed host folders, and reap stale helpers cleanly without blocking active turns when deleting threads or kept VM sessions."
+        },
+        {
+          "id": "cross-screen-desktop-update-control",
+          "title": "Cross-screen Desktop update status, remote restart control, and calmer update dialogs",
+          "description": "Desktop apps running a Hub (including updated Windows desktop builds) now report live desktop update status across Desktop, iPad, phone, web, and the desktop tray. Workspace owners can start a desktop update, restart into a staged build, or cancel an automatic 30-second restart countdown from any screen — with real-time delivery that expires after four seconds instead of replaying stale clicks after a reconnect. Update-ready toasts fit cleanly on a single line, and update confirmation panels check live running threads accurately while keeping action buttons steady as items finish loading."
+        },
+        {
+          "id": "vault-synced-source-recovery-masked-cards-and-link-cancels",
+          "title": "Synced Vault source recovery, dot-masked checkout cards, and Stripe Link cancellation recovery",
+          "description": "Synced password-manager sources now detect deleted, renamed, or inaccessible vaults and offer clear in-place actions right on the source page — update the credential, remove logins with a 7-day purge window, stop syncing, or choose different vaults. Unreadable logins and abandoned write-backs stay visible in their own status strips without letting unrelated edits falsely display Synced, and removed synced logins finish purging after seven days even while a source is paused or halted. Checkout card numbers, expiry dates, and security codes are now masked as dots before any digits enter the page (staying masked even when a form re-renders) so card details never appear on screen or in screenshots. Denied Stripe Link spend asks also recover interrupted cancellations automatically on Hub startup, remember post-denial Link approvals across restarts, flag mismatched approved amounts with direct Open ask and Cancel again actions, and show status first in Inbox History."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-views-and-documents",
+          "title": "Interface, Views & Documents",
+          "items": [
+            {
+              "id": "surgical-view-patching-and-kanban-dragging",
+              "title": "Surgical section patching for Views and smoother Kanban card dragging",
+              "description": "Agents can now inspect a View's section outline, read individual sections, and patch Views in place with revision checks instead of rewriting whole documents. Wide Kanban boards auto-scroll smoothly when dragging a card near either edge, prevent touch or stylus long-holds on iPad and Android from triggering browser drag previews, and scroll the target column cleanly into view on drop."
+            },
+            {
+              "id": "mobile-notifications-prompt-and-instant-push-setup",
+              "title": "One-time mobile notifications prompt and immediate push registration",
+              "description": "The iOS and Android apps now offer a single, well-timed notifications sheet after first sync once the device is ready to register, coordinating cleanly with Settings > Notifications so prompts never clash. Granting notification permission registers the device right away, unread badge updates follow per-chat notification preferences and collapse rapid bursts cleanly, and unsent or blanked messages clear silently from the lock screen."
+            },
+            {
+              "id": "word-tables-slides-escape-spreadsheets-and-pdf-limits",
+              "title": "Safer Word table edits, Slides Escape undo, faster Spreadsheet touch, and accurate PDF form limits",
+              "description": "Typing inside Word table cells that contain links, images, comments, or footnotes now keeps your edits intact across autosave and Track Changes without stretching link spans onto adjacent text, and Word's Edit and Pages switch keeps its backdrop visible in High Contrast. Pressing Escape in a Slides text box restores the original text as one clean undo step even after an autosave pause. Spreadsheets now separate neighboring note badges from the touch fill handle, keep frozen borders sharp when display zoom changes, and stay responsive while editing cells. PDF form fields now match the PDF engine's maximum character counting, ignore invisible formatting marks, leave existing over-limit text alone, and keep undo intact when pressing Enter."
+            },
+            {
+              "id": "document-previews-file-types-mini-apps-and-windows-frames",
+              "title": "Cleaner phone HTML previews, broader file recognition, mini-app themes, and Windows embedded sites",
+              "description": "HTML document preview zoom moves into a dedicated bottom bar on phones and narrow panes so it clears page controls and home-bar safe areas, and phone web-page toolbars align flush with the header action. Multi-part archive names (like .7z.0001), HEIC and .HIF photos, CAD .dxf and .dwg drawings, and unusual dot-filenames now display accurately. Mini-app cards follow Pill's Light or Dark theme reliably in Safari and WebKit, and Windows Desktop no longer breaks embedded third-party web apps like Google Docs."
+            },
+            {
+              "id": "thread-jumps-pickers-shortcuts-and-inbox-polish",
+              "title": "Steady thread jumps, smarter pickers and non-QWERTY shortcuts, and cleaner Inbox routing",
+              "description": "Jumping to distant turns in long threads lands cleanly without post-paint shift and keeps up with rapid re-jumps. Composer pickers restore focus without popping the phone keyboard unexpectedly, wrap long machine names cleanly, and display full task holders even when they are outside the current list. Non-QWERTY Latin layouts like Dvorak and bépo no longer trigger Undo or New thread on punctuation or accented keys while keeping Cmd+Shift+I working on Turkish Q Macs. Roles preserves quick pick-and-revert model edits, selecting a Settings section starts scrolled to the top, jumping to the next waiting Ask skips asks you already answered, Inbox files notices for archived or quiet threads in their project and waits for pending task closes on relaunch, cloud sandbox runs no longer appear to occupy local machine capacity, and multi-finger taps no longer cancel At once actions."
+            }
+          ]
+        },
+        {
+          "id": "integrations-browser-and-signin",
+          "title": "Integrations, Browser & Sign-In",
+          "items": [
+            {
+              "id": "dia-browser-upgrade-and-browser-disconnect-polish",
+              "title": "Dia Browser integration v0.1.16 and clearer browser disconnects",
+              "description": "Upgraded the built-in Dia Browser integration to v0.1.16, scrubbing secrets from tool outputs and page scans, scoping browser commands strictly to the selected tab's profile, speeding up tab list refreshes, and bringing your Dia window back to the front. In Settings > Integrations, disconnecting Chrome or Dia while the other stays connected now names the exact browser being removed and returns you directly to the Your Browser page."
+            },
+            {
+              "id": "readonly-scanner-allowlists-and-host-path-hardening",
+              "title": "Read-only allowlists for security scanners, GitHub, and Hugging Face, plus tighter path guards",
+              "description": "Read-only integration grants now support audited read commands for Trivy, Opengrep, zizmor, read-only GitHub API lookups, and the Hugging Face CLI while blocking extension auto-installs, local file printing, and unsafe flags across every permission tier. Percent-encoded host paths (such as Pandoc resource paths) are decoded and blocked on both Hub and Node, and thread-requested integration setup asks lock their exact target profile and machine scope all the way through approval."
+            },
+            {
+              "id": "popup-blocked-oauth-setup-guides-and-trigger-clarity",
+              "title": "Popup-blocked OAuth recovery, refreshed setup guides, and accurate trigger messaging",
+              "description": "OAuth sign-in setup now catches browser-blocked popups even when automatic callback capture is enabled, showing a clear Open button while preventing duplicate sign-in windows. Setup guides for Zotero, DigitalOcean, Hostinger, Figma, and Contabo now match their vendors' current wording (and Contabo no longer misfires on billing suggestions). Integration pages accurately explain when triggers still run on machines that cannot sandbox, held-back built-ins describe their status honestly, and secret or unlock links remain retryable when the Hub is briefly busy or a handshake arrives late."
+            }
+          ]
+        },
+        {
+          "id": "sandboxes-harnesses-and-agents",
+          "title": "Cloud Sandboxes, Harnesses & Agents",
+          "items": [
+            {
+              "id": "faster-sandbox-handoffs-recovery-and-queue-fairness",
+              "title": "Seamless kept-sandbox handoffs, faster wakeups, and fairer sandbox queues",
+              "description": "Taking over a task now lets the new thread reuse the previous holder's kept cloud sandbox without extra approval prompts while guarding against accidentally pruning unrelated folders. Boat sandboxes wake promptly during archiving and start faster on quick polls, and E2B sandboxes preserve active job lifetimes on wake. The Hub also refreshes revoked sandbox endpoints automatically, allows up to seven minutes for large repository seeding, retries transient Git-token and unreachable sandbox-server errors, reclaims freed primary capacity before overflow queues, reserves upload slots so lighter providers are never starved, honors explicit default or medium sizes and vCPU or memory caps, reports omitted secret and startup files clearly, and cleans up orphaned sandboxes in the background at startup."
+            },
+            {
+              "id": "provider-outage-retries-muse-isolation-and-turn-accuracy",
+              "title": "Spaced provider-outage retries, isolated Muse modes, and cleaner replay & summary accuracy",
+              "description": "Transient model-provider faults now space up to four retries across roughly three and a half minutes while keeping task claims alive through temporary outages or role concurrency limits. Muse isolates separate config directories per mode so account and gateway runs never collide, and Antigravity matches concurrent subagent cancellations accurately. Session-recovery replays preserve full opening rules and history without leaking replaced runs, peer answers settle reliably after Hub restarts, and thread action summaries never count held, skipped, drafted, or failed messages as sent."
+            },
+            {
+              "id": "memory-search-parakeet-ram-computer-use-and-node-diagnostics",
+              "title": "Dedicated Memory search lane, faster Parakeet memory release, smoother Computer Use, and offline Node diagnostics",
+              "description": "Memory search now runs on its own dedicated reader lane alongside busy status queries, pages curated results faster, and ranks host-with-port URLs and file paths more accurately. On macOS, local Parakeet voice recordings longer than a minute now release their memory within ten seconds once idle. Computer Use frees the desktop immediately when an agent closes its app, retains app labels across browser restarts, handles remote calls that arrive right before turn writes, and guides threads cleanly to request machine permission. Pill Nodes also report lightweight read-only disk and store diagnostics every five minutes (viewable even while a node is offline), project check-ins serialize cleanly one at a time, tasks with departed owners stay reachable for job wakes and routines, and cold nodes share skill-download progress while preferring cached skills."
+            }
+          ]
+        },
+        {
+          "id": "security-node-and-reliability",
+          "title": "Security, Node & Reliability",
+          "items": [
+            {
+              "id": "welcome-gated-secrets-and-compartment-boundaries",
+              "title": "Welcome-gated secret commands and stricter compartment boundaries",
+              "description": "Commands carrying secrets, terminal input, Vault reads, and integration sign-in or pairing codes now wait for the paired Hub's verified welcome handshake before sending and are refused immediately if the Hub's key changed, including across browser tabs. Your personal Assistant thread can never be moved or sealed behind a compartment wall, unseen routine IDs are stripped from channel, ask, and wake reads, retention script checks parse string literals accurately so sibling profiles are never purged, and failed record checks return retryable refusals instead of misreporting read-only errors or duplicate asks."
+            },
+            {
+              "id": "systemd-scoped-linux-jobs-and-hardened-git-handoffs",
+              "title": "Systemd-scoped Linux jobs, safer job archives, and hardened Git & file handoffs",
+              "description": "Linux Pill Nodes managed by systemd now run each job in its own systemd scope ordered cleanly around node shutdown, letting detached processes survive restarts while stopped jobs terminate promptly without signaling unrelated reused process groups. Shared job archives reject ambiguous tar layouts and cap link-target memory. Git handoffs now block submodule recursion, cap worktree scans strictly at 30 seconds and origin guesses at 20 seconds, write exclude rules strictly inside node-recorded worktrees, support fresh repositories without a first commit, and rewrite only offending commits when fixing attribution while preserving merges. Deliverable write-backs enforce end-to-end call deadlines, macOS Files permission hints name the hosting app, and job wait deadlines measure accurately from receipt."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.5",
       "released_at": "2026-12-31",
       "title": "Redesigned Project Overview, 12 Upgraded Built-In Views, and Faster Cloud Transfers",

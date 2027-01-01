@@ -43,17 +43,18 @@ const { ICON_NAMES } = await load("sidebar-pages/icons");
 
 test("the niche folder holds exactly the four Views, one snake_case folder each", () => {
   assert.deepEqual(readdirSync(ROOT).sort(), VIEWS);
-  for (const slug of VIEWS) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["index.html", "manifest.json", "sample.json"], slug);
+  for (const slug of VIEWS) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["customize.ids.json", "index.html", "manifest.json", "sample.json"], slug);
 });
 
-test("each manifest has the 12 closed keys: spec 2, kit 2, a project View on project_store, starter contracts only", () => {
+test("each manifest has the 12 closed keys: spec 2, kit 3, a project View on project_store, starter contracts only", () => {
   const titles = { hiring_pipeline: "Hiring Pipeline", open_roles: "Open Roles", interview_debrief: "Interview Debrief", onboarding: "Onboarding" };
   const contracts = { hiring_pipeline: ["storage.table@1", "work.items@1"], open_roles: ["storage.table@1", "work.items@1"], interview_debrief: ["storage.table@1"], onboarding: ["work.items@1", "storage.table@1"] };
   for (const slug of VIEWS) {
     const { manifest: m } = pkg(slug);
     assert.deepEqual(Object.keys(m).sort(), KEYS, slug);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, 3);
+    assert.equal(m.template_version, "2.0.0");
     assert.equal(m.template_id, `recruiting_hr.${slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/);
     assert.match(m.template_version, /^\d+\.\d+\.\d+$/);
@@ -81,9 +82,10 @@ test("each bundle embeds sample.json exactly, passes the kit's lint and stays on
   for (const slug of VIEWS) {
     const { html, sample } = pkg(slug);
     assert.deepEqual(embedded(html), sample, slug);
-    assert.deepEqual(lintPage(html), [], slug);
+    assert.deepEqual(lintPage(html, { kit: 3 }), [], slug);
     assert.ok(Buffer.byteLength(html) < 256 * 1024, `${slug} under 256 KiB`);
-    assert.equal((html.match(/<script\b/g) ?? []).length, 1, "one script");
+    assert.equal((html.match(/<script>/g) ?? []).length, 1, "one script");
+    assert.equal((html.match(/<script\b/g) ?? []).length, 2, "and its settings, which are data");
     assert.equal((html.match(/<style\b/g) ?? []).length, 1, "one style");
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|rgba?\(|https?:|position:\s*fixed|100vh|innerHTML|localStorage/i, slug);
     assert.match(html, /var q = \{ limit: 100 \}; if \(cursor\) q\.cursor = cursor;/, "reads its slots 100 a page");
@@ -174,7 +176,7 @@ async function faces() {
 before(async () => {
   if (!LIVE) return;
   const { launchBrowser } = await import("./playwright-launch.mjs");
-  const { makeUi } = await load("sidebar-pages/ui");
+  const { makeUi, makeUi3 } = await load("sidebar-pages/ui");
   const { defineIcons, ICONS } = await load("sidebar-pages/icons");
   const kit = readFileSync(resolve(HERE, "../src/sidebar-pages/kit.css"), "utf8");
   harness = `<style>${await faces()}${kit}</style><script>
@@ -183,7 +185,7 @@ window.__subs = {}; window.__storeFail = false; window.__storeInit = null;
 window.__live = null; window.__pick = null; window.__select = null; window.__write = null; window.__listFail = null;
 (${defineIcons.toString()})(${JSON.stringify(ICONS)}, window);
 window.pill = {
-  ui: (${makeUi.toString()})(),
+  ui: ((base) => Object.assign({}, base, (${makeUi3.toString()})(base)))((${makeUi.toString()})()),
   ready: () => { __log.ready++; },
   store: { get: (k, o) => Promise.resolve(__storeInit ? { value: __storeInit } : null), set: (k, v, o) => { __log.store = { k, v, o }; __log.stores.push({ k, o }); return Promise.resolve(!__storeFail); } },
   contract: {
@@ -214,7 +216,7 @@ window.pill = {
   },
   discuss: (b) => { __log.briefs.push(b); return Promise.resolve(true); },
   toast: (t) => { __log.toasts.push(t); },
-  menu: (items) => { __log.menus.push(items); return Promise.resolve(__pick); },
+  menu: ({ items, anchor }) => { __log.menus.push(items); __log.anchor = anchor; return Promise.resolve(__pick); },
   select: (o) => { __log.selects.push(o); return Promise.resolve(__select); },
   confirm: () => window.__confirmDefer ? new Promise((res) => { window.__confirmResolve = res; }) : Promise.resolve(true),
   export: { csv: (x) => { __log.csv = x; return Promise.resolve(true); } },
@@ -226,13 +228,16 @@ window.pill = {
 });
 after(async () => { await browser?.close(); });
 
+/** A row, whoever draws it: the kit's list, or a matrix's own. */
+const ROW = ":is(.u-wrow[data-key], .rv-row)";
+const row = (id) => `:is(.u-wrow[data-key="${id}"], .rv-row[data-id="${id}"])`;
 /** A page of `slug` at a size, `frame` "desk" or "phone"; `live` fills slots before the View reads them. */
 async function mount(slug, { width = 1440, height = 900, frame = "desk", mode = "dark", live = null, threads = null, storeInit = null, listFail = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: frame === "phone" });
   const { html } = pkg(slug);
   const pre = (live ? `<script>window.__live = ${JSON.stringify(live)};</script>` : "") + (threads ? `<script>window.__threads = ${JSON.stringify(threads)};</script>` : "") + (storeInit ? `<script>window.__storeInit = ${JSON.stringify(storeInit)};</script>` : "") + (listFail ? `<script>window.__listFail = ${JSON.stringify(listFail)};</script>` : "");
-  await page.setContent(`<!doctype html><html data-frame="${frame}" data-mode="${mode}"${frame === "phone" ? ' data-pointer="coarse"' : ""}><head>${harness}${pre}</head><body>${html}</body></html>`);
-  await page.waitForFunction(() => window.__log.ready === 1 && document.querySelectorAll(".rv-row").length > 0);
+  await page.setContent(`<!doctype html><html data-kit="3" data-frame="${frame}" data-mode="${mode}"${frame === "phone" ? ' data-pointer="coarse"' : ""}><head>${harness}${pre}</head><body>${html}</body></html>`);
+  await page.waitForFunction(() => window.__log.ready === 1 && document.querySelectorAll(".u-wrow[data-key], .rv-row").length > 0);
   const loaded = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "")); });
   assert.ok(loaded.includes("Instrument Sans"), `${slug} is drawn in the app's own face, not the machine's`);
   await page.waitForTimeout(150);
@@ -241,21 +246,36 @@ async function mount(slug, { width = 1440, height = 900, frame = "desk", mode = 
 const facts = (page) =>
   page.evaluate(() => {
     const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
-    const tabs = [...document.querySelectorAll(".u-filterbar-tab")].filter(vis);
-    const bar = document.querySelector(".u-filterbar-tabs");
+    const tabs = [...document.querySelectorAll('#rv-tabs [role="tab"]')].filter(vis);
+    const bar = document.getElementById("rv-tabs");
     return {
-      rows: document.querySelectorAll(".rv-row").length,
+      rows: document.querySelectorAll(".u-wrow[data-key], .rv-row").length,
       src: document.getElementById("rv-src").textContent,
       h1: document.querySelectorAll("h1").length,
       overflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
-      tabsFit: !!bar && tabs.length > 0 && tabs.every((t) => t.getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5) && bar.scrollWidth <= bar.clientWidth + 1,
-      dangling: [...document.querySelectorAll(".rv-meta, .rv-lab, .rv-attn-w")].some((e) => /^\s*\u00b7|\u00b7\s*$|\u00b7\s*\u00b7/.test(e.textContent)),
+// The tabs are all in sight, or their strip goes sideways by itself: none is out of reach.
+      tabsFit: !!bar && tabs.length > 0 && (bar.scrollWidth <= bar.clientWidth + 1 || /auto|scroll/.test(getComputedStyle(bar).overflowX)) && bar.getBoundingClientRect().right <= innerWidth + 0.5,
+      dangling: [...document.querySelectorAll(".sk-f, .rv-lab, .sk-t, .u-wrow-t, #rv-title")].some((e) => /^\s*\u00b7|\u00b7\s*$|\u00b7\s*\u00b7/.test([...e.childNodes].filter((n) => !n.classList?.contains("sk-dot")).map((n) => n.textContent).join("")) || !e.textContent.replace(/[\s\u00b7]/g, "")),
       dots: [...document.querySelectorAll("body *")].filter(vis).filter((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width <= 10 && r.height <= 10 && Math.abs(r.width - r.height) < 1 && parseFloat(cs.borderRadius) >= r.width / 2 - 0.5 && cs.backgroundColor !== "rgba(0, 0, 0, 0)"; }).length,
-      insp: document.querySelector(".rv-it")?.textContent ?? null,
-      sections: [...document.querySelectorAll(".rv-insp .u-insp-sec .u-insp-lab")].map((e) => e.textContent),
+      insp: document.getElementById("rv-title")?.textContent || null,
+      // A Workbench keeps its tasks and its history behind tabs; a Matrix has them down one panel.
+      sections: [...document.querySelectorAll('#rv-insp .u-isec-t, #rv-dtabs [role="tab"]')].map((e) => e.textContent.replace(/\d+$/, "")),
       words: document.body.innerText,
     };
   });
+/** What the bar's menu counts under a name: a filter that is no tab. */
+const counted = async (page, name) => {
+  await page.click("#rv-sort");
+  return page.evaluate((n) => __log.menus.at(-1).find((i) => i.label === n)?.hint, name);
+};
+/** An action behind the detail's ⋯, by its name: where a Workbench keeps all but its first two. */
+const more = async (page, name) => {
+  await page.evaluate(() => { window.__pick = null; });
+  await page.click("#rv-more");
+  const id = await page.evaluate((n) => __log.menus.at(-1).find((i) => i.label === n).id, name);
+  await page.evaluate((i) => { window.__pick = i; }, id);
+  await page.click("#rv-more");
+};
 const ROWS = { hiring_pipeline: 48, open_roles: 16, interview_debrief: 6, onboarding: 6 };
 
 test("browser: each View says ready, draws its sample with its inspector, and nothing overflows, dots or dangles", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
@@ -264,7 +284,7 @@ test("browser: each View says ready, draws its sample with its inspector, and no
       const page = await mount(slug, { mode });
       const f = await facts(page);
       assert.equal(f.rows, ROWS[slug], slug);
-      assert.match(f.src, /^Sample \u00b7 /, slug);
+      assert.match(f.src, /^Sample\S/, slug);
       assert.equal(f.h1, 0);
       assert.equal(f.overflowX, 0, `${slug} ${mode} overflow`);
       assert.equal(f.dots, 0, `${slug} dot-like marks`);
@@ -277,23 +297,24 @@ test("browser: each View says ready, draws its sample with its inspector, and no
       const shape = await page.evaluate(() => {
         const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).display !== "none"; };
         const seen = (c) => !/rgba\(\d+, \d+, \d+, 0\)|transparent/.test(c);
-        const boxed = [...document.querySelectorAll(".rv *")].filter(vis).filter((e) => !e.matches("kbd, .u-filterbar-kbd")).filter((e) => { const cs = getComputedStyle(e); return ["Top", "Right", "Bottom", "Left"].every((s) => parseFloat(cs["border" + s + "Width"]) > 0 && cs["border" + s + "Style"] !== "none" && seen(cs["border" + s + "Color"])); }).map((e) => e.className || e.tagName);
-        const square = [...document.querySelectorAll(".rv button, .rv .u-filterbar-tab, .rv .rv-kpi, .rv .u-input")].filter(vis).filter((e) => !e.matches(".rv-line, .u-insp-link, .rv-row, .u-split-sep")).filter((e) => { const r = e.getBoundingClientRect(); return parseFloat(getComputedStyle(e).borderTopLeftRadius) < r.height / 2 - 0.5; }).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
-        const badges = [...document.querySelectorAll(".rv .rv-tok, .rv .rv-c, .rv .rv-attn, .rv .rv-attn > span, .rv .rv-call, .rv .rv-call *, .rv .rv-src-w > span, .rv .rv-kpi, .rv .u-filterbar-tab")].filter(vis).filter((e) => seen(getComputedStyle(e).backgroundColor)).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
-        const top = document.querySelector(".rv-top"), mid = (e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; };
-        const oneLine = [...top.querySelectorAll(".rv-kpi, #rv-src, .u-btn")].filter(vis).every((e) => Math.abs(mid(e) - mid(top)) < 3) && document.getElementById("rv-src").scrollWidth <= document.getElementById("rv-src").clientWidth;
-        const edges = [...new Set([...document.querySelectorAll(".rv-kpi:first-child, .rv-attn-k, .u-filterbar-tab:first-child, .rv-mx-h > :first-child, .rv-group > b, .rv-rt, .rv-list .rv-meta")].filter(vis).map((e) => Math.round(e.getBoundingClientRect().left)))];
+        const boxed = [...document.querySelectorAll(".rv *")].filter(vis).filter((e) => !e.matches("kbd")).filter((e) => { const cs = getComputedStyle(e); return ["Top", "Right", "Bottom", "Left"].every((s) => parseFloat(cs["border" + s + "Width"]) > 0 && cs["border" + s + "Style"] !== "none" && seen(cs["border" + s + "Color"])); }).map((e) => e.className || e.tagName);
+        const square = [...document.querySelectorAll(".rv button, .rv [role=tab], .rv .u-input")].filter(vis).filter((e) => !e.matches(".rv-line, .u-insp-link, .rv-row, .u-split-sep, .sk-attn-go")).filter((e) => { const r = e.getBoundingClientRect(); return parseFloat(getComputedStyle(e).borderTopLeftRadius) < r.height / 2 - 0.5; }).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
+        // A word is on no fill but two: the chip that says the rows are made up, and a matrix's cell that needs a look.
+        const badges = [...document.querySelectorAll(".rv .sk-w, .rv .rv-c, .rv .sk-f, .rv .sk-f > *, .rv .sk-attn .sk-t, .rv .sk-call *:not(.sk-acts *), .rv .rv-level, .rv .u-wrow-t")].filter(vis).filter((e) => seen(getComputedStyle(e).backgroundColor)).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
+        const top = document.querySelector("#rv-list > .u-bar"), mid = (e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; }, src = document.getElementById("rv-src").lastElementChild;
+        const oneLine = [...top.querySelectorAll('[role="tab"], button')].filter(vis).every((e) => Math.abs(mid(e) - mid(top)) < 3) && src.scrollWidth <= src.clientWidth;
+        const edges = [...new Set([...document.querySelectorAll("#rv-list :is(.u-wrow-t, .rv-row .sk-t, .rv-gh > :first-child)")].filter(vis).map((e) => Math.round(e.getBoundingClientRect().left)))];
         return { boxed, square, badges, oneLine, edges };
       });
       assert.deepEqual(shape.boxed, [], `${slug} outlined boxes`);
       const faultFills = await page.evaluate(() => { const probe = document.createElement("i"); probe.style.color = "var(--u-fault)"; document.body.append(probe); const fault = getComputedStyle(probe).color; probe.remove(); return [...document.querySelectorAll(".rv *")].filter((e) => { const bg = getComputedStyle(e).backgroundColor; return bg === fault; }).map((e) => e.className); });
       assert.deepEqual(faultFills, [], `${slug} --u-fault only on a word, never a fill`);
       assert.deepEqual(shape.square, [], `${slug} controls that are not pills`);
-      assert.deepEqual(shape.badges, [], `${slug} words on a fill`);
+      for (const b of shape.badges) assert.match(b, /ob-c:(Blocked|Late)$/, `${slug} words on a fill: ${b}`);
       assert.ok(shape.oneLine, `${slug} its header is one line, whole`);
       assert.equal(shape.edges.length, 1, `${slug} one left text edge: ${shape.edges}`);
       // Discuss: a brief inside the bridge's caps, never sent.
-      await page.click(".rv-acts .u-btn.pri");
+      await page.click("#rv-acts .u-btn.pri");
       const brief = await page.evaluate(() => __log.briefs.at(-1));
       assert.ok(brief.title.length <= 120 && brief.subject.length <= 120 && brief.kind.length <= 40 && brief.instruction.length <= 1000 && (brief.context ?? "").length <= 8000, slug);
       assert.ok(brief.facts.length <= 12 && brief.facts.every(([k, v]) => typeof k === "string" && typeof v === "string" && k.length <= 160 && v.length <= 160), `${slug} facts`);
@@ -309,21 +330,21 @@ test("browser: a phone shows the register alone, its tabs fit, its targets are 4
     const s = await facts(slim);
     assert.equal(s.overflowX, 0, `${slug} tablet overflow`);
     assert.ok(s.tabsFit, `${slug} tabs fit the tablet`);
-    assert.deepEqual(await slim.evaluate(() => [...document.querySelectorAll("#rv-src, .rv-attn-id, .rv-attn-w, .rv-kpi, .rv-rt, .rv-tok")].filter((e) => e.getBoundingClientRect().width > 0 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.textContent)), [], `${slug} words cut on a tablet`);
+    assert.deepEqual(await slim.evaluate(() => [...document.querySelectorAll("#rv-src > :last-child, .sk-attn .sk-t, .sk-attn .sk-f, .u-wrow-t, .rv-row .sk-t, .sk-w")].filter((e) => e.getBoundingClientRect().width > 0 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.textContent)), [], `${slug} words cut on a tablet`);
     await slim.close();
     const page = await mount(slug, { width: 390, height: 844, frame: "phone" });
     const f = await facts(page);
     assert.equal(f.overflowX, 0, `${slug} phone overflow`);
     assert.ok(f.tabsFit, `${slug} tabs fit the phone`);
-    const small = await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && b.closest(".rv-top, .rv-tool, .rv-attn") && r.height < 43.5; }).map((b) => b.textContent));
+    const small = await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && b.closest(".u-bar, .sk-attn") && r.height < 43.5; }).map((b) => b.textContent));
     assert.deepEqual(small, [], `${slug} small targets`);
-    await page.tap(".rv-row");
+    await page.tap(ROW);
     await page.waitForTimeout(100);
-    const opened = await page.evaluate(() => ({ show: document.getElementById("rv-split").getAttribute("data-show"), back: document.querySelector(".rv-pbar .u-btn")?.textContent, foot: [...document.querySelectorAll(".rv-pfoot .u-btn")].map((b) => Math.round(b.getBoundingClientRect().height)) }));
+    const opened = await page.evaluate(() => ({ show: document.getElementById("rv-split").getAttribute("data-show"), back: document.querySelector("#rv-back")?.getAttribute("aria-label"), foot: [...document.querySelectorAll("#rv-foot .u-acts .u-btn")].filter((b) => b.getClientRects().length).map((b) => Math.round(b.getBoundingClientRect().height)) }));
     assert.equal(opened.show, "detail", slug);
-    assert.match(opened.back, /^\u2039 All /);
+    assert.match(opened.back, /^Back to all /);
     assert.ok(opened.foot.length && opened.foot.every((h) => h >= 44), `${slug} foot ${opened.foot}`);
-    await page.click(".rv-pbar .u-btn");
+    await page.click("#rv-back");
     assert.equal(await page.evaluate(() => document.getElementById("rv-split").getAttribute("data-show")), "list");
     await page.close();
   }
@@ -344,20 +365,20 @@ test("browser: Hiring Pipeline keeps a sample move as a local proposal, flags th
   assert.equal(reads[1].cursor, "100", "found on its second page");
   assert.match(f.src, /4 roles \u00b7 48 applications/);
   // The stale proposal: kept aside, and its row no longer out of date.
-  await page.click('.rv-row[data-id="app-a-113"]');
-  assert.match(await page.textContent(".rv-call"), /Proposed[\s\S]*rev 4[\s\S]*At source[\s\S]*rev 5/);
-  await page.click(".rv-call-a .u-btn >> nth=0");
-  assert.equal(await page.locator('.rv-row[data-id="app-a-113"] [data-tok="hot"]').count(), 0);
+  await page.click(row("app-a-113"));
+  assert.match(await page.textContent(".sk-call"), /Proposed[\s\S]*rev 4[\s\S]*At source[\s\S]*rev 5/);
+  await page.click(".sk-call .sk-acts .u-btn >> nth=0");
+  assert.equal(await page.locator(`${row("app-a-113")} [data-tone="warn"]`).count(), 0);
   // A move on the sample is a proposal in the View's store; nothing goes through the contract.
-  await page.click('.rv-row[data-id="app-a-101"]');
+  await page.click(row("app-a-101"));
   await page.evaluate(() => { window.__pick = "screen"; });
-  await page.click('.rv-acts .u-btn:has-text("Move")');
+  await page.click('#rv-acts .u-btn:has-text("Move")');
   await page.waitForTimeout(50);
   assert.deepEqual(await page.evaluate(() => __log.calls.filter((c) => c.op && c.op !== "list")), []);
   assert.equal(await page.evaluate(() => __log.store.v.patch["app-a-101"].proposal.to), "screen");
   // Sibling applications stay separate: one person, two rows, each its own.
-  await page.click('.rv-row[data-id="app-a-104"]');
-  assert.match(await page.textContent(".rv-insp"), /Same person[\s\S]*A-148/);
+  await page.click(row("app-a-104"));
+  assert.match(await page.textContent("#rv-insp"), /Same person[\s\S]*A-148/);
   await page.close();
   // Bound: its rows replace the sample, and Move writes `move` with a key and the row's revision.
   const live = { applications: [{ id: "app-x1", rev: "7", cells: { alias: "A-901", role: "Support Lead", stage: "screen" } }], next_steps: [] };
@@ -366,7 +387,7 @@ test("browser: Hiring Pipeline keeps a sample move as a local proposal, flags th
   f = await facts(page);
   assert.equal(f.rows, 1);
   await page.evaluate(() => { window.__pick = "interview"; });
-  await page.click('.rv-acts .u-btn:has-text("Move")');
+  await page.click('#rv-acts .u-btn:has-text("Move")');
   await page.waitForFunction(() => __log.calls.some((c) => c.op === "patch"));
   const move = await page.evaluate(() => __log.calls.find((c) => c.op === "patch"));
   assert.equal(move.slot, "applications", "its own table, never the project-wide pipeline");
@@ -382,41 +403,41 @@ test("browser: Open Roles counts postings once per seat and Interview Debrief ne
   let page = await mount("open_roles");
   let f = await facts(page);
   assert.match(f.src, /16 seats \u00b7 13 open \u00b7 10 postings/);
-  await page.click('.rv-row[data-id="seat-eng-14"]');
-  assert.match(await page.textContent(".rv-call"), /3 postings for one seat[\s\S]*Counted once/);
+  await page.click(row("seat-eng-14"));
+  assert.match(await page.textContent(".sk-call"), /3 postings for one seat[\s\S]*Counted once/);
   assert.match(f.words, /Unposted/);
   await page.close();
   page = await mount("interview_debrief");
   f = await facts(page);
   assert.match(f.src, /A-114 \u00b7 Rubric R3 \u00b7 4 interviewers/);
-  assert.match(await page.textContent(".rv-ihm"), /A-114\s+Senior Backend Engineer\s+Rubric R3/);
+  assert.match(await page.textContent(".sk-lead"), /^A-114 \u00b7 Senior Backend Engineer \u00b7 Rubric R3$/);
   assert.match(f.words, /No average taken/);
   assert.doesNotMatch(f.words, /average:|\bmean\b|overall|recommend|\bhire\b|\b\d(\.\d+)?\s*\/\s*[45]\b/i);
   await page.evaluate(() => { window.__select = "How would the design handle a payment provider timeout?"; });
-  await page.click('.rv-acts .u-btn:has-text("Follow-up")');
+  await page.click('#rv-acts .u-btn:has-text("Follow-up")');
   await page.waitForTimeout(50);
-  assert.match(await page.textContent(".rv-insp"), /payment provider timeout/);
+  assert.match(await page.textContent("#rv-insp"), /payment provider timeout/);
   await page.close();
 });
 
 test("browser: Onboarding previews a moved start, moves only open handoffs, and sets a milestone through its contract once bound", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   let page = await mount("onboarding");
-  await page.click('.rv-row[data-id="joiner-j-204"]');
-  assert.match(await page.textContent(".rv-call"), /Start moved[\s\S]*Jan 6 \u2192 Jan 13[\s\S]*Accounts requested[\s\S]*Jan 1[\s\S]*\u2192 Jan 8/);
-  const doneBefore = await page.textContent('.rv-insp .rv-line:has-text("Equipment shipped")');
-  await page.click('.rv-call-a .u-btn:has-text("Show new dates")');
+  await page.click(row("joiner-j-204"));
+  assert.match(await page.textContent(".sk-call"), /Start moved[\s\S]*Jan 6 \u2192 Jan 13[\s\S]*Accounts requested[\s\S]*Jan 1[\s\S]*\u2192 Jan 8/);
+  const doneBefore = await page.textContent('#rv-insp .rv-line:has-text("Equipment shipped")');
+  await page.click('.sk-call .sk-acts .u-btn:has-text("Show new dates")');
   await page.waitForTimeout(50);
-  assert.equal(await page.locator(".rv-call").count(), 0, "applied");
-  assert.match(await page.textContent('.rv-insp .rv-line:has-text("Accounts requested")'), /Jan 8/);
-  assert.match(await page.textContent(".rv-insp .u-timeline"), /Due Dec 27\s*Equipment shipped\s*Done, IT/, "a due date in History says it is one");
-  assert.equal(await page.textContent('.rv-insp .rv-line:has-text("Equipment shipped")'), doneBefore, "done work keeps its state and its date");
+  assert.equal(await page.locator(".sk-call").count(), 0, "applied");
+  assert.match(await page.textContent('#rv-insp .rv-line:has-text("Accounts requested")'), /Jan 8/);
+  assert.match(await page.textContent("#rv-insp .u-timeline"), /Due Dec 27\s*Equipment shipped\s*Done, IT/, "a due date in History says it is one");
+  assert.equal(await page.textContent('#rv-insp .rv-line:has-text("Equipment shipped")'), doneBefore, "done work keeps its state and its date");
   assert.deepEqual(await page.evaluate(() => __log.calls.filter((c) => c.op && c.op !== "list")), []);
   await page.close();
   const live = { milestones: [{ id: "m1", rev: "3", title: "J-901 \u00b7 Equipment shipped", state: "open" }], joiners: [{ id: "j1", rev: "1", cells: { alias: "J-901", role: "Designer", team: "Design", start: "2027-02-01" } }] };
   page = await mount("onboarding", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   await page.evaluate(() => { window.__pick = "done"; });
-  await page.click('.rv-insp .rv-line:has-text("Equipment shipped")');
+  await page.click('#rv-insp .rv-line:has-text("Equipment shipped")');
   await page.waitForFunction(() => __log.calls.some((c) => c.op === "set_state"));
   const w = await page.evaluate(() => __log.calls.find((c) => c.op === "set_state"));
   assert.deepEqual(w.input, { id: "m1", state: "done" });
@@ -427,11 +448,11 @@ test("browser: Onboarding previews a moved start, moves only open handoffs, and 
 test("browser: every sample record's Discuss brief is inside the bridge's caps (DISCUSS_MOST), no empty fact", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   for (const slug of VIEWS) {
     const page = await mount(slug);
-    const ids = await page.evaluate(() => [...document.querySelectorAll(".rv-row")].map((r) => r.getAttribute("data-id")));
+    const ids = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key], .rv-row")].map((r) => r.getAttribute("data-key") ?? r.getAttribute("data-id")));
     assert.equal(ids.length, ROWS[slug]);
     for (const id of ids) {
-      await page.click(`.rv-row[data-id="${id}"]`);
-      await page.click(".rv-acts .u-btn.pri");
+      await page.click(row(id));
+      await page.click("#rv-acts .u-btn.pri");
     }
     const briefs = await page.evaluate(() => __log.briefs);
     assert.equal(briefs.length, ids.length);
@@ -455,14 +476,14 @@ test("browser: bound slots are read 100 a page to the end, a write names its id 
   assert.deepEqual(lists.slice(0, 3), [{ limit: 100 }, { limit: 100, cursor: "100" }, { limit: 100, cursor: "200" }]);
   assert.equal(await page.evaluate(() => __log.refused || 0), 0, "never asks more than 100");
   assert.equal((await facts(page)).rows, 231, "every page, the Other stage one included");
-  assert.match((await facts(page)).words, /1\s*Other stage/);
+  assert.equal(await counted(page, "Other stage"), "1");
   // No sample leaks into live: no proposal, no sample alias.
   assert.doesNotMatch((await facts(page)).words, /\bA-113\b|\bA-1\d\d \u00b7 Senior|Proposal outdated|\bSample\b|M\. Chen/);
   // Write shape: the row's id in the input, a fresh key each time (never the id), its revision.
-  await page.click('.rv-row[data-id="app-0"]');
+  await page.click(row("app-0"));
   for (const to of ["screen", "interview"]) {
     await page.evaluate((t) => { window.__pick = t; }, to);
-    await page.click('.rv-acts .u-btn:has-text("Move")');
+    await page.click('#rv-acts .u-btn:has-text("Move")');
     await page.waitForFunction((n) => __log.calls.filter((c) => c.op === "patch").length === n, to === "screen" ? 1 : 2);
   }
   const moves = await page.evaluate(() => __log.calls.filter((c) => c.op === "patch"));
@@ -474,12 +495,12 @@ test("browser: bound slots are read 100 a page to the end, a write names its id 
   for (const m of moves) assert.ok(!m.opts.key.includes("app-0") && m.opts.key.length >= 16, m.opts.key);
   // conflict: says so, reads again, keeps the selection; unknown_outcome: never "not saved", reads again; denied: no history line.
   for (const [code, said] of [["conflict", /Changed at its source/], ["unknown_outcome", /May have saved/], ["denied", /Not allowed/]]) {
-    const before = await page.evaluate(() => ({ lists: __log.calls.filter((c) => c.op === "list").length, toasts: __log.toasts.length, history: [...document.querySelectorAll(".rv-insp .u-tl-ev")].filter((e) => /Moved to/.test(e.textContent)).length }));
+    const before = await page.evaluate(() => ({ lists: __log.calls.filter((c) => c.op === "list").length, toasts: __log.toasts.length, history: [...document.querySelectorAll("#rv-insp .u-tl-ev")].filter((e) => /Moved to/.test(e.textContent)).length }));
     await page.evaluate((c) => { window.__write = { ok: false, code: c }; window.__pick = "debrief"; }, code);
-    await page.click('.rv-acts .u-btn:has-text("Move")');
+    await page.click('#rv-acts .u-btn:has-text("Move")');
     await page.waitForFunction((n) => __log.toasts.length > n, before.toasts);
     await page.waitForTimeout(100);
-    const after = await page.evaluate(() => ({ lists: __log.calls.filter((c) => c.op === "list").length, toast: __log.toasts.at(-1), sel: document.querySelector('.rv-row[aria-selected="true"]')?.getAttribute("data-id"), history: [...document.querySelectorAll(".rv-insp .u-tl-ev")].filter((e) => /Moved to/.test(e.textContent)).length }));
+    const after = await page.evaluate(() => ({ lists: __log.calls.filter((c) => c.op === "list").length, toast: __log.toasts.at(-1), sel: document.querySelector('.u-wrow[aria-selected="true"]')?.getAttribute("data-key"), history: [...document.querySelectorAll("#rv-insp .u-tl-ev")].filter((e) => /Moved to/.test(e.textContent)).length }));
     assert.match(after.toast, said, code);
     assert.doesNotMatch(after.toast, /not saved|failed/i, code);
     assert.equal(after.history, before.history, `${code}: no history line for a write not done`);
@@ -487,7 +508,7 @@ test("browser: bound slots are read 100 a page to the end, a write names its id 
   }
   // Sticky: a later read that fails never brings the sample back.
   await page.evaluate(() => { window.__listFail = "unavailable"; window.__write = { ok: false, code: "conflict" }; window.__pick = "offer"; });
-  await page.click('.rv-acts .u-btn:has-text("Move")');
+  await page.click('#rv-acts .u-btn:has-text("Move")');
   await page.waitForTimeout(200);
   const f = await facts(page);
   assert.match(f.src, /^Live/);
@@ -513,15 +534,15 @@ test("browser: a View goes live on its own rows only, a failed slot keeps its la
   };
   page = await mount("hiring_pipeline", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  await page.click('.rv-row[data-id="a1"]');
-  assert.match(await page.textContent(".rv-insp"), /Send screen slots/);
+  await page.click(row("a1"));
+  assert.match(await page.textContent("#rv-insp"), /Send screen slots/);
   await page.evaluate(() => { window.__listFail = { next_steps: "unavailable" }; window.__live.applications.push({ id: "a2", rev: "1", cells: { alias: "A-902", role: "Support Lead", stage: "applied" } }); window.__write = { ok: false, code: "conflict" }; window.__pick = "interview"; });
-  await page.click('.rv-acts .u-btn:has-text("Move")');
-  await page.waitForFunction(() => document.querySelectorAll(".rv-row").length === 2);
+  await page.click('#rv-acts .u-btn:has-text("Move")');
+  await page.waitForFunction(() => document.querySelectorAll(".u-wrow[data-key]").length === 2);
   // The conflict re-reads the written slot alone; the bound next_steps slot is read on its own feed, and fails.
   await page.evaluate(() => window.__subs.next_steps.forEach((cb) => cb({ seq: 9, kind: "invalidate" })));
   await page.waitForTimeout(150);
-  assert.match(await page.textContent(".rv-insp"), /Send screen slots/, "the failed slot keeps its last rows");
+  assert.match(await page.textContent("#rv-insp"), /Send screen slots/, "the failed slot keeps its last rows");
   assert.match((await facts(page)).src, /^Live/);
   // And it is read again later, with nobody asking.
   const before = await page.evaluate(() => __log.calls.filter((c) => c.op === "list" && c.slot === "next_steps").length);
@@ -547,14 +568,14 @@ test("browser P1-1: Interview Debrief shows one packet at a time, never pools ap
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   let f = await facts(page);
   assert.match(f.src, /A-402/, "the newest release first");
-  assert.match(await page.textContent("#rv-kpis"), /1\s*Waiting for release/, "counted once, in the summary");
+  assert.equal(await counted(page, "Waiting for release"), "1", "counted once, in the bar's menu");
   assert.match(f.src, /2 packets/);
   assert.equal(f.rows, 1);
   assert.doesNotMatch(f.words, /SECRET UNRELEASED EXCERPT|Older packet|A-401/, "no other packet and no unreleased excerpt");
-  assert.doesNotMatch(await page.textContent(".rv-rows"), /Differ/, "never compared across packets");
-  assert.match(await page.textContent(".rv-insp"), /1 waiting for release/);
+  assert.doesNotMatch(await page.textContent("#rv-list .u-pane-body"), /Differ/, "never compared across packets");
+  assert.match(await page.textContent("#rv-insp"), /1 waiting for release/);
   // Its brief and CSV stay neutral: no interviewer, level or excerpt, and no context.
-  await page.click(".rv-acts .u-btn.pri");
+  await page.click("#rv-acts .u-btn.pri");
   const b = await page.evaluate(() => __log.briefs.at(-1));
   assert.equal(b.context, undefined);
   assert.doesNotMatch(JSON.stringify(b), /Osei|Fischer|at anchor|below anchor|Newer packet|SECRET/i);
@@ -563,17 +584,17 @@ test("browser P1-1: Interview Debrief shows one packet at a time, never pools ap
   assert.doesNotMatch(JSON.stringify(csv), /Osei|Fischer|anchor|SECRET/i);
   // The other packet, by its own key; what is marked on one never shows on the other.
   await page.evaluate(() => { window.__select = "A-401\u0001R2"; });
-  await page.click('#rv-top-acts .u-btn:has-text("Packet")');
+  await page.click('#rv-bar2 .u-btn');
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.includes("A-401"));
   f = await facts(page);
-  assert.match(await page.textContent(".rv-rows"), /Differ/);
+  assert.match(await page.textContent("#rv-list .u-pane-body"), /Differ/);
   assert.doesNotMatch(f.words, /SECRET|Newer packet/);
-  await page.click('.rv-acts .u-btn:has-text("Mark discussed")');
+  await page.click('#rv-acts .u-btn:has-text("Mark discussed")');
   await page.evaluate(() => { window.__select = "A-402\u0001R3"; });
-  await page.click('#rv-top-acts .u-btn:has-text("Packet")');
+  await page.click('#rv-bar2 .u-btn');
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.includes("A-402"));
-  assert.doesNotMatch(await page.textContent(".rv-rows"), /Discussed/, "A-401's mark stays on A-401");
-  const ids = await page.evaluate(() => [...document.querySelectorAll(".rv-row")].map((r) => r.getAttribute("data-id")));
+  assert.doesNotMatch(await page.textContent("#rv-list .u-pane-body"), /Discussed/, "A-401's mark stays on A-401");
+  const ids = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key], .rv-row")].map((r) => r.getAttribute("data-key") ?? r.getAttribute("data-id")));
   assert.ok(ids.every((id) => /^c[0-9a-z]+$/.test(id)));
   await page.close();
 });
@@ -585,11 +606,11 @@ test("browser P1-2: Hiring Pipeline never says a contact is allowed when its row
   ] };
   const page = await mount("hiring_pipeline", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  await page.click('.rv-row[data-id="u1"]');
-  const insp = await page.textContent(".rv-insp");
+  await page.click(row("u1"));
+  const insp = await page.textContent("#rv-insp");
   assert.match(insp, /Contact\s*Check at source/);
   assert.doesNotMatch(insp, /Allowed/);
-  await page.click(".rv-acts .u-btn.pri");
+  await page.click("#rv-acts .u-btn.pri");
   const b = await page.evaluate(() => __log.briefs.at(-1));
   assert.deepEqual(b.facts.find((x) => x[0] === "Contact"), ["Contact", "Check at source"]);
   assert.doesNotMatch(JSON.stringify(b), /Allowed/);
@@ -598,8 +619,8 @@ test("browser P1-2: Hiring Pipeline never says a contact is allowed when its row
   const at = csv[0].indexOf("Contact");
   assert.equal(csv.find((r) => r[0] === "A-701")[at], "", "unknown contact is a blank cell");
   assert.equal(csv.find((r) => r[0] === "A-702")[at], "Opted out");
-  await page.click('.rv-row[data-id="u2"]');
-  assert.match(await page.textContent(".rv-call"), /No contact[\s\S]*Opted out/);
+  await page.click(row("u2"));
+  assert.match(await page.textContent(".sk-call"), /No contact[\s\S]*Opted out/);
   await page.close();
 });
 
@@ -609,12 +630,12 @@ test("browser P2-1/P2-2: an unbound slot is never polled, a sample edit after a 
   await page.waitForTimeout(2600);
   const reads = await page.evaluate(() => __log.calls.filter((c) => c.op === "list").length);
   assert.ok(reads <= 2, `no polling of slots that never answered (${reads} reads)`);
-  await page.click('.rv-row[data-id="app-a-101"]');
+  await page.click(row("app-a-101"));
   await page.evaluate(() => { window.__select = "Review portfolio link"; });
-  await page.click('.rv-acts .u-btn:has-text("Next step")');
+  await more(page, "Next step");
   await page.waitForTimeout(100);
-  assert.match(await page.textContent(".rv-insp"), /Next step\s*Review portfolio link/);
-  assert.match(await page.textContent('.rv-row[data-id="app-a-101"]'), /Next: Review portfolio link/);
+  assert.match(await page.textContent("#rv-insp"), /Next step\s*Review portfolio link/);
+  assert.match(await page.textContent(row("app-a-101")), /Review portfolio link/);
   await page.close();
   // Live with a rate-limited secondary slot at the flip: read again later. An unbound optional slot: never polled.
   const live = { applications: [{ id: "a1", rev: "1", cells: { alias: "A-901", role: "Support Lead", stage: "screen" } }], next_steps: [] };
@@ -628,12 +649,12 @@ test("browser P2-1/P2-2: an unbound slot is never polled, a sample edit after a 
   const apps = await page.evaluate(() => __log.calls.filter((c) => c.op === "list" && c.slot === "applications").length);
   assert.equal(apps, 1, "only the failed slot is read again");
   // A background read that changes nothing leaves the inspector and the focused row as they were.
-  await page.evaluate(() => { window.__listFail = null; document.querySelector(".rv-insp .u-insp-title").setAttribute("data-mark", "kept"); });
-  await page.focus('.rv-row[data-id="a1"]');
+  await page.evaluate(() => { window.__listFail = null; document.querySelector("#rv-overview .sk-lead").setAttribute("data-mark", "kept"); });
+  await page.focus(row("a1"));
   await page.evaluate(() => window.__subs.applications.forEach((cb) => cb({ seq: 2, kind: "invalidate" })));
   await page.waitForTimeout(300);
-  assert.equal(await page.evaluate(() => document.querySelector(".rv-insp .u-insp-title")?.getAttribute("data-mark")), "kept");
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-id")), "a1");
+  assert.equal(await page.evaluate(() => document.querySelector("#rv-overview .sk-lead")?.getAttribute("data-mark")), "kept");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-key")), "a1");
   await page.close();
   // A never-bound optional slot next to a bound one: read once, then left alone until its feed says so.
   page = await mount("hiring_pipeline", { live, listFail: { next_steps: "unavailable" } });
@@ -645,13 +666,13 @@ test("browser P2-1/P2-2: an unbound slot is never polled, a sample edit after a 
 
 test("browser P2-3: the store keeps only rows present, stays under its budget, and says when a save fails; sample edits are the member's", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   let page = await mount("hiring_pipeline", {});
-  await page.click('.rv-row[data-id="app-a-101"]');
+  await page.click(row("app-a-101"));
   await page.evaluate(() => { window.__select = "Review portfolio link"; });
-  await page.click('.rv-acts .u-btn:has-text("Next step")');
+  await more(page, "Next step");
   await page.waitForTimeout(100);
   assert.deepEqual(await page.evaluate(() => __log.stores.at(-1).o), { scope: "member" });
   await page.evaluate(() => { window.__storeFail = true; window.__select = "Review application"; });
-  await page.click('.rv-acts .u-btn:has-text("Next step")');
+  await more(page, "Next step");
   await page.waitForTimeout(150);
   assert.ok(await page.evaluate(() => __log.toasts.some((t) => /Not saved/.test(t))));
   await page.close();
@@ -659,7 +680,7 @@ test("browser P2-3: the store keeps only rows present, stays under its budget, a
   page = await mount("hiring_pipeline", { live: { applications: [{ id: "a1", rev: "1", cells: { alias: "A-901", role: "Support Lead", stage: "screen", owner: "D. Park" } }], next_steps: [] }, storeInit: ghost });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   await page.evaluate(() => { window.__select = "Send screen slots"; });
-  await page.click('.rv-acts .u-btn:has-text("Next step")');
+  await more(page, "Next step");
   await page.waitForTimeout(150);
   const saved = await page.evaluate(() => __log.store);
   assert.deepEqual(Object.keys(saved.v.patch), ["a1"], "only rows present");
@@ -677,29 +698,29 @@ test("browser P2-4: a local override gives way when what it replaced changes at 
   let page = await mount("hiring_pipeline", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   await page.evaluate(() => { window.__select = "Hold debrief"; });
-  await page.click('.rv-acts .u-btn:has-text("Next step")');
+  await more(page, "Next step");
   await page.waitForTimeout(100);
-  assert.match(await page.textContent(".rv-insp"), /Next step\s*Hold debrief/);
+  assert.match(await page.textContent("#rv-insp"), /Next step\s*Hold debrief/);
   await page.evaluate(() => {
     window.__live.next_steps = [{ id: "s1", rev: "2", title: "A-901 \u00b7 Release scorecards for debrief", state: "done" }, { id: "s2", rev: "1", title: "A-901 \u00b7 Verify level and band reference", state: "open", due: "2027-01-07" }];
     window.__subs.next_steps.forEach((cb) => cb({ seq: 3, kind: "invalidate" }));
   });
-  await page.waitForFunction(() => /Verify level and band reference/.test(document.querySelector(".rv-insp").textContent));
-  assert.doesNotMatch(await page.textContent('.rv-row[data-id="a1"]'), /Hold debrief/);
+  await page.waitForFunction(() => /Verify level and band reference/.test(document.querySelector("#rv-insp").textContent));
+  assert.doesNotMatch(await page.textContent(row("a1")), /Hold debrief/);
   await page.close();
   // Onboarding: dates shown for one start never hide a second move.
   const ob = { milestones: [{ id: "m1", rev: "1", title: "J-901 \u00b7 Accounts requested", state: "open" }], joiners: [{ id: "j1", rev: "1", cells: { alias: "J-901", role: "Designer", team: "Design", start: "2027-01-13", start_was: "2027-01-06" } }] };
   page = await mount("onboarding", { live: ob });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  await page.click('.rv-call-a .u-btn:has-text("Show new dates")');
+  await page.click('.sk-call .sk-acts .u-btn:has-text("Show new dates")');
   await page.waitForTimeout(100);
-  assert.equal(await page.locator(".rv-call").count(), 0);
+  assert.equal(await page.locator(".sk-call").count(), 0);
   await page.evaluate(() => {
     window.__live.joiners = [{ id: "j1", rev: "2", cells: { alias: "J-901", role: "Designer", team: "Design", start: "2027-01-20", start_was: "2027-01-13" } }];
     window.__subs.joiners.forEach((cb) => cb({ seq: 4, kind: "invalidate" }));
   });
-  await page.waitForFunction(() => /Start moved/.test(document.querySelector(".rv-insp").textContent));
-  assert.match(await page.textContent(".rv-call"), /Jan 13 \u2192 Jan 20/);
+  await page.waitForFunction(() => /Start moved/.test(document.querySelector("#rv-insp").textContent));
+  assert.match(await page.textContent(".sk-call"), /Jan 13 \u2192 Jan 20/);
   await page.close();
 });
 
@@ -713,7 +734,7 @@ test("browser P2-5: Onboarding keeps every milestone column, with a placeholder 
   assert.equal(cells[4], "Blocked", "Access verified stays under D+1");
   assert.deepEqual([cells[1], cells[2], cells[3], cells[5], cells[6]], ["\u2014", "\u2014", "\u2014", "\u2014", "\u2014"]);
   assert.match((await facts(page)).src, /5 milestones without a Task/);
-  assert.match(await page.textContent(".rv-insp"), /No Task yet\s*5/);
+  assert.match(await page.textContent("#rv-insp"), /No Task yet\s*5/);
   await page.close();
 });
 
@@ -721,15 +742,15 @@ test("browser P2-6/P2-7: Open Roles writes the filled and approved dates, and ga
   const seat = (id, approval, state) => ({ id, rev: "4", cells: { seat: id.toUpperCase(), role: "Designer", team: "Design", target: "2027-03", state, approval, owner: "P. Nair", postings: 1, requisitions: "REQ-1 Careers page 2027-01-02" } });
   const page = await mount("open_roles", { live: { seats: [seat("s-1", "", "requested"), seat("s-2", "HC-9", "recruiting")], tasks: [] } });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  await page.click('.rv-row[data-id="s-1"]');
+  await page.click(row("s-1"));
   await page.evaluate(() => { window.__pick = null; });
-  await page.click('.rv-acts .u-btn:has-text("State")');
+  await page.click('#rv-acts .u-btn:has-text("State")');
   await page.waitForTimeout(50);
   const items = await page.evaluate(() => __log.menus.at(-1));
   for (const id of ["approved", "recruiting", "filled"]) assert.equal(items.find((i) => i.id === id).disabled, true, `${id} needs a reference`);
-  await page.click('.rv-row[data-id="s-2"]');
+  await page.click(row("s-2"));
   await page.evaluate(() => { window.__pick = "filled"; });
-  await page.click('.rv-acts .u-btn:has-text("State")');
+  await page.click('#rv-acts .u-btn:has-text("State")');
   await page.waitForFunction(() => __log.calls.some((c) => c.op === "patch"));
   const w = await page.evaluate(() => __log.calls.find((c) => c.op === "patch"));
   assert.equal(w.input.cells.state, "filled");
@@ -745,24 +766,28 @@ test("browser P2-8/Minors: follow-ups for any criterion, distinct ids for any sc
   ] };
   let page = await mount("interview_debrief", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  const ids = await page.evaluate(() => [...document.querySelectorAll(".rv-row")].map((r) => r.getAttribute("data-id")));
+  const ids = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key], .rv-row")].map((r) => r.getAttribute("data-key") ?? r.getAttribute("data-id")));
   assert.equal(new Set(ids).size, 3, "non-Latin names keep their own ids");
-  assert.match(await page.textContent(".rv-rows"), /1 of 1 seen/);
-  await page.click('.rv-row:has-text("Customer empathy")');
+  await page.click(`${ROW}:has-text("Customer empathy")`);
   await page.evaluate(() => { window.__select = null; });
-  await page.click('.rv-acts .u-btn:has-text("Follow-up")');
+  await page.click('#rv-acts .u-btn:has-text("Follow-up")');
   await page.waitForTimeout(50);
   const o = await page.evaluate(() => __log.selects.at(-1));
   assert.ok(o && o.options.length >= 3, "criterion-agnostic questions are offered");
   await page.close();
+  // Its columns say who has seen what; where there are none, the row does.
+  page = await mount("interview_debrief", { live, width: 600 });
+  await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
+  assert.match(await page.textContent("#rv-list .u-pane-body"), /1 of 1 seen/);
+  await page.close();
   page = await mount("hiring_pipeline", { live: { applications: [{ id: "__proto__", rev: "1", cells: { alias: "A-990", role: "Support Lead", stage: "screen" } }, { id: "b2", rev: "1", cells: { alias: "A-991", role: "Support Lead", stage: "applied" } }] } });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  await page.click('.rv-row[data-id="__proto__"]');
-  assert.match(await page.textContent(".rv-insp .u-insp-title"), /A-990/);
+  await page.click(row("__proto__"));
+  assert.match(await page.textContent("#rv-insp .u-bar-t"), /A-990/);
   // Live with no stage dates and no owners: no invented age, and Assign says so.
   assert.doesNotMatch((await facts(page)).words, /oldest 0 days/);
   await page.evaluate(() => { window.__select = null; });
-  await page.click('.rv-acts .u-btn:has-text("Assign")');
+  await more(page, "Assign");
   await page.waitForTimeout(50);
   assert.ok(await page.evaluate(() => __log.toasts.some((t) => /No owners/.test(t))));
   await page.close();
@@ -774,10 +799,13 @@ test("browser Inv 7: --u-fault colours only a single-word process signal, never 
     const out = await page.evaluate(() => {
       const probe = document.createElement("i"); probe.style.color = "var(--u-fault)"; document.body.append(probe); const fault = getComputedStyle(probe).color; probe.remove();
       const all = [...document.querySelectorAll(".rv *")].filter((e) => e.getBoundingClientRect().width > 0);
-      return { words: all.filter((e) => getComputedStyle(e).color === fault && e.children.length === 0).map((e) => e.textContent.trim()), fills: all.filter((e) => getComputedStyle(e).backgroundColor === fault).length };
+      return { words: all.filter((e) => getComputedStyle(e).color === fault && e.children.length === 0 && !e.closest("pill-icon")).map((e) => e.textContent.trim()),
+        // An icon in that ink names the same, by itself or in the words it stands before.
+        icons: all.filter((e) => e.localName === "pill-icon" && getComputedStyle(e).color === fault).map((e) => e.getAttribute("label") || e.parentElement.textContent.trim()), fills: all.filter((e) => getComputedStyle(e).backgroundColor === fault).length };
     });
     assert.equal(out.fills, 0, `${slug} ${mode} fault fills`);
     for (const w of out.words) assert.match(w, /^(Outdated|Unposted|Differ|Blocked)$/, `${slug} ${mode}: ${w}`);
+    for (const w of out.icons) assert.match(w, /\b(?:Outdated|Unposted|Differ|Blocked)\b/i, `${slug} ${mode} icon: ${w}`);
     await page.close();
   }
 });
@@ -789,18 +817,18 @@ test("browser R2-P1: a write sends the revision its action was taken on; a newer
   const page = await mount("hiring_pipeline", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   await page.evaluate(() => { window.__pick = "interview"; window.__confirmDefer = true; });
-  await page.click('.rv-acts .u-btn:has-text("Move")');
+  await page.click('#rv-acts .u-btn:has-text("Move")');
   await page.waitForFunction(() => typeof window.__confirmResolve === "function");
   // While the confirm is open, someone else moves it: rev 2 at Debrief, heard through the slot's feed.
   await page.evaluate(() => {
     window.__live.applications = [{ id: "a1", rev: "2", cells: { alias: "A-901", role: "Support Lead", stage: "debrief" } }];
     window.__subs.applications.forEach((cb) => cb({ seq: 1, kind: "invalidate" }));
   });
-  await page.waitForFunction(() => /Debrief/.test(document.querySelector('.rv-row[data-id="a1"]').textContent));
+  await page.waitForFunction(() => /Debrief/.test(document.querySelector(`.u-wrow[data-key="a1"]`).textContent));
   await page.evaluate(() => window.__confirmResolve(true));
   await page.waitForFunction(() => __log.toasts.some((t) => /Changed at its source/.test(t)));
   assert.deepEqual(await page.evaluate(() => __log.calls.filter((c) => c.op === "patch")), [], "nothing sent over the newer revision");
-  assert.match(await page.textContent('.rv-row[data-id="a1"]'), /Debrief/, "the source's move stands");
+  assert.match(await page.textContent(row("a1")), /Debrief/, "the source's move stands");
   await page.close();
 });
 
@@ -808,13 +836,13 @@ test("browser R2-P2-1: a background read that changes only a section (a mileston
   const live = { milestones: [{ id: "m1", rev: "1", title: "J-901 \u00b7 Equipment shipped", state: "open" }, { id: "m2", rev: "1", title: "J-901 \u00b7 Accounts requested", state: "open" }], joiners: [{ id: "j1", rev: "1", cells: { alias: "J-901", role: "Designer", team: "Design", start: "2027-02-01" } }] };
   const page = await mount("onboarding", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  assert.match(await page.textContent('.rv-insp .rv-line:has-text("Accounts requested")'), /Open/);
+  assert.match(await page.textContent('#rv-insp .rv-line:has-text("Accounts requested")'), /Open/);
   await page.evaluate(() => {
     window.__live.milestones[1] = { id: "m2", rev: "2", title: "J-901 \u00b7 Accounts requested", state: "in_progress" };
     window.__subs.milestones.forEach((cb) => cb({ seq: 2, kind: "invalidate" }));
   });
-  await page.waitForFunction(() => /Started/.test(document.querySelector('.rv-insp .rv-line:nth-child(2)')?.textContent || ""));
-  assert.match(await page.textContent('.rv-insp .rv-line:has-text("Accounts requested")'), /Started/);
+  await page.waitForFunction(() => /Started/.test(document.querySelectorAll("#rv-insp .rv-line")[1]?.textContent || ""));
+  assert.match(await page.textContent('#rv-insp .rv-line:has-text("Accounts requested")'), /Started/);
   await page.close();
 });
 
@@ -827,16 +855,16 @@ test("browser R2-P2-2: Interview Debrief keeps each packet's marks and history w
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
   const go = async (key, app) => {
     await page.evaluate((k) => { window.__select = k; }, key);
-    await page.click('#rv-top-acts .u-btn:has-text("Packet")');
+    await page.click('#rv-bar2 .u-btn');
     await page.waitForFunction((a) => document.getElementById("rv-src").textContent.includes(a), app);
   };
   assert.match((await facts(page)).src, /A-502/);
-  await page.click('.rv-acts .u-btn:has-text("Mark discussed")');
+  await page.click('#rv-acts .u-btn:has-text("Mark discussed")');
   await go("A-501\u0001R1", "A-501");
-  await page.click('.rv-acts .u-btn:has-text("Mark discussed")');
+  await page.click('#rv-acts .u-btn:has-text("Mark discussed")');
   await go("A-502\u0001R1", "A-502");
-  assert.match(await page.textContent(".rv-rows"), /Discussed/, "A-502's mark survives A-501's save");
-  assert.match(await page.textContent(".rv-insp"), /Marked discussed/, "and its history");
+  assert.match(await page.textContent("#rv-list .u-pane-body"), /Discussed/, "A-502's mark survives A-501's save");
+  assert.match(await page.textContent("#rv-insp"), /Marked discussed/, "and its history");
   const saved = await page.evaluate(() => Object.keys(__log.store.v.patch).length);
   assert.equal(saved, 2, "both packets' marks are in the store");
   await page.close();
@@ -848,43 +876,44 @@ test("browser: an observation changed at its source, its question, date or revis
   const live = { observations: [obsRow("o1", "A-601", "R1", "System design", "R. Ortiz", "at", "2026-12-10", "Same words.")] };
   const page = await mount("interview_debrief", { live });
   await page.waitForFunction(() => document.getElementById("rv-src").textContent.startsWith("Live"));
-  assert.match(await page.textContent(".rv-insp"), /Asked: Q\s*Same words\./, "what was asked, then what was seen");
+  assert.match(await page.textContent("#rv-insp"), /Asked: Q\s*Same words\./, "what was asked, then what was seen");
   const push = async (rev, cells) => {
     await page.evaluate(([rv, c]) => {
-      document.querySelector(".rv-insp .u-insp-title").setAttribute("data-mark", "old");
+      document.querySelector("#rv-overview .sk-lead").setAttribute("data-mark", "old");
       const o = window.__live.observations[0]; window.__live.observations[0] = { ...o, rev: rv, cells: { ...o.cells, ...c } };
       window.__subs.observations.forEach((cb) => cb({ seq: Number(rv), kind: "invalidate" }));
     }, [rev, cells]);
-    await page.waitForFunction(() => !document.querySelector(".rv-insp .u-insp-title").hasAttribute("data-mark"));
+    await page.waitForFunction(() => !document.querySelector("#rv-overview .sk-lead").hasAttribute("data-mark"));
   };
   await push("2", { question: "Walk through a failed payment." });
-  assert.match(await page.textContent(".rv-insp"), /Asked: Walk through a failed payment\./);
+  assert.match(await page.textContent("#rv-insp"), /Asked: Walk through a failed payment\./);
   await push("3", { submitted: "2026-12-04" });
-  assert.match(await page.textContent(".rv-insp"), /Dec 4/);
+  assert.match(await page.textContent("#rv-insp"), /Dec 4/);
   await push("4", { anchor: "Names each failure mode" });
-  assert.match(await page.textContent(".rv-anchor"), /Names each failure mode/);
+  assert.match(await page.textContent('#rv-insp .u-isec[aria-label="Anchor"] .u-prose'), /Names each failure mode/);
   await push("5", {});
   await page.close();
 });
 
 test("browser: Hiring Pipeline says why a row is up once, over its rows, and in words on the row when nothing else says it", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   const page = await mount("hiring_pipeline");
-  const heads = () => page.evaluate(() => [...document.querySelectorAll(".rv-group")].map((g) => [g.querySelector("b").textContent, Number(g.querySelector("span").textContent)]));
+  const heads = () => page.evaluate(() => [...document.querySelectorAll("#rv-rows .u-group-h")].map((g) => [g.querySelector(".u-group-t").textContent.replace(/\d+$/, ""), Number(g.querySelector(".u-group-n").textContent)]));
   const got = await heads();
   assert.deepEqual(got.map((g) => g[0]), ["Decide", "Follow-ups", "Stalled", "Later"]);
   assert.equal(got.reduce((n, g) => n + g[1], 0), 48, "every application under one heading");
-  assert.equal(await page.locator('.rv-row .rv-tok:text-is("Decide")').count(), 0);
-  await page.evaluate(() => { window.__select = "age"; });
-  await page.click(".rv-sort");
-  await page.waitForFunction(() => !document.querySelector(".rv-group"));
-  assert.ok((await page.locator('.rv-row .rv-tok:text-is("Decide")').count()) > 0, "said on the row once no heading says it");
+  const says = () => page.evaluate(() => [...document.querySelectorAll('.u-wrow[data-key] .u-wrow-m [data-tone]')].filter((e) => e.textContent === "Decide").length);
+  assert.equal(await says(), 0);
+  await page.evaluate(() => { window.__pick = "s:age"; });
+  await page.click("#rv-sort");
+  await page.waitForFunction(() => document.querySelectorAll("#rv-rows .u-group-h").length === 1);
+  assert.ok((await says()) > 0, "said on the row once no heading says it");
   await page.close();
 });
 
 test("browser: the matrices keep a column to an interviewer and a milestone, and say the same in words where they do not fit", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   for (const [slug, n] of [["interview_debrief", 4], ["onboarding", 7]]) {
     let page = await mount(slug);
-    const cols = await page.evaluate(() => [...document.querySelectorAll(".rv-track")].map((t) => [...t.children].map((c) => Math.round(c.getBoundingClientRect().left))));
+    const cols = await page.evaluate(() => [...document.querySelectorAll(".rv-head, .rv-row")].map((t) => [...t.querySelectorAll(".rv-c")].map((c) => Math.round(c.getBoundingClientRect().left))));
     assert.equal(cols.length, 7, `${slug} a header and six rows`);
     for (const c of cols) assert.deepEqual(c, cols[0], `${slug} columns line up`);
     assert.equal(cols[0].length, n);
@@ -895,8 +924,8 @@ test("browser: the matrices keep a column to an interviewer and a milestone, and
     assert.deepEqual(clipped, [], `${slug} every word fits its column`);
     await page.close();
     page = await mount(slug, { width: 390, height: 844, frame: "phone" });
-    assert.equal(await page.evaluate(() => [...document.querySelectorAll(".rv-track, .rv-mx-h")].filter((e) => e.getBoundingClientRect().width > 0).length), 0);
-    assert.match((await facts(page)).words, slug === "onboarding" ? /Next: / : /R\. Ortiz at anchor/);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll(".rv-head, .rv-row")].filter((e) => e.getBoundingClientRect().width > 0).length), 0);
+    assert.match((await facts(page)).words, slug === "onboarding" ? /Equipment shipped / : /R\. Ortiz at anchor/);
     await page.close();
   }
   // More interviewers than fit: no columns, each said in words on its row.
@@ -914,31 +943,35 @@ const geometry = () => {
   const box = (e) => e.getBoundingClientRect();
   const shown = (e) => box(e).width > 0 && box(e).height > 0;
   const words = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect(); };
-  const head = document.querySelector(".rv-mx-h");
+  const head = document.querySelector(".rv-head");
   const out = { shown: !!head && shown(head), rows: 0, columns: 0, drift: 0, spills: [], touching: [], wrapped: 0, ragged: 0 };
-  // The name's second part (a role after its alias) starts on one line too, row to row.
-  const second = [...document.querySelectorAll(".rv-row .rv-rr")].filter(shown).map((e) => box(e).left);
+  // The name's name starts on one line too, row to row.
+  const second = [...document.querySelectorAll("#rv-list .u-wrow-t")].filter(shown).map((e) => box(e).left);
   if (second.length) out.ragged = Math.max(...second) - Math.min(...second);
   if (!out.shown) return out;
   const cells = (row) => [...row.querySelectorAll(".rv-c")];
-  const lines = (row) => [box(row.firstElementChild).left, ...cells(row).map((c) => box(c).left), box(row.querySelector(".rv-rc") || row.lastElementChild).right];
+  // A row is its icon, its name, its cells and what it comes to.
+  const lines = (row) => [box(row.children[1]).left, ...cells(row).map((c) => box(c).left), box(row.lastElementChild).right];
   const want = lines(head); out.columns = want.length;
   for (const row of [head, ...document.querySelectorAll(".rv-row")]) {
     if (row !== head) out.rows++;
     lines(row).forEach((x, i) => { out.drift = Math.max(out.drift, Math.abs(x - want[i])); });
-    const cs = cells(row), side = row.querySelector(".rv-rc") || row.lastElementChild;
-    const own = row === head ? [words(row.firstElementChild)] : [words(row.querySelector(".rv-rt")), ...[...row.querySelectorAll(".rv-rs > span")].filter(shown).map(box)];
+    const cs = cells(row), side = row.lastElementChild;
+    // Its name's words as drawn: up to where their own column ends.
+    const name = row.children[1], own = [{ right: Math.min(words(name).right, box(name).right) }];
     // Every cell on the row's first line: a template short of columns would wrap them, each still under a column.
-    for (const e of [...cs, side]) if (box(e).height && Math.abs(box(e).top - box(cs[0]).top) > 1) out.wrapped++;
-    for (const o of own) if (o.right > box(cs[0]).left - 6) out.spills.push(row.textContent.slice(0, 24));
-    cs.forEach((c, i) => { const next = cs[i + 1] ? box(cs[i + 1]).left : words(side).width ? words(side).left : box(side).right; if (words(c).width && words(c).right > next - 6) out.touching.push(c.textContent); });
+    const mid = (e) => (box(e).top + box(e).bottom) / 2;
+    for (const e of [...cs, side]) if (box(e).height && Math.abs(mid(e) - mid(cs[0])) > 1) out.wrapped++;
+    for (const o of own) if (o.right > words(cs[0]).left - 6) out.spills.push(row.textContent.slice(0, 24));
+    cs.forEach((c, i) => { const next = cs[i + 1] ? words(cs[i + 1]).left : words(side).width ? words(side).left : box(side).right; if (words(c).width && words(c).right > next - 6) out.touching.push(c.textContent); });
   }
   return out;
 };
 
 test("browser: a matrix is one grid: header and rows on the same lines at every width, and column one keeps to itself", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
-  // A View's own widths: 1100 is a 1440px window beside the app's sidebar, 760 a 1100px one (the register alone), 1600 a wide one.
-  for (const [slug, columns, rows] of [["onboarding", 9, 6], ["interview_debrief", 6, 6]]) for (const width of [760, 1100, 1240, 1600]) {
+  // A View's own widths: 1100 is a 1440px window beside the app's sidebar, 760 a 1100px one (the register alone), 1600 a wide one;
+  // Interview Debrief's is alone at 940 and just beside its inspector at 1010.
+  for (const [slug, columns, rows] of [["onboarding", 9, 6], ["interview_debrief", 6, 6]]) for (const width of slug === "interview_debrief" ? [760, 940, 1010, 1100, 1240, 1600] : [760, 1100, 1240, 1600]) {
     const page = await mount(slug, { width });
     const g = await page.evaluate(geometry);
     assert.deepEqual({ shown: g.shown, rows: g.rows, columns: g.columns }, { shown: true, rows, columns }, `${slug} at ${width}`);
@@ -952,7 +985,7 @@ test("browser: a matrix is one grid: header and rows on the same lines at every 
   // Its rows are of one height but where a name wraps, and a column with a heading has a word or a dash in every row.
   for (const slug of ["onboarding", "interview_debrief"]) {
     const page = await mount(slug, { width: 1100 });
-    const h = await page.evaluate(() => ({ heights: [...new Set([...document.querySelectorAll(".rv-row")].map((r) => Math.round(r.getBoundingClientRect().height)))], holes: [...document.querySelectorAll(".rv-row")].filter((r) => [...r.querySelectorAll(".rv-c"), r.querySelector(".rv-rc")].some((c) => !c.innerText.trim())).length }));
+    const h = await page.evaluate(() => ({ heights: [...new Set([...document.querySelectorAll(".rv-row")].map((r) => Math.round(r.getBoundingClientRect().height)))], holes: [...document.querySelectorAll(".rv-row")].filter((r) => [...r.querySelectorAll(".rv-c"), r.lastElementChild].some((c) => !c.innerText.trim())).length }));
     if (slug === "onboarding") assert.equal(h.heights.length, 1, `rows of ${h.heights}`);
     assert.equal(h.holes, 0, `${slug} cells with nothing in them`);
     await page.close();
@@ -960,14 +993,14 @@ test("browser: a matrix is one grid: header and rows on the same lines at every 
   // The header and the strip say all they have at a View's every width, a narrow desktop's too.
   for (const slug of VIEWS) for (const width of [512, 760, 850, 940, 1100]) {
     const page = await mount(slug, { width });
-    const cut = await page.evaluate(() => [...document.querySelectorAll("#rv-src, .rv-attn-id, .rv-attn-w, .rv-kpi")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.id || e.className));
+    const cut = await page.evaluate(() => [...document.querySelectorAll("#rv-src > :last-child, .sk-attn .sk-t, .sk-attn .sk-f")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.id || e.className));
     assert.deepEqual(cut, [], `${slug} at ${width}: words cut in its header`);
     assert.equal((await facts(page)).overflowX, 0, `${slug} at ${width}`);
     await page.close();
   }
-  // No room for the columns beside the inspector: words, never a squeezed grid.
-  for (const slug of ["onboarding", "interview_debrief"]) {
-    const page = await mount(slug, { width: 940 });
+  // No room for the columns beside the inspector: words, never a squeezed grid. Seven milestones ask for the page itself sooner.
+  for (const [slug, width] of [["onboarding", 640], ["interview_debrief", 640]]) {
+    const page = await mount(slug, { width });
     assert.equal((await page.evaluate(geometry)).shown, false, slug);
     assert.equal((await facts(page)).overflowX, 0);
     await page.close();
@@ -988,17 +1021,96 @@ test("browser: a matrix is one grid: header and rows on the same lines at every 
   assert.equal((await facts(page)).overflowX, 0);
   await page.close();
   page = await mount("hiring_pipeline", { width: 1100 });
-  assert.ok((await page.evaluate(geometry)).ragged < 0.05, "a role starts on one line down the register");
+  assert.ok((await page.evaluate(geometry)).ragged < 0.05, "a name starts on one line down the register");
   await page.close();
+});
+
+/** What holds the keyboard: a row's id, else what it says of itself. */
+const holder = (page) => page.evaluate(() => { const e = document.activeElement; return e.dataset.id ?? e.dataset.key ?? `${e.getAttribute("role") ?? e.tagName} ${e.textContent.trim().slice(0, 30)}`; });
+
+test("browser: Enter opens the matrix row that has the keyboard, and Back gives it back to that row, never to a tab", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const slug of ["interview_debrief", "onboarding"]) {
+    // One pane at a tablet's width, nothing chosen yet: Tab stops on the first row, and Enter opens that one.
+    let page = await mount(slug, { width: 834, height: 1100 });
+    const ids = await page.evaluate(() => [...document.querySelectorAll(".rv-row")].map((r) => r.dataset.id));
+    const chosen = () => page.evaluate(() => [...document.querySelectorAll('.rv-row[aria-selected="true"], .u-wrow[aria-selected="true"]')].map((r) => r.dataset.id ?? r.dataset.key));
+    const showing = () => page.evaluate(() => document.getElementById("rv-split").dataset.show);
+    assert.equal(await page.evaluate(() => document.querySelector('.rv-row[tabindex="0"]').dataset.id), (await chosen())[0] ?? ids[0], slug);
+    for (const id of [ids[0], ids[3], ids[1]]) {
+      await page.focus(row(id));
+      await page.keyboard.press("Enter");
+      assert.deepEqual([await showing(), await chosen()], ["detail", [id]], `${slug}: Enter on ${id}`);
+      assert.doesNotMatch(await page.textContent("#rv-title"), /^Pick a/, `${slug}: ${id} is what the detail shows`);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "rv-back");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(80);
+      assert.deepEqual([await showing(), await holder(page)], ["list", id], `${slug}: Back from ${id}`);
+    }
+    // The window made narrower with a row open: the matrix goes out of sight, and Back is to the list's own row.
+    await page.focus(row(ids[2]));
+    await page.keyboard.press("Enter");
+    await page.setViewportSize({ width: 600, height: 1100 });
+    await page.waitForTimeout(120);
+    await page.focus("#rv-back");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(120);
+    assert.deepEqual([await showing(), await holder(page), await page.evaluate(() => document.activeElement.matches(".u-wrow"))], ["list", ids[2], true], `${slug}: Back once the window is narrower`);
+    await page.close();
+    // A phone's rows are the kit's own.
+    page = await mount(slug, { width: 390, height: 844, frame: "phone" });
+    const key = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key]")][2].dataset.key);
+    await page.tap(row(key));
+    await page.click("#rv-back");
+    await page.waitForTimeout(80);
+    assert.deepEqual([await showing(), await holder(page)], ["list", key], `${slug}: Back on a phone`);
+    await page.close();
+  }
+});
+
+test("browser: a matrix follows the separator: a list once it is 640px or less, a matrix again past that, its keys and its mark with it", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const slug of ["interview_debrief", "onboarding"]) {
+    const page = await mount(slug, { width: 1180 });
+    const drawn = () => page.evaluate(() => { const seen = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length); return { wide: document.getElementById("rv-list").clientWidth > 640, matrix: seen(".rv-row").length, list: seen(".u-wrow[data-key]").length, chosen: seen('.rv-row[aria-selected="true"], .u-wrow[aria-selected="true"]').map((r) => r.dataset.id ?? r.dataset.key) }; });
+    const drag = async (by) => { const s = await page.locator(".u-split-sep").boundingBox(), x = Math.floor(s.x); await page.mouse.move(x, 400); await page.mouse.down(); await page.mouse.move(x + by / 2, 400); await page.mouse.move(x + by, 400); await page.mouse.up(); await page.waitForTimeout(120); };
+    let d = await drawn();
+    assert.ok(d.wide && d.matrix === 6 && d.list === 0, `${slug} at first: ${JSON.stringify(d)}`);
+    await drag(-260);
+    d = await drawn();
+    assert.ok(!d.wide && d.matrix === 0 && d.list > 0, `${slug} dragged narrow: ${JSON.stringify(d)}`);
+    // The row pressed is the one marked, and the arrows move that mark.
+    const keys = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key]")].map((r) => r.dataset.key));
+    await page.click(`${row(keys[1])} >> visible=true`);
+    assert.deepEqual((await drawn()).chosen, [keys[1]], slug);
+    // Past a group's heading, where one stands between.
+    for (let i = 0; i < 2 && (await holder(page)) !== keys[2]; i++) await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(400);
+    assert.deepEqual([(await drawn()).chosen, await holder(page)], [[keys[2]], keys[2]], `${slug}: an arrow after the drag`);
+    await drag(260);
+    d = await drawn();
+    assert.ok(d.wide && d.matrix === 6 && d.list === 0, `${slug} dragged wide: ${JSON.stringify(d)}`);
+    assert.deepEqual(d.chosen, [keys[2]], slug);
+    await page.close();
+  }
+});
+
+test("browser: an anchor in Interview Debrief's matrix takes the lines it needs, none cut", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const width of [1180, 1194, 834]) {
+    const page = await mount("interview_debrief", { width });
+    const lines = await page.evaluate(() => [...document.querySelectorAll(".rv-row .sk-m")].map((m) => { const g = document.createRange(); g.selectNodeContents(m); return { tall: Math.round(g.getBoundingClientRect().height), room: Math.round(m.getBoundingClientRect().height), cut: m.scrollHeight > m.clientHeight + 1 || [...m.querySelectorAll("*")].some((e) => e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).display !== "inline") }; }));
+    assert.equal(lines.length, 6);
+    assert.ok(lines.every((l) => !l.cut && l.tall <= l.room + 1), `at ${width}: ${JSON.stringify(lines)}`);
+    if (width < 1190) assert.ok(lines.some((l) => l.room > 20), `at ${width}: one wraps, or this proves nothing: ${JSON.stringify(lines)}`);
+    await page.close();
+  }
 });
 
 test("browser: on a phone every action is reachable: the first at the foot, the rest under More", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
   const page = await mount("hiring_pipeline", { width: 390, height: 844, frame: "phone" });
-  await page.tap('.rv-row[data-id="app-a-101"]');
+  await page.tap(row("app-a-101"));
   await page.evaluate(() => { window.__pick = "act-0"; window.__select = "Review portfolio link"; });
-  await page.tap(".rv-pbar .rv-more");
+  await page.tap("#rv-more");
   await page.waitForFunction(() => __log.selects.length === 1);
-  assert.deepEqual(await page.evaluate(() => __log.menus.at(-1).map((i) => i.label)), ["Next step", "Assign", "Copy summary", "Export this application"]);
-  assert.match(await page.textContent(".rv-insp"), /Next step\s*Review portfolio link/);
+  assert.deepEqual(await page.evaluate(() => __log.menus.at(-1).filter((i) => i !== "-").map((i) => i.label)), ["Next step", "Assign", "Copy summary", "Export this application"]);
+  assert.match(await page.textContent("#rv-insp"), /Next step\s*Review portfolio link/);
   await page.close();
 });
