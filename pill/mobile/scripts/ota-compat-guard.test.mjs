@@ -283,13 +283,13 @@ test("nothing new is said to be in an app that is out", (t) => {
   const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: false, required_args: [], ...more });
   const added = (more) => newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = entry(more))) });
   // In both apps, in the contract and called: only the version is made up, and every check of the bridge passes on it.
-  for (const since of ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"]) {
+  for (const since of ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"]) {
     for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = NEXT))], [COMPAT, null]]) {
       const edits = added({ introduced_in: since });
       if (edit) edits[COMPAT_] = edit;
       else delete edits[COMPAT_];
       const found = problems(t, edits).join("\n");
-      for (const platform of ["ios", "android"]) assert.match(found, new RegExp(`methods\\.newThing says introduced_in ${since.replaceAll(".", "\\.")} on ${platform}, but the ${platform} app 1\\.0\\.[02345] went out without it .*it is new in a version above 1\\.0\\.5`));
+      for (const platform of ["ios", "android"]) assert.match(found, new RegExp(`methods\\.newThing says introduced_in ${since.replaceAll(".", "\\.")} on ${platform}, but the ${platform} app 1\\.0\\.[023456] went out without it .*it is new in a version above 1\\.0\\.6`));
     }
   }
   assert.match(problems(t, { [SWIFT]: (s) => s.replace("    @objc func vaultGet(", '    func tell() { notifyListeners("newEvent", data: [:]) }\n\n    @objc func vaultGet('), [CONTRACT]: json((c) => (c.events.newEvent = { platforms: ["ios"], introduced_in: "1.0.0", fallback_safe: true })) }).join("\n"), /events\.newEvent says introduced_in 1\.0\.0 on ios/);
@@ -355,7 +355,7 @@ test("an app ships only at the current version, its bridge written down as it is
 
 test("the apps that are out are kept as they were built", () => {
   // Never edited: an app on a phone does not change. A new version is a line more here.
-  const kept = { "1.0.0": "9f559fc9643732cc", "1.0.2": "f456ab6f2f94d6c2", "1.0.3": "24e5362d2259cbff", "1.0.4": "d620759ac09e1d6d", "1.0.5": "9cfb831e1f39cf1c" };
+  const kept = { "1.0.0": "9f559fc9643732cc", "1.0.2": "f456ab6f2f94d6c2", "1.0.3": "24e5362d2259cbff", "1.0.4": "d620759ac09e1d6d", "1.0.5": "9cfb831e1f39cf1c", "1.0.6": "3b21ba9fd8b57c44" };
   const { shells } = JSON.parse(readFileSync(join(ROOT, SHELLS), "utf8"));
   assert.deepEqual(Object.fromEntries(Object.entries(shells).map(([v, s]) => [v, createHash("sha256").update(JSON.stringify(s)).digest("hex").slice(0, 16)])), kept);
   // Read again from the commit it names, where this checkout has it.

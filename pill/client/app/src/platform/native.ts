@@ -852,6 +852,8 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
           },
         }
       : {}),
+    // As the clipboard: an app from before 1.0.6 refuses it, which reads as not asked.
+    ...(typeof plugin?.requestReview === "function" ? { review: { request: async () => (await call("requestReview"))?.requested === true } } : {}),
     // `call` answers null where the app has no such method (one from before it): no catcher, never an error.
     async oauthCaptureStart(req) {
       const got = await call("oauthCaptureStart", { ...req });

@@ -559,6 +559,13 @@ export interface PlatformBridge {
   };
 
   /**
+   * The phone's store's own rating sheet (iOS and Android). True when the store took the request: it decides whether the
+   * sheet is drawn, and tells no one. False where it did not, where the build has no store (Android's `foss`), and where the
+   * app is too old to ask. Left out in a browser and the desktop app. When it is asked is `reviewPrompt.ts`'s to say.
+   */
+  review?: { request(): Promise<boolean> };
+
+  /**
    * The app came back to the foreground (a tab shown again, on the web), and how (`ResumeInfo`): a listener that takes
    * nothing hears every one.
    */

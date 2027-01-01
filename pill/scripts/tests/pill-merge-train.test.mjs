@@ -1092,7 +1092,7 @@ test("planVerification: a file outside pill/mobile that its checks read runs tho
     ["pill/client/app/src/platform/quickReply.ts", "quick-reply-contract"],
     ["pill/client/app/src/files/download.ts", "file-save-contract"],
     ["pill/client/app/src/thread/RichEditor.tsx", "share-intents-contract"],
-    ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "selection-menu-contract", "share-intents-contract"],
+    ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "review-contract", "selection-menu-contract", "share-intents-contract"],
     ["pill/crates/release/keys/root.json", "ota-contract", "store-hardening", "sync-web"],
     ["pill/client/app/public/licenses/NOTICE", "store-hardening"],
     ["fastlane/metadata/android/en-US/title.txt", "store-hardening"],

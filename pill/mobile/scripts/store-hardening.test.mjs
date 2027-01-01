@@ -1502,7 +1502,7 @@ test("Android takes its version code and name from the environment, else 1 and 1
 
 // Android's two flavors: play (Google Play, dogfood) and foss (F-Droid, stores without Google services).
 
-const GOOGLE = /com\.google\.(?:firebase|android\.gms|gms)/;
+const GOOGLE = /com\.google\.(?:firebase|android\.gms|android\.play|gms)/;
 const noComments = (src) => src.replace(/<!--[\s\S]*?-->/g, "").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
 
 /** Every file under `rel` (from pill/mobile), by path from there. */
@@ -1514,10 +1514,13 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*(buildConfigField\(.*\)\s*)*\}/);
   assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*((for \(name in .*\) )?buildConfigField\(.*\)\s*)*\}/);
   const google = app.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim());
-  assert.equal(google.length, 3, google.join("\n"));
+  assert.equal(google.length, 4, google.join("\n"));
   assert.match(google[0], /^"playImplementation"\(platform\("com\.google\.firebase:firebase-bom:/);
   assert.match(google[1], /^"playImplementation"\("com\.google\.firebase:firebase-messaging"\)$/);
-  assert.equal(google[2], 'apply(plugin = "com.google.gms.google-services")');
+  // Google Play's rating sheet. Its install referrer library is in no build: which listing link an install came by is Play Console's to say.
+  assert.match(google[2], /^"playImplementation"\("com\.google\.android\.play:review:\$\{libVersion\("playReviewVersion"\)\}"\)$/);
+  assert.equal(google[3], 'apply(plugin = "com.google.gms.google-services")');
+  assert.doesNotMatch(app, /installreferrer/i);
   assert.match(app, /if \(rootProject\.extra\["googleServices"\] as Boolean\) \{\s*apply\(plugin = "com\.google\.gms\.google-services"\)\s*tasks\.configureEach \{ if \(Regex\("process\.\*Foss\.\*GoogleServices"\)/);
   // The plugin itself: not even resolved without a google-services.json, or once a foss task is asked for.
   const root = noComments(read("android/build.gradle.kts"));
@@ -1547,9 +1550,12 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
     ["com.google.firebase.messaging.default_notification_icon", 'resource="@drawable/ic_stat_pill"'],
   ]) assert.match(play, new RegExp(`<meta-data\\s+android:name="${name.replaceAll(".", "\\.")}"\\s+android:${value}`), name);
   // Both flavors answer the same interface, and the plugin goes through it.
-  for (const flavor of ["play", "foss"]) assert.match(read(`android/app/src/${flavor}/java/dev/pill/app/FlavorPush.kt`), /internal object FlavorPush : PushBridge \{/);
+  for (const flavor of ["play", "foss"]) for (const [name, seam] of [["FlavorPush", "PushBridge"], ["FlavorReview", "ReviewBridge"]]) {
+    assert.match(read(`android/app/src/${flavor}/java/dev/pill/app/${name}.kt`), new RegExp(`internal object ${name} : ${seam} \\{`));
+  }
   const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const call of ["available", "register", "unregister"]) assert.match(plugin, new RegExp(`\\bFlavorPush\\.${call}\\b`), call);
+  assert.match(plugin, /\bFlavorReview\.request\(activity\)/);
 });
 
 test("an Android build carries no dependency list and no Git commit", () => {

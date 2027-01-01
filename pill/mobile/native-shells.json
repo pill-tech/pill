@@ -182,6 +182,43 @@
           "selectionAction", "otaStateChanged", "fileSaveReady", "pushToken"
         ]
       }
+    },
+    "1.0.6": {
+      "commit": "4f8575dee78010aa5e140b3c25f472c04065058d",
+      "ios": {
+        "methods": [
+          "vaultGet", "vaultSet", "vaultDelete", "pushPermission", "pushRegister", "pushUnregister",
+          "quickAnswersTake", "quickRepliesRead", "quickRepliesDone", "notifyLocal", "biometricsAvailable",
+          "biometricsAuthenticate", "qrScan", "hapticsImpact", "hapticsNotify", "hapticsSelection", "shareOut",
+          "getPendingShare", "shareFileReadChunk", "shareFileRelease", "syncShareTargets", "getPendingIntent",
+          "keyboardInset", "voiceRequestPermission", "appUrlOpen", "setAppearance", "setSelectionActions",
+          "fileSaveFromUrl", "fileSaveBegin", "fileSaveChunk", "fileSaveFinish", "fileSaveAbort", "mediaProxyInfo",
+          "oauthCaptureStart", "oauthCaptureCancel", "oauthAuthSessionStart", "oauthLinkReady", "widgetsSync",
+          "widgetsClear", "otaGetState", "otaCheckNow", "otaApplyStaged", "otaConfirmBoot", "otaRollbackToBundled",
+          "clipboardWrite", "clipboardRead", "requestReview"
+        ],
+        "events": [
+          "appUrlOpen", "keyboardInset", "resume", "background", "quickReply", "oauthCapture",
+          "selectionAction", "otaStateChanged", "fileSaveReady"
+        ]
+      },
+      "android": {
+        "methods": [
+          "vaultGet", "vaultSet", "vaultDelete", "pushPermission", "pushRegister", "pushUnregister",
+          "quickAnswersTake", "quickRepliesRead", "quickRepliesDone", "notifyLocal", "biometricsAvailable",
+          "biometricsAuthenticate", "qrScan", "hapticsImpact", "hapticsNotify", "hapticsSelection", "shareOut",
+          "getPendingShare", "shareFileReadChunk", "shareFileRelease", "syncShareTargets", "getPendingIntent",
+          "keyboardInset", "voiceRequestPermission", "appUrlOpen", "setAppearance", "setSelectionActions",
+          "fileSaveFromUrl", "fileSaveBegin", "fileSaveChunk", "fileSaveFinish", "fileSaveAbort", "mediaProxyInfo",
+          "hubBridgeInfo", "oauthCaptureStart", "oauthCaptureCancel", "oauthAuthSessionStart", "oauthLinkReady",
+          "widgetsSync", "widgetsClear", "otaGetState", "otaCheckNow", "otaApplyStaged", "otaConfirmBoot",
+          "otaRollbackToBundled", "clipboardWrite", "clipboardRead", "buildNotices", "requestReview"
+        ],
+        "events": [
+          "appUrlOpen", "keyboardInset", "resume", "background", "quickReply", "oauthCapture",
+          "selectionAction", "otaStateChanged", "fileSaveReady", "pushToken"
+        ]
+      }
     }
   }
 }

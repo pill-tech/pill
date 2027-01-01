@@ -190,7 +190,8 @@ the app uses the font (App, Office or PDF), which `pill/client/app/src/settings/
 
 The Android app's `play` build also carries, whole, the open-source notices inside Google's libraries
 (`third_party_licenses.txt` in an `.aar`). The Google Play services ones are proprietary, and the Android SDK License (3.5 and
-3.8) leaves the notices in them in force; Firebase and what it brings in (`com.google.android.datatransport`) are Apache-2.0.
+3.8) leaves the notices in them in force; so are Google Play's in-app review ones (`com.google.android.play`), under the Play Core SDK
+Terms of Service; Firebase and what it brings in (`com.google.android.datatransport`) are Apache-2.0.
 `GoogleNotices` in `pill/mobile/android/app/build.gradle.kts` looks in every library the build resolved, by no list of names,
 and gathers each text once under every name that has it, into the app's own assets
 (`play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt`). The app reads that out to the page (`buildNotices`, from app

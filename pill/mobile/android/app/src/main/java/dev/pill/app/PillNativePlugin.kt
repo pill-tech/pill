@@ -1803,6 +1803,17 @@ class PillNativePlugin : Plugin() {
         }
     }
 
+    // --- Store rating -------------------------------------------------------------------------------------------------
+
+    /**
+     * The store's own rating sheet over the app ([FlavorReview]): `{ requested }`, false where this build has no store to
+     * ask or the store would not. The store never says whether it drew the sheet, nor what was said in it.
+     */
+    @PluginMethod
+    fun requestReview(call: PluginCall) {
+        bridge.executeOnMainThread { FlavorReview.request(activity) { requested -> call.resolve(JSObject().put("requested", requested)) } }
+    }
+
     // --- In-app UI update --------------------------------------------------------------------------------------------
 
     private fun emitOtaChanged(state: JSObject) = notifyListeners("otaStateChanged", state)

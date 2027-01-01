@@ -70,6 +70,7 @@ const ANSWERS = {
   clipboardWrite: { ok: true },
   clipboardRead: { status: "ok", text: "words" },
   buildNotices: { notices: [{ file: "NOTICES-app.txt", name: "App", text: "words" }] },
+  requestReview: { requested: true },
 };
 ANSWERS.otaCheckNow = ANSWERS.otaGetState;
 
@@ -168,6 +169,7 @@ const FALLBACK = {
   clipboardRead: [async (b) => (await b.clipboard?.read()) ?? null, null],
   // No row for them in Open Source Licenses, and nothing said.
   buildNotices: [async (b) => (await b.notices?.()) ?? [], []],
+  requestReview: [async (b) => (await b.review?.request()) ?? false, false],
 };
 /** `fallback_safe`, and called by nothing in the web app: a case is needed as soon as one is. */
 const UNUSED = [];
