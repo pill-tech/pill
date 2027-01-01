@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::transcript::EntryBody;
-use pill_proto::wire::{EntryFrame, HubFrame, LiveState, NodeFrame, Settings, StartTurn, StateFrame, TurnAuth, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, THREAD_ENTRY_FEATURE};
+use pill_proto::wire::{ContextFrame, EntryFrame, HubFrame, LiveState, NodeFrame, Settings, StartTurn, StateFrame, TurnAuth, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, HOLDS_BACKGROUND_FEATURE, HUB_COMPACT_FEATURE, THREAD_ENTRY_FEATURE};
 use pill_proto::ThreadId;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -604,11 +604,20 @@ struct InTurn {
 
 impl InTurn {
     async fn start(name: &str) -> InTurn {
+        InTurn::start_in(name, "a-harness", &[], &[]).await
+    }
+
+    /// [`InTurn::start`] in `harness`, its hub run with `env` too, its node
+    /// one that says `features`.
+    async fn start_in(name: &str, harness: &str, env: &[(&str, &str)], features: &[&str]) -> InTurn {
         let scratch = Scratch::new(name);
         let provider = Provider::start().await;
-        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &gateway_program()), ("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_HARNESS", "a-harness")]);
+        let program = gateway_program();
+        let mut all = vec![("PILL_HUB_GATEWAY", program.as_str()), ("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_HARNESS", harness)];
+        all.extend_from_slice(env);
+        let hub = HubProcess::start(&scratch.dir, &all);
         let mut client = hub.client();
-        client.harness("a-harness");
+        client.harness(harness);
         let first = linked(&mut client, "the gateway, linked", |process| process["starts"] == 1);
         let address = first["process"]["address"].as_str().expect("where model requests are taken").to_owned();
         hub.cli_with(&["secret", "the-account-key"], KEY);
@@ -621,10 +630,13 @@ impl InTurn {
                 "models": { "a-model": "a-model-there" },
             }),
         );
-        client.done("harness.set_auth", json!({ "harness": "a-harness", "mode": "api", "provider": "an-account" }));
+        client.done("harness.set_auth", json!({ "harness": harness, "mode": "api", "provider": "an-account" }));
         let (node_id, node_key) = hub.pair("a machine");
-        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
-        let thread = client.created("thread.create", json!({ "title": "Waits on a shell", "harness": "a-harness" }));
+        let mut node = match StandIn::hello_full(&hub.address(), &node_id, &node_key, None, false, features).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        let thread = client.created("thread.create", json!({ "title": "Waits on a shell", "harness": harness }));
         let id = thread_id(&thread);
         client.done("thread.send", json!({ "thread": thread, "text": "Run it in the background" }));
         let token = take_turn(&mut node).await.token;
@@ -636,6 +648,11 @@ impl InTurn {
     /// Its node says what the thread is doing there.
     async fn says(&mut self, state: LiveState, holds_work: bool, holds_background: bool) {
         self.node.send(&NodeFrame::State(StateFrame { thread: self.id.clone(), state, at: now_ms(), last_seq: 2, holds_work, holds_background })).await;
+    }
+
+    /// Its node says it is `state`, holding nothing, its last piece `last_seq`.
+    async fn says_at(&mut self, state: LiveState, last_seq: u64) {
+        self.node.send(&NodeFrame::State(StateFrame { thread: self.id.clone(), state, at: now_ms(), last_seq, holds_work: false, holds_background: false })).await;
     }
 
     /// Its turn over on its node, as `outcome`, and in the record.
@@ -1389,4 +1406,57 @@ async fn a_model_down_with_no_thread_left_to_try_it_comes_back_up_and_its_waitin
     let (status, body) = ask(&address, &again.token, false).await;
     assert_eq!(status, 200, "{body}");
     node.close().await;
+}
+
+/// A thread idle on a blocking ask of its own is refused as closed, yet the
+/// hub's own compaction of it is served through the real gateway, from its
+/// first request on. Once it is over the gateway, which held the token as
+/// the thread's, refuses it again, the ask still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn the_hubs_compaction_of_a_thread_waiting_on_its_ask_is_served() {
+    let env = [("PILL_HUB_COLD_BOUNDARY_MS", "6000"), ("PILL_HUB_PRE_EXPIRY_LEAD_MS", "2000"), ("PILL_HUB_PROGRESS_MS", "20")];
+    // Its node says what its harness holds in the background: one that does
+    // not is taken to hold some while warm, and is never compacted.
+    let features = ["durable_steer", "system_message", HUB_COMPACT_FEATURE, HOLDS_BACKGROUND_FEATURE];
+    let mut w = InTurn::start_in("gateway-compacts-asking", "claude-code", &env, &features).await;
+    w.client.done("workspace.set_idle_compact", json!({ "mode": "idle" }));
+    w.node.send(&NodeFrame::Context(ContextFrame { thread: w.id.clone(), used: Some(140_000), limit: Some(1_000_000), at: now_ms() })).await;
+    // Its context goes into the record with a piece said after it, while its
+    // turn runs: a thread whose context is not known there is never
+    // compacted. Its row as a client reads it shows what its node said last,
+    // in the record or not, so the record's own event is waited for.
+    let reply = EntryFrame { entry: Some(EntryBody::Text { text: "The export needs a paid plan.".into() }), turn: None, block: 2, ..mark_piece(&w.id, 2, started()) };
+    piece(&mut w.node, reply).await;
+    let (client, thread) = (&mut w.client, &w.thread);
+    wait("its context, in the record", SOON, || events_of(&client.events(), "thread.progress", thread).iter().any(|event| event["detail"]["last_seq"] == 2).then_some(()));
+    w.client.done(
+        "ask.raise",
+        json!({
+            "thread": w.thread, "title": "Authorize the payment", "blocking": true,
+            "context": "The export needs a paid plan, and the bank waits for the member to authorize the payment before it goes through.",
+            "parts": [{ "id": "p1", "kind": "text", "question": "Is the payment authorized?" }]
+        }),
+    );
+    piece(&mut w.node, mark_piece(&w.id, 3, ended(TurnOutcome::Completed))).await;
+    w.client.at_rest(&w.thread, 2, QUICK);
+    w.says_at(LiveState::Warm, 3).await;
+    let refused = ask_until(&w.address, &w.token, 401, "waiting on its ask").await;
+    assert!(refused.contains("turn_closed"), "{refused}");
+
+    let compact = take_turn(&mut w.node).await;
+    assert!(compact.compact.is_some(), "the hub's own compaction: {}", compact.message.text);
+    // Asked at once, as its harness may before its node's word is in.
+    let (status, body) = ask(&w.address, &compact.token, false).await;
+    assert_eq!(status, 200, "{body}");
+    piece(&mut w.node, mark_piece(&w.id, 4, started())).await;
+    w.says_at(LiveState::Running, 4).await;
+    let (status, body) = ask(&w.address, &compact.token, false).await;
+    assert_eq!(status, 200, "{body}");
+
+    piece(&mut w.node, mark_piece(&w.id, 5, ended(TurnOutcome::Completed))).await;
+    w.says_at(LiveState::Warm, 5).await;
+    let refused = ask_until(&w.address, &compact.token, 401, "the compaction over, the gateway that held the token refuses it").await;
+    assert!(refused.contains("turn_closed"), "{refused}");
+    w.close().await;
 }

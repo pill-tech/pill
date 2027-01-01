@@ -69,6 +69,59 @@ pub struct Compacting {
     pub pre_expiry: bool,
 }
 
+/// The compaction turns handed and not yet ended, by thread. A standalone
+/// one runs in no turn of the record's, so its thread's token is served for
+/// it from here ([`Tokens::set_hub_compacts`]): from when it is held, before
+/// its node hears of it, until it is let go of, however that comes.
+pub struct Compactings {
+    held: HashMap<ThreadId, Compacting>,
+    tokens: Arc<Tokens>,
+    gateway: Option<Arc<crate::gateway::Kept>>,
+}
+
+impl Compactings {
+    pub(crate) fn new(tokens: Arc<Tokens>, gateway: Option<Arc<crate::gateway::Kept>>) -> Compactings {
+        Compactings { held: HashMap::new(), tokens, gateway }
+    }
+
+    pub(super) fn contains_key(&self, thread: &ThreadId) -> bool {
+        self.held.contains_key(thread)
+    }
+
+    pub(super) fn get(&self, thread: &ThreadId) -> Option<&Compacting> {
+        self.held.get(thread)
+    }
+
+    pub(super) fn get_mut(&mut self, thread: &ThreadId) -> Option<&mut Compacting> {
+        self.held.get_mut(thread)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&ThreadId, &Compacting)> {
+        self.held.iter()
+    }
+
+    pub(super) fn insert(&mut self, thread: ThreadId, compacting: Compacting) {
+        self.serve(&thread, compacting.turn.is_none());
+        self.held.insert(thread, compacting);
+    }
+
+    pub(super) fn remove(&mut self, thread: &ThreadId) -> Option<Compacting> {
+        let gone = self.held.remove(thread)?;
+        self.serve(thread, false);
+        Some(gone)
+    }
+
+    /// Serves the thread's token for its compaction, or no longer: a gateway
+    /// that holds the old answer asks again.
+    fn serve(&self, thread: &ThreadId, compacts: bool) {
+        if self.tokens.set_hub_compacts(thread, compacts) {
+            if let Some(gateway) = &self.gateway {
+                gateway.ask_again(thread);
+            }
+        }
+    }
+}
+
 /// Whether `mark` is of a compaction handed for `turn`: one handed for a turn
 /// of the record's is told as that turn's marks are ([`mark_matches_turn`]);
 /// one handed for none (standalone) names none.

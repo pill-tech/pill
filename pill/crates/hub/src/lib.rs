@@ -1517,7 +1517,7 @@ impl Hub {
             handoffs: HashMap::new(),
             handoff_refused: Default::default(),
             handoffs_swept: Default::default(),
-            compacting: Default::default(),
+            compacting: runner::Compactings::new(tokens.clone(), gateway.clone()),
             compacting_let_go: Default::default(),
             compact_asked: Default::default(),
             compacted_in: Default::default(),

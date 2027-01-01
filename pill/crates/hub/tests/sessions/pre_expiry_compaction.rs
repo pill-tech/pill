@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::transcript::{EntryBody, Progress};
-use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, NodeFrame, StartTurn, ThreadOrder, TurnMark, TurnOutcome, HUB_COMPACT_FEATURE};
+use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, ThreadOrder, TurnMark, TurnOutcome, HUB_COMPACT_FEATURE};
 use pill_proto::ThreadId;
 use serde_json::{json, Value};
 
@@ -300,6 +300,16 @@ impl World {
             .collect();
         self.node.send(&NodeFrame::Usage(pill_proto::wire::UsageFrame { epoch: "e1".into(), upto, events, progress: vec![] })).await;
         self.node.until("the usage, held", |frame| matches!(frame, HubFrame::UsageAck(ack) if ack.upto >= upto).then_some(())).await;
+    }
+
+    /// Whether a model request with the thread's token is served now.
+    fn served(&mut self) -> bool {
+        self.client.get("thread", json!({ "thread": self.thread }))["token_good"].as_bool().expect("whether its token is good")
+    }
+
+    /// Its node says what the thread is doing there.
+    async fn says(&mut self, state: LiveState, last_seq: u64) {
+        self.node.send(&NodeFrame::State(StateFrame { thread: self.thread.clone(), state, at: now_ms(), last_seq, holds_work: false, holds_background: false })).await;
     }
 
     /// The thread's queued messages' words.
@@ -760,6 +770,63 @@ async fn an_idle_compaction_refused_a_sign_in_is_run_once_more_through_the_gatew
             fails(&mut w, &again, seq, error).await;
         }
         no_turn_of(&mut w.node, &thread, PAST_AGAIN).await;
+    }
+}
+
+/// A thread idle on a blocking ask of its own may start no new work, yet
+/// the hub's compaction of it is served: its token is good from before its
+/// node says it runs anything until the compaction ends, completed or
+/// failed, and closed again then, the ask still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_waiting_on_its_blocking_ask_is_served_while_it_is_compacted() {
+    for outcome in [TurnOutcome::Completed, TurnOutcome::Failed] {
+        let name = format!("pre-expiry-asking-{outcome:?}").to_lowercase();
+        let mut w = world(&name, Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        let (_, seq, _) = w.ran(900_000).await;
+        w.client.done(
+            "ask.raise",
+            json!({
+                "thread": thread, "title": "Authorize the payment", "blocking": true,
+                "context": "The export needs a paid plan, and the bank waits for the member to authorize the payment before it goes through.",
+                "parts": [{ "id": "p1", "kind": "text", "question": "Is the payment authorized?" }]
+            }),
+        );
+        assert!(!w.served(), "{name}: between turns");
+
+        let compact = turn_of(&mut w.node, &thread).await;
+        assert!(compact.compact.is_some(), "{name}: a compaction");
+        assert!(w.served(), "{name}: before its node says it runs");
+        begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
+        assert!(w.served(), "{name}: as it runs");
+        ended_at(&mut w.node, &thread, seq + 1, outcome).await;
+        w.says(LiveState::Warm, seq + 1).await;
+        wait("the token, closed with the compaction", SOON, || (!w.served()).then_some(()));
+        let row = w.row();
+        assert!(matches!(row["state"].as_str(), Some("warm" | "asleep")), "{name}: idle: {row}");
+    }
+}
+
+/// While its project or the hub is paused nothing is begun for an idle
+/// thread, its compaction included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_thread_is_never_compacted_while_its_project_or_the_hub_is_paused() {
+    for project in [true, false] {
+        let name = if project { "pre-expiry-project-paused" } else { "pre-expiry-hub-paused" };
+        let mut w = world(name, Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        w.ran(900_000).await;
+        if project {
+            let id = w.row()["project"].clone();
+            w.client.done("project.pause", json!({ "project": id, "reason": "Holiday" }));
+        } else {
+            w.client.done("workspace.pause_hub", json!({}));
+        }
+        let row = w.row();
+        assert!(matches!(row["state"].as_str(), Some("warm" | "asleep")), "{name}: idle, not parked: {row}");
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
+        assert!(!w.served(), "{name}: nor is its token good");
     }
 }
 

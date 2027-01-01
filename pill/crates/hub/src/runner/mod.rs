@@ -143,6 +143,7 @@ pub use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{from_of, project_turn_context_in};
+pub(crate) use compaction::Compactings;
 pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
 #[cfg(test)]
@@ -984,7 +985,7 @@ pub(crate) struct Runner {
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// Compaction turns handed and not yet ended, by thread
     /// ([`compaction`]): the thread's message waits behind each.
-    pub compacting: HashMap<ThreadId, Compacting>,
+    pub compacting: Compactings,
     /// Compaction turns taken for dead and let go, by thread, until the
     /// message each held back is handed or the record's turn ends: they hold
     /// nothing, and only a mark of one that comes after all holds it again

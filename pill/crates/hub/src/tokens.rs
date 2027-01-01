@@ -155,6 +155,10 @@ struct Seats {
     /// ([`Tokens::seat`]) or admits one ([`Tokens::clear_refused_running`]),
     /// or the thread ends; never by what its node says.
     no_side_grace: HashSet<ThreadId>,
+    /// Threads the hub itself compacts between turns
+    /// ([`Tokens::set_hub_compacts`]): served while it does, held or not, as
+    /// it is the hub's own request and never work the thread began.
+    hub_compacts: HashSet<ThreadId>,
     /// The seating generation each thread was last seated (or ended) at
     /// ([`Tokens::seat_generation`]): a seating read before that, as one
     /// of every thread off the runner's loop is, never takes back a newer
@@ -196,13 +200,14 @@ impl Seats {
 
     /// Whether a model request with the thread's token is served now: the
     /// record's turn (a turn its node began by itself is the record's once
-    /// let in, over room or not), or work its node says it holds while the
-    /// thread may start new work.
+    /// let in, over room or not), a compaction of the hub's own between
+    /// turns, or work its node says it holds while the thread may start new
+    /// work.
     fn open(&self, thread: &ThreadId) -> bool {
         self.rows.get(thread).is_some_and(|seat| {
             !seat.ended
                 && !seat.parked
-                && (seat.running || (!seat.held && self.holds_work.contains(thread)))
+                && (seat.running || self.hub_compacts.contains(thread) || (!seat.held && self.holds_work.contains(thread)))
         })
     }
 
@@ -1131,6 +1136,7 @@ impl Tokens {
             seats.node_said.remove(&row.id);
             seats.side_grace.remove(&row.id);
             seats.no_side_grace.remove(&row.id);
+            seats.hub_compacts.remove(&row.id);
         }
         (changed || before != seats.open(&row.id), ended && !was_ended)
     }
@@ -1150,6 +1156,7 @@ impl Tokens {
         seats.node_said.remove(thread);
         seats.side_grace.remove(thread);
         seats.no_side_grace.remove(thread);
+        seats.hub_compacts.remove(thread);
         let ended = match seats.rows.get_mut(thread) {
             Some(seat) if seat.ended => false,
             Some(seat) => {
@@ -1176,6 +1183,23 @@ impl Tokens {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         seats.unconfirmed.remove(thread);
         seats.mark(thread, holds, |seats| &mut seats.holds_work)
+    }
+
+    /// The hub hands the thread a compaction of its own between turns
+    /// (`compacts`), or that one is over: its requests are served from
+    /// before its node hears of it until it ends, though the record has no
+    /// turn open for it and the thread may start no new work (it waits on a
+    /// blocking ask of its own, say). A turn of it refused or stopped ends
+    /// that too ([`Tokens::refuse_node_turn`]). True when that changed
+    /// whether the token is served: the gateway is then told to ask again.
+    pub(crate) fn set_hub_compacts(&self, thread: &ThreadId, compacts: bool) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = seats.wake_stands(thread);
+        let changed = seats.mark(thread, compacts, |seats| &mut seats.hub_compacts);
+        let ended = before.ends_a_wait(seats.wake_stands(thread));
+        drop(seats);
+        self.stir(ended);
+        changed
     }
 
     /// What the thread's node says of it now (a [`wire::StateFrame`] from
@@ -1238,8 +1262,10 @@ impl Tokens {
             // Nor does its end, whenever the record ends it.
             seats.no_side_grace.insert(thread.clone());
         }
-        // A turn refused or stopped leaves no grace behind it.
+        // A turn refused or stopped leaves no grace behind it, and is served
+        // no longer where it is the hub's own compaction.
         seats.side_grace.remove(thread);
+        let compacted = seats.mark(thread, false, |seats| &mut seats.hub_compacts);
         let runs = seats.node_said.get(thread).is_none_or(|said| *said == wire::LiveState::Running);
         let changed = runs && {
             if !ended {
@@ -1252,7 +1278,7 @@ impl Tokens {
         let ends_a_wait = before.ends_a_wait(seats.wake_stands(thread));
         drop(seats);
         self.stir(ends_a_wait);
-        changed
+        changed || compacted
     }
 
     /// The turn of the thread's node that ended at piece `ended` is over: a
@@ -1689,6 +1715,48 @@ mod tests {
         assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
         assert!(tokens.seat(&row(&thread, ThreadState::Warm), held), "held again: closed, and told");
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A compaction of the hub's own between turns is served from before its
+    /// node says it runs anything until it is over, the thread held or not,
+    /// with its own token and its slot's lease alike. It is closed with it,
+    /// and sooner where the thread is parked or ended, or the hub refuses
+    /// what its node runs.
+    #[test]
+    fn a_held_thread_is_served_while_the_hub_compacts_it() {
+        use wire::LiveState::{Running, Warm};
+        let (tokens, dir) = tokens("hub-compacts");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        let lease = tokens.foreground_lease(&thread, "fg:codex", Some(1), "codex", 1_000).unwrap();
+        for held in [true, false] {
+            let reach = || SeatReach { held, ..SeatReach::default() };
+            let seat = |state| tokens.seat(&row(&thread, state), reach());
+            seat(ThreadState::Warm);
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: between turns");
+
+            assert!(tokens.set_hub_compacts(&thread, true), "the gateway is told to ask again");
+            assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)), "held {held}: before its node says so");
+            assert!(matches!(tokens.whose_asks(&lease), Whose::Thread(_)), "held {held}: by its slot's lease");
+            tokens.note_node_state(&thread, Running, false, false);
+            seat(ThreadState::Warm);
+            assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)), "held {held}: seated again meanwhile");
+            tokens.note_node_state(&thread, Warm, false, false);
+            assert!(tokens.set_hub_compacts(&thread, false), "over, and told");
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: over");
+
+            tokens.set_hub_compacts(&thread, true);
+            seat(ThreadState::Parked);
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: parked");
+            seat(ThreadState::Warm);
+            assert!(tokens.refuse_node_turn(&thread, 3), "held {held}: refused, and told");
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: refused");
+        }
+        tokens.set_hub_compacts(&thread, true);
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert!(!tokens.set_hub_compacts(&thread, true), "an ended thread takes none");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(!tokens.turn_open(&thread), "nor is one from before kept as it comes back");
         let _ = std::fs::remove_dir_all(dir);
     }
 

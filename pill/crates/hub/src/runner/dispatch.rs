@@ -8718,7 +8718,8 @@ impl Runner {
     /// made there, on a connected node that runs a compaction of the hub's
     /// own, in a harness with `/compact`, not moving, forking, rotating,
     /// purging or handing off, not holding background work, nothing of it
-    /// handed or running, its last turn completed. Signed in, slotted and configured as its next
+    /// handed or running, its last turn completed, neither its project nor
+    /// the hub paused. Signed in, slotted and configured as its next
     /// turn would be ([`Runner::send_compaction`]), its cache lifetime kept.
     /// False where it is not sent.
     pub(super) async fn send_standalone_compaction(&mut self, thread: &ThreadId, instructions: Option<String>) -> bool {
@@ -8804,8 +8805,14 @@ impl Runner {
         }
         let sandbox_provider = if in_sandbox { self.sandbox_links.as_ref().and_then(|links| links.provider_of_link(&node)) } else { None };
         let (wanted, lined) = (runs.model.clone(), row.clone());
-        let read = self.record.read_fast(move |store| Ok((signin_of(store, wanted.as_deref())?, allowed_threads_of(store, &lined).unwrap_or_else(|_| vec![lined.id.clone()])))).await;
-        let Ok(((workspace, accounts, model_row, models), folder_threads)) = read else { return false };
+        let read = self.record.read_fast(move |store| Ok((signin_of(store, wanted.as_deref())?, allowed_threads_of(store, &lined).unwrap_or_else(|_| vec![lined.id.clone()]), crate::reach::paused(store, &lined)?))).await;
+        let Ok(((workspace, accounts, model_row, models), folder_threads, paused)) = read else { return false };
+        // Nothing is begun, nor spent, while the hub or its project is
+        // paused. An ask of its own it waits on is no bar: what comes back
+        // from it runs on the compacted session.
+        if paused {
+            return false;
+        }
         // Signed in through the gateway while it is away: never sent.
         if self.gateway.as_ref().is_some_and(|gateway| !gateway.view().link.connected) {
             let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();

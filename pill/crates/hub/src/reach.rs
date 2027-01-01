@@ -76,14 +76,15 @@ impl Holds {
     /// and state), so a call between turns costs the same however many
     /// asks wait elsewhere.
     pub fn held_thread(store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
-        if hub_is_off(store)? {
-            return Ok(true);
-        }
-        if store.open_asks_of_thread(&row.id)?.into_iter().any(|ask| ask.blocking) {
-            return Ok(true);
-        }
-        held_by_project(store, row)
+        Ok(paused(store, row)? || store.open_asks_of_thread(&row.id)?.into_iter().any(|ask| ask.blocking))
     }
+}
+
+/// Whether the hub or `row`'s project is paused, stopped or off, so that
+/// nothing at all is begun for it, a compaction of the hub's own included.
+/// Not for a blocking ask of its own, which holds only its own work.
+pub(crate) fn paused(store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
+    Ok(hub_is_off(store)? || held_by_project(store, row)?)
 }
 
 /// The hub is paused or off: every thread is held.
