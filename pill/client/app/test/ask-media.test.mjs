@@ -1009,3 +1009,14 @@ test("kept media open and download by their title, caption or name, as they are 
   assert.deepEqual(target({ src: "shots/hero.png", caption: "The bold one" }, "image"), { kind: "node", node: null, path: "shots/hero.png", thread: "thr_1" });
   assert.equal(target({ src: "shots/hero.png" }, "image", null, null), null, "no thread: nowhere to read it");
 });
+
+test("a CAD drawing the hub calls a picture is none: no browser draws one, whatever its block says it is", async () => {
+  const c = await client();
+  const kind = c.mod.mediaKindOf;
+  // As the hub keeps a file its asker typed `image/vnd.dxf`: its address, its type, and `media_kind: image` from that type.
+  for (const mime of ["image/vnd.dxf", "Image/Vnd.DXF; charset=utf-8", "image/x-dwg", "image/dwg"])
+    for (const src of ["pill-att://att_plan", "plans/site.dxf", `sha256:${"ab".repeat(32)}`]) assert.equal(kind({ src, mime, media_kind: "image" }), null, `${mime} at ${src}`);
+  // A picture said to be one stays one, typed or not; what else a block says still comes first.
+  for (const mime of ["image/png", "image/svg+xml", "", undefined]) assert.equal(kind({ src: "pill-att://att_shot", mime, media_kind: "image" }), "image", String(mime));
+  for (const media_kind of ["video", "audio", "pdf"]) assert.equal(kind({ src: "pill-att://att_x", mime: "image/vnd.dxf", media_kind }), media_kind);
+});

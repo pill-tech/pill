@@ -39,13 +39,15 @@ const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"]);
 
 /**
  * What a block's media is: as it says, else by its type, else by its name's ending (as the hub tells it). None for a CAD
- * drawing typed as a picture: no browser draws one.
+ * drawing typed as a picture, even where the block says picture (the hub says so of any `image/` type): no browser draws
+ * one.
  */
 export function mediaKindOf(m: { src?: unknown; media_kind?: unknown; mime?: unknown }): MediaKind | null {
   const said = typeof m.media_kind === "string" ? m.media_kind : "";
-  if (said === "image" || said === "video" || said === "pdf" || said === "audio") return said;
+  if (said === "video" || said === "pdf" || said === "audio") return said;
   const mime = typeof m.mime === "string" ? m.mime.toLowerCase() : "";
   if (isCadImage(mime)) return null;
+  if (said === "image") return said;
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/")) return "video";
   if (mime.startsWith("audio/")) return "audio";
