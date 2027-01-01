@@ -239,9 +239,10 @@ impl Worker {
         }
     }
 
-    async fn transcribe(&mut self, input: &Input<'_>) -> Result<Progress, String> {
+    /// One recording, with `left` of the local model's own time left.
+    async fn transcribe(&mut self, input: &Input<'_>, left: Duration) -> Result<Progress, String> {
         match (self, input) {
-            (Worker::Parakeet(worker), Input::Samples { rate, samples }) => worker.transcribe(*rate, samples).await,
+            (Worker::Parakeet(worker), Input::Samples { rate, samples }) => worker.transcribe(*rate, samples, left).await,
             (Worker::Whisper(server), Input::Wav { wav, language, prompt }) => server.transcribe(wav, language, prompt).await.map(Progress::Said),
             _ => Err("a recording of the other kind".into()),
         }
@@ -343,11 +344,12 @@ impl ParakeetWorker {
 
     /// One recording: its header, its samples streamed down the pipe a
     /// chunk at a time (never a second copy of them all), then what it says
-    /// of it ([`ParakeetWorker::progress`]).
-    async fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Progress, String> {
+    /// of it ([`ParakeetWorker::progress`]). It is told how much time is
+    /// `left`, so it reads no more of a long one again than there is time for.
+    async fn transcribe(&mut self, rate: u32, samples: &[f32], left: Duration) -> Result<Progress, String> {
         let id = self.next_id;
         self.next_id += 1;
-        let head = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{},\"again\":true}}\n", samples.len());
+        let head = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{},\"again\":true,\"left_ms\":{}}}\n", samples.len(), left.as_millis());
         self.send(head.as_bytes()).await?;
         let mut chunk = Vec::with_capacity(SAMPLES_CHUNK);
         for part in samples.chunks(SAMPLES_CHUNK / 4) {
@@ -950,7 +952,7 @@ impl ResidentPool {
         let said = {
             let Some(running) = guard.held.as_mut().and_then(|held| held.as_mut()) else { return Err("reaped before it was used".into()) };
             let (mut within, mut left) = time(input.seconds());
-            let mut progress = tokio::time::timeout(within, running.transcribe(&input)).await;
+            let mut progress = tokio::time::timeout(within, running.transcribe(&input, left)).await;
             loop {
                 match progress {
                     Ok(Ok(Progress::Said(text))) => break Ok(text),

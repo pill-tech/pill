@@ -4161,6 +4161,27 @@ async fn what_a_worker_reads_again_is_given_its_own_time() {
     }
 }
 
+/// The worker is told how much of the local model's time is left for a
+/// recording, without what loading it took, so what it reads again of a long
+/// one never costs the words it had.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_is_told_the_time_left_for_a_recording_once_it_is_loaded() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("dictation-resident-left");
+    let model = parakeet_model_dir(&scratch.dir.join("model"));
+    // It takes 2 s to load, and its words are the time it was told.
+    let worker = scratch.dir.join("says-left");
+    std::fs::write(&worker, "#!/bin/sh\nread -r init\nsleep 2\necho '{\"ok\":true}'\nread -r head\nleft=${head##*\\\"left_ms\\\":}\nhead -c 3200 > /dev/null\necho \"{\\\"ok\\\":true,\\\"id\\\":1,\\\"text\\\":\\\"${left%\\}}\\\"}\"\nread -r end\n").unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pool = ResidentPool::new(scratch.dir.join("hub"), None);
+    let spec = parakeet_spec(worker, std::path::Path::new("lib"), &model);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let (said, _) = pool.transcribe(&spec, Input::Samples { rate: 16_000, samples: &[0.0; 800] }, deadline).await.unwrap();
+    let left: u64 = said.parse().unwrap_or_else(|_| panic!("not a time: {said}"));
+    assert!((1_000..=58_000).contains(&left), "{left} ms of 60 s, after 2 s of loading");
+}
+
 /// Parakeet's worker holds what its longest recording took until it ends:
 /// after one over a minute it is kept for the next segment, then reaped soon,
 /// not in five minutes. A mic press meanwhile loads a fresh one, kept as

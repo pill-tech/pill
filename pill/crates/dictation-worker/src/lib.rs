@@ -33,7 +33,10 @@
 //!    every recording. With `"again":true` in the request, a recording that
 //!    is read again ([`doubted`], [`again`]) first has the line
 //!    `{"ok":true,"id":I,"again":M}` written of it, `M` the samples about to
-//!    be read: the hub gives those their own time. An answer without the
+//!    be read: the hub gives those their own time, but never more than it
+//!    has left for the recording in all. That it says in the request, as
+//!    `"left_ms":L`, and what a long recording's search passed over is read
+//!    again only as far as it allows ([`GAP_SPARE`]). An answer without the
 //!    words of some halves ([`Words::dropped`]) says how many, in `dropped`.
 //!
 //! Standard input ending (the hub gone, or the pipe closed to reap it) ends
@@ -51,6 +54,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -72,7 +76,7 @@ pub const SEARCH: &str = "modified_beam_search";
 /// How many readings [`SEARCH`] keeps at once. With this and [`TOKEN_REWARD`],
 /// of 42 cuts of LibriSpeech's recordings, 27 of which `greedy_search` lost a
 /// tenth or more of, the int8 model lost none (the full one, 3 for 16). Four
-/// do no better.
+/// do no better. What it still passes over is read again ([`GAP_SECS`]).
 pub const SEARCH_PATHS: i32 = 3;
 /// The stream option for what each piece of a word adds to a reading's
 /// score: with none, one that leaves a sentence out can win. Only a
@@ -178,14 +182,113 @@ pub fn halved(samples: &[f32], rate: u32) -> Option<usize> {
     if n < *HALVED_SECS.start() as usize * rate || n > *HALVED_SECS.end() as usize * rate {
         return None;
     }
-    let (from, window) = (n / 3, rate / 20);
-    let loud = |of: &[f32]| of.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    quietest(samples, rate)
+}
+
+/// The middle of the quietest 50 ms of the middle third of `samples` at
+/// `rate`: the nearest to their own middle, of those as quiet.
+fn quietest(samples: &[f32], rate: usize) -> Option<usize> {
+    let (n, window) = (samples.len(), rate / 20);
+    let from = n / 3;
     samples[from..n - from]
         .chunks_exact(window)
         .enumerate()
-        .map(|(i, of)| (loud(of), from + i * window + window / 2))
+        .map(|(i, of)| (energy(of), from + i * window + window / 2))
         .min_by(|(a, at), (b, bt)| a.total_cmp(b).then(at.abs_diff(n / 2).cmp(&bt.abs_diff(n / 2))))
         .map(|(_, at)| at)
+}
+
+fn energy(samples: &[f32]) -> f64 {
+    samples.iter().map(|s| f64::from(*s).powi(2)).sum()
+}
+
+/// How long a stretch without words is, in seconds, that is read again by
+/// itself in a [`rewarded`] recording that has some ([`gaps`]). [`SEARCH`] too
+/// now and then passes over the words after a pause, or those a recording
+/// begins with, for up to a minute, and hears them where that stretch is all
+/// it is given. Shorter than this it may be [`short`], and a sound in it heard
+/// as a word. Speech read aloud has no such pause: of 120 recordings of 45 to
+/// 125 s, none had one of even half this.
+pub const GAP_SECS: u64 = 5;
+/// The longest stretch read again at once, in seconds: a longer one is read in
+/// pieces. With the quiet around it, it is never [`rewarded`]: one that was, of
+/// 40 s of sounds without speech, came back as over 400 words.
+pub const GAP_PIECE_SECS: u64 = 28;
+/// How much quieter than what was heard as words a stretch may be, in
+/// decibels, and still be read again ([`loudness`]): passed over speech was at
+/// most 4 dB quieter than its whole recording, and a quiet room is far more
+/// so. The whole recording is no measure of it: where little of one is speech,
+/// it is as quiet as its room.
+pub const GAP_QUIETER_DB: f64 = 10.0;
+/// What is kept of the time the hub has left for a recording when its [`gaps`]
+/// are read again, for one that takes longer than it likely does: a worker
+/// that is late is stopped, and what it had heard is lost with it.
+pub const GAP_SPARE: Duration = Duration::from_secs(20);
+/// The time taken to be left for a recording by a hub that does not say, from
+/// before `left_ms`: half of all it gives one, as loading the model and waiting
+/// for the worker come out of the same.
+const LEFT_UNSAID: Duration = Duration::from_secs(60);
+/// How long a token is taken to sound, in milliseconds: the library says only
+/// when it begins.
+const TOKEN_MS: u64 = 300;
+
+/// How loud `stretches` of a recording at `rate` are where they are loud: the
+/// mean energy of the 50 ms that a tenth of them are louder than.
+fn loudness<'a>(stretches: impl Iterator<Item = &'a [f32]>, rate: u32) -> f64 {
+    let window = rate as usize / 20;
+    let mut of: Vec<f64> = stretches.flat_map(|of| of.chunks_exact(window)).map(|of| energy(of) / window as f64).collect();
+    if of.is_empty() {
+        return 0.0;
+    }
+    let at = (of.len() - 1) * 9 / 10;
+    *of.select_nth_unstable_by(at, f64::total_cmp).1
+}
+
+/// The stretches of `samples` at `rate` to read again, in order: those of
+/// [`GAP_SECS`] or more in which none of `tokens` begins, in pieces of at most
+/// [`GAP_PIECE_SECS`], but for what is too quiet to be words passed over
+/// ([`GAP_QUIETER_DB`]). Each with how many of `tokens` come before it.
+fn gaps(samples: &[f32], rate: u32, tokens: &[(String, f64)]) -> Vec<(usize, std::ops::Range<usize>)> {
+    let (n, hz) = (samples.len(), u64::from(rate));
+    let (least, most, sounds) = ((GAP_SECS * hz) as usize, (GAP_PIECE_SECS * hz) as usize, (TOKEN_MS * hz / 1_000) as usize);
+    let begins = |i: usize| tokens.get(i).map_or(n, |(_, at)| ((at * f64::from(rate)) as usize).min(n));
+    // What was heard: each token, up to where the next begins.
+    let heard = (0..tokens.len()).filter_map(|i| samples.get(begins(i)..(begins(i) + sounds).min(begins(i + 1))));
+    let quietest_read = loudness(heard, rate) / 10f64.powf(GAP_QUIETER_DB / 10.0);
+    let mut found = Vec::new();
+    for i in 0..=tokens.len() {
+        let from = if i == 0 { 0 } else { begins(i - 1) + sounds };
+        if begins(i) < from + least {
+            continue;
+        }
+        let mut left: Vec<_> = std::iter::once(from..begins(i)).collect();
+        while let Some(piece) = left.pop() {
+            if piece.len() > most {
+                if let Some(cut) = quietest(&samples[piece.clone()], rate as usize) {
+                    let cut = piece.start + cut;
+                    left.extend([cut..piece.end, piece.start..cut]);
+                }
+                continue;
+            }
+            let loud = loudness(std::iter::once(&samples[piece.clone()]), rate);
+            if loud > 0.0 && loud >= quietest_read {
+                found.push((i, piece));
+            }
+        }
+    }
+    found
+}
+
+/// Where in `text`, all of whose letters are those of `tokens`, what was heard
+/// after the first `before` of them goes: before the next word to begin. The
+/// two differ in their spaces alone (`'tis`).
+fn place(text: &str, tokens: &[(String, f64)], before: usize) -> usize {
+    let next = match before {
+        0 => 0,
+        _ => tokens[before..].iter().position(|(token, _)| token.starts_with(char::is_whitespace)).map_or(tokens.len(), |i| before + i),
+    };
+    let letters = tokens[..next].iter().flat_map(|(token, _)| token.chars()).filter(|c| !c.is_whitespace()).count();
+    text.char_indices().filter(|(_, c)| !c.is_whitespace()).nth(letters).map_or(text.len(), |(at, _)| at)
 }
 
 /// The words of a recording, as they are answered.
@@ -310,6 +413,11 @@ pub fn scores(result: &Value) -> Vec<f64> {
 /// where it does not say so.
 pub fn times(result: &Value) -> Vec<f64> {
     result["timestamps"].as_array().map(|all| all.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
+}
+
+/// A result's tokens, in the same JSON: none where it does not say them.
+pub fn tokens(result: &Value) -> Vec<String> {
+    result["tokens"].as_array().map(|all| all.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// The most samples one recording may hold: ten minutes at 16 kHz. The hub
@@ -705,13 +813,15 @@ pub struct Heard {
     pub scores: Vec<f64>,
     /// When each token begins, in seconds ([`unheard`]), likewise.
     pub times: Vec<f64>,
+    /// Each token's text, likewise.
+    pub tokens: Vec<String>,
 }
 
 impl Heard {
     /// What the JSON sherpa-onnx writes of a result says was heard: `None`
     /// where it says no text.
     pub fn of(result: &Value) -> Option<Self> {
-        Some(Heard { text: result["text"].as_str()?.to_owned(), scores: scores(result), times: times(result) })
+        Some(Heard { text: result["text"].as_str()?.to_owned(), scores: scores(result), times: times(result), tokens: tokens(result) })
     }
 }
 
@@ -727,9 +837,13 @@ pub trait Engine {
 /// amid quiet, where it is read [`again`] as those. One that could not be
 /// read again keeps the words it had, and is an error where it had none.
 /// `tell` is told how many samples are about to be read, once, before any is
-/// read again; where it cannot be, that is an error whatever was heard.
-fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Words, String> {
+/// read again; where it cannot be, that is an error whatever was heard. Any
+/// other [`rewarded`] one has those passed over in it put back ([`filled`]),
+/// as far as can be by `until`, when the hub gives up on it.
+fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Words, String> {
+    let begun = Instant::now();
     let heard = engine.transcribe(rate, samples)?;
+    let took = begun.elapsed();
     let as_heard = |text: String| Words { text, dropped: 0 };
     if let Some(again) = again(samples, rate, &heard) {
         let (first, second) = samples.split_at(again.cut);
@@ -744,6 +858,9 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], tell: &mut dyn Fn
             }
         };
     }
+    if rewarded(samples.len() as u64, rate) {
+        return filled(engine, rate, samples, heard, took, until, tell).map(as_heard);
+    }
     if heard.text.trim().is_empty() || !doubted(samples.len() as u64, rate, &heard.scores) {
         return Ok(as_heard(heard.text));
     }
@@ -757,6 +874,60 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], tell: &mut dyn Fn
             Ok(as_heard(heard.text))
         }
     }
+}
+
+/// What was `heard` in `samples` at `rate`, which `took` so long, with the words
+/// passed over in it put back: each of its [`gaps`] is read again amid quiet,
+/// and has what the model is not [`unsure`] of there.
+///
+/// Only as many are, from the first on, as likely end [`GAP_SPARE`] before
+/// `until`, at the pace of the recording's own read; the first that could not
+/// be read ends it too. What was heard, and what was put back before, is kept.
+fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, took: Duration, until: Instant, tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<String, String> {
+    let Heard { text, tokens, times, .. } = heard;
+    let dark = |c: &char| !c.is_whitespace();
+    if tokens.is_empty() || tokens.len() != times.len() || !text.chars().filter(dark).eq(tokens.iter().flat_map(|token| token.chars()).filter(dark)) {
+        return Ok(text);
+    }
+    let tokens: Vec<(String, f64)> = tokens.into_iter().zip(times).collect();
+    let (before, after) = quiet(rate);
+    let amid = |gap: &std::ops::Range<usize>| before + gap.len() + after;
+    let in_time = |more: usize| Instant::now() + took.mul_f64(more as f64 / samples.len() as f64) + GAP_SPARE <= until;
+    let found = gaps(samples, rate, &tokens);
+    let mut all = 0;
+    let fit = found.iter().take_while(|(_, gap)| { all += amid(gap); in_time(all) }).count();
+    let (mut parts, mut done, mut read) = (Vec::new(), 0, 0);
+    if fit > 0 {
+        tell(found[..fit].iter().map(|(_, gap)| amid(gap)).sum())?;
+    }
+    for (before, gap) in &found[..fit] {
+        if !in_time(amid(gap)) {
+            break;
+        }
+        let again = match engine.transcribe(rate, &amid_quiet(rate, &samples[gap.clone()])) {
+            Ok(again) => again,
+            Err(why) => {
+                eprintln!("dictation-worker: a stretch of a recording could not be read again, so the words it had are kept: {why}");
+                break;
+            }
+        };
+        read += 1;
+        if again.text.trim().is_empty() || unsure(&again.scores) {
+            continue;
+        }
+        let at = place(&text, &tokens, *before);
+        parts.extend([text[done..at].trim().to_owned(), again.text.trim().to_owned()]);
+        done = at;
+    }
+    if read < found.len() {
+        eprintln!("dictation-worker: of {} stretches of a recording without words, {read} were read again", found.len());
+    }
+    if parts.is_empty() {
+        return Ok(text);
+    }
+    parts.push(text[done..].trim().to_owned());
+    parts.retain(|part| !part.is_empty());
+    Ok(parts.join(" "))
 }
 
 /// The C library's recognizer: made once, used for every recording.
@@ -820,17 +991,18 @@ impl Engine for Sherpa {
             if !result.is_null() {
                 (self.api.destroy_result)(result);
             }
-            let mut of_tokens = (Vec::new(), Vec::new());
-            if !text.trim().is_empty() {
+            let mut heard = Heard { text, ..Heard::default() };
+            if !heard.text.trim().is_empty() {
                 let json = (self.api.result_json)(stream);
                 if !json.is_null() {
-                    of_tokens = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).map(|said| (scores(&said), times(&said))).unwrap_or_default();
+                    if let Ok(said) = serde_json::from_slice(CStr::from_ptr(json).to_bytes()) {
+                        (heard.scores, heard.times, heard.tokens) = (scores(&said), times(&said), tokens(&said));
+                    }
                     (self.api.destroy_json)(json);
                 }
             }
             (self.api.destroy_stream)(stream);
-            let (scores, times) = of_tokens;
-            Ok(Heard { text, scores, times })
+            Ok(heard)
         }
     }
 }
@@ -901,6 +1073,7 @@ pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl 
             Ok(None) => return Ok(()),
             Err(why) => return fail(out, why),
         };
+        let asked = Instant::now();
         if head["op"].as_str() != Some("transcribe") {
             return fail(out, format!("`{}` is not an op the worker takes", head["op"]));
         }
@@ -920,7 +1093,9 @@ pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl 
         // that asks is told.
         let told = head["again"] == true;
         let mut again = |samples: usize| if told { answer(out, &json!({ "ok": true, "id": id, "again": samples })) } else { Ok(()) };
-        let said = if samples.is_empty() { Ok(Words::default()) } else { words(engine, rate, &samples, &mut again) };
+        // No longer than a day, so no sum of times is past what a clock holds.
+        let left = head["left_ms"].as_u64().map_or(LEFT_UNSAID, |ms| Duration::from_millis(ms.min(86_400_000)));
+        let said = if samples.is_empty() { Ok(Words::default()) } else { words(engine, rate, &samples, asked + left, &mut again) };
         match said {
             Ok(Words { text, dropped: 0 }) => answer(out, &json!({ "ok": true, "id": id, "text": text }))?,
             Ok(Words { text, dropped }) => answer(out, &json!({ "ok": true, "id": id, "text": text, "dropped": dropped }))?,
@@ -1061,7 +1236,7 @@ mod tests {
                 return Err("it broke".into());
             }
             self.heard.push((rate, samples.len()));
-            Ok(Heard { text: format!("{} at {rate}, first {}", samples.len(), samples[0]), scores: vec![-0.1], times: Vec::new() })
+            Ok(Heard { text: format!("{} at {rate}, first {}", samples.len(), samples[0]), scores: vec![-0.1], ..Heard::default() })
         }
     }
 
@@ -1085,7 +1260,7 @@ mod tests {
     /// one are read once.
     #[test]
     fn only_a_short_recordings_unsure_words_are_read_again_amid_quiet() {
-        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), times: Vec::new() };
+        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), ..Heard::default() };
         let unsure = heard("Yeah.", &[-1.2, -0.1]);
         let rate = 8_000;
         for (n, first, again, said) in [
@@ -1101,7 +1276,7 @@ mod tests {
             let twice = again.is_some();
             let mut engine = Says(std::iter::once(first.clone()).chain(again).map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
-            let got = words(&mut engine, rate, &vec![0.5; n], &mut |samples| { told.push(samples); Ok(()) }).unwrap();
+            let got = words(&mut engine, rate, &vec![0.5; n], later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: said.into(), dropped: 0 }, "{n}: {first:?}");
             assert_eq!(engine.1.len(), 1 + usize::from(twice), "{n}: {first:?}");
             assert_eq!(told, engine.1[1..].iter().map(Vec::len).collect::<Vec<_>>(), "{n}: {first:?}");
@@ -1119,8 +1294,8 @@ mod tests {
     /// fails still ends it.
     #[test]
     fn a_second_reading_that_fails_keeps_the_first_ones_words() {
-        let unsure = Heard { text: "Yes.".into(), scores: vec![-1.2], times: Vec::new() };
-        let sure = Heard { text: "Next.".into(), scores: vec![-0.1], times: Vec::new() };
+        let unsure = Heard { text: "Yes.".into(), scores: vec![-1.2], ..Heard::default() };
+        let sure = Heard { text: "Next.".into(), scores: vec![-0.1], ..Heard::default() };
         let mut engine = Says(vec![Ok(unsure), Err("it broke".into()), Ok(sure), Err("it broke again".into())], Vec::new());
         let input = [init_line(), recording_as(1, 16_000, &[0.5; 8]), recording_as(2, 16_000, &[0.5; 8]), recording_as(3, 16_000, &[0.5; 8])].concat();
         let mut out = Vec::new();
@@ -1140,7 +1315,7 @@ mod tests {
     fn a_recording_heard_as_nothing_is_read_again_in_two_halves() {
         let rate = 8_000;
         let (least, most) = (15 * 8_000, 42 * 8_000);
-        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), times: Vec::new() };
+        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), ..Heard::default() };
         let (none, sure, unsure) = (heard("", &[]), |text| heard(text, &[-0.1, -0.4]), |text| heard(text, &[-0.1, -0.6]));
         for (n, said, whole, dropped) in [
             (least, vec![none.clone(), sure("One two. "), sure(" Three.")], "One two. Three.", 0),
@@ -1161,7 +1336,7 @@ mod tests {
             samples[quiet..quiet + 1_200].fill(0.1);
             let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
-            let got = words(&mut engine, rate, &samples, &mut |samples| { told.push(samples); Ok(()) }).unwrap();
+            let got = words(&mut engine, rate, &samples, later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: whole.into(), dropped }, "{n}: {said:?}");
             assert_eq!(engine.1.len(), said.len(), "{n}: {said:?}");
             let again: usize = engine.1[1..].iter().map(Vec::len).sum();
@@ -1186,7 +1361,7 @@ mod tests {
     fn a_recording_with_a_stretch_of_sound_unheard_has_the_words_of_its_halves() {
         let rate = 8_000;
         let every = |from: f64, n: usize| (0..n).map(|i| from + i as f64 * 0.5).collect::<Vec<_>>();
-        let heard = |text: &str, score: f64, times: Vec<f64>| Heard { text: text.into(), scores: vec![score; times.len()], times };
+        let heard = |text: &str, score: f64, times: Vec<f64>| Heard { text: text.into(), scores: vec![score; times.len()], times, ..Heard::default() };
         // 20 s, cut at 10: words up to 4 s and from 16 s on, none between.
         let gap = || heard("Lost.", -0.1, [every(0.5, 8), every(16.0, 8)].concat());
         // The same of its halves, whose times count the quiet before them too.
@@ -1208,7 +1383,7 @@ mod tests {
             let samples = vec![0.5; secs * rate as usize];
             let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
-            let got = words(&mut engine, rate, &samples, &mut |samples| { told.push(samples); Ok(()) }).unwrap();
+            let got = words(&mut engine, rate, &samples, later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: whole.into(), dropped }, "{name}");
             assert_eq!(engine.1.len(), said.len(), "{name}");
             let again: usize = engine.1[1..].iter().map(Vec::len).sum();
@@ -1224,9 +1399,9 @@ mod tests {
         let samples = vec![0.5; 20 * rate as usize];
         // Words in the first 4 s alone, so the rest is read again.
         let times: Vec<f64> = (1..=8).map(|i| f64::from(i) * 0.5).collect();
-        let some = Heard { text: "Kept.".into(), scores: vec![-0.1; times.len()], times };
+        let some = Heard { text: "Kept.".into(), scores: vec![-0.1; times.len()], times, ..Heard::default() };
         let blank = |text: &str| Heard { text: text.into(), ..Heard::default() };
-        let half = Heard { text: "Half.".into(), scores: vec![-0.1; 19], times: (1..=19).map(|i| f64::from(i) * 0.5).collect() };
+        let half = Heard { text: "Half.".into(), scores: vec![-0.1; 19], times: (1..=19).map(|i| f64::from(i) * 0.5).collect(), ..Heard::default() };
         let broke = || Err::<Heard, _>("it broke".to_owned());
         for (name, said, whole) in [
             ("the first half", vec![Ok(some.clone()), broke()], Ok("Kept.")),
@@ -1237,7 +1412,7 @@ mod tests {
             let times = said.len();
             let mut engine = Says(said, Vec::new());
             let mut told = 0;
-            let got = words(&mut engine, rate, &samples, &mut |_| { told += 1; Ok(()) });
+            let got = words(&mut engine, rate, &samples, later(), &mut |_| { told += 1; Ok(()) });
             assert_eq!(got, whole.map(|text| Words { text: text.into(), dropped: 0 }).map_err(str::to_owned), "{name}");
             assert_eq!((engine.1.len(), told), (times, 1), "{name}");
         }
@@ -1247,10 +1422,10 @@ mod tests {
     /// no one to answer: it is not read again, and that is the error.
     #[test]
     fn a_hub_that_cannot_be_told_ends_it_whatever_was_heard() {
-        let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], times: Vec::new() };
+        let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], ..Heard::default() };
         for (name, heard, n) in [("a short one", doubted, 8_000), ("halves", Heard::default(), 20 * 8_000)] {
             let mut engine = Says(vec![Ok(heard)], Vec::new());
-            let got = words(&mut engine, 8_000, &vec![0.5; n], &mut |_| Err("the pipe is closed".into()));
+            let got = words(&mut engine, 8_000, &vec![0.5; n], later(), &mut |_| Err("the pipe is closed".into()));
             assert_eq!(got, Err("the pipe is closed".into()), "{name}");
             assert_eq!(engine.1.len(), 1, "{name}");
         }
@@ -1303,14 +1478,202 @@ mod tests {
         }
     }
 
+    /// Tokens, each at its second.
+    fn at(tokens: &[(&str, f64)]) -> Vec<(String, f64)> {
+        tokens.iter().map(|(token, at)| ((*token).to_owned(), *at)).collect()
+    }
+
+    /// What was heard so, each token at its second.
+    fn timed(text: &str, tokens: &[(&str, f64)]) -> Heard {
+        let (tokens, times) = at(tokens).into_iter().unzip();
+        Heard { text: text.into(), scores: vec![-0.1], times, tokens }
+    }
+
+    /// Long after any test here ends.
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(3_600)
+    }
+
+    /// A long recording's stretches without words are read again amid quiet,
+    /// each by itself, and what the model is sure of there goes where it was
+    /// said. One too short, and any where the tokens are not those of the text
+    /// or not all have a time, are left as they are. The hub is told once how
+    /// much is read, before any is, and of none where none is.
+    #[test]
+    fn words_passed_over_in_a_long_recording_are_read_again_and_put_back() {
+        let rate = 8_000;
+        let again = |text: &str, score: f64| Heard { text: text.into(), scores: vec![score], ..Heard::default() };
+        // None from 2.5 to 12 s, and from 18.3 to 43 s.
+        let said = [(" One", 1.0), (" t", 2.0), ("wo", 2.2), (".", 12.0), (" Three", 13.0), (".", 14.0), (" Four", 18.0), (".", 43.0)];
+        let text = "One two. Three. Four.";
+        let on = |first: f64| [("Two", first), (" and", 9.0), (" so", 13.0), (" on", 17.0), (".", 17.2)];
+        for (heard, reads, whole) in [
+            (timed(text, &said), vec![again(" A b. ", -0.01), again("C.", -0.01)], "One two. A b. Three. Four. C."),
+            (timed(text, &said), vec![again("Wow.", -0.31), again("C.", -0.3)], "One two. Three. Four. C."),
+            (timed(text, &said), vec![again("", 0.0), again(" ", 0.0)], text),
+            // Spaces alone may differ.
+            (timed(" One two.Three. Four. ", &said), vec![again("A.", -0.01), again("", 0.0)], "One two. A. Three. Four."),
+            (timed("One two! Three. Four.", &said), vec![], "One two! Three. Four."),
+            (timed(text, &[]), vec![], text),
+            (Heard { times: vec![1.0; 7], ..timed(text, &said) }, vec![], text),
+            // What it begins with, and what it ends with.
+            (timed("Two and so on.", &on(5.0)), vec![again("One.", -0.1), again("Three.", -0.1)], "One. Two and so on. Three."),
+            (timed("Two and so on.", &on(4.99)), vec![again("Three.", -0.1)], "Two and so on. Three."),
+        ] {
+            let mut engine = Says(std::iter::once(heard.clone()).chain(reads.clone()).map(Ok).collect(), Vec::new());
+            let mut told = Vec::new();
+            let got = words(&mut engine, rate, &vec![0.5; 44 * 8_000], later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
+            assert_eq!(got, Words { text: whole.into(), dropped: 0 }, "{heard:?}");
+            assert_eq!(engine.1.len(), 1 + reads.len(), "{heard:?}");
+            let read: usize = engine.1[1..].iter().map(Vec::len).sum();
+            assert_eq!(told, if reads.is_empty() { vec![] } else { vec![read] }, "{heard:?}");
+            for read in &engine.1[1..] {
+                let (said, after) = read[4_000..].split_at(read.len() - 12_000);
+                assert!(read[..4_000].iter().chain(after).all(|s| *s == 0.0) && said.iter().all(|s| *s == 0.5), "quiet around it alone");
+            }
+        }
+    }
+
+    /// Stretches are read again only while there is likely time for them, at
+    /// the pace of the recording's own read, and time to spare: the first that
+    /// would take too long ends it, and what was put back before is kept.
+    #[test]
+    fn stretches_without_words_are_read_again_only_as_far_as_the_time_left_allows() {
+        let rate = 8_000;
+        let said = timed("One two. Three. Four.", &[(" One", 1.0), (" t", 2.0), ("wo", 2.2), (".", 12.0), (" Three", 13.0), (".", 14.0), (" Four", 18.0), (".", 43.0)]);
+        let samples = vec![0.5; 44 * 8_000];
+        // At a second for each: 11 s for the first amid its quiet, 26.2 s for
+        // the second.
+        for (left, texts, whole, told_of) in [
+            (19, 0, "One two. Three. Four.", vec![]),
+            (30, 0, "One two. Three. Four.", vec![]),
+            (33, 1, "One two. A. Three. Four.", vec![88_000]),
+            (56, 1, "One two. A. Three. Four.", vec![88_000]),
+            (60, 2, "One two. A. Three. Four. B.", vec![297_600]),
+        ] {
+            let again = ["A.", "B."].map(|text| Ok(Heard { text: text.into(), ..Heard::default() }));
+            let (mut engine, mut told) = (Says(again.into(), Vec::new()), Vec::new());
+            let until = Instant::now() + Duration::from_secs(left);
+            let got = filled(&mut engine, rate, &samples, said.clone(), Duration::from_secs(44), until, &mut |samples| { told.push(samples); Ok(()) });
+            assert_eq!(got.as_deref(), Ok(whole), "{left} s left");
+            assert_eq!((engine.1.len(), told), (texts, told_of), "{left} s left");
+        }
+        // One that takes longer than it likely would leaves none for the next.
+        struct Slow(Says);
+        impl Engine for Slow {
+            fn init(&mut self, _: &Init) -> Result<(), String> {
+                Ok(())
+            }
+            fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String> {
+                std::thread::sleep(Duration::from_millis(1_500));
+                self.0.transcribe(rate, samples)
+            }
+        }
+        let mut slow = Slow(Says(vec![Ok(Heard { text: "A.".into(), ..Heard::default() })], Vec::new()));
+        let until = Instant::now() + GAP_SPARE + Duration::from_secs(1);
+        let got = filled(&mut slow, rate, &samples, said, Duration::from_millis(44), until, &mut |_| Ok(()));
+        assert_eq!(got.as_deref(), Ok("One two. A. Three. Four."));
+    }
+
+    /// A stretch that cannot be read again costs none of the words heard, nor
+    /// of those put back before it. That the hub cannot be told is an error.
+    #[test]
+    fn a_stretch_that_cannot_be_read_again_leaves_the_words_heard() {
+        let said = timed("One two. Three. Four.", &[(" One", 1.0), (" t", 2.0), ("wo", 2.2), (".", 12.0), (" Three", 13.0), (".", 14.0), (" Four", 18.0), (".", 43.0)]);
+        let a = || Ok(Heard { text: "A.".into(), ..Heard::default() });
+        let broke = || Err("it broke".to_owned());
+        for (reads, whole, asked) in [
+            (vec![broke(), a()], "One two. Three. Four.", 2),
+            (vec![a(), broke()], "One two. A. Three. Four.", 3),
+        ] {
+            let mut engine = Says(std::iter::once(Ok(said.clone())).chain(reads).collect(), Vec::new());
+            let got = words(&mut engine, 8_000, &vec![0.5; 44 * 8_000], later(), &mut |_| Ok(()));
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0 }));
+            assert_eq!(engine.1.len(), asked);
+        }
+        let mut engine = Says(vec![Ok(said)], Vec::new());
+        assert!(words(&mut engine, 8_000, &vec![0.5; 44 * 8_000], later(), &mut |_| Err("the pipe is closed".into())).is_err());
+    }
+
+    /// What the hub has left for a recording is taken from its request, and a
+    /// hub that says nothing of it is taken to have some.
+    #[test]
+    fn the_time_the_hub_has_left_is_read_from_its_request() {
+        let said = timed("One.", &[(" One", 1.0), (".", 1.2)]);
+        for (left, reads) in [(r#","left_ms":120000"#, 1), (r#","left_ms":20000"#, 0), (r#","left_ms":0"#, 0), (r#","left_ms":18446744073709551615"#, 1), ("", 1)] {
+            let (rate, n) = (8_000, 44 * 8_000);
+            // Speech after 30 s: one piece of it is loud enough.
+            let samples: Vec<f32> = (0..n).map(|i| if (2 * rate..30 * rate).contains(&i) { 0.0 } else { 0.5 }).collect();
+            let mut input = Vec::from(r#"{"op":"init","encoder":"e","decoder":"d","joiner":"j","tokens":"t","threads":1,"model_type":"nemo_transducer","provider":"cpu"}"#);
+            input.extend(format!("\n{{\"op\":\"transcribe\",\"id\":1,\"sample_rate\":{rate},\"samples\":{n}{left}}}\n").bytes());
+            input.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+            let mut engine = Says(vec![Ok(said.clone()), Ok(Heard { text: "Two.".into(), ..Heard::default() }), Ok(Heard::default())], Vec::new());
+            let mut out = Vec::new();
+            serve(&mut engine, &mut input.as_slice(), &mut out).unwrap();
+            let out = String::from_utf8(out).unwrap();
+            let text = if reads == 0 { "One." } else { "One. Two." };
+            assert!(out.ends_with(&format!("{}\n", json!({ "ok": true, "id": 1, "text": text }))), "{left}: {out}");
+            assert_eq!(engine.1.len() > 1, reads > 0, "{left}");
+        }
+    }
+
+    /// Of a stretch without words, what is over 10 dB quieter than
+    /// what was heard is not read; one too long to be read at once is cut where it
+    /// is quietest, and no piece is short, or long enough amid quiet for the
+    /// reward.
+    #[test]
+    fn a_stretch_without_words_is_read_where_it_is_loud_enough_in_pieces() {
+        let rate = 8_000;
+        let mut samples = vec![0.5; 40 * 8_000];
+        for (level, read) in [(0.5, true), (0.17, true), (0.15, false), (0.0, false)] {
+            samples[10 * 8_000..30 * 8_000].fill(level);
+            let found = gaps(&samples, rate, &at(&[("a", 0.0), ("b", 5.0), ("c", 9.75), ("d", 30.0), ("e", 35.0), ("f", 39.0)]));
+            assert_eq!(found, if read { vec![(3, 80_400..240_000)] } else { vec![] }, "{level}");
+        }
+        assert!(gaps(&vec![0.0; 40 * 8_000], rate, &at(&[("a", 1.0)])).is_empty(), "silence");
+        for secs in [28, 29, 57, 100, 300, 600] {
+            for dip in [0.34, 0.5, 0.66] {
+                let n = secs * 8_000;
+                let mut samples = vec![0.5; n + 8_000];
+                let quiet = (n as f64 * dip) as usize;
+                samples[quiet..quiet + 1_200].fill(0.1);
+                let found = gaps(&samples, rate, &at(&[("a", secs as f64), (".", secs as f64)]));
+                assert_eq!(found.len() > 1, secs > 28, "{secs}");
+                assert!(secs == 28 || found.iter().any(|(_, piece)| (quiet..quiet + 1_200).contains(&piece.end)), "{secs}, {dip}: {found:?}");
+                let mut next = 0;
+                for (before, piece) in found {
+                    assert_eq!((before, piece.start), (0, next), "nothing left out, nothing twice");
+                    assert!(!short(piece.len() as u64, rate) && !rewarded(amid_quiet(rate, &samples[piece.clone()]).len() as u64, rate), "{secs}: {piece:?}");
+                    next = piece.end;
+                }
+                assert_eq!(next, n);
+            }
+        }
+        // A recording of 300 s with little speech in it: a room 60 dB down is
+        // never read, and speech passed over in it is.
+        for (talk, over) in [(20, false), (20, true), (40, false), (120, false)] {
+            let mut samples: Vec<f32> = (0..300 * 8_000).map(|i| if i % 2 == 0 { 0.001 } else { -0.001 }).collect();
+            samples[..talk * 8_000].fill(0.07);
+            if over {
+                samples[200 * 8_000..220 * 8_000].fill(0.05);
+            }
+            let heard: Vec<(String, f64)> = (0..talk).map(|i| ("a".to_owned(), i as f64)).collect();
+            let found = gaps(&samples, rate, &heard);
+            assert_eq!(found.is_empty(), !over, "{talk}: {found:?}");
+            assert!(found.iter().all(|(_, piece)| piece.start < 220 * 8_000 && piece.end > 200 * 8_000), "{talk}: {found:?}");
+        }
+        // Times out of order, or past the end, are no stretch.
+        assert!(gaps(&samples, rate, &at(&[("a", 3.0), ("b", 1.0), ("c", 99.0)])).iter().all(|(_, piece)| piece.end <= samples.len()));
+    }
+
     #[test]
     fn a_results_scores_and_times_are_read_from_its_json() {
-        let said = json!({ "text": "Yeah.", "ys_log_probs": [-1.5, -0.25], "timestamps": [0.0, 1.28] });
-        assert_eq!(Heard::of(&said), Some(Heard { text: "Yeah.".into(), scores: vec![-1.5, -0.25], times: vec![0.0, 1.28] }));
+        let said = json!({ "text": "Yeah.", "ys_log_probs": [-1.5, -0.25], "timestamps": [0.0, 1.28], "tokens": [" Ye", "ah."] });
+        assert_eq!(Heard::of(&said), Some(Heard { text: "Yeah.".into(), scores: vec![-1.5, -0.25], times: vec![0.0, 1.28], tokens: vec![" Ye".into(), "ah.".into()] }));
         assert_eq!(Heard::of(&json!({ "timestamps": [0.0] })), None);
         assert_eq!(scores(&json!({ "text": "Yeah.", "ys_log_probs": [-1.5, -0.25] })), [-1.5, -0.25]);
         for none in [json!({ "text": "Yeah." }), json!({ "ys_log_probs": null }), json!({ "ys_log_probs": [] }), json!("Yeah.")] {
-            assert!(scores(&none).is_empty() && times(&none).is_empty(), "{none}");
+            assert!(scores(&none).is_empty() && times(&none).is_empty() && tokens(&none).is_empty(), "{none}");
         }
     }
 
@@ -1363,7 +1726,7 @@ mod tests {
     /// out of an answer are counted in it.
     #[test]
     fn a_recording_read_again_is_said_to_be_where_the_hub_asks() {
-        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), times: Vec::new() };
+        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into(), ..Heard::default() };
         let n = 15 * 8_000;
         for asks in [true, false] {
             let mut input = init_line();
