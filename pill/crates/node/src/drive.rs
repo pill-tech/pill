@@ -8887,9 +8887,14 @@ mod tests {
         let beside = place.thread(node.store(), "beside", None);
         let slot = ThreadRow { chat: format!("slot-{}", uuid::Uuid::new_v4()), ..parent.clone() };
         node.store().note_slot_turn(&parent.thread, "fg:other", "mock", &slot.chat, &parent.folder, "f", "i", 1).unwrap();
-        for row in [&parent, &slot, &bare, &own_vm, &beside] {
+        // The slot's ran while its chat was the thread's own, as every run does.
+        node.store().set_thread_chat_at(&parent.thread, &slot.chat, 0).unwrap();
+        crate::node::test_node::run_up(&node, &slot).await;
+        node.store().set_thread_chat_at(&parent.thread, &parent.chat, 0).unwrap();
+        for row in [&parent, &bare, &own_vm, &beside] {
             crate::node::test_node::run_up(&node, row).await;
         }
+        assert!(node.engine.has_process(&slot.chat), "the premise: the slot's is up still");
         node.shared.vm.keep_in(own_vm.thread.as_str()).unwrap();
         assert!(node.shared.vm.id_for(parent.thread.as_str()).is_none(), "the premise: it has no VM");
         let up = |row: &ThreadRow| node.engine.has_process(&row.chat);

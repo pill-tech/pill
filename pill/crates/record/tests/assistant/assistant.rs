@@ -13054,8 +13054,9 @@ fn an_undo_that_keeps_a_contacts_tools_keeps_its_helpers() {
     let hers = conversation(&s.w, &maya).id;
     let fine = |caps: Capabilities| AccessChoice { tier: Tier::Custom, caps: Some(caps), seed: None };
     s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: fine(every) }));
-    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: fine(Capabilities { memory: MemoryMode::Read, ..every }) }));
+    // Started while nothing of hers is held back: from a VM, none is after.
     let helper = helper_at_work(&mut s.w, &hers, true);
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: fine(Capabilities { memory: MemoryMode::Read, ..every }) }));
     let applied = undo_last(&mut s.w, "assistant.contact.set_tier");
     assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().caps().memory, MemoryMode::ReadStore, "the premise: undone");
     helper_kept(&s.w, &applied, &hers, &helper, "memory edit undone");

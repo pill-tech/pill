@@ -168,7 +168,8 @@ impl Setup {
         if let Some(head) = row.queued.first().filter(|_| how == HowEnded::Completed) {
             self.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.id.clone() })).unwrap();
         }
-        self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn, how, reason: None })).unwrap();
+        let reason = (how == HowEnded::Failed).then(|| "it never began".to_owned());
+        self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn, how, reason })).unwrap();
     }
 
     /// [`Setup::wants`], or for one that waits in the queue, weighed again
