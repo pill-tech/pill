@@ -229,6 +229,13 @@ impl Line {
         self.stop().await.start_saying(live, &["durable_steer"]).await
     }
 
+    /// Waits until the hub has taken its node's answer to every order it
+    /// sent: one it stops without is sent again, as it must be.
+    fn answered(&self) {
+        let orders = pill_hub::orders::PendingOrders::open(&self.config.transcripts_path()).unwrap();
+        wait("every order, answered", SOON, || (orders.count() == 0).then_some(()));
+    }
+
     /// The hub stops (its node's connection with it); its record and
     /// transcripts stay, to be written as no hub runs.
     async fn stop(self) -> Stopped {
@@ -2517,6 +2524,7 @@ async fn a_line_steer_the_record_took_as_the_hub_stopped_is_handed_on_when_it_st
     let earlier = steer_for(line.node(), &home, "I took the test", "his second message, steered").await;
     line.node().applied(&earlier.id).await;
     wait("his second message, read", SOON, || (reads_of(&line.data, "m2") == 1).then_some(()));
+    line.answered();
 
     let mut stopped = line.stop().await;
     stopped.says("@owner", "m3", "And book the dentist");
@@ -2531,6 +2539,7 @@ async fn a_line_steer_the_record_took_as_the_hub_stopped_is_handed_on_when_it_st
     let id = steer.id.clone();
     wait("his third message, read", SOON, || (reads_of(&line.data, "m3") == 1).then_some(()));
     line.node().applied(&id).await;
+    line.answered();
     assert!(queued(&mut line.client, &home).iter().all(|m| m["text"] != "And book the dentist"), "never queued as well");
 
     let mut line = line.restart(std::slice::from_ref(&home)).await;
