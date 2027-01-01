@@ -81,8 +81,8 @@ test("a screen comes up only where nothing else shows it: never a phone's push o
 
 test("route: whoever hears a move hears whether the finger or the browser carried it", () => {
   const r = src("route.ts");
-  assert.match(r, /type NavListener = \(dir: NavDir, from: Place, to: Place, behind: Place \| null, carried: boolean\) => void;/);
-  assert.match(r, /fn\(dir, from, to, behind, swiped \|\| drawn\);/);
+  assert.match(r, /type NavListener = \(dir: NavDir, from: Place, to: Place, carried: boolean\) => void;/);
+  assert.match(r, /fn\(dir, from, to, swiped \|\| drawn\);/);
 });
 
 test("a screen is whole in a tenth of a second and still well before the next press; the mark is no slower than a choice's fill", () => {

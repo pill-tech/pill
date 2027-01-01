@@ -234,7 +234,7 @@ function useShown() {
   // The screen with the project it is shown in, as one frame: a screen still waiting for its thread never pairs with
   // the project being moved to (an outcome screen keyed on its project, "Other", is never drawn for the wrong one).
   // The screens read their own part of the address and their Back from the same frame (`shell/shownPlace`): the entry
-  // behind and whether it was a jump, so a Board, a wiki doc, an open task or a Back button waits with them.
+  // behind and what it was opened under, so a Board, a wiki doc, an open task or a Back button waits with them.
   // `under`: the Inbox's list (or nothing) is behind it, so an ask or a notice there may stand beside the list; one
   // opened from a thread, an overview, a doc or Inbox History fills the page, its Back naming where it was opened. One
   // opened from another ask stands as that one did.
@@ -716,7 +716,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // Every other move (Wave N9d-2): the mark of the place open glides to it, and its screen comes up (`kit/navMotion.ts`).
   const arriving = useArriving(() => frame, place, () => ({ project: shownProject(), screen: shown() }), phone);
   onSettled(() =>
-    onNavTransition((dir, from, to, _behind, carried) => {
+    onNavTransition((dir, from, to, carried) => {
       arriving.move(dir, from, to, carried);
       playPhoneTransition(dir, frame, {
         under: from.project === to.project,

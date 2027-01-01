@@ -68,7 +68,6 @@ test("useShown publishes the shown frame with the screen, and keeps its contract
   assert.deepEqual([...m.matchAll(/^import [^\n]* from "([^"]+)";$/gm)].map((x) => x[1]), ["solid-js", "../route"]);
   assert.match(m, /export function shownPlace\(\): Place \{\s*return held\(\)\?\.frame\.place \?\? place\(\);\s*\}/);
   assert.match(m, /export function shownPreviousPlace\(\): Place \| null \{\s*const h = held\(\);\s*return h \? h\.frame\.previous : previousPlace\(\);\s*\}/);
-  assert.match(m, /export function shownEntryIsJump\(\): boolean \{\s*const h = held\(\);\s*return h \? h\.frame\.jump : currentEntryIsJump\(\);\s*\}/);
   assert.match(m, /export function clearShownFrame\(owner: object\): void \{\s*setHost\(\(h\) => \(h && h\.owner !== owner \? h : null\)\);\s*\}/);
   assert.match(m, /export function publishShownFrame\(owner: object, frame: Accessor<ShownFrame>\): void \{\s*setHost\(\{ owner, frame \}\);\s*\}/);
 });
@@ -255,12 +254,12 @@ async function withApp(t, run, opts = {}) {
  * may, and `during` is done; then `by` ends it, the hub's `answer` or the app's own `timer`. `last`: what `read` says once
  * the thread is up.
  */
-async function moveHeld(app, { read, project, held, last, by = "answer", during, opts }) {
+async function moveHeld(app, { read, project, held, last, by = "answer", during }) {
   const thread = unheld();
   await app.run(WAIT);
   await app.run(`(__wait.on(${J(thread)}, ["answer", "timer"]), true)`);
   await app.run(watch(read, thread));
-  await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}${opts ? `, ${J(opts)}` : ""})`);
+  await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })})`);
   await app.until(`__watch.seen.includes(${J(`at|${held}`)})`, 10_000).catch(() => {});
   await new Promise((r) => setTimeout(r, 150));
   await during?.();
@@ -302,17 +301,17 @@ async function heldAsItWas(app, { to, read, ok, project, prepare, by, during, go
 
 const skip = { skip: !live && "CHROME is not set" };
 
-test("the shown frame (place, the entry behind, the jump) holds while a thread not held yet loads, then swaps whole", skip, async (t) => {
+test("the shown frame (place, the entry behind) holds while a thread not held yet loads, then swaps whole", skip, async (t) => {
   await withApp(t, async (app, pid) => {
     await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "none" } })`);
     await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "queue" } })`);
-    const read = `(() => { const s = __pillShown; const p = s.shownPlace(); const b = s.shownPreviousPlace(); return p.screen.kind + "/" + (b ? b.screen.kind : "-") + "/" + s.shownEntryIsJump(); })()`;
-    await app.until(`${read} === "queue/none/false"`, 15_000);
+    const read = `(() => { const s = __pillShown; const p = s.shownPlace(); const b = s.shownPreviousPlace(); return p.screen.kind + "/" + (b ? b.screen.kind : "-"); })()`;
+    await app.until(`${read} === "queue/none"`, 15_000);
     await new Promise((r) => setTimeout(r, 300));
-    const seen = await moveHeld(app, { read, project: pid, held: "queue/none/false", last: "thread/queue/true", opts: { via: "jump" } });
-    assert.equal(seen[0], "before|queue/none/false", J(seen));
-    assert.ok(seen.includes("at|queue/none/false"), `held back whole: ${J(seen)}`);
-    assert.deepEqual(seen.slice(seen.indexOf("at|queue/none/false") + 1), ["at|thread/queue/true"], `then swapped whole, never in part: ${J(seen)}`);
+    const seen = await moveHeld(app, { read, project: pid, held: "queue/none", last: "thread/queue" });
+    assert.equal(seen[0], "before|queue/none", J(seen));
+    assert.ok(seen.includes("at|queue/none"), `held back whole: ${J(seen)}`);
+    assert.deepEqual(seen.slice(seen.indexOf("at|queue/none") + 1), ["at|thread/queue"], `then swapped whole, never in part: ${J(seen)}`);
   });
 });
 

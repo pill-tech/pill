@@ -4,22 +4,21 @@
 // from the live `place()` meanwhile redrew itself for the thread being moved to, then the thread took its place. Read
 // from here, a screen and its Back stay as they were until the swap.
 //
-// The frame is one value (the place, the entry behind it, whether it was a jump, what it was opened under), the main pane's
-// own screen read from it, so a Back or a trail never pairs one screen with another's history. It is worked out as the address moves: every move but
-// one to a thread not held yet reads the same as the live place, in the same step. With no main pane mounted (a unit
-// test, a screen drawn alone) each reader is the live one.
+// The frame is one value (the place, the entry behind it, what it was opened under), the main pane's own screen read
+// from it, so a Back or a trail never pairs one screen with another's history. It is worked out as the address moves:
+// every move but one to a thread not held yet reads the same as the live place, in the same step. With no main pane
+// mounted (a unit test, a screen drawn alone) each reader is the live one.
 //
 // What is drawn reads from here; what is written (`replacePlace`, `go`) still checks the live `place()`, so a click on
 // the old screen during the wait never writes over the move under way.
 
 import { createSignal, type Accessor } from "solid-js";
-import { currentEntryIsJump, currentUnder, hashOf, place, previousPlace, type Place, type Screen, type Under } from "../route";
+import { currentUnder, hashOf, place, previousPlace, type Place, type Screen, type Under } from "../route";
 
-/** What the main pane shows: its place, the entry behind it in this session, whether it was opened by a jump, and what under. */
+/** What the main pane shows: its place, the entry behind it in this session, and what it was opened under. */
 export interface ShownFrame {
   place: Place;
   previous: Place | null;
-  jump: boolean;
   /** Left out when it is its default parent. */
   under?: Under;
 }
@@ -29,9 +28,9 @@ const key = (p: Place | null): string => (p ? hashOf(p) : "");
 /** What a screen was opened under, as the addresses it holds. */
 const underKey = (u: Under | null | undefined): string => (u ? `${key(u.at)} ${underKey(u.under)}` : "");
 
-/** Two frames that would draw the same: one address, one entry behind, one way in, opened under the same. */
+/** Two frames that would draw the same: one address, one entry behind, opened under the same. */
 export function sameShownFrame(a: ShownFrame, b: ShownFrame): boolean {
-  return key(a.place) === key(b.place) && key(a.previous) === key(b.previous) && a.jump === b.jump && underKey(a.under) === underKey(b.under);
+  return key(a.place) === key(b.place) && key(a.previous) === key(b.previous) && underKey(a.under) === underKey(b.under);
 }
 
 const [host, setHost] = createSignal<{ owner: object; frame: Accessor<ShownFrame> } | null>(null, { ownedWrite: true });
@@ -66,12 +65,6 @@ export function shownPreviousPlace(): Place | null {
   return h ? h.frame.previous : previousPlace();
 }
 
-/** Whether the screen shown was opened by a jump across the app (`currentEntryIsJump`). */
-export function shownEntryIsJump(): boolean {
-  const h = held();
-  return h ? h.frame.jump : currentEntryIsJump();
-}
-
 /** What the screen shown was opened under, when that is not its default parent (`currentUnder`). */
 export function shownUnder(): Under | null {
   const h = held();
@@ -80,5 +73,5 @@ export function shownUnder(): Under | null {
 
 // For the tests only.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
-  (globalThis as { __pillShown?: unknown }).__pillShown = { shownPlace, shownPreviousPlace, shownEntryIsJump, shownUnder };
+  (globalThis as { __pillShown?: unknown }).__pillShown = { shownPlace, shownPreviousPlace, shownUnder };
 }

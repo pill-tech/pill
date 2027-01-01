@@ -987,32 +987,32 @@ test("#54540 M1: a close's screen has its own entry behind it from the start, be
     R.go(settings("notifications"));
     R.asJump(() => R.go(settings("models")));
     flush();
-    assert.deepEqual(R.shownEntry(), { previous: settings("notifications"), jump: true });
+    assert.deepEqual(R.shownEntry(), { previous: settings("notifications") });
     R.closeTo(ask, owns);
     flush();
     assert.deepEqual(R.place(), ask, "the ask is up before the history lands");
     assert.deepEqual(R.previousPlace(), inbox, "the cursor went with the screen");
-    assert.deepEqual(R.shownEntry(), { previous: inbox, jump: false }, "the ask's own entry");
+    assert.deepEqual(R.shownEntry(), { previous: inbox }, "the ask's own entry");
     land();
     flush();
-    assert.deepEqual([R.place(), R.previousPlace(), R.shownEntry()], [ask, inbox, { previous: inbox, jump: false }], "landed: the same");
-    // Closed to a screen written over the flow's first entry, itself opened by a jump: what is behind the flow, no jump.
+    assert.deepEqual([R.place(), R.previousPlace(), R.shownEntry()], [ask, inbox, { previous: inbox }], "landed: the same");
+    // Closed to a screen written over the flow's first entry, itself opened by a jump: what is behind the flow.
     R.asJump(() => R.go(settings("models")));
     R.go(settings("voice"));
     flush();
     R.closeTo(P(null, { kind: "none" }), owns);
     flush();
-    assert.deepEqual(R.shownEntry(), { previous: ask, jump: false });
+    assert.deepEqual(R.shownEntry(), { previous: ask });
     land();
     flush();
-    assert.deepEqual([R.previousPlace(), R.shownEntry()], [ask, { previous: ask, jump: false }]);
+    assert.deepEqual([R.previousPlace(), R.shownEntry()], [ask, { previous: ask }]);
     // A plain Back puts its screen up in its own turn, with its own entry behind it, before the history lands.
     R.back();
     flush();
-    assert.deepEqual([R.place(), R.shownEntry()], [ask, { previous: inbox, jump: false }]);
+    assert.deepEqual([R.place(), R.shownEntry()], [ask, { previous: inbox }]);
     land();
     flush();
-    assert.deepEqual([R.place(), R.shownEntry()], [ask, { previous: inbox, jump: false }]);
+    assert.deepEqual([R.place(), R.shownEntry()], [ask, { previous: inbox }]);
   } finally {
     globalThis.history.go = now;
   }
@@ -1361,33 +1361,6 @@ test("RC3: Back puts its screen up in the press's own turn, said once, with that
     assert.deepEqual([R.place(), location.hash], [TB, R.hashOf(TB)]);
     assert.equal(said.length, 2);
   });
-});
-
-test("each move says the entry behind the screen left, the browser's own Forward too, whose cursor has gone on already", async () => {
-  const { R } = await at_("#/", { phone: true });
-  const list = P("prj_1", { kind: "none" });
-  const heard = [];
-  R.onNavTransition((_dir, from, _to, behind) => heard.push([R.hashOf(from), behind && R.hashOf(behind)]));
-  const said = () => (flush(), heard.splice(0));
-  const [home, l, a] = [P(null, { kind: "none" }), list, TA].map((p) => R.hashOf(p));
-  R.go(list);
-  assert.deepEqual(said(), [[home, null]]);
-  R.go(TA);
-  assert.deepEqual(said(), [[l, null]], "a press: the list is a root, nothing behind it");
-  R.back();
-  assert.deepEqual(said(), [[a, l]], "the app's Back");
-  R.goForward();
-  assert.deepEqual(said(), [[l, null]], "the app's Forward");
-  history.go(-1);
-  assert.deepEqual(said(), [[a, l]], "the browser's Back");
-  history.go(1);
-  assert.deepEqual(said(), [[l, null]], "the browser's Forward: never the list itself");
-  // Off a phone the list keeps the entry it was opened from.
-  const desk = await at_("#/");
-  desk.R.onNavTransition((_dir, from, _to, behind) => heard.push([desk.R.hashOf(from), behind && desk.R.hashOf(behind)]));
-  desk.R.go(list);
-  desk.R.go(TA);
-  assert.deepEqual(said(), [[home, null], [l, home]]);
 });
 
 test("RC3: the browser's Back, then the app's before that one's hashchange: the late event neither pulls the screen back nor ends the step", async () => {

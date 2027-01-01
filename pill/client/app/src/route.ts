@@ -763,13 +763,13 @@ export function currentEntryIsJump(): boolean {
   return jumped.has(cursor);
 }
 /**
- * The entry behind the place shown, and whether that place was opened by a jump, for the main pane's frame (`useShown`).
+ * The entry behind the place shown, and what that place was opened under, for the main pane's frame (`useShown`).
  * A close puts its screen up before its step back lands (`closeTo`, a `replace` onto the screen behind): until then the
  * cursor is still on the screen closed, so `previousPlace` names what was behind that one. Read here from the entry the
  * step lands on, the screen has its own from the start: an ask closed back to never fills the page for a moment, then
  * is made again beside its list.
  */
-export function shownEntry(): { previous: Place | null; jump: boolean; under?: Under } {
+export function shownEntry(): { previous: Place | null; under?: Under } {
   navTick();
   const s = stepping;
   // Only once the place is where the step goes; a Back whose screen is not up yet is read where it stands.
@@ -779,7 +779,7 @@ export function shownEntry(): { previous: Place | null; jump: boolean; under?: U
   // The entry it lands on is written over once it does (`closeTo` over a flow): what is written there is the shown one's.
   const over = landing && s.then !== undefined && !s.kept;
   const under = over ? s.under : beneath.get(landing ? at : shownOn());
-  return { previous: behind === undefined ? null : parse(behind), jump: !over && jumped.has(at), ...(under ? { under } : {}) };
+  return { previous: behind === undefined ? null : parse(behind), ...(under ? { under } : {}) };
 }
 /** What the screen shown was opened under (`Under`), when it is not its default parent. */
 export function currentUnder(): Under | null {
@@ -1134,8 +1134,7 @@ export function back(): boolean {
  * move itself never waits for it. A swipe back the finger carried (`swipeBack.ts` marks it) is not played again: it is
  * told as `carried`, as one the browser drew itself is, so that nothing else moves for it either.
  */
-/** `behind`: the entry behind the screen left, whichever way it is left (its Back, while it is still drawn). */
-type NavListener = (dir: NavDir, from: Place, to: Place, behind: Place | null, carried: boolean) => void;
+type NavListener = (dir: NavDir, from: Place, to: Place, carried: boolean) => void;
 const navListeners = new Set<NavListener>();
 let lastNav: NavDir = "none";
 /** Hears which way each move goes; the returned function stops it. */
@@ -1193,11 +1192,9 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
   // lands, never slid again.
   if ((swiped || drawn) && dir === "pop") dir = "none";
   lastNav = dir;
-  const before = at > base ? entryAt(at - 1) : undefined;
-  const behind = before === undefined ? null : parse(before);
   for (const fn of navListeners) {
     try {
-      fn(dir, from, to, behind, swiped || drawn);
+      fn(dir, from, to, swiped || drawn);
     } catch {
       // A transition that could not play never keeps the move from being made.
     }

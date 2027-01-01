@@ -264,7 +264,7 @@ test("the stack goes back to its first entry: the root is up at once, said and l
   assert.deepEqual(R.place(), INBOX, "up before the history has moved");
   assert.deepEqual([asked, location.hash], [[-2], R.hashOf(TB)]);
   assert.deepEqual([R.stepInFlight(), R.stepAhead()], [true, -2]);
-  assert.deepEqual(R.shownEntry(), { previous: null, jump: false }, "nothing behind it from its first frame");
+  assert.deepEqual(R.shownEntry(), { previous: null }, "nothing behind it from its first frame");
   assert.deepEqual([R.canGoBack(), R.backTarget(), R.back(), R.goBack(HOME)], [false, null, false, false]);
   land();
   assert.deepEqual([R.stepInFlight(), location.hash, urls()], [false, "#/inbox", ["#/inbox"]]);

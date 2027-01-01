@@ -132,7 +132,6 @@ const STUBS = {
     export const upOf = () => null;
     export const previousPlace = () => null;
     export const nextPlace = () => null;
-    export const currentEntryIsJump = () => false;
     export const beforeFlow = () => null;
     export const closeTo = () => {};
     export const replacePlace = () => {};
