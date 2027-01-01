@@ -3862,26 +3862,29 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
     }
     wait_over(&mut row);
     ctx.put(&mut row)?;
+    // Counted as the parent may be told of them ([`ParentSight`]): its
+    // events are its own to read.
+    let reports = helper_reports(ctx, &mut sight, &tell, None)?;
+    let remaining = sight.count_reachable(ctx, &row.waits_on_helpers)?;
     ctx.emit(
         EventKind::ThreadHelperWaitSet,
         ctx::row_ref(&row),
         json!({
             "mode": row.helper_wait_mode,
             "indefinite": row.helper_wait_indefinite,
-            "helpers_count": row.waits_on_helpers.len(),
-            "settled_count": tell.len(),
+            "helpers_count": remaining,
+            "settled_count": reports.len(),
             "wake_on_blocked": row.helper_wake_on_blocked,
             "until": row.helper_wait_until,
             "cleared": a.clear,
         }),
     );
-    let reports = helper_reports(ctx, &mut sight, &tell, None)?;
     if reports.is_empty() && !blocked_now.is_empty() {
         let started = wake_with(ctx, &row, &blocked_now, None)?;
         ctx.emit(
             EventKind::ThreadResumeQueued,
             ctx::row_ref(&row),
-            json!({ "blocked": true, "started": matches!(started, Some(Output::Started)), "remaining": row.waits_on_helpers.len() }),
+            json!({ "blocked": true, "started": matches!(started, Some(Output::Started)), "remaining": remaining }),
         );
     } else {
         for line in &blocked_now {
@@ -3889,7 +3892,6 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
         }
     }
     if let Some(from) = reports.last().map(|report| report.id.clone()) {
-        let remaining = sight.count_reachable(ctx, &row.waits_on_helpers)?;
         if row.state == ThreadState::Running {
             for report in &reports {
                 hub::queue_helper_told(ctx, &row.id, &report.line(remaining, None))?;
@@ -6187,7 +6189,7 @@ pub(crate) fn helper_cancelled(ctx: &mut Ctx, helper: &Thread, notice: CancelNot
         ctx.emit(
             EventKind::ThreadResumeQueued,
             ctx::row_ref(&parent),
-            json!({ "from": from, "cancelled": helper.id, "started": matches!(out, Output::Started), "remaining": remaining }),
+            json!({ "from": from, "cancelled": helper.id, "started": matches!(out, Output::Started), "remaining": told_remaining }),
         );
     }
     Ok(())
@@ -6267,8 +6269,9 @@ fn gone_verb(ctx: &Ctx, parent: &Thread, helper: &Thread, notice: CancelNotice, 
 /// ([`helper_ended`]); one whose last turn was told already is let go,
 /// untold ([`helper_cancelled`]). Nothing for one archived, one never ran,
 /// or one no parent waits on. One whose last turn was cut short is told of
-/// too: with what was left to run it gone, nothing may carry it on (but see
-/// [`let_go_of_its_waits`]).
+/// too: what was left to run it is gone, and nothing here says whether the
+/// hub still means to carry it on, so a parent is told early rather than
+/// never (but see [`let_go_of_its_waits`]).
 pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     let Some(child) = ctx.get::<Thread>(child.as_str())? else {
         return Ok(());
@@ -6302,12 +6305,57 @@ pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
 
 /// [`check_settled_helper`] for a thread let go of its own last wait with
 /// nothing told: one cut short for now goes on, or is given up as failed,
-/// and is told then ([`turn_abandoned`]).
+/// and is told then ([`turn_abandoned`]). One nothing carries on
+/// ([`still_to_carry_on`]) is told of now.
 fn let_go_of_its_waits(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
-    if ctx.get::<Thread>(thread.as_str())?.and_then(|row| row.last_turn).is_some_and(|last| last.how == HowEnded::Interrupted) {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
+        return Ok(());
+    };
+    if still_to_carry_on(ctx, &row)? {
         return Ok(());
     }
     check_settled_helper(ctx, thread)
+}
+
+/// Whether a thread's last turn was cut short for now, the hub to carry it
+/// on once its sandbox or machine is back: not one stopped for good
+/// ([`stopped_for_good`]), nor one whose claims were over since, which the
+/// hub takes up no more ([`claims_over_since`]).
+fn still_to_carry_on(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let Some(last) = thread.last_turn.as_ref().filter(|last| last.how == HowEnded::Interrupted) else {
+        return Ok(false);
+    };
+    Ok(!stopped_for_good(ctx, thread, &last.turn)? && !claims_over_since(ctx, &thread.id, last.at)?)
+}
+
+/// Whether `thread`, whose last turn `last` was cut short, was stopped
+/// rather than parked: that turn was asked to stop as it ran, or the turn
+/// after it was stopped before it started ([`STOPPED_BEFORE_START`]; that
+/// one is never the row's last turn). A stop of an earlier turn says
+/// nothing of `last`.
+fn stopped_for_good(ctx: &Ctx, thread: &Thread, last: &TurnId) -> R<bool> {
+    if newest_detail(ctx, thread, EventKind::ThreadInterruptAsked)?.is_some_and(|detail| detail["turn"] == last.as_str()) {
+        return Ok(true);
+    }
+    Ok(newest_detail(ctx, thread, EventKind::TurnEnded)?.is_some_and(|detail| detail["reason"] == STOPPED_BEFORE_START))
+}
+
+/// Whether `thread` holds no open claim, and its last one ended at or after
+/// `at`: work settled while its turn waited to go on, which the hub then
+/// never carries on. A claim over before `at` says nothing: that turn ran on
+/// without it.
+fn claims_over_since(ctx: &Ctx, thread: &ThreadId, at: Millis) -> R<bool> {
+    if ctx::count(ctx.conn, RowKind::Item, "claim_thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])? > 0 {
+        return Ok(false);
+    }
+    let mut ended = ctx.conn.prepare_cached(crate::store::CLAIMS_ENDED_SINCE)?;
+    let mut rows = ended.query([at])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, Option<String>>(0)?.as_deref() == Some(thread.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The threads that wait on a helper, through the index on how many each
@@ -6660,6 +6708,12 @@ impl HelperReport {
                 });
             format!(
                 "Your {who} \u{201c}{title}\u{201d} ({id}) failed{waiting}{reason}{still}. Check its thread and decide how to proceed.{}{}",
+                self.open_asks_line(),
+                self.settled()
+            )
+        } else if self.how == HowEnded::Interrupted {
+            format!(
+                "Your {who} \u{201c}{title}\u{201d} ({id}) was stopped{waiting}{still}. Its work may be incomplete: check its thread and decide how to proceed.{}{}",
                 self.open_asks_line(),
                 self.settled()
             )
@@ -7679,6 +7733,22 @@ fn newest_of_turn(ctx: &Ctx, row: &Thread, turn: &TurnId, kind: EventKind) -> R<
         .conn
         .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? AND json_extract(detail, '$.turn') = ? ORDER BY seq DESC LIMIT 1")?
         .query_row(rusqlite::params![RowKind::Thread.as_str(), row.id.as_str(), kind.as_str(), turn.as_str()], |r| r.get(0))
+        .optional()?;
+    Ok(detail.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()))
+}
+
+/// The detail of a thread's newest `kind` event: among those this command
+/// made so far, else in the history. None when neither has one.
+fn newest_detail(ctx: &Ctx, row: &Thread, kind: EventKind) -> R<Option<serde_json::Value>> {
+    use rusqlite::OptionalExtension;
+    let at = ctx::row_ref(row);
+    if let Some(event) = ctx.events.iter().rev().find(|e| e.kind == kind && e.row == at) {
+        return Ok(Some(event.detail.clone()));
+    }
+    let detail: Option<String> = ctx
+        .conn
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")?
+        .query_row(rusqlite::params![RowKind::Thread.as_str(), row.id.as_str(), kind.as_str()], |r| r.get(0))
         .optional()?;
     Ok(detail.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()))
 }
@@ -8718,13 +8788,15 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
     // the thread again never tells it twice.
     remember_told(&mut parent, helper);
     ctx.put(&mut parent)?;
-    // How many it still waits on: all, as the record keeps them; and those
-    // it may be told of ([`ParentSight::count_reachable`]), read as told.
+    // How many it still waits on: all, as the record keeps them, for what
+    // the join does next alone; and those it may be told of
+    // ([`ParentSight::count_reachable`]), for every event and line.
     let remaining = parent.waits_on_helpers.len();
+    let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
     ctx.emit(
         EventKind::ThreadHelperEnded,
         ctx::row_ref(helper),
-        json!({ "parent": parent.id, "how": how, "remaining": remaining }),
+        json!({ "parent": parent.id, "how": how, "remaining": told_remaining }),
     );
     if parent.state == ThreadState::Archived {
         return Ok(());
@@ -8744,7 +8816,6 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
         if all_in && awaited {
             let (reports, word) = take_pending_joined(ctx, &mut parent, &mut sight, &helper.id, up.as_ref(), false)?;
             if !reports.is_empty() {
-                let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
                 for report in reports {
                     hub::queue_helper_told_directed(ctx, &parent.id, &report.line(told_remaining, None), word.clone())?;
                 }
@@ -8771,7 +8842,6 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
         if !sight.reaches(ctx, &helper.id)? {
             return Ok(());
         }
-        let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
         let report = HelperReport::of(ctx, helper)?.unwaited(unwaited);
         if parent.state == ThreadState::Running {
             hub::queue_helper_told_directed(ctx, &parent.id, &report.line(told_remaining, None), up.clone())?;
@@ -8781,7 +8851,7 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
             ctx.emit(
                 EventKind::ThreadResumeQueued,
                 ctx::row_ref(&parent),
-                json!({ "from": helper.id, "started": matches!(out, Output::Started), "how": how, "remaining": remaining, "blocked": true }),
+                json!({ "from": helper.id, "started": matches!(out, Output::Started), "how": how, "remaining": told_remaining, "blocked": true }),
             );
         }
         return Ok(());
@@ -8794,7 +8864,6 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
                 reports.push(HelperReport::of(ctx, helper)?.unwaited(unwaited));
             }
             if !reports.is_empty() {
-                let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
                 for report in &reports {
                     hub::queue_helper_told_directed(ctx, &parent.id, &report.line(told_remaining, None), word.clone())?;
                 }
@@ -8824,15 +8893,15 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
         }
         return Ok(());
     };
-    let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
     let Some(out) = resume_parent(ctx, &parent, &reports, told_remaining, word)? else {
         return Ok(());
     };
-    ctx.emit(
-        EventKind::ThreadResumeQueued,
-        ctx::row_ref(&parent),
-        json!({ "from": from, "started": matches!(out, Output::Started), "how": how, "remaining": remaining }),
-    );
+    let mut detail = json!({ "from": from, "started": matches!(out, Output::Started), "remaining": told_remaining });
+    // How one it may not be told of ended is not its to read either.
+    if named {
+        detail["how"] = json!(how);
+    }
+    ctx.emit(EventKind::ThreadResumeQueued, ctx::row_ref(&parent), detail);
     Ok(())
 }
 
@@ -8845,18 +8914,20 @@ fn still_joined(ctx: &mut Ctx, parent: &mut Thread, child: &Thread, up: Option<D
     }
     // One behind a wall the parent is outside ([`ParentSight`]) is never
     // named to it, and its block is never kept as told.
-    if !ParentSight::new(&parent.id).reaches(ctx, &child.id)? {
+    let mut sight = ParentSight::new(&parent.id);
+    if !sight.reaches(ctx, &child.id)? {
         return Ok(());
     }
     let Some(block) = untold_block(parent, blocks_of(ctx, child, false)?) else {
         return Ok(());
     };
     ctx.put(parent)?;
+    let remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
     let started = wake_with(ctx, parent, &[blocked_line(child, &block.why)], up)?;
     ctx.emit(
         EventKind::ThreadResumeQueued,
         ctx::row_ref(parent),
-        json!({ "from": child.id, "blocked": true, "started": matches!(started, Some(Output::Started)), "remaining": parent.waits_on_helpers.len() }),
+        json!({ "from": child.id, "blocked": true, "started": matches!(started, Some(Output::Started)), "remaining": remaining }),
     );
     Ok(())
 }
@@ -9009,7 +9080,7 @@ fn helper_wait_timed_out(ctx: &mut Ctx, thread: &ThreadId) -> R<Output> {
     ctx.emit(
         EventKind::ThreadResumeQueued,
         ctx::row_ref(&parent),
-        json!({ "timed_out": true, "remaining": parent.waits_on_helpers.len(), "started": matches!(started, Some(Output::Started)) }),
+        json!({ "timed_out": true, "remaining": visible_remaining, "started": matches!(started, Some(Output::Started)) }),
     );
     Ok(Output::Done)
 }
@@ -11512,6 +11583,10 @@ pub fn stop_keeps(message: &QueuedMessage) -> bool {
     !put_back && matches!(message.by, Actor::Hub) && !is_hub_task_prompt(&message.id)
 }
 
+/// Why a turn stopped before it began ended, in its `TurnEnded`: read back
+/// to tell a thread stopped for good from one parked ([`stopped_for_good`]).
+const STOPPED_BEFORE_START: &str = "interrupted before it started";
+
 /// A turn that runs is stopped by the hub, with everything it started,
 /// and its end comes as `hub.turn_ended`. A turn only wanted, or waiting
 /// for room, is dropped here: nothing of it ran.
@@ -11615,7 +11690,7 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     }
     ctx.put(&mut row)?;
     // A routine's turn that never started still ended as that run's.
-    let mut detail = json!({ "turn": turn, "how": HowEnded::Interrupted, "reason": "interrupted before it started" });
+    let mut detail = json!({ "turn": turn, "how": HowEnded::Interrupted, "reason": STOPPED_BEFORE_START });
     if let Some(notice) = &kept_notice {
         detail["kept_notice"] = json!(notice);
     }
