@@ -309,7 +309,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only", "--low-bandwidth-only", "--overview-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--setup-guide-only", "--past-sessions-only", "--mobile-ota-only", "--low-bandwidth-only", "--overview-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -3799,7 +3799,7 @@ async function newProjectViews(app, vp, findings, shot) {
   return n;
 }
 
-// The setup guide (src/onboarding) over Home: its welcome, the tour's five ideas on their sample workspace, and each
+// The setup guide as it was before the rebuilt one (src/onboarding; that one is setupGuideWalk's), over Home: its welcome, the tour's five ideas on their sample workspace, and each
 // setup step on the workspace's own rows, every one audited as it rests. A screen that does not open is a finding.
 const ONBOARDING_SCREENS = [
   ["welcome", 0, "Welcome"],
@@ -5033,6 +5033,106 @@ async function permissionsWalk(findings) {
 }
 
 /**
+ * The rebuilt setup guide (src/onboarding/flow) on a hub with nothing in it that offers it, each screen in the states a
+ * person meets: Welcome, at rest and with something typed; connecting to another device's Pill, and a link it can't
+ * read; the assistant's name; the harnesses, at rest, with More open, one open on its sign-in and one signed in; the
+ * phone, before pill.link is on, and with the other ways open and a code up; the agent's prompt; and Ready, with nothing
+ * connected and with a harness. With a mouse at 1440, and with a finger at an iPad's 834 and a phone's 390. Memory and
+ * Permissions, steps of some guides only, are pastSessionsWalk's and permissionsWalk's. Its views are never named as
+ * onboardingViews names the older guide's: the baselines key what they let by on the name.
+ */
+async function setupGuideWalk(findings) {
+  const J = JSON.stringify;
+  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "onboarding_flow,onboarding_join" }, () => openApp({ hover: true, bare: true })), 10_000);
+  TOUCHED = false;
+  let n = 0;
+  const NAME = "Rebuilt setup guide";
+  const row = (id) => `document.querySelector('.ofl .onb-hr[data-harness="${id}"]')`;
+  const click = (el) => app.run(`(${el}.click(), true)`);
+  const type = (sel, words) => app.run(`(() => { const i = document.querySelector(${J(sel)}); i.value = ${J(words)}; i.dispatchEvent(new InputEvent("input", { bubbles: true })); return true; })()`);
+  try {
+    await stillCapsules(app);
+    for (const a of hubRows(app.hub, "account")) hubCmd(app.hub, "account.remove", { account: a.name });
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "10h-guide-");
+      for (const [w, h] of [[1440, 900], [834, 1194], [390, 844]]) {
+        await setViewport(app, w, h);
+        const vp = vpOf(w, h);
+        // `ready`: what the state draws once it is up. `el`: what it alone has, on its own screen (`step`).
+        const view = async (name, step, ready, slug, el) => {
+          const shot = shotsDir && `10h-guide-${w}-${slug}`;
+          if (!(await app.until(ready, 15_000).then(() => true, () => false))) return void missingView(findings, `${NAME}, ${name} [${vp} ${MODE}]`, `never drew: ${await app.run("location.hash")}`, shot);
+          await sleep(500);
+          n++;
+          await auditView(app, `${NAME}, ${name}`, vp, findings, shot, { hash: step === "welcome" ? /^#\/onboarding$/ : new RegExp(`^#/onboarding/${step}$`), el: `.ofl-main[data-step=${step}] ${el}` });
+        };
+        const open = (step) => app.run(`(window.__pill.onboarding.open(${J(step)}), true)`);
+        shipped(app.hub);
+        // By the name only this computer has: connecting to another device's Pill is offered nowhere else (hubIsThisComputer).
+        await app.send("Page.navigate", { url: "about:blank" });
+        await app.send("Page.navigate", { url: `http://localhost:${app.port}/?mode=${mode}` });
+        await app.until(`typeof __pill !== 'undefined' && __pill.whole !== false && !!__pill.onboarding && document.documentElement.dataset.mode === ${J(mode)} && __pill.the().status.caughtUp`, 30_000);
+        await app.run("(localStorage.removeItem('pill.onboarding'), window.__pill.onboarding.reset(), true)");
+
+        await open("welcome");
+        await view("Welcome", "welcome", "!!document.querySelector('.ofl-cp input') && !!document.querySelector('.ofl-have')", "welcome", ".ofl-have");
+        await type(".ofl-cp input", "Prices include tax");
+        await view("Welcome, something typed", "welcome", "!!document.querySelector('.ofl-cp button:not([aria-disabled])')", "welcome-typed", ".ofl-cp button:not([aria-disabled])");
+        await open("join");
+        await view("Connect to another device", "join", "!!document.querySelector('.ofl-link input')", "join", ".ofl-link input");
+        await type(".ofl-link input", "not a pairing link");
+        await click("document.querySelector('.ofl-acts .pri')");
+        await view("Connect to another device, a link it can't read", "join", "!!document.querySelector('#ofl-join-s')?.textContent.trim()", "join-fault", "#ofl-join-s");
+        await open("assistant");
+        await view("Assistant", "assistant", "!!document.querySelector('#onb-name') && document.querySelectorAll('.ofl-ideas .onb-chip').length > 0", "assistant", "#onb-name");
+
+        await open("harnesses");
+        await view("Harnesses", "harnesses", `!!${row("claude-code")} && !!${row("codex")}`, "harnesses", ".onb-hr");
+        await click("document.querySelector('.ofl-more .onb-lk')");
+        await view("Harnesses, More open", "harnesses", `!!${row("pi")}?.getClientRects().length`, "harnesses-more", '.ofl-more .onb-hr[data-harness="pi"]');
+        hubCmd(app.hub, "harness.add", { name: "claude-code", version: "latest" });
+        await open("welcome");
+        await open("harnesses");
+        await app.until(`!!${row("claude-code")}?.querySelector('.onb-hb')`, 15_000).catch(() => {});
+        await app.run(`(() => { const r = ${row("claude-code")}; if (r && !r.classList.contains("open")) r.querySelector(".onb-hb")?.click(); return true; })()`);
+        await view("Harnesses, one to sign in to", "harnesses", `!!${row("claude-code")}?.querySelector('.acx-go')`, "harnesses-sign-in", ".onb-hr.open .acx-go");
+
+        await open("devices");
+        await view("Phone", "devices", "!!document.querySelector('.ofl-acts .onb-btn.pri')", "phone", ".ofl-acts .onb-btn.pri");
+        await click("document.querySelector('.ofl-more .onb-lk')");
+        const local = "[...document.querySelectorAll('.ofl-more [data-slot=segmented-control-item]')].find((b) => /^Local/.test(b.textContent.trim()))";
+        await app.until(`!!${local}`, 10_000);
+        // On this network alone: a code with nothing outside this machine asked for.
+        await click(local);
+        await view("Phone, a code up", "devices", "!!document.querySelector('.ofl-pair .pqr svg')", "phone-code", ".ofl-pair .pqr svg");
+        await open("agent");
+        await view("Agent", "agent", "!!document.querySelector('.ofl-prompt pre')?.textContent.trim() && document.querySelectorAll('.ofl-ck li').length > 0", "agent", ".ofl-prompt pre");
+        await open("ready");
+        await view("Ready, nothing connected", "ready", "!!document.querySelector('.ofl-kv dd.none') && !document.querySelector('.ofl-acts .onb-btn.q')", "ready-none", ".ofl-kv dd.none");
+
+        // One signed in (its account stood in, account-layer.mjs): its row, and what Ready says with it. Stood in with the
+        // guide closed: what reads the accounts is told of it only when it starts after the layer is in.
+        hubCmd(app.hub, "harness.add", { name: "opencode", version: "latest" });
+        await app.run("(window.__pill.onboarding.close(), true)");
+        await app.until("!document.querySelector('.ofl')", 10_000);
+        await app.run(ACCOUNT_LAYER);
+        await app.run(`(window.__shot.auth.opencode = { mode: "account" }, window.__shot.account("opencode", ${J(signedOpenCode(true))}), window.__shot.tell())`);
+        await open("ready");
+        await view("Ready", "ready", "!!document.querySelector('.ofl-acts .onb-btn.q')", "ready", ".ofl-acts .onb-btn.q");
+        await open("harnesses");
+        await view("Harnesses, one signed in", "harnesses", `!!${row("opencode")}?.getClientRects().length && !!document.querySelector('.ofl-acts .onb-btn.pri:not([aria-disabled])')`, "harnesses-signed-in", '.onb-hr[data-harness="opencode"]');
+      }
+    }
+  } catch (e) {
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
+  } finally {
+    await app.close();
+  }
+  return n;
+}
+
+/**
  * Low-bandwidth mode (src/lowBandwidth.ts) on a line said slow: Connections (connectionsPage), a reply whose pictures are
  * held beside one that could not be read, Health open with its row, where the foot says Low bandwidth or, on a phone, in
  * More's sheet, an ask whose gallery and two compared are held (their tiles stacked where a cell is narrow; a phone shows
@@ -5352,6 +5452,11 @@ async function main() {
     const findings = [];
     return report(findings, await permissionsWalk(findings), { partial: true });
   }
+  // --setup-guide-only: the rebuilt setup guide's own screens alone (setupGuideWalk).
+  if (args.includes("--setup-guide-only")) {
+    const findings = [];
+    return report(findings, await setupGuideWalk(findings), { partial: true });
+  }
   // --low-bandwidth-only: low-bandwidth mode alone (lowBandwidthWalk).
   if (args.includes("--low-bandwidth-only")) {
     const findings = [];
@@ -5373,7 +5478,7 @@ async function main() {
     return report(findings, await terminalWalk(findings), { partial: true });
   }
   // Its hub is told to leave out the rebuilt setup guide and Capacity: the guide walked here (onboardingViews) and Cloud
-  // sandboxes' Jobs section (placesSandboxJobs) are the ones from before them (sandbox-capacity-live.test.mjs holds what Capacity does; nothing walks its layout here yet).
+  // sandboxes' Jobs section (placesSandboxJobs) are the ones from before them (setupGuideWalk walks the rebuilt guide, on a demo of its own; sandbox-capacity-live.test.mjs holds what Capacity does; nothing walks its layout here yet).
   const told = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
   const walked = { ...told, PILL_HUB_FEATURES: [told.PILL_HUB_FEATURES, "-onboarding_flow,-sandbox_capacity_limits"].filter(Boolean).join(",") };
   const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await withHubEnv(walked, () => openApp({ hover: true })), 10_000);
@@ -6212,6 +6317,8 @@ async function main() {
   // The Terminal, on a demo of its own whose hub offers it.
   if (!externalUrl) checked += await terminalWalk(findings);
   if (!externalUrl) checked += await permissionsWalk(findings);
+  // The rebuilt setup guide, on a demo of its own whose hub offers it and has nothing in it.
+  if (!externalUrl) checked += await setupGuideWalk(findings);
   if (!externalUrl) checked += await lowBandwidthWalk(findings);
   if (!externalUrl) checked += await pastSessionsWalk(findings);
   report(findings, checked);
