@@ -53,7 +53,11 @@ mod logins;
 /// after it (`_Password:_ $(!![!!:OK:[!!`), one that ends as a label does
 /// (`;NUfg%A<}7g2_pW:`), and one beside a user name that starts as a label
 /// (`K3-Pat%Qu_;…`).
-pub(crate) const RULES_VERSION: u32 = 5;
+/// Version 6: a password that holds a closing tag and a `<` after it
+/// (`…</p><a!a0`), or a label's word in more marks than a label has
+/// (`((((((((((user:`, `-#&+|/<>*-OK====`); and the next label kept where
+/// digits are in it (`…,DB2Password: …`) or code sets a field by it.
+pub(crate) const RULES_VERSION: u32 = 6;
 
 /// What the rules are now, for whoever keeps redacted text and redacts it
 /// again once they change: [`RULES_VERSION`] and [`fingerprint`]. Memory's
@@ -860,7 +864,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (5, "1754554ad195282de5dea86bd7c33973d9c0438b7897e586809c37f2626f55b7");
+        const MADE_AT: (u32, &str) = (6, "149ebc6ffa12b55a9618412cdb7ce89241025beebe97847b54221910454adafc");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1285,6 +1289,13 @@ mod tests {
             ("E!::'2(oKJ(nOne=", "="),
             ("'!m-#Z\"P4`qi_Pw=", "="),
             ("$(w(.}4{'None=", "="),
+            ("$(w(.}444('None=", "="),
+            ("-#&+|/<>*-OK====", "===="),
+            ("(((((((((((user:", ":"),
+            (";;;;;;;;;;;;user:", ":"),
+            ("!!0!aA0</p><a!a0", ""),
+            ("!!0!aA0</b><x7", ""),
+            ("!!0!aA0</td></a!a0", ""),
         ] {
             for (before, after) in [("_Password:_ ", " ok"), ("**_Password:_** ", " ok"), ("<b>Password:</b> ", " ok"), ("root password: ", ""), ("host: 192.0.2.10\nuser: root\npass: ", "\nrack 4")] {
                 let out = secrets(&format!("{before}{password}{after}")).into_owned();
@@ -1321,8 +1332,27 @@ mod tests {
         ] {
             assert_eq!(secrets(text), text.replace(password, VALUE), "{text}");
         }
-        for label in ["dbPassword", "DbPassword", "DBPassword", "Db2Password", "RootPassword", "ApiKey"] {
+        // The mark that starts it reads as emphasis.
+        assert_eq!(secrets("_Password:_ *#&+|-~OK:___))) ok"), format!("_Password:_ *{VALUE}))) ok"));
+        for label in ["dbPassword", "DbPassword", "DBPassword", "Db2Password", "DB2Password", "EC2Password", "OAUTH2_Token", "DB12Password", "RootPassword", "ApiKey"] {
             assert_eq!(secrets(&format!("Password: Kestrel77!;{label}: Heron88!")), format!("Password: {VALUE};{label}: {VALUE}"));
+        }
+    }
+
+    /// What no label is written like, digits after its capitals or not.
+    #[test]
+    fn a_word_of_random_letters_is_no_label() {
+        for word in ["K3-DB2PaT", "K3-DB2_KeY", "K3-AAa2Pw_KeY", "K3dX2Y_PaT"] {
+            assert_eq!(secrets(&format!("login: root / {word}=9x,host: 192.0.2.10")), format!("login: root / {VALUE},host: 192.0.2.10"), "{word}");
+        }
+    }
+
+    /// A field that code sets is a label, and what it is set to goes.
+    #[test]
+    fn a_field_set_in_code_keeps_its_name() {
+        assert_eq!(secrets("Field::Password => patched.password = item.password.clone(),"), format!("Field::Password => {VALUE}.password = {VALUE},"));
+        for (text, kept) in [("Password: Kes77!.user = x", format!("Password: {VALUE} = x")), ("Password: kestrel.user=x", format!("Password: {VALUE}"))] {
+            assert_eq!(secrets(text), kept, "{text}");
         }
     }
 
@@ -2328,7 +2358,9 @@ mod tests {
     #[test]
     fn a_password_before_a_closing_tag_goes_whole() {
         for tag in CLOSING_TAGS {
-            assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag} - set up a VM")), format!("user: root@pam - pass: {VALUE}{tag} - set up a VM"));
+            for after in [" - set up a VM", "</td></tr>", "<br/>", "<td>web01</td>", "<a href='x'>", "<h2 id='x'>", "<my-row>", "<!-- x -->", "."] {
+                assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag}{after}")), format!("user: root@pam - pass: {VALUE}{tag}{after}"));
+            }
         }
     }
 

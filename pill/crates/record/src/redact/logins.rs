@@ -60,6 +60,9 @@ const JOINED_MOST: usize = 64;
 const CALL_MOST: usize = 80;
 /// How many lines before an account its host may be on.
 const HOST_LINES: usize = 3;
+/// The most marks around the next label where a value was to be: with more
+/// (`-#&+|/<>*-OK====`) it is a password.
+const AROUND_MOST: usize = 8;
 
 /// Accounts a password is written beside with no label.
 const ACCOUNTS: &[&str] = &["root", "admin", "administrator", "ubuntu", "postgres", "sa", "pi"];
@@ -929,7 +932,8 @@ impl<'a> Scan<'a> {
     /// `is` after it: `password:`, `<b>pass:</b>`, `**[User]**:`,
     /// `Login/password =`. Only what a label is wrapped in and joined by may
     /// be around it, and nothing but what closes it after its mark: with any
-    /// other, its word is a password's own (`$(!![!!:OK:[!!`, `&%^no:`). A
+    /// other, or more of them than a label has ([`AROUND_MOST`], `*#&+|-~OK:`), its
+    /// word is a password's own (`$(!![!!:OK:[!!`, `&%^no:`, `((((((((((user:`). A
     /// name in code is as a label: an object's ([`opens_object`]), and one a
     /// format gives (`{secret:?}`); and so it is after the mark of a list
     /// (`***,user:`, the mask read as emphasis).
@@ -942,7 +946,12 @@ impl<'a> Scan<'a> {
         let from = self.past_tags(value);
         let from = from + opens_object(&self.text[from..]).unwrap_or_else(|| usize::from(self.text[from..].starts_with([',', ';'])));
         let around = self.text[from..end].chars().all(|c| !c.is_ascii_punctuation() || "*_~`[(<>/&+|-#\"'".contains(c));
-        if !around {
+        // A `_` or `-` is the word's, or a blank's to fill in (`________user:`).
+        let marks = self.text[from..value.to].chars().filter(|&c| c.is_ascii_punctuation() && !super::name_char(c)).count();
+        // One kind of mark joins it to what is before (`/user:`, `||user:`).
+        let before = self.text[from..end].split(|c: char| c.is_ascii_alphanumeric()).next().unwrap_or_default();
+        let joins = ['/', '&', '+', '|', '#'].into_iter().filter(|&c| before.contains(c)).count();
+        if !around || marks > AROUND_MOST || joins > 1 {
             return false;
         }
         let bracket = self.text[value.from..end].rfind(['[', '(']).and_then(|n| self.bracket(value.from + n + 1));
@@ -958,14 +967,24 @@ impl<'a> Scan<'a> {
     /// letters, one no name is written like (`;NUfg%A<}7g2_pW:`), or one after
     /// marks alone (`^&%$user:`), but for a mask (`***,user:`), or in a
     /// placeholder that closes nowhere before it (`${A-;user:`), or after a
-    /// mark that joins or opens none (`4{'None=`, `x7!user:`).
+    /// mark that joins or opens none (`4{'None=`, `x7!user:`), or in a bracket
+    /// and no name of a login's (`4('None=`). A field that code sets is a label
+    /// (`Password => patched.password = …`).
     fn runs_into(&self, value: &Value, cut: &Value) -> bool {
         let Some((from, to)) = self.last_word(value).filter(|&(from, to)| from >= value.from && to - from > 3) else { return false };
         let before = self.text[value.from..from].trim_end_matches([',', ';', '/', '|']);
-        let masked = before.len() != 1 && before.chars().next().is_none_or(|first| before.chars().all(|c| c == first));
+        let mask = |c: char| matches!(c, '*' | '.' | '#' | '-' | '_' | '?') || !c.is_ascii();
+        let masked = match before.chars().next() {
+            Some(first) => before.len() > 1 && mask(first) && before.chars().all(|c| c == first),
+            // Right after the label's mark, or what sets two fields apart.
+            None => from - value.from <= 3,
+        };
         let open = before.starts_with("${") && !before.contains('}');
         let joined = self.text[value.from..from].trim_end_matches(['"', '\'', '`', '\\']);
-        let joined = joined.is_empty() || joined.ends_with([',', ';', '/', '|', '&', '+', '>', '(', '[', '*', '~']) || joined.ends_with(|c: char| !c.is_ascii());
+        let name = self.lower[from..to].trim_matches(['_', '-']);
+        let names = USERS.contains(&name) || matches!(name, "host" | "hostname") || names_secret(name).is_some() || names_password(name).is_some();
+        let field = joined.ends_with('.') && joined.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'_' | b'.')) && self.text[to..].starts_with(" = ");
+        let joined = joined.is_empty() || joined.ends_with([',', ';', '/', '|', '&', '+', '>', '*', '~']) || (names && joined.ends_with(['(', '['])) || field || joined.ends_with(|c: char| !c.is_ascii());
         written(&self.text[from..to]) && joined && !open && (masked || self.of(cut).contains(char::is_alphanumeric))
     }
 
@@ -1445,9 +1464,22 @@ pub(super) fn closes_label(value: &str) -> bool {
 }
 
 /// Whether `text`, the end of a word, starts with an HTML tag that closes
-/// what is before it, and only tags follow.
+/// what is before it, and another tag follows, marks alone or nothing.
 fn closes_tag(text: &str) -> bool {
-    END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| rest.is_empty() || rest.starts_with('<') || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
+    END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| starts_tag(rest) || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
+}
+
+/// Whether `text` starts with an HTML tag of any name or a comment: `<td>`,
+/// `</tr>`, `<br/>`, `<!--`, and `<a` or `<h2` where the word ends before its
+/// attributes. Never with a `<` and letters alone (`<a!a0`, `<x7`): those may
+/// be a password's.
+fn starts_tag(text: &str) -> bool {
+    let Some(inside) = text.strip_prefix('<') else { return false };
+    let inside = inside.strip_prefix('/').unwrap_or(inside);
+    let name = &inside[..inside.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(inside.len())];
+    let rest = &inside[name.len()..];
+    let plain = name.bytes().all(|b| b.is_ascii_alphabetic()) || matches!(name.as_bytes(), [b'h' | b'H', b'1'..=b'6']);
+    text.starts_with("<!--") || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && (rest.starts_with('>') || rest.starts_with("/>") || (rest.is_empty() && plain)))
 }
 
 /// A run without the closing HTML tags at its end, and the marks after them
@@ -1483,11 +1515,14 @@ fn written(word: &str) -> bool {
 }
 
 /// Whether a word is in camel case: two letters or more, then three or more
-/// from each capital on. Its first may be all capitals (`APIKey`).
+/// from each capital on. Its first may be all capitals (`APIKey`), digits
+/// after them (`DB2Password`).
 fn camel(part: &str) -> bool {
     let capitals = part.bytes().take_while(u8::is_ascii_uppercase).count();
-    // The last of them starts the word after.
-    let first = if capitals > 1 { capitals - 1 } else { part.bytes().skip(1).take_while(|b| !b.is_ascii_uppercase()).count() + 1 };
+    let digits = part.bytes().skip(capitals).take_while(u8::is_ascii_digit).count();
+    let numbered = digits > 0 && part.as_bytes().get(capitals + digits).is_some_and(u8::is_ascii_uppercase);
+    // With no digits after them, the last of them starts the word after.
+    let first = if capitals > 1 && numbered { capitals + digits } else if capitals > 1 { capitals - 1 } else { part.bytes().skip(1).take_while(|b| !b.is_ascii_uppercase()).count() + 1 };
     let Some(rest) = part.get(first..) else { return false };
     first >= 2 && rest.split(|c: char| c.is_ascii_uppercase()).skip(1).all(|word| word.len() >= 2)
 }
