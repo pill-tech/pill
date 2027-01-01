@@ -74,6 +74,10 @@ test("who wrote in a group is told apart as the hub tells them: their name here,
   assert.equal(said("+15550188", "Samira").display_name, "Samira", "what the line called them on this message");
   assert.equal(said("+15550188").display_name, "Sam", "else the name last seen");
   assert.equal(said("+15550199").display_name, "+15550199", "else their handle");
+  // One let in with no name of their own is kept under their address: what the line shows for them says more.
+  const nameless = contact("ctc_nameless", "+1 555-0188", "+15550188", "trusted", "phone");
+  const sayNameless = (provider) => G.resolveSender(g, [...contacts, nameless], line, LINE, phone("+15550188"), provider);
+  assert.deepEqual([sayNameless("Samira").display_name, sayNameless("Samira").source, sayNameless("Samira").contact_id], ["Samira", "provider", "ctc_nameless"]);
   // Another group, or the group itself, is never who wrote.
   const other = { ...contact("ctc_g2", "Other", "+15550199", "trusted", "group_id") };
   assert.equal(G.resolveSender(g, [...contacts, other], line, LINE, phone("+15550199")).display_name, "+15550199");

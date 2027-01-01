@@ -150,6 +150,9 @@ export interface GroupSender {
 const tierOf = (c: Bag): string => s((c.access as Bag | undefined)?.tier) || "read_only";
 const named = (v: unknown): string | null => s(v).trim() || null;
 
+/** A contact let in with no name of their own is kept under their address (`Contact::name_told`): no name of theirs. */
+const namedByAddress = (c: Bag): boolean => list(c.addresses).some((a) => !!s(a.address).trim() && sameHandle(s(c.name), s(a.address)));
+
 /**
  * Who wrote `from` on `channel` in `group`, by the first that names them (`resolve_group_sender`): the owner's own
  * name for them in the group, You (the owner contact's handle there, or the line's member address), a known 1:1
@@ -168,7 +171,7 @@ export function resolveSender(group: Bag | null | undefined, contacts: readonly 
     ? [named(member?.name)!, "member_name"]
     : isOwner
       ? [t("assistant.w.you"), "owner"]
-      : known && named(known.name)
+      : known && named(known.name) && !namedByAddress(known)
         ? [named(known.name)!, "contact"]
         : said
           ? [said, "provider"]

@@ -901,20 +901,21 @@ pub(crate) fn agent_jobs(store: &pill_record::SqliteStore, caller: &ThreadId, pr
         return Ok(Vec::new());
     }
     let sight = crate::reads::sight_among(store, &me, candidates.iter().map(|(_, _, row)| row.id.clone()))?;
-    Ok(candidates
+    let who = Actor::Thread { thread: caller.clone() };
+    candidates
         .into_iter()
         .filter(|(_, _, row)| sight.sees_thread(row))
-        .map(|(l, job, row)| crate::sandboxes::BoundJob {
+        .map(|(l, job, row)| Ok(crate::sandboxes::BoundJob {
             sandbox: l.sandbox,
             job: l.job,
             // Secrets in it (a URL's credentials) never told to a peer.
             job_name: Some(crate::sandboxes::job_name_from_command(&pill_proto::userinfo::redact(&job.command))).filter(|n| !n.is_empty()),
             thread: Some(row.id.to_string()),
-            thread_title: Some(row.title.trim().to_owned()).filter(|t| !t.is_empty()),
+            thread_title: Some(store.title_for(&who, &row)?.trim().to_owned()).filter(|t| !t.is_empty()),
             project: None,
             last_active_at: None,
-        })
-        .collect())
+        }))
+        .collect()
 }
 
 /// Of the threads a provider's items name (`named`), those a project's

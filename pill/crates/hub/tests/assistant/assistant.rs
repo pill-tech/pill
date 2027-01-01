@@ -1147,12 +1147,32 @@ mod sealed_lists {
         assert_eq!(named, [(&json!(nia), &json!("someone"))], "{people}");
         assert_eq!(theirs(&reached, &nia).unwrap()["name"], SHOWN, "itself, by the handle it reaches");
         let talk = hub.record.read(|store| store.all::<Thread>()).await.unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == rae)).expect("Rae's conversation").id;
-        let notes = read(Actor::Thread { thread: talk }, "assistant.note.list", json!({})).await.unwrap();
+        let notes = read(Actor::Thread { thread: talk.clone() }, "assistant.note.list", json!({})).await.unwrap();
         assert_eq!(notes["notes"][0]["with"], "a contact", "{notes}");
         for (what, told) in [("routines", &routines), ("contacts", &reached), ("notes", &notes)] {
             assert!(!told.to_string().contains(HIDDEN), "{what}: {told}");
         }
         assert!(!notes.to_string().contains(SHOWN), "to another contact, no handle at all: {notes}");
+
+        // Nor one let in with no name, kept under a handle of theirs: the
+        // sealed line's or the open one's, as it was spelled.
+        for name in [HIDDEN, SHOWN, "+1 (555) 01-95\u{202e}", "+1 (555) 0195"] {
+            let kept = ContactUpdate { contact: nia.clone(), name: Some(name.into()), addresses: None, place: None, projects: None, cards_public_links: None };
+            apply(&hub, &next(), me.clone(), Command::ContactUpdate(kept)).await;
+            let routines = read(assistant.clone(), "assistant.routines.list", json!({ "owner": nia })).await.unwrap();
+            assert_eq!(routines["routines"][0]["owner"], "someone", "{name:?}: {routines}");
+            let reached = read(assistant.clone(), "assistant.contacts.list", json!({})).await.unwrap();
+            assert_eq!(theirs(&reached, &crew).unwrap()["member_wikis"][0]["name"], "someone", "{name:?}: {reached}");
+            assert_eq!(theirs(&reached, &nia).unwrap()["name"], SHOWN, "{name:?}: itself, by the handle it reaches");
+            let notes = read(Actor::Thread { thread: talk.clone() }, "assistant.note.list", json!({})).await.unwrap();
+            assert_eq!(notes["notes"][0]["with"], "a contact", "{name:?}: {notes}");
+            for (what, told) in [("routines", &routines), ("contacts", &reached), ("notes", &notes)] {
+                assert!(!told.to_string().contains(HIDDEN) && !told.to_string().contains("(555)"), "{what}, {name:?}: {told}");
+            }
+            assert!(!notes.to_string().contains(SHOWN), "{name:?}: {notes}");
+            let mine = read(me.clone(), "assistant.routines.list", json!({ "owner": nia })).await.unwrap();
+            assert_eq!(mine["routines"][0]["owner"], name, "the member's, as kept: {mine}");
+        }
     }
 }
 

@@ -942,7 +942,7 @@ fn hive_source(store: &SqliteStore, hit: &CuratedHit) -> Result<String, StoreErr
     let name = |id: &pill_proto::ContactId| -> Result<String, StoreError> {
         Ok(match store.find::<pill_proto::Contact>(id.as_str())? {
             Some(c) if c.tier() == Tier::Owner => "You".to_owned(),
-            Some(c) => c.name,
+            Some(c) => c.name_or_kind(),
             None => "a contact".to_owned(),
         })
     };
@@ -1443,7 +1443,7 @@ fn source_of(store: &SqliteStore, hit: &CuratedHit) -> Result<String, StoreError
     if let Some(thread) = &hit.thread {
         if let Some(found) = store.find::<Thread>(thread.as_str())? {
             if !found.title.trim().is_empty() {
-                return Ok(found.title);
+                return store.title_for(&Actor::Hub, &found);
             }
         }
     }

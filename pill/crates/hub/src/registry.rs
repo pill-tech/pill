@@ -359,7 +359,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                             if !store.recall_passes_named(&who, &of, &filter)? {
                                 return Err(pill_proto::Rejected::not_allowed("that thread is outside the contacts, context and projects asked for"));
                             }
-                            let source = store.attribution(&of)?;
+                            let source = store.attribution(&who, &of)?;
                             let tag = store.project_tag(&of)?;
                             Ok((since, store.work_history(&who, &of)?, source, tag))
                         }))
@@ -2259,7 +2259,7 @@ async fn recent_activity(
                     if !scope.passes(project.as_ref()) {
                         return Ok(None);
                     }
-                    let Some(source) = store.attribution(&thread)? else { return Ok(None) };
+                    let Some(source) = store.attribution(&who, &thread)? else { return Ok(None) };
                     let Some(history) = store.work_history(&who, &thread)? else { return Ok(None) };
                     let Some(newest) = history.history.last().cloned() else { return Ok(None) };
                     // Current until it was last confirmed: a thread confirmed
@@ -3147,7 +3147,7 @@ async fn transcript_hits(
                             if !scope.passes(project.as_ref()) {
                                 return Ok(None);
                             }
-                            let Some(source) = store.attribution(&thread)? else { return Ok(None) };
+                            let Some(source) = store.attribution(&who, &thread)? else { return Ok(None) };
                             Ok(Some(Gated { since, source, project, project_name }))
                         })();
                         gated.push((thread, gate.ok().flatten()));
@@ -3160,7 +3160,7 @@ async fn transcript_hits(
                                 Some(member) => member.name,
                                 None => "A member".to_owned(),
                             },
-                            Some(("contact", id)) => store.find::<pill_proto::Contact>(id)?.map(|c| c.name).unwrap_or_else(|| "A contact".to_owned()),
+                            Some(("contact", id)) => store.find::<pill_proto::Contact>(id)?.map(|c| c.name_for(&who)).unwrap_or_else(|| "A contact".to_owned()),
                             Some(("thread", _)) => "Another thread".to_owned(),
                             // What the hub or the record wrote.
                             None if speaker == "system" => "System".to_owned(),

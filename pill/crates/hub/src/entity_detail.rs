@@ -403,11 +403,15 @@ pub(crate) fn notice(store: &SqliteStore, sight: &Sight, row: &Notice, rest: &st
         Actor::Routine { .. } => Some("Routine".into()),
         Actor::Member { member } => Some(member_name(store, member, "Member")?),
         Actor::Page { .. } => Some("Member".into()),
-        Actor::Outside { name } => Some(clip(name, 60)).filter(|name| !name.is_empty()).or(Some("Outside".into())),
+        Actor::Outside { name } => Some(clip(&if sight.thread.is_some() { pill_proto::outside_name_told(name) } else { name.clone() }, 60)).filter(|name| !name.is_empty()).or(Some("Outside".into())),
+    };
+    let about = match about {
+        Some(thread) if sight.thread.is_some() => Some(store.title_for(&Actor::Hub, &thread)?),
+        other => other.map(|thread| thread.title),
     };
     let mut out = Map::new();
     out.insert("author".into(), json!(author));
-    out.insert("thread_title".into(), json!(about.map(|thread| clip(&pill_proto::plain_markdown::plain_title(&thread.title), 80)).filter(|title| !title.is_empty())));
+    out.insert("thread_title".into(), json!(about.map(|title| clip(&pill_proto::plain_markdown::plain_title(&title), 80)).filter(|title| !title.is_empty())));
     out.insert("summary".into(), json!(Some(clip(rest, SUMMARY_MOST)).filter(|s| !s.is_empty())));
     out.insert("created_at".into(), json!(row.at));
     if row.pinned_deliverables_count > 0 {

@@ -263,7 +263,7 @@ pub async fn search(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: V
     let next_cursor = more.then(|| found.last().map(|hit| format!("{}:{}", hit.at, hit.id))).flatten();
 
     // Who said each, as the member reads it.
-    let named = speakers_named(record, found.iter().map(|hit| (hit.speaker.clone(), hit.thread.clone()))).await?;
+    let named = speakers_named(record, actor, found.iter().map(|hit| (hit.speaker.clone(), hit.thread.clone()))).await?;
 
     // Each hit's cursor, kept beside it: a thread's page cut to the cap
     // reads on from the last it kept.
@@ -274,9 +274,10 @@ pub async fn search(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: V
             let thread = candidates.get(&hit.thread)?;
             keys.push(format!("{}:{}", hit.at, hit.id));
             let speaker = named.name(&hit.speaker, &hit.thread);
+            let hit_thread = hit.thread;
             Some(ThreadSearchHit {
-                thread_id: hit.thread,
-                title: thread.title.clone(),
+                thread_id: hit_thread.clone(),
+                title: named.title(&hit_thread, &thread.title),
                 project: thread.project.clone(),
                 project_name: thread.project_name.clone(),
                 kind: thread.kind,
@@ -303,9 +304,19 @@ pub async fn search(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: V
 struct Speakers {
     named: HashMap<String, String>,
     assistants: HashSet<ThreadId>,
+    /// How the contacts' conversations among them are titled to the caller
+    /// (`SqliteStore::contact_words`): none for the member.
+    words: HashMap<ThreadId, pill_proto::ContactWords>,
 }
 
 impl Speakers {
+    fn title(&self, thread: &ThreadId, title: &str) -> String {
+        match self.words.get(thread) {
+            Some(words) if !title.trim().is_empty() => words.title(title),
+            _ => title.to_owned(),
+        }
+    }
+
     fn name(&self, speaker: &str, thread: &ThreadId) -> String {
         match self.named.get(speaker).filter(|name| !name.is_empty()) {
             Some(name) => name.clone(),
@@ -315,8 +326,9 @@ impl Speakers {
     }
 }
 
-async fn speakers_named(record: &Record, entries: impl Iterator<Item = (String, ThreadId)>) -> Result<Speakers, String> {
+async fn speakers_named(record: &Record, actor: &Actor, entries: impl Iterator<Item = (String, ThreadId)>) -> Result<Speakers, String> {
     let (speakers, threads): (HashSet<String>, HashSet<ThreadId>) = entries.unzip();
+    let actor = actor.clone();
     record
         .read(move |store| {
             let mut named: HashMap<String, String> = HashMap::new();
@@ -327,18 +339,25 @@ async fn speakers_named(record: &Record, entries: impl Iterator<Item = (String, 
                         Some(member) => member.name,
                         None => "A member".to_owned(),
                     },
-                    Some(("contact", id)) => store.find::<Contact>(id)?.map(|c| c.name).unwrap_or_else(|| "A contact".to_owned()),
+                    Some(("contact", id)) => store.find::<Contact>(id)?.map(|c| c.name_for(&actor)).unwrap_or_else(|| "A contact".to_owned()),
                     Some(("thread", _)) => "Another thread".to_owned(),
                     None if speaker == "system" => "System".to_owned(),
                     _ => String::new(),
                 };
                 named.insert(speaker, name);
             }
+            let mut rows: Vec<Thread> = Vec::new();
+            if !matches!(actor, Actor::Member { .. }) {
+                for thread in &threads {
+                    rows.extend(store.find::<Thread>(thread.as_str())?);
+                }
+            }
+            let words = store.contact_words(&actor, &rows).map_err(|why| pill_record::StoreError::Refused(Box::new(why)))?;
             let assistants: HashSet<ThreadId> = threads
                 .into_iter()
-                .filter(|thread| store.attribution(thread).ok().flatten().is_some_and(|source| source.context == SessionContext::MessageAssistant))
+                .filter(|thread| store.attribution(&actor, thread).ok().flatten().is_some_and(|source| source.context == SessionContext::MessageAssistant))
                 .collect();
-            Ok(Speakers { named, assistants })
+            Ok(Speakers { named, assistants, words })
         })
         .await
         .map_err(|err| err.to_string())
@@ -825,7 +844,7 @@ pub async fn find(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Val
         let store = transcripts.clone();
         tokio::task::spawn_blocking(move || store.find(&query)).await.map_err(|err| err.to_string())??
     };
-    let named = speakers_named(record, page.hits.iter().map(|hit| (hit.speaker.clone(), searched[hit.scope].thread.clone()))).await?;
+    let named = speakers_named(record, actor, page.hits.iter().map(|hit| (hit.speaker.clone(), searched[hit.scope].thread.clone()))).await?;
     let next_cursor = page.next.map(|next| {
         let how = match (next.scan, next.unfound) {
             (true, _) => ":scan",
@@ -842,7 +861,7 @@ pub async fn find(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Val
             ThreadFindHit {
                 speaker: named.name(&hit.speaker, &one.thread),
                 thread_id: one.thread.clone(),
-                thread_title: one.title.clone(),
+                thread_title: named.title(&one.thread, &one.title),
                 relation: one.relation,
                 seq: hit.seq,
                 last_seq: hit.last_seq,

@@ -1356,7 +1356,7 @@ pub(crate) fn thread_set_target(ctx: &mut Ctx, a: &ThreadSetTarget) -> R<Output>
     // A contact's conversation runs only where their access says, a hard
     // pin: it is moved by changing where the contact runs, never here.
     if let Some(tag) = thread.assistant.as_ref().filter(|tag| tag.contact_tier != Tier::Owner) {
-        return not_allowed(format!("{}'s conversations run where {} is set to run: change it on their contact", tag.contact_name, tag.contact_name));
+        return not_allowed(format!("{}'s conversations run where {} is set to run: change it on their contact", tag.name_told(), tag.name_told()));
     }
     match ctx.actor.clone() {
         Actor::Member { .. } | Actor::Hub => {}
@@ -1544,7 +1544,7 @@ pub(crate) fn thread_set_vm_network(ctx: &mut Ctx, a: &ThreadSetVmNetwork) -> R<
     // A contact's conversation runs only as their access says: it is
     // changed on the contact, never here.
     if let Some(tag) = thread.assistant.as_ref().filter(|tag| tag.contact_tier != Tier::Owner) {
-        return not_allowed(format!("{}'s conversations are set on their contact, never one by one", tag.contact_name));
+        return not_allowed(format!("{}'s conversations are set on their contact, never one by one", tag.name_told()));
     }
     match ctx.actor.clone() {
         Actor::Member { .. } | Actor::Hub => {}

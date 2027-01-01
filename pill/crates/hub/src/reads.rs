@@ -2364,9 +2364,14 @@ async fn answer_thread_queued_list(record: &Record, sight: Box<Sight>, name: &st
         .read_fast(move |store| {
             let Some(mut row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             row.queued = row.queued.into_iter().map(queued_by_word).collect();
-            let row = serde_json::to_value(row).unwrap_or(Value::Null);
+            let thread_row = row;
+            let row = serde_json::to_value(&thread_row).unwrap_or(Value::Null);
             let about = match agent {
-                true => About::beside(store, std::slice::from_ref(&row))?,
+                true => {
+                    let mut about = About::beside(store, std::slice::from_ref(&row))?;
+                    about.load_contact_words(store, sight.thread.as_ref(), [&thread_row])?;
+                    about
+                }
                 false => About::read_for(store, AboutNeeds::default())?,
             };
             let seen = Seer::new(&sight, &about).see(RowCollection::Threads, row);
@@ -3670,16 +3675,16 @@ pub(crate) fn sent_source(store: &SqliteStore, row: &Thread) -> Result<(String, 
         };
         return Ok((source, Some(routine.clone())));
     }
-    Ok((thread_source(row), None))
+    Ok((thread_source(store, row)?, None))
 }
 
 /// What sent a message, by its thread alone: `thread "<title>", <id>`, or
 /// `thread <id>` for one with no title to tell.
-fn thread_source(row: &Thread) -> String {
-    match pill_proto::preview_of(&row.title) {
+fn thread_source(store: &SqliteStore, row: &Thread) -> Result<String, StoreError> {
+    Ok(match pill_proto::preview_of(&store.title_for(&Actor::Hub, row)?) {
         Some(title) => format!("thread \"{title}\", {}", row.id),
         None => format!("thread {}", row.id),
-    }
+    })
 }
 
 /// What sent a message found across threads ([`sent_across`]), as `sight`
@@ -3705,7 +3710,7 @@ pub(crate) fn sent_source_seen(store: &SqliteStore, sight: &Sight, one: &SentFou
         return Ok((one.source.clone(), Some(routine.clone())));
     }
     let source = match store.find::<Thread>(one.thread.as_str())? {
-        Some(row) => thread_source(&row),
+        Some(row) => thread_source(store, &row)?,
         None => format!("thread {}", one.thread),
     };
     Ok((source, None))
@@ -4476,6 +4481,9 @@ struct About {
     /// routines, where a thread or a contact's assistant must run
     /// ([`Seer::runs_at`]).
     machines: Machines,
+    /// How each contact's conversation among the rows is titled and named to
+    /// a thread ([`About::load_contact_words`]), by its id.
+    contact_words: HashMap<String, pill_proto::ContactWords>,
 }
 
 /// Where work runs, as [`AboutNeeds::machines`] reads it, or
@@ -4872,6 +4880,7 @@ impl About {
             rules: HashMap::new(),
             things: HashMap::new(),
             machines: Machines::default(),
+            contact_words: HashMap::new(),
             pr_links_seen: HashSet::new(),
         };
         if needs.item_rows {
@@ -5122,6 +5131,15 @@ impl About {
         Ok(())
     }
 
+    /// How the contacts' conversations among `threads` are told to `reader`,
+    /// a thread ([`tell_contact_words`]); the member reads them as kept.
+    fn load_contact_words<'t>(&mut self, store: &SqliteStore, reader: Option<&Thread>, threads: impl IntoIterator<Item = &'t Thread>) -> Result<(), StoreError> {
+        let Some(reader) = reader else { return Ok(()) };
+        let words = store.contact_words(&Actor::Thread { thread: reader.id.clone() }, threads).map_err(|why| StoreError::Refused(Box::new(why)))?;
+        self.contact_words.extend(words.into_iter().map(|(id, words)| (id.to_string(), words)));
+        Ok(())
+    }
+
     /// What these item rows' `fenced` words are weighed by
     /// ([`Seer::scrub_fenced`]), where the thread each claim was taken from
     /// runs too: read only where one has any.
@@ -5334,6 +5352,7 @@ impl About {
             rules: HashMap::new(),
             things: HashMap::new(),
             machines: Machines::default(),
+            contact_words: HashMap::new(),
         };
         // What their `sources` name, as every read of items reads it.
         if collection == RowCollection::Items {
@@ -5525,6 +5544,35 @@ fn playbook_project(book: &pill_proto::Playbook) -> Option<String> {
 /// it (`queued`), what it may read (`paths`, `node_paths`, `folder`) or the
 /// grants of its own.
 const GRANTED_FIELDS: &[&str] = &["id", "title", "state", "project", "named_by", "last_line", "last_at", "created_rev", "rev"];
+
+/// A thread's row (or an entry that says its `title` and `queued`) as a
+/// thread is told it: a contact's conversation by `words`
+/// (`SqliteStore::contact_words`), else by its own tag, and whoever wrote
+/// what waits in its queue by a name made safe, never by their address.
+/// What was said in it is left as it is.
+pub(crate) fn tell_contact_words(row: &mut Value, words: Option<&pill_proto::ContactWords>) {
+    let tag = row.get("assistant").and_then(|tag| serde_json::from_value::<pill_proto::AssistantSession>(tag.clone()).ok());
+    let by_tag = tag.as_ref().filter(|_| words.is_none()).map(pill_proto::ContactWords::of_tag);
+    if let Some(words) = words.or(by_tag.as_ref()) {
+        if let Some(title) = row["title"].as_str().filter(|title| !title.trim().is_empty()).map(|title| words.title(title)) {
+            row["title"] = Value::String(title);
+        }
+        if tag.is_some() {
+            row["assistant"]["contact_name"] = Value::String(words.name().to_owned());
+        }
+    }
+    for message in row.get_mut("queued").and_then(Value::as_array_mut).into_iter().flatten() {
+        if message["by"]["kind"] == "outside" {
+            let name = pill_proto::outside_name_told(message["by"]["name"].as_str().unwrap_or_default());
+            message["by"]["name"] = Value::String(name);
+        }
+        for (key, most) in [("via_from_name", pill_proto::SENDER_NAME_MOST), ("via_group", pill_proto::SENDER_NAME_MOST)] {
+            if let Some(name) = message[key].as_str().map(|name| pill_proto::untrusted(name, most)) {
+                message[key] = Value::String(name);
+            }
+        }
+    }
+}
 
 /// A granted conversation's row as its reader is told it: [`GRANTED_FIELDS`]
 /// and, of its assistant tag, whose it is (`contact_name`, `contact_tier`,
@@ -6090,7 +6138,11 @@ impl<'a> Seer<'a> {
                 // conversations the member let it read by attaching them
                 // (`Sight::granted_threads`), told only by what they are
                 // ([`granted_summary`]), never where they answer nor whom.
-                let id = row["id"].as_str().unwrap_or_default();
+                let id = row["id"].as_str().unwrap_or_default().to_owned();
+                let id = id.as_str();
+                if self.threads.contains(id) || self.granted_threads.contains(id) {
+                    tell_contact_words(&mut row, self.about.contact_words.get(id));
+                }
                 if self.threads.contains(id) {
                     self.hide_unseen_threads(&mut row);
                     self.hide_unseen_routines(&mut row);
@@ -6271,9 +6323,7 @@ impl<'a> Seer<'a> {
                 Ok(mut contact) => {
                     let seen = if contact.projects.is_empty() { self.sight.sees_unowned() } else { contact.projects.iter().all(|p| self.sight.sees_project(p)) };
                     if seen {
-                        let was_group = contact.is_group();
-                        self.scrub_contact(&mut contact);
-                        contact = crate::assistant::named_safely(contact, was_group);
+                        contact = crate::assistant::named_safely(contact, |c| self.scrub_contact(c));
                         match serde_json::to_value(&contact) {
                             Ok(told) => {
                                 row = told;
@@ -7990,7 +8040,7 @@ fn resolve_one(store: &SqliteStore, with: Resolving<'_>, behind_about: &mut Opti
             match store.find::<Thread>(key.as_str())? {
                 // A hub's check-in is kept out of every list: never a chip.
                 Some(row) if sight.sees_thread(&row) && !row.origin.is_hidden_hub() => {
-                    let title = if row.title.trim().is_empty() { "New thread".to_owned() } else { row.title.clone() };
+                    let title = if row.title.trim().is_empty() { "New thread".to_owned() } else if sight.thread.is_some() { store.title_for(&Actor::Hub, &row)? } else { row.title.clone() };
                     let extra = detail::thread(store, sight, memory, live.get(&row.id), &row)?;
                     Some((title, row.project.clone(), state_of(&row), extra))
                 }
@@ -8699,6 +8749,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 }
                 if turns_reader.is_some() {
                     about.load_turn_ends(store, turns_reader.as_ref(), &threads)?;
+                    about.load_contact_words(store, turns_reader.as_ref(), &threads)?;
                     let untyped: Vec<Thread> = rows.iter().filter(|row| !row["last_turn"]["reason"].is_null()).filter_map(|row| serde_json::from_value(row.clone()).ok()).collect();
                     about.load_turn_ends(store, turns_reader.as_ref(), &untyped)?;
                 }
@@ -8964,6 +9015,7 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         (true, RowCollection::Threads) => {
             let mut about = About::beside(store, &json(&threads))?;
             about.load_turn_ends(store, sight.thread.as_ref(), &threads)?;
+            about.load_contact_words(store, sight.thread.as_ref(), &threads)?;
             about
         }
         (true, RowCollection::Items) => {
@@ -13314,6 +13366,7 @@ mod thread_refs {
             rules: HashMap::new(),
             things: HashMap::new(),
             machines: Machines::default(),
+            contact_words: HashMap::new(),
         }
     }
 
@@ -16267,7 +16320,7 @@ mod sight_among_parity {
         assert_eq!((&one["source"], &one["routine"], &one["thread"]), (&json!(format!("routine \"Daily digest\", thread {digest}")), &json!(seen), &json!(digest)));
         let one = by_id(&told, "w-1");
         // Told as its thread is: by its title, its routine's name.
-        assert_eq!(one["source"], json!(thread_source(&r.thread(&summary))));
+        assert_eq!(one["source"], json!(thread_source(&r.store, &r.thread(&summary)).unwrap()));
         assert_eq!((&one["source"], one.get("routine"), &one["thread"]), (&json!(format!("thread \"Weekly summary\", {summary}")), None, &json!(summary)));
         assert!(!one["source"].as_str().unwrap().starts_with("routine"), "{one}");
         let one = by_id(&told, "g-1");

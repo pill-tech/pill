@@ -1220,7 +1220,7 @@ pub(crate) fn channel_remove(ctx: &mut Ctx, a: &OnChannel) -> R<Output> {
         .iter()
         .filter(|contact| contact.tier() != pill_proto::Tier::Owner)
         .filter(|contact| contact.addresses.iter().any(|at| at.channel == row.name))
-        .map(|contact| contact.name.clone())
+        .map(|contact| contact.name_for(&ctx.actor))
         .collect();
     if !reached.is_empty() {
         reached.sort();
@@ -1303,7 +1303,7 @@ fn contact_on(ctx: &Ctx, contact: &ContactId, channel: &str) -> R<(Contact, Chan
     {
         return invalid(format!(
             "{} has no address on {}",
-            contact.name, channel.name
+            contact.name_for(&ctx.actor), channel.name
         ));
     }
     Ok((contact, channel))
@@ -1507,7 +1507,7 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
             let rule = rule_for_received(ctx, &channel.name, &a.conversation, &a.from, &contact.name)?;
             if rule.as_ref().is_some_and(|rule| !rule.on) {
                 return Ok(Output::Skipped {
-                    reason: format!("{} does not answer {}", channel.name, contact.name),
+                    reason: format!("{} does not answer {}", channel.name, contact.name_or_kind()),
                 });
             }
             let threads: Vec<Thread> = ctx
@@ -1673,7 +1673,7 @@ fn conversation_in(ctx: &mut Ctx, channel: &Channel, contact: &Contact, agent: b
                 Some(target) => super::assistant::place_of(ctx, target)?,
                 None => None,
             };
-            let title: String = if agent { format!("{} (agent)", contact.name) } else { contact.name.clone() }
+            let title: String = if agent { format!("{} (agent)", contact.name_shown()) } else { contact.name_shown() }
                 .chars()
                 .take(MAX_REG_TITLE_CHARS)
                 .collect();
@@ -1681,7 +1681,7 @@ fn conversation_in(ctx: &mut Ctx, channel: &Channel, contact: &Contact, agent: b
             let short_desc = format!(
                 "{} with {} on {}",
                 if agent { "Agent messages" } else { "Messages" },
-                contact.name.chars().take(80).collect::<String>(),
+                contact.name_or_kind().chars().take(80).collect::<String>(),
                 line_label(&channel.name)
             );
             let made = super::run::thread_create(
@@ -1782,7 +1782,7 @@ fn deliver_as(ctx: &mut Ctx, channel: &Channel, thread: &ThreadId, a: &ChannelRe
         );
         return Ok(Output::Done);
     }
-    let name = if agent { format!("{}'s agent", contact.name) } else { contact.name.clone() };
+    let name = if agent { format!("{}'s agent", contact.name_shown()) } else { contact.name_shown() };
     deliver(ctx, channel, thread, a, Actor::Outside { name }, Some(&contact.id), queued_id)
 }
 
@@ -2504,6 +2504,14 @@ struct Recipient {
     contact: Option<Contact>,
 }
 
+/// Whom an ask to write out says it goes to: their name, and for a person
+/// kept with none their address on `channel`, so the owner knows who it is
+/// and the thread that asks reads no address of theirs on another line.
+fn said_to(contact: &Contact, channel: &str) -> String {
+    let at = || contact.addresses.iter().filter(|at| at.channel == channel && at.kind.as_deref() != Some("group_id")).map(|at| untrusted(&at.address, SENDER_ADDRESS_MOST)).find(|at| !at.is_empty());
+    contact.name_told().or_else(at).unwrap_or_else(|| contact.name_or_kind())
+}
+
 /// A contact named by their id or their name, as it is kept or as a thread
 /// is told it ([`same_name`]); a name two contacts share, so spelled, is not
 /// enough.
@@ -2674,12 +2682,12 @@ fn recipient(ctx: &Ctx, thread: Option<&Thread>, channel: Option<&str>, to: Opti
                         .or_else(|| contact.addresses.first().map(|at| at.channel.clone()));
                     match first {
                         Some(name) => channel_named(ctx, &name)?,
-                        None => return invalid(format!("{} has no address on any channel", contact.name)),
+                        None => return invalid(format!("{} has no address on any channel", contact.name_or_kind())),
                     }
                 }
             };
             let Some(at) = contact.addresses.iter().find(|at| at.channel == channel.name) else {
-                return invalid(format!("{} has no address on {}", contact.name, channel.name));
+                return invalid(format!("{} has no address on {}", contact.name_or_kind(), channel.name));
             };
             let plugin = plugin_of(ctx, &channel)?;
             let kind = match (&at.kind, plugin.as_ref().and_then(|plugin| plugin.offers.addresses.first())) {
@@ -2688,7 +2696,7 @@ fn recipient(ctx: &Ctx, thread: Option<&Thread>, channel: Option<&str>, to: Opti
                 (None, None) => {
                     return invalid(format!(
                         "{}'s address on {} has no kind, and its plugin names none",
-                        contact.name, channel.name
+                        contact.name_or_kind(), channel.name
                     ))
                 }
             };
@@ -2764,7 +2772,7 @@ fn within_limits(ctx: &Ctx, thread: &Thread, contact: &Contact, channel: &str, n
     if named && ours.is_some_and(|wrote| wrote.since_member >= MOST_SENDS_SINCE_MEMBER) {
         return not_allowed(format!(
             "this thread has written to {} {MOST_SENDS_SINCE_MEMBER} times on {channel} since the member last wrote in it: ask him before writing again",
-            contact.name
+            contact.name_or_kind()
         ));
     }
     let since = ctx.now.saturating_sub(HOUR);
@@ -2778,7 +2786,7 @@ fn within_limits(ctx: &Ctx, thread: &Thread, contact: &Contact, channel: &str, n
     if lately >= MOST_SENDS_AN_HOUR {
         return not_allowed(format!(
             "{lately} messages went to {} on {channel} in the last hour, the most there may be: wait, or ask the member",
-            contact.name
+            contact.name_or_kind()
         ));
     }
     Ok(())
@@ -2886,36 +2894,37 @@ fn outward(ctx: &mut Ctx, thread: &Thread, channel: &Channel, contact: &Contact,
     if !assistants {
         may::draft_outward(ctx, &thread.id)?;
     }
+    let whom = said_to(contact, &channel.name);
     let (does, title, undo) = match asked {
         Asked::Send { messages, choices, attachments } => {
             keeps_private(ctx, thread, &[*messages, *choices, *attachments].concat())?;
             let words = if messages.is_empty() {
-                format!("Send to {} on {}", contact.name, channel.name)
+                format!("Send to {} on {}", whom, channel.name)
             } else {
-                format!("Send to {} on {}: {}", contact.name, channel.name, messages.join("\n\n"))
+                format!("Send to {} on {}: {}", whom, channel.name, messages.join("\n\n"))
             };
             (
                 with_attachments(with_choices(words, choices), attachments),
-                format!("Send to {} on {}?", contact.name, channel.name),
+                format!("Send to {} on {}?", whom, channel.name),
                 "A message that has gone out cannot be taken back.",
             )
         }
         Asked::Edit { message, text, choices } => {
             keeps_private(ctx, thread, &[&[(*text).to_owned()][..], *choices].concat())?;
             (
-                with_choices(format!("Change the message {message} sent to {} on {} to: {text}", contact.name, channel.name), choices),
-                format!("Change a message to {} on {}?", contact.name, channel.name),
+                with_choices(format!("Change the message {message} sent to {} on {} to: {text}", whom, channel.name), choices),
+                format!("Change a message to {} on {}?", whom, channel.name),
                 "Its old words were seen already; the new ones replace them.",
             )
         }
         Asked::React { emoji, message } => (
-            format!("React {emoji} to {}'s message {message} on {}", contact.name, channel.name),
-            format!("React to {} on {}?", contact.name, channel.name),
+            format!("React {emoji} to {}'s message {message} on {}", whom, channel.name),
+            format!("React to {} on {}?", whom, channel.name),
             "A reaction that has gone out may not be taken back.",
         ),
         Asked::LocationRequest => (
-            format!("Ask {} to share their location on {}", contact.name, channel.name),
-            format!("Ask {} for their location on {}?", contact.name, channel.name),
+            format!("Ask {} to share their location on {}", whom, channel.name),
+            format!("Ask {} for their location on {}?", whom, channel.name),
             "A request that has gone out cannot be taken back.",
         ),
     };
@@ -2985,7 +2994,7 @@ fn outward(ctx: &mut Ctx, thread: &Thread, channel: &Channel, contact: &Contact,
         Asked::React { emoji, message } => ((*emoji).to_owned(), String::new(), Some(*message)),
         Asked::LocationRequest => ("(a request to share their location)".to_owned(), String::new(), None),
     };
-    raise.parts[0].blocks = super::native_ask_blocks::outside(&channel.name, &contact.name, &words, &extra, undo, target);
+    raise.parts[0].blocks = super::native_ask_blocks::outside(&channel.name, &whom, &words, &extra, undo, target);
     super::ask::raise_checked(ctx, &raise).map(Some)
 }
 
@@ -3315,19 +3324,19 @@ fn guarded_as(ctx: &Ctx, channel: Option<&str>, to: Option<&str>, writes: bool) 
     if let Some(contact) = &contact {
         // Nothing goes to someone blocked, however they are named.
         if contact.tier() == Tier::Blocked {
-            return not_allowed(format!("{} is blocked: nothing is sent to them", contact.name));
+            return not_allowed(format!("{} is blocked: nothing is sent to them", contact.name_or_kind()));
         }
         if plugin.offers.audience == Audience::SelfOnly {
             return invalid(format!(
                 "{} reaches only the member's own line: {} is not reached on it",
-                channel.name, contact.name
+                channel.name, contact.name_or_kind()
             ));
         }
         let rule = rule_for(ctx, &channel.name, &to, &contact.name)?;
         if rule.is_some_and(|rule| !rule.on) {
             return not_allowed(format!(
                 "the member switched {} off for {}: nothing is sent to them there",
-                channel.name, contact.name
+                channel.name, contact.name_or_kind()
             ));
         }
         if let (Some(thread), true) = (&thread, writes) {
@@ -3369,7 +3378,7 @@ fn location_guarded(ctx: &Ctx, channel: Option<&str>, to: Option<&str>, feature:
     let self_only = |tag: &pill_proto::assistant::AssistantSession| -> R<Guarded> {
         not_allowed(format!(
             "{}'s assistant reads and asks only {}'s own location",
-            tag.contact_name, tag.contact_name
+            tag.name_told(), tag.name_told()
         ))
     };
     let replies_on = thread.as_ref().and_then(|row| row.reply_on.clone());
@@ -3391,7 +3400,7 @@ fn location_guarded(ctx: &Ctx, channel: Option<&str>, to: Option<&str>, feature:
         (None, Some(tag)) if replies_on.is_none() => {
             return invalid(format!(
                 "{}'s conversation has no message from them on a channel yet: nothing to read or ask",
-                tag.contact_name
+                tag.name_told()
             ))
         }
         (None, Some(_)) => None,
@@ -3851,7 +3860,7 @@ fn own_sent(ctx: &mut Ctx, message_id: &str, what: &str) -> R<OwnSent> {
             && contact.addresses.iter().any(|at| at.channel == channel.name && same_handle_text(&at.address, &sent.to.address))
     });
     if let Some(contact) = blocked {
-        return not_allowed(format!("{} is blocked: nothing goes to them", contact.name));
+        return not_allowed(format!("{} is blocked: nothing goes to them", contact.name_or_kind()));
     }
     Ok(OwnSent { thread, channel, to: sent.to, plugin })
 }
@@ -3888,7 +3897,7 @@ pub(crate) fn channel_edit(ctx: &mut Ctx, a: &ChannelEdit) -> R<Output> {
     // project's `outside` gate) on exactly these words and choices.
     if let (Some(thread), Some(contact)) = (&thread, contact_edited(ctx, &channel, &to)?) {
         if rule_for(ctx, &channel.name, &to, &contact.name)?.is_some_and(|rule| !rule.on) {
-            return not_allowed(format!("the member switched {} off for {}: nothing is sent to them there", channel.name, contact.name));
+            return not_allowed(format!("the member switched {} off for {}: nothing is sent to them there", channel.name, contact.name_or_kind()));
         }
         let theirs = thread.assistant.as_ref().is_some_and(|tag| tag.contact_id == contact.id);
         if !theirs {

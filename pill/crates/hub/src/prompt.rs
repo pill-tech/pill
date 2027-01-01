@@ -1719,10 +1719,11 @@ pub(crate) fn contact_helper_opening(name: &str) -> String {
 /// that answers no conversation opens as one ([`contact_helper_opening`]).
 pub(crate) fn contact_rule_text_with(tag: &pill_proto::AssistantSession, caps: &pill_proto::Capabilities, group: bool, subagents: bool, helper: bool) -> String {
     let subagents = subagents && caps.run_tools && !helper;
+    let name = tag.name_told();
     let mut said = vec![if helper {
-        contact_helper_opening(&tag.contact_name)
+        contact_helper_opening(&name)
     } else {
-        format!("You are the owner's assistant talking with {} ({}) on {}.", tag.contact_name, tag.contact_tier.label(), pill_proto::line_label(&tag.line))
+        format!("You are the owner's assistant talking with {} ({}) on {}.", name, tag.contact_tier.label(), pill_proto::line_label(&tag.line))
     }];
     said.push(if caps.public_lookups { "You may look up public info." } else { "Look nothing up." }.into());
     said.push(if subagents {
@@ -1741,7 +1742,7 @@ pub(crate) fn contact_rule_text_with(tag: &pill_proto::AssistantSession, caps: &
     let hive_mind = caps.hive_mind.unwrap_or_default();
     said.push(match (caps.memory_read(), hive_mind) {
         (false, _) => "You read no past memory.".into(),
-        (true, pill_proto::AssistantHiveMindMode::Off) => format!("Memory you read is only {}'s, labelled; never use another's.", tag.contact_name),
+        (true, pill_proto::AssistantHiveMindMode::Off) => format!("Memory you read is only {}'s, labelled; never use another's.", name),
         (true, pill_proto::AssistantHiveMindMode::WithOwner) => CONTACT_WITH_OWNER.into(),
         (true, pill_proto::AssistantHiveMindMode::TrustedCircle) => CONTACT_CIRCLE.into(),
     });

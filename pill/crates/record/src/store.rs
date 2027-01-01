@@ -2768,10 +2768,34 @@ impl SqliteStore {
         crate::reduce::retention::asks_naming(&self.conn, ids).map_err(Stop::into_rejected)
     }
 
-    /// Whose a thread's sessions are, for Memory.
-    pub fn attribution(&self, thread: &ThreadId) -> Result<Option<pill_proto::Attribution>, Rejected> {
+    /// Whose a thread's sessions are, for Memory, as `actor` is told it.
+    pub fn attribution(&self, actor: &Actor, thread: &ThreadId) -> Result<Option<pill_proto::Attribution>, Rejected> {
         let Some(row) = ctx::get::<Thread>(&self.conn, thread.as_str()).map_err(Stop::into_rejected)? else { return Ok(None) };
-        crate::reduce::assistant::attribution(&self.conn, &row).map(Some).map_err(Stop::into_rejected)
+        crate::reduce::assistant::attribution(&self.conn, actor, &row).map(Some).map_err(Stop::into_rejected)
+    }
+
+    /// How a contact's conversation's words (its title, what it is
+    /// registered as) are told to `actor`, of those of `threads` that are
+    /// one; none for the member, who reads them as they are kept.
+    pub fn contact_words<'a>(&self, actor: &Actor, threads: impl IntoIterator<Item = &'a Thread>) -> Result<std::collections::HashMap<ThreadId, pill_proto::ContactWords>, Rejected> {
+        let mut out = std::collections::HashMap::new();
+        if matches!(actor, Actor::Member { .. }) {
+            return Ok(out);
+        }
+        let mut owners = crate::reduce::assistant::Owners::of(&self.conn).map_err(Stop::into_rejected)?;
+        for thread in threads {
+            if let Some(words) = owners.words(actor, thread).map_err(Stop::into_rejected)? {
+                out.insert(thread.id.clone(), words);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A thread's title as `actor` is told it: a contact's conversation with
+    /// their name made safe and none of their addresses
+    /// ([`Self::contact_words`]), any other as it is kept.
+    pub fn title_for(&self, actor: &Actor, thread: &Thread) -> Result<String, StoreError> {
+        crate::reduce::assistant::title_for(&self.conn, actor, thread).map_err(|stop| StoreError::Refused(Box::new(stop.into_rejected())))
     }
 
     /// Whether a thread passes Memory's contact, context and line filter,
@@ -7572,7 +7596,10 @@ mod pulse {
                     let age = age(now, decision.at);
                     match &decision.thread {
                         Some(thread) => {
-                            let named = ctx::get::<Thread>(conn, thread.as_str())?.map(|row| short(&row.title, 40)).unwrap_or_default();
+                            let named = match ctx::get::<Thread>(conn, thread.as_str())? {
+                                Some(row) => short(&crate::reduce::assistant::title_for(conn, &Actor::Hub, &row)?, 40),
+                                None => String::new(),
+                            };
                             line.push_str(&format!(" (from '{named}' {thread}, {age})"));
                         }
                         None => line.push_str(&format!(" ({age})")),

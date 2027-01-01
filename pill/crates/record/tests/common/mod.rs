@@ -683,3 +683,36 @@ pub fn sections_agree(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&Th
         None => assert_eq!((alone.page.ready_total_matching, alone.page.ready_offset, alone.page.ready_limit, alone.page.ready_has_more), (digest.ready_count, 0, 24, digest.ready_count > 24), "ready: page"),
     }
 }
+
+/// A contact kept as a record from before names were made safe on approval
+/// holds them: `name` as it is, in their row, in their conversation's title,
+/// its tag and every revision it is registered as, and in what was stored of
+/// it. Written on disk, since no command keeps a title so any more.
+pub fn kept_under(path: &std::path::Path, contact: &ContactId, thread: &ThreadId, name: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let doing = format!("Talks with {name} about dinner");
+    let set = |sql: &str, with: &[&str]| conn.execute(sql, rusqlite::params_from_iter(with)).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    assert_eq!(set("UPDATE r_contact SET body = json_set(body, '$.name', ?2) WHERE id = ?1", &[contact.as_str(), name]), 1, "{contact} rewritten");
+    assert_eq!(set("UPDATE r_thread SET body = json_set(body, '$.title', ?2) WHERE id = ?1", &[thread.as_str(), name]), 1, "{thread} rewritten");
+    set("UPDATE r_thread SET body = json_set(body, '$.assistant.contact_name', ?2) WHERE id = ?1 AND json_type(body, '$.assistant') = 'object'", &[thread.as_str(), name]);
+    assert_eq!(set("UPDATE thread_registry SET current_title = ?2, current_desc = ?3 WHERE thread_id = ?1", &[thread.as_str(), name, &doing]), 1, "{thread} is registered");
+    for table in ["thread_registry_history", "thread_registry_fts"] {
+        assert!(set(&format!("UPDATE {table} SET title = ?2, short_desc = ?3 WHERE thread_id = ?1"), &[thread.as_str(), name, &doing]) > 0, "{table} rewritten");
+    }
+    set("UPDATE assistant_memory SET contact_name = ?2 WHERE contact_id = ?1", &[contact.as_str(), name]);
+}
+
+/// Every text in an answer, keys aside: what its reader is told.
+pub fn told<T: serde::Serialize>(answer: &T) -> Vec<String> {
+    fn texts(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => out.push(text.clone()),
+            serde_json::Value::Array(all) => all.iter().for_each(|v| texts(v, out)),
+            serde_json::Value::Object(all) => all.values().for_each(|v| texts(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    texts(&serde_json::to_value(answer).unwrap(), &mut out);
+    out
+}

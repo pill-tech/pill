@@ -72,7 +72,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use pill_proto::transcript::{EntryBody, PeerArrival, PeerAskState, PeerDirection};
 use pill_proto::wire::{HubFrame, ThreadEntryOrder, THREAD_ENTRY_FEATURE};
-use pill_proto::{Millis, NodeId, ThreadId, ThreadState};
+use pill_proto::{Actor, Millis, NodeId, ThreadId, ThreadState};
 use serde_json::Value;
 
 use crate::clock::Clock;
@@ -801,7 +801,7 @@ impl PeerEntries {
                         Some(role) => store.find::<pill_proto::Role>(role.as_str())?.map(|role| role.name),
                         None => None,
                     };
-                    Ok(Named::of(&row.title, role))
+                    Ok(Named::of(&store.title_for(&Actor::Hub, &row)?, role))
                 };
                 Ok((named(&asker)?, named(&asked)?))
             })

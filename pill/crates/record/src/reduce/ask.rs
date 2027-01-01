@@ -1146,7 +1146,7 @@ fn origin_said(ctx: &Ctx, row: &Thread, assistant: &ThreadId) -> R<String> {
     if &row.id == assistant {
         return Ok("your own thread".to_owned());
     }
-    let title = if row.title.trim().is_empty() { "untitled".to_owned() } else { row.title.trim().to_owned() };
+    let title = if row.title.trim().is_empty() { "untitled".to_owned() } else { super::assistant::title_for(ctx.conn, &Actor::Hub, row)?.trim().to_owned() };
     let mut said = format!("thread \u{201c}{title}\u{201d} ({})", row.id);
     if let ThreadOrigin::Routine { routine, .. } = &row.origin {
         match ctx.get::<Routine>(routine.as_str())? {
@@ -3176,7 +3176,7 @@ pub(crate) fn hive_above(ctx: &mut Ctx, thread: &ThreadId, item: Option<&Item>) 
             if row.title.is_empty() {
                 row.id.to_string()
             } else {
-                row.title.clone()
+                super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?
             }
         ),
     )?;
@@ -5605,7 +5605,11 @@ fn hand_on(ctx: &mut Ctx, mut ask: Ask, gone: &ThreadId, why: &str) -> R<()> {
     };
     let to = match project.filter(|_| seen) {
         Some(project) => {
-            let from = asker.as_ref().map(|t| if t.title.is_empty() { t.id.to_string() } else { t.title.clone() }).unwrap_or_else(|| ask.title.clone());
+            let from = match &asker {
+                Some(t) if t.title.is_empty() => t.id.to_string(),
+                Some(t) => super::assistant::title_for(ctx.conn, &Actor::Hub, t)?,
+                None => ask.title.clone(),
+            };
             // Never `gone` itself, though it may be live (one that no
             // longer sees the ask, [`reopened_for_hive`]).
             let told = crate::hub::tell_hive_but(ctx, &project.id, ctx::row_ref(&ask), &format!("{}{from}", crate::hub::QUESTION_FROM), Some(gone))?;

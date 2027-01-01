@@ -412,13 +412,20 @@ fn thread_who(names: &mut Names, thread: &ThreadId, project: Option<&ProjectId>)
     })
 }
 
-fn actor_who(names: &mut Names, by: &Actor, project: Option<&ProjectId>) -> Result<Who, StoreError> {
+fn actor_who(names: &mut Names, sight: &Sight, by: &Actor, project: Option<&ProjectId>) -> Result<Who, StoreError> {
     Ok(match by {
         Actor::Thread { thread } => thread_who(names, thread, project)?,
         Actor::Hub => Who::hubs("Pill"),
         Actor::Routine { .. } => Who::hubs("Routine"),
         Actor::Member { .. } | Actor::Page { .. } => Who::hubs("Member"),
-        Actor::Outside { name } => if name.trim().is_empty() { Who::hubs("Outside") } else { Who::named(name.clone()) },
+        Actor::Outside { name } => {
+            let name = if sight.thread.is_some() { pill_proto::outside_name_told(name) } else { name.clone() };
+            if name.trim().is_empty() {
+                Who::hubs("Outside")
+            } else {
+                Who::named(name)
+            }
+        }
     })
 }
 
@@ -436,8 +443,12 @@ fn thread_facts(names: &mut Names, sight: &Sight, thread: Option<&ThreadId>) -> 
     if !sight.sees_thread_id(id) {
         return Ok((None, None));
     }
+    let store = names.store;
     Ok(match names.thread(id)? {
-        Some(t) => (Some(t.title.clone()).filter(|title| !title.trim().is_empty()), t.project.clone()),
+        Some(t) => {
+            let title = if sight.thread.is_some() { store.title_for(&Actor::Hub, t)? } else { t.title.clone() };
+            (Some(title).filter(|title| !title.trim().is_empty()), t.project.clone())
+        }
         None => (None, None),
     })
 }
@@ -461,7 +472,7 @@ fn filed_in(names: &Names, sight: &Sight, own: Option<&ProjectId>, of_thread: Op
 fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, StoreError> {
     let (thread_title, thread_project) = thread_facts(names, sight, ask.thread.as_ref())?;
     let project = filed_in(names, sight, ask.project.as_ref(), thread_project, ask.thread.as_ref())?;
-    let who = actor_who(names, &ask.raised.by, project.as_ref())?;
+    let who = actor_who(names, sight, &ask.raised.by, project.as_ref())?;
     let (status, at) = match ask.state {
         AskState::Answered => (InboxHistoryEntryStatus::Answered, ask.parts.iter().filter_map(|p| p.answer.as_ref().map(|a| a.at)).max().unwrap_or(ask.raised.at)),
         AskState::Withdrawn => (InboxHistoryEntryStatus::Withdrawn, ask.withdrawn.as_ref().map(|w| w.at).unwrap_or(ask.raised.at)),
@@ -735,7 +746,7 @@ fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Fou
         _ => poster_title,
     };
     let project = filed_in(names, sight, notice.project.as_ref(), poster_project, poster.as_ref())?;
-    let who = actor_who(names, &notice.from, project.as_ref())?;
+    let who = actor_who(names, sight, &notice.from, project.as_ref())?;
     let (title, rest) = title_and_rest(&notice.text);
     let project_name = project.as_ref().and_then(|p| names.project_name(p));
     let words = if names.search {

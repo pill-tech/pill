@@ -560,6 +560,11 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
             Vec::new()
         };
         history.reverse();
+        let mut current = current;
+        if let Some(words) = owners.words(actor, &row)? {
+            tell(&mut current, &words);
+            history.iter_mut().for_each(|r| tell(r, &words));
+        }
         // One listed by a grant alone is read, never asked (`peer_sees`);
         // the rest as `thread_ask_peer` takes them ([`peer_refusal`]).
         let can_ask_peer = !passed_via_grant
@@ -589,7 +594,7 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
                 current,
                 history,
                 history_total: reg.revision_count,
-                source: owners.attribution(&row)?,
+                source: owners.attribution(actor, &row)?,
             },
             updated,
         ));
@@ -779,6 +784,20 @@ fn history_from(conn: &Connection, reg: &ThreadRegistration, since: Millis) -> R
     })
 }
 
+/// A revision of a contact's conversation, its words as a thread is told
+/// them ([`pill_proto::ContactWords`]).
+fn tell(revision: &mut IndexRevision, words: &pill_proto::ContactWords) {
+    revision.title = words.title(&revision.title);
+    revision.short_desc = words.text(&revision.short_desc, pill_proto::MAX_REG_DESC_CHARS);
+}
+
+/// [`tell`] for all of a work history.
+fn tell_history(history: &mut WorkHistory, words: &pill_proto::ContactWords) {
+    history.current.title = words.title(&history.current.title);
+    history.current.short_desc = words.text(&history.current.short_desc, pill_proto::MAX_REG_DESC_CHARS);
+    history.history.iter_mut().for_each(|r| tell(r, words));
+}
+
 /// The thread Memory is asked to read by name, as this caller may know of
 /// it. One it may not see reads exactly as an id that names nothing: one
 /// across a sealed compartment (`Viewer::sees`), and one the assistant
@@ -809,6 +828,9 @@ pub(crate) fn work_history(conn: &Connection, actor: &Actor, thread: &ThreadId) 
     let Some(reg) = load(conn, thread.as_str())? else { return Ok(None) };
     let mut history = history_from(conn, &reg, since)?;
     history.lineage = viewer.lineage(conn, &history.lineage, &row.id)?;
+    if let Some(words) = crate::reduce::assistant::Owners::of(conn)?.words(actor, &row)? {
+        tell_history(&mut history, &words);
+    }
     Ok((!history.history.is_empty()).then_some(history))
 }
 
@@ -969,16 +991,26 @@ pub(crate) fn search(conn: &Connection, actor: &Actor, words: &str, filter: &Rec
         };
         let (Some(row), Some(reg)) = (ctx::get::<Thread>(conn, &id)?, load(conn, &id)?) else { continue };
         let mut history = history_from(conn, &reg, since)?;
-        let Some(matched) = history.history.iter().find(|r| i64::from(r.seq) == seq).cloned() else {
+        let Some(mut matched) = history.history.iter().find(|r| i64::from(r.seq) == seq).cloned() else {
             continue;
         };
-        let snippet: String = found.get(2)?;
+        let mut snippet: String = found.get(2)?;
         history.lineage = viewer.lineage(conn, &history.lineage, &row.id)?;
         done.insert(id);
         if !owners.passes(filter, &row)? {
             continue;
         }
-        let source = owners.attribution(&row)?;
+        if let Some(words) = owners.words(actor, &row)? {
+            let kept = matched.clone();
+            tell(&mut matched, &words);
+            // The marks of what matched may fall inside a name or an address,
+            // where neither is found to be made safe: told whole instead.
+            if (&matched.title, &matched.short_desc) != (&kept.title, &kept.short_desc) {
+                snippet = format!("{}: {}", matched.title, matched.short_desc);
+            }
+            tell_history(&mut history, &words);
+        }
+        let source = owners.attribution(actor, &row)?;
         hits.push(RegistryHit {
             thread: row.id.clone(),
             project: row.project.clone(),

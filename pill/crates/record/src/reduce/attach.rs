@@ -237,7 +237,8 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             Ok(Resolved {
                 kind: if row.project.is_some() { "discussion".into() } else { "thread".into() },
                 id: row.id.to_string(),
-                title: if row.title.trim().is_empty() { "New thread".into() } else { row.title.clone() },
+                // Kept on the message and told to the thread it goes to.
+                title: if row.title.trim().is_empty() { "New thread".into() } else { super::assistant::title_for(ctx.conn, &Actor::Hub, &row)? },
                 project: row.project.clone(),
                 project_name: project.map(|p| p.name),
                 read_with: THREAD_READS.iter().map(|s| (*s).to_owned()).collect(),

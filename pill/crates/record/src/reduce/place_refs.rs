@@ -421,7 +421,7 @@ pub(crate) fn blocked(ctx: &Ctx, id: &PlaceId) -> R<Vec<String>> {
     }
     for contact in ctx.list::<Contact>("1", &[])? {
         if matches!(contact.access.as_ref().and_then(|a| a.runs_at.as_ref()), Some(RunsAt::Place(p)) if p == id) {
-            out.push(format!("the contact {}'s assistant", contact.name));
+            out.push(format!("the contact {}'s assistant", contact.name_for(&ctx.actor)));
         }
     }
     let waiting = ctx.list::<Preapproval>("1", &[])?.into_iter().filter(|p| p.state == pill_proto::assistant::PreapprovalState::Waiting && matches!(&p.runs_at, RunsAt::Place(at) if at == id)).count();

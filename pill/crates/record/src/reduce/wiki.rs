@@ -872,7 +872,7 @@ fn ask_for_pinned(ctx: &mut Ctx, wiki: &Wiki, page: &WikiPage, a: &WikiWrite, su
         thread: Some(thread.clone()),
         to: None,
         title: match wiki {
-            Wiki::Contact(contact) => format!("Change the pinned doc {} in {}'s wiki", page.title, contact.name),
+            Wiki::Contact(contact) => format!("Change the pinned doc {} in {}'s wiki", page.title, contact.name_or_kind()),
             Wiki::Project(_) => format!("Change the pinned wiki doc {}", page.title),
         },
         attachments: Vec::new(),
@@ -1042,7 +1042,7 @@ pub(crate) fn outsider_room(ctx: &Ctx, wiki: &Wiki, room: Room<'_>, writes: usiz
         }
     }
     if recent + writes > CONTACT_WIKI_WRITES_PER_WINDOW {
-        return invalid(format!("{}'s wiki takes at most {CONTACT_WIKI_WRITES_PER_WINDOW} versions an hour written from conversations: write again later", contact.name));
+        return invalid(format!("{}'s wiki takes at most {CONTACT_WIKI_WRITES_PER_WINDOW} versions an hour written from conversations: write again later", contact.name_or_kind()));
     }
     let key = Sql::Text(contact.id.to_string());
     let mut made: Vec<WikiPage> = Vec::new();
@@ -1052,8 +1052,8 @@ pub(crate) fn outsider_room(ctx: &Ctx, wiki: &Wiki, room: Room<'_>, writes: usiz
         }
     }
     let bytes: usize = made.iter().map(|p| p.body.len()).sum();
-    let no_pages = || invalid(format!("{}'s wiki holds at most {CONTACT_WIKI_PAGES_MOST} pages made from conversations: rewrite or merge one instead", contact.name));
-    let no_bytes = || invalid(format!("{}'s wiki holds at most {} KiB on pages made from conversations: keep its pages short", contact.name, CONTACT_WIKI_BYTES_MOST / 1024));
+    let no_pages = || invalid(format!("{}'s wiki holds at most {CONTACT_WIKI_PAGES_MOST} pages made from conversations: rewrite or merge one instead", contact.name_or_kind()));
+    let no_bytes = || invalid(format!("{}'s wiki holds at most {} KiB on pages made from conversations: keep its pages short", contact.name_or_kind(), CONTACT_WIKI_BYTES_MOST / 1024));
     match room {
         Room::New(words) => {
             if made.len() >= CONTACT_WIKI_PAGES_MOST {
@@ -1104,8 +1104,8 @@ fn raise_for(ctx: &mut Ctx, thread: &ThreadId, mut raise: AskRaise) -> R<Output>
     let contact = match &row {
         Some(row) => match crate::reduce::assistant::Owners::of(ctx.conn)?.whose(row)? {
             whose if whose.owners() => None,
-            crate::reduce::assistant::Whose::Tagged(tag) => Some(tag.contact_name.clone()),
-            crate::reduce::assistant::Whose::Contact { id, .. } => Some(ctx.get::<Contact>(id.as_str())?.map(|c| c.name).unwrap_or_else(|| "a contact".into())),
+            crate::reduce::assistant::Whose::Tagged(tag) => Some(tag.name_told()),
+            crate::reduce::assistant::Whose::Contact { id, .. } => Some(ctx.get::<Contact>(id.as_str())?.map(|c| c.name_or_kind()).unwrap_or_else(|| "a contact".into())),
             _ => None,
         },
         None => None,
@@ -2010,7 +2010,7 @@ fn ask_for_pinned_move(ctx: &mut Ctx, wiki: &Wiki, moving: &[WikiPage], targets:
     if let (Wiki::Contact(contact), true) = (wiki, conversation) {
         let from = a.from.trim().trim_end_matches('/');
         if open_contact_ask(ctx, &contact.id, |c| matches!(c, Command::WikiMove(m) if m.from.trim().trim_end_matches('/') == from))?.is_some() {
-            return crate::ctx::conflict(format!("a move of `{from}` in {}'s wiki already waits on the owner: it is answered first", contact.name));
+            return crate::ctx::conflict(format!("a move of `{from}` in {}'s wiki already waits on the owner: it is answered first", contact.name_or_kind()));
         }
     }
     let mut command = a.clone();

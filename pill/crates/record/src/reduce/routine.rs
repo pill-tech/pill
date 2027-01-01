@@ -4931,7 +4931,7 @@ pub(crate) fn may_act(ctx: &Ctx, routine: &RoutineId, command: &Command) -> R<Op
             // Blocked while a run is open: it acts nowhere either, not even
             // in their own conversations.
             Some(contact) if contact.tier() == Tier::Blocked => {
-                return not_allowed(format!("{} is blocked: their routine cannot act", contact.name));
+                return not_allowed(format!("{} is blocked: their routine cannot act", contact.name_or_kind()));
             }
             Some(contact) => {
                 let theirs = |thread: &ThreadId| -> R<bool> {
@@ -4949,7 +4949,7 @@ pub(crate) fn may_act(ctx: &Ctx, routine: &RoutineId, command: &Command) -> R<Op
                     _ => false,
                 };
                 if !ok {
-                    return not_allowed(format!("{}'s routine acts only in {}'s own conversations", contact.name, contact.name));
+                    return not_allowed(format!("{}'s routine acts only in {}'s own conversations", contact.name_or_kind(), contact.name_or_kind()));
                 }
             }
             None => return not_allowed("a removed contact's routine acts nowhere"),

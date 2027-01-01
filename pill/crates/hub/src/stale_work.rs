@@ -4453,7 +4453,7 @@ fn thread_routine_marked(store: &SqliteStore, thread: &ThreadId) -> Result<bool,
 /// (in the thread he said it in, when it names one), a decision the hub
 /// captured from him included; Pill itself.
 pub fn source_label(store: &SqliteStore, actor: &Actor, source_thread: Option<&ThreadId>, owners: bool) -> String {
-    let title = |thread: &ThreadId| store.find::<Thread>(thread.as_str()).ok().flatten().map(|row| row.title).filter(|title| !title.trim().is_empty());
+    let title = |thread: &ThreadId| store.find::<Thread>(thread.as_str()).ok().flatten().and_then(|row| store.title_for(&Actor::Hub, &row).ok()).filter(|title| !title.trim().is_empty());
     let owner = |source_thread: Option<&ThreadId>| match source_thread.and_then(title) {
         Some(title) => format!("the owner, in {title}"),
         None => "the owner".to_owned(),

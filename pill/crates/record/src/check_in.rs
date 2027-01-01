@@ -4249,7 +4249,8 @@ fn active_outcomes(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind
                 None => {
                     if let Some(thread) = ctx.get::<Thread>(keeper.as_str())? {
                         if shown(ctx, &thread)? {
-                            by.push(Coordinator { thread: keeper, title: cut(&thread.title, TITLE_CHARS), keeper: true, state: Some(thread.state) });
+                            let title = cut(&crate::reduce::assistant::title_for(ctx.conn, &Actor::Hub, &thread)?, TITLE_CHARS);
+                            by.push(Coordinator { thread: keeper, title, keeper: true, state: Some(thread.state) });
                         }
                     }
                 }

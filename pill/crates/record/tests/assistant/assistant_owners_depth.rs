@@ -361,7 +361,7 @@ fn the_owners_deep_helpers_are_his_at_every_depth() {
             kept_from(&w, reader, his, &what);
         }
         assert!(held_from_work.contains(his), "{what}: given to work that is no thread");
-        assert_eq!(w.store.attribution(his).unwrap().unwrap().context, SessionContext::MessageAssistant, "{what}");
+        assert_eq!(w.store.attribution(&Actor::Hub, his).unwrap().unwrap().context, SessionContext::MessageAssistant, "{what}");
         assert!(w.store.assistant_held_from(his).unwrap().is_empty(), "{what}: held from something of his");
         assert!(w.store.recall_passes(&World::agent(his), &mine, &RecallFilter::default()).unwrap(), "{what}: reads his assistant thread");
         assert!(!w.store.assistant_held_from(&mine).unwrap().contains(his), "{what}: his assistant reads it");

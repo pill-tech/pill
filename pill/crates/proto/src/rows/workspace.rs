@@ -1185,6 +1185,60 @@ impl Contact {
         !self.addresses.is_empty() && self.addresses.iter().all(|at| at.kind.as_deref() == Some("group_id"))
     }
 
+    /// Their name alone as a thread is told it, made safe
+    /// ([`crate::assistant::untrusted`]): none where it shows nothing, or
+    /// where it is an address. One let in with no name of their own is kept
+    /// under their address, and who is told a name may not reach the line it
+    /// is on. Ask it of the whole contact, before any address its reader does
+    /// not reach is taken off: with that gone, the name no longer shows it is
+    /// one.
+    pub fn name_told(&self) -> Option<String> {
+        Some(crate::assistant::untrusted(&self.name, crate::assistant::SENDER_NAME_MOST)).filter(|name| !name.is_empty() && !self.named_by_address())
+    }
+
+    /// [`Contact::name_told`], or what one with none is called: a group's,
+    /// or a person's.
+    pub fn name_or_kind(&self) -> String {
+        self.name_told().unwrap_or_else(|| if self.is_group() { GROUP_FALLBACK_NAME } else { crate::assistant::SOMEONE }.to_owned())
+    }
+
+    /// Their name as the owner is shown it: made safe, and an address where
+    /// they are kept under one (the owner knows it).
+    pub fn name_shown(&self) -> String {
+        Some(crate::assistant::untrusted(&self.name, crate::assistant::SENDER_ADDRESS_MOST)).filter(|name| !name.is_empty()).unwrap_or_else(|| self.name_or_kind())
+    }
+
+    /// [`Contact::name_told`] or its kind for everyone but the member, who is
+    /// shown it as kept ([`Contact::name_shown`]).
+    pub fn name_for(&self, actor: &Actor) -> String {
+        match actor {
+            Actor::Member { .. } => self.name_shown(),
+            _ => self.name_or_kind(),
+        }
+    }
+
+    /// Whether the name they are kept under is an address: one of their own
+    /// (their agent's and a group's people's too), however it is spelled, or
+    /// any phone number or email.
+    fn named_by_address(&self) -> bool {
+        let whole = crate::assistant::untrusted(&self.name, usize::MAX);
+        crate::assistant::normal_phone(&whole).is_some()
+            || crate::assistant::normal_email(&whole).is_some()
+            || self.own_addresses().any(|at| {
+                let clean = crate::assistant::untrusted(at, usize::MAX);
+                // A long address is kept as a name cut (`SENDER_ADDRESS_MOST`).
+                let cut = crate::assistant::untrusted(at, crate::assistant::SENDER_ADDRESS_MOST);
+                crate::assistant::same_handle_text(&self.name, at) || [clean, cut].iter().any(|at| !at.is_empty() && crate::assistant::same_handle_text(&whole, at))
+            })
+    }
+
+    /// Every address kept of them: their own, their linked agent's and, of a
+    /// group, its people's.
+    pub(crate) fn own_addresses(&self) -> impl Iterator<Item = &str> {
+        let agents = self.access.iter().filter_map(|a| a.agent.as_ref()).flat_map(|agent| agent.addresses.iter());
+        self.addresses.iter().chain(agents).map(|at| at.address.as_str()).chain(self.members.iter().map(|m| m.address.as_str()))
+    }
+
     /// The member at `address` on `channel`, if it keeps one.
     pub fn member(&self, channel: &str, address: &ChannelAddress) -> Option<&GroupMember> {
         self.members.iter().find(|m| m.is(channel, address))

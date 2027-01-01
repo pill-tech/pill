@@ -1421,12 +1421,16 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
         _ if message.via_unproven => GroupWho::Unproven(Some(sender.display_name).filter(|name| !sender.is_owner && name.trim() != handle)),
         named if sender.is_owner => GroupWho::Owner { named },
         Some(name) => GroupWho::OwnerNamed(name),
-        None if sender.contact_id.is_some() => GroupWho::Contact(sender.display_name),
-        None if sender.display_name.trim() != handle => GroupWho::SelfChosen(sender.display_name),
-        None => GroupWho::Handle,
+        // Known by the record's name for them: one it keeps under their own
+        // address has none, and a name they chose is never said as yours.
+        None => match sender.contact_id.as_ref().and_then(|id| contacts.iter().find(|c| c.id == *id)).and_then(pill_proto::Contact::name_told) {
+            Some(name) => GroupWho::Contact(name),
+            None if sender.display_name.trim() != handle => GroupWho::SelfChosen(sender.display_name),
+            None => GroupWho::Handle,
+        },
     };
-    let name = Some(group.name.trim()).filter(|name| !name.is_empty()).or(delivered).unwrap_or(pill_proto::GROUP_FALLBACK_NAME);
-    Ok(Some(GroupNote { group: name.to_owned(), handle, who }))
+    let name = group.name_told().or_else(|| delivered.map(str::to_owned)).unwrap_or_else(|| pill_proto::GROUP_FALLBACK_NAME.to_owned());
+    Ok(Some(GroupNote { group: name, handle, who }))
 }
 
 /// Who wrote a turn's message or a steer, as the node keeps it on its
@@ -1508,8 +1512,8 @@ fn contact_conversation_of(store: &SqliteStore, thread: &ThreadId) -> Result<Opt
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(None) };
     let Some(tag) = row.assistant.filter(|tag| tag.contact_tier != pill_proto::Tier::Owner) else { return Ok(None) };
     let (name, tier) = match store.find::<pill_proto::Contact>(tag.contact_id.as_str())? {
-        Some(contact) => (contact.name.clone(), contact.tier()),
-        None => (tag.contact_name.clone(), tag.contact_tier),
+        Some(contact) => (contact.name_or_kind(), contact.tier()),
+        None => (tag.name_told(), tag.contact_tier),
     };
     let name = tag_name(Some(&name)).unwrap_or_else(|| "A contact".to_owned());
     let line = note_untrusted(&pill_proto::line_label(&tag.line));
@@ -1550,7 +1554,7 @@ pub(crate) fn sender_names(store: &SqliteStore, by: &Actor, target: &ThreadId) -
                     Some(role) => store.find::<Role>(role.as_str())?.map(|role| role.name),
                     None => None,
                 };
-                names.thread_title = Some(row.title);
+                names.thread_title = Some(store.title_for(&Actor::Thread { thread: target.clone() }, &row)?);
             }
         }
         Actor::Routine { routine } => {
@@ -3329,7 +3333,12 @@ pub(super) fn assistant_rule(store: &SqliteStore, row: &Thread, owners: bool, to
     let subagents = caller.trusted_subagents() && tools.reaches("thread_create") && tools.reaches("consult_model");
     // A helper that answers no conversation is told it answers its parent.
     let helper = caller.helper && !caller.writes_channel;
-    Ok(Some(prompt::contact_rule_text_with(tag, &caps, caller.is_group, subagents, helper)))
+    // By their name as kept now, as a thread is told it.
+    let mut tag = tag.clone();
+    if let Some(contact) = &contact {
+        tag.contact_name = contact.name_or_kind();
+    }
+    Ok(Some(prompt::contact_rule_text_with(&tag, &caps, caller.is_group, subagents, helper)))
 }
 
 /// The contact wikis a thread opens its turns with, put where a project
@@ -3356,13 +3365,15 @@ pub(super) fn contact_wiki_turn(store: &SqliteStore, row: &Thread, owners: bool,
     // Which pages a contact's conversation last wrote is the owner's
     // assistant's alone to be told (`from_conversation` is empty for any
     // other); the owner's contact is named as the owner, never as `You`.
+    let names: Vec<String> = turn.wikis.iter().map(|(c, ..)| c.name_or_kind()).collect();
     let wikis: Vec<pill_proto::ContactWikiIndex<'_>> = turn
         .wikis
         .iter()
-        .map(|(c, pages, writes)| pill_proto::ContactWikiIndex {
+        .zip(&names)
+        .map(|((c, pages, writes), name)| pill_proto::ContactWikiIndex {
             owner: c.tier() == pill_proto::Tier::Owner,
             from_conversation: &turn.from_conversation,
-            ..pill_proto::ContactWikiIndex::new(&c.id, &c.name, pages, *writes)
+            ..pill_proto::ContactWikiIndex::new(&c.id, name, pages, *writes)
         })
         .collect();
     let others: Vec<pill_proto::ContactWikiOther<'_>> = turn.others.iter().map(|(id, name, n, owner)| (id, name.as_str(), *n, *owner)).collect();

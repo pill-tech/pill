@@ -7260,7 +7260,10 @@ async fn enrich_recent(record: &Record, seen: Option<Arc<HashSet<String>>>, grou
                 }
                 let Ok(id) = ThreadId::parse(&group.thread_id) else { continue };
                 let Some(row) = store.find::<Thread>(id.as_str())? else { continue };
-                group.thread_title = Some(row.title.clone());
+                group.thread_title = Some(match &seen {
+                    Some(_) => store.title_for(&Actor::Hub, &row)?,
+                    None => row.title.clone(),
+                });
                 group.thread_role = match &row.role {
                     Some(role) => store.find::<pill_proto::Role>(role.as_str())?.map(|r| r.name),
                     None => None,

@@ -553,7 +553,7 @@ pub(crate) fn contact_thread_guard(conn: &rusqlite::Connection, thread: &ThreadI
     }
     not_allowed(format!(
         "{}'s assistant can't do that: it only talks with them on their line, and never touches your projects, boards or settings",
-        tag.contact_name
+        tag.name_told()
     ))
 }
 
@@ -582,9 +582,9 @@ pub(crate) fn contact_wiki_names_no_project(conn: &rusqlite::Connection, thread:
     let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(()) };
     let name = match Owners::of(conn)?.whose(&row)? {
         whose if whose.owners() => return Ok(()),
-        Whose::Tagged(tag) => tag.contact_name,
+        Whose::Tagged(tag) => tag.name_told(),
         Whose::Contact { id, .. } => match ctx::get::<Contact>(conn, id.as_str())? {
-            Some(contact) => contact.name,
+            Some(contact) => contact.name_or_kind(),
             None => return not_allowed("this conversation reads and writes contact wikis alone, never a project's"),
         },
         Whose::Owner | Whose::Work => return Ok(()),
@@ -605,7 +605,7 @@ pub(crate) fn same_contact_only(ctx: &Ctx, target: &Thread) -> R<()> {
     if target.assistant.as_ref().is_some_and(|theirs| theirs.contact_id == tag.contact_id) {
         return Ok(());
     }
-    not_allowed(format!("{}'s assistant only writes in {}'s own conversations", tag.contact_name, tag.contact_name))
+    not_allowed(format!("{}'s assistant only writes in {}'s own conversations", tag.name_told(), tag.name_told()))
 }
 
 /// The most subagents one contact's conversations keep at work at once
@@ -824,15 +824,15 @@ pub(crate) fn contact_helper_create(ctx: &Ctx, by: &Thread, a: &ThreadCreate) ->
     contact_helper_names_nothing(tag, &by.id, a)?;
     // One level deep: a contact's helper starts none of its own.
     if is_contact_helper(by) {
-        return not_allowed(format!("{}'s assistant can't do that: a helper starts no helpers of its own", tag.contact_name));
+        return not_allowed(format!("{}'s assistant can't do that: a helper starts no helpers of its own", tag.name_told()));
     }
     // A sealed-in conversation (a line's rule routed it into a sealed
     // project) starts none: what it starts would be outside its wall.
     if !open_thread_on(ctx.conn, by)? {
-        return not_allowed(format!("{}'s assistant can't do that: a sealed conversation starts no subagents", tag.contact_name));
+        return not_allowed(format!("{}'s assistant can't do that: a sealed conversation starts no subagents", tag.name_told()));
     }
     if by.project.is_some() {
-        return not_allowed(format!("{}'s assistant can't do that: a conversation in a project starts no subagents", tag.contact_name));
+        return not_allowed(format!("{}'s assistant can't do that: a conversation in a project starts no subagents", tag.name_told()));
     }
     if !contact_starts_helpers(ctx, tag)? {
         if a.model.is_some() || a.harness.is_some() {
@@ -840,13 +840,13 @@ pub(crate) fn contact_helper_create(ctx: &Ctx, by: &Thread, a: &ThreadCreate) ->
         }
         return not_allowed(format!(
             "{}'s assistant starts no subagents: only a trusted contact's that runs tools does",
-            tag.contact_name
+            tag.name_told()
         ));
     }
     // Its task is given now: a helper waited on with nothing to do would
     // keep the conversation waiting for ever.
     if !a.first_message.as_deref().is_some_and(|text| !text.trim().is_empty()) {
-        return invalid(format!("{}'s assistant gives a subagent its task as it starts it: say what it is to do in its first message", tag.contact_name));
+        return invalid(format!("{}'s assistant gives a subagent its task as it starts it: say what it is to do in its first message", tag.name_told()));
     }
     // A few at a time per contact: what runs is the owner's to spend.
     let active = ctx
@@ -859,7 +859,7 @@ pub(crate) fn contact_helper_create(ctx: &Ctx, by: &Thread, a: &ThreadCreate) ->
     if active >= CONTACT_ACTIVE_HELPERS_MAX {
         return not_allowed(format!(
             "{}'s assistant can't do that now: {CONTACT_ACTIVE_HELPERS_MAX} subagents already work for them; wait for one to finish, or stop one first",
-            tag.contact_name
+            tag.name_told()
         ));
     }
     let model = match &a.model {
@@ -926,7 +926,7 @@ fn contact_helper_names_nothing(tag: &AssistantSession, by: &ThreadId, a: &Threa
 fn contact_names_nothing(tag: &AssistantSession, field: &str) -> String {
     format!(
         "{}'s assistant can't do that: it starts only a helper of its own conversation, where it runs, and names no {}",
-        tag.contact_name,
+        tag.name_told(),
         field.replace('_', " ")
     )
 }
@@ -1005,7 +1005,7 @@ pub(crate) fn contact_helper_writes_nowhere(row: &Thread) -> R<()> {
     if helper && row.reply_on.is_none() && row.turn_reply_on.is_none() {
         return not_allowed(format!(
             "a helper of {}'s assistant writes on no channel: it answers the conversation that started it, which replies to them",
-            tag.contact_name
+            tag.name_told()
         ));
     }
     Ok(())
@@ -1042,7 +1042,7 @@ pub(crate) fn no_contact_thread(ctx: &Ctx, what: &str) -> R<()> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(()) };
     let Some(caller) = ctx.get::<Thread>(thread.as_str())? else { return Ok(()) };
     match contact_tag(&caller) {
-        Some(tag) => not_allowed(format!("{}'s assistant can't change {what}: that is your work, not theirs", tag.contact_name)),
+        Some(tag) => not_allowed(format!("{}'s assistant can't change {what}: that is your work, not theirs", tag.name_told())),
         None => Ok(()),
     }
 }
@@ -1218,10 +1218,10 @@ pub(crate) fn contain_helper(ctx: &Ctx, parent: &Thread, helper: &mut Thread) ->
     let Some(tag) = contact_tag(parent) else { return Ok(None) };
     // One level deep, its harness's helpers too.
     if is_contact_helper(parent) {
-        return not_allowed(format!("a helper of {}'s assistant starts no helpers of its own", tag.contact_name));
+        return not_allowed(format!("a helper of {}'s assistant starts no helpers of its own", tag.name_told()));
     }
     let Some(contact) = ctx.get::<Contact>(tag.contact_id.as_str())?.filter(|c| c.tier() != Tier::Blocked && c.caps().run_tools) else {
-        return not_allowed(format!("{}'s assistant doesn't run tools, so it starts no helpers", tag.contact_name));
+        return not_allowed(format!("{}'s assistant doesn't run tools, so it starts no helpers", tag.name_told()));
     };
     helper.assistant = parent.assistant.clone();
     helper.runs_at = parent.runs_at.clone();
@@ -1259,7 +1259,7 @@ pub(crate) fn contain_helper(ctx: &Ctx, parent: &Thread, helper: &mut Thread) ->
         return Ok(Some(Vec::new()));
     }
     let Some(place) = place else {
-        return conflict(format!("where {}'s assistant runs isn't ready, so it starts no helpers", tag.contact_name));
+        return conflict(format!("where {}'s assistant runs isn't ready, so it starts no helpers", tag.name_told()));
     };
     helper.place = Some(place.clone());
     helper.pinned_place = Some(place.clone());
@@ -2105,7 +2105,7 @@ fn still_isolated(ctx: &Ctx, was: &[(RowRef, Option<Value>)]) -> R<()> {
                 }
                 let had = before.as_ref().and_then(|v| serde_json::from_value::<Contact>(v.clone()).ok());
                 if !had.is_some_and(|c| c.requires_isolated_runtime() && c.access.as_ref().and_then(|a| a.runs_at.as_ref()) == Some(at)) {
-                    return refused(&contact.name);
+                    return refused(&contact.name_for(&ctx.actor));
                 }
             }
             RowKind::Preapproval => {
@@ -2189,8 +2189,17 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
             }
         };
         if moved {
-            // It may be a stranger's own name for themselves, told a thread.
-            let name = pill_proto::untrusted(&entry.subject.name, SENDER_NAME_MOST);
+            // It may be a stranger's own name for themselves, told a thread,
+            // or a contact's address where they had no other: then no name.
+            let person = match &ctx.actor {
+                Actor::Member { .. } => None,
+                _ if entry.subject.kind != "contact" => None,
+                _ => ctx.get::<Contact>(&entry.subject.id)?,
+            };
+            let name = match person {
+                Some(contact) => Contact { name: entry.subject.name.clone(), ..contact }.name_or_kind(),
+                None => pill_proto::untrusted(&entry.subject.name, SENDER_NAME_MOST),
+            };
             return conflict(format!("{name} changed again since: undo the later change first"));
         }
     }
@@ -2356,9 +2365,9 @@ fn whose_words(handle: &ChannelAddress, other: &Contact, line: &str, named: bool
             format!("{} is already taken on {on}", handle.address)
         }
     } else if handle.kind == "group_id" {
-        format!("That group is already saved as {} on {on}", other.name)
+        format!("That group is already saved as {} on {on}", other.name_or_kind())
     } else {
-        format!("{} is {}'s on {on}", handle.address, other.name)
+        format!("{} is {}'s on {on}", handle.address, other.name_or_kind())
     }
 }
 
@@ -2762,10 +2771,12 @@ fn renamed_title(thread: &Thread, contact: &Contact, old: &str) -> Option<String
         return None;
     }
     let clip = |title: String| title.chars().take(MAX_REG_TITLE_CHARS).collect::<String>();
-    if thread.title == clip(old.to_owned()) {
-        Some(clip(contact.name.clone()))
-    } else if thread.title == clip(format!("{old} (agent)")) {
-        Some(clip(format!("{} (agent)", contact.name)))
+    // Made of their name as it was kept, or (since) made safe.
+    let made = |said: fn(&str) -> String| [old.to_owned(), untrusted(old, SENDER_ADDRESS_MOST)].iter().any(|old| !old.is_empty() && thread.title == clip(said(old)));
+    if made(str::to_owned) {
+        Some(clip(contact.name_shown()))
+    } else if made(|old| format!("{old} (agent)")) {
+        Some(clip(format!("{} (agent)", contact.name_shown())))
     } else {
         None
     }
@@ -3568,15 +3579,15 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             // Blocked stays blocked until the owner unblocks them: a new
             // line of theirs never lets them back in by itself.
             if c.tier() == Tier::Blocked {
-                return conflict(format!("{} is blocked: unblock them first, then approve this", c.name));
+                return conflict(format!("{} is blocked: unblock them first, then approve this", c.name_for(&ctx.actor)));
             }
             // A group is its own contact; a person is never a group.
             let group = matches!(request.conversation, Conversation::Group { .. });
             if !c.addresses.is_empty() && c.addresses.iter().any(|at| is_group_address(at) != group) {
                 return invalid(if group {
-                    format!("{} is a person: approve this group as its own contact", c.name)
+                    format!("{} is a person: approve this group as its own contact", c.name_for(&ctx.actor))
                 } else {
-                    format!("{} is a group: approve this sender as their own contact", c.name)
+                    format!("{} is a group: approve this sender as their own contact", c.name_for(&ctx.actor))
                 });
             }
             changed.push(snap(&c));
@@ -4035,10 +4046,10 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ContactAssistantUpdate) -> R<Output> {
             return invalid("an SMS from your own number is let in by the new-sender policy, not here");
         }
         if on && contact.access.is_none() {
-            return invalid(format!("{} has no access yet: give them some first", contact.name));
+            return invalid(format!("{} has no access yet: give them some first", contact.name_for(&ctx.actor)));
         }
         if on && contact.is_group() {
-            return invalid(format!("{} is a group: an SMS is let in for a person", contact.name));
+            return invalid(format!("{} is a group: an SMS is let in for a person", contact.name_for(&ctx.actor)));
         }
         if update_lets_sms_in(ctx.conn, a)? {
             owner_only(ctx, "letting an SMS in, which anyone can send in someone's name,")?;
@@ -4094,7 +4105,7 @@ fn name_members(ctx: &Ctx, contact: &mut Contact, names: &[GroupMemberName]) -> 
             line_named(ctx, &asked.channel)?;
         }
         if !contact.addresses.iter().any(|at| at.channel == asked.channel) {
-            return invalid(format!("{} is not on {}", contact.name, line_label(&asked.channel)));
+            return invalid(format!("{} is not on {}", contact.name_for(&ctx.actor), line_label(&asked.channel)));
         }
         let name = asked.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
         if let Some(name) = name {
@@ -4314,7 +4325,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
     // does a file of theirs, even one fetched as their auto-reply was
     // turned off, so it never queues a message or starts a turn.
     if contact.tier() != Tier::Owner && !contact.caps().auto_reply {
-        return Ok(Output::Skipped { reason: format!("{} is not auto-replied to: their file stays out of the conversation", contact.name) });
+        return Ok(Output::Skipped { reason: format!("{} is not auto-replied to: their file stays out of the conversation", contact.name_or_kind()) });
     }
     // Only a file where their assistant runs, never elsewhere.
     let runs_at = contact.access.as_ref().and_then(|x| x.runs_at.clone());
@@ -4328,9 +4339,9 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
         (thread, Actor::Member { member }, format!("[A file you sent before this handle was yours has been opened: {}]", a.attachment.name))
     } else {
         let Some(thread) = super::channel::ruled_conversation(ctx, &line, &contact, &request.conversation, &request.from)? else {
-            return Ok(Output::Skipped { reason: format!("{} does not answer {}", line.name, contact.name) });
+            return Ok(Output::Skipped { reason: format!("{} does not answer {}", line.name, contact.name_or_kind()) });
         };
-        let name = contact.name.clone();
+        let name = contact.name_shown();
         let text = format!("[A file {name} sent before you knew them has been opened: {}]", a.attachment.name);
         (thread, Actor::Outside { name }, text)
     };
@@ -4811,7 +4822,7 @@ pub(crate) fn routine_upsert(ctx: &mut Ctx, a: &RoutineUpsert) -> R<Output> {
         Some(id) => {
             let contact: Contact = need_reached(ctx, id.as_str(), |ctx, c| open_contact_on(ctx.conn, c))?;
             if contact.tier() == Tier::Blocked {
-                return invalid(format!("{} is blocked: a routine belongs to you or an approved contact", contact.name));
+                return invalid(format!("{} is blocked: a routine belongs to you or an approved contact", contact.name_for(&ctx.actor)));
             }
             if contact.tier() == Tier::Owner {
                 ("You".to_string(), None)
@@ -5418,7 +5429,7 @@ fn sender_of(ctx: &Ctx, thread: &Thread, on_behalf: &Option<A2aParty>) -> R<A2aP
         if !contact.caps().a2a_enabled {
             return not_allowed(format!(
                 "agent-to-agent is off for {}: {} contacts do not reach the owner's agent",
-                contact.name,
+                contact.name_or_kind(),
                 contact.tier().label()
             ));
         }
@@ -5530,7 +5541,7 @@ fn thread_of_party(ctx: &mut Ctx, party: &A2aParty) -> R<Option<ThreadId>> {
 fn party_words(ctx: &Ctx, party: &A2aParty) -> R<String> {
     Ok(match party {
         A2aParty::Owner => "your assistant".into(),
-        A2aParty::Contact { contact } => format!("{}'s agent", ctx.get::<Contact>(contact.as_str())?.map(|c| c.name).unwrap_or_default()),
+        A2aParty::Contact { contact } => format!("{}'s agent", ctx.get::<Contact>(contact.as_str())?.map(|c| c.name_or_kind()).unwrap_or_default()),
         A2aParty::Thread { thread } => {
             let row = ctx.get::<Thread>(thread.as_str())?;
             // A thread a workspace routine's turn holds (or one now drives),
@@ -5555,7 +5566,7 @@ fn party_words(ctx: &Ctx, party: &A2aParty) -> R<String> {
             }
             match routine {
                 Some(name) => format!("routine {}", name.trim()),
-                None => format!("thread {}", row.map(|t| t.title).unwrap_or_default()),
+                None => format!("thread {}", row.map(|t| title_for(ctx.conn, &Actor::Hub, &t)).transpose()?.unwrap_or_default()),
             }
         }
         A2aParty::Item { item } => format!("task {}", ctx.get::<Item>(item.as_str())?.map(|i| i.title).unwrap_or_default()),
@@ -5659,7 +5670,7 @@ pub(crate) fn a2a_send(ctx: &mut Ctx, a: &A2aSend) -> R<Output> {
     if let A2aParty::Contact { contact } = &to {
         let c: Contact = need_reached(ctx, contact.as_str(), |ctx, c| open_contact_on(ctx.conn, c))?;
         if !c.caps().a2a_enabled {
-            return not_allowed(format!("agent-to-agent is off for {}", c.name));
+            return not_allowed(format!("agent-to-agent is off for {}", c.name_or_kind()));
         }
     }
     // The owner's assistant reaches no sealed compartment, as it watches
@@ -6362,13 +6373,32 @@ impl<'a> Owners<'a> {
         Ok(matches!(thread.origin, ThreadOrigin::Channel { .. }) && thread.assistant.as_ref().is_some_and(|tag| tag.contact_tier == Tier::Owner))
     }
 
-    /// Whose a thread's sessions are, for every Memory item served
-    /// ([`attribution`]).
-    pub(crate) fn attribution(&mut self, thread: &Thread) -> R<Attribution> {
+    /// What a contact's conversation is called and registered as, as `actor`
+    /// is told it: its words made safe, by its contact as kept now (its tag
+    /// where the contact is gone). None for a thread of anything else, and
+    /// for the member, who reads every title as it is kept.
+    pub(crate) fn words(&mut self, actor: &Actor, thread: &Thread) -> R<Option<ContactWords>> {
+        if matches!(actor, Actor::Member { .. }) {
+            return Ok(None);
+        }
+        Ok(match self.whose(thread)? {
+            Whose::Tagged(tag) => Some(ctx::get::<Contact>(self.conn, tag.contact_id.as_str())?.map_or_else(|| ContactWords::of_tag(&tag), |c| ContactWords::of(&c))),
+            Whose::Contact { id, .. } => Some(ctx::get::<Contact>(self.conn, id.as_str())?.map_or_else(ContactWords::unknown, |c| ContactWords::of(&c))),
+            Whose::Owner | Whose::Work => None,
+        })
+    }
+
+    /// Whose a thread's sessions are, for every Memory item served to
+    /// `actor` ([`attribution`]): a contact by the name `actor` is told them
+    /// by, as kept now ([`Contact::name_for`]).
+    pub(crate) fn attribution(&mut self, actor: &Actor, thread: &Thread) -> R<Attribution> {
         match self.whose(thread)? {
-            Whose::Tagged(tag) => Ok(Attribution::assistant(ContactRef { id: tag.contact_id, name: tag.contact_name, line: tag.line })),
+            Whose::Tagged(tag) => {
+                let name = ctx::get::<Contact>(self.conn, tag.contact_id.as_str())?.map_or_else(|| tag.name_for(actor), |c| c.name_for(actor));
+                Ok(Attribution::assistant(ContactRef { id: tag.contact_id, name, line: tag.line }))
+            }
             Whose::Contact { id, line } => {
-                let name = ctx::get::<Contact>(self.conn, id.as_str())?.map(|c| c.name).unwrap_or_else(|| "unknown".into());
+                let name = ctx::get::<Contact>(self.conn, id.as_str())?.map(|c| c.name_for(actor)).unwrap_or_else(|| "unknown".into());
                 Ok(Attribution::assistant(ContactRef { id, name, line }))
             }
             // His, before it is tagged his: by his contact once there is
@@ -6376,7 +6406,7 @@ impl<'a> Owners<'a> {
             Whose::Owner => Ok(match self.owner()? {
                 Some(owner) => {
                     let line = owner.addresses.first().map(|at| at.channel.clone()).unwrap_or_default();
-                    Attribution::assistant(ContactRef { id: owner.id, name: owner.name, line })
+                    Attribution::assistant(ContactRef { name: owner.name_for(actor), id: owner.id, line })
                 }
                 None => Attribution {
                     context: SessionContext::MessageAssistant,
@@ -6404,9 +6434,19 @@ impl<'a> Owners<'a> {
     }
 }
 
-/// Whose a thread's sessions are, for every Memory item served.
-pub(crate) fn attribution(conn: &rusqlite::Connection, thread: &Thread) -> R<Attribution> {
-    Owners::of(conn)?.attribution(thread)
+/// Whose a thread's sessions are, for every Memory item served to `actor`.
+pub(crate) fn attribution(conn: &rusqlite::Connection, actor: &Actor, thread: &Thread) -> R<Attribution> {
+    Owners::of(conn)?.attribution(actor, thread)
+}
+
+/// A thread's title as `actor` is told it: a contact's conversation by
+/// [`Owners::words`], any other, one with no title, and every one to the
+/// member as it is kept.
+pub(crate) fn title_for(conn: &rusqlite::Connection, actor: &Actor, thread: &Thread) -> R<String> {
+    if thread.title.trim().is_empty() {
+        return Ok(thread.title.clone());
+    }
+    Ok(Owners::of(conn)?.words(actor, thread)?.map_or_else(|| thread.title.clone(), |words| words.title(&thread.title)))
 }
 
 /// The context and tag a thread is filtered by: the owner's own and a
@@ -6529,7 +6569,7 @@ fn held_filter_in(conn: &rusqlite::Connection, actor: &Actor, asked: &RecallFilt
     if !tag.reads || !reads_now {
         return not_allowed(format!(
             "{}'s assistant does not read past memory ({})",
-            tag.contact_name,
+            tag.name_told(),
             tag.contact_tier.label()
         ));
     }
@@ -6706,7 +6746,7 @@ pub(crate) fn peer_turn_writes_nowhere(conn: &rusqlite::Connection, row: &Thread
     if theirs {
         return Ok(());
     }
-    not_allowed(format!("{}'s assistant answers another thread's question in this turn: reply with `thread_answer_peer`, nothing goes out on their line", tag.contact_name))
+    not_allowed(format!("{}'s assistant answers another thread's question in this turn: reply with `thread_answer_peer`, nothing goes out on their line", tag.name_told()))
 }
 
 /// Each contact's circle, read once a request ([`circle_of`], Review 1 M1).
@@ -7393,14 +7433,18 @@ pub(crate) fn memory_search(
         }
         let project_name = project_name(conn, project.as_ref())?;
         // The contact's name now, if it changed since.
-        let name = ctx::get::<Contact>(conn, contact_id.as_str())?.map(|c| c.name).unwrap_or(tag.contact_name.clone());
+        let name = ctx::get::<Contact>(conn, contact_id.as_str())?.map_or_else(|| tag.name_for(actor), |c| c.name_for(actor));
         let contact = ContactRef { id: contact_id, name, line: tag.line.clone() };
         let source = Attribution::assistant(contact.clone());
         let snippet: String = row.get(8)?;
+        // Someone in a group the line showed no name for was kept by their
+        // address: one of the others to everyone but the member.
+        let speaker: String = row.get(7)?;
+        let unnamed = !matches!(actor, Actor::Member { .. }) && speaker.strip_prefix(GROUP_SPEAKER).is_some_and(reads_as_address);
         out.push(MemoryHit {
             thread,
             at: row.get(6)?,
-            speaker: row.get(7)?,
+            speaker: if unnamed { "them".to_owned() } else { speaker },
             snippet: source.prefix(&snippet),
             context: SessionContext::MessageAssistant,
             contact,

@@ -44,7 +44,7 @@ impl Wiki {
     pub(crate) fn name(&self) -> String {
         match self {
             Wiki::Project(project) => format!("the {} wiki", project.name),
-            Wiki::Contact(contact) => format!("{}'s wiki", contact.name),
+            Wiki::Contact(contact) => format!("{}'s wiki", contact.name_or_kind()),
         }
     }
     pub(crate) fn project(&self) -> Option<&Project> {
@@ -65,13 +65,14 @@ impl Wiki {
     pub(crate) fn contact_id(&self) -> Option<ContactId> {
         self.contact().map(|c| c.id.clone())
     }
-    /// What an answer names it by: `project` or `contact`, and its id.
-    pub(crate) fn tag(&self, out: &mut Value) {
+    /// What an answer names it by: `project` or `contact`, and its id; a
+    /// contact by the name `actor` is told them by.
+    pub(crate) fn tag(&self, actor: &Actor, out: &mut Value) {
         match self {
             Wiki::Project(project) => out["project"] = json!(project.id),
             Wiki::Contact(contact) => {
                 out["contact"] = json!(contact.id);
-                out["name"] = json!(contact.name);
+                out["name"] = json!(contact.name_for(actor));
             }
         }
     }
@@ -122,7 +123,7 @@ struct Side {
 
 impl Side {
     fn who(&self) -> String {
-        self.me.as_ref().map(|c| format!("{}'s assistant", c.name)).unwrap_or_else(|| "this conversation".to_owned())
+        self.me.as_ref().map(|c| format!("{}'s assistant", c.name_or_kind())).unwrap_or_else(|| "this conversation".to_owned())
     }
     /// The people whose wikis a read-only group reads: its resolved people
     /// whose own tier is read-only, never the owner, a trusted or a
@@ -315,7 +316,7 @@ fn owners_contact(conn: &Connection, given: &ContactId, walled: bool) -> R<Conta
         return invalid(GROUP_HAS_NO_WIKI);
     }
     if contact.tier() == Tier::Blocked {
-        return not_allowed(format!("{} is blocked: unblock them to reach their wiki", contact.name));
+        return not_allowed(format!("{} is blocked: unblock them to reach their wiki", contact.name_or_kind()));
     }
     Ok(contact)
 }
@@ -458,7 +459,7 @@ fn contacts_listed(conn: &Connection, actor: &Actor, project: Option<&ProjectId>
             if !side.group {
                 return match side.mode {
                     _ if !all => Ok(None),
-                    ContactWikiMode::Own => not_allowed(format!("{} reads {}'s own wiki alone", side.who(), me.name)),
+                    ContactWikiMode::Own => not_allowed(format!("{} reads {}'s own wiki alone", side.who(), me.name_or_kind())),
                     mode => Ok(Some(wiki_contacts(conn, true)?.into_iter().filter(|c| c.id == me.id || side.reads_other(c)).map(|c| {
                         let writes = mode == ContactWikiMode::AllReadWrite || c.id == me.id;
                         (c, writes)
@@ -832,7 +833,7 @@ pub(crate) fn outsider_asset_room(conn: &Connection, actor: &Actor, wiki: &Wiki)
         }
     }
     if kept >= CONTACT_WIKI_ASSETS_MOST {
-        return invalid(format!("{}'s wiki keeps at most {CONTACT_WIKI_ASSETS_MOST} pictures uploaded from a conversation: reuse one `wiki_asset_list` gives", contact.name));
+        return invalid(format!("{}'s wiki keeps at most {CONTACT_WIKI_ASSETS_MOST} pictures uploaded from a conversation: reuse one `wiki_asset_list` gives", contact.name_or_kind()));
     }
     Ok(())
 }
@@ -991,7 +992,7 @@ fn index_whole(conn: &Connection, actor: &Actor, a: &WikiIndexArgs, now: Millis)
                 for (contact, writes) in listed {
                     let of = WikiOf::Contact { contact: contact.id.clone() };
                     let count = ctx::keys(conn, RowKind::WikiPage, "contact = ? AND archived = 0", &[Sql::Text(of.key().to_owned())])?.len();
-                    out.push(json!({ "contact": contact.id, "name": contact.name, "owner": contact.tier() == Tier::Owner, "writable": writes, "page_count": count }));
+                    out.push(json!({ "contact": contact.id, "name": contact.name_for(actor), "owner": contact.tier() == Tier::Owner, "writable": writes, "page_count": count }));
                 }
                 return Ok(json!({ "contacts": out }));
             }
@@ -999,7 +1000,7 @@ fn index_whole(conn: &Connection, actor: &Actor, a: &WikiIndexArgs, now: Millis)
             for (contact, writes) in listed {
                 let of = WikiOf::Contact { contact: contact.id.clone() };
                 let (entries, folders) = one_index(conn, &of, prefix.as_deref(), a.archived, now)?;
-                out.push(json!({ "contact": contact.id, "name": contact.name, "writable": writes, "pages": entries, "folders": folders }));
+                out.push(json!({ "contact": contact.id, "name": contact.name_for(actor), "writable": writes, "pages": entries, "folders": folders }));
             }
             let mut answer = json!({ "contacts": out });
             if let Some(prefix) = prefix {
@@ -1011,7 +1012,7 @@ fn index_whole(conn: &Connection, actor: &Actor, a: &WikiIndexArgs, now: Millis)
     let wiki = scope_to_read(conn, actor, a.project.as_ref(), a.contact.as_ref())?;
     let (entries, folders) = one_index(conn, &wiki.of(), prefix.as_deref(), a.archived, now)?;
     let mut out = json!({ "pages": entries, "folders": folders });
-    wiki.tag(&mut out);
+    wiki.tag(actor, &mut out);
     match &wiki {
         Wiki::Project(project) => {
             let schedule: Option<WikiReviewSchedule> = ctx::get(conn, project.id.as_str())?;
@@ -1040,7 +1041,7 @@ fn read_whole(conn: &Connection, actor: &Actor, caller: Caller, a: &WikiReadArgs
             json!({ "revision": rev, "current_version": page.version })
         }
     };
-    wiki.tag(&mut out);
+    wiki.tag(actor, &mut out);
     Ok(out)
 }
 
@@ -1090,7 +1091,7 @@ fn search_whole(conn: &Connection, actor: &Actor, a: &WikiSearchArgs, now: Milli
                 let Some((contact, _)) = listed.iter().find(|(c, _)| page.contact.as_ref() == Some(&c.id)) else { continue };
                 let mut entry = serde_json::to_value(WikiIndexEntry::of(&page, now))?;
                 entry["contact"] = json!(contact.id);
-                entry["name"] = json!(contact.name);
+                entry["name"] = json!(contact.name_for(actor));
                 entry["snippet"] = json!(snippet);
                 out.push(entry);
             }
@@ -1126,7 +1127,7 @@ fn search_whole(conn: &Connection, actor: &Actor, a: &WikiSearchArgs, now: Milli
         out.push(entry);
     }
     let mut answer = json!({ "query": a.query, "pages": out });
-    wiki.tag(&mut answer);
+    wiki.tag(actor, &mut answer);
     if let Some(prefix) = prefix {
         answer["prefix"] = json!(prefix);
     }
@@ -1645,7 +1646,7 @@ fn history_whole(conn: &Connection, actor: &Actor, a: &WikiHistoryArgs) -> R<Val
         }
     }
     let mut out = json!({ "slug": page.slug, "version": page.version, "revisions": revs });
-    wiki.tag(&mut out);
+    wiki.tag(actor, &mut out);
     Ok(out)
 }
 
@@ -1676,7 +1677,7 @@ fn asset_in(conn: &Connection, wiki: &Wiki, given: &str) -> R<WikiAsset> {
 fn asset_list_whole(conn: &Connection, actor: &Actor, a: &WikiAssetListArgs) -> R<Value> {
     let wiki = scope_to_read(conn, actor, a.project.as_ref(), a.contact.as_ref())?;
     let mut head = json!({});
-    wiki.tag(&mut head);
+    wiki.tag(actor, &mut head);
     if let Some(one) = &a.asset {
         let asset = asset_in(conn, &wiki, one)?;
         head["assets"] = json!([asset.listed()]);
@@ -1867,7 +1868,8 @@ pub(crate) fn contact_turn_wikis(conn: &Connection, thread: &ThreadId) -> R<Opti
         for c in found {
             let count = counts.get(c.id.as_str()).copied().unwrap_or_default();
             let owner = c.tier() == Tier::Owner;
-            others.push((c.id, c.name, count, owner));
+            let name = c.name_or_kind();
+            others.push((c.id, name, count, owner));
         }
     }
     Ok(Some(ContactTurnWikis { wikis, others, others_write, group, from_conversation }))

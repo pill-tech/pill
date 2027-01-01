@@ -180,6 +180,13 @@ fn name_of(name: &str) -> String {
     if name.is_empty() { "A contact".to_owned() } else { name }
 }
 
+/// A contact's name as it is quoted: whole, as every read tells it
+/// ([`Contact::name_told`]), so a send or a filter that says it finds them;
+/// never their address.
+fn contact_name(contact: &Contact) -> String {
+    contact.name_told().unwrap_or_else(|| if contact.is_group() { contact.name_or_kind() } else { "A contact".to_owned() })
+}
+
 /// Words as they are quoted: their secrets redacted before anything is cut,
 /// one line, no quote or bracket of the block's own.
 fn quoted(text: &str) -> String {
@@ -205,7 +212,7 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
                 _ => Speaker::Hidden,
             }
         }
-        MessageFrom::Contact { contact } => return view.contacts.get(contact).map_or(Speaker::Hidden, |c| Speaker::Contact(name_of(&c.name))),
+        MessageFrom::Contact { contact } => return view.contacts.get(contact).map_or(Speaker::Hidden, |c| Speaker::Contact(contact_name(c))),
         MessageFrom::Thread { thread } => *thread == sibling.row.id,
         MessageFrom::System { .. } => false,
     };
@@ -227,11 +234,17 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
             // As the owner named them there, as he knows them 1:1, else as
             // the line showed them.
             let member = group.member(via, from);
-            let named = member.and_then(|m| m.name.as_deref()).or(person.map(|c| c.name.as_str())).or(sender_name.as_deref()).or(member.and_then(|m| m.seen_name.as_deref()));
-            Speaker::Contact(named.map_or_else(|| "Someone in the group".to_owned(), name_of))
+            if let Some(name) = member.and_then(|m| m.name.as_deref()) {
+                return Speaker::Contact(name_of(name));
+            }
+            if let Some(name) = person.and_then(Contact::name_told) {
+                return Speaker::Contact(name);
+            }
+            let shown = sender_name.as_deref().or(member.and_then(|m| m.seen_name.as_deref()));
+            Speaker::Contact(shown.map_or_else(|| "Someone in the group".to_owned(), name_of))
         }
-        Some(contact) if reached_at(contact, via, from) => Speaker::Contact(name_of(&contact.name)),
-        _ => person.map_or(Speaker::Hidden, |c| Speaker::Contact(name_of(&c.name))),
+        Some(contact) if reached_at(contact, via, from) => Speaker::Contact(contact_name(contact)),
+        _ => person.map_or(Speaker::Hidden, |c| Speaker::Contact(contact_name(c))),
     }
 }
 
@@ -519,7 +532,7 @@ fn heading(view: &HiveView, sibling: &HiveSibling) -> String {
     let Some(contact) = &sibling.contact else { return format!("Owner's chat{}", on(&sibling.line)) };
     let group = if contact.is_group() { ", group" } else { "" };
     let held = if view.owners { format!(" ({}{group})", held_as(contact)) } else if group.is_empty() { String::new() } else { " (group)".to_owned() };
-    format!("{}{held}{}", name_of(&contact.name), on(&sibling.line))
+    format!("{}{held}{}", contact_name(contact), on(&sibling.line))
 }
 
 /// How the owner's side is told a contact is held.
@@ -618,7 +631,7 @@ fn note_line(view: &HiveView, note: &AssistantNoteRow, now: Millis) -> (String, 
     let (title, body) = (safe(&note.title), safe(&note.body));
     let (cut_title, cut_body) = (clip_bytes(&title, NOTE_TITLE_BYTES), clip_bytes(&body, NOTE_BODY_BYTES));
     let whole = cut_title == title.trim() && cut_body == body.trim();
-    let known = |id: &ContactId| view.contacts.get(id).map_or_else(|| "a contact".to_owned(), |c| name_of(&c.name));
+    let known = |id: &ContactId| view.contacts.get(id).map_or_else(|| "a contact".to_owned(), contact_name);
     let by = match &note.author_contact_id {
         Some(id) if view.contacts.get(id).is_some_and(|c| c.tier() == Tier::Owner) => "you".to_owned(),
         Some(id) => format!("{}, untrusted", known(id)),

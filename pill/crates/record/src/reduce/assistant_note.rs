@@ -48,7 +48,7 @@ fn owners_contact(ctx: &Ctx, caller: &Caller, scope: AssistantNoteScope, id: &Co
         _ => return no_contact(id),
     };
     if contact.tier() == Tier::Blocked {
-        return not_allowed(format!("{} is blocked: unblock them to keep a note with them", contact.name));
+        return not_allowed(format!("{} is blocked: unblock them to keep a note with them", contact.name_for(&ctx.actor)));
     }
     if scope == AssistantNoteScope::WithOwner && contact.tier() == Tier::Owner {
         return invalid("a note kept with you alone is `owner_only`");

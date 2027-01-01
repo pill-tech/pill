@@ -3180,7 +3180,7 @@ pub(crate) fn recalled(ctx: &mut Ctx, a: &Recalled) -> R<Output> {
         let source = match from {
             RecalledFrom::Thread { thread, .. } => {
                 let row: Thread = ctx.need(thread.as_str())?;
-                super::assistant::attribution(ctx.conn, &row)?
+                super::assistant::attribution(ctx.conn, &a.by, &row)?
             }
             RecalledFrom::Session { .. } => Attribution::project(SessionContext::Direct, None),
             RecalledFrom::Page { .. } | RecalledFrom::Rule { .. } => Attribution::project(SessionContext::Direct, None),

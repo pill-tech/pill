@@ -2125,7 +2125,10 @@ pub(crate) fn ask_raised(ctx: &mut Ctx, event: &Event) -> R<()> {
     }
     let mut lines = vec![Line::of("Why", vec![format!("a new ask for Hive: `{}` {}", ask.id, cut(&ask.title, TITLE_CHARS))], 1)];
     if let Some(thread) = &ask.thread {
-        let title = ctx.get::<Thread>(thread.as_str())?.map(|t| cut(&t.title, TITLE_CHARS)).unwrap_or_default();
+        let title = match ctx.get::<Thread>(thread.as_str())? {
+            Some(t) => cut(&crate::reduce::assistant::title_for(ctx.conn, &Actor::Hub, &t)?, TITLE_CHARS),
+            None => String::new(),
+        };
         lines.push(Line::of("From", vec![format!("`{thread}` {title}")], 1));
     }
     if let Some(id) = &ask.item {

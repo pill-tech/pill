@@ -6136,7 +6136,7 @@ pub(crate) fn cannot_place(ctx: &mut Ctx, thread: &Thread, since: Millis, barred
     let title = if thread.title.is_empty() {
         thread.id.to_string()
     } else {
-        thread.title.clone()
+        crate::reduce::assistant::title_for(ctx.conn, &Actor::Hub, thread)?
     };
     let text = match barred {
         Some(why) => format!("`{title}` cannot start: {why}. What they wrote waits until then."),

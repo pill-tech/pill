@@ -569,12 +569,12 @@ pub async fn brief_for(record: &Record, transcripts: &Transcripts, row: &Thread)
             let mut names = Names::default();
             for contact in contacts {
                 if let Some(row) = store.find::<Contact>(contact.as_str())? {
-                    names.contacts.insert(contact, row.name);
+                    names.contacts.insert(contact, row.name_or_kind());
                 }
             }
             for thread in threads {
                 if let Some(row) = store.find::<Thread>(thread.as_str())? {
-                    names.threads.insert(thread, row.title);
+                    names.threads.insert(thread, store.title_for(&Actor::Hub, &row)?);
                 }
             }
             Ok(names)
