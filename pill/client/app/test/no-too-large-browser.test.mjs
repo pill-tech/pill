@@ -215,7 +215,7 @@ test("a long table wider than its pane: a part off the screen is not measured as
   assert.deepEqual(await app.run(`${SAID}(${BOXES}.at(-1))`), ["0", "region", "Scrollable table"], "once it is reached");
 });
 
-test("a long document taken beside its thread and back to Full screen is there at once, where it was, a table scrolled sideways off the screen too", async () => {
+test("a long document taken beside its thread and back to Full screen is there in seconds, where it was, a table scrolled sideways off the screen too", async () => {
   await open("relay");
   await go({ kind: "deliverable", id: FILES.wide.id });
   const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
@@ -236,7 +236,9 @@ test("a long document taken beside its thread and back to Full screen is there a
     const got = await app.run(`({ same: document.querySelector(${J(DLV)}) === __was.d, left: __was.t.isConnected && __was.t.scrollLeft, top: document.querySelector(${J(MD)}).scrollTop > 1000 })`);
     console.log(`moved: ${there} in ${ms} ms ${J(got)}`);
     assert.deepEqual(got, { same: true, left: 120, top: true }, there);
-    assert.ok(ms < 10_000, `${there} took ${ms} ms`);
+    // The browser styles the parts anew for each place, some 12 to 19 s of it in all on a slow runner. Asking every
+    // element for its offset, as a move once did, had it do so for each part in turn: 146 s and 282 s there.
+    assert.ok(ms < 40_000, `${there} took ${ms} ms`);
   }
 });
 
