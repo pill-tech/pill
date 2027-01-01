@@ -7121,8 +7121,10 @@ pub(crate) fn whole_command_answer(applied: &pill_proto::Applied) -> Value {
 
 /// What a thread is told when the record gave back what it made a moment
 /// ago instead of making it again (a blind retry of a call that timed out:
-/// `reduce::ask`, `job`, `run` and `board` match it): its create tool
-/// answered with no event of making anything. None for any other answer.
+/// `reduce::ask`, `job`, `run`, `item` and `board` match it): its create
+/// tool answered with no event of making anything. None for any other
+/// answer, a `thread_ask_peer` that stopped the turn's wait
+/// (`ThreadPeerWaited`) among them.
 pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<String> {
     use pill_proto::{EventKind, Output, RowKind};
     let made = |kinds: &[EventKind]| applied.events.iter().any(|event| kinds.contains(&event.kind));
@@ -7138,6 +7140,16 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
         }
         ("board_post" | "board_reply" | "board_post_many", Output::Board { .. }) if !made(&[EventKind::BoardPosted]) => {
             Some("Matched your identical message posted moments ago, instead of posting it again.".to_owned())
+        }
+        ("thread_send" | "thread_send_attached", Output::MessageQueued { message, .. }) if !made(&[EventKind::ThreadMessageQueued]) => {
+            Some(format!("Matched your identical message {message} already waiting in that thread's queue, instead of queuing it again."))
+        }
+        // Not blocking alone: a blocking one is answered by its wait.
+        ("thread_ask_peer", Output::PeerAsked { question }) if !made(&[EventKind::ThreadPeerAsked, EventKind::ThreadPeerWaited]) => {
+            Some(format!("Matched your identical open question {question} asked moments ago, instead of asking it again."))
+        }
+        ("item_file", Output::Filed { item, .. }) if !made(&[EventKind::ItemFiled, EventKind::ItemJoined]) => {
+            Some(format!("Matched your identical open item {item} filed moments ago, instead of filing a new one."))
         }
         _ => None,
     }
@@ -9781,9 +9793,9 @@ impl Tools {
                         answer["status"] = json!("stopped");
                         answer["why"] = json!("stopped waiting; a later answer still arrives");
                     }
-                    // An ask given back is not raised again: nothing new
-                    // collides with it.
-                    if let Some(asked) = checked.filter(|_| !(deduped && frame.tool == "ask_raise")) {
+                    // An ask or an item given back is not made again:
+                    // nothing new collides with it.
+                    if let Some(asked) = checked.filter(|_| !(deduped && matches!(frame.tool.as_str(), "ask_raise" | "item_file"))) {
                         crate::collision::attach(&self.way.record, &self.way.remembered, &frame.thread, &frame.tool, asked, &mut answer).await;
                     }
                     // Heavy jobs given to a provider, done or asked, with
@@ -12144,7 +12156,7 @@ pub(crate) mod tests {
     /// row, any other tool's, and one replayed by its key already are not.
     #[test]
     fn a_reducer_deduped_answer_is_told_as_a_retry() {
-        use pill_proto::{Applied, Event, EventKind, Output, Revision, RowKind, RowRef};
+        use pill_proto::{Applied, Event, EventKind, FiledAs, Output, Revision, RowKind, RowRef};
         let event = |kind: EventKind, row: RowRef| Event {
             seq: 1,
             rev: Revision(7),
@@ -12172,6 +12184,11 @@ pub(crate) mod tests {
         let wake = RowRef::new(RowKind::Wake, "wak_01JD0000000000000000000001");
         let post = RowRef::new(RowKind::BoardPost, "bpo_01JD0000000000000000000001");
         let board = || Output::Board { board: pill_proto::BoardOut { seq: Some(4), ..Default::default() } };
+        let thread = RowRef::new(RowKind::Thread, "thr_01JD0000000000000000000001");
+        let sent = || Output::MessageQueued { message: "01JD0000000000000000000002".into(), thread_state: pill_proto::ThreadState::Warm, waiting: 1, note: None };
+        let peer_asked = || Output::PeerAsked { question: "01JD0000000000000000000003".into() };
+        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
+        let filed = |how: FiledAs| Output::Filed { item: item.id.parse().expect("an item's id"), how, existing: None, undecided: Vec::new() };
 
         // Made nothing: a retry, naming what it matched.
         let note = retry_note("ask_raise", &applied(raised(), Vec::new())).expect("a deduped ask");
@@ -12183,6 +12200,14 @@ pub(crate) mod tests {
         for tool in ["board_post", "board_reply", "board_post_many"] {
             assert!(retry_note(tool, &applied(board(), Vec::new())).is_some(), "{tool}");
         }
+        for tool in ["thread_send", "thread_send_attached"] {
+            let note = retry_note(tool, &applied(sent(), Vec::new())).expect("a deduped message");
+            assert!(note.contains("01JD0000000000000000000002"), "{tool}: {note}");
+        }
+        let note = retry_note("thread_ask_peer", &applied(peer_asked(), Vec::new())).expect("a deduped question");
+        assert!(note.contains("01JD0000000000000000000003"), "{note}");
+        let note = retry_note("item_file", &applied(filed(FiledAs::New), Vec::new())).expect("a deduped item");
+        assert!(note.contains(&item.id), "{note}");
 
         // Made its row: no note.
         assert_eq!(retry_note("ask_raise", &applied(raised(), vec![event(EventKind::AskRaised, ask_row.clone())])), None);
@@ -12190,10 +12215,21 @@ pub(crate) mod tests {
         assert_eq!(retry_note("job_start", &applied(Output::Created { row: job.clone() }, vec![event(EventKind::JobAsked, job.clone())])), None);
         assert_eq!(retry_note("wake_set", &applied(Output::Created { row: wake.clone() }, vec![event(EventKind::WakeSet, wake)])), None);
         assert_eq!(retry_note("board_post", &applied(board(), vec![event(EventKind::BoardPosted, post)])), None);
+        for tool in ["thread_send", "thread_send_attached"] {
+            assert_eq!(retry_note(tool, &applied(sent(), vec![event(EventKind::ThreadMessageQueued, thread.clone())])), None, "{tool}");
+        }
+        assert_eq!(retry_note("thread_ask_peer", &applied(peer_asked(), vec![event(EventKind::ThreadPeerAsked, thread.clone())])), None);
+        // Asked again not blocking, the turn stopped waiting: no retry.
+        assert_eq!(retry_note("thread_ask_peer", &applied(peer_asked(), vec![event(EventKind::ThreadPeerWaited, thread)])), None);
+        // Filed, yielded to another, or joined to one it names a thing of.
+        for (how, kind) in [(FiledAs::New, EventKind::ItemFiled), (FiledAs::Yielded, EventKind::ItemFiled), (FiledAs::Merged, EventKind::ItemJoined)] {
+            assert_eq!(retry_note("item_file", &applied(filed(how), vec![event(kind, item.clone())])), None, "{how:?}");
+        }
         // A job asked first is an ask raised, never a retry; another tool's
         // answer is never one.
         assert_eq!(retry_note("job_start", &applied(raised(), Vec::new())), None);
         assert_eq!(retry_note("item_close", &applied(Output::Done, Vec::new())), None);
+        assert_eq!(retry_note("thread_steer", &applied(Output::Done, Vec::new())), None);
 
         // Told in the answer only where it made nothing and was not
         // replayed by its key already.
@@ -12202,7 +12238,6 @@ pub(crate) mod tests {
 
         // Hill-Climb 5B: a worker's `auto_dispatch: true` was ignored, and
         // it is told; any other hand-on, or another tool, says nothing.
-        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
         let held = |detail: Value| applied(Output::Done, vec![Event { detail, ..event(EventKind::ItemHeld, item.clone()) }]);
         let ignored = held(json!({ "auto_dispatch": null, "auto_dispatch_ignored": true }));
         assert_eq!(command_note("item_hold", &ignored), Some((AUTO_DISPATCH_IGNORED_NOTE.to_owned(), false)));

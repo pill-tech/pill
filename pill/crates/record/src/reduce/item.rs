@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pill_proto::command::*;
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::sight::{self, actor_sees_item, item_wall, ItemPlace, Sight, Viewer};
@@ -404,7 +405,13 @@ const FILED_IN_PROJECT: &str = "project = ? AND +outcome IS NULL AND +thread IS 
 /// work on it instead (`FileDecider`).
 ///
 /// `claimant`: the thread `a` claims it for, checked. Its claim must still
-/// be on the kept item: one let go of since is not what this files.
+/// be on the kept item: one let go of since is not what this files. The
+/// `lease` it asks for is never compared: a retry that asks for another is
+/// still that item, its claim's lease as it stands, never extended or cut
+/// (`item.renew` extends it).
+///
+/// Whom it is held for and whether the hub is to start it are compared as
+/// it was filed, not as it stands ([`as_filed`]).
 fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>) -> R<Option<ItemId>> {
     let Actor::Thread { thread: caller } = &ctx.actor else { return Ok(None) };
     let [source] = item.sources.as_slice() else { return Ok(None) };
@@ -437,7 +444,6 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
             && kept.title == item.title
             && kept.body == item.body
             && a.rank.as_ref().is_none_or(|rank| kept.rank == *rank)
-            && kept.holder == holder
             && claimant.is_none_or(|thread| kept.claim.as_ref().is_some_and(|claim| claim.thread == *thread))
             && kept.closes_on == item.closes_on
             && same_waits(&kept.waits_on, &item.waits_on)
@@ -448,7 +454,6 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
             && kept.lanes == item.lanes
             && kept.touches == item.touches
             && kept.target == item.target
-            && kept.auto_dispatch == item.auto_dispatch
             && kept.from_routine == item.from_routine
             && kept.local_key == item.local_key
             // Tainted alike: a tainted retry never comes back as an
@@ -459,6 +464,7 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
     let untouched = |kept: &Item| !kept.loops && kept.overlaps.is_empty() && kept.round == 0 && kept.past_count == 0 && kept.held_note.is_none() && kept.stuck.is_none();
     for kept in open {
         if same(&kept)
+            && as_filed(ctx, &kept)? == (holder.clone(), item.auto_dispatch)
             && gated_alike(ctx, &kept, &item.gate)?
             && untouched(&kept)
             && ctx.list::<ItemThing>("item = ?", &[Sql::Text(kept.id.to_string())])?.is_empty()
@@ -468,6 +474,29 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
         }
     }
     Ok(None)
+}
+
+/// Whom `kept` was filed to be held for, and whether the hub was to start
+/// it, as its `item.filed` says. Its row may say otherwise since with nobody
+/// having sent it anywhere: a claim makes one held for nobody the agents'
+/// ([`for_agents`]), and the hub turns `auto_dispatch` off where it cannot
+/// start a worker (`hub::auto_dispatch_off`), in the very step that files it
+/// at times. Handed on since (`item.held`), or with no such event to read,
+/// it is as its row says.
+fn as_filed(ctx: &Ctx, kept: &Item) -> R<(Holder, bool)> {
+    let last: Option<(String, String)> = ctx
+        .conn
+        .prepare_cached("SELECT kind, detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?) ORDER BY seq DESC LIMIT 1")?
+        .query_row(
+            rusqlite::params![RowKind::Item.as_str(), kept.id.as_str(), EventKind::ItemFiled.as_str(), EventKind::ItemHeld.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let filed = last.filter(|(kind, _)| kind == EventKind::ItemFiled.as_str()).and_then(|(_, detail)| {
+        let detail: serde_json::Value = serde_json::from_str(&detail).ok()?;
+        Some((serde_json::from_value(detail["holder"].clone()).ok()?, detail["auto_dispatch"].as_bool()?))
+    });
+    Ok(filed.unwrap_or_else(|| (kept.holder.clone(), kept.auto_dispatch)))
 }
 
 /// Whether `kept` was filed with `gates`: they are on it still, but for any
@@ -4894,26 +4923,55 @@ mod tests {
     use pill_proto::*;
 
     use super::{check_placing, claim_holder_named, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
-    use crate::ctx::Stop;
+    use crate::ctx::{Stop, R};
     use crate::SqliteStore;
 
     /// What a filing is weighed against as a retry is found through the
     /// index of where it is: its outcome's or its project's open items, or
     /// what its thread owes. Never by reading every item, nor (as `outcome,
     /// state` would for one under no outcome) every project's unfiled ones.
+    /// So with no statistics, and with those of a record of many outcomes
+    /// and few threads and projects, where SQLite would choose another index
+    /// for the last two but for their `+`.
     #[test]
     fn a_filings_retry_is_looked_for_through_the_index_of_its_place() {
         let mut store = SqliteStore::in_memory().unwrap();
         store.init("A workspace", "The owner", 1_000).unwrap();
+        let table = crate::schema::table(RowKind::Item);
+        let places = [(FILED_UNDER_OUTCOME, "(outcome=? AND state=?)"), (FILED_FOR_THREAD, "(thread=?)"), (FILED_IN_PROJECT, "(project=? AND state=?)")];
         store
             .in_test_ctx(Actor::Hub, |ctx| {
-                for (cond, seeks) in [(FILED_UNDER_OUTCOME, "(outcome=? AND state=?)"), (FILED_FOR_THREAD, "(thread=?)"), (FILED_IN_PROJECT, "(project=? AND state=?)")] {
+                let plan = |cond: &str| -> R<Vec<String>> {
                     // The same text `ctx::list` makes.
-                    let sql = format!("EXPLAIN QUERY PLAN SELECT body FROM {} WHERE gone = 0 AND ({cond})", crate::schema::table(RowKind::Item));
+                    let sql = format!("EXPLAIN QUERY PLAN SELECT body FROM {table} WHERE gone = 0 AND ({cond})");
                     let mut stmt = ctx.conn.prepare(&sql)?;
                     let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
                     let plan = stmt.query_map(rusqlite::params_from_iter(nulls), |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
-                    assert!(matches!(plan.as_slice(), [one] if one.starts_with("SEARCH ") && one.contains(" USING INDEX ") && one.ends_with(seeks)), "{cond}: {plan:?}");
+                    Ok(plan)
+                };
+                let sought = |plan: &[String], seeks: &str| matches!(plan, [one] if one.starts_with("SEARCH ") && one.contains(" USING INDEX ") && one.ends_with(seeks));
+                for (cond, seeks) in places {
+                    let plan = plan(cond)?;
+                    assert!(sought(&plan, seeks), "no statistics: {cond}: {plan:?}");
+                }
+
+                // Of every eight items one is owed by a thread, one unfiled
+                // and the rest under one of 300 outcomes, in 4 projects; a
+                // quarter are open.
+                ctx.conn.execute_batch(&format!(
+                    "WITH RECURSIVE n(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 1999) \
+                     INSERT INTO {table} (id, rev, created_rev, body, project, outcome, thread, state) \
+                     SELECT printf('itm_%05d', n), n, n, '{{}}', 'prj_' || (n % 4), iif(n % 8 < 2, NULL, 'out_' || (n % 300)), \
+                       iif(n % 8 = 0, 'thr_' || (n / 8 % 40), NULL), iif(n / 8 % 4 = 0, 'open', 'closed') FROM n; \
+                     ANALYZE;"
+                ))?;
+                for (cond, seeks) in places {
+                    let said = plan(cond)?;
+                    assert!(sought(&said, seeks), "with statistics: {cond}: {said:?}");
+                    if cond.contains('+') {
+                        let bare = plan(&cond.replace('+', ""))?;
+                        assert!(!sought(&bare, seeks), "the premise: these statistics tempt it elsewhere: {cond}: {bare:?}");
+                    }
                 }
                 Ok(())
             })

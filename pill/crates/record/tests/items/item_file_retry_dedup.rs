@@ -5,8 +5,8 @@
 //! that files the very same item again within two minutes, gets that item
 //! back: no second item, no second `ItemFiled` or `OutcomePlanChanged`,
 //! nothing told, woken or started again. So too once the hub has started a
-//! worker on it, and when it was filed claimed in a lane its own claim
-//! fills. Anything else is a new item: anything about it different, another
+//! worker on it or could not, once one filed for nobody is claimed, and when
+//! it was filed claimed in a lane its own claim fills. Anything else is a new item: anything about it different, another
 //! thread's, the member's or a routine's, one naming things, a retry after
 //! the window, or one after the first was closed, dropped or let go of. An
 //! id a caller chose is taken or refused as ever, and a playbook's steps
@@ -235,12 +235,43 @@ fn a_filing_different_in_anything_is_new() {
         let mut other = file.clone();
         change(&mut d, &mut other);
         assert_ne!(other, file, "the premise: another {what}");
-        println!("{what}");
         let second = anew(&mut d.w, World::agent(&d.kit), other.clone(), &first);
         // Each one's own retry is that one; but a filing that gives no rank
         // says nothing of it, so it is the newest alike in all else.
         same_again(&mut d.w, &d.kit, other, &second);
         same_again(&mut d.w, &d.kit, file, if what == "rank" { &second } else { &first });
+    }
+}
+
+/// Case 6, its waits: as many of them, told apart by each thing one says:
+/// what it is on, what its close must carry, what a skip of it does, and
+/// when it is stuck. Taken for a retry, a task would be lost.
+#[test]
+fn a_filing_whose_waits_differ_in_anything_is_new() {
+    type Change = fn(&mut NewWait, &ItemId);
+    let changes: [(&str, Change); 4] = [
+        ("on", |wait, other| wait.on = WaitOn::Item { item: other.clone() }),
+        ("when", |wait, _| wait.when = Some(WaitCondition { result_in: vec!["approve".into()], ..Default::default() })),
+        ("on_skip", |wait, _| wait.on_skip = OnSkip::CascadeSkip),
+        ("stuck_after", |wait, _| wait.stuck_after = Some(START + 3 * DAY)),
+    ];
+    for (what, change) in changes {
+        let mut d = desk();
+        let [shoot, edit, print] = ["Shoot the cover", "Edit the cover", "Print the cover"].map(|title| {
+            let file = item_under(&d.outcome, title);
+            filed(&d.w.ok(d.w.member(), Command::ItemFile(file)))
+        });
+        let on = |item: &ItemId| NewWait { on: WaitOn::Item { item: item.clone() }, stuck_after: Some(START + 2 * DAY), when: None, on_skip: OnSkip::Satisfy };
+        let file = ItemFile { waits_on: vec![on(&shoot), on(&edit)], ..quotes(&d) };
+        let first = filed(&d.w.ok(World::agent(&d.kit), Command::ItemFile(file.clone())));
+        // The first wait alike, the second not.
+        let mut other = file.clone();
+        change(&mut other.waits_on[1], &print);
+        assert_ne!(other, file, "the premise: another {what}");
+        let second = anew(&mut d.w, World::agent(&d.kit), other.clone(), &first);
+        assert_eq!(d.w.item(&second).waits_on.len(), d.w.item(&first).waits_on.len(), "{what}");
+        same_again(&mut d.w, &d.kit, other, &second);
+        same_again(&mut d.w, &d.kit, file, &first);
     }
 }
 
@@ -280,6 +311,57 @@ fn a_retry_after_the_hub_started_a_worker_starts_no_second() {
     same_again(&mut d.w, &d.kit, file, &first);
 }
 
+/// Case 7, its start refused: the hub could not start a worker on it, so
+/// turned `auto_dispatch` off as it was filed. The retry, which still asks
+/// for a start, is that item; one filed never to be started is another.
+#[test]
+fn a_retry_after_the_hub_could_not_start_it_is_the_same_item() {
+    let mut d = desk();
+    let scope = Scope::Project { project: d.project.clone() };
+    let picky = d.w.role("Checker", |r| {
+        r.scope = scope;
+        r.picks_up = PicksUp { outcomes: Vec::new(), closes_on: vec![ClosesOnKind::Check] };
+    });
+    let file = ItemFile { holder: Some(Holder::Agent { role: Some(picky) }), ..quotes(&d) };
+    let applied = d.w.ok(World::agent(&d.kit), Command::ItemFile(file.clone()));
+    let first = filed(&applied);
+    assert_eq!(events_of(&applied.events, EventKind::ItemAutoDispatchOff).len(), 1, "the premise: refused as it was filed: {:?}", applied.events);
+    assert!(!d.w.item(&first).auto_dispatch);
+    d.w.pass(35_000);
+    same_again(&mut d.w, &d.kit, file.clone(), &first);
+    let said = ItemFile { auto_dispatch: Some(true), ..file.clone() };
+    same_again(&mut d.w, &d.kit, said, &first);
+
+    let never = ItemFile { auto_dispatch: Some(false), ..file.clone() };
+    let second = anew(&mut d.w, World::agent(&d.kit), never.clone(), &first);
+    assert!(!d.w.item(&second).auto_dispatch, "the rows say the same of both");
+    same_again(&mut d.w, &d.kit, never, &second);
+    same_again(&mut d.w, &d.kit, file, &first);
+}
+
+/// Case 7, filed for nobody: claimed since, by another thread or its own,
+/// its row says it is held for agents. The retry is that item; the same
+/// filed for agents is another.
+#[test]
+fn a_retry_after_an_item_for_nobody_was_claimed_is_the_same_item() {
+    for own in [false, true] {
+        let mut d = desk();
+        let file = quotes(&d);
+        let first = filed(&d.w.ok(World::agent(&d.kit), Command::ItemFile(file.clone())));
+        assert_eq!(d.w.item(&first).holder, Holder::None, "the premise");
+        let by = if own { d.kit.clone() } else { d.w.thread(Some(&d.project), "Write the captions") };
+        d.w.claim(&by, &first, HOUR).unwrap();
+        assert_eq!(d.w.item(&first).holder, Holder::Agent { role: None }, "the premise: the claim makes it the agents'");
+        d.w.pass(35_000);
+        same_again(&mut d.w, &d.kit, file.clone(), &first);
+
+        let agents = ItemFile { holder: Some(Holder::Agent { role: None }), auto_dispatch: Some(true), ..file.clone() };
+        let second = anew(&mut d.w, World::agent(&d.kit), agents, &first);
+        assert_eq!(d.w.item(&second).holder, d.w.item(&first).holder, "the rows say the same of both");
+        same_again(&mut d.w, &d.kit, file, &first);
+    }
+}
+
 /// Case 8: Filed claimed in a lane one claim fills: the retry is that item,
 /// never held back by its own claim. Another item is, as before; and once
 /// the claim is let go of, the same filing is a new one.
@@ -293,6 +375,9 @@ fn a_filing_claimed_in_a_full_lane_is_not_held_back_by_itself() {
     assert_eq!(d.w.item(&first).claim.map(|c| c.thread), Some(d.kit.clone()));
     d.w.pass(35_000);
     same_again(&mut d.w, &d.kit, file.clone(), &first);
+    // One that asks for another lease is that item too, its lease as it was.
+    let longer = ItemFile { claim: Some(NewClaim { thread: None, lease: 2 * HOUR }), ..file.clone() };
+    same_again(&mut d.w, &d.kit, longer, &first);
     let other = ItemFile { title: "Check the photos".into(), ..file.clone() };
     let refused = d.w.refused(World::agent(&d.kit), Command::ItemFile(other));
     assert!(matches!(&refused, Rejected::Conflict { .. }) && refused.to_string().contains("lane `hot` full 1/1"), "{refused}");
@@ -320,12 +405,12 @@ fn a_filing_claimed_is_never_an_item_the_thread_does_not_hold() {
     }
 }
 
-/// Case 9: Closed, dropped, handed back or held with a note since, the
+/// Case 9: Closed, dropped, handed back, handed on or held with a note since, the
 /// first is not what is filed now.
 #[test]
 fn a_filing_after_the_first_was_worked_through_is_new() {
     type End = fn(&mut Desk, &ItemId);
-    let ends: [(&str, End); 4] = [
+    let ends: [(&str, End); 5] = [
         ("closed", |d, item| {
             let close = ItemClose { retention_sources: Default::default(), item: item.clone(), proof: ProofOf::Manual { note: "All checked.".into() }, version: None, epoch: None, result: None, tags: Vec::new() };
             d.w.ok(d.w.member(), Command::ItemClose(close));
@@ -340,6 +425,11 @@ fn a_filing_after_the_first_was_worked_through_is_new() {
             d.w.claim(&kit, item, HOUR).unwrap();
             d.w.ok(World::agent(&kit), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
         }),
+        ("handed on with no note", |d, item| {
+            // Its `item.filed` still says agents: only that it was handed on
+            // since tells.
+            d.w.ok(d.w.member(), command("item.hold", json!({ "item": item, "holder": { "kind": "member", "member": d.w.owner } })));
+        }),
         ("held with a note", |d, item| {
             d.w.ok(d.w.member(), command("item.hold", json!({ "item": item, "holder": { "kind": "agent" }, "note": "After the shoot." })));
         }),
@@ -348,8 +438,9 @@ fn a_filing_after_the_first_was_worked_through_is_new() {
         let mut d = desk();
         let file = ItemFile { holder: Some(Holder::Agent { role: None }), auto_dispatch: Some(false), ..quotes(&d) };
         let first = filed(&d.w.ok(World::agent(&d.kit), Command::ItemFile(file.clone())));
+        let as_filed = d.w.item(&first);
         end(&mut d, &first);
-        println!("{what}: {:?}", d.w.item(&first));
+        assert_ne!(d.w.item(&first), as_filed, "the premise: {what}");
         anew(&mut d.w, World::agent(&d.kit), file, &first);
     }
 }
