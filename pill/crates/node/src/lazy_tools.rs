@@ -321,7 +321,8 @@ struct Candidate<'a> {
 /// [`note_rank`] and, among the core lists, smallest first, so a large schema
 /// never keeps several small everyday ones out; one over [`PER_TOOL_MAX`],
 /// ranked none by [`note_rank`], or one its tier's opening never says
-/// ([`note_lazy`](pill_proto::command::note_lazy)), stays lazy. Said in the order the server lists them.
+/// ([`note_lazy_for`](pill_proto::command::note_lazy_for): nothing of a
+/// contact's), stays lazy. Said in the order the server lists them.
 /// On the tiered surface (the list holds `tool_find`), `tool_find`'s index
 /// of the thread's other tools is said too, so the model knows what it may
 /// find without reading a schema file. None for any other harness, or when
@@ -332,7 +333,7 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
     }
     let tier = tier(in_project, tools);
     let tiered = tools.iter().any(|tool| tool.name == "tool_find");
-    let stays_lazy = pill_proto::command::note_lazy(tier);
+    let stays_lazy = pill_proto::command::note_lazy_for(tier, tools.iter().map(|tool| tool.name.as_str()));
     let mut schemas: Vec<Candidate> = Vec::new();
     for (at, tool) in tools.iter().enumerate() {
         if stays_lazy.iter().any(|declared| declared.replace('.', "_") == tool.name) {
@@ -1186,6 +1187,23 @@ mod tests {
             pi_bare_tools(false, &live_tiered(Core::Home)),
             ["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"]
         );
+    }
+
+    /// A contact's conversation (outside every project, never offered
+    /// `ask_raise`) is told its outward edits beside every other tool it
+    /// ranks; the same list with `ask_raise` is Home's, and leaves them lazy.
+    #[test]
+    fn a_contact_is_told_its_outward_edits_and_home_is_not() {
+        const EDITS: [&str; 3] = ["channel_edit", "channel_react", "channel_unsend"];
+        let listed = ["channel_edit", "channel_react", "channel_send", "channel_unsend", "consult_model", "recall_ask", "recall_search", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "threads_index", "wiki_read"];
+        let contact: Vec<ToolSpec> = live_full(Core::Home).into_iter().filter(|tool| listed.contains(&tool.name.as_str())).collect();
+        let said = note("antigravity", "pill", false, &contact).unwrap();
+        assert_eq!(names_said(&said), ["channel_edit", "channel_react", "channel_send", "channel_unsend", "consult_model", "recall_ask", "recall_search", "thread_create", "thread_send", "threads_index"]);
+        assert!(schemas_said(&said) <= BUDGET, "{}", schemas_said(&said));
+        let mut home = contact.clone();
+        home.extend(live_full(Core::Home).into_iter().filter(|tool| tool.name == "ask_raise"));
+        let said = note("antigravity", "pill", false, &home).unwrap();
+        assert!(!names_said(&said).iter().any(|name| EDITS.contains(name)), "{said}");
     }
 
     /// What a Hive's check-in is listed beside its core on the tiered surface

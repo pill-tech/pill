@@ -8360,11 +8360,10 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 ///   from its opening.
 pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send", "item.stuck", "outcome.propose"];
 
-/// What the lazy opening of a thread outside every project (Home, the
-/// owner's own assistant, a contact's conversation) never says, however much
-/// room is left, as [`HIVE_NOTE_LAZY`] is a Hive's: each one it is listed
-/// stays callable, its schema read when needed, and Pi's bare tools are as
-/// they were.
+/// What the lazy opening of Home or the owner's own assistant never says,
+/// however much room is left, as [`HIVE_NOTE_LAZY`] is a Hive's: each stays
+/// listed and callable, its schema read when needed, and Pi's bare tools are
+/// as they were.
 ///
 /// - the outward edits (`channel.*`) and `project.create`, which no such
 ///   thread called in a week measured, while their 3.4 KB kept the owner's
@@ -8374,19 +8373,38 @@ pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.
 ///
 /// `ask.raise` stays said: how such a thread reaches its person.
 ///
-/// A contact's conversation is listed the outward edits alone of these, and
-/// only where it writes on its line. Its opening has room for them: they are
-/// left out as Home's are, not for want of it.
+/// A contact's conversation, outside every project too, is told the outward
+/// edits it is listed ([`note_lazy_for`]): contacts reacted in 3 of 28
+/// sessions in a week and 7 of 71 in 22 days (to 2027-01-01; no edit or
+/// unsend), and its few tools leave room for all three.
 pub const HOME_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "project.create", "job.start"];
 
+/// The tool whose absence marks a thread outside every project as a
+/// contact's conversation: Home and the owner's assistant are always offered
+/// it, on both surfaces, and a contact's never is, whatever its access
+/// (`hub::tools::allowed`).
+pub const HOME_MARKER: &str = "ask.raise";
+
 /// What a lazy opening of a thread of this tier never says
-/// ([`HIVE_NOTE_LAZY`], [`HOME_NOTE_LAZY`]); nothing of a worker's.
+/// ([`HIVE_NOTE_LAZY`], [`HOME_NOTE_LAZY`]); nothing of a worker's. A
+/// contact's is read with [`note_lazy_for`].
 pub const fn note_lazy(tier: Core) -> &'static [&'static str] {
     match tier {
         Core::Home => HOME_NOTE_LAZY,
         Core::Hive => HIVE_NOTE_LAZY,
         Core::Worker => &[],
     }
+}
+
+/// [`note_lazy`] for a thread offered `tools` (by tool name): nothing of a
+/// contact's conversation, one outside every project without
+/// [`HOME_MARKER`].
+pub fn note_lazy_for<'a>(tier: Core, mut tools: impl Iterator<Item = &'a str>) -> &'static [&'static str] {
+    let marker = HOME_MARKER.replace('.', "_");
+    if tier == Core::Home && !tools.any(|name| name == marker) {
+        return &[];
+    }
+    note_lazy(tier)
 }
 
 /// What a Pi thread in a project (a worker or a Hive) is given bare first

@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use pill_hub::tools::{
-    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, SANDBOX_PREVIEW, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, sandbox_read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
+    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, SANDBOX_PREVIEW, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, sandbox_read_tools, AssistantCaller, ContactCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
     CARDS_SET_OMITTED, find_index_bytes, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, ITEM_HOLD_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED, THREAD_REGISTER_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
@@ -3087,7 +3087,7 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 /// the per-tool cap as it is said ([`lazy_said`]: a Hive's large one slim), by
 /// rank, then size, then place in the list, each taken while it fits the
 /// budget and passed over when it does not (the next still tried); never
-/// one the tier's opening leaves lazy (`pill_proto::command::note_lazy`).
+/// one the tier's opening leaves lazy (`pill_proto::command::note_lazy_for`).
 /// The names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     lazy_opening_by(list, tier, lazy_note_rank)
@@ -3097,7 +3097,7 @@ type LazyNoteRank = fn(&str, Core, bool) -> Option<(u8, usize, usize)>;
 
 /// [`lazy_opening`], each tool ranked by `rank`.
 fn lazy_opening_by(list: &[ToolSpec], tier: Core, rank: LazyNoteRank) -> (Vec<String>, usize) {
-    let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
+    let stays_lazy: Vec<String> = pill_proto::command::note_lazy_for(tier, list.iter().map(|tool| tool.name.as_str())).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
     let tiered = list.iter().any(|tool| tool.name == TOOL_FIND);
     let mut ranked = Vec::new();
     for (at, tool) in list.iter().enumerate() {
@@ -3438,40 +3438,47 @@ fn a_tiered_home_opening_says_its_replies_and_cli_tools_and_leaves_room() {
     }
 }
 
-/// A contact's conversation is outside every project too, so its opening
-/// leaves [`HOME_NOTE_LAZY`](pill_proto::command::HOME_NOTE_LAZY) lazy as
-/// Home's does, with its few tools listed whole on either surface. Of those
-/// a trusted one is listed the outward edits alone, and it is told every
-/// other ranked tool it is listed: none is evicted, [`CONTACT_SPARE`] is
-/// left, and the edits would fit beside them, so they are left out on
-/// purpose and not for want of room.
+/// A contact's conversation is outside every project too, with its few
+/// tools listed whole on either surface. Never offered
+/// [`HOME_MARKER`](pill_proto::command::HOME_MARKER), which Home and the
+/// owner's assistant always are, it is told every ranked tool it is listed,
+/// its outward edits among them: none is evicted, and [`CONTACT_SPARE`] is
+/// left for their schemas to grow in, a trusted one's the largest: it is
+/// offered its helpers' tools too. Past it trim on purpose, never bump a
+/// constant.
 #[test]
-fn a_contacts_opening_says_all_it_ranks_but_the_outward_edits() {
-    /// Left for its schemas to grow in, with the outward edits unsaid.
+fn a_contacts_opening_says_all_it_ranks_with_its_outward_edits() {
     const CONTACT_SPARE: usize = 2_048;
-    const OUTWARD_EDITS: [&str; 3] = ["channel_edit", "channel_react", "channel_unsend"];
+    let marker = pill_hub::tools::tool_name(pill_proto::command::HOME_MARKER);
     let (_, caller, quota) = callers().into_iter().find(|(kind, ..)| *kind == "contact").unwrap();
     assert!(quota.is_none(), "listed whole");
+    let AssistantCaller::Contact(plain) = caller else { panic!("a contact's") };
+    let trusted = ContactCaller { tier: pill_proto::Tier::Trusted, cards: true, ..plain };
+    assert!(trusted.trusted_subagents() && !plain.trusted_subagents());
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let list = listed_for(held_to(every_tool(), &caller), &caller, surface);
-        assert_eq!(lazy_tier(false, &list), Core::Home, "{surface:?}");
-        let (said, used) = lazy_opening(&list, Core::Home);
-        let trace: Vec<String> = said.iter().map(|name| format!("{name} {}", lazy_said(list.iter().find(|tool| &tool.name == name).unwrap(), Core::Home))).collect();
-        // Which of those left lazy it is listed at all.
-        let mut lazy: Vec<String> = pill_proto::command::note_lazy(Core::Home).iter().map(|name| pill_hub::tools::tool_name(name)).filter(|name| list.iter().any(|tool| &tool.name == name)).collect();
-        lazy.sort();
-        assert_eq!(lazy, OUTWARD_EDITS, "{surface:?}");
-        let edits: usize = list.iter().filter(|tool| lazy.contains(&tool.name)).map(|tool| lazy_said(tool, Core::Home)).sum();
-        eprintln!("LAZY-TRACE contact {surface:?}: {} tools, {used} B ({edits} B of outward edits unsaid): {}", said.len(), trace.join(", "));
-        for tool in list.iter().filter(|tool| lazy_rank(&tool.name, Core::Home).is_some()) {
-            assert_ne!(said.contains(&tool.name), lazy.contains(&tool.name), "{surface:?}: `{}` in {used} B: {said:?}", tool.name);
+        for outside in [AssistantCaller::Work, AssistantCaller::Owner] {
+            let list = listed_for(held_to(every_tool(), &outside), &outside, surface);
+            assert!(list.iter().any(|tool| tool.name == marker), "{outside:?} {surface:?} reads as a contact");
         }
-        assert!(said.iter().any(|name| name == "channel_send"), "{surface:?}: how it answers is said: {said:?}");
-        for name in &said {
-            assert!(!["item_", "board_", "wiki_"].iter().any(|prefix| name.starts_with(prefix)), "{surface:?} is told `{name}`");
+        for (kind, contact, helpers) in [("contact", plain, &[] as &[&str]), ("trusted contact", trusted, &["thread_create", "thread_send", "consult_model"])] {
+            let caller = AssistantCaller::Contact(contact);
+            let list = listed_for(held_to(every_tool(), &caller), &caller, surface);
+            assert!(!list.iter().any(|tool| tool.name == marker), "{kind} {surface:?}: reads as Home");
+            assert_eq!(lazy_tier(false, &list), Core::Home, "{kind} {surface:?}");
+            let (said, used) = lazy_opening(&list, Core::Home);
+            let trace: Vec<String> = said.iter().map(|name| format!("{name} {}", lazy_said(list.iter().find(|tool| &tool.name == name).unwrap(), Core::Home))).collect();
+            eprintln!("LAZY-TRACE {kind} {surface:?}: {} tools, {used} B: {}", said.len(), trace.join(", "));
+            for tool in list.iter().filter(|tool| lazy_rank(&tool.name, Core::Home).is_some()) {
+                assert!(said.contains(&tool.name), "{kind} {surface:?}: `{}` is not said in {used} B: {said:?}", tool.name);
+            }
+            for name in ["channel_send", "channel_react", "channel_edit", "channel_unsend"].into_iter().chain(helpers.iter().copied()) {
+                assert!(said.iter().any(|said| said == name), "{kind} {surface:?}: `{name}`: {said:?}");
+            }
+            for name in &said {
+                assert!(!["item_", "board_", "wiki_"].iter().any(|prefix| name.starts_with(prefix)), "{kind} {surface:?} is told `{name}`");
+            }
+            assert!(used <= LAZY_BUDGET - CONTACT_SPARE, "{kind} {surface:?}: {used} B leave under {CONTACT_SPARE} of {LAZY_BUDGET}");
         }
-        assert!(used <= LAZY_BUDGET - CONTACT_SPARE, "{surface:?}: {used} B leave under {CONTACT_SPARE} of {LAZY_BUDGET}");
-        assert!(used + edits <= LAZY_BUDGET, "{surface:?}: {used} B and {edits} B of outward edits are over {LAZY_BUDGET}: say so on `HOME_NOTE_LAZY`");
     }
 }
 
