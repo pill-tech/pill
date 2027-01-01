@@ -239,6 +239,11 @@ pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
         Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => return Ok(()),
         Err(err) => return Err(err),
     };
+    flush_dir(&held)
+}
+
+/// Flushes the folder `held`, open to write, where its file system does that for one.
+fn flush_dir(held: &OwnedHandle) -> io::Result<()> {
     // SAFETY: a handle held open.
     if unsafe { FlushFileBuffers(held.as_raw_handle() as HANDLE) } == 0 {
         let err = io::Error::last_os_error();
@@ -393,6 +398,17 @@ pub(crate) mod at {
     /// The folder `name` in `dir`, never through a reparse point.
     pub fn open_dir(dir: &OwnedHandle, name: &OsStr) -> io::Result<OwnedHandle> {
         no_reparse(nt_open(dir.as_raw_handle(), &one(name)?, DIR_READ, FILE_OPEN, FILE_DIRECTORY_FILE)?)
+    }
+
+    /// As [`sync_dir`](crate::sealed_root::sync_dir), of the folder `name` in `dir`, never
+    /// through a reparse point. (Opened anew to write: a folder's handle cannot be reopened.)
+    pub fn sync_dir(dir: &OwnedHandle, name: &OsStr) -> io::Result<()> {
+        // First: where it may not be opened to write, that it is a folder is known all the same.
+        open_dir(dir, name)?;
+        match nt_open(dir.as_raw_handle(), &one(name)?, FILE_GENERIC_WRITE, FILE_OPEN, FILE_DIRECTORY_FILE).and_then(no_reparse) {
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(()),
+            held => flush_dir(&held?),
+        }
     }
 
     /// A file `name` in `dir`, opened as `how` says, never through a

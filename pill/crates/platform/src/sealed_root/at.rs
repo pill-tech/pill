@@ -387,6 +387,13 @@ mod unix {
         fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })
     }
 
+    /// Makes a name made, renamed or removed in the folder `name` in `dir` outlive a crash, as
+    /// [`sync_dir`](crate::sealed_root::sync_dir) does: never through a link, and nothing but a
+    /// folder is opened, so nothing is waited for (a pipe in its place would be, without end).
+    pub fn sync_dir(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        std::fs::File::from(open_dir(dir, name)?).sync_all()
+    }
+
     /// A file `name` in `dir`, opened as `how` says, never through a link.
     pub fn open_file(dir: &OwnedFd, name: &OsStr, how: OpenFile) -> io::Result<std::fs::File> {
         let name = one(name)?;
@@ -949,6 +956,35 @@ mod tests {
         for none in [Path::new(""), Path::new("/"), &w.tree().join("..")] {
             assert_eq!(remove_tree(none).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{}", none.display());
         }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// Only a folder is made to outlive a crash by its name: a link, a file or a pipe there
+    /// is refused, and never waited for.
+    #[test]
+    fn only_a_folder_is_synced_as_one() {
+        let w = World::new("sync-dir");
+        let held = open_path(&w.tree()).unwrap();
+        std::fs::create_dir(w.tree().join("dir")).unwrap();
+        sync_dir(&held, "dir".as_ref()).unwrap();
+        assert_eq!(sync_dir(&held, "none".as_ref()).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::write(w.tree().join("file"), "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            std::os::unix::fs::symlink(w.outside(), w.tree().join("link")).unwrap();
+            let pipe = std::ffi::CString::new(w.tree().join("pipe").as_os_str().as_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+            assert!(sync_dir(&held, "pipe".as_ref()).is_err());
+        }
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(w.tree().join("link")).arg(w.outside()).output().unwrap().status.success());
+        for name in ["file", "link", "", "..", "dir/in"] {
+            assert!(sync_dir(&held, name.as_ref()).is_err(), "{name}");
+        }
+        drop(held);
         remove_tree(&w.tree()).unwrap();
         w.only_the_tree_went();
     }

@@ -5856,7 +5856,8 @@ pub(crate) async fn stop_for_rewind(node: &Arc<Node>, thread: &ThreadId, wait: D
     true
 }
 
-/// `goes_on`: it may be opened again, and its harness go on in its next VM.
+/// `goes_on`: it may be opened again, and its harness go on in its next VM. Else it is being
+/// removed, and that its VM's folder would not go yet is no error ([`stop_vm_for_good`]).
 async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Result<()> {
     // Why it could not be made is said to no order after its end.
     node.lanes.made(&order.thread, None);
@@ -5901,7 +5902,7 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
     }
     // Its VM, if it had one, goes with it.
     let (vm, key) = (&node.shared.vm, row.thread.as_str());
-    let stopped = if goes_on { vm.stop_for(key).await? } else { vm.stop_for_good(key).await? };
+    let stopped = if goes_on { vm.stop_for(key).await? } else { stop_vm_for_good(node, &row.thread).await? };
     if stopped {
         tracing::info!(thread = %row.thread, "the thread's VM was stopped");
     }
@@ -5912,6 +5913,21 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
         end_bare_helpers(node, &row.thread).await?;
     }
     Ok(())
+}
+
+/// Stops the VM of a thread that is being removed, and has none after it
+/// ([`crate::vm::VmManager::stop_for_good`]): whether it had one. One that did stop is the
+/// thread's no more, though its folder would not go: that goes later
+/// ([`crate::vm::VmManager::removed`]), and all else of the thread's goes now, for the hub asks
+/// once.
+async fn stop_vm_for_good(node: &Node, thread: &ThreadId) -> anyhow::Result<bool> {
+    match node.shared.vm.stop_for_good(thread.as_str()).await {
+        Err(err) if node.shared.vm.id_for(thread.as_str()).is_none() => {
+            tracing::warn!(%thread, error = %format!("{err:#}"), "the VM of a thread that is removed was stopped; its folder is removed later");
+            Ok(true)
+        }
+        stopped => stopped,
+    }
 }
 
 /// A thread is archived or removed: its processes end, and what was placed
@@ -5927,16 +5943,8 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
         end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }, !order.remove).await?;
     } else if order.remove {
         // (Its row may have gone without it, where the node ended meanwhile.)
-        match node.shared.vm.stop_for_good(order.thread.as_str()).await {
-            Ok(true) => tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped"),
-            Ok(false) => {}
-            // It did stop, and is the thread's no more: its folder goes later
-            // ([`crate::vm::VmManager::removed`]). All else of the thread's goes now, for the
-            // hub asks once.
-            Err(err) if node.shared.vm.id_for(order.thread.as_str()).is_none() => {
-                tracing::warn!(thread = %order.thread, error = %format!("{err:#}"), "the VM of a thread that is no more was stopped; its folder is removed later");
-            }
-            Err(err) => return Err(err),
+        if stop_vm_for_good(node, &order.thread).await? {
+            tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped");
         }
     }
     // Removed: its file checkpoints go first, while its folder (or the
@@ -11134,6 +11142,44 @@ mod tests {
         }
         archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: thread.clone(), remove: true }).await.unwrap();
         assert!(node.shared.vm.id_for(thread.as_str()).is_none() && crate::vm::image::meta_path(&place.data(), "vm-1").exists(), "the premise");
+        assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty(), "it was let out");
+        writable(0o700);
+        node.shared.vm.remove_leftovers();
+        assert!(!crate::vm::image::instances_dir(&place.data()).join("vm-1").exists() && !crate::vm::image::meta_path(&place.data(), "vm-1").exists());
+        assert!(!place.data().join("vm-owed.json").exists());
+        node.engine.shutdown().await;
+    }
+
+    /// So it is of one that has its row still: all that is its own goes at the one order, its
+    /// worktree too, and the VM's folder once it can.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_thread_is_removed_whole_though_its_vms_folder_would_not_go() {
+        use std::os::unix::fs::PermissionsExt;
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("removed-row-left");
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let (row, tree) = at.thread(&repo, "").await;
+        std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+        place.vm_left_for(&row.thread, "vm-1");
+        let node = place.node().await;
+        assert!(node.store().thread(&row.thread).unwrap().is_some() && node.shared.vm.id_for(row.thread.as_str()).is_some(), "the premise");
+        let meta = crate::vm::image::meta_dir(&place.data());
+        let writable = |mode| std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(mode)).unwrap();
+        writable(0o500);
+        if std::fs::write(meta.join("probe"), "").is_ok() {
+            eprintln!("not looked at: root removes it all the same");
+            node.engine.shutdown().await;
+            return;
+        }
+        archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+        assert!(node.shared.vm.id_for(row.thread.as_str()).is_none() && crate::vm::image::meta_path(&place.data(), "vm-1").exists(), "the premise");
+        assert!(node.store().thread(&row.thread).unwrap().is_none());
+        assert!(tree.symlink_metadata().is_err(), "its worktree stays");
+        assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
         assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty(), "it was let out");
         writable(0o700);
         node.shared.vm.remove_leftovers();
