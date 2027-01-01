@@ -4022,8 +4022,9 @@ impl VmManager {
             let ended = self.has_ended(id);
             let Err(err) = (if ended { self.remove_folders(id) } else { Err(not_ended()) }) else { break };
             // On a disk that is away it goes once that is back, however long, and where a
-            // process of it outlived its kill once that has ended: until then its pidfile
-            // holds its thread back, should that be removed ([`VmManager::settle_removed`]).
+            // process of it outlived its kill, or the boot this stop cut short, once that has
+            // ended: until then what is kept of its processes holds its thread back, should
+            // that be removed ([`VmManager::settle_removed`]).
             // No archive or removal of its thread, which is asked for once, fails for either.
             if !ended || is_away(&self.data.join("vm")) {
                 let once = if ended { "the disk it is on is back" } else { "it is known that nothing of it runs any more" };
@@ -8901,6 +8902,38 @@ mod tests {
 
     fn is_there(vm: &VmManager) -> bool {
         vm.by_id(UP).is_some() || image::instances_dir(vm.data()).join(UP).exists()
+    }
+
+    /// A VM is stopped though a process of it outlives that: its folder, and what names the
+    /// process, stay until it has ended, and so is its thread, removed meanwhile, let out.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_vm_goes_once_its_last_process_has_ended() {
+        use crate::vm::pids::{Proc, Record};
+        let Some((held, mut tracer)) = linux::tests::one_that_will_not_end().await else { return };
+        let (w, running) = one_up().await;
+        running.lets.notify_one();
+        w.vm.keep_in("thr_up").unwrap();
+        let (kept, of) = (image::pids_path(w.vm.data(), UP), Proc::of(held.id().unwrap()).unwrap());
+        Record::naming(&kept, &[], &[of]);
+        let folder = image::instances_dir(w.vm.data()).join(UP);
+        let waits = |what: &str| {
+            assert!(of.is_there() && folder.exists(), "{what}");
+            assert_eq!(Record::read(&kept).unwrap().unwrap().named(), (vec![], vec![of]), "{what}");
+            assert_eq!(w.vm.unremoved.left(), [UP], "{what}");
+            assert!(w.vm.is_kept_in("thr_up"), "{what}");
+        };
+        assert!(w.vm.stop_for_good("thr_up").await.unwrap());
+        assert!(w.vm.by_id(UP).is_none());
+        waits("stopped");
+        w.vm.removed("thr_up");
+        waits("its thread removed");
+        w.vm.remove_leftovers();
+        waits("looked at again");
+        tracer.kill().await.unwrap();
+        w.vm.remove_leftovers();
+        assert!(!of.is_there() && !is_there(&w.vm) && !kept.exists());
+        assert!(w.vm.unremoved.ids().is_empty() && !w.vm.is_kept_in("thr_up"));
     }
 
     /// What was being kept of a VM as it was stopped for good is not there after it:

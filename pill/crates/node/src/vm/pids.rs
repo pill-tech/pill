@@ -36,17 +36,24 @@ struct Stat {
     /// It has ended, every thread of it, its files closed: it is there only for
     /// whoever has yet to wait for it.
     ended: bool,
+    /// It does nothing until it is let go on, or killed.
+    stopped: bool,
 }
 
 fn stat(pid: u32) -> Option<Stat> {
+    #[cfg(all(test, target_os = "linux"))]
+    if tests::HIDDEN.get() == Some(pid) {
+        return None;
+    }
     let said = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let said = String::from_utf8_lossy(&said);
     // Its name, in brackets, may hold anything.
     let words: Vec<&str> = said.rsplit_once(") ")?.1.split_whitespace().collect();
     let number = |n: usize| words.get(n)?.parse::<u64>().ok();
     // One whose first thread alone has ended is a zombie too, of more threads.
-    let ended = matches!(*words.first()?, "Z" | "X") && number(17)? <= 1;
-    Some(Stat { parent: u32::try_from(number(1)?).ok()?, start: number(19)?, ended })
+    let state = *words.first()?;
+    let ended = matches!(state, "Z" | "X") && number(17)? <= 1;
+    Some(Stat { parent: u32::try_from(number(1)?).ok()?, start: number(19)?, ended, stopped: matches!(state, "T" | "t") })
 }
 
 impl Proc {
@@ -77,13 +84,19 @@ impl Proc {
     pub fn is_there(self) -> bool {
         match stat(self.pid) {
             Some(stat) => stat.start == self.start && !stat.ended,
+            // (No process is 0: a signal to that is one to this process's own group.)
             // SAFETY: a kill(2) that sends nothing.
-            None => libc::pid_t::try_from(self.pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0),
+            None => libc::pid_t::try_from(self.pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0),
         }
     }
 
     /// Kills it, and no other process: one only hidden is left.
     pub fn kill(self) {
+        self.signal(libc::SIGKILL);
+    }
+
+    /// Sends it `signal`, and no other process.
+    fn signal(self, signal: libc::c_int) {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -97,7 +110,7 @@ impl Proc {
                     return;
                 }
                 // SAFETY: pidfd_send_signal(2) to the process held, with no details.
-                if unsafe { libc::syscall(libc::SYS_pidfd_send_signal, held.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0u32) } == 0 {
+                if unsafe { libc::syscall(libc::SYS_pidfd_send_signal, held.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0u32) } == 0 {
                     return;
                 }
             }
@@ -105,8 +118,22 @@ impl Proc {
         // No such calls here (an older kernel, or a container's filter).
         if self.is_seen() {
             // SAFETY: a plain kill(2) of the process just seen to be it.
-            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+            unsafe { libc::kill(self.pid as libc::pid_t, signal) };
         }
+    }
+}
+
+/// How long [`stop`] waits: a process stops at once, but for one in the kernel.
+const STOPS_WITHIN: Duration = Duration::from_millis(100);
+
+/// Stops each of `procs` where it is, to be killed next: none of them makes a process that
+/// was not there yet as [`below`] looked. Waited for [`STOPS_WITHIN`] at most.
+fn stop(procs: &[Proc]) {
+    procs.iter().for_each(|of| of.signal(libc::SIGSTOP));
+    let until = Instant::now() + STOPS_WITHIN;
+    let runs = |of: &Proc| stat(of.pid).is_some_and(|stat| stat.start == of.start && !stat.ended && !stat.stopped);
+    while procs.iter().any(runs) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -152,6 +179,17 @@ pub fn wait(mut procs: Vec<Proc>, within: Duration) -> Vec<Proc> {
     }
 }
 
+/// The plain file at `path`, to be read: one that is a link, a pipe, a folder or anything
+/// else is an error, and is not waited for.
+pub fn open_plain(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is no plain file"));
+    }
+    Ok(file)
+}
+
 /// What is kept of one VM's processes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
@@ -189,11 +227,14 @@ impl Record {
     /// may be away. One that says nothing that can be read (it is written whole, by the node
     /// alone: a disk's fault) is as none.
     pub fn read(at: &Path) -> io::Result<Option<Self>> {
-        let said = match std::fs::read(at) {
+        use std::io::Read;
+        let mut said = Vec::new();
+        match open_plain(at) {
+            Ok(mut file) => file.read_to_end(&mut said)?,
             // (What is no folder, where its own would be, has none.)
             Err(err) if err.kind() == io::ErrorKind::NotADirectory => return Ok(None),
             Err(err) if err.kind() == io::ErrorKind::NotFound && super::surely_not_there(at, |_| false) => return Ok(None),
-            said => said?,
+            Err(err) => return Err(err),
         };
         let mut kept: Kept = match serde_json::from_slice(&said) {
             Ok(kept) => kept,
@@ -237,9 +278,13 @@ impl Record {
     }
 
     /// The file servers' own children are the VM's too. Once they serve: a virtiofsd
-    /// makes its child after its socket is there.
+    /// makes its child after its socket is there. It may wait.
     pub fn with_children(&mut self) -> io::Result<()> {
         let children = below(&self.kept.servers);
+        if children.len() < self.kept.servers.len() {
+            // Each makes one, in namespaces of its own.
+            tracing::warn!(at = %self.at.display(), servers = self.kept.servers.len(), children = children.len(), "a file server of a VM's was found without the process it makes: should the node be killed, that one may be left running");
+        }
         if children.is_empty() {
             return Ok(());
         }
@@ -247,11 +292,24 @@ impl Record {
         self.write()
     }
 
-    /// Kills the file servers and what they started. Not waited for: [`Record::settle`].
+    /// Kills the file servers and what they started, each kept first. Not waited for:
+    /// [`Record::settle`].
     pub fn kill_servers(&mut self) {
-        // Before any is killed: a child whose parent has ended is somebody else's.
-        self.kept.servers.extend(below(&self.kept.servers));
+        stop(&self.kept.servers);
+        self.keep_started(&below(&self.kept.servers));
         self.kept.servers.iter().for_each(|of| of.kill());
+    }
+
+    /// Keeps `children`, which its processes started, before any of those is killed: a
+    /// child whose parent has ended is somebody else's, and no longer found by it.
+    fn keep_started(&mut self, children: &[Proc]) {
+        if children.is_empty() {
+            return;
+        }
+        self.kept.servers.extend(children);
+        if let Err(err) = self.write() {
+            tracing::warn!(at = %self.at.display(), error = %err, "what a VM's processes started could not be kept");
+        }
     }
 
     /// Waits `within` at most for every file server to have ended: whether they have.
@@ -285,13 +343,7 @@ impl Record {
     pub fn reap(&mut self, within: Duration) -> (usize, Vec<Proc>) {
         let named: Vec<Proc> = self.kept.vmm.iter().chain(&self.kept.servers).copied().filter(|of| of.is_there()).collect();
         let children = below(&named);
-        // Kept before their parents go, should one not end.
-        if !children.is_empty() {
-            self.kept.servers.extend(&children);
-            if let Err(err) = self.write() {
-                tracing::warn!(at = %self.at.display(), error = %err, "what a VM's processes started could not be kept");
-            }
-        }
+        self.keep_started(&children);
         let killed = named.iter().filter(|of| of.is_seen()).count();
         named.iter().chain(&children).for_each(|of| of.kill());
         let left = wait([named, children].concat(), within);
@@ -319,6 +371,12 @@ impl Record {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// A process that `/proc` does not show to this thread, as where it is mounted with
+        /// `hidepid`.
+        pub(super) static HIDDEN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
 
     fn at() -> PathBuf {
         std::env::temp_dir().join(format!("pill-pids-{}", uuid::Uuid::new_v4().simple())).join("vm-1.pids")
@@ -352,13 +410,14 @@ mod tests {
     /// named: it is waited for and stays named, until no signal reaches it.
     #[test]
     fn one_that_is_only_hidden_is_not_taken_to_have_ended() {
-        // `/proc` shows no process 0, and a signal to 0 reaches this process's own group:
-        // so a hidden one looks, for which `/proc` would have to be mounted with `hidepid`.
-        // (Never killed here, for the same reason.)
-        let hidden = Proc { pid: 0, start: 1 };
+        let mut hides = sleeps();
+        let hidden = Proc::of(hides.id()).unwrap();
+        HIDDEN.set(Some(hides.id()));
         assert!(stat(hidden.pid).is_none() && !hidden.is_seen(), "the premise");
         assert!(hidden.is_there());
         assert_eq!(wait(vec![hidden], Duration::ZERO), [hidden]);
+        hidden.kill();
+        assert!(hides.try_wait().unwrap().is_none(), "it may be another's: it is left");
         let mut ended = sleeps();
         let of = Proc::of(ended.id()).unwrap();
         ended.kill().unwrap();
@@ -367,6 +426,13 @@ mod tests {
         let at = at();
         Record::naming(&at, &[of, hidden], &[hidden, of]).settle();
         assert_eq!(Record::read(&at).unwrap().unwrap().named(), (vec![hidden], vec![hidden]));
+        hides.kill().unwrap();
+        hides.wait().unwrap();
+        assert!(!hidden.is_there());
+        // No process is 0, which a signal takes for this process's own group.
+        let nobody = Proc { pid: 0, start: 1 };
+        nobody.kill();
+        assert!(!nobody.is_there());
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
     }
 
@@ -390,10 +456,44 @@ mod tests {
         std::fs::write(&at, "{").unwrap();
         assert!(Record::read(&at).unwrap().is_none());
         assert!(Record::read(&at.join("in")).unwrap().is_none(), "no folder is there to have one");
+        // Nor what a link leads to, nor a pipe, which nobody writes.
+        let elsewhere = at.with_file_name("elsewhere");
+        std::fs::rename(&at, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        assert!(Record::read(&at).is_err());
+        std::fs::remove_file(&at).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&at).status().unwrap().success());
+        assert!(Record::read(&at).is_err());
         std::fs::remove_file(&at).unwrap();
         std::fs::create_dir(&at).unwrap();
         assert!(Record::read(&at).is_err());
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
+    }
+
+    /// A file server that goes on making processes as it is killed leaves none: each is on
+    /// disk before the server it is found by is killed.
+    #[test]
+    fn a_server_killed_as_it_makes_processes_leaves_none() {
+        for _ in 0..20 {
+            let mark = format!("60.{}", uuid::Uuid::new_v4().as_u128() % 1_000_000_007);
+            let mut server = std::process::Command::new("sh").arg("-c").arg(format!("i=0; while [ $i -lt 300 ]; do sleep {mark} & i=$((i+1)); done; wait")).spawn().unwrap();
+            let of = Proc::of(server.id()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while below(&[of]).is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let at = at();
+            let mut record = Record::naming(&at, &[], &[of]);
+            record.kill_servers();
+            let on_disk = Record::read(&at).unwrap().unwrap().named().1;
+            assert!(on_disk.len() > 1 && on_disk == record.kept.servers);
+            assert_eq!(wait(on_disk, Duration::from_secs(10)), []);
+            server.wait().unwrap();
+            let runs = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(&mark));
+            let left: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(runs).collect();
+            assert_eq!(left, [0; 0]);
+            let _ = std::fs::remove_dir_all(at.parent().unwrap());
+        }
     }
 
     /// Those a process started are found, and theirs, and nobody else's.
