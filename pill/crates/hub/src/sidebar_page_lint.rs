@@ -971,13 +971,15 @@ pub(crate) fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, us
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
+        if i == bytes.len() {
+            break;
+        }
+        // Its first character may be anything, as [`tag_end`] has it: an `=`
+        // there is part of the name (`=type`).
         let start = i;
+        i += 1;
         while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
             i += 1;
-        }
-        if i == start {
-            i += 1;
-            continue;
         }
         let name = &text[start..i];
         let mut j = i;
@@ -1671,16 +1673,35 @@ fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
     stop
 }
 
-/// The comments a script holds, in order, each by where it ends (its line's
-/// spaces at the end left out) and where it starts: one look at the whole
-/// text, its strings passed over. A string is taken to end with its line at
-/// the latest, so an apostrophe in a page's words hides no more than the rest
-/// of its line; the `//` of an address is none, and any other ends at each of
-/// a script's line ends.
+/// The comments a page's scripts hold, in order, each by where it ends (its
+/// line's spaces at the end left out) and where it starts: a script's as
+/// [`read_js`] reads them, a `<!--` too where it is no module, and those of
+/// what is between the scripts ([`comments_between`]), where a handler may
+/// have some. One look at the whole page. The app's `commentsOf`.
 fn comments_of(html: &str) -> Vec<(usize, usize)> {
-    let bytes = html.as_bytes();
     let mut found = Vec::new();
-    let (mut i, mut eol, mut closes) = (0, None, true);
+    let mut from = 0;
+    for script in regions(html).iter().filter(|region| region.kind == Kind::Script) {
+        comments_between(&mut found, &html[..script.start], from);
+        read_js(&html[script.start..script.end], script.module, |part, at, end| {
+            if part == Part::Comment {
+                found.push((back(html.as_bytes(), script.start + end), script.start + at));
+            }
+        });
+        from = script.end;
+    }
+    comments_between(&mut found, html, from);
+    found
+}
+
+/// The comments from `from` to the end of `html`, which is no script's, put
+/// in `found`: its strings passed over. A string is taken to end with its
+/// line at the latest, so an apostrophe in a page's words hides no more than
+/// the rest of its line; the `//` of an address is none, and any other ends
+/// at each of a script's line ends.
+fn comments_between(found: &mut Vec<(usize, usize)>, html: &str, from: usize) {
+    let bytes = html.as_bytes();
+    let (mut i, mut eol, mut closes) = (from, None, true);
     while i < bytes.len() {
         let end = match eol {
             Some(end) if i <= end => end,
@@ -1705,7 +1726,6 @@ fn comments_of(html: &str) -> Vec<(usize, usize)> {
             i += 1;
         }
     }
-    found
 }
 
 /// Back over the whitespace and the `comments` before `i`.
@@ -2766,10 +2786,6 @@ fn loads(text: &str, code: &str, at: usize, own: bool, module: bool) -> bool {
     if said.match_indices("open").any(|(i, _)| called(from + i) && opens(text, code, from + i, own)) {
         return true;
     }
-    // Its quote is no code where a comment holds it.
-    if code[at - 1..].starts_with(' ') {
-        return false;
-    }
     let Some(call) = upto(code, at - 1).strip_suffix('(') else { return false };
     let call = call.trim_end_matches(js_space);
     let call = call.strip_suffix("?.").map_or(call, |call| call.trim_end_matches(js_space));
@@ -2903,7 +2919,7 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
         if lower_value.contains("position") && lower_value.contains("fixed") && (lower_value.contains("position:fixed") || lower_value.contains("position: fixed")) {
             found.at("position-fixed", base + at, value);
         }
-        if lower_value == "fixed" && before(text, at, 30).contains("position") {
+        if lower_value == "fixed" && before(&code, at, 30).contains("position") {
             found.at("position-fixed", base + at, "position = 'fixed'");
         }
         if lower_value.starts_with("<h1") {
@@ -3006,13 +3022,33 @@ enum Brace {
 /// A script with its comments blanked and, unless `keep_strings`, what is
 /// inside its string literals (`'…'`, `"…"`, `` `…` ``, escapes read)
 /// blanked too: the same length, every line break kept, so an offset in
-/// it is the same offset in the script. What a template puts in (`${…}`) is
-/// code again. A regex (`/[/*]/`) is left as written, and no comment or
-/// string begins in one. `module`: the script is one, and has no HTML-like
-/// comments. The app's `blankJs` reads alike.
+/// it is the same offset in the script. `module`: the script is one. The
+/// app's `blankJs` reads alike.
 fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
-    let bytes = text.as_bytes();
     let mut out = Blanked::of(text);
+    read_js(text, module, |part, from, to| {
+        if part == Part::Comment || !keep_strings {
+            out.blank(from, to);
+        }
+    });
+    out.text()
+}
+
+/// What of a script is no code, as [`read_js`] tells it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Comment,
+    /// The inside of a string literal, or of a template up to what it puts in.
+    String,
+}
+
+/// One pass over a script that tells `told` each comment and the inside of
+/// each string literal in order, by where it starts and ends. What a template
+/// puts in (`${…}`) is code again. A regex (`/[/*]/`) is code, and no comment
+/// or string begins in one. `module`: the script is one, and has no HTML-like
+/// comments. The app's `readJs`.
+fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
+    let bytes = text.as_bytes();
     // Whether what came last is a value, which a `/` after it divides; whether
     // it is a `.` or a private name's `#`, so that a word after it is a
     // property's name; and which word it is.
@@ -3047,7 +3083,7 @@ fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
                 line_start = true;
                 statement |= said == Said::Ends;
             }
-            out.blank(i, end);
+            told(Part::Comment, i, end);
             i = end;
             continue;
         }
@@ -3079,9 +3115,7 @@ fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
                 i += if bytes[i] == b'\\' { escape_len(bytes, i) } else { 1 };
             }
             i = i.min(bytes.len());
-            if !keep_strings {
-                out.blank(from, i);
-            }
+            told(Part::String, from, i);
             i += if value { 1 } else { 2 };
             (dot, said, statement) = (false, Said::Nothing, false);
             continue;
@@ -3172,7 +3206,6 @@ fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
         (dot, said) = (matches!(b, b'.' | b'#'), Said::Nothing);
         i += 1;
     }
-    out.text()
 }
 
 /// Just past the regex that opens at `at` (its flags are a word after it), or
@@ -4047,6 +4080,33 @@ mod tests {
         }
     }
 
+    /// The app's linter finds `position: fixed` in a script at the same lines:
+    /// one list of cases, read by both, none for what only a comment says.
+    #[test]
+    fn a_position_fixed_in_a_script_is_found_where_the_app_finds_it() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        for case in fixtures["position"].as_array().unwrap() {
+            let found: Vec<u64> = check(case["html"].as_str().unwrap()).issues.iter().filter(|issue| issue.rule == "position-fixed").map(|issue| issue.line as u64).collect();
+            let lines: Vec<u64> = case["lines"].as_array().unwrap().iter().map(|line| line.as_u64().unwrap()).collect();
+            assert_eq!(found, lines, "{}", case["name"]);
+        }
+    }
+
+    /// A `=` where an attribute's name starts is part of it, as HTML reads it.
+    #[test]
+    fn an_attributes_name_may_start_with_an_equals_sign() {
+        for (tag, read) in [
+            (" =type=module", vec![("=type", Some("module"), 1)]),
+            (" = type=module", vec![("=", None, 1), ("type", Some("module"), 3)]),
+            (" ==a b", vec![("=", Some("a"), 1), ("b", None, 5)]),
+            ("/=\u{e9}=1/", vec![("=\u{e9}", Some("1/"), 1)]),
+            (" \u{e9}=1 =", vec![("\u{e9}", Some("1"), 1), ("=", None, 6)]),
+            (" / ", vec![]),
+        ] {
+            assert_eq!(attributes(tag, 0), read, "{tag}");
+        }
+    }
+
     /// The app's linter holds a `var()`'s families and a symbol to the same:
     /// one list of cases, read by both.
     #[test]
@@ -4535,6 +4595,8 @@ mod tests {
             ("comments ended by U+2028", format!("<script>{}</script>", "//\u{2028}".repeat((most - 32) / 5))),
             ("HTML-like comments", format!("<script>{}</script>", "<!--'\n-->/*\r".repeat((most - 32) / 12))),
             ("counts down", format!("<script>{}</script>", "a-->".repeat((most - 32) / 4))),
+            // Comments with no end between scripts, each read on its own.
+            ("comments with no end between scripts", "/*<script>a</script>".repeat(most / 20)),
             ("modules that compare", "<script type=module>a<!--b</script>".repeat(most / 35)),
             ("spaces past ASCII", format!("<script>{{{}anchor</script>", "\u{2028}\u{a0}".repeat((most - 48) / 5))),
             ("strings over lines", format!("<script>{}</script>", "'\\\r\n".repeat((most - 32) / 4))),

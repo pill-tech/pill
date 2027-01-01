@@ -481,16 +481,34 @@ function pastHtml(s: string, i: number): number {
 }
 
 /**
- * The comments a script holds, each by where it ends (its line's spaces at the end left out) and where it starts: one look
- * at the whole text, its strings passed over. A string is taken to end with its line at the latest, so an apostrophe in a
- * Page's words hides no more than the rest of its line; the `//` of an address is none, and any other ends at each of a
- * script's line ends.
+ * The comments a Page's scripts hold, each by where it ends (its line's spaces at the end left out) and where it starts: a
+ * script's as {@link readJs} reads them, a `<!--` too where it is no module, and those of what is between the scripts
+ * ({@link commentsBetween}), where a handler may have some. One look at the whole Page. The hub's `comments_of`.
  */
-function commentsOf(s: string): Map<number, number> {
+function commentsOf(html: string): Map<number, number> {
   const found = new Map<number, number>();
+  let from = 0;
+  for (const s of parse(html).scripts) {
+    if (!s.text) continue;
+    commentsBetween(found, html.slice(0, s.at), from);
+    readJs(s.text, s.module, (part, at, end) => {
+      if (part === "comment") found.set(back(html, s.at + end), s.at + at);
+    });
+    from = s.at + s.text.length;
+  }
+  commentsBetween(found, html, from);
+  return found;
+}
+
+/**
+ * The comments from `from` to the end of `s`, which is no script's, put in `found`: its strings passed over. A string is
+ * taken to end with its line at the latest, so an apostrophe in a Page's words hides no more than the rest of its line; the
+ * `//` of an address is none, and any other ends at each of a script's line ends. The hub's `comments_between`.
+ */
+function commentsBetween(found: Map<number, number>, s: string, from: number): void {
   let eol = -1;
   let closes = true;
-  for (let i = 0; i < s.length; ) {
+  for (let i = from; i < s.length; ) {
     if (i > eol) {
       eol = s.indexOf("\n", i);
       if (eol < 0) eol = s.length;
@@ -508,7 +526,6 @@ function commentsOf(s: string): Map<number, number> {
       i = closes ? close + 2 : i + 2;
     } else i++;
   }
-  return found;
 }
 
 /** Back over the whitespace and the `comments` before `i`. */
@@ -1329,8 +1346,6 @@ function loads({ text: js, module }: Script, code: string, at: number, own: bool
     if (next !== null && js.startsWith("?.", next)) next = pastGap(js, next + 2, at, module);
     if (next !== null && js[next] === "(" && opens(js, code, open, own)) return true;
   }
-  // Its quote is no code where a comment holds it.
-  if (code[at - 1] === " ") return false;
   let end = backJs(code, at - 1);
   if (code[end - 1] !== "(") return false;
   end = backJs(code, end - 1);
@@ -1507,20 +1522,21 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   const own = doc.scripts.some(ownPill);
   for (const s of doc.scripts) {
     if (done()) return result();
-    const scan = (rule: Rule, re: RegExp) => {
-      for (const m of s.text.matchAll(re)) {
+    const code = blankJs(s.text, true, s.module);
+    const scan = (rule: Rule, re: RegExp, text = s.text) => {
+      for (const m of text.matchAll(re)) {
         if (full(rule)) break;
         add(rule, s.at + m.index!, m[0]);
       }
     };
     scan("eval", /\beval\s*\(|\bnew\s+Function\s*\(|(?<![\w$.])Function\s*\(\s*["'`]|\bset(?:Timeout|Interval)\s*\(\s*["'`]/g);
-    scan("position-fixed", /position\s*[:=]\s*["'`]?fixed\b/g);
+    // One only said in a comment fixes nothing. The other rules read the script as written, as the hub's `script` does.
+    scan("position-fixed", /position\s*[:=]\s*["'`]?fixed\b/g, code);
     scan("viewport-height", /\b100[dsl]?vh\b/g);
     scan("shadow", /(?:boxShadow|textShadow)\s*=|(?:box|text)-shadow\s*:/g);
     scan("gradient", /(?:linear|radial|conic)-gradient\s*\(|create(?:Linear|Radial|Conic)Gradient\s*\(/g);
     scan("clipboard-api", CLIPBOARD_API);
     // The styles it writes use the kit's tokens too.
-    const code = blankJs(s.text, true, s.module);
     tokens(code, (i) => s.at + i);
     // An emoji it draws, as itself or escaped: told at its line, once for each.
     if (!full("emoji")) {
@@ -1614,17 +1630,27 @@ type Brace = "object" | "block" | "put";
 /**
  * A script with its comments blanked and, unless `keepStrings`, what is inside its string literals ('…', "…", `…`,
  * escapes read) blanked too: the same length, every line break kept, so an offset in it is the same offset in the
- * script. What a template puts in (`${…}`) is code again. A regex (`/[/*]/`) is left as written, and no comment or string
- * begins in one. `module`: the script is one, and has no HTML-like comments. The hub's `blank_js` reads alike.
+ * script. `module`: the script is one. The hub's `blank_js` reads alike.
  */
 function blankJs(js: string, keepStrings: boolean, module: boolean): string {
-  const n = js.length;
   let out = "";
   let done = 0;
-  const blank = (from: number, to: number) => {
+  readJs(js, module, (part, from, to) => {
+    if (part === "string" && keepStrings) return;
     out += js.slice(done, from) + js.slice(from, to).replace(/[^\n]/g, " ");
     done = to;
-  };
+  });
+  return out + js.slice(done);
+}
+
+/**
+ * One pass over a script that tells `told` each comment and the inside of each string literal (of a template, up to what it
+ * puts in) in order, by where it starts and ends. What a template puts in (`${…}`) is code again. A regex (`/[/*]/`) is
+ * code, and no comment or string begins in one. `module`: the script is one, and has no HTML-like comments. The hub's
+ * `read_js`.
+ */
+function readJs(js: string, module: boolean, told: (part: "comment" | "string", from: number, to: number) => void): void {
+  const n = js.length;
   // Whether what came last is a value, which a `/` after it divides; whether it is a `.` or a private name's `#`, so
   // that a word after it is a property's name; and which word it is.
   let value = false;
@@ -1660,7 +1686,7 @@ function blankJs(js: string, keepStrings: boolean, module: boolean): string {
         lineStart = true;
         if (said === "ends") statement = true;
       }
-      blank(i, end);
+      told("comment", i, end);
       i = end;
       continue;
     }
@@ -1688,7 +1714,7 @@ function blankJs(js: string, keepStrings: boolean, module: boolean): string {
         i += js[i] === "\\" ? escapeLength(js, i) : 1;
       }
       i = Math.min(i, n);
-      if (!keepStrings) blank(from, i);
+      told("string", from, i);
       i += value ? 1 : 2;
       dot = statement = false;
       said = "";
@@ -1765,7 +1791,6 @@ function blankJs(js: string, keepStrings: boolean, module: boolean): string {
     said = "";
     i++;
   }
-  return out + js.slice(done);
 }
 
 /**

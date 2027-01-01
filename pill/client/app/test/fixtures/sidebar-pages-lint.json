@@ -2282,6 +2282,76 @@
       "name": "an icon's name that a no-break space begins",
       "kit": 2,
       "html": "<main class=\"u-page\"></main><pill-icon name=\u00a0check></pill-icon>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, <!-- x\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line ended by a CRLF before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, <!-- it's\r\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line ended by a carriage return before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, <!-- x\ranchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line ended by U+2028 before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, <!-- é\u2028anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `-->` line before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items,\n/* a */ --> x\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu's rule after a `<!--` line",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu([a, <!-- x\n'-', b]);</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line before the anchor, in a script with an attribute named `=type`",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script =type=module>pill.menu({ items, <!-- x\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line before the anchor, past an apostrophe in the page's words",
+      "kit": 3,
+      "sure": false,
+      "html": "<p>it's</p><script>pill.menu({ items, <!-- x\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` in a regular expression on the line before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items: of(s.replace(/<!--/g, '')),\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment before the anchor, past a comment of the markup that holds a `//`",
+      "kit": 3,
+      "sure": false,
+      "html": "<main title=\"a\"><!-- // --></main><script>pill.menu({ items, // x\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu, and a `<!--` that compares in a module before an anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script type=\"module\">pill.menu({ items, x: [a, c <!-- x\nanchor] });</script>"
+    },
+    {
+      "name": "a menu, and a `-->` past code before an anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>const o = { items, n\n: n --> x,\nid: 1 }; const at = { id: 1, n --> x\nanchor: b }; pill.menu(o);</script>"
     }
   ],
   "urls": [
@@ -2929,6 +2999,76 @@
       "name": "an address called after a string with U+2029 escaped in it",
       "html": "<main>x</main><script>a = 'x\\\u2029b'; fetch(\"https://e.com/x\")</script>",
       "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line in a script with an attribute named `=type`",
+      "html": "<main>x</main><script =type=module><!-- /*\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address only said in a `<!--` line of a script with an attribute named `=type`",
+      "html": "<main>x</main><script =type=module>a(); <!-- fetch(\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "an address called in a module, past an attribute named `=`",
+      "html": "<main>x</main><script = type=module>if (a<!--b) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called in a module, past an attribute named `=type`",
+      "html": "<main>x</main><script =type=text type=module>if (a<!--b) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    }
+  ],
+  "position": [
+    {
+      "name": "set",
+      "html": "<script>el.style.position = 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set in a line's comment",
+      "html": "<script>// el.style.position = 'fixed'\nrun();</script>",
+      "lines": []
+    },
+    {
+      "name": "set in a comment over lines",
+      "html": "<script>/* el.style.position = 'fixed'\n   position: fixed */\nrun();</script>",
+      "lines": []
+    },
+    {
+      "name": "set in a `<!--` line",
+      "html": "<script><!-- el.style.position = 'fixed'\nrun();</script>",
+      "lines": []
+    },
+    {
+      "name": "set past a `<!--` that compares in a module",
+      "html": "<script type=\"module\">if (a<!--b) el.style.position = 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set past comments",
+      "html": "<script>// el.style.position = 'fixed'\n/* é */ el.style.position = /* on top */ 'fixed';</script>",
+      "lines": [
+        2
+      ]
+    },
+    {
+      "name": "said only in the comment before another string",
+      "html": "<script>/* position = */ 'fixed';</script>",
+      "lines": []
+    },
+    {
+      "name": "in a string that looks like a comment",
+      "html": "<script>el.style.cssText = '/**/position: fixed//';</script>",
+      "lines": [
+        1
+      ]
     }
   ],
   "fonts": [

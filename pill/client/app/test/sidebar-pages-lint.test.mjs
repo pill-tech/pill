@@ -182,6 +182,10 @@ test("lint: an address is refused where a Page loads or calls it, and passed whe
 });
 
 // The hub's linter reads the same cases (`fonts_and_emoji_are_refused_as_the_app_refuses_them`).
+test("lint: position: fixed is found where a script sets it, at its line, and never in a comment", () => {
+  for (const f of FIX.position) assert.deepEqual(lintPage(f.html).filter((x) => x.rule === "position-fixed").map((x) => x.line), f.lines, f.name);
+});
+
 test("lint: a family beside or behind a var() is held to the kit's, and a symbol drawn as text is no emoji", () => {
   const has = (html, rule) => lintPage(html).some((x) => x.rule === rule);
   for (const f of FIX.fonts) assert.equal(has(`<style>.a { ${f.css}; }</style>`, "font"), f.refused, f.css);
@@ -327,6 +331,8 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "comments ended by U+2028": "<script>" + fill("//\u2028") + "</script>",
     "HTML-like comments": "<script>" + fill("<!--'\n-->/*\r") + "</script>",
     "counts down": "<script>" + fill("a-->") + "</script>",
+    // Comments with no end between scripts, each read on its own.
+    "comments with no end between scripts": fill("/*<script>a</script>"),
     "modules that compare": fill("<script type=module>a<!--b</script>"),
     "spaces past ASCII": "<script>{" + fill("\u2028\u00a0") + "anchor</script>",
     "strings over lines": "<script>" + fill("'\\\r\n") + "</script>",
