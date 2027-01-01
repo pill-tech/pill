@@ -432,7 +432,7 @@ test("every card, Inbox row and toast that names a profile reads it so", () => {
   const card = source(`${DIR}/AccessRequestCard.tsx`);
   assert.match(card, /return profileShown\(entry\(\), conn\(\), profilesOf\(/, "the request's card, its page and a desktop's row");
   assert.match(card, /profileShown\(entry, connectionOf\(ctx\.rows\.connections\(\), r\.integration_id\), profiles\.find\([^\n]*, ctx\.machines\(\)\)/, "a grant's toast");
-  assert.match(source("asks/NeedsYou.tsx"), /answerRequests\(granted, \{ catalog, rows: integrations, machines, projects: m\.projects \}/);
+  assert.match(source("asks/NeedsYou.tsx"), /answerRequests\(granted, \{ catalog: \(\) => useCatalog\(\)\(\), rows: integrations, machines, projects: m\.projects \}/);
   assert.match(source("asks/MobileInbox.tsx"), /profileShown\(entry\(\), connectionOf\(rows\.connections\(\), r\(\)\.integration_id\), /, "a phone's row");
   assert.match(source("asks/ConnectPart.tsx"), /return profileShown\(e, e && connectionOf\(rows\.connections\(\), e\.id\), /, "a sign-in ask's facts");
   const suggest = source(`${DIR}/ThreadSuggestCard.tsx`);
