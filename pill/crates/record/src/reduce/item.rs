@@ -2415,7 +2415,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         (Some(claim), _) => Some(claim.clone()),
     };
     // The project's Hive never hands on a claim out from under a thread at
-    // work on it or just started on it, nor one its check-in does not
+    // work on it, set to be woken, or just started on it, nor one its check-in does not
     // govern (as `item.batch`'s reclaim refuses both): a claim it may take
     // is one whose thread is idle, parked, archived or gone. The member's
     // word stands over any.
@@ -2433,12 +2433,12 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
                 if !governed || !Viewer::thread(ctx, &caller)?.sees_other(ctx, &holder)? {
                     return conflict("its claim is held from another project or across a wall and runs to its lease");
                 }
-                if let Some(work) = crate::check_in_ops::thread_active_work(ctx, &holder)? {
-                    return conflict(format!(
-                        "{} holds a live claim on it and {} now: stop it first, or let it finish, then hand it on",
-                        holder.id,
-                        work.words()
-                    ));
+                if let Some(work) = crate::check_in_ops::claim_kept_by(ctx, &item, &holder)? {
+                    let first = match work {
+                        crate::check_in_ops::ActiveWork::WakeToCome => crate::check_in_ops::WAKE_TO_COME_FIRST,
+                        _ => "stop it first, or let it finish, then hand it on",
+                    };
+                    return conflict(format!("{} holds a live claim on it and {} now: {first}", holder.id, work.words()));
                 }
                 if let Some(opening) = hub::opening_comes(ctx, &holder)? {
                     return conflict(crate::check_in_ops::opening_comes_words(&holder.id, opening));

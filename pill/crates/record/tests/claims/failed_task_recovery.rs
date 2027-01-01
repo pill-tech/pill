@@ -777,6 +777,137 @@ fn needs_recovery_leaves_out_items_under_a_parked_outcome() {
     assert!(needs_recovery(&w, &l.project, &l.item), "resumed: named again");
 }
 
+/// `item.hold` with `auto_dispatch` off, as a review handed on by hand is.
+fn hand_on(item: &ItemId, to: &RoleId) -> Command {
+    Command::ItemHold(ItemHold {
+        retention_sources: Default::default(),
+        clear_target: false,
+        target: None,
+        item: item.clone(),
+        holder: Holder::Agent { role: Some(to.clone()) },
+        note: Some("Review posted: next step is the fix round".into()),
+        epoch: None,
+        auto_dispatch: Some(false),
+        handoff: None,
+        handoff_post: None,
+    })
+}
+
+/// Whether the digest names the item as ready, with the note it was handed
+/// on with.
+fn ready_with_its_note(w: &World, project: &ProjectId, item: &ItemId) -> bool {
+    let (digest, _) = w.store.check_in_digest(project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    digest.ready.iter().any(|r| &r.item == item && r.hold_note.as_deref().is_some_and(|n| n.contains("Review posted")))
+}
+
+/// A launch whose item for the workhorse a worker claimed for five minutes
+/// and let lapse, past the grace of whatever the lapse opened.
+fn lapsed_for_good(w: &mut World) -> (Lapsed, ThreadId) {
+    let l = lapsed(w);
+    w.pass(EVENT_COALESCE_MS);
+    let lapser = w.item(&l.item).past_claims.last().expect("the premise: a claim that lapsed").thread.clone();
+    assert!(needs_recovery(w, &l.project, &l.item), "the premise: a lapse is named");
+    (l, lapser)
+}
+
+/// A worker whose lease lapsed as it finished hands the item back all the
+/// same, and Hive hands it on by hand: whose it is has been said, so no
+/// check-in calls it lapsed and starts that worker's run again. It is in
+/// the ready list, with its note (`itm_01MACB6BY9G5YMH62AYZSE7MP1`).
+#[test]
+fn an_item_handed_on_after_its_lapse_needs_no_recovery() {
+    let mut w = World::new();
+    let (l, lapser) = lapsed_for_good(&mut w);
+    w.ok(World::agent(&lapser), hand_on(&l.item, &l.hive));
+    w.pass(EVENT_COALESCE_MS);
+    assert_eq!(w.item(&l.item).past_claims.last().map(|c| c.ended_how), Some(ClaimEndReason::TimedOut), "the premise: its last claim still reads as lapsed");
+    assert!(!needs_recovery(&w, &l.project, &l.item), "handed back");
+    assert!(ready_with_its_note(&w, &l.project, &l.item), "never hidden: ready, with its note");
+
+    w.ok(w.member(), hand_on(&l.item, &l.workhorse));
+    w.pass(EVENT_COALESCE_MS);
+    assert!(!needs_recovery(&w, &l.project, &l.item), "handed on to the next role");
+
+    // Claimed and lapsed again: news again.
+    let next = w.thread_in(&l.project, &l.workhorse, "Next");
+    w.ok(World::agent(&next), Command::ItemClaim(ItemClaim { item: l.item.clone(), thread: None, lease: 5 * MINUTE }));
+    w.pass(6 * MINUTE);
+    w.tick();
+    w.pass(EVENT_COALESCE_MS);
+    assert!(needs_recovery(&w, &l.project, &l.item), "a lapse since the hand-on");
+}
+
+/// A claim taken back (its thread fenced) and then handed on to another
+/// role by hand needs no recovery either.
+#[test]
+fn an_item_handed_on_after_its_reclaim_needs_no_recovery() {
+    let mut w = World::new();
+    let (project, outcome, workhorse, hive) = launch(&mut w);
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    let (item, _) = w.file(w.member(), held_for(&outcome, "Print the flyers", &workhorse));
+    drain(&mut w, &project);
+    let worker = worker_claims(&mut w, &project, &workhorse, &item);
+    let args = serde_json::json!({ "name": "item.batch", "args": { "project": project, "action": "reclaim", "items": [item], "auto_dispatch": false } });
+    w.ok(World::agent(&hive), serde_json::from_value(args).unwrap());
+    assert!(w.item(&item).fenced.is_some_and(|f| f.thread == worker), "the premise: reclaimed");
+    w.pass(EVENT_COALESCE_MS);
+    assert!(needs_recovery(&w, &project, &item), "the premise: a reclaim is named");
+    w.ok(w.member(), hand_on(&item, &hive_role));
+    w.pass(EVENT_COALESCE_MS);
+    assert!(!needs_recovery(&w, &project, &item), "handed on");
+}
+
+/// What came last is told by the order of an item's events, not their
+/// times: handed on, claimed and lapsed in one millisecond is a lapse;
+/// handed on again in that same millisecond, it is not.
+#[test]
+fn a_hand_on_and_a_lapse_in_one_millisecond_are_told_apart() {
+    let dir = std::env::temp_dir().join(format!("pill-handed-on-since-lost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let (l, _) = lapsed_for_good(&mut w);
+    w.ok(w.member(), hand_on(&l.item, &l.workhorse));
+    assert!(!needs_recovery(&w, &l.project, &l.item));
+    let at = w.now;
+    let next = w.thread_in(&l.project, &l.workhorse, "Next");
+    w.ok(World::agent(&next), Command::ItemClaim(ItemClaim { item: l.item.clone(), thread: None, lease: 5 * MINUTE }));
+    w.pass(6 * MINUTE);
+    w.tick();
+    w.pass(EVENT_COALESCE_MS);
+    assert!(w.item(&l.item).claim.is_none(), "the premise: lapsed");
+    assert!(needs_recovery(&w, &l.project, &l.item), "a lapse after the hand-on");
+    // Each moved to the hand-on's own time, their order kept.
+    let one_time = || {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let moved = "UPDATE events SET at = ?1 WHERE row_kind = 'item' AND row_id = ?2 AND kind IN ('item.held', 'item.claimed', 'item.lease_lapsed')";
+        assert!(raw.execute(moved, rusqlite::params![at, l.item.as_str()]).unwrap() >= 3);
+    };
+    one_time();
+    assert!(needs_recovery(&w, &l.project, &l.item), "at one time: still a lapse");
+    w.ok(w.member(), hand_on(&l.item, &l.workhorse));
+    one_time();
+    assert!(!needs_recovery(&w, &l.project, &l.item), "handed on last");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An item closed after a lapse and reopened is a new round: the lapse was
+/// of work since over.
+#[test]
+fn a_reopened_item_needs_no_recovery_from_an_earlier_round() {
+    let mut w = World::new();
+    let (l, _) = lapsed_for_good(&mut w);
+    w.close(&l.item, "printed after all");
+    w.ok(w.member(), Command::ItemReopen(ItemNote { retention_sources: Default::default(), item: l.item.clone(), note: "once more".into() }));
+    w.pass(EVENT_COALESCE_MS);
+    let row = w.item(&l.item);
+    assert!(row.state == ItemState::Open && !row.auto_dispatch, "the premise: open, not the hub's to start: {row:?}");
+    assert!(row.past_claims.last().is_some_and(|c| c.ended_how == ClaimEndReason::TimedOut && c.round < row.round), "the premise: {:?}", row.past_claims);
+    assert!(!needs_recovery(&w, &l.project, &l.item));
+}
+
 /// Fix C: claimed again before its worker took the lapse up, the lapse is
 /// news no more: taken out of what the worker waits on, and the worker,
 /// which never ran and holds nothing, archived; nothing places the item.
