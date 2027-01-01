@@ -30,6 +30,7 @@ const BRIDGE_TS = read(resolve(APP, "bridge.ts"));
 const SMOKE_RS = read(resolve(HUB, "sidebar_page_smoke.rs"));
 const PAGES_RS = read(resolve(HUB, "sidebar_pages.rs"));
 const PROTO_RS = read(resolve(HUB, "../../proto/src/sidebar_page.rs"));
+const LINT_TS = read(resolve(APP, "lint.ts"));
 const LINT_RS = read(resolve(HUB, "sidebar_page_lint.rs"));
 const VIEW_HOST_TS = read(resolve(APP, "../views/viewHost.ts"));
 
@@ -285,6 +286,12 @@ test("parity: the hub's lint rules are the app's, one for one and in order, each
   assert.equal(MOST_FINDINGS, 30);
   assert.match(LINT_RS, /\nconst PER_RULE_MOST: usize = 5;\n/);
   assert.match(LINT_RS, /\nconst TOLD_MOST: usize = 30;\n/);
+});
+
+test("parity: an emoji is the same pattern in the hub's lint and the app's", () => {
+  const app = between(LINT_TS, "const EMOJI = /", "/u;", "lint.ts EMOJI");
+  const hub = between(LINT_RS, 'static EMOJI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"', '")', "sidebar_page_lint.rs EMOJI");
+  assert.equal(hub.replace(/\\u\{([0-9A-F]{4})\}/g, "\\u$1"), app);
 });
 
 test("parity: a settings block is held to the same tag and the same limits on both sides", () => {
@@ -662,6 +669,58 @@ test("parity: a data feed the app refuses is told to its callback the same way b
   assert.deepEqual(late, { app: 0, smoke: 0 });
   // A list of another collection rejects with the host's words, on both.
   for (const pill of [app.pill, smoke.pill]) await assert.rejects(pill.data.list("tasks"), { message: `pill.data reads ${COLLECTIONS.join(", ")}`, code: "bad_args" });
+});
+
+test("parity: a feed of any kind with malformed arguments is told to its callback as the app tells it, and fails the check", async () => {
+  const app = appPill();
+  const smoke = smokePill();
+  const error = (message) => [{ error: { code: "bad_args", message } }];
+  const SCOPE = '`scope` as "page" or ';
+  // Each with `cb` where its callback goes.
+  const SHAPED_FEEDS = [
+    ["actions", ["", cb], error("pill.actions.subscribe: expected an action name")],
+    ["actions", ["x".repeat(129), cb], error("pill.actions.subscribe: expected an action name")],
+    ["actions", [undefined, cb], error("pill.actions.subscribe: expected an action name")],
+    ["store", [cb, { scope: "everyone" }], error(`pill.store.subscribe: expected ${SCOPE}"member"`)],
+    ["store", ["links_v1", cb, { scope: "workspace" }], error(`pill.store.subscribe: expected ${SCOPE}"member"`)],
+    ["store", ["links_v1", cb, { key: "a" }], error("pill.store.subscribe: expected options with only `scope` (not `key`)")],
+    ["store", [cb, null], error("pill.store.subscribe: expected an object")],
+    ["store", [cb, "member"], error("pill.store.subscribe: expected an object")],
+    ["auth", ["Git Hub", cb], error("pill.auth.subscribe: expected a provider (1 to 64 of a-z, 0-9, `_` and `-`)")],
+    ["auth", [undefined, {}, cb], error("pill.auth.subscribe: expected a provider (1 to 64 of a-z, 0-9, `_` and `-`)")],
+    ["auth", ["github", { scope: "member" }, cb], error(`pill.auth.subscribe: expected ${SCOPE}"workspace"`)],
+    ["auth", ["github", { kind: "oauth" }, cb], error("pill.auth.subscribe: expected options with only `scope` (not `kind`)")],
+    ["auth", ["github", null, cb], error("pill.auth.subscribe: expected an object")],
+    // The frame hands a contract's listener `{ seq, kind }` alone: a refusal is a reset.
+    ["contract", ["Tasks", cb], [{ seq: 0, kind: "reset" }]],
+    ["contract", [undefined, cb], [{ seq: 0, kind: "reset" }]],
+    // Well formed: nothing is told.
+    ["actions", ["prices", cb], []],
+    ["store", [cb], []],
+    ["store", ["links_v1", cb, { scope: "member" }], []],
+    ["auth", ["github", cb], []],
+    ["auth", ["github", { scope: "workspace" }, cb], []],
+    ["contract", ["tasks", cb], []],
+    ["route", [cb], []],
+  ];
+  for (const [feed, args, want] of SHAPED_FEEDS) {
+    const said = `${feed}.subscribe(${JSON.stringify(args)})`;
+    const heard = { app: [], smoke: [] };
+    const stopped = { app: 0, smoke: 0 };
+    const told = smoke.said().length;
+    for (const [side, pill] of [["app", app.pill], ["smoke", smoke.pill]]) {
+      pill[feed].subscribe(...args.map((a) => (a === cb ? (v) => heard[side].push(JSON.parse(JSON.stringify(v))) : a)));
+      // Stopped before its refusal arrives: never heard.
+      pill[feed].subscribe(...args.map((a) => (a === cb ? () => stopped[side]++ : a)))();
+    }
+    await settle(30);
+    assert.deepEqual(heard, { app: want, smoke: want }, said);
+    assert.deepEqual(stopped, { app: 0, smoke: 0 }, said);
+    // Wrong in every app, so the check is told of each, by its message; one it takes says nothing.
+    const why = smoke.said().slice(told).map((m) => `${m.kind}: ${m.message}`);
+    const message = feed === "contract" ? "pill.contract.subscribe: expected a slot's name" : want[0]?.error.message;
+    assert.deepEqual(why, want.length ? Array(2).fill(`rejection: Error: ${message}`) : [], said);
+  }
 });
 
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {

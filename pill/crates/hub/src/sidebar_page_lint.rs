@@ -24,8 +24,10 @@
 //! - `radius`: a `border-radius` other than `var(--u-r)`, `var(--u-r-s)`,
 //!   `var(--u-r-pill)`, `0`, `6px`, `8px`, `12px`, `16px`, `999px`,
 //!   `9999px` or `50%`.
-//! - `font`: `@font-face`, or a `font-family` that is not the kit's.
-//! - `emoji`: an emoji anywhere in the page's markup, styles or script.
+//! - `font`: `@font-face`, or a family that is not the kit's, in a
+//!   `font-family` or a `font`, beside a `var()` or as its fallback too.
+//! - `emoji`: an emoji anywhere in the page's markup, styles or script. A
+//!   symbol drawn as text (`✓`, `★`) is none.
 //! - `h1`: an `<h1>` (the host bar is the page's title).
 //! - `position-fixed`: `position: fixed`.
 //! - `viewport-height`: `100vh` (and `dvh`, `svh`, `lvh`).
@@ -80,7 +82,9 @@
 //! where that is 2, kit 3's icons, helpers and tokens are refused as any
 //! other name the kit lacks. Which kit a page needs is [`kit_needed`]'s.
 
-use pill_proto::is_emoji;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 /// One problem a page has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,18 +300,17 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                     kit2.markup(&mut found, text, region.start);
                 }
                 Kind::Style => {
-                    emoji(&mut found, text, region.start);
+                    emoji(&mut found, text, region.start, false);
                     css(&mut found, text, region.start, false);
                     kit2.style(text);
                 }
                 Kind::Script => {
-                    emoji(&mut found, text, region.start);
+                    emoji(&mut found, text, region.start, false);
                     script(&mut found, text, region.start, own);
                     kit2.script(&mut found, text, region.start, declared_slots);
                 }
                 Kind::Text => {
-                    emoji(&mut found, text, region.start);
-                    emoji_references(&mut found, text, region.start);
+                    emoji(&mut found, text, region.start, true);
                     kit2.text(&mut found, text);
                 }
             }
@@ -613,12 +616,39 @@ fn has_content(region: &Region, html: &str) -> bool {
     }
 }
 
-/// Every emoji in `text`.
-fn emoji(found: &mut Found, text: &str, base: usize) {
-    for (at, c) in text.char_indices() {
-        if is_emoji(c) && c != '\u{200D}' && c != '\u{FE0F}' {
-            found.at("emoji", base + at, &c.to_string());
+/// An emoji: one drawn as one, a pictograph with VS16, or a keycap's enclosing
+/// mark. The app's lint's `EMOJI`, as written (`sidebar-views-sdk-parity`
+/// holds the two equal). A symbol drawn as text (`✓`, `★`, a bare `▶`) is
+/// none; a title takes none of those either (`pill_proto::is_emoji`).
+static EMOJI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Extended_Pictographic}\u{FE0F}|\p{Emoji_Presentation}|\u{20E3}").expect("the emoji pattern"));
+
+/// Every emoji in `text`; with `references`, those it writes as character
+/// references too (`&#x2705;`, `&#9654;&#xFE0F;`), which are drawn alike.
+fn emoji(found: &mut Found, text: &str, base: usize, references: bool) {
+    // `text` with its references read, and where each ends, there and here.
+    let mut read = String::new();
+    let mut ends = vec![(0, 0)];
+    let mut from = 0;
+    for (at, _) in text.match_indices("&#").filter(|_| references) {
+        if let Some((c, used)) = numeric_reference(&text[at + 1..]) {
+            read.push_str(&text[from..at]);
+            read.push(c);
+            from = at + 1 + used;
+            ends.push((read.len(), from));
         }
+    }
+    read.push_str(&text[from..]);
+    // No emoji is ASCII, and most pages are.
+    if read.is_ascii() {
+        return;
+    }
+    let here = |at: usize| {
+        let (there, here) = ends[ends.partition_point(|(there, _)| *there <= at) - 1];
+        here + (at - there)
+    };
+    for m in EMOJI.find_iter(&read) {
+        let (start, end) = (here(m.start()), here(m.end()));
+        found.at("emoji", base + start, &text[start..end]);
     }
 }
 
@@ -652,6 +682,23 @@ fn script_url(url: &str) -> bool {
     head.starts_with("javascript:") || head.starts_with("vbscript:")
 }
 
+/// The numeric character reference `after` starts with, past its `&`
+/// (`#35;`, `#x23`): its character, and how many bytes it takes.
+fn numeric_reference(after: &str) -> Option<(char, usize)> {
+    let num = after.strip_prefix('#')?;
+    let (digits, radix) = match num.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (num, 10),
+    };
+    let len = digits.bytes().take_while(|b| if radix == 16 { b.is_ascii_hexdigit() } else { b.is_ascii_digit() }).count();
+    if len == 0 {
+        return None;
+    }
+    let c = u32::from_str_radix(&digits[..len.min(8)], radix).ok().and_then(char::from_u32).unwrap_or('\u{fffd}');
+    let used = 1 + (num.len() - digits.len()) + len;
+    Some((c, if after[used..].starts_with(';') { used + 1 } else { used }))
+}
+
 /// HTML's character references in an attribute's value, decoded: numeric
 /// (`&#35;`, `&#x23;`, with or without `;`) and the named ones that can
 /// spell a scheme, a colour or a path.
@@ -670,18 +717,8 @@ pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
         let mut taken = None;
-        if let Some(num) = after.strip_prefix('#') {
-            let (digits, radix) = match num.strip_prefix(['x', 'X']) {
-                Some(hex) => (hex, 16),
-                None => (num, 10),
-            };
-            let len = digits.bytes().take_while(|b| if radix == 16 { b.is_ascii_hexdigit() } else { b.is_ascii_digit() }).count();
-            if len > 0 {
-                let code = u32::from_str_radix(&digits[..len.min(8)], radix).ok().and_then(char::from_u32).unwrap_or('\u{fffd}');
-                let used = 1 + (num.len() - digits.len()) + len;
-                let used = if after[used..].starts_with(';') { used + 1 } else { used };
-                taken = Some((code, used));
-            }
+        if after.starts_with('#') {
+            taken = numeric_reference(after);
         } else {
             let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
             let name = after[..len].to_ascii_lowercase();
@@ -705,21 +742,9 @@ pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Every emoji `text` writes as a character reference (`&#x2705;`), which is
-/// drawn as one too.
-fn emoji_references(found: &mut Found, text: &str, base: usize) {
-    for (at, _) in text.match_indices("&#") {
-        let reference: String = text[at..].chars().take(12).collect();
-        if html_unescape(&reference).chars().next().is_some_and(|c| c != '&' && is_emoji(c) && c != '\u{200D}' && c != '\u{FE0F}') {
-            found.at("emoji", base + at, &reference[..reference.find(';').map_or(reference.len(), |end| end + 1)]);
-        }
-    }
-}
-
 /// The markup between the page's styles and scripts: its tags and text.
 fn markup(found: &mut Found, text: &str, base: usize) {
-    emoji(found, text, base);
-    emoji_references(found, text, base);
+    emoji(found, text, base, true);
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -1101,10 +1126,10 @@ fn radius_word(word: &str) -> bool {
     )
 }
 
-/// Whether a font family is the kit's: a token, or one that inherits.
+/// Whether every family of a lowercase `font-family` is the kit's. A `var()`
+/// with a fallback is split at its comma, and so refused, as the app's is.
 fn family_ok(value: &str) -> bool {
-    let value = value.trim().trim_end_matches("!important").trim();
-    value.starts_with("var(") || value.split(',').all(family_name_ok)
+    value.trim().trim_end_matches("!important").trim().split(',').all(family_name_ok)
 }
 
 /// One family of a list: the kit's own (by token or by name), a generic
@@ -1113,11 +1138,10 @@ fn family_ok(value: &str) -> bool {
 fn family_name_ok(name: &str) -> bool {
     let name = name.trim();
     let name = ['"', '\''].iter().find_map(|q| name.strip_prefix(*q).and_then(|n| n.strip_suffix(*q))).unwrap_or(name).trim().to_ascii_lowercase();
-    name.starts_with("var(")
-        || matches!(
-            name.as_str(),
-            "inherit" | "initial" | "unset" | "revert" | "instrument sans" | "jetbrains mono" | "ui-sans-serif" | "ui-monospace" | "system-ui" | "sans-serif" | "monospace"
-        )
+    matches!(
+        name.as_str(),
+        "var(--u-sans)" | "var(--u-mono)" | "inherit" | "initial" | "unset" | "revert" | "instrument sans" | "jetbrains mono" | "ui-sans-serif" | "ui-monospace" | "system-ui" | "sans-serif" | "monospace"
+    )
 }
 
 /// A `font:` shorthand's word that is no family: a size, a line height, a
@@ -1138,14 +1162,15 @@ fn font_word(word: &str) -> bool {
         )
 }
 
-/// Whether a `font:` shorthand names only the kit's families: each quoted
-/// family, and what is left of each comma part once its sizes and
-/// keywords go (the app's lint's `fontShorthandOk`). One with a `var()`
-/// is left to the token checks.
+/// Whether a lowercase `font:` shorthand names only the kit's families: each
+/// quoted family, and what is left of each comma part once its kit tokens,
+/// sizes and keywords go (the app's lint's `fontShorthandOk`). Any other
+/// `var()`, and one with a fallback, is refused.
 fn font_shorthand_ok(value: &str) -> bool {
-    let value = value.trim().trim_end_matches("!important").trim();
+    static KIT_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"var\(\s*--u-[a-z0-9-]+\s*\)").expect("the kit token pattern"));
+    let value = KIT_VAR.replace_all(value.trim().trim_end_matches("!important").trim(), " ");
     if value.contains("var(") {
-        return true;
+        return false;
     }
     let mut rest = String::with_capacity(value.len());
     // Even parts are outside quotes, odd ones a quoted family.
@@ -2656,7 +2681,10 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
         if before(text, at, 30).replace('-', "").contains("borderradius") && !radius_ok(&lower_value) {
             found.at("radius", base + at, value);
         }
-        if before(text, at, 30).replace('-', "").contains("fontfamily") && !family_ok(&lower_value) {
+        // A token whose name the script puts in (`var(--u-${face})`) is not
+        // written whole, so it is left out, as `kit_vars` leaves it.
+        let put_in = lower_value.starts_with("var(") && lower_value.contains("${");
+        if before(text, at, 30).replace('-', "").contains("fontfamily") && !put_in && !family_ok(&lower_value) {
             found.at("font", base + at, value);
         }
     }
@@ -3608,6 +3636,44 @@ mod tests {
             let value = case["value"].as_str().unwrap();
             assert_eq!(color_in(value).is_some(), case["refused"].as_bool().unwrap(), "{value}");
         }
+    }
+
+    /// The app's linter holds a `var()`'s families and a symbol to the same:
+    /// one list of cases, read by both.
+    #[test]
+    fn fonts_and_emoji_are_refused_as_the_app_refuses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        let has = |html: &str, rule: &str| rules(html).contains(&rule);
+        for case in fixtures["fonts"].as_array().unwrap() {
+            let (css, refused) = (case["css"].as_str().unwrap(), case["refused"].as_bool().unwrap());
+            assert_eq!(has(&format!("<style>.a {{ {css}; }}</style>"), "font"), refused, "{css}");
+        }
+        for case in fixtures["emoji"].as_array().unwrap() {
+            let (text, refused) = (case["text"].as_str().unwrap(), case["refused"].as_bool().unwrap());
+            for html in [format!("<p>{text}</p>"), format!("<button title=\"{text}\">x</button>"), format!("<title>{text}</title><main>x</main>")] {
+                assert_eq!(has(&html, "emoji"), refused, "{html}");
+            }
+        }
+        // A family a script sets is held to the same; one whose token it puts in is not written whole.
+        for (js, refused) in [
+            ("el.style.fontFamily = 'var(--u-mono)';", false),
+            ("el.style.fontFamily = `var(--u-${face})`;", false),
+            ("el.style.fontFamily = 'var(--brand-font)';", true),
+            ("el.style.fontFamily = 'var(--u-sans), Papyrus';", true),
+        ] {
+            assert_eq!(has(&format!("<script>{js}</script>"), "font"), refused, "{js}");
+        }
+    }
+
+    /// An emoji is told where it is written, as written: its reference whole,
+    /// its selector with it, and its line past other references.
+    #[test]
+    fn an_emoji_is_told_as_it_is_written() {
+        let linted = check("<main>&#169; A &amp; B\n<p>&#9654;&#xFE0F; then \u{1F680}</p>\n&#10003; \u{25B6}&#xFE0F;</main><script>\nlet s = '&#x2705; \u{2714}\u{FE0F}';</script>");
+        let told: Vec<(usize, &str)> = linted.issues.iter().map(|issue| (issue.line, issue.found.as_str())).collect();
+        // A script's text is never read as HTML: its reference stays words.
+        assert_eq!(told, [(2, "&#9654;&#xFE0F;"), (2, "\u{1F680}"), (3, "\u{25B6}&#xFE0F;"), (4, "\u{2714}\u{FE0F}")]);
+        assert!(linted.issues.iter().all(|issue| issue.rule == "emoji"));
     }
 
     /// The Pull requests View, whole, as its own test in the app lints it

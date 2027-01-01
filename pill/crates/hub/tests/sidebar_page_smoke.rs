@@ -242,6 +242,21 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         let why = smoke_check(&SandboxSmoke::new(local()), &page, 2).await.unwrap_err();
         assert!(why.contains(said), "{call}: {why}");
     }
+    // Every other feed's malformed arguments, told to a callback that ignores
+    // them: one page, since each page is a browser of its own.
+    let page = r#"<!doctype html><html><head></head><body><main>x</main><script>
+  pill.actions.subscribe("", () => {});
+  pill.store.subscribe("links_v1", () => {}, { scope: "everyone" });
+  pill.auth.subscribe("Git Hub", () => {});
+  pill.contract.subscribe("Tasks", () => {});
+  pill.ready();
+</script></body></html>"#;
+    let Some((views, _)) = run(page).await else { return };
+    for width in SMOKE_WIDTHS {
+        for said in ["pill.actions.subscribe: expected an action name", "pill.store.subscribe: expected `scope`", "pill.auth.subscribe: expected a provider", "pill.contract.subscribe: expected a slot's name"] {
+            assert!(at(&views, width).errors.iter().any(|e| e.contains(said)), "{said} at {width}px: {views:?}");
+        }
+    }
     // What the app takes, the forgiving forms with it, passes.
     let page = r#"<!doctype html><html><head></head><body><main>x</main><script>
   const boom = (why) => { throw new Error(why); };

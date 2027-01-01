@@ -181,6 +181,16 @@ test("lint: an address is refused where a Page loads or calls it, and passed whe
   for (const f of FIX.system_colors) assert.equal(has(`<style>.a { color: ${f.value}; }</style>`, "raw-color"), f.refused, f.value);
 });
 
+// The hub's linter reads the same cases (`fonts_and_emoji_are_refused_as_the_app_refuses_them`).
+test("lint: a family beside or behind a var() is held to the kit's, and a symbol drawn as text is no emoji", () => {
+  const has = (html, rule) => lintPage(html).some((x) => x.rule === rule);
+  for (const f of FIX.fonts) assert.equal(has(`<style>.a { ${f.css}; }</style>`, "font"), f.refused, f.css);
+  for (const f of FIX.emoji) {
+    assert.equal(has(`<p>${f.text}</p>`, "emoji"), f.refused, `text: ${f.text}`);
+    assert.equal(has(`<button title="${f.text}">x</button>`, "emoji"), f.refused, `title: ${f.text}`);
+  }
+});
+
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
   for (const f of FIX.ok) assert.deepEqual(lintPage(f.html), [], f.name);
   const big = `<main>${"x".repeat(2 * 1024 * 1024)}</main>`;

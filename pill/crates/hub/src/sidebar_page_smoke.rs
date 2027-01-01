@@ -359,11 +359,13 @@ fn boot(hello: &str, kit: u32) -> String {
 /// `%COLLECTIONS%`). Every `subscribe` throws `frame.ts`'s `TypeError`
 /// without a callback (`store.subscribe(key, cb)` takes one key's changes,
 /// `data.subscribe(collection, cb)` the empty query), and its arguments the
-/// port cannot clone throw as `frame.ts`'s `send` throws them. A `data` feed
-/// the app would refuse is told to its callback as the bridge tells it
-/// (`{ error: { code, message } }`, later), and one whose query is malformed
-/// (the bridge's own refusal, wrong in every app) fails the check too: a
-/// collection the host does not read is `bad_args` as well, and does not.
+/// port cannot clone throw as `frame.ts`'s `send` throws them. A feed the
+/// bridge would refuse is told to its callback as the bridge tells it
+/// (`{ error: { code, message } }`, later; a `contract`'s listener hears a
+/// `reset`, as `frame.ts` has it), and one whose arguments are malformed (the
+/// bridge's own refusal, wrong in every app) fails the check too: a `data`
+/// collection the host does not read is `bad_args` as well, and does not. A
+/// `route` feed takes nothing to refuse.
 /// `auth`, `contract`, `clipboard` and `badge` are all there.
 /// `client/app/test/sidebar-views-sdk-parity.test.mjs` runs this stub and
 /// the app's own frame and bridge on the same calls.
@@ -534,7 +536,9 @@ var only=function(o,allowed,what,bad){keys(o).forEach(function(k){if(allowed.ind
 var scopeOf=function(o,bad){var s=o.scope;return s===undefined||s==="page"||s==="member"?s:bad("`scope` as \"page\" or \"member\"");};
 var authScope=function(o,bad){var s=o.scope;return s===undefined?"page":s==="page"||s==="workspace"?s:bad("`scope` as \"page\" or \"workspace\"");};
 var PROVIDER=/^[a-z0-9][a-z0-9_-]{0,63}$/,SLOT=/^[a-z][a-z0-9_]{0,31}$/,AUTH_KINDS=["api_key","bearer","oauth","cookies"];
+var scoped=function(v,bad){var o=objOr(v,bad);only(o,["scope"],"options",bad);return scopeOf(o,bad);};
 var provider=function(v,bad){return typeof v==="string"&&PROVIDER.test(v)?v:bad("a provider (1 to 64 of a-z, 0-9, `_` and `-`)");};
+var signIn=function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));};
 var status=function(p,scope){return {connected:false,provider:p,scope:scope,expired:false};};
 var query=function(v,bad){var q=objOr(v,bad);only(q,["filter","sort","limit","fields"],"options",bad);
 if(q.limit!==undefined&&!(typeof q.limit==="number"&&Num.isInteger(q.limit)&&q.limit>0&&q.limit<=10000))bad("`limit` from 1 to 10000");
@@ -570,19 +574,19 @@ read:checked("files.read",2,function(a,bad){str(a[0],"a node",128,bad);str(a[1],
 pick:checked("files.pick",1,function(a,bad){var o=objOr(none(a[0])?{}:a[0],bad);only(o,["accept","multiple"],"options",bad);if(o.accept!==undefined&&!(isArr(o.accept)&&o.accept.every(function(x){return isStr(x,128);})))bad("`accept` as a list of types");return [];})}),
 actions:freeze({cached:checked("actions.cached",1,datasetOf),
 run:checked("actions.run",2,function(a,bad){datasetOf(a,bad);objOr(none(a[1])?{}:a[1],bad);return {state:"ran",data:null,ms:0};}),
-subscribe:function(name,cb){return follow("actions",[name],cb);}}),
-store:freeze({get:checked("store.get",2,function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return {key:key,value:null,entry_rev:0,rev:0};}),
+subscribe:function(name,cb){return follow("actions",[name],cb,refused("actions.subscribe",function(bad){datasetOf([name],bad);}));}}),
+store:freeze({get:checked("store.get",2,function(a,bad){var key=str(a[0],"a key",256,bad);scoped(a[1],bad);return {key:key,value:null,entry_rev:0,rev:0};}),
 set:checked("store.set",3,function(a,bad){var key=str(a[0],"a key",256,bad);var o=objOr(none(a[2])?{}:a[2],bad);only(o,["expectedRev","scope"],"options",bad);if(o.expectedRev!==undefined&&!(typeof o.expectedRev==="number"&&Num.isInteger(o.expectedRev)&&o.expectedRev>=0))bad("`expectedRev` as a revision number");var scope=scopeOf(o,bad);return {kind:"sidebar_page_store",page:"spg_smoke",key:key,entry_rev:1,scope:scope||"page"};}),
-"delete":checked("store.delete",2,function(a,bad){str(a[0],"a key",256,bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);scopeOf(o,bad);return null;}),
-subscribe:function(a,b,c){var keyed=typeof a==="string"&&a.length>0&&typeof b==="function";return follow("store",keyed?(c===undefined?[]:[c]):(b===undefined?[]:[b]),keyed?b:a);}}),
-auth:freeze({status:checked("auth.status",2,function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
+"delete":checked("store.delete",2,function(a,bad){str(a[0],"a key",256,bad);scoped(a[1],bad);return null;}),
+subscribe:function(a,b,c){var keyed=typeof a==="string"&&a.length>0&&typeof b==="function";var opts=keyed?c:b;return follow("store",opts===undefined?[]:[opts],keyed?b:a,refused("store.subscribe",function(bad){scoped(opts,bad);}));}}),
+auth:freeze({status:checked("auth.status",2,function(a,bad){return signIn(a,bad);}),
 connect:checked("auth.connect",2,function(a,bad){var p=provider(a[0],bad);var o=none(a[1])?{}:a[1];if(!isObj(o))bad("{ kind, scope?, label?, loginUrl?, hint? }");only(o,["kind","scope","label","loginUrl","hint"],"options",bad);
 if(AUTH_KINDS.indexOf(o.kind)<0)bad("`kind` as \"api_key\", \"bearer\", \"oauth\" or \"cookies\"");var scope=authScope(o,bad);
 if(o.label!==undefined)str(o.label,"`label` as 1 to 60 characters",60,bad);if(o.loginUrl!==undefined)https(o.loginUrl,bad);if(o.hint!==undefined)str(o.hint,"`hint` as 1 to 200 characters",200,bad);return status(p,scope);}),
-disconnect:checked("auth.disconnect",2,function(a,bad){var p=provider(a[0],bad);var o=objOr(a[1],bad);only(o,["scope"],"options",bad);return status(p,authScope(o,bad));}),
-subscribe:function(p,opts,cb){return typeof opts==="function"?follow("auth",[p],opts):follow("auth",opts===undefined?[p]:[p,opts],cb);}}),
+disconnect:checked("auth.disconnect",2,function(a,bad){return signIn(a,bad);}),
+subscribe:function(p,opts,cb){var given=typeof opts==="function",a=given||opts===undefined?[p]:[p,opts];return follow("auth",a,given?opts:cb,refused("auth.subscribe",function(bad){signIn(a,bad);}));}}),
 contract:freeze({call:function(slot,op,input,opts){return Prom.resolve(freeze(contractOk(slot,op,input,opts)?{ok:false,code:"unavailable"}:{ok:false,code:"invalid"}));},
-subscribe:function(slot,listener){if(typeof listener!=="function")throw new TypeErr("pill: contract.subscribe needs a callback");return follow("contract",[slot],listener);}}),
+subscribe:function(slot,listener){if(typeof listener!=="function")throw new TypeErr("pill: contract.subscribe needs a callback");return follow("contract",[slot],function(){listener(freeze({seq:0,kind:"reset"}));},refused("contract.subscribe",function(bad){if(typeof slot!=="string"||!SLOT.test(slot))bad("a slot's name");}));}}),
 "export":freeze({csv:checked("export.csv",1,function(a,bad){var o=isObj(a[0])?a[0]:bad("{ filename, rows }");only(o,["filename","rows"],"{ filename, rows }",bad);str(o.filename,"a filename",200,bad);if(!csvRows(o.rows))bad("`rows` as a list of at most 200000 lists, or of objects naming their columns");return null;})}),
 clipboard:freeze({write:checked("clipboard.write",1,function(a,bad){var t=a[0];if(!(typeof t==="string"&&t.length>0&&t.length<=262144&&utf8(t)<=262144))bad("text of 1 byte to 256 KiB");return true;})}),
 route:freeze({get:gives(function(){return {};}),
@@ -2120,6 +2124,8 @@ mod tests {
         for feed in list("FEEDS") {
             assert!(bridge.contains(&format!("case \"{feed}\"")), "bridge.ts follows {feed}");
             assert!(BOOT.contains(&format!("follow(\"{feed}\",")), "the stub's {feed}.subscribe checks its callback and arguments");
+            // Each tells its refusals; a route's takes no argument to refuse.
+            assert_eq!(BOOT.contains(&format!("refused(\"{feed}.subscribe\",")), feed != "route", "the stub's {feed}.subscribe tells its refusals");
         }
         // `pill.data` reads the app host's collections alone: a list
         // rejects, a feed is told, in `viewHost.ts`'s words and by its code.
@@ -2141,7 +2147,7 @@ mod tests {
             assert!(BOOT.contains(boot), "the stub does not say: {boot}");
         }
         assert!(frame.contains("clipboard: freeze({ write: (text: unknown) => call(\"clipboard.write\", [text]) })"));
-        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",0,", "subscribe:function(p,opts,cb){return typeof opts===\"function\"?follow(\"auth\",[p],opts):follow(\"auth\",opts===undefined?[p]:[p,opts],cb);}"] {
+        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",0,", "subscribe:function(p,opts,cb){var given=typeof opts===\"function\",a=given||opts===undefined?[p]:[p,opts];return follow(\"auth\",a,given?opts:cb,"] {
             assert!(BOOT.contains(surface), "{surface}");
         }
         // A rule between a menu's groups is kit 3's, and is no item.

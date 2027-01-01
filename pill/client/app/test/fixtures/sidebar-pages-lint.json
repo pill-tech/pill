@@ -2673,6 +2673,214 @@
       "refused": true
     }
   ],
+  "fonts": [
+    {
+      "css": "font-family: var(--u-sans)",
+      "refused": false
+    },
+    {
+      "css": "font-family: var(--u-mono), monospace",
+      "refused": false
+    },
+    {
+      "css": "font-family: var(--u-mono) !important",
+      "refused": false
+    },
+    {
+      "css": "font-family: 'JetBrains Mono', var(--u-mono)",
+      "refused": false
+    },
+    {
+      "css": "font: 13px var(--u-sans)",
+      "refused": false
+    },
+    {
+      "css": "font: 600 var(--u-fs)/1.4 var( --u-mono ), monospace",
+      "refused": false
+    },
+    {
+      "css": "font: var(--u-t-read)",
+      "refused": false
+    },
+    {
+      "css": "font: italic 13px/20px \"Instrument Sans\", var(--u-sans)",
+      "refused": false
+    },
+    {
+      "css": "font-family: var(--brand-font)",
+      "refused": true
+    },
+    {
+      "css": "font-family: var(--u-sans), Papyrus",
+      "refused": true
+    },
+    {
+      "css": "font-family: var(--u-sans), \"Comic Sans MS\"",
+      "refused": true
+    },
+    {
+      "css": "font-family: var(--u-sans, Papyrus)",
+      "refused": true
+    },
+    {
+      "css": "font-family: var(--u-sans, sans-serif)",
+      "refused": true
+    },
+    {
+      "css": "font-family: var(--u-fs)",
+      "refused": true
+    },
+    {
+      "css": "font-family: Papyrus, var(--u-sans)",
+      "refused": true
+    },
+    {
+      "css": "font: 13px var(--u-sans), \"Comic Sans MS\"",
+      "refused": true
+    },
+    {
+      "css": "font: 13px var(--u-sans), Papyrus",
+      "refused": true
+    },
+    {
+      "css": "font: 13px var(--brand-font)",
+      "refused": true
+    },
+    {
+      "css": "font: var(--brand)",
+      "refused": true
+    },
+    {
+      "css": "font: 13px var(--u-sans, Papyrus)",
+      "refused": true
+    },
+    {
+      "css": "font: 13px \"Comic Sans MS\", var(--u-sans)",
+      "refused": true
+    }
+  ],
+  "emoji": [
+    {
+      "text": "✓",
+      "refused": false
+    },
+    {
+      "text": "✕",
+      "refused": false
+    },
+    {
+      "text": "★",
+      "refused": false
+    },
+    {
+      "text": "▶",
+      "refused": false
+    },
+    {
+      "text": "✔",
+      "refused": false
+    },
+    {
+      "text": "©",
+      "refused": false
+    },
+    {
+      "text": "▶︎",
+      "refused": false
+    },
+    {
+      "text": "&#10003;",
+      "refused": false
+    },
+    {
+      "text": "&#10005;",
+      "refused": false
+    },
+    {
+      "text": "&#9733;",
+      "refused": false
+    },
+    {
+      "text": "&#9654;",
+      "refused": false
+    },
+    {
+      "text": "&#x25B6;&#xFE0E;",
+      "refused": false
+    },
+    {
+      "text": "&amp;#x2705;",
+      "refused": false
+    },
+    {
+      "text": "Step 1 #1",
+      "refused": false
+    },
+    {
+      "text": "✅",
+      "refused": true
+    },
+    {
+      "text": "🚀",
+      "refused": true
+    },
+    {
+      "text": "⭐",
+      "refused": true
+    },
+    {
+      "text": "🇪🇪",
+      "refused": true
+    },
+    {
+      "text": "▶️",
+      "refused": true
+    },
+    {
+      "text": "✔️",
+      "refused": true
+    },
+    {
+      "text": "©️",
+      "refused": true
+    },
+    {
+      "text": "1️⃣",
+      "refused": true
+    },
+    {
+      "text": "1⃣",
+      "refused": true
+    },
+    {
+      "text": "&#9989;",
+      "refused": true
+    },
+    {
+      "text": "&#x2705;",
+      "refused": true
+    },
+    {
+      "text": "&#x2705 done",
+      "refused": true
+    },
+    {
+      "text": "&#9654;&#xFE0F;",
+      "refused": true
+    },
+    {
+      "text": "&#9654;️",
+      "refused": true
+    },
+    {
+      "text": "▶&#65039;",
+      "refused": true
+    },
+    {
+      "text": "1&#xFE0F;&#x20E3;",
+      "refused": true
+    }
+  ],
   "system_colors": [
     {
       "value": "AccentColor",
