@@ -227,20 +227,22 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       assert.equal(await app.run(`!!${PANE}.querySelector('.vhv iframe') && !${PANE}.querySelector('.vgo')`), true, "and stays");
     });
 
-    await t.test("a view that stops answering is closed with no word of its leaving, and the note and the choice made in it stay", { timeout: 180_000 }, async () => {
-      const stuck = await worker(app, project, "A page that hangs");
-      // It hangs just after the press, not in it: Chrome answers a press sent to it only once the page has taken it.
-      const html = `<style>body{margin:0}button{display:block;width:100%;height:60px}</style><button id="a">Row one</button><button id="b">Row two</button><script>pill.send("chose", 1); document.getElementById("b").addEventListener("click", () => setTimeout(() => { document.open(); location.href = "about:blank"; for (;;); }, 100));</script>`;
-      const told = await post(app, "/__demo/say", { thread: stuck, chunk: 4000, entries: [{ kind: "text", text: `A view.\n\n\`\`\`html-view\n${J({ id: "stuck", title: "Stuck", height: 120, html })}\n\`\`\`` }] });
+    const V = `${PANE}.querySelector('.vhv')`;
+    const KEPT = `({ said: ${V}.querySelector('.vgo')?.textContent.trim() ?? null, frame: !!${V}.querySelector('iframe'), note: ${V}.querySelector('.cmb textarea')?.value ?? null, held: ${V}.querySelector('.vev .vec')?.textContent ?? null })`;
+    const HELD = { note: "Make this one wider", held: "1 choice to send" };
+    /** A press on the view's row, by the frame's own place on the screen. */
+    const row = async (n) => {
+      const at = await app.run(`(() => { const r = ${V}.querySelector('iframe').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + ${30 + 60 * n}) }; })()`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+    };
+    /** A thread whose view holds a choice and a note not sent yet; its second row, in sight, runs `press`. */
+    const noted = async (title, press, script = "") => {
+      const id = await worker(app, project, title);
+      const html = `<style>body{margin:0}button{display:block;width:100%;height:60px}</style><button id="a">Row one</button><button id="b">Row two</button><script>pill.send("chose", 1); document.getElementById("b").addEventListener("click", () => { ${press} });${script}</script>`;
+      const told = await post(app, "/__demo/say", { thread: id, chunk: 4000, entries: [{ kind: "text", text: `A view.\n\n\`\`\`html-view\n${J({ id: "stuck", title: "Stuck", height: 120, html })}\n\`\`\`` }] });
       assert.ok(told.ok, J(told));
-      await goThread(app, stuck);
-      const V = `${PANE}.querySelector('.vhv')`;
+      await goThread(app, id);
       await app.until(`${V}?.querySelector('.vev .vec')?.textContent === '1 choice to send'`, 30_000);
-      /** A press on the page's row, by the frame's own place on the screen. */
-      const row = async (n) => {
-        const at = await app.run(`(() => { const r = ${V}.querySelector('iframe').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + ${30 + 60 * n}) }; })()`);
-        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
-      };
       await app.run(`(${V}.scrollIntoView({ block: 'center' }), true)`);
       await sleep(300);
       await app.run(`(${V}.querySelector('.vpk button').click(), true)`);
@@ -248,17 +250,47 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       await row(0);
       await app.until(`!!${V}.querySelector('.cmb textarea')`, 10_000);
       await app.run(`(${V}.querySelector('.cmb textarea').focus(), true)`);
-      await app.send("Input.insertText", { text: "Make this one wider" });
+      await app.send("Input.insertText", { text: HELD.note });
       await app.run(`(${V}.scrollIntoView({ block: 'start' }), true)`);
       await sleep(300);
+      return id;
+    };
+    const CLOSED = { said: "This view couldn’t be loaded.", frame: false, ...HELD };
+
+    await t.test("a view that stops answering is closed with no word of its leaving, and the note and the choice made in it stay", { timeout: 180_000 }, async () => {
+      // It hangs just after the press, not in it: Chrome answers a press sent to it only once the page has taken it.
+      const stuck = await noted("A page that hangs", `setTimeout(() => { document.open(); location.href = "about:blank"; for (;;); }, 100)`);
       await row(1);
       await app.until(`!!${V}.querySelector('.vgo')`, 35_000);
-      const KEPT = `({ said: ${V}.querySelector('.vgo')?.textContent.trim() ?? null, frame: !!${V}.querySelector('iframe'), note: ${V}.querySelector('.cmb textarea')?.value ?? null, held: ${V}.querySelector('.vev .vec')?.textContent ?? null })`;
-      assert.deepEqual(await app.run(KEPT), { said: "This view couldn’t be loaded.", frame: false, note: "Make this one wider", held: "1 choice to send" });
+      assert.deepEqual(await app.run(KEPT), CLOSED);
       await goThread(app, other);
       await goThread(app, stuck);
       await app.until(`!${V}?.querySelector('.vgo') && !!${V}?.querySelector('iframe')`, 10_000);
-      assert.deepEqual(await app.run(KEPT), { said: null, frame: true, note: "Make this one wider", held: "1 choice to send" }, "loaded again on the way back, with both still there");
+      assert.deepEqual(await app.run(KEPT), { said: null, frame: true, ...HELD }, "loaded again on the way back, with both still there");
+    });
+
+    await t.test("so is one that hangs as it loads, come back to with a note and a choice kept for it", { timeout: 180_000 }, async () => {
+      // It hangs once its `load` has run, before it can vouch for it: from its second time on, by the state it kept.
+      const late = await noted("A page that hangs as it loads", `pill.save({ hang: true })`, ` if (pill.state) addEventListener("load", () => setTimeout(() => { for (;;); }, 0));`);
+      await row(1);
+      await sleep(1_000);
+      assert.deepEqual(await app.run(KEPT), { said: null, frame: true, ...HELD }, "not yet");
+      await goThread(app, other);
+      await goThread(app, late);
+      await app.until(`!!${V}?.querySelector('.vgo')`, 35_000);
+      assert.deepEqual(await app.run(KEPT), CLOSED);
+    });
+
+    await t.test("and one that hangs after a `leave` excused as the app's own, which is closed sooner", { timeout: 180_000 }, async () => {
+      await noted("A page that hangs as it leaves", `setTimeout(() => { location.href = "about:blank"; for (;;); }, 300)`);
+      // The app says it goes, and stays, as at a "Leave site?" dialog that is cancelled: until the view has said its own.
+      await app.run(`(() => { const say = () => dispatchEvent(new Event('beforeunload')), i = setInterval(say, 100); say(); setTimeout(() => clearInterval(i), 3000); return true; })()`);
+      const from = Date.now();
+      await row(1);
+      await app.until(`!!${V}.querySelector('.vgo')`, 35_000);
+      const took = Date.now() - from;
+      assert.deepEqual(await app.run(KEPT), CLOSED);
+      assert.ok(took > 4_000 && took < 15_000, `by the shorter wait, not at once nor by the whole of it: ${took} ms`);
     });
 
     await t.test("the Attach window of an ask's comment goes with its thread, and leaves the next one live", async () => {

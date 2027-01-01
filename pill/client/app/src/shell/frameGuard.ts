@@ -113,8 +113,17 @@ export const LOAD_ENDS = {
 /** Why a frame was ended for saying it leaves. */
 export const LEFT = "the page left for another document";
 
-/** Why a frame was ended for saying nothing: which of the two it was cannot be told from outside it. */
+/**
+ * Why a frame was ended for saying nothing, a `leave` of its excused before or not: which of the two it was cannot be told
+ * from outside it.
+ */
 export const SILENT = "the page stopped answering: it hung, or its frame went to another document";
+
+/**
+ * Whether a frame was ended for no answer alone (`SILENT`, or its second load never vouched for), so its page may only have
+ * hung: never one that said it leaves or was wiped, or whose frame loaded again.
+ */
+export const endedSilent = (detail: string): boolean => detail === SILENT || detail === LOAD_ENDS.unvouched;
 
 export interface LoadWatch {
   /** Whether the guard has vouched for the second load: only then may it be asked again (before its load, it says `reset`). */
@@ -333,9 +342,8 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   const tick = () => {
     waited += 1;
     if (waited >= most()) {
-      const why = doubted ? LEFT : SILENT;
       stop();
-      return o.end(why);
+      return o.end(SILENT);
     }
     // Asked again each second: a page that clears every timer may have lost the last ask.
     const was = out;

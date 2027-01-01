@@ -566,7 +566,7 @@ test("6. html-view: one that navigates on the excuse a cancelled dialog left, th
     assert.deepEqual((await at()).ends, [], "nothing but the vouch can tell");
     await until(async () => (await at()).ends.length > 0, 9000, "the view to be ended");
     const s = await at();
-    assert.deepEqual([s.ends, s.framed, s.loads], [["the page left for another document"], false, 2]);
+    assert.deepEqual([s.ends, s.framed, s.loads], [["the page stopped answering: it hung, or its frame went to another document"], false, 2]);
     await new Promise((r) => setTimeout(r, 500));
     const beats = hits.beat;
     await new Promise((r) => setTimeout(r, 1000));
@@ -695,8 +695,8 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
     out.atOnce = [now.excuses(), (now.stop(), cleared)];
     return out;
   });
-  const LEFT = "the page left for another document";
-  assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [LEFT], left: 0, slept: 0, unloaded: [0, 1], hidden: [0, 0, 0], shown: 1, shownWaiting: 0, shownSilent: [LEFT], shownAnswering: [16, 0, 0], leftHidden: [true, 0, 1], backHidden: [0, 1], listening: [1, 0, 0], selfStopped: [1, false], atOnce: [false, []] });
+  const SILENT = "the page stopped answering: it hung, or its frame went to another document";
+  assert.deepEqual(r, { none: false, once: [true, false], answering: { asks: 11, ends: [] }, away: 0, back: 1, stillWaiting: 0, silent: [SILENT], left: 0, slept: 0, unloaded: [0, 1], hidden: [0, 0, 0], shown: 1, shownWaiting: 0, shownSilent: [SILENT], shownAnswering: [16, 0, 0], leftHidden: [true, 0, 1], backHidden: [0, 1], listening: [1, 0, 0], selfStopped: [1, false], atOnce: [false, []] });
 });
 
 test("8. html-view and diagram frame: one that wipes itself, navigates and hangs in one go is ended for its silence, before its own load or after it; one only busy is not", { skip: BROWSER === "chromium" ? false : "only Chromium puts the view in a process of its own here: elsewhere a view that hangs hangs the app" }, async () => {

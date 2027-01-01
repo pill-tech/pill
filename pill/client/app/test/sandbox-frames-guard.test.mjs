@@ -661,7 +661,7 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
       seconds(e.clock, 30);
       back(e);
     }
-    assert.deepEqual([e.ends, seen], [[G.LEFT], 9]);
+    assert.deepEqual([e.ends, seen], [[G.SILENT], 9]);
   }
   // Its own load while the app is away gives it the whole wait again, as one while it is seen does.
   const w = mk();
@@ -694,7 +694,7 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   seconds(z.clock, 1);
   assert.deepEqual(z.ends, [G.SILENT]);
 
-  // A `leave` excused meanwhile: the shorter wait, from then, and the word for it.
+  // A `leave` excused meanwhile: the shorter wait, from then, and the same word: nothing was said since.
   const d = mk();
   d.answers = false;
   d.w.watch();
@@ -704,7 +704,7 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   seconds(d.clock, 4);
   assert.deepEqual(d.ends, []);
   seconds(d.clock, 1);
-  assert.deepEqual(d.ends, [G.LEFT]);
+  assert.deepEqual(d.ends, [G.SILENT]);
 
   const s = mk();
   s.w.watch();
@@ -796,3 +796,10 @@ writeFileSync(file, chunk.code);
 const min = await import(pathToFileURL(file).href);
 assert.equal(typeof min.guardSource, "function");
 await suite("minified build", min);
+
+test("an end for no answer alone is told from one of a page that left, was wiped or loaded another document", () => {
+  assert.deepEqual([G.SILENT, G.LOAD_ENDS.unvouched].map(G.endedSilent), [true, true]);
+  const { unvouched, ...rest } = G.LOAD_ENDS;
+  assert.ok(Object.keys(rest).length >= 2);
+  for (const why of [G.LEFT, ...Object.values(rest), ""]) assert.equal(G.endedSilent(why), false, why);
+});

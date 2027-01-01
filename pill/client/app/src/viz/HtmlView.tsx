@@ -37,7 +37,7 @@ import type { Sink } from "../review/Review";
 import type { Anchor } from "../attach/format";
 import { validThread } from "../dictation/context";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
-import { SILENT } from "../shell/frameGuard";
+import { endedSilent } from "../shell/frameGuard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { frameMoves, type TouchMoves } from "../shell/touchMoves";
 import { forwardWheel, frameWheels, normalizeDelta } from "../shell/scrollPassThrough";
@@ -147,9 +147,9 @@ export interface HtmlViewApi {
    */
   busy: () => boolean;
   /**
-   * The view is closed for good (it left its page, or its frame never started), read live: it takes no note kept for
-   * its page again, so a host never waits on it to (#49944). Never the status told a step later (`HtmlViewStatus.gone`),
-   * which a view drawn afresh has not yet said.
+   * The view is closed for good (it left its page or stopped answering, or its frame never started), read live: it takes
+   * no note kept for its page again, so a host never waits on it to (#49944). Never the status told a step later
+   * (`HtmlViewStatus.gone`), which a view drawn afresh has not yet said.
    */
   gone: () => boolean;
   /**
@@ -450,7 +450,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     freeAround();
     setFull(false);
   });
-  // Come back to, one that closed (its frame never started, or it left its page) is loaded again, as a view drawn anew is.
+  // Come back to, one that closed (its frame never started, or it left its page or stopped answering) is loaded again, as
+  // a view drawn anew is.
   onUnpark(parked, () => {
     if (!closed) return;
     closed = false;
@@ -685,7 +686,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
       },
       onEnd: (detail) => {
         if (frame !== el) return;
-        const silent = detail === SILENT;
+        const silent = endedSilent(detail);
         if (silent) setStalled(true);
         close(silent);
       },
