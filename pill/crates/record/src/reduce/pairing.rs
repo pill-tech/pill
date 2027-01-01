@@ -355,43 +355,10 @@ pub(super) fn same_member(a: Option<&MemberId>, b: Option<&MemberId>) -> bool {
     }
 }
 
-/// A character [`untrusted`] keeps that shows nothing by itself: the joiners
-/// names are spelled with, variation selectors, and the rest of Unicode's
-/// default ignorables.
-fn draws_nothing(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{200c}' | '\u{200d}'
-                | '\u{17b4}' | '\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{206a}'..='\u{206f}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{fff0}'..='\u{fff8}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
-/// Words a device chose, as plain text for the hub's own notice; empty where
-/// nothing of them would be seen. The blank Braille pattern is a space: it
-/// is drawn as one, but is not white space to Unicode.
-fn seen_words(text: &str) -> String {
-    let said = untrusted(&text.replace('\u{2800}', " "), 80);
-    if said.chars().all(draws_nothing) {
-        return String::new();
-    }
-    plain_markdown::escaped(&said)
-}
-
 /// What the hub's notice of a new device says: that it is signed in, or
 /// (`signed_out`) that it was and is no more, with nothing left to do.
 fn new_device_words(ctx: &Ctx, device: &Device, signed_out: bool) -> R<String> {
-    let mut said = seen_words(&device.name);
-    if said.is_empty() {
-        said = "Unnamed device".to_owned();
-    }
+    let mut said = seen_device_name(&device.name);
     let about: Vec<String> = [&device.os, &device.client].into_iter().map(|text| seen_words(text)).filter(|text| !text.is_empty()).collect();
     if !about.is_empty() {
         said = format!("{said} ({})", about.join(", "));
@@ -687,7 +654,7 @@ fn on_anothers_word(ctx: &Ctx) -> R<bool> {
 /// at once, by whatever ways they came, the second finds the first done.
 ///
 /// The hub's notice of the device goes with it only for one who could have
-/// put that notice away (`ask::new_device_refused`). Signed out by itself, by
+/// put that notice away (`ask::device_notice_refused`). Signed out by itself, by
 /// one paired since, or on another's word, the notice stays, saying so: else
 /// a program that got in could pair a device, act from it and sign it out
 /// again, and the member would never have been told. So does it on a yes given
@@ -717,7 +684,7 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     let key = format!("{NEW_DEVICE_NOTICE}{}", row.id);
     let told = super::ask::hub_notice(ctx, &key)?;
     let kept = match &told {
-        Some(notice) => anothers || of_an_ask(ctx).is_some() || super::ask::new_device_refused(ctx, notice)?.is_some(),
+        Some(notice) => anothers || of_an_ask(ctx).is_some() || super::ask::device_notice_refused(ctx, notice)?.is_some(),
         None => false,
     };
     row.revoked = true;

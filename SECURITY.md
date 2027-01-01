@@ -1888,7 +1888,13 @@ record the device it was given from), its notice stays in your Inbox and is chan
 signed out. The same devices as before can dismiss it. `pill-hub reset-devices` (below) signs out every device still
 signed in and puts their notices away. A reviewer link's screens on a review hub are not told of.
 
-A notification on your phones goes with the notice, but it is not held the same way. It follows your notification
+The notice that the key a device signs in with was replaced is held in the same way, one notice for each time. While
+another device of yours that was paired when the notice came is still signed in, only such a device can put the
+notice away: not the device whose key was replaced, nor any paired after the notice. That stays so after the device
+is signed out, which leaves the notice as it is. With no such device left, any of yours still signed in can dismiss
+it. The local key, agents and other members are refused as above.
+
+A notification on your phones goes with either notice, but it is not held the same way. It follows your notification
 settings: Inbox notices turned off, quiet hours, or another device in use at the time keep it back, and the local key
 can change those settings. The notice in the Inbox is there whatever they say.
 

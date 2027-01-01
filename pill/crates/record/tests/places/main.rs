@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod device_key;
 mod fleet;
 mod fleet_auto_update;
 mod folders;

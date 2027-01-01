@@ -9,7 +9,7 @@ use pill_proto::*;
 use pill_record::RecordStore;
 use serde_json::{json, Value};
 
-fn command(name: &str, args: Value) -> Command {
+pub(super) fn command(name: &str, args: Value) -> Command {
     serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
 }
 
@@ -17,12 +17,12 @@ fn digest(n: u8) -> String {
     format!("sha256:{}", format!("{n:02x}").repeat(32))
 }
 
-fn pair(w: &mut World, name: &str, n: u8) -> DeviceId {
+pub(super) fn pair(w: &mut World, name: &str, n: u8) -> DeviceId {
     made(&w.ok(w.member(), command("device.pair", json!({ "name": name, "public_key": digest(n) }))))
 }
 
 /// `command` from the owner, who showed the hub `shown`.
-fn shown(w: &mut World, shown: Shown, command: Command) -> Result<Applied, Rejected> {
+pub(super) fn shown(w: &mut World, shown: Shown, command: Command) -> Result<Applied, Rejected> {
     let m = w.member();
     let mut envelope = w.envelope(m, command);
     envelope.shown = shown;
@@ -30,11 +30,11 @@ fn shown(w: &mut World, shown: Shown, command: Command) -> Result<Applied, Rejec
 }
 
 /// `command` from the owner, sent by `device`.
-fn from_device(w: &mut World, device: &DeviceId, command: Command) -> Result<Applied, Rejected> {
+pub(super) fn from_device(w: &mut World, device: &DeviceId, command: Command) -> Result<Applied, Rejected> {
     shown(w, Shown::Device(device.clone()), command)
 }
 
-fn revoke(device: &DeviceId) -> Command {
+pub(super) fn revoke(device: &DeviceId) -> Command {
     command("device.revoke", json!({ "device": device }))
 }
 
@@ -71,7 +71,7 @@ fn withdrawn(done: &Applied) -> usize {
     done.events.iter().filter(|event| event.kind == EventKind::NoticeWithdrawn).count()
 }
 
-fn putting_away(notice: &Notice) -> [Command; 3] {
+pub(super) fn putting_away(notice: &Notice) -> [Command; 3] {
     [
         command("notice.dismiss", json!({ "notice": notice.id })),
         command("notice.withdraw", json!({ "notice": notice.id, "note": "Old" })),
@@ -207,17 +207,23 @@ fn the_notice_of_a_device_signed_out_is_never_stuck() {
     assert!(about(&w, &tablet).past && withdrawn(&done) == 1);
 }
 
+/// A review hub's reviewer, who is another member, and their screen.
+pub(super) fn reviewers_screen(w: &mut World) -> (Device, Actor) {
+    w.hub(Command::HubConnectionFound(ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
+    w.hub(Command::HubReviewPairing(ReviewPairing { digest: Some(digest(0x51)), member: String::new(), days: 30, max_uses: 3 })).unwrap();
+    let request: PairingId = IdGen::new().id(w.now);
+    w.hub(Command::HubPairingRequested(PairingRequested { request, digest: digest(0x51), name: "Reviewer".into(), os: String::new(), client: String::new(), public_key: digest(0x61), review: true })).unwrap();
+    let screen = w.store.all::<Device>().unwrap().into_iter().find(|device| device.name == "Reviewer").unwrap();
+    let reviewer = Actor::Member { member: screen.member.clone().unwrap() };
+    (screen, reviewer)
+}
+
 /// A review hub's reviewer is another member: their screen neither counts as
 /// one of the owner's nor puts away what the owner is told.
 #[test]
 fn another_members_device_neither_holds_nor_puts_away_a_notice() {
     let mut w = World::new();
-    w.hub(Command::HubConnectionFound(ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
-    w.hub(Command::HubReviewPairing(ReviewPairing { digest: Some(digest(0x51)), member: String::new(), days: 30, max_uses: 3 })).unwrap();
-    let request: PairingId = IdGen::new().id(w.now);
-    w.hub(Command::HubPairingRequested(PairingRequested { request, digest: digest(0x51), name: "Reviewer".into(), os: String::new(), client: String::new(), public_key: digest(0x61), review: true })).unwrap();
-    let screen = w.store.all::<Device>().unwrap().remove(0);
-    let reviewer = Actor::Member { member: screen.member.clone().unwrap() };
+    let (screen, reviewer) = reviewers_screen(&mut w);
     assert_ne!(reviewer, w.member());
 
     let first = pair(&mut w, "Laptop", 0x01);

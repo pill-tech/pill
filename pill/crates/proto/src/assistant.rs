@@ -1017,6 +1017,47 @@ fn hidden(c: char) -> bool {
     )
 }
 
+/// A character [`untrusted`] keeps that shows nothing by itself: the joiners
+/// names are spelled with, variation selectors, and the rest of Unicode's
+/// default ignorables.
+fn draws_nothing(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200c}' | '\u{200d}'
+                | '\u{17b4}' | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Words a device chose, as plain text for the hub's own notice: one line of
+/// at most 80 characters, none of it read as Markdown; empty where nothing of
+/// them would be seen. The blank Braille pattern is a space: it
+/// is drawn as one, but is not white space to Unicode.
+pub fn seen_words(text: &str) -> String {
+    let said = untrusted(&text.replace('\u{2800}', " "), 80);
+    if said.chars().all(draws_nothing) {
+        return String::new();
+    }
+    crate::plain_markdown::escaped(&said)
+}
+
+/// A device's name as the hub's own notice says it ([`seen_words`]), never
+/// empty.
+pub fn seen_device_name(name: &str) -> String {
+    let said = seen_words(name);
+    if said.is_empty() {
+        return "Unnamed device".to_owned();
+    }
+    said
+}
+
 // --------------------------------------------------- new-sender notice
 
 /// How the notice of a new sender starts, always: what tells its words from
@@ -3494,6 +3535,19 @@ mod tests {
         assert!(!group.saw_member("imessage", &phone("+15559999999"), Some("Late")));
         assert!(group.saw_member("imessage", &phone("+15550000000"), Some("First")), "one kept still changes");
         assert_eq!(group.members.len(), crate::rows::GROUP_MEMBERS_MOST);
+    }
+
+    /// A device's name in the hub's own notice is one short plain line, and
+    /// says so where nothing of it would be seen.
+    #[test]
+    fn a_devices_name_is_said_as_plain_text() {
+        for blank in ["", " \n ", "\u{200b}\u{202e}\u{2066}", "\u{200d}\u{fe0f}", "\u{2800} \u{200c}"] {
+            assert_eq!(seen_words(blank), "", "{blank:?}");
+            assert_eq!(seen_device_name(blank), "Unnamed device", "{blank:?}");
+        }
+        assert_eq!(seen_device_name("A browser"), "A browser");
+        assert_eq!(seen_device_name("Mac\u{202e}foo\n\n# [x](https://evil.example)"), "Macfoo \\# \\(x\\)\\(https\\:\\/\\/evil\\.example\\)");
+        assert_eq!(seen_device_name(&"x".repeat(400)), "x".repeat(80));
     }
 
     /// What a stranger calls themselves is kept one safe line: no direction

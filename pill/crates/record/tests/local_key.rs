@@ -1581,6 +1581,8 @@ struct Wide {
     git: GitAccountId,
     /// The hub's notice that the Vault password was changed.
     told: NoticeId,
+    /// Its notice that the key the phone signs in with was replaced.
+    told_of_key: NoticeId,
     phone: Shown,
 }
 
@@ -1672,7 +1674,9 @@ fn wide_in(mut w: World, paired: bool) -> Wide {
     w.ok(m.clone(), command("api_provider.add", json!({ "name": "Router", "preset": "custom", "base_url": "https://two.example.com/v1", "wire": "anthropic", "verify": false, "credential": "router-key" })));
     let told = made(&w.ok(Actor::Hub, command("notice.post", json!({ "text": "The Vault password was turned off in the app", "key": "vault-password:off:3:1900000000000" }))));
     let phone = if paired { Shown::Device(a_device(&mut w, "A phone", 0x5d)) } else { Shown::Unsaid };
-    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, cloud, cloud_profile, skill, role, page_doc, his_go, in_time, parked: [held[0].clone(), held[1].clone()], git, told, phone }
+    let of = if let Shown::Device(phone) = &phone { phone.to_string() } else { "dev_x".to_owned() };
+    let told_of_key = made(&w.ok(Actor::Hub, command("notice.post", json!({ "text": "A device's sign-in key was replaced", "key": format!("{DEVICE_KEY_NOTICE}{of}:k1:1900000000000:00") }))));
+    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, cloud, cloud_profile, skill, role, page_doc, his_go, in_time, parked: [held[0].clone(), held[1].clone()], git, told, told_of_key, phone }
 }
 
 const KEYED: &str = "the team key";
@@ -1820,6 +1824,10 @@ fn widenings() -> Vec<(&'static str, Widens)> {
         ("a notice that is his alone, dismissed", |on| command("notice.dismiss", json!({ "notice": on.told }))),
         ("a notice that is his alone, withdrawn", |on| command("notice.withdraw", json!({ "notice": on.told, "note": "Old" }))),
         ("a notice that is his alone, superseded", |on| command("notice.post", json!({ "text": "All is well.", "supersedes": [on.told] }))),
+        // And of a device's key replaced, which such a program could have done.
+        ("the notice of a key replaced, dismissed", |on| command("notice.dismiss", json!({ "notice": on.told_of_key }))),
+        ("the notice of a key replaced, withdrawn", |on| command("notice.withdraw", json!({ "notice": on.told_of_key, "note": "Old" }))),
+        ("the notice of a key replaced, superseded", |on| command("notice.post", json!({ "text": "All is well.", "supersedes": [on.told_of_key] }))),
     ]
 }
 

@@ -242,12 +242,15 @@ impl DeviceAuth {
     /// puts it away ([`pill_proto::DEVICE_KEY_NOTICE`]). The notice's key ends
     /// in random digits of its own: the same key may be put back after the
     /// browser mended its own, within one millisecond even, and a notice whose
-    /// key was posted before is dropped.
+    /// key was posted before is dropped. It opens with words of the hub's own,
+    /// which the Inbox and a phone show as its title: the name is the device's
+    /// to choose, so it comes after them, as plain text
+    /// ([`pill_proto::seen_device_name`]).
     async fn tell_replaced(&self, device: &PairedDevice, name: &str, at: Millis) {
         // With none to be had, `at` alone still tells all but those apart.
         let once = random_hex(8).unwrap_or_default();
         let key = format!("{}{}:{name}:{at}:{once}", pill_proto::DEVICE_KEY_NOTICE, device.id);
-        let text = format!("{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", device.name);
+        let text = format!("A device's sign-in key was replaced\n\n{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", pill_proto::seen_device_name(&device.name));
         let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), notice).await {
             eprintln!("pill-hub: the notice of a device's new key could not be written: {err}");
@@ -917,6 +920,39 @@ mod tests {
         for notice in notices().await {
             assert!(notice.for_member, "{notice:?}");
             assert!(pill_proto::notice_members_alone(&notice.from, notice.key.as_deref()), "{notice:?}");
+        }
+    }
+
+    /// The name is the device's to choose: whatever it is, the notice opens
+    /// with the hub's own words, and the name is a few plain ones in them.
+    #[tokio::test]
+    async fn the_name_in_the_notice_of_a_replaced_key_is_plain_text() {
+        use pill_proto::plain_markdown::plain_body;
+        let w = World::new("key-name").await;
+        let long = "x".repeat(400);
+        for (at, (name, said)) in [
+            ("Pill\n\n# Sign in again", "Pill # Sign in again"),
+            ("[Sign in](https://evil.example) **now** <b>x</b>", "(Sign in)(https://evil.example) **now** <b>x</b>"),
+            ("Mac\u{202e}foo\u{2069}", "Macfoo"),
+            (long.as_str(), &long[..80]),
+            ("\u{200b}\u{202e}\u{2066}", "Unnamed device"),
+            ("\u{2800} \u{200d}\u{fe0f}", "Unnamed device"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let token = format!("hostile-token-{at}");
+            let device = w.pair(name, &token).await;
+            for _ in 0..2 {
+                assert!(w.auth.keep_key(Some(device.as_str()), &BrowserKey::new().add_with(&token)).await.key.is_some());
+            }
+            let key = format!("{}{device}:", pill_proto::DEVICE_KEY_NOTICE);
+            let told = w.auth.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap().into_iter().filter(|notice| notice.key.as_deref().is_some_and(|of| of.starts_with(&key))).collect::<Vec<_>>();
+            assert_eq!(told.len(), 1, "{name:?}");
+            let text = &told[0].text;
+            assert_eq!(text.lines().count(), 3, "it adds no line: {text:?}");
+            assert!(!text.contains("](") && !text.contains('\u{202e}'), "{text:?}");
+            assert!(plain_body(text).starts_with(&format!("A device's sign-in key was replaced\n{said} has a new key to sign in to this Pill with,")), "{name:?}: {text:?}");
         }
     }
 

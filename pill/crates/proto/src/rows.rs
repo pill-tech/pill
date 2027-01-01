@@ -4038,10 +4038,11 @@ pub struct Notice {
     /// provider did not cancel (`spend-not-cancelled:`), or is not known to
     /// have (`spend-cancel-unconfirmed:`), a new device signed in
     /// (`new-device:`), the key a device signs in with replaced
-    /// (`device-key:`). Set by the record alone, from the hub's key. It stays the hub's, so no thread but the owner's
-    /// assistant withdraws or supersedes it (not even that one, one of the
-    /// Vault password, of a new device, of a device's key replaced or of a
-    /// payment not cancelled, or not known to be:
+    /// (`device-key:`). Set by the record alone, from the hub's key. It
+    /// stays the hub's, so no thread but the owner's assistant withdraws or
+    /// supersedes it (not even that one, one of the Vault password, of a new
+    /// device, of a device's key replaced or of a payment not cancelled, or
+    /// not known to be:
     /// [`notice_members_alone`]) and *Can notify you* off never
     /// skips it; but it is listed in the Inbox and never ages, as an
     /// agent's notice. False on every other notice, and on a row written
