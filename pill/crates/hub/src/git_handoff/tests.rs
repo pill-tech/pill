@@ -6513,6 +6513,12 @@ impl NodeLink for WrongNode<'_> {
         }
         Box::pin(async move { answer })
     }
+
+    fn discard(&self, tokens: Vec<String>) {
+        for token in &tokens {
+            assert!(self.inner.exports.lock().unwrap().remove(token).is_some(), "only what is staged, each once");
+        }
+    }
 }
 
 /// A commit of more than 32 MiB no pack makes smaller: published whole. Cut
@@ -6564,7 +6570,7 @@ async fn a_large_commit_is_published_and_one_cut_short_is_let_go_on_its_machine(
     let flow = Flow { node: &node, ..flow_of(&store, &project, &origin, &engine, &thread, false, 1_000) };
     let why = tokio::time::timeout(RELEASE_WAIT + Duration::from_secs(60), publish_with(&flow, &json!({}), "gho_hung".into())).await.expect("not waited on for long").unwrap_err();
     assert!(why.contains("went away"), "{why}");
-    engine.exports.lock().unwrap().clear();
+    assert_eq!((staged(), left_here()), (0, 0), "discarded, with no answer to wait for");
 
     // Nothing wrong: kept whole, let go with its last piece and never again.
     let node = WrongNode { inner: &engine, wrong: Wrong::Nothing, pieces: Mutex::new(Vec::new()) };
@@ -10699,8 +10705,9 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
 }
 
 /// The pieces a file of `size` is sent in, each answered as a line of
-/// `rate` bytes a second would carry it.
-async fn pieces_at(size: usize, rate: u64) -> Vec<u64> {
+/// `rate` bytes a second would carry it, and `delay_ms` more whatever its
+/// size.
+async fn pieces_at(size: usize, rate: u64, delay_ms: u64) -> Vec<u64> {
     let tmp = Tmp::new();
     let (path, body) = (tmp.0.join("sent.bundle"), noise(size));
     std::fs::write(&path, &body).unwrap();
@@ -10712,7 +10719,7 @@ async fn pieces_at(size: usize, rate: u64) -> Vec<u64> {
         let answer = node.answer(order).await;
         let n = (node.staged.lock().unwrap().len() - before) as u64;
         sizes_of.lock().unwrap().push(n);
-        tokio::time::sleep(Duration::from_millis(n * 1000 / rate)).await;
+        tokio::time::sleep(Duration::from_millis(delay_ms + n * 1000 / rate)).await;
         answer
     };
     send_file(ask, &thread_n(1), GitStageKind::Bundle, &path, "digest", &mut Vec::new()).await.unwrap();
@@ -10723,46 +10730,234 @@ async fn pieces_at(size: usize, rate: u64) -> Vec<u64> {
 
 /// A file is sent in pieces a line carries in a second or two: a tool's
 /// answer behind one on a slow line is never held up as long as its caller
-/// waits (30 s), and a quick line is soon sent whole mebibytes.
+/// waits (30 s), and a quick line is soon sent whole mebibytes, however long
+/// each takes to be answered for other reasons than its size.
 #[tokio::test(start_paused = true)]
 async fn a_file_is_sent_in_pieces_sized_to_its_line() {
     const K: u64 = 1 << 10;
-    assert_eq!(pieces_at(320 << 10, 50_000).await, [128 * K, 64 * K, 64 * K, 64 * K], "a slow line");
-    assert_eq!(pieces_at(4 << 20, 50_000_000).await, [128 * K, 256 * K, 512 * K, 1024 * K, 1024 * K, 1024 * K, 128 * K], "a quick one");
-    assert_eq!(next_piece(SEND_PIECE_LEAST, Duration::from_secs(60)), SEND_PIECE_LEAST);
-    assert_eq!(next_piece(SEND_PIECE_FIRST, Duration::from_millis(1500)), SEND_PIECE_FIRST, "as it should be");
+    assert_eq!(pieces_at(320 << 10, 50_000, 0).await, [128 * K, 64 * K, 64 * K, 64 * K], "a slow line");
+    assert_eq!(pieces_at(4 << 20, 50_000_000, 0).await, [128 * K, 256 * K, 512 * K, 1024 * K, 1024 * K, 1024 * K, 128 * K], "a quick one");
+    assert_eq!(pieces_at(4 << 20, 50_000_000, 3_000).await, [128 * K, 64 * K, 128 * K, 256 * K, 512 * K, 1024 * K, 1024 * K, 960 * K], "a quick one a long way off");
+    assert_eq!(pieces_at(320 << 10, 50_000, 3_000).await, [128 * K, 64 * K, 64 * K, 64 * K], "a slow one a long way off");
+    assert_eq!(next_piece(SEND_PIECE_LEAST, Duration::from_secs(60), None), SEND_PIECE_LEAST);
+    assert_eq!(next_piece(SEND_PIECE_FIRST, Duration::from_millis(1500), None), SEND_PIECE_FIRST, "as it should be");
 }
 
-/// A call whose machine never answers is answered by the hub before its node
-/// gives up on the hub (630 s), and says what became of it and that it can
-/// be called again; so does one whose machine went away. Any other failure,
-/// and what is done, is said as it is.
+/// A call not done by the time its node gives up on the hub (630 s) is
+/// answered before that, as going on in the background, and where to look
+/// for what it is for; an answer that comes in time is said as it is.
 #[tokio::test(start_paused = true)]
-async fn a_call_its_machine_leaves_unanswered_is_answered_in_time_saying_what_became_of_it() {
-    let never = || std::future::pending::<Result<Value, String>>();
-    let (sent, unsent) = (AtomicBool::new(true), AtomicBool::new(false));
-    for (tool, landing, says) in [
-        (FETCH, &unsent, "nothing was landed, and it is safe to call again"),
-        (FETCH, &sent, "may have, so look at the ref it lands on; it is safe to call again"),
-        (GIT_FETCH, &unsent, "nothing was landed, and it is safe to call again"),
-        (PUBLISH, &unsent, "may have been published all the same (branch_list says); it is safe to publish again"),
+async fn a_call_past_its_limit_is_answered_in_time_as_still_going_on() {
+    for (tool, args, look) in [
+        (FETCH, json!({ "handoff": "gho_1", "branch": "feat/x" }), "on `refs/pill/handoffs/feat/x`"),
+        (GIT_FETCH, json!({ "branch": "main" }), "on `refs/remotes/origin/main`"),
+        (PUBLISH, json!({}), "branch_list will list the branch"),
     ] {
         let began = tokio::time::Instant::now();
         // What came before it (its caller looked up) counts too.
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let why = machine_flow(tool, began, Some(landing), never()).await.unwrap_err();
-        assert!(why.starts_with("not done within 570 s") && why.ends_with(says), "{tool}: {why}");
+        let done = Arc::new(AtomicBool::new(false));
+        let flow = {
+            let done = done.clone();
+            async move {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                done.store(true, Ordering::SeqCst);
+                Ok(json!({}))
+            }
+        };
+        let why = machine_flow(tool, &thread_n(1), &look_for(tool, &args, true), began, Arc::default(), flow).await.unwrap_err();
         assert_eq!(began.elapsed().as_secs(), 570, "{tool}");
+        assert!(why.starts_with("not done within 570 s") && why.contains("goes on in the background") && why.contains(look) && why.contains("before calling again"), "{tool}: {why}");
+        assert!(!done.load(Ordering::SeqCst));
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(done.load(Ordering::SeqCst), "{tool}: it went on to its end");
     }
-    let now = tokio::time::Instant::now();
-    for why in [crate::files::MACHINE_WENT_AWAY, crate::files::MACHINE_DID_NOT_ANSWER] {
-        let ended = |tool: &'static str, landing| machine_flow(tool, now, Some(landing), std::future::ready(Err(why.to_owned())));
-        assert_eq!(ended(FETCH, &unsent).await.unwrap_err(), format!("{why}: nothing was landed, and it is safe to call again"));
-        assert!(ended(GIT_FETCH, &sent).await.unwrap_err().contains("look at the ref it lands on"));
-        assert_eq!(ended(PUBLISH, &unsent).await.unwrap_err(), format!("{why}: nothing was published, and it is safe to publish again"));
+    for done in [Ok(json!({ "commit": "c" })), Err("no such handoff".to_owned())] {
+        let flow = std::future::ready(done.clone());
+        assert_eq!(machine_flow(FETCH, &thread_n(1), "", tokio::time::Instant::now(), Arc::default(), flow).await, done);
     }
-    assert_eq!(machine_flow(FETCH, now, None, std::future::ready(Err("no such handoff".into()))).await, Err("no such handoff".into()));
-    assert_eq!(machine_flow(FETCH, now, None, std::future::ready(Ok(json!({ "commit": "c" })))).await, Ok(json!({ "commit": "c" })));
+}
+
+/// A call whose machine went away or never answered says what became of it
+/// and that it can be called again, however its flow words that; the same
+/// words with every order answered are somebody else's, and said as they are.
+#[tokio::test]
+async fn a_call_its_machine_leaves_unanswered_says_what_became_of_it() {
+    let asked = |unanswered: bool, landing: bool| Arc::new(Asked { landing: AtomicBool::new(landing), unanswered: AtomicBool::new(unanswered) });
+    for machine in [crate::files::MACHINE_WENT_AWAY, crate::files::MACHINE_DID_NOT_ANSWER] {
+        for why in [machine.to_owned(), format!("the bridge from main: {machine} (piece 3)")] {
+            let ended = |tool: &'static str, asked: Arc<Asked>| {
+                let flow = std::future::ready(Err(why.clone()));
+                async move { machine_flow(tool, &thread_n(1), "", tokio::time::Instant::now(), asked, flow).await.unwrap_err() }
+            };
+            assert_eq!(ended(FETCH, asked(true, false)).await, format!("{why}: nothing was landed, and it is safe to call again"));
+            assert!(ended(GIT_FETCH, asked(true, true)).await.ends_with("may have, so look at the ref it lands on; it is safe to call again"));
+            assert_eq!(ended(PUBLISH, asked(true, false)).await, format!("{why}: nothing was published, and it is safe to publish again"));
+            assert_eq!(ended(FETCH, asked(false, false)).await, why);
+        }
+    }
+    let other = machine_flow(FETCH, &thread_n(1), "", tokio::time::Instant::now(), asked(true, false), std::future::ready(Err("its digest is another".to_owned()))).await;
+    assert_eq!(other, Err("its digest is another".to_owned()));
+}
+
+/// An [`EngineNode`] over a slow line: each order answered `each` after it
+/// was sent. What it is told to discard it removes, staged for a fetch or
+/// bundled for a publish.
+struct SlowEngine {
+    engine: EngineNode,
+    each: Duration,
+    discarded: Mutex<Vec<String>>,
+}
+
+impl SlowEngine {
+    fn new(tmp: &Tmp, repos: HashMap<ThreadId, PathBuf>, each: Duration) -> Arc<SlowEngine> {
+        let dir = tmp.0.join("node");
+        std::fs::create_dir_all(&dir).unwrap();
+        Arc::new(SlowEngine { engine: EngineNode { repos, dir, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) }, each, discarded: Mutex::default() })
+    }
+
+    /// How many bundles it has staged for the hub, and how many files the
+    /// hub staged on it.
+    fn holds(&self) -> (usize, usize) {
+        (self.engine.exports.lock().unwrap().len(), self.engine.staged.lock().unwrap().len())
+    }
+
+    /// A bundle of its own is staged, and a piece of it being read.
+    async fn read_from(&self) {
+        while self.holds().0 == 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+impl NodeLink for SlowEngine {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.each).await;
+            self.engine.answer(order)
+        })
+    }
+
+    fn discard(&self, tokens: Vec<String>) {
+        for token in &tokens {
+            let (bundle, file) = (self.engine.exports.lock().unwrap().remove(token), self.engine.staged.lock().unwrap().remove(token));
+            assert!(bundle.is_some() || file.is_some(), "only what is staged, each once");
+        }
+        self.discarded.lock().unwrap().extend(tokens);
+    }
+}
+
+/// A commit of 3 MiB on `feat/x` of [`lease_world`]'s checkout, whose bundle
+/// goes in pieces, and a second checkout to fetch it into: origin, the two
+/// and the commit.
+fn slow_world(tmp: &Tmp) -> (PathBuf, PathBuf, PathBuf, String) {
+    let (bare, _, a, _) = lease_world(tmp);
+    std::fs::write(a.join("big.bin"), noise(3 << 20)).unwrap();
+    sh(&a, &["add", "--", "big.bin"]);
+    sh(&a, &["commit", "-q", "-m", "A large one"]);
+    let tip = sh(&a, &["rev-parse", "HEAD"]);
+    let b = tmp.0.join("work/slow-b");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &file_url(&bare), b.to_str().unwrap()]);
+    (bare, a, b, tip)
+}
+
+/// A publish by `thread` of its checked out branch as the handoff `id`, all
+/// it uses its own.
+fn slow_publish(store: &Arc<Store>, project: &ProjectId, bare: &Path, node: &Arc<SlowEngine>, thread: &ThreadId, id: &str) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+    let (store, project, origin, node, thread, id) = (store.clone(), project.clone(), LocalOrigin(bare.to_path_buf()), node.clone(), thread.clone(), id.to_owned());
+    async move { publish_with(&project_flow(&store, &project, &origin, &*node, &thread, false, 1_000), &json!({}), id).await }
+}
+
+/// A publish, then a fetch of it, over a line so slow that each takes longer
+/// than its call may be held: each is answered at 570 s as going on, and
+/// then does go on. The branch is kept, its commit lands on the ref the
+/// answer named, and nothing is left staged on the machine or the hub.
+#[tokio::test(start_paused = true)]
+async fn a_publish_and_a_fetch_past_their_limit_are_answered_and_still_land() {
+    let tmp = Tmp::new();
+    let (bare, a, b, tip) = slow_world(&tmp);
+    let (ta, tb) = (thread_n(71), thread_n(72));
+    let node = SlowEngine::new(&tmp, HashMap::from([(ta.clone(), a), (tb.clone(), b.clone())]), Duration::from_secs(200));
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let nothing_left = || {
+        assert_eq!(node.holds(), (0, 0), "nothing staged on the machine");
+        assert!(node.discarded.lock().unwrap().is_empty(), "nor given up");
+        assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0, "nor here");
+    };
+
+    let began = tokio::time::Instant::now();
+    let flow = slow_publish(&store, &project, &bare, &node, &ta, "gho_slow");
+    let why = machine_flow(PUBLISH, &ta, &look_for(PUBLISH, &json!({}), true), began, Arc::default(), flow).await.unwrap_err();
+    assert_eq!(began.elapsed().as_secs(), 570);
+    assert!(why.contains("goes on in the background. branch_list will list the branch"), "{why}");
+    assert!(handoff_rows(&store, &project).is_empty(), "not yet");
+    while handoff_rows(&store, &project).is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(36_000), "it never was published");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let kept = handoff_rows(&store, &project);
+    assert_eq!((kept.len(), kept[0].id.as_str(), kept[0].commit.as_str()), (1, "gho_slow", tip.as_str()));
+    tokio::time::sleep(Duration::from_secs(1_000)).await;
+    nothing_left();
+
+    let args = json!({ "handoff": "gho_slow", "branch": "feat/x" });
+    let began = tokio::time::Instant::now();
+    let flow = {
+        let (store, project, origin, node, thread, args) = (store.clone(), project.clone(), LocalOrigin(bare.clone()), node.clone(), tb.clone(), args.clone());
+        async move { fetch_with(&project_flow(&store, &project, &origin, &*node, &thread, false, 2_000), &args).await }
+    };
+    let why = machine_flow(FETCH, &tb, &look_for(FETCH, &args, true), began, Arc::default(), flow).await.unwrap_err();
+    assert_eq!(began.elapsed().as_secs(), 570);
+    assert!(why.contains("`refs/pill/handoffs/feat/x`"), "{why}");
+    let landed = || sh(&b, &["for-each-ref", "--format=%(objectname)", "refs/pill/handoffs/feat/x"]);
+    assert_eq!(landed(), "", "not yet");
+    while landed().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(360_000), "it never landed");
+        tokio::time::sleep(Duration::from_secs(100)).await;
+    }
+    assert_eq!(landed(), tip);
+    tokio::time::sleep(Duration::from_secs(1_000)).await;
+    nothing_left();
+}
+
+/// A publish whose caller is gone before it is answered (its turn stopped)
+/// is stopped, and the bundle its machine staged for it discarded; so is one
+/// a checkpoint gives up on, or has no time left to let go of.
+#[tokio::test(start_paused = true)]
+async fn what_a_publish_or_checkpoint_given_up_on_bundled_is_discarded() {
+    let tmp = Tmp::new();
+    let (bare, a, _, _) = slow_world(&tmp);
+    let thread = thread_n(73);
+    let node = SlowEngine::new(&tmp, HashMap::from([(thread.clone(), a)]), Duration::from_secs(100));
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let given_up = |n: usize| {
+        assert_eq!(node.holds(), (0, 0), "nothing staged on the machine");
+        assert_eq!(node.discarded.lock().unwrap().len(), n);
+        assert!(handoff_rows(&store, &project).is_empty());
+        assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0, "nor here");
+    };
+
+    let flow = slow_publish(&store, &project, &bare, &node, &thread, "gho_stopped");
+    tokio::select! {
+        done = machine_flow(PUBLISH, &thread, "", tokio::time::Instant::now(), Arc::default(), flow) => panic!("it ended: {done:?}"),
+        () = node.read_from() => {}
+    }
+    tokio::time::sleep(Duration::from_secs(3_600)).await;
+    given_up(1);
+
+    // A checkpoint dropped as it reads, then one whose time runs out.
+    let checkpoint = |wait: u64| checkpoint_of(&store, &project, &thread, "gho_cp", 3_000, CHECKPOINT_BUNDLE_MOST, Duration::from_secs(wait));
+    tokio::select! {
+        done = checkpoint_with(&*node, &checkpoint(3_600)) => panic!("it ended: {done:?}"),
+        () = node.read_from() => {}
+    }
+    given_up(2);
+    let late = checkpoint_with(&*node, &checkpoint(250)).await;
+    assert!(matches!(late, CheckpointOutcome::Skipped(_)), "{late:?}");
+    given_up(3);
 }
 
 /// An [`EngineNode`] that stops answering at the first piece of the `left`th

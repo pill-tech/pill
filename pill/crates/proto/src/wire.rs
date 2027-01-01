@@ -48,6 +48,14 @@ pub const WIRE_MIN_VERSION: u32 = 1;
 /// still enforces the old 30 s `BULK_TTL`.
 pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a node keeps a branch handoff's bundle, or a piece of one,
+/// waiting for its line before it lets it go unsent: as long as the hub
+/// waits for it, far longer than for the rest of what answers a read
+/// ([`BULK_TTL`]). Shared by both ends, and the hub's wait held to it at
+/// compile time, for the same reason. A hub wait raised above 300 s must
+/// wait until no supported node still enforces this one.
+pub const GIT_BUNDLE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// What this side of the node line can do beyond the frames of its version,
 /// said in [`Hello::features`]; the hub answers with those both have.
 /// `microvm`: the node runs a turn's commands in an Isolated VM when the
@@ -8958,11 +8966,13 @@ pub struct GitBundleStaged {
 }
 
 /// Remove what is staged on the node and will never be used: a fetch given
-/// up before its [`GitBundleApply`] was sent. A token the node holds nothing
-/// under is passed over.
+/// up before its [`GitBundleApply`] was sent, or a publish's or checkpoint's
+/// bundle the hub will read no more of. A token the node holds nothing under
+/// is passed over.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitBundleDiscard {
-    /// Each as [`GitBundleStaged::token`] said it.
+    /// Each as [`GitBundleStaged::token`] or [`GitBundleExported::token`]
+    /// said it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<String>,
     /// Everything staged before this came, either way (bundles the hub was

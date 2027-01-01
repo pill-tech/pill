@@ -2905,11 +2905,12 @@ async fn wrote<E>(who: &NodeId, write: impl std::future::Future<Output = Result<
 /// than that to carry.
 ///
 /// A branch handoff's frames ([`is_bulk`]) give way to every other: they go
-/// one at a time, in their own order, each after whatever else is ready by
-/// then. A tool's answer queued behind several of them on a slow line would
+/// one at a time, in their own order, each once nothing else is queued, so
+/// they wait for as long as other frames come faster than the line takes
+/// them. A tool's answer queued behind several of them on a slow line would
 /// otherwise reach the node after its caller stopped waiting, as if the hub
-/// had never answered. One goes each time round, so they are never starved,
-/// and all of them go before the line is closed.
+/// had never answered. All of them go before the line is closed. A ping goes
+/// before either: it is late after the one frame on the line at most.
 #[allow(clippy::too_many_arguments)]
 async fn write_out_within(who: NodeId, mut sink: Sink, mut rx: mpsc::Receiver<Out>, acks: Acks, catalogs: bool, sent: SentCatalogs, pings: Pings, progress: StreamProgress, write_timeout: Duration) {
     let progress = &progress;
@@ -2918,13 +2919,9 @@ async fn write_out_within(who: NodeId, mut sink: Sink, mut rx: mpsc::Receiver<Ou
         let mut closing = None;
         let mut ended = false;
         let mut out = tokio::select! {
-            out = rx.recv(), if held.len() < HELD_BULK_MOST => {
-                ended = out.is_none();
-                out
-            }
-            // One held back is ready to go: whatever else is, goes first.
-            () = std::future::ready(()), if !held.is_empty() => None,
-            () = acks.woken() => None,
+            // In this order, not at random: one held back is always ready,
+            // and would else go before a ping as often as not.
+            biased;
             // A question whether the node is still there, its line silent:
             // anything the node says counts.
             () = pings.probe.notified() => {
@@ -2941,6 +2938,13 @@ async fn write_out_within(who: NodeId, mut sink: Sink, mut rx: mpsc::Receiver<Ou
                 }
                 continue;
             }
+            () = acks.woken() => None,
+            out = rx.recv(), if held.len() < HELD_BULK_MOST => {
+                ended = out.is_none();
+                out
+            }
+            // One held back is ready to go: whatever else is, goes first.
+            () = std::future::ready(()), if !held.is_empty() => None,
         };
         for ack in acks.take() {
             let Ok(text) = serde_json::to_string(&HubFrame::Ack(ack)) else { continue };
@@ -8002,6 +8006,11 @@ mod reading_ahead {
     /// The writer of a line whose node reads as `node_end` is read, its
     /// queue holding `queued` as it starts.
     async fn writing(queued: Vec<Out>, pipe: usize) -> (mpsc::Sender<Out>, tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>, tokio::task::JoinHandle<()>) {
+        writing_pinged(queued, pipe, Pings::default()).await
+    }
+
+    /// As [`writing`], asked to ping its node by `pings`.
+    async fn writing_pinged(queued: Vec<Out>, pipe: usize, pings: Pings) -> (mpsc::Sender<Out>, tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>, tokio::task::JoinHandle<()>) {
         use tokio_tungstenite::tungstenite::protocol::Role;
         let (hub_end, node_end) = tokio::io::duplex(pipe);
         let (hub_end, progress) = Tracked::new(hub_end);
@@ -8012,7 +8021,7 @@ mod reading_ahead {
         for out in queued {
             tx.try_send(out).unwrap();
         }
-        let writer = tokio::spawn(write_out_within(pill_proto::IdGen::new().id(1), sink, rx, Acks::default(), false, SentCatalogs::default(), Pings::default(), progress, Duration::from_secs(30)));
+        let writer = tokio::spawn(write_out_within(pill_proto::IdGen::new().id(1), sink, rx, Acks::default(), false, SentCatalogs::default(), pings, progress, Duration::from_secs(30)));
         (tx, node, writer)
     }
 
@@ -8044,7 +8053,7 @@ mod reading_ahead {
         for n in 2..=4 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             tx.send(small(100 + n)).await.unwrap();
-            assert_eq!((next_n(&mut node).await, next_n(&mut node).await), (Some(n), Some(100 + n)), "one each time round, never starved");
+            assert_eq!((next_n(&mut node).await, next_n(&mut node).await), (Some(n), Some(100 + n)), "one each time the queue is empty");
         }
         // Closed: all there is goes first, more of it than is held at once.
         let most = HELD_BULK_MOST as u64 + 20;
@@ -8057,6 +8066,29 @@ mod reading_ahead {
         }
         assert_eq!(next_n(&mut node).await, None, "closed after them");
         drop(node);
+        tokio::time::timeout(Duration::from_secs(10), writer).await.expect("its writer ends").unwrap();
+    }
+
+    /// A ping asked for while a handoff's frames wait goes after the one on
+    /// the line, before the next of them, every time: never by chance.
+    #[tokio::test]
+    async fn a_ping_never_waits_behind_a_handoffs_frames() {
+        const FRAMES: u64 = 24;
+        let queued = (0..FRAMES).map(|n| Out::Frame(format!(r#"{{"frame":"git_bundle_stage_piece","n":{n},"pad":"{}"}}"#, "a".repeat(1 << 14)))).collect();
+        let pings = Pings::default();
+        let (tx, mut node, writer) = writing_pinged(queued, 1024, pings.clone()).await;
+        // Each is on the line, more than the pipe holds, as the ping after
+        // it is asked for.
+        for n in 0..FRAMES - 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let (ping, payload) = if n % 2 == 0 { (&pings.probe, Vec::new()) } else { (&pings.busy, pill_proto::wire::BUSY_PING_PAYLOAD.to_vec()) };
+            ping.notify_one();
+            assert_eq!(next_n(&mut node).await, Some(n));
+            let next = tokio::time::timeout(Duration::from_secs(10), node.next()).await.expect("heard in time").unwrap().unwrap();
+            assert_eq!(next, Message::Ping(payload), "after frame {n}");
+        }
+        assert_eq!(next_n(&mut node).await, Some(FRAMES - 1));
+        drop((tx, node));
         tokio::time::timeout(Duration::from_secs(10), writer).await.expect("its writer ends").unwrap();
     }
 

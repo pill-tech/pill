@@ -11,13 +11,15 @@
 //! - [`BulkLines`]: pieces of files, pages and matches, small ahead of large
 //!   with a large one's turn after [`BULK_SMALL_BURST`], each let go past
 //!   [`BULK_TTL`].
+//! - [`BundleLines`]: branch handoffs' bundles and pieces of them, one a
+//!   turn, each kept for as long as the hub waits for it ([`GIT_BUNDLE_TTL`]).
 //!
 //! Nothing here reads a clock: every call that needs the time is handed it.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use crate::wire::{JobOut, JobOutKind, JobStream, NodeFrame, RoutineWatchEventFrame, BULK_TTL};
+use crate::wire::{JobOut, JobOutKind, JobStream, NodeFrame, RoutineWatchEventFrame, BULK_TTL, GIT_BUNDLE_TTL};
 use crate::{JobId, RoutineId};
 
 /// What a job printed that is held for the line, at most, for each job:
@@ -394,4 +396,126 @@ pub struct BulkTaken {
     pub size: usize,
     pub at: std::time::Instant,
     pub small: bool,
+}
+
+/// The most bundle frames held for the line: far more than every handoff
+/// under way asks for at once.
+pub const BUNDLES_HELD: usize = 256;
+
+/// Branch handoffs' bundles and pieces of them waiting for the line, never
+/// in `loose`: up to a megabyte each, several asked for at once, they would
+/// hold back a call of the hub's tools and every other answer queued behind
+/// them. Nor in [`BulkLines`], which lets a frame go at [`BULK_TTL`]: the hub
+/// waits for these up to [`GIT_BUNDLE_TTL`], and asks for none again. They
+/// keep their order.
+#[derive(Default)]
+pub struct BundleLines {
+    waiting: VecDeque<(NodeFrame, std::time::Instant)>,
+    /// Frames let go unsent (past [`GIT_BUNDLE_TTL`], or past
+    /// [`BUNDLES_HELD`]) since this was last taken, and how long the one
+    /// that waited longest had: said in the log by whoever holds the lines.
+    pub let_go: Option<(usize, Duration)>,
+}
+
+/// The order a bundle frame answers.
+fn bundle_id(frame: &NodeFrame) -> Option<&str> {
+    match frame {
+        NodeFrame::GitBundlePiece(piece) => Some(&piece.id),
+        NodeFrame::GitBundleExported(exported) => Some(&exported.id),
+        _ => None,
+    }
+}
+
+impl BundleLines {
+    pub fn len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    /// A frame put at `now`. An answer to an order whose answer waits
+    /// already (the order came twice, its line lost between) takes that
+    /// one's place, and is not sent twice.
+    pub fn put(&mut self, frame: NodeFrame, now: std::time::Instant) {
+        if let Some(id) = bundle_id(&frame) {
+            self.waiting.retain(|(held, _)| bundle_id(held) != Some(id));
+        }
+        if self.waiting.len() >= BUNDLES_HELD {
+            self.let_go_first(now);
+        }
+        self.waiting.push_back((frame, now));
+    }
+
+    /// The next frame to send, and whether any is left waiting. Those past
+    /// [`GIT_BUNDLE_TTL`] are let go first: the hub waits for them no more.
+    pub fn take(&mut self, now: std::time::Instant) -> (Option<NodeFrame>, bool) {
+        while self.waiting.front().is_some_and(|(_, at)| now.saturating_duration_since(*at) > GIT_BUNDLE_TTL) {
+            self.let_go_first(now);
+        }
+        let next = self.waiting.pop_front().map(|(frame, _)| frame);
+        (next, !self.waiting.is_empty())
+    }
+
+    /// Lets go of the frame that waited longest, and counts it.
+    fn let_go_first(&mut self, now: std::time::Instant) {
+        let Some((_, at)) = self.waiting.pop_front() else { return };
+        let (count, oldest) = self.let_go.unwrap_or_default();
+        self.let_go = Some((count + 1, oldest.max(now.saturating_duration_since(at))));
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+    use crate::wire::{GitBundleExported, GitBundlePiece};
+    use std::time::Instant;
+
+    fn piece(id: &str) -> NodeFrame {
+        NodeFrame::GitBundlePiece(GitBundlePiece { id: id.to_owned(), ..Default::default() })
+    }
+
+    /// All that goes at `now`, in order.
+    fn all_at(lines: &mut BundleLines, now: Instant) -> Vec<String> {
+        std::iter::from_fn(|| lines.take(now).0).map(|frame| bundle_id(&frame).expect("a bundle's").to_owned()).collect()
+    }
+
+    /// A bundle's frames go one at a time in their order, kept ten times as
+    /// long as any other bulk frame and for as long as the hub waits for
+    /// them, then let go and counted.
+    #[test]
+    fn a_bundles_pieces_wait_as_long_as_the_hub_does() {
+        let t0 = Instant::now();
+        let mut lines = BundleLines::default();
+        lines.put(piece("b-0"), t0);
+        lines.put(NodeFrame::GitBundleExported(GitBundleExported { id: "e-0".into(), ..Default::default() }), t0);
+        lines.put(piece("b-1"), t0 + Duration::from_secs(60));
+        let (first, left) = lines.take(t0 + 2 * BULK_TTL);
+        assert_eq!((first, left, lines.len()), (Some(piece("b-0")), true, 2));
+        assert_eq!(all_at(&mut lines, t0 + GIT_BUNDLE_TTL), ["e-0", "b-1"]);
+        assert!(lines.is_empty() && lines.let_go.is_none());
+
+        lines.put(piece("old"), t0);
+        lines.put(piece("fresh"), t0 + Duration::from_secs(60));
+        assert_eq!(all_at(&mut lines, t0 + GIT_BUNDLE_TTL + Duration::from_secs(1)), ["fresh"]);
+        assert_eq!(lines.let_go.take(), Some((1, GIT_BUNDLE_TTL + Duration::from_secs(1))));
+    }
+
+    /// An order answered twice has one answer on the line, the later; and
+    /// what waits is bounded, the one that waited longest let go.
+    #[test]
+    fn an_order_has_one_answer_waiting_and_what_waits_is_bounded() {
+        let t0 = Instant::now();
+        let mut lines = BundleLines::default();
+        for id in ["a", "b", "a"] {
+            lines.put(piece(id), t0);
+        }
+        assert_eq!(all_at(&mut lines, t0), ["b", "a"]);
+        for n in 0..=BUNDLES_HELD {
+            lines.put(piece(&n.to_string()), t0);
+        }
+        assert_eq!((lines.len(), lines.let_go), (BUNDLES_HELD, Some((1, Duration::ZERO))));
+        assert_eq!(all_at(&mut lines, t0)[0], "1");
+    }
 }

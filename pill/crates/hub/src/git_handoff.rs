@@ -199,10 +199,14 @@ const SCRATCH_WAIT: Duration = Duration::from_secs(60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a machine may take to bundle, check or fetch a handoff.
 const NODE_WAIT: Duration = Duration::from_secs(300);
-/// The most a call that asks a machine (a publish, a fetch) takes in all,
+/// A machine lets go of a bundle's piece its line did not take by then.
+const _: () = assert!(NODE_WAIT.as_nanos() <= pill_proto::wire::GIT_BUNDLE_TTL.as_nanos(), "NODE_WAIT must not outlast GIT_BUNDLE_TTL");
+/// How long a call that asks a machine (a publish, a fetch) is held at most,
 /// under the 630 s a node waits for its answer (its `GIT_HANDOFF_WAIT` and
-/// grace): the hub always answers first, saying how far it came and whether
-/// it is safe to call again, never leaving the node to guess.
+/// grace); less for a caller whose harness gives up on a tool sooner
+/// ([`crate::call_hold`]: Antigravity, held 165 s). Counted from before its
+/// caller is looked up, which has no limit of its own. One not done by then
+/// is answered as still going on, and goes on ([`machine_flow`]).
 const FLOW_WAIT: Duration = Duration::from_secs(570);
 /// The largest file sent to a machine within the order that uses it: past
 /// it, in pieces sized to its line ([`next_piece`]). Under
@@ -3194,14 +3198,26 @@ where
 }
 
 /// How large the next piece of a file sent to a machine is at most, one of
-/// at most `most` having been answered after `took`: what its line carries
-/// in a second or two. A tool's answer has to wait for the piece on the line
+/// `most` having been answered after `took`: what its line carries in a
+/// second or two. A tool's answer has to wait for the piece on the line
 /// ahead of it, so one that takes a slow line half a minute would have the
 /// call given up as unanswered.
-fn next_piece(most: u64, took: Duration) -> u64 {
-    if took < SEND_PIECE_QUICK {
+///
+/// `other`, the last piece of another size and what it took, tells what the
+/// bytes took from what any piece would (a long way, a busy machine): only
+/// the bytes hold up the line, and smaller pieces would only add to the
+/// rest. Without one, all of `took` is taken to be the bytes'.
+fn next_piece(most: u64, took: Duration, other: Option<(u64, Duration)>) -> u64 {
+    let bytes_took = match other {
+        Some((size, other)) if size != most => {
+            let (longer, shorter) = if size < most { (took, other) } else { (other, took) };
+            longer.saturating_sub(shorter).mul_f64(most as f64 / size.abs_diff(most) as f64).min(took)
+        }
+        _ => took,
+    };
+    if bytes_took < SEND_PIECE_QUICK {
         (most * 2).min(ATTACHMENT_PIECE_MOST)
-    } else if took > SEND_PIECE_SLOW {
+    } else if bytes_took > SEND_PIECE_SLOW {
         (most / 2).max(SEND_PIECE_LEAST)
     } else {
         most
@@ -3243,6 +3259,7 @@ where
     let mut token: Option<String> = None;
     let mut offset = 0u64;
     let mut most = SEND_PIECE_FIRST;
+    let mut other = None;
     while offset < size {
         let (back, text, n) = next(file, most.min(size - offset)).await?;
         file = back;
@@ -3252,7 +3269,11 @@ where
         let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: text });
         let sent = tokio::time::Instant::now();
         let answer = ask(order).await?;
-        most = next_piece(most, sent.elapsed());
+        let (sized, took) = (most, sent.elapsed());
+        most = next_piece(sized, took, other);
+        if most != sized {
+            other = Some((sized, took));
+        }
         let NodeFrame::GitBundleStaged(answer) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
         if let Some(why) = answer.error {
             return Err(why);
@@ -3269,8 +3290,9 @@ where
     Ok(GitPayload { base64: None, token, sha256 })
 }
 
-/// What a fetch staged on a machine so far. Dropped while it still names any
-/// (the fetch failed, or its caller gave up on it), the machine is told to
+/// What is staged on a machine for a fetch, or by it for the hub to read (a
+/// publish's bundle, a checkpoint's), so far. Dropped while it still names
+/// any (it failed, or its caller gave up on it), the machine is told to
 /// remove them ([`NodeLink::discard`]).
 struct Staged<'n> {
     node: &'n dyn NodeLink,
@@ -3645,27 +3667,42 @@ impl Flow<'_> {
     }
 }
 
+/// What a flow's machine was asked, as far as an answer about the flow goes.
+#[derive(Default)]
+struct Asked {
+    /// It was sent the order that lands a fetch: from then on it may land,
+    /// whatever becomes of the answer.
+    landing: AtomicBool,
+    /// It left an order unanswered: it went away, or took too long.
+    unanswered: AtomicBool,
+}
+
 /// The thread's own node, asked through the hub's files.
 struct WayNode {
     files: Arc<crate::files::Files>,
     node: NodeId,
-    /// Set once it is sent the order that lands a fetch: from then on it may
-    /// land, whatever becomes of the answer.
-    landing: AtomicBool,
+    asked: Arc<Asked>,
 }
 
 impl WayNode {
     fn new(files: Arc<crate::files::Files>, node: NodeId) -> WayNode {
-        WayNode { files, node, landing: AtomicBool::new(false) }
+        WayNode { files, node, asked: Arc::default() }
     }
 }
 
 impl NodeLink for WayNode {
     fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
         if matches!(order, HubFrame::GitBundleApply(_)) {
-            self.landing.store(true, Ordering::Release);
+            self.asked.landing.store(true, Ordering::Release);
         }
-        Box::pin(ask(&self.files, &self.node, order))
+        Box::pin(async move {
+            let answer = ask(&self.files, &self.node, order).await;
+            // What the machine itself refuses comes in its answer.
+            if answer.is_err() {
+                self.asked.unanswered.store(true, Ordering::Release);
+            }
+            answer
+        })
     }
 
     fn discard(&self, tokens: Vec<String>) {
@@ -3713,7 +3750,7 @@ impl Remotes for WayRemotes<'_> {
 }
 
 /// One call of a handoff tool by `thread`: its answer, or why not.
-pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (String, Option<String>) {
+pub async fn call(way: &Arc<WayIn>, thread: &ThreadId, tool: &str, args: &Value) -> (String, Option<String>) {
     let done = match tool {
         LIST => list(way, thread, args).await,
         PUBLISH | FETCH | PUSH | DELETE | REMOTE_REFS | GIT_FETCH | GIT_TAG => flow_call(way, thread, tool, args).await,
@@ -3745,19 +3782,93 @@ pub(crate) fn runs_on_machine(tool: &str) -> bool {
 pub(crate) const VM_HANDS_OVER_NOTHING: &str =
     "a thread in an isolated VM publishes and fetches no branch through its machine: git would run outside the VM. Ask your project's Hive (or the member) to hand the branch over";
 
-/// A call that asks a machine, answered within [`FLOW_WAIT`] of `began`. One
-/// its machine left unanswered, or that took too long, says whether anything
-/// may have landed and that it can be called again ([`unfinished`]). Given
-/// up here, what it staged is discarded ([`Staged`]), and a git run on the
-/// hub goes on to its end with the cache it holds ([`blocking_with`]), so
-/// the next call finds what it fetched.
-async fn machine_flow(tool: &str, began: tokio::time::Instant, landing: Option<&AtomicBool>, flow: impl Future<Output = Result<Value, String>>) -> Result<Value, String> {
-    let landing = || landing.is_some_and(|landing| landing.load(Ordering::Acquire));
-    match tokio::time::timeout_at(began + FLOW_WAIT, flow).await {
-        Ok(Err(why)) if why == crate::files::MACHINE_WENT_AWAY || why == crate::files::MACHINE_DID_NOT_ANSWER => Err(unfinished(tool, &why, landing())),
-        Ok(done) => done,
-        // A publish is kept by the hub in the end: that may be under way.
-        Err(_) => Err(unfinished(tool, &format!("not done within {} s, the machine's line or origin being slow", FLOW_WAIT.as_secs()), tool == PUBLISH || landing())),
+/// A flow in a task of its own, stopped as this goes unless it was let go on
+/// ([`OwnFlow::let_go_on`]).
+struct OwnFlow(Option<tokio::task::JoinHandle<Result<Value, String>>>);
+
+impl OwnFlow {
+    /// The flow goes on to its end with nobody waiting for it: how it ended
+    /// is said in the hub's log.
+    fn let_go_on(mut self, what: String) {
+        let Some(flow) = self.0.take() else { return };
+        tokio::spawn(async move {
+            match flow.await {
+                Ok(Ok(_)) => eprintln!("pill-hub: {what}, answered as still going on, is done"),
+                Ok(Err(why)) => eprintln!("pill-hub: {what}, answered as still going on, failed: {why}"),
+                Err(ended) => eprintln!("pill-hub: {what}, answered as still going on, did not finish: {ended}"),
+            }
+        });
+    }
+}
+
+impl Drop for OwnFlow {
+    fn drop(&mut self) {
+        if let Some(flow) = &self.0 {
+            flow.abort();
+        }
+    }
+}
+
+/// A call that asks a machine, answered within [`FLOW_WAIT`] of `began`, or
+/// sooner for a caller whose harness would give up first
+/// ([`crate::call_hold`]). One not done by then goes on to its end all the
+/// same, as what it sent over a slow line would have to be sent again from
+/// the start; its answer says so, and `look`: where what it is for will be.
+/// It ends, as every ask of the machine has its own limit ([`NODE_WAIT`]).
+/// One its machine left unanswered (`asked`) says whether anything may have
+/// landed and that it can be called again ([`unfinished`]).
+///
+/// A call given up before its answer (its turn stopped) stops its flow: what
+/// that staged is discarded ([`Staged`]), and a git run on the hub goes on to
+/// its end with the cache it holds ([`blocking_with`]), so the next call
+/// finds what it fetched.
+async fn machine_flow(tool: &str, thread: &ThreadId, look: &str, began: tokio::time::Instant, asked: Arc<Asked>, flow: impl Future<Output = Result<Value, String>> + Send + 'static) -> Result<Value, String> {
+    // Both are this task's alone to read: how long its caller is held, and
+    // the timing its reads of the record add to.
+    let by = crate::call_hold::until(began + FLOW_WAIT);
+    let mut flow = OwnFlow(Some(match crate::record::CALL_TIMING.try_with(Arc::clone) {
+        Ok(timing) => tokio::spawn(crate::record::CALL_TIMING.scope(timing, flow)),
+        Err(_) => tokio::spawn(flow),
+    }));
+    let Some(going) = flow.0.as_mut() else { return Err("the call did not start".to_owned()) };
+    match tokio::time::timeout_at(by, going).await {
+        Ok(Ok(Err(why))) if asked.unanswered.load(Ordering::Acquire) && crate::files::says_unanswered(&why) => Err(unfinished(tool, &why, asked.landing.load(Ordering::Acquire))),
+        Ok(Ok(done)) => done,
+        Ok(Err(ended)) => match ended.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => Err("the hub is stopping: call again once it is back".to_owned()),
+        },
+        Err(_) => {
+            flow.let_go_on(format!("{tool} of {thread}"));
+            Err(format!(
+                "not done within {} s, the machine's line or origin being slow: it goes on in the background. {look}. Look there before calling again, as another call would send it all again over the same line",
+                began.elapsed().as_secs()
+            ))
+        }
+    }
+}
+
+/// Where what a call of `tool` is for will be once it is done, for an answer
+/// given before that. `takes_refs`: its machine takes origin's own refs.
+fn look_for(tool: &str, args: &Value, takes_refs: bool) -> String {
+    let on = |target: String| format!("The commit will be on `{target}` of the repository it was fetched into");
+    match tool {
+        PUBLISH => "branch_list will list the branch".to_owned(),
+        FETCH => match (arg(args, "ref_name"), arg(args, "branch")) {
+            (Some(name), _) => on(name.to_owned()),
+            (None, Some(branch)) => on(format!("{GIT_HANDOFF_REF_PREFIX}{branch}")),
+            (None, None) => on(format!("{GIT_HANDOFF_REF_PREFIX}<the handoff's branch>")),
+        },
+        _ => match (arg(args, "target_ref"), arg(args, "commit"), arg(args, "tag")) {
+            (Some(name), ..) => on(name.to_owned()),
+            (None, Some(commit), _) => on(format!("{GIT_HANDOFF_REF_PREFIX}commits/{}", commit.chars().take(12).collect::<String>())),
+            (None, None, Some(tag)) => on(format!("refs/tags/{}", tag.trim_start_matches("refs/tags/"))),
+            (None, None, None) => {
+                let branch = arg(args, "branch").map_or("<origin's default branch>", |branch| branch.trim_start_matches("refs/heads/"));
+                let cached = format!("{GIT_HANDOFF_REF_PREFIX}origin/{branch}");
+                if takes_refs { format!("{}, or on `{cached}` if origin could not be reached", on(format!("refs/remotes/origin/{branch}"))) } else { on(cached) }
+            }
+        },
     }
 }
 
@@ -3765,14 +3876,34 @@ async fn machine_flow(tool: &str, began: tokio::time::Instant, landing: Option<&
 /// may have been done all the same.
 fn unfinished(tool: &str, why: &str, may_have: bool) -> String {
     match (tool, may_have) {
-        (PUBLISH, true) => format!("{why}: the branch may have been published all the same (branch_list says); it is safe to publish again"),
-        (PUBLISH, false) => format!("{why}: nothing was published, and it is safe to publish again"),
+        // The hub keeps a publish itself, once the machine has nothing left
+        // to answer.
+        (PUBLISH, _) => format!("{why}: nothing was published, and it is safe to publish again"),
         (_, true) => format!("{why}: the machine was told to land the commit and may have, so look at the ref it lands on; it is safe to call again"),
         (_, false) => format!("{why}: nothing was landed, and it is safe to call again"),
     }
 }
 
-async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result<Value, String> {
+/// What a flow of `thread`'s, called by `who`, runs with.
+fn flow_for<'a>(way: &WayIn, store: Arc<Store>, thread: &ThreadId, who: Caller, takes_bridge_multipack: bool, node: &'a dyn NodeLink, remotes: &'a dyn Remotes) -> Flow<'a> {
+    Flow {
+        store,
+        project: who.project,
+        thread: thread.clone(),
+        policy: who.policy,
+        parent: who.parent,
+        claimed_items: who.claimed_items,
+        own_claimed_items: who.own_claimed_items,
+        lineage: who.lineage,
+        capped: who.capped,
+        now: now_of(way),
+        takes_bridge_multipack,
+        node,
+        remotes,
+    }
+}
+
+async fn flow_call(way: &Arc<WayIn>, thread: &ThreadId, tool: &str, args: &Value) -> Result<Value, String> {
     let began = tokio::time::Instant::now();
     let who = caller(way, thread, reads_lineage(tool)).await?;
     // A push's branch is checked before anything is asked of a machine or
@@ -3817,47 +3948,42 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     // The machine first: one from before handoffs is told so, and no store
     // is made for it. A push, a deletion, origin's refs and its tags ask
     // none.
-    let (mut takes_refs, mut takes_bridge_multipack) = (false, false);
-    let link = if !runs_on_machine(tool) {
-        None
-    } else {
+    if runs_on_machine(tool) {
         if crate::file_write::actor_in_vm(&way.record, &Actor::Thread { thread: thread.clone() }).await? {
             return Err(VM_HANDS_OVER_NOTHING.into());
         }
         let (node, files) = node_of(way, thread).await?;
-        takes_refs = files.takes_git_fetch_refs(&node);
-        takes_bridge_multipack = files.takes_git_bridge_multipack(&node);
-        Some(WayNode::new(files, node))
-    };
-    let landing = link.as_ref().map(|link| &link.landing);
+        let (takes_refs, takes_bridge_multipack) = (files.takes_git_fetch_refs(&node), files.takes_git_bridge_multipack(&node));
+        let store = store_of(way)?;
+        let link = WayNode::new(files, node);
+        let (asked, look) = (link.asked.clone(), look_for(tool, args, takes_refs));
+        // All it uses is its own: it may go on once its caller is answered.
+        let flow = {
+            let (way, thread, tool, args) = (way.clone(), thread.clone(), tool.to_owned(), args.clone());
+            async move {
+                let remotes = WayRemotes { way: &way, project: who.project.clone(), thread: thread.clone(), write: false };
+                let reads_only = who.reads_only;
+                let flow = flow_for(&way, store, &thread, who, takes_bridge_multipack, &link, &remotes);
+                match tool.as_str() {
+                    PUBLISH => {
+                        let id = format!("gho_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+                        publish_with(&flow, &args, id).await
+                    }
+                    FETCH => fetch_with(&flow, &args).await,
+                    _ => git_fetch_with(&flow, &args, reads_only, takes_refs).await,
+                }
+            }
+        };
+        return machine_flow(tool, thread, &look, began, asked, flow).await;
+    }
     let store = store_of(way)?;
     let remotes = WayRemotes { way, project: who.project.clone(), thread: thread.clone(), write: tool == PUSH };
-    let mut flow = Flow {
-        store,
-        project: who.project,
-        thread: thread.clone(),
-        policy: who.policy,
-        parent: who.parent,
-        claimed_items: who.claimed_items,
-        own_claimed_items: who.own_claimed_items,
-        lineage: who.lineage,
-        capped: who.capped,
-        now: now_of(way),
-        takes_bridge_multipack,
-        node: link.as_ref().map_or(&NoNode as &dyn NodeLink, |link| link as &dyn NodeLink),
-        remotes: &remotes,
-    };
+    let mut flow = flow_for(way, store, thread, who, false, &NoNode, &remotes);
     match tool {
-        PUBLISH => {
-            let id = format!("gho_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
-            machine_flow(tool, began, landing, publish_with(&flow, args, id)).await
-        }
-        FETCH => machine_flow(tool, began, landing, fetch_with(&flow, args)).await,
         REMOTE_REFS => {
             let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
             remote_refs_with(&flow, args, &id).await
         }
-        GIT_FETCH => machine_flow(tool, began, landing, git_fetch_with(&flow, args, who.reads_only, takes_refs)).await,
         GIT_TAG => tag_with(&flow, args).await,
         DELETE => {
             let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
@@ -3992,10 +4118,30 @@ async fn inherited_item(flow: &Flow<'_>) -> Option<String> {
 
 /// Has the machine let go of a bundle it staged and the hub gave up on, so
 /// it takes no room there until the node's own sweep: tried once, for at
-/// most [`RELEASE_WAIT`], whatever comes of it.
-async fn release_staged(flow: &Flow<'_>, token: &str) {
-    let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("release"), token: token.to_owned(), offset: 0, length: 0, release: true });
-    let _ = tokio::time::timeout(RELEASE_WAIT, flow.ask(order)).await;
+/// most [`RELEASE_WAIT`]. Unanswered, `staged` still names it, and has it
+/// discarded as it goes. (A node from before it discards what it staged
+/// itself lets go of it by this order alone.)
+async fn release_staged(staged: &mut Staged<'_>) {
+    let node = staged.node;
+    if tokio::time::timeout(RELEASE_WAIT, release_all(&staged.tokens, |order| node.ask(order))).await == Ok(true) {
+        staged.tokens.clear();
+    }
+}
+
+/// Has the machine let go of every bundle it staged under `tokens`: whether
+/// it answered each.
+async fn release_all<F, Fut>(tokens: &[String], mut ask: F) -> bool
+where
+    F: FnMut(HubFrame) -> Fut,
+    Fut: Future<Output = Result<NodeFrame, String>>,
+{
+    for token in tokens {
+        let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("release"), token: token.clone(), offset: 0, length: 0, release: true });
+        if ask(order).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> Result<Value, String> {
@@ -4040,6 +4186,7 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
         return Err(why);
     }
     let (said, inline, token) = (exported.info, exported.base64, exported.token);
+    let mut staged = Staged { node: flow.node, tokens: token.iter().cloned().collect() };
     let came = async {
         let info = bounded(said.ok_or("the machine said nothing of the bundle")?)?;
         let incoming = Removed(flow.store.scratch()?.join(unique_name("in-")));
@@ -4057,12 +4204,12 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     let (mut info, incoming) = match came {
         Ok(came) => came,
         Err(why) => {
-            if let Some(token) = &token {
-                release_staged(flow, token).await;
-            }
+            release_staged(&mut staged).await;
             return Err(why);
         }
     };
+    // Its last piece read, the machine removed it.
+    staged.tokens.clear();
     // What came is what was bundled: its size and digest, and its header
     // carries the branch at its commit, built on its base.
     let (path, said) = (incoming.0.clone(), info.clone());
@@ -4335,10 +4482,13 @@ async fn checkpoint_ask(node: &dyn NodeLink, at: &Checkpoint<'_>, order: HubFram
     tokio::time::timeout(left, node.ask(order)).await.map_err(|_| CHECKPOINT_NO_ANSWER.to_owned())?
 }
 
-/// Lets go of a bundle the machine staged and the hub will not read.
-async fn checkpoint_release(node: &dyn NodeLink, at: &Checkpoint<'_>, token: &str) {
-    let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("release"), token: token.to_owned(), offset: 0, length: 0, release: true });
-    let _ = checkpoint_ask(node, at, order).await;
+/// Lets go of a bundle the machine staged and the hub will not read, within
+/// what time the checkpoint has left ([`release_staged`]).
+async fn checkpoint_release(at: &Checkpoint<'_>, staged: &mut Staged<'_>) {
+    let node = staged.node;
+    if release_all(&staged.tokens, |order| checkpoint_ask(node, at, order)).await {
+        staged.tokens.clear();
+    }
 }
 
 /// Checkpoints one folder of `node`'s thread ([`Checkpoint`]): never
@@ -4463,11 +4613,10 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
     if let Some(why) = exported.error {
         return Ok(checkpoint_refused(why));
     }
+    let mut staged = Staged { node, tokens: exported.token.iter().cloned().collect() };
     let info = match exported.info.ok_or_else(|| "the machine said nothing of the bundle".to_owned()).and_then(bounded) {
         Ok(info) if listed.is_some_and(|l| l.branch != info.branch) => {
-            if let Some(token) = &exported.token {
-                checkpoint_release(node, at, token).await;
-            }
+            checkpoint_release(at, &mut staged).await;
             return Err("the machine bundled another branch than the one asked for".into());
         }
         // An export looks at its own folder's working tree alone: whether
@@ -4475,15 +4624,11 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
         // list's to say.
         Ok(info) if info.bundle_bytes <= max_bytes => GitExportInfo { dirty: listed.map_or(info.dirty, |l| l.dirty), ..info },
         Ok(info) => {
-            if let Some(token) = &exported.token {
-                checkpoint_release(node, at, token).await;
-            }
+            checkpoint_release(at, &mut staged).await;
             return Err(format!("the bundle of `{}` is {} MiB, past the {} MiB a checkpoint keeps", info.branch, info.bundle_bytes.div_ceil(1 << 20), max_bytes >> 20));
         }
         Err(why) => {
-            if let Some(token) = &exported.token {
-                checkpoint_release(node, at, token).await;
-            }
+            checkpoint_release(at, &mut staged).await;
             return Err(why);
         }
     };
@@ -4492,9 +4637,7 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
     // earlier sleep's): reused, the machine's staged copy let go, nothing
     // kept twice.
     if let Some(existing) = at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), &repo, &info.branch, &info.commit, &info.base_commit, at.now)? {
-        if let Some(token) = &exported.token {
-            checkpoint_release(node, at, token).await;
-        }
+        checkpoint_release(at, &mut staged).await;
         // Whether uncommitted changes were left out is said as they stand now.
         return Ok(CheckpointOutcome::Saved { handoff: Box::new(Handoff { dirty: info.dirty, ..existing }), reused: true });
     }
@@ -4507,9 +4650,10 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
         (None, Some(token)) => {
             if let Err(why) = read_pieces(|order| checkpoint_ask(node, at, order), &token, info.bundle_bytes, &incoming.0).await {
                 // Cut short: its staged copy let go, within what time is left.
-                checkpoint_release(node, at, &token).await;
+                checkpoint_release(at, &mut staged).await;
                 return Err(why);
             }
+            staged.tokens.clear();
         }
         (None, None) => return Err("the machine sent no bundle".into()),
     }

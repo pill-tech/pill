@@ -4,7 +4,7 @@
 //! connection drops the node dials again, waiting a little longer each time,
 //! and when it is back sends again everything the hub has not acknowledged.
 //!
-//! Four kinds of frame go out:
+//! Five kinds of frame go out:
 //!
 //! - **kept** pieces of threads' lists, read from the store in the order they
 //!   were made. A piece stays in the store until the hub acknowledges it, so
@@ -28,6 +28,10 @@
 //!   megabyte at a time never holds those back. Small reads go ahead of
 //!   large pieces; a frame the hub has stopped waiting for ([`BULK_TTL`]) is
 //!   let go unsent.
+//! - **bundle** frames of a branch handoff the hub reads ([`BundleLines`]):
+//!   up to a megabyte each, one a turn beside the bulk frames, so a branch
+//!   published over a slow line never holds back a call of the hub's tools.
+//!   The hub waits for each far longer than for a read, and so do they.
 //!
 //! Each turn of the writer beats first when a heartbeat is due, then sends
 //! states, contexts, held messages, how the folders of past sessions stand,
@@ -57,7 +61,7 @@ use pill_proto::wire::{JobOutKind, JobStream};
 // The line's queues live in `pill_proto::link_queue`, so model tests drive
 // the very queues this link drains (pill/tear-hosts, `node-link`).
 pub use pill_proto::link_queue::{BULK_INTERACTIVE_MAX, BULK_LIMIT, BULK_SMALL_BURST, BULK_SMALL_MAX, BULK_SMALL_TURN, BULK_TURN_BYTES, JOB_HELD, JOB_RATE, JOB_TURN, ROUTINE_CONTROL_HELD, ROUTINE_EVENTS_HELD, ROUTINE_RATE, ROUTINE_TURN};
-use pill_proto::link_queue::{BulkLines, BulkTaken, JobLines, RoutineLines};
+use pill_proto::link_queue::{BulkLines, BulkTaken, BundleLines, JobLines, RoutineLines};
 use pill_proto::wire::{ContextFrame, Heartbeat, HeldFrame, Hello, HubFrame, LiveState, NodeFrame, SourceStateFrame, StateFrame, Welcome, WIRE_FEATURES, WIRE_MIN_VERSION, WIRE_VERSION};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -749,6 +753,18 @@ fn is_bulk(frame: &NodeFrame) -> bool {
     )
 }
 
+/// Whether a frame carries a branch handoff's bundle, or a piece of one, to
+/// the hub: up to a megabyte, it waits in a lane of its own
+/// ([`BundleLines`]). An export's answer that names a staged bundle, or says
+/// why there is none, is small and goes as any other answer.
+fn carries_bundle(frame: &NodeFrame) -> bool {
+    match frame {
+        NodeFrame::GitBundlePiece(_) => true,
+        NodeFrame::GitBundleExported(exported) => exported.base64.is_some(),
+        _ => false,
+    }
+}
+
 /// About how many bytes a bulk frame takes on the line, from the sizes of
 /// what it carries, without writing it out: an upper bound for lists of
 /// small rows, close for the pieces and patches that make a frame large.
@@ -1035,6 +1051,11 @@ pub struct Link {
     /// Kept across a brief reconnect, since the hub may still wait for
     /// them, up to [`BULK_TTL`]; past it they are let go unsent.
     bulk: Mutex<BulkLines>,
+    /// Branch handoffs' bundles ([`BundleLines`]): never in `loose`, where
+    /// several would hold back a call of the hub's tools, nor in `bulk`,
+    /// which lets go of a frame long before the hub stops waiting for these.
+    /// Kept across a brief reconnect, as `bulk` is.
+    bundles: Mutex<BundleLines>,
     /// Jobs' frames: never in `loose`, so a chatty job neither pushes
     /// out other frames nor its own start and end.
     jobs: Mutex<JobLines>,
@@ -1171,6 +1192,7 @@ impl Link {
             wake: Notify::new(),
             loose: Mutex::new(VecDeque::new()),
             bulk: Mutex::new(BulkLines::default()),
+            bundles: Mutex::new(BundleLines::default()),
             jobs: Mutex::new(JobLines::default()),
             jobs_in_flight: AtomicUsize::new(0),
             routines: Mutex::new(RoutineLines::default()),
@@ -1228,7 +1250,8 @@ impl Link {
 
     /// Send a frame that says how things are now. A bulk frame (a piece of
     /// a file, a page of a listing) waits in its own lane ([`BulkLines`]),
-    /// behind everything else.
+    /// behind everything else, and so does a branch's bundle
+    /// ([`BundleLines`]).
     pub fn send(&self, frame: NodeFrame) {
         if is_bulk(&frame) {
             let size = bulk_bytes(&frame);
@@ -1236,6 +1259,14 @@ impl Link {
             // Stamped under the lock, so each tier stays in time order.
             bulk.put(frame, size, std::time::Instant::now());
             drop(bulk);
+            self.wake.notify_one();
+            return;
+        }
+        if carries_bundle(&frame) {
+            let mut bundles = self.bundles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Stamped under the lock, so they stay in time order.
+            bundles.put(frame, std::time::Instant::now());
+            drop(bundles);
             self.wake.notify_one();
             return;
         }
@@ -1419,6 +1450,21 @@ impl Link {
             return;
         }
         self.bulk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put_back(rest);
+    }
+
+    /// The next bundle frame to send at `now`, and whether any is left
+    /// waiting ([`BundleLines::take`]). What was let go is said in the log,
+    /// once the lock is let go: it takes minutes of a line that moves
+    /// nothing else, so never often.
+    fn take_bundle_at(&self, now: std::time::Instant) -> (Option<NodeFrame>, bool) {
+        let mut bundles = self.bundles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let taken = bundles.take(now);
+        let let_go = bundles.let_go.take();
+        drop(bundles);
+        if let Some((dropped, oldest)) = let_go {
+            tracing::warn!(dropped, oldest_ms = u64::try_from(oldest.as_millis()).unwrap_or(u64::MAX), "pieces of a branch's bundle waited too long for the line and were let go unsent");
+        }
+        taken
     }
 
     /// Whether anything that goes before kept pieces, jobs and bulk frames
@@ -3281,24 +3327,26 @@ struct Ends<'a> {
 }
 
 /// A lane of what is not urgent, in the ring the writer serves them in:
-/// kept pieces, then jobs' and routines' frames, then bulk frames, then kept
-/// pieces again. The writer keeps which comes next across its turns, so a
+/// kept pieces, then jobs' and routines' frames, then bulk frames, then
+/// branches' bundles, then kept pieces again. The writer keeps which comes next across its turns, so a
 /// turn given up for something urgent never starts the ring over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NonUrgentLane {
     Entries,
     JobsAndRoutines,
     Bulk,
+    Bundles,
 }
 
 impl NonUrgentLane {
-    const COUNT: usize = 3;
+    const COUNT: usize = 4;
 
     fn next(self) -> NonUrgentLane {
         match self {
             NonUrgentLane::Entries => NonUrgentLane::JobsAndRoutines,
             NonUrgentLane::JobsAndRoutines => NonUrgentLane::Bulk,
-            NonUrgentLane::Bulk => NonUrgentLane::Entries,
+            NonUrgentLane::Bulk => NonUrgentLane::Bundles,
+            NonUrgentLane::Bundles => NonUrgentLane::Entries,
         }
     }
 }
@@ -3310,7 +3358,8 @@ impl NonUrgentLane {
 /// (a bounded turn of each), flushed at once, and while more of them wait nothing
 /// else goes; then the rest in a ring ([`NonUrgentLane`]): a turn of kept
 /// pieces (at most [`ENTRY_TURN_BYTES`]), of jobs' and routines' frames,
-/// and of bulk frames ([`BulkLines`]), each lane's turn after the last's,
+/// of bulk frames ([`BulkLines`]) and of branches' bundles (one frame,
+/// [`BundleLines`]), each lane's turn after the last's,
 /// something urgent that came meanwhile going between them. A heavy file
 /// transfer or a long backlog of pieces never keeps a thread's state, an
 /// answer or a heartbeat waiting for more than one turn of either; and
@@ -3531,19 +3580,19 @@ where
             }
         }
         // The rest takes its turns in a ring: kept pieces, then jobs' and
-        // routines' frames, then bulk frames, then kept pieces again. A
-        // turn given up for something urgent said meanwhile starts the
+        // routines' frames, then bulk frames, then a branch's bundle, then
+        // kept pieces again. A turn given up for something urgent said meanwhile starts the
         // next one at the lane not yet served, never back at kept pieces:
         // under many threads' states, said while each lane's frames go, every
-        // lane still gets one turn in three, and a read the hub waits on
+        // lane still gets one turn in four, and a read the hub waits on
         // is never left behind five turns of the others ([`NonUrgentLane`]).
         // A pass owed after URGENT_STREAK_MAX urgent turns goes whole, each
         // lane's turn uncut; one that is not gives the line to anything
         // urgent between lanes, and in a lane's turn after the frame going.
         let forced = urgent_streak >= URGENT_STREAK_MAX;
         let yields = !forced;
-        let (mut entries_sent, mut lanes_sent, mut bulk_sent) = (false, false, false);
-        let (mut jobs_left, mut routines_left, mut bulk_left) = (false, false, false);
+        let (mut entries_sent, mut lanes_sent, mut bulk_sent, mut bundle_sent) = (false, false, false, false);
+        let (mut jobs_left, mut routines_left, mut bulk_left, mut bundles_left) = (false, false, false, false);
         for slot in 0..NonUrgentLane::COUNT {
             if slot > 0 {
                 if stopped(&stop) {
@@ -3658,6 +3707,19 @@ where
                         continue 'turns;
                     }
                 }
+                NonUrgentLane::Bundles => {
+                    next_lane = next_lane.next();
+                    // One frame, up to a megabyte: what else waits goes
+                    // before the next.
+                    let (bundle, left) = link.take_bundle_at(std::time::Instant::now());
+                    bundles_left = left;
+                    if let Some(frame) = bundle {
+                        let budget = batch();
+                        budget.feed(sink, Message::Text(text(&frame)?)).await?;
+                        budget.flush(sink).await?;
+                        bundle_sent = true;
+                    }
+                }
             }
         }
         // A whole pass of the ring went: the next urgent streak starts anew.
@@ -3666,8 +3728,8 @@ where
         // once over and over.
         let entries_left = !spool.is_empty() || (fetched_full && !entries_deferred);
 
-        let sent = control || entries_sent || lanes_sent || bulk_sent;
-        if sent || entries_left || bulk_left || link.has_urgent(&gateway) {
+        let sent = control || entries_sent || lanes_sent || bulk_sent || bundle_sent;
+        if sent || entries_left || bulk_left || bundles_left || link.has_urgent(&gateway) {
             continue;
         }
         // Rows of past sessions, read beside the line, come one frame at a
@@ -5866,7 +5928,7 @@ mod tests {
             lane = lane.next();
         }
         use NonUrgentLane::*;
-        assert_eq!(seen, [Entries, JobsAndRoutines, Bulk, Entries, JobsAndRoutines, Bulk]);
+        assert_eq!(seen, [Entries, JobsAndRoutines, Bulk, Bundles, Entries, JobsAndRoutines, Bulk, Bundles]);
     }
 
     /// Every order about files is taken by the reader beside the line of
@@ -7006,6 +7068,8 @@ mod tests {
     struct SlowHub {
         link: Arc<Link>,
         store: Arc<crate::store::Store>,
+        /// The calls of the hub's tools waiting for it.
+        tools: Arc<crate::tools::Tools>,
         arrived: Arc<Mutex<Vec<(String, String)>>>,
         stop: watch::Sender<bool>,
         writer: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -7190,13 +7254,13 @@ mod tests {
             let fallback_ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let fallback_times = Arc::new(Mutex::new(FallbackTimes::default()));
             let fallback_retake = Arc::new(FallbackRetake::default());
+            let tools = Arc::new(crate::tools::Tools::open().unwrap());
             let writer = {
-                let (link, store) = (link.clone(), store.clone());
+                let (link, store, tools) = (link.clone(), store.clone(), tools.clone());
                 let (reads, ended, times, retake) = (fallback_reads.clone(), fallback_ended.clone(), fallback_times.clone(), fallback_retake.clone());
                 tokio::spawn(async move {
                     let _rows_tx = _rows_tx;
                     let asks = crate::ask::Jobs::default();
-                    let tools = crate::tools::Tools::open().unwrap();
                     let kept_after: SpoolRead = {
                         let store = store.clone();
                         Arc::new(move |after: i64, limit: usize| {
@@ -7216,7 +7280,7 @@ mod tests {
                     pump(&ends, &mut sink, &heard, &mut reader, lines).await
                 })
             };
-            SlowHub { link, store, arrived, stop, writer, release, fallback_reads, fallback_ended, fallback_times, fallback_retake, _dir: TempDir(dir) }
+            SlowHub { link, store, tools, arrived, stop, writer, release, fallback_reads, fallback_ended, fallback_times, fallback_retake, _dir: TempDir(dir) }
         }
 
         fn release(&self) {
@@ -7468,6 +7532,62 @@ mod tests {
         assert!(before <= PIECES / 2, "the state waited behind {before} pieces of a turn of {PIECES}: {arrived:?}");
         assert!(state_at < last_at);
         hub.end().await;
+    }
+
+    /// A piece of a branch's bundle, as the node answers the hub with one.
+    fn bundle_piece(id: &str, bytes: usize) -> NodeFrame {
+        NodeFrame::GitBundlePiece(pill_proto::wire::GitBundlePiece { id: id.into(), offset: 0, size: bytes as u64, base64: Some("A".repeat(bytes)), error: None })
+    }
+
+    /// A call of the hub's tools made while a branch is being published over
+    /// a slow line goes right after the piece of its bundle going, ahead of
+    /// every piece queued before it; and each piece still goes, in its order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tool_call_overtakes_the_pieces_of_a_branchs_bundle() {
+        const PIECES: usize = 8;
+        let hub = SlowHub::start_with(Duration::from_secs(30), 4 * 1024, Duration::ZERO, Some(("git_bundle_piece", "b-0")), unbuffered(), None, |_| {}).await;
+        for n in 0..PIECES {
+            hub.link.send(bundle_piece(&format!("b-{n}"), 256 * 1024));
+        }
+        let (first, _) = hub.wait_for("the first piece", Duration::from_secs(5), "git_bundle_piece", "b-0").await;
+        let call = tool_call("call_1");
+        let _answer = hub.tools.put_waiting_for_tests(call.clone());
+        hub.link.send(NodeFrame::ToolCall(call));
+        hub.release();
+        let (call_at, _) = hub.wait_for("the call", Duration::from_secs(5), "tool_call", "").await;
+        let last = format!("b-{}", PIECES - 1);
+        hub.wait_for("the last piece", Duration::from_secs(10), "git_bundle_piece", &last).await;
+        let arrived = hub.arrived();
+        let pieces: Vec<&str> = arrived.iter().filter(|(k, _)| k == "git_bundle_piece").map(|(_, id)| id.as_str()).collect();
+        assert_eq!(pieces, (0..PIECES).map(|n| format!("b-{n}")).collect::<Vec<_>>(), "every piece once, in its order");
+        let before = arrived[first..call_at].iter().filter(|(k, _)| k == "git_bundle_piece").count();
+        // The one the hub stopped at, and one already given to the line.
+        assert!(before <= 2, "the call waited behind {before} pieces: {arrived:?}");
+        hub.end().await;
+    }
+
+    /// What carries a bundle waits in a lane of its own, neither urgent nor
+    /// let go with the reads nobody waits for any longer: the hub waits far
+    /// longer for it. An export's small answer goes as any other answer.
+    #[test]
+    fn a_branchs_bundle_waits_in_its_own_lane_past_the_time_of_a_read() {
+        use pill_proto::wire::GitBundleExported;
+        let link = Link::new();
+        let began = std::time::Instant::now();
+        link.send(bundle_piece("b-0", 1024));
+        link.send(NodeFrame::GitBundleExported(GitBundleExported { id: "whole".into(), base64: Some("YWJj".into()), ..Default::default() }));
+        assert!(link.loose_sent() && !link.has_urgent(&None));
+        assert!(link.bulk.lock().unwrap().is_empty());
+        let later = began + 2 * BULK_TTL;
+        let (piece, left) = link.take_bundle_at(later);
+        assert!(matches!(&piece, Some(NodeFrame::GitBundlePiece(p)) if p.id == "b-0") && left, "{piece:?}");
+        let (whole, left) = link.take_bundle_at(later);
+        assert!(matches!(&whole, Some(NodeFrame::GitBundleExported(e)) if e.id == "whole") && !left, "{whole:?}");
+        for small in [GitBundleExported { id: "named".into(), token: Some("gh-a".into()), ..Default::default() }, GitBundleExported { id: "refused".into(), error: Some("no".into()), ..Default::default() }] {
+            link.send(NodeFrame::GitBundleExported(small));
+        }
+        assert_eq!(link.loose.lock().unwrap().len(), 2);
+        assert!(link.take_bundle_at(later).0.is_none());
     }
 
     /// How urgent frames come in a fairness run ([`fairness_run`]).

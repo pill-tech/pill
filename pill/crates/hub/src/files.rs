@@ -198,6 +198,12 @@ pub const MACHINE_DID_NOT_ANSWER: &str = "the machine did not answer";
 pub const NO_MACHINE_CONNECTED: &str = "no machine is connected";
 const IS_AWAY: &str = " is away";
 
+/// Whether `why` says, alone or within more, that a machine left an order
+/// unanswered ([`Files::ask`]).
+pub(crate) fn says_unanswered(why: &str) -> bool {
+    why.contains(MACHINE_WENT_AWAY) || why.contains(MACHINE_DID_NOT_ANSWER)
+}
+
 /// Whether a failed read of a thread's file may be answered from the
 /// picture its reply named, kept once its turn ended
 /// ([`Files::kept_reply_image`]): its machine or sandbox away, or the file
@@ -4505,11 +4511,14 @@ impl Files {
         }
         let (to, answer) = oneshot::channel();
         let key = (node.clone(), id);
+        let has_again = again.is_some();
         self.waiting().insert(key.clone(), Waiter { sent_on, bound, again, to });
         let waiting = Waiting { files: self, key };
         if let Err(ended) = send() {
-            // Its node came back in between, and it was sent there.
-            if !self.waiting().get(&waiting.key).is_some_and(|waiter| waiter.sent_on != sent_on) {
+            // One sent again as its node comes back may have been since it
+            // waits: it then waits on the line it went on, or waits no more,
+            // its answer here already or its node another process.
+            if !has_again || self.waiting().get(&waiting.key).is_some_and(|waiter| waiter.sent_on == sent_on) {
                 return Err(ended);
             }
         }
@@ -12484,6 +12493,67 @@ mod node_restarted_tests {
             assert!(sent.try_recv().is_err());
             rig.answers("file");
             assert!(ended(file).await.is_ok());
+            assert!(rig.files.waiting().is_empty());
+        }
+    }
+
+    /// An order whose line ended as it was being queued, its node back on
+    /// another at that very moment: sent again on that one, its answer is
+    /// waited for there, and taken even where it came before the first line
+    /// was found ended. One sent again nowhere was never sent.
+    #[tokio::test]
+    async fn an_order_sent_again_before_its_first_line_is_found_ended_keeps_its_answer() {
+        use super::{Again, AskEnded};
+        use pill_proto::wire::{GitBundlePiece, GitBundleReadPiece, GIT_HANDOFF_FEATURE, GIT_ORDER_REPLAY_FEATURE};
+        let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: "read".into(), token: "gh-a".into(), offset: 0, length: 1, release: false });
+        let text = serde_json::to_string(&order).unwrap();
+        let answer = || NodeFrame::GitBundlePiece(GitBundlePiece { id: "read".into(), size: 1, base64: Some("YQ==".into()), ..Default::default() });
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Comes {
+            /// Before the first line is found ended.
+            Early,
+            /// After it.
+            Late,
+            /// Never: the node is another process.
+            Restarted,
+        }
+        for comes in [Comes::Early, Comes::Late, Comes::Restarted] {
+            let rig = Rig::new(&format!("raced-{comes:?}"));
+            rig.files.note_features(&rig.node, &[GIT_HANDOFF_FEATURE.to_owned(), GIT_ORDER_REPLAY_FEATURE.to_owned()], false);
+            let _first = rig.dials(1);
+            let mut lines = vec![];
+            let (files, node) = (rig.files.clone(), rig.node.clone());
+            let asked = rig.files.ask_sent(&rig.node, "read".into(), Duration::from_secs(5), (1, false), Again::of(&order, &text), || {
+                let mut sent = rig.dials(2);
+                rig.files.resend_unanswered(&rig.node, 2);
+                let Ok(Out::Frame(again)) = sent.try_recv() else { panic!("{comes:?}: sent again on the new line") };
+                assert_eq!(again, text);
+                lines.push(sent);
+                match comes {
+                    Comes::Early => files.answered(&node, answer()),
+                    Comes::Late => {
+                        let (files, node) = (files.clone(), node.clone());
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            files.answered(&node, answer());
+                        });
+                    }
+                    Comes::Restarted => files.node_restarted(&node, 3),
+                }
+                Err(AskEnded::NotSent)
+            })
+            .await;
+            match comes {
+                Comes::Restarted => assert!(matches!(asked, Err(AskEnded::WentAway))),
+                _ => assert!(matches!(asked, Ok(frame) if frame == answer()), "{comes:?}"),
+            }
+            assert!(rig.files.waiting().is_empty(), "{comes:?}");
+        }
+        // Nothing sent it again, or nothing may: said at once as never sent.
+        let rig = Rig::new("raced-nowhere");
+        for again in [Again::of(&order, &text), None] {
+            let asked = tokio::time::timeout(Duration::from_secs(2), rig.files.ask_sent(&rig.node, "read".into(), Duration::from_secs(60), (1, false), again, || Err(AskEnded::NotSent))).await.expect("at once");
+            assert!(matches!(asked, Err(AskEnded::NotSent)));
             assert!(rig.files.waiting().is_empty());
         }
     }

@@ -1125,8 +1125,9 @@ impl Drop for Pinned {
     }
 }
 
-/// Removes what `order`, which came at `came`, says will never be used, but
-/// what an apply under way still reads.
+/// Removes what `order`, which came at `came`, says will never be used,
+/// whether staged for a fetch or for the hub to read, but what an apply
+/// under way still reads.
 pub fn discard(dir: &Path, order: &GitBundleDiscard, came: SystemTime) {
     let remove = |path: &Path| {
         // Held over the removal: an apply that comes now finds the file gone,
@@ -1136,7 +1137,7 @@ pub fn discard(dir: &Path, order: &GitBundleDiscard, came: SystemTime) {
             let _ = std::fs::remove_file(path);
         }
     };
-    for path in order.tokens.iter().filter_map(|token| staged(dir, token, "in").ok()) {
+    for path in order.tokens.iter().flat_map(|token| ["in", "out"].map(|kind| staged(dir, token, kind))).flatten() {
         remove(&path);
     }
     if !order.all {
@@ -1797,10 +1798,11 @@ mod tests {
         let minute = Duration::from_secs(60);
         let (given_up, gone) = file("in", minute);
         let (_, kept) = file("in", minute);
+        let (unread, unread_gone) = file("out", minute);
         let outside = dir.join("inline-x");
         std::fs::write(&outside, "x").unwrap();
-        discard(&dir, &GitBundleDiscard { tokens: vec![given_up, unique_name("gh-"), "../inline-x".into()], all: false }, now);
-        assert!(!gone.exists() && kept.exists() && outside.exists());
+        discard(&dir, &GitBundleDiscard { tokens: vec![given_up, unread, unique_name("gh-"), "../inline-x".into()], all: false }, now);
+        assert!(!gone.exists() && !unread_gone.exists() && kept.exists() && outside.exists());
         discard(&dir, &GitBundleDiscard::default(), now);
         assert!(kept.exists(), "one that names nothing removes nothing");
         let (_, unread) = file("out", minute);
