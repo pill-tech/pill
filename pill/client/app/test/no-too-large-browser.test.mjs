@@ -136,6 +136,13 @@ test("P2-3: one table, list or fenced log of 6 MB is drawn a part at a time: the
     await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-md`)}); b.scrollTop = b.scrollHeight / 2; return true; })()`);
     await sleep(800);
     assert.ok(await app.run(`(() => { const r = document.querySelector(${J(`${DLV} .dla-md`)}).getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at?.closest(".dla-md-part"); })()`));
+    // Closed, it goes at once: it was minutes for the table, every cell styled to be asked where it was scrolled to.
+    const shut = Date.now();
+    await go({ kind: "none" });
+    await app.until(`!document.querySelector(${J(`${DLV} .dla-md-body`)})`, 30_000);
+    const closed = Date.now() - shut;
+    console.log(`closed: ${f.name} in ${closed} ms`);
+    assert.ok(closed < 10_000, `${f.name} took ${closed} ms to close`);
   }
 });
 
@@ -206,6 +213,31 @@ test("a long table wider than its pane: a part off the screen is not measured as
   assert.deepEqual(at.last, [null, null, null], "the last, far off the screen, is not laid out to be measured");
   await app.until(`((m) => { m.scrollTop = m.scrollHeight; return ${BOXES}.at(-1).tabIndex === 0; })(document.querySelector(${J(MD)}))`, 20_000);
   assert.deepEqual(await app.run(`${SAID}(${BOXES}.at(-1))`), ["0", "region", "Scrollable table"], "once it is reached");
+});
+
+test("a long document taken beside its thread and back to Full screen is there at once, where it was, a table scrolled sideways off the screen too", async () => {
+  await open("relay");
+  await go({ kind: "deliverable", id: FILES.wide.id });
+  const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
+  await app.until(`!!${tool} || !!document.querySelector(${J(`${DLV} .dla-md-body`)})`, 30_000);
+  await app.run(`(${tool}?.click(), true)`);
+  await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 60_000);
+  await app.run(`(() => { const d = document.querySelector(${J(DLV)}); globalThis.__was = { d, t: d.querySelector(".dla-md-part .pz-tw") }; __was.t.scrollLeft = 120; return true; })()`);
+  await sleep(300);
+  await app.run(`((m) => { m.scrollTop = m.scrollHeight / 2; return true; })(document.querySelector(${J(MD)}))`);
+  await sleep(800);
+  // `plain`: a browser with no `moveBefore`, whose own move forgets every offset.
+  for (const [press, there, plain] of [[".dlv-beside", "panel", false], [".dlv-expand", "fullpage", true]]) {
+    const from = Date.now();
+    await app.run(`(() => { if (${plain}) delete Element.prototype.moveBefore; document.querySelector(${J(`${DLV} ${press}`)}).click(); return true; })()`);
+    await app.until(`document.querySelector(${J(DLV)})?.dataset.placement === ${J(there)}`, 30_000);
+    await app.run("new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(true), 0)))");
+    const ms = Date.now() - from;
+    const got = await app.run(`({ same: document.querySelector(${J(DLV)}) === __was.d, left: __was.t.isConnected && __was.t.scrollLeft, top: document.querySelector(${J(MD)}).scrollTop > 1000 })`);
+    console.log(`moved: ${there} in ${ms} ms ${J(got)}`);
+    assert.deepEqual(got, { same: true, left: 120, top: true }, there);
+    assert.ok(ms < 10_000, `${there} took ${ms} ms`);
+  }
 });
 
 /** What a long document says of its notes: its numbers, what it lists as not shown, and the picked passage's place in the page. */

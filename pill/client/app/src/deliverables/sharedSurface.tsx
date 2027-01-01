@@ -121,10 +121,35 @@ let restoring: number | undefined;
  */
 const clamped = new WeakMap<HTMLElement, { top: number; left: number; clampedTop: number; clampedLeft: number }>();
 
-/** Every element under `root` scrolled away from its start, and where to (where it was asked to go, if only clamped). */
+/** A long document's part (`adapters.css`): off the screen the browser skips it, neither styled nor laid out. */
+const PART = ".dla-md-body[data-long]>.dla-md-part";
+/** All but what stands in such a part. */
+const OUT_OF_PARTS = `*:not(${PART}, ${PART} *)`;
+/** What was scrolled in a long document's parts (a wide table, sideways), by its document: gone with it. */
+const scrolledIn = new WeakMap<Element, Set<HTMLElement>>();
+
+/** A scroll anywhere in the surface: one in a long document's part is kept, for `scrolls` to ask no other there. */
+function onScrolled(e: Event): void {
+  const el = e.target;
+  if (!(el instanceof HTMLElement)) return;
+  const doc = el.closest(PART)?.parentElement;
+  if (!doc) return;
+  const seen = scrolledIn.get(doc);
+  if (seen) seen.add(el);
+  else scrolledIn.set(doc, new Set([el]));
+}
+
+/**
+ * Every element under `root` scrolled away from its start, and where to (where it was asked to go, if only clamped).
+ * In a long document's parts only what was scrolled is asked: to be asked where it is scrolled to, an element in a part
+ * the browser skips is styled and laid out first, and so was every one of them (a table of 6 MB held the page for
+ * minutes as it was closed, or went Full screen).
+ */
 function scrolls(root: HTMLElement): Scrolls {
   const out: Scrolls = [];
-  for (const el of root.querySelectorAll<HTMLElement>("*")) {
+  const all = [...root.querySelectorAll<HTMLElement>(OUT_OF_PARTS)];
+  for (const el of all.slice()) for (const at of scrolledIn.get(el) ?? []) if (el.contains(at)) all.push(at);
+  for (const el of all) {
     const c = clamped.get(el);
     if (c && Math.abs(el.scrollTop - c.clampedTop) <= 1 && Math.abs(el.scrollLeft - c.clampedLeft) <= 1) out.push([el, c.top, c.left]);
     else {
@@ -392,7 +417,14 @@ export function SharedSurfaceHost(): JSX.Element {
   });
   return (
     <div class="dlv-park" aria-hidden="true" inert ref={(el: HTMLDivElement) => (park = el)}>
-      <div class="dlv-shared" ref={(el: HTMLDivElement) => (box = el)}>
+      <div
+        class="dlv-shared"
+        ref={(el: HTMLDivElement) => {
+          box = el;
+          // A scroll does not bubble: heard on its way down.
+          el.addEventListener("scroll", onScrolled, { capture: true, passive: true });
+        }}
+      >
         <Show when={key()} keyed>
           {(k) => (
             <DeliverableView
