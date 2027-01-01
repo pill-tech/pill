@@ -48,6 +48,14 @@ test("spends are Open only: a spend part or the spends gate never answers in one
   assert.equal(M.noUndo(gated), true, "the spends gate");
   assert.equal(M.oneTap({ ok: true, label: g.label }, M.noUndo(gated)), false, "the spends gate: Open only");
 
+  // For several gates, every one counts, wherever it stands: `gate` names only the first.
+  const several = (...gates) => ask([{ kind: "approve", action: "Renew the domain" }], { gate: gates[0], gates });
+  for (const gates of [["spends", "irreversible"], ["irreversible", "spends"], ["outside", "spends"], ["spends", "outside"], ["rules", "spends"], ["spends", "rules"], ["rules", "outside"]])
+    assert.equal(M.noUndo(several(...gates)), true, gates.join());
+  assert.equal(M.noUndo(ask([{ kind: "choice", options: [] }], { gates: ["rules", "spends"] })), true, "`gates` alone");
+  assert.equal(quick.outsideOrDeleting(several("rules", "spends")), false, "held back by the spends gate itself");
+  assert.equal(M.noUndo(several("rules", "launch")), false, "several gates, none of them one of these");
+
   const plain = ask([{ kind: "approve", action: "Ship the release notes" }]);
   assert.equal(M.noUndo(plain), false, "an approval that neither spends, goes outside nor deletes");
   assert.equal(M.noUndo(ask([{ kind: "draft", to: "jordan@example.com" }])), true, "outsideOrDeleting still counts");

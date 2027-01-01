@@ -8,7 +8,7 @@
 // - Where Quick-Capture can send: the Personal Assistant on its In-app line when that is on, Home, and each project.
 
 import type { Row } from "@pill/sync";
-import { outsideOrDeleting } from "../asks/quick";
+import { gatesOf, outsideOrDeleting } from "../asks/quick";
 import { t } from "../i18n/t";
 import { assistantFor, canRunOn, startFrom } from "../thread/startOn";
 
@@ -16,11 +16,12 @@ const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v
 
 /**
  * Whether an ask is only ever opened from the popover, never answered in one press: it goes outside or deletes
- * (`outsideOrDeleting`), or it spends (a `spend` part, or the `spends` gate): the popover has no Undo.
+ * (`outsideOrDeleting`), or it spends (a `spend` part, or the `spends` gate, alone or among others): the
+ * popover has no Undo.
  */
 export function noUndo(ask: Row): boolean {
   if (outsideOrDeleting(ask)) return true;
-  if (str(ask.gate) === "spends") return true;
+  if (gatesOf(ask).includes("spends")) return true;
   return ((ask.parts as Row[] | undefined) ?? []).some((p) => str((p?.spec as Row | undefined)?.kind) === "spend");
 }
 

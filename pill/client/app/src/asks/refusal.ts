@@ -6,6 +6,7 @@ import { REMOTE_GATE, parseRemoteGate, SEALED } from "../settings/remoteCommands
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 import "../i18n/catalogs/en/asks";
+import { gatesOf } from "./quick";
 import { ALREADY_ANSWERED, ALREADY_WITHDRAWN, REWRITTEN, isRemoteJobChange, isRewrittenRefusal, refusalWords } from "./refusalWords";
 
 export * from "./refusalWords";
@@ -148,9 +149,11 @@ function remoteAlways(ask: Row | null | undefined, part: Row): { node: string; p
  * Whether Always may be offered on a part: an approval in an ask for a gate, where the record would make the standing
  * approval (for a send, for that recipient alone), or a remote command the record asked about under its machine's key
  * (the standing approval then covers that machine from where the command came). Never where the hub says it is
- * refused: the asking thread reaches across a sealed compartment's wall, or is gone.
+ * refused: the asking thread reaches across a sealed compartment's wall, or is gone. Nor on an ask for several gates,
+ * whatever the hub says: a standing approval covers one gate, and a yes to this ask is a yes to all of them.
  */
 export function canAlways(ask: Row | null | undefined, part: Row): boolean {
+  if (ask && gatesOf(ask).length > 1) return false;
   const spec = (part.spec ?? {}) as Row;
   // An approval under a remote command's key is never offered Always as a gate's: only as the command it asks to run.
   const approve = str(spec.kind) === "approve" && !!str(ask?.gate) && !remoteKeyed(ask);

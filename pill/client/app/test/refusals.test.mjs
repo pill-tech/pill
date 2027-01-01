@@ -3,6 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { load } from "./ts.mjs";
 
 const { asSentence, plainWords, toolFailureWords } = await load("shell/refusals");
@@ -419,6 +421,12 @@ test("Always is offered and said where the hub keeps it", async () => {
   assert.equal(canAlways({ gate: "outside" }, approve()), true, "an older hub keeps none");
   assert.equal(canAlways({ gate: null, always_scope: project }, approve()), false, "a gate, always");
   assert.equal(canAlways({ gate: "outside", always_scope: project }, { id: "p1", spec: { kind: "spend" } }), false, "only an approval");
+  // A standing approval covers one gate: never offered on an ask for several, in any order, whatever the hub kept of it.
+  for (const gates of [["spends", "irreversible"], ["irreversible", "spends"], ["outside", "spends"], ["spends", "outside"]])
+    for (const always_scope of [undefined, project, { kind: "workspace" }, { kind: "refused" }])
+      assert.equal(canAlways({ gate: gates[0], gates, always_scope }, approve()), false, JSON.stringify([gates, always_scope]));
+  for (const gates of [undefined, null, [], ["outside"], ["outside", "outside"]])
+    assert.equal(canAlways({ gate: "outside", gates, always_scope: project }, approve()), true, `one gate still: ${JSON.stringify(gates)}`);
 
   // Its project, by id.
   const helper = { gate: "outside", project: null, always_scope: project };
@@ -769,4 +777,24 @@ test("a check's Last error: a JSON body past the read cap still goes, its senten
   assert.equal(checkFailureWords("Bad credentials (HTTP 401, if this persists see https://docs.x.com/a)", fallback), "Bad credentials (HTTP 401)");
   assert.equal(checkFailureWords("Bad credentials (if this persists, see https://docs.x.com/a)", fallback), "Bad credentials");
   assert.equal(checkFailureWords("Bad credentials (HTTP 401, if this persists, please see https://docs.x.com/a)", fallback), "Bad credentials (HTTP 401)");
+});
+
+// The card is a page's file, so its `dismissable` is compiled on its own, over the real `gatesOf`.
+test("Dismiss is left off an ask whose gate carries its own Deny, wherever that gate stands among several", async () => {
+  const { gatesOf } = await load("asks/quick");
+  const card = readFileSync(new URL("../src/asks/AskCard.tsx", import.meta.url), "utf8");
+  const code = /^const DENY_GATES[\s\S]*?^export function dismissable[\s\S]*?^}$/m.exec(card)?.[0];
+  assert.ok(code, "AskCard.tsx has DENY_GATES, then dismissable");
+  const js = ts.transpileModule(code.replace("export function", "function"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const str = (v) => (typeof v === "string" ? v : "");
+  const dismissable = new Function("gatesOf", "str", "spec", "options", `${js}\nreturn dismissable;`)(gatesOf, str, (p) => p.spec ?? {}, (p) => p.spec?.options ?? []);
+
+  const own = "integration_request_access";
+  const ask = (more) => ({ state: "open", parts: [{ id: "p1", spec: { kind: "approve", action: "Connect it" } }], ...more });
+  assert.equal(dismissable(ask({ gate: own })), false, "the one gate");
+  assert.equal(dismissable(ask({ kind: own })), false, "its kind");
+  for (const gates of [[own, "spends"], ["spends", own], ["outside", "spends", own]]) assert.equal(dismissable(ask({ gate: gates[0], gates })), false, gates.join());
+  for (const gates of [["spends", "irreversible"], ["outside", "spends"]]) assert.equal(dismissable(ask({ gate: gates[0], gates })), true, gates.join());
+  assert.equal(dismissable(ask({})), true, "no gate");
+  assert.equal(dismissable(ask({ state: "answered" })), false, "not open");
 });

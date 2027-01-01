@@ -22,7 +22,7 @@ import { fetchAsk, forgetAsk, onAnswerTaken, partsHeard } from "./askRow";
 import { PlayAloud } from "../voice/PlayAloud";
 import { askSpoken } from "../voice/speak";
 import { Options } from "./Options";
-import { choicesOf } from "./quick";
+import { choicesOf, gatesOf } from "./quick";
 import { isOwnPart, lateOwnPart } from "./ownParts";
 import { ANSWER_EARLIER, alwaysLineNode, alwaysLineProject, alwaysScope, canAlways, sendTo } from "./refusal";
 import { actionWords, changeFields } from "./fields";
@@ -148,7 +148,7 @@ const DENY = /^(deny|decline)$/i;
  */
 export function dismissable(ask: Row | null | undefined): boolean {
   if (!ask || str(ask.state) !== "open") return false;
-  if (DENY_GATES.has(str(ask.gate)) || DENY_GATES.has(str(ask.kind))) return false;
+  if (gatesOf(ask).some((gate) => DENY_GATES.has(gate)) || DENY_GATES.has(str(ask.kind))) return false;
   for (const p of (ask.parts as Row[] | undefined) ?? []) {
     if (p.answer) continue;
     const kind = str(spec(p).kind);
