@@ -212,8 +212,6 @@ const wholesOf = (part: string): string[] => {
 
 /** A selector that goes by where an element stands: one drawn again by a `use` stands alone, and what is made before or after one is no element. */
 const PLACED = /::|:(?:before|after|first|last|only|nth|empty|root|has|not)/i;
-/** What is made in an element and is none itself: told by the element. */
-const MADE_IN = /(^|[\s>+~,(])?(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter)\b)/gi;
 /** In no other brackets of a selector does more that matches what is in them mean that it matches more. */
 const WIDENS = /^(?:is|where|has|matches|-(?:webkit|moz)-any)$/i;
 /** Every element there is, and one that goes by where it stands (`PLACED`), as what it is written for may. */
@@ -235,6 +233,22 @@ const SAID = String.raw`[^"\\]*(?:\\[^][^"\\]*)*`;
 const STRINGS = new RegExp(`"${SAID}"`, "g");
 const PARTED = new RegExp(`"${SAID}"|[()[\\]{};]`, "g");
 const CLOSED: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+/** What in a selector is a name's own letters, whatever they look like: a string, an escape. */
+const CALLED = `"${SAID}"|\\\\(?:[0-9a-f]{1,6}[ \\t\\n\\r\\f]?|[^])`;
+const NAMES = new RegExp(CALLED, "gi");
+/** What is made in an element and is none itself, or a name that only looks like it. */
+const MADE_IN = new RegExp(`${CALLED}|(^|[\\s>+~,(])?(?:::[\\w-]+(?:\\([^)]*\\))?|:(?:before|after|first-line|first-letter)\\b)`, "gi");
+/** A selector that tells what is made in an element by the element. */
+const madeIn = (own: string): string => own.replace(MADE_IN, (c, before?: string) => (/^["\\]/.test(c) ? c : before === undefined ? "" : `${before}*`));
+/**
+ * Whether a selector, `said`, goes by a name's namespace, which the page can't be asked for: it takes `h|p` for nothing,
+ * alone or in an `:is()`. `*|p` it knows, and `[lang|="en"]` is none. Where a sheet has a namespace of its own (`spaced`)
+ * any name is in that: less than what the page is asked for, and so more by what it is not, or is the first of.
+ */
+const foreign = (said: string, spaced: boolean): boolean => {
+  const bare = said.replace(NAMES, "_");
+  return /[^*]\|(?!=)/.test(bare) || (spaced && /:not\(|\sof\s/i.test(bare));
+};
 /** What in a selector stands for others (`&`, `:scope`, and what one that starts with `>` starts from), and what only looks like it: a string, an escape. */
 const STOOD = new RegExp(`"${SAID}"|\\\\[^]|:([-\\w]+)\\(|[()]|&|:scope(?![-\\w\\x80-\\uffff])|(?:^|,)[ \\t\\n\\r\\f]*(?=[>+~])`, "gi");
 /**
@@ -256,7 +270,7 @@ const reached = (said: string, under: string, scope: string, start = false): str
     else if (c === "&" || (scope && c[0] === ":")) {
       stands ||= c === "&";
       // All that may be meant is more than what is: less of it is matched by what it is not.
-      if (scope && open.includes(false)) told = false;
+      if ((scope || its.includes(ANY)) && open.includes(false)) told = false;
       return `:is(${c === "&" ? its : scope})`;
     } else if (!open.length && /^,?\s*$/.test(c)) return (stands = true), `${c}:is(${its}) `;
     return c;
@@ -809,23 +823,32 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
   let matched = 0;
   let tried = 0;
   const elements = doc.getElementsByTagName("*").length;
-  /** Gives each rule of the page's own sheets to the elements it is drawn for. `under`: the selector of the rule it is in; `scope`: of what the `@scope` it is in starts from. */
-  const place = (rules: CSSRuleList, under = "", scope = ""): void => {
+  /** Whether the sheet that is placed has a namespace of its own, and what it stands in. */
+  let [spaced, parent]: [boolean, Element | null] = [false, null];
+  const toldOf = (said: string, under: string, scope: string, start = false): string => (foreign(said, spaced) ? ANY : reached(said, under, scope, start));
+  /**
+   * Gives each rule of the page's own sheets to the elements it is drawn for. `under`: the selector of the rule it is in;
+   * `scope`: of what the `@scope` it is in starts from. `at`: what one that says no start has for it, its sheet's parent:
+   * it reaches that and what is in it, and `:scope` is that as it is asked.
+   */
+  const place = (rules: CSSRuleList, under = "", scope = "", at: Element | null = null): void => {
     for (const r of rules) {
       inTime();
       const kind = r.constructor.name;
       const { cssRules, style, selectorText = "" } = r as CSSStyleRule;
-      const own = kind === "CSSNestedDeclarations" ? under || scope : reached(selectorText, under, scope);
+      const own = kind === "CSSNestedDeclarations" ? under || scope : toldOf(selectorText, under, scope);
       if (kind === "CSSStyleRule" || kind === "CSSNestedDeclarations") {
         const share = elements * (1 + own.length / LONG);
         if ((tried += share) > TRIED_MOST) throw new Untold();
-        if (sizes.length <= SIZES_MOST && RESIZED.test(style.cssText)) sizes.push(own);
+        if (sizes.length <= SIZES_MOST && RESIZED.test(style.cssText)) sizes.push(at ? ANY : own);
         const asks = asksOf(style.cssText);
         if (some(asks)) {
           // Only what is priced may be told by the element it is made in; a part, or an element drawn again, may not.
           if (PLACED.test(own) && (asks.parts.length || (asks.looks && PLACED.test(own.replace(MADE_IN, "")) && doc.querySelector("use")))) throw new Untold();
           if ((matched += share) > MATCHED_MOST) throw new Untold();
-          for (const el of doc.querySelectorAll(own.replace(MADE_IN, (_, before?: string) => (before === undefined ? "" : `${before}*`)))) inTime(), styled.set(el, joined(styled.get(el) ?? nothing(), asks));
+          const on = madeIn(own);
+          if (at?.matches(on)) styled.set(at, joined(styled.get(at) ?? nothing(), asks));
+          for (const el of (at ?? doc).querySelectorAll(on)) inTime(), styled.set(el, joined(styled.get(el) ?? nothing(), asks));
         }
       } else if (!/^CSS(?:Media|Supports|LayerBlock|Container|Scope|StartingStyle|MozDocument)Rule$/.test(kind)) {
         // A rule that is not known, with others in it: what they do can't be told.
@@ -834,10 +857,11 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
         if (!/^CSS(?:Keyframes|Property)Rule$/.test(kind) && /url\("#/i.test(cssInert(r.cssText, (u) => u))) throw new Untold();
         continue;
       }
-      // Whether it holds or not here: counted as if it did. In a scope `&` is what that starts from, not the rule it is
-      // in; one that says no start has its sheet's parent's: any.
-      if (kind === "CSSScopeRule") place(cssRules, "", reached((r as CSSScopeRule).start || "*", under, scope, true));
-      else if (cssRules?.length) place(cssRules, kind === "CSSStyleRule" ? own : under, scope);
+      // Whether it holds or not here: counted as if it did. In a scope `&` is what that starts from, not the rule it is in.
+      if (kind === "CSSScopeRule") {
+        const { start } = r as CSSScopeRule;
+        start ? place(cssRules, "", toldOf(start, under, scope, true), at) : place(cssRules, "", ":scope", parent);
+      } else if (cssRules?.length) place(cssRules, kind === "CSSStyleRule" ? own : under, scope, at);
     }
   };
   /** Takes note of the variables that declarations give. */
@@ -1137,13 +1161,17 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
       if (el.localName !== "style" || !el.textContent?.trim()) return [];
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(el.textContent);
-      return [sheet];
+      return [{ sheet, of: el.parentElement }];
     });
     // All of them before any is placed: what one sheet's rule names may be in another.
     for (const el of all) if (el.getAttribute("style")?.includes("--")) noted(spelt(el.getAttribute("style")!));
-    for (const { cssRules } of sheets) every(cssRules, (r) => (r.constructor.name === "CSSPropertyRule" ? noted(`${(r as CSSPropertyRule).name}:${(r as CSSPropertyRule).initialValue}`) : noted((r as CSSStyleRule).style?.cssText ?? "")));
-    for (const { cssRules } of sheets) every(cssRules, frames);
-    for (const { cssRules } of sheets) place(cssRules);
+    for (const { sheet: { cssRules } } of sheets) every(cssRules, (r) => (r.constructor.name === "CSSPropertyRule" ? noted(`${(r as CSSPropertyRule).name}:${(r as CSSPropertyRule).initialValue}`) : noted((r as CSSStyleRule).style?.cssText ?? "")));
+    for (const { sheet: { cssRules } } of sheets) every(cssRules, frames);
+    for (const { sheet: { cssRules }, of } of sheets) {
+      spaced = [...cssRules].some((r) => r.constructor.name === "CSSNamespaceRule" && !(r as CSSNamespaceRule).prefix);
+      parent = of;
+      place(cssRules);
+    }
     measured();
     const { drawn, broad, far, spared } = count(root);
     // Past the window a filter costs as if it were seen, to four windows each way; a little over its edge is nothing.

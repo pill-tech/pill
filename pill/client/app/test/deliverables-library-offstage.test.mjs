@@ -52,6 +52,8 @@ const deep = (n, a = "(", z = ")") => a.repeat(n) + z.repeat(n);
 const WORDS = "<p>Some words on it that go on for a dozen words or more</p>";
 const layers = (n, one = "0 0 9em") => Array(n).fill(one).join();
 const SHADED = "b{display:block;width:700px;height:400px;margin-top:-399px;";
+/** A sheet's first words: `h` for a page's own names. */
+const NS = '@namespace h "http://www.w3.org/1999/xhtml";';
 const over = (at, grid = "", n = 105) => `<style>p{display:grid;${grid}}b{${at}}</style><p>${"<b></b>".repeat(n)}</p>`;
 /** Grids of a million lines, or of as many cells for each thing in them, by every way there is to say so: never drawn on the app's own thread. */
 const VAST = {
@@ -141,6 +143,24 @@ const VAST = {
   "both ways, in a scope": `<style>p{display:grid}@scope (p){:scope > b{grid-area:1/1/40000/40000}}</style>${own(1)}`,
   "a line in a rule in a rule, for what is called &": `<style>p{display:grid;b[title="&"]{grid-row:1000000}}</style>${'<p><b title="&amp;"></b></p>'.repeat(60)}`,
   "a line in a scope, for what is called & and :scope": `<style>p{display:grid}@scope (p){b[title="& :scope"].\\&{grid-row:1000000}}</style>${'<p><b class="&amp;" title="&amp; :scope"></b></p>'.repeat(60)}`,
+  // What is written in a name is no part of a selector, whatever it looks like.
+  "a line for what is called ::before": `<style>p{display:grid}b[title="::before"]{grid-row:1000000}</style>${'<p><b title="::before"></b></p>'.repeat(60)}`,
+  "a line for a class called :before": `<style>p{display:grid}.\\:before{grid-row:1000000}</style>${'<p><b class=":before"></b></p>'.repeat(60)}`,
+  "a line in a scope, of what is called ::before": `<style>p{display:grid}@scope (p[title="::before"]){:scope > b{grid-row:1000000}}</style>${'<p title="::before"><b></b></p>'.repeat(60)}`,
+  // A page that is asked for a name by its prefix has none, or says so.
+  ...Object.fromEntries(
+    Object.entries({
+      "in a scope": "@scope (h|p){:scope > b{AT}}",
+      "in a scope, and &": "@scope (h|p){& > b{AT}}",
+      "and a rule in its rule": "h|p{& > b{AT}}",
+      "in an :is()": ":is(h|p) > b{AT}",
+      "and what is not in it": "h|p{& > b:not(& &){AT}}",
+    }).flatMap(([name, css]) => [["a line", "grid-row:1000000", 60], ["both ways", "grid-area:1/1/40000/40000", 1]].map(([what, at, n]) => [`${what} by a prefix, ${name}`, `<style>${NS}p{display:grid}${css.replace("AT", at)}</style>${own(n)}`])),
+  ),
+  "a line by a sheet's own namespace, for what is none of its names": `<style>@namespace "http://www.w3.org/2000/svg";*|p{display:grid}*|p > *|b:not(b){grid-row:1000000}</style>${own(60)}`,
+  // A scope that says no start has its sheet's parent's, and all that is in it.
+  "a line in a scope of the sheet's parent, for the parent": `<style>p{display:grid}</style>${"<p><b><style>@scope{:scope{grid-row:1000000}}</style></b></p>".repeat(60)}`,
+  "a line in a scope of the sheet's parent, and one in it": `<section><style>p{display:grid}@scope{@scope (:scope > p){:scope > b{grid-row:1000000}}}</style>${own(60)}</section>`,
   "tracks with a part of them said again": `<style>p{display:grid;grid-template:env(nope,repeat(100000,1px) / repeat(100000,1px));grid-template-areas:none}</style>${own(60)}`,
 };
 /** Thousands of layers in what a variable, or `env`, falls back on, or that two variables make of each other: never drawn there either. */
@@ -155,6 +175,9 @@ const LAYERED = {
   gradients: `<style>${SHADED}background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")})}</style>${"<b></b>".repeat(5)}`,
   "text shadows, in a scope": `<style>@scope (div){:scope > p{text-shadow:${layers(8_000)}}}</style><div>${WORDS.repeat(5)}</div>`,
   "gradients, with their ground said again, in a sheet's own style": `<style style="display:block;width:700px;height:400px;margin-top:-399px;background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});background-color:red"></style>`.repeat(5),
+  "text shadows, for what is called ::before": `<style>p[title="::before"]{text-shadow:${layers(8_000)}}</style>${WORDS.replace("<p>", '<p title="::before">').repeat(5)}`,
+  "text shadows by a prefix, in a scope": `<style>${NS}@scope (h|div){:scope > p{text-shadow:${layers(8_000)}}}</style><div>${WORDS.repeat(5)}</div>`,
+  "text shadows by a prefix, in an :is()": `<style>${NS}:is(h|p){text-shadow:${layers(8_000)}}</style>${WORDS.repeat(5)}`,
   "variables that double each other on their way in": `<style>html{--a:0 0 9em}.o{--b:var(--a),var(--a)}.e{--a:var(--b),var(--b)}p{text-shadow:var(--a)}</style>${'<div class="o"><div class="e">'.repeat(6)}${WORDS.repeat(5)}`,
 };
 const htmlOf = (inside) => `<!doctype html><title>Made to harm</title><p>Some words on it</p>${inside}`;
@@ -252,6 +275,9 @@ const ORDINARY = {
   "variables named in other letters": `<style>:root{--宽度:200px;--größe:2}main{display:grid;grid-template-columns:var(--宽度) repeat(var(--größe),1fr)}</style><main><p>One</p><p>Two</p></main>${WORDS}`,
   "cards in a scope of their own": `<style>@scope (.card) to (.body){:scope{display:grid;grid-template-columns:auto 1fr;gap:9px;box-shadow:0 1px 3px #0002;border-radius:9px}:scope > h2{grid-column:1 / -1}&:first-child{background:linear-gradient(#fff,#eee)}b:not(:scope p b){color:#38c}img{width:40px}}</style>${"<div>".repeat(10)}${'<div class="card"><h2>A card</h2><b>One</b><p>Some words on it</p><div class="body"><p>More of <b>them</b></p></div></div>'.repeat(60)}${"</div>".repeat(10)}`,
   "a part of a page with its own sheet in it": `<section><style>@scope{:scope{display:grid;grid-template-columns:auto 1fr;padding:9px;background:#def}h2{grid-column:1 / -1}> p{color:#123}}</style><h2>A part</h2>${WORDS.repeat(40)}</section>`,
+  ...Object.fromEntries([12, 20].map((n) => [`a part of a page with its own sheet in it, ${n} deep`, `${"<div>".repeat(n)}<section><style>@scope{:scope{display:grid;grid-template-columns:auto 1fr}}</style><h2>A part</h2>${WORDS.repeat(9)}</section>${"</div>".repeat(n)}`])),
+  "classes named by what they are for": `<style>.hover\\:before\\:opacity-50:hover::before{opacity:.5}.\\31 ::before{opacity:.5}</style><p class="hover:before:opacity-50">Some words on it</p>${WORDS.repeat(5)}`,
+  "a grid by how its class begins, and by a title, in many boxes": `<style>[class|="grid"],[*|title]{display:grid;grid-template-columns:auto 1fr}</style>${"<div>".repeat(20)}<div class="grid-two" title="Two">${WORDS.repeat(9)}</div>${"</div>".repeat(20)}`,
   "a scope in a rule, and rules in it": `<style>main{@scope (& > article){:scope{display:grid;grid-template-columns:1fr 2fr;& > p{color:#123;&:hover{color:red}}}}}</style><main>${"<article><b>One</b><p>Some words on it</p></article>".repeat(60)}</main>`,
   "a field that says what may be in it": `<form><input pattern="[a-z ]+" value="some words"><input type="email" placeholder="you@example.com"></form>${WORDS}`,
   "a sheet for a screen, and pictures by its width": `<style media="screen and (min-width:100px)">p{color:#123}</style><picture><source media="(min-width:9px)" srcset="a.png"><img sizes="(max-width:9px) 1px, 2px" alt=""></picture>${WORDS.repeat(5)}`,
@@ -452,7 +478,7 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
   }
   // The same in a drawing, whose page is in it: one that is no XML would be refused for that alone.
   const xml = (inside) => svgOf(inside.replace(/&(?!amp;)/g, "&amp;"));
-  for (const name of Object.keys(VAST).filter((n) => /sheet's own style|in a scope|called &/.test(n))) {
+  for (const name of Object.keys(VAST).filter((n) => /sheet's own (?:style|namespace)|in a scope|called|by a prefix/.test(n))) {
     const text = xml(VAST[name]);
     assert.ok(await old.evaluate((t) => !new DOMParser().parseFromString(t, "image/svg+xml").querySelector("parsererror"), text), `${name}: a drawing`);
     const got = await soon(name, 20_000, draw(old, "svg", name, text));
