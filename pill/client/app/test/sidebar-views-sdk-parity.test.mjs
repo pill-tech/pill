@@ -66,6 +66,29 @@ const bootOf = (kit) =>
     .replace("%ICONS%", String(ICON_NAMES.length))
     .replace("%COLLECTIONS%", JSON.stringify(COLLECTIONS));
 
+/** A port that delivers each message as its own task, as a browser does: what one starts on microtasks is done before the next. */
+class TaskPort extends FakePort {
+  postMessage(m) {
+    if (this.closed) return;
+    const data = structuredClone(m);
+    this.sent.push(data);
+    const to = this.other;
+    setImmediate(() => {
+      if (to && !to.closed && !this.closed) to.onmessage?.({ data });
+    });
+  }
+}
+
+class TaskChannel extends FakeChannel {
+  constructor() {
+    super();
+    this.port1 = new TaskPort();
+    this.port2 = new TaskPort();
+    this.port1.other = this.port2;
+    this.port2.other = this.port1;
+  }
+}
+
 /** A frame's world: its window (the global), its document, its parent (the app) that records what it is told. */
 function world() {
   const doc = new Doc();
@@ -89,8 +112,8 @@ function world() {
     Element: El,
     HTMLElement: class {},
     customElements: { get: (n) => defined.get(n), define: (n, c) => defined.set(n, c) },
-    MessageChannel: FakeChannel,
-    MessagePort: FakePort,
+    MessageChannel: TaskChannel,
+    MessagePort: TaskPort,
     addEventListener: (t, f, o) => events.addEventListener(t, f, o),
     removeEventListener: (t, f) => events.removeEventListener(t, f),
     dispatchEvent: (e) => events.dispatchEvent(e),
@@ -143,8 +166,14 @@ function appPill(extraHost = {}) {
       subscribe: (c, q, emit, fail) => {
         const no = unread(c);
         if (!no) return follow("data")(c, q, emit, fail);
-        const first = setTimeout(() => fail(no), 0);
-        return () => clearTimeout(first);
+        // On microtasks, as `follow`'s first read fails there: before the page's next message is taken.
+        let gone = false;
+        void (async () => {
+          throw no;
+        })().catch((e) => gone || fail(e));
+        return () => {
+          gone = true;
+        };
       },
     },
     files: { list: answer([]), read: answer(null), pick: answer([]) },
@@ -753,7 +782,7 @@ test("parity: a page holds as many feeds in the smoke stub as in the app, and on
   await hears(slots[0], [], "a contract feed in a stopped one's place");
   await hears(open("contract", "tasks", cb), reset, "and no more");
 
-  // The rest of the page's: a malformed one holds no place, nor does one of a collection the host does not read, once told.
+  // The rest of the page's: a malformed one holds no place, nor does one of a collection the host does not read.
   await hears(open("actions", "", cb), [{ error: { code: "bad_args", message: "pill.actions.subscribe: expected an action name" } }], "malformed, with room");
   await hears(open("data", "tasks", {}, cb), [{ error: { code: "bad_args", message: `pill.data reads ${COLLECTIONS.join(", ")}` } }], "unread, with room");
   const rest = Array.from({ length: MAX_FEEDS - CONTRACT_FEEDS_MOST }, () => open("actions", "prices", cb));
@@ -775,6 +804,32 @@ test("parity: a page holds as many feeds in the smoke stub as in the app, and on
   rest[0].stop();
   await hears(open("store", cb), [], "a feed in a stopped one's place");
   await hears(open("store", cb), tooMany, "full again");
+});
+
+test("parity: a feed of a collection the host does not read holds no place, even for the feeds opened in the same tick", async () => {
+  const no = [{ error: { code: "bad_args", message: `pill.data reads ${COLLECTIONS.join(", ")}` } }];
+  const tooMany = [{ error: { code: "too_many_feeds", message: `a page holds at most ${MAX_FEEDS} subscriptions` } }];
+  const sides = { app: appPill(), smoke: smokePill() };
+  const open = (feed, ...args) => {
+    const heard = { app: [], smoke: [] };
+    for (const side of Object.keys(heard)) sides[side].pill[feed].subscribe(...args, (v) => heard[side].push(JSON.parse(JSON.stringify(v))));
+    return heard;
+  };
+  // All at once: as many unread ones as a page holds feeds, among as many it does hold, then one more of each.
+  const unreads = [];
+  const held = [];
+  for (let i = 0; i < MAX_FEEDS; i++) {
+    unreads.push(open("data", "tasks", {}));
+    held.push(open("actions", "prices"));
+  }
+  const past = [open("actions", "prices"), open("data", "tasks", {})];
+  await settle(40);
+  for (const h of unreads) assert.deepEqual(h, { app: no, smoke: no });
+  for (const h of held) assert.deepEqual(h, { app: [], smoke: [] });
+  for (const h of past) assert.deepEqual(h, { app: tooMany, smoke: tooMany });
+  assert.equal(sides.app.bridge.openFeeds, MAX_FEEDS);
+  // The check fails a page for the two too many, never for the unread ones.
+  assert.deepEqual(sides.smoke.said().map((m) => m.message), Array(2).fill(`Error: ${tooMany[0].error.message}`));
 });
 
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {

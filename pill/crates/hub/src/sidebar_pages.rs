@@ -1763,7 +1763,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses. Call it from the member's own tap, click or key handler: a copy with no user activation (on load, from a timer or a subscription) copies nothing and answers false.
 - `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge. Set it whenever what waits changes. Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `.set`, `.subscribe`: query parameters in the page's URL.
-- `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback, or given what cannot be copied (a function), throws at once. Other malformed arguments, or one past 64 at once (8 of `contract`), reach its callback as a `FeedError` (`contract`'s: a `reset`). The publish check refuses a page for any of these, or an unhandled rejection, as it starts; not for a collection `pill.data` does not read: its callback is told.
+- `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`). A `subscribe` with no callback, or given what cannot be copied (a function), throws; other bad arguments, or a feed past 64 open (8 of `contract`), reach its callback as a `FeedError` (`contract`'s: a `reset`). The publish check refuses a page for any of these, or an unhandled rejection, as it starts; not for a collection `pill.data` does not read.
 
 ### The contract, exact
 ```ts
@@ -2034,7 +2034,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:958d2fffcb508189d3296c12adf9f531b1fc946d5c1a51e8be667e56079ae9f8");
+        assert_eq!(Pages::blob_of(&two), "sha256:6c4ce172c30b14a9526ff0d94a8f23a484ffd030af6b23ed0c0f3fa7a898acdc");
         assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {

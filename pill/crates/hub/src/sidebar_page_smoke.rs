@@ -364,8 +364,9 @@ fn boot(hello: &str, kit: u32) -> String {
 /// (`{ error: { code, message } }`, later; a `contract`'s listener hears a
 /// `reset`, as `frame.ts` has it), and one whose arguments are malformed (the
 /// bridge's own refusal, wrong in every app) fails the check too: a `data`
-/// collection the host does not read is `bad_args` as well, and does not. A
-/// `route` feed takes nothing to refuse.
+/// collection the host does not read is `bad_args` as well, and does not. No
+/// refused feed holds one of the page's places. A `route` feed takes nothing
+/// to refuse.
 /// `auth`, `contract`, `clipboard` and `badge` are all there.
 /// `client/app/test/sidebar-views-sdk-parity.test.mjs` runs this stub and
 /// the app's own frame and bridge on the same calls.
@@ -561,8 +562,8 @@ var MAX_FEEDS=64,CONTRACT_FEEDS_MOST=8,feeds=0,slots=0;
 var follow=function(m,a,cb,why){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");if(clone)clone(a);var on=true,slot=m==="contract"?1:0;
 if(feeds>=MAX_FEEDS)why={code:"too_many_feeds",message:"a page holds at most "+MAX_FEEDS+" subscriptions",wrong:true};
 else if(slot&&slots>=CONTRACT_FEEDS_MOST)why={code:"too_many_feeds",message:"a page follows at most "+CONTRACT_FEEDS_MOST+" contract slots",wrong:true};
-var held=!(why&&why.wrong);if(held){feeds++;slots+=slot;}var free=function(){if(held){held=false;feeds--;slots-=slot;}};
-if(why){if(why.wrong)send({t:"error",kind:"rejection",message:cut(new Err(why.message))});later(function(){free();if(on)cb({error:{code:why.code,message:why.message}});},0);}return function(){on=false;free();};};
+var held=!why;if(held){feeds++;slots+=slot;}var free=function(){if(held){held=false;feeds--;slots-=slot;}};
+if(why){if(why.wrong)send({t:"error",kind:"rejection",message:cut(new Err(why.message))});later(function(){if(on)cb({error:{code:why.code,message:why.message}});},0);}return function(){on=false;free();};};
 var COLLECTIONS=%COLLECTIONS%;
 var dataOf=function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);if(COLLECTIONS.indexOf(a[0])<0){var e=new Err("pill.data reads "+COLLECTIONS.join(", "));define(e,"code",{__proto__:null,value:"bad_args",enumerable:true});throw e;}};
 var toast=checked("toast",2,function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
