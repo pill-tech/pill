@@ -753,6 +753,93 @@ fn pptx_replace_text_and_notes() {
     assert!(matches!(err, PatchError::PreconditionFailed { .. }));
 }
 
+/// The hub keeps an agent's proposal as its patches and the hash of the file
+/// they gave, and applies them again on each read: what the two slide ops it
+/// offers write for a text may never change, blank lines and all.
+#[test]
+fn slide_ops_offered_to_agents_write_the_same_bytes_as_ever() {
+    const BOLD: &str = r#"<a:r><a:rPr lang="en-US" b="1"/><a:t>Plan</a:t></a:r>"#;
+    const LANG: &str = r#"<a:endParaRPr lang="en-US"/>"#;
+    const TITLE: &str = r#"<a:p><a:pPr algn="l"/><a:r><a:rPr lang="en-US" sz="2400" b="1"/><a:t>Welcome</a:t></a:r><a:endParaRPr lang="en-US"/></a:p>"#;
+    const NOTES: &str = r#"<a:p><a:r><a:rPr lang="en-US"/><a:t>Say hello</a:t></a:r></a:p>"#;
+    let p = |inside: &str| format!("<a:p>{inside}</a:p>");
+    let details = BOLD.replace("Plan", "Details");
+    let linked = r#"<a:endParaRPr lang="en-US"><a:hlinkClick r:id="rId9"/></a:endParaRPr>"#;
+    let open = r#"<a:endParaRPr lang="en-US" b="1"></a:endParaRPr>"#;
+    for (body, old, new, want) in [
+        // A blank line, and a text emptied: the first paragraph's end mark, or none.
+        (
+            p(&format!("{BOLD}{LANG}")),
+            "Plan",
+            "Plan\n\nDetails",
+            format!(
+                "{}{}{}",
+                p(&format!("{BOLD}{LANG}")),
+                p(LANG),
+                p(&format!("{details}{LANG}"))
+            ),
+        ),
+        (
+            p(BOLD),
+            "Plan",
+            "Plan\n\nDetails",
+            format!("{}{}{}", p(BOLD), p(""), p(&details)),
+        ),
+        (p(&format!("{BOLD}{LANG}")), "Plan", "", p(LANG)),
+        (p(BOLD), "Plan", "", p("")),
+        // First words by an end mark with nothing in it but a link, or nothing at all.
+        (
+            p(linked),
+            "",
+            "New",
+            p(
+                r#"<a:r><a:rPr lang="en-US"></a:rPr><a:t>New</a:t></a:r><a:endParaRPr lang="en-US"></a:endParaRPr>"#,
+            ),
+        ),
+        (
+            p(open),
+            "",
+            "New\n",
+            format!(
+                "{}{}",
+                p(&format!(
+                    r#"<a:r><a:rPr lang="en-US" b="1"></a:rPr><a:t>New</a:t></a:r>{open}"#
+                )),
+                p(open)
+            ),
+        ),
+    ] {
+        let parts = edit(pptx_parts(), "ppt/slides/slide1.xml", |s| {
+            s.replacen(TITLE, &body, 1)
+        });
+        let parts = edit(parts, "ppt/notesSlides/notesSlide1.xml", |s| {
+            s.replacen(NOTES, &body, 1)
+        });
+        let ops = [
+            OfficePatch::PptxReplaceText {
+                slide_index: 0,
+                shape_index: 0,
+                expect_text: old.into(),
+                new_text: new.into(),
+            },
+            OfficePatch::PptxSetSpeakerNotes {
+                slide_index: 0,
+                expect_text: Some(old.into()),
+                new_text: new.into(),
+            },
+        ];
+        let before = zip_of(&parts);
+        let out = apply_patches(&before, &ops).unwrap();
+        for part in ["ppt/slides/slide1.xml", "ppt/notesSlides/notesSlide1.xml"] {
+            assert_eq!(
+                entry_text(&out.bytes, part),
+                entry_text(&before, part).replacen(&body, &want, 1),
+                "{part}: {body} given {new:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn pptx_notes_are_created_when_missing() {
     let before = pptx();

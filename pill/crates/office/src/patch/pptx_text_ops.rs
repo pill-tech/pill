@@ -196,14 +196,33 @@ fn says_look(e: &Element) -> bool {
             .any(|c| c.local_name() != "extLst" && !LINKS.contains(&c.local_name()))
 }
 
+/// Whether an end mark was left by words with no properties at all
+/// (`<a:endParaRPr/>`): the next ones are plain too. Other programs write
+/// at least its language.
+fn bare(e: &Element) -> bool {
+    e.attrs.is_empty() && e.elements().next().is_none()
+}
+
+/// Text properties as another element ([`text_props_as`]), without their
+/// links. With nothing left inside it is one tag, so that what looks the
+/// same is written the same.
+fn look_as(e: &Element, src: &str, local: &str) -> String {
+    if e.self_closing || e.elements().any(|c| !LINKS.contains(&c.local_name())) {
+        return text_props_as(e, src, local, &LINKS);
+    }
+    let attrs = &src[e.start + 1 + e.name.len()..e.open_end - 1];
+    format!("<{}{attrs}/>", e.qualify(local))
+}
+
 /// What a run looks like: its properties, when it has any.
 type Look<'a> = Option<&'a Element>;
 
 /// The look of words put in `body[n]` after its first `left` pieces, where
 /// no run touches them: the nearest run's in the line, before them first;
-/// in a line with none, what the line itself says (a break, a field or its
-/// end mark); in one that says nothing, the nearest line's. None when the
-/// body says nothing at all.
+/// in a line with none, what the line itself says (a field, a break or its
+/// end mark); in one that says nothing, the nearest line's. A break or an
+/// end mark with its language alone says nothing, as most blank lines'.
+/// None when the body says nothing at all.
 fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
     let worded = |x: &&Piece<'a>| x.is_run() && !x.text.is_empty();
     let (before, after) = body[n].pieces.split_at(left);
@@ -211,19 +230,27 @@ fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
     if let Some(run) = beside().find(worded) {
         return Some(run.rpr());
     }
-    if let Some(own) = beside().find_map(Piece::rpr).or_else(|| body[n].mark()) {
+    let says = |x: &&Piece| x.e.local_name() == "fld" || x.rpr().is_some_and(says_look);
+    let mark = body[n].mark();
+    let own = beside()
+        .filter(says)
+        .find_map(Piece::rpr)
+        .or_else(|| mark.filter(|m| says_look(m) || bare(m)));
+    if let Some(own) = own {
         return Some(Some(own));
     }
-    body[..n]
-        .iter()
-        .rev()
-        .find_map(|l| l.pieces.iter().rev().find(worded))
-        .or_else(|| {
+    let above = body[..n].iter().rev();
+    above
+        .filter_map(|l| l.pieces.iter().rev().find(worded))
+        .chain(
             body[n + 1..]
                 .iter()
-                .find_map(|l| l.pieces.iter().find(worded))
-        })
+                .filter_map(|l| l.pieces.iter().find(worded)),
+        )
         .map(Piece::rpr)
+        .next()
+        // No words anywhere: the line's language is still its own.
+        .or_else(|| beside().find_map(Piece::rpr).or(mark).map(Some))
 }
 
 impl Patcher {
@@ -392,7 +419,7 @@ impl Patcher {
         };
         let rpr = |keep_link: bool| match look.flatten() {
             Some(e) if keep_link && e.local_name() == "rPr" => e.outer(src).to_string(),
-            Some(e) => text_props_as(e, src, "rPr", &LINKS),
+            Some(e) => look_as(e, src, "rPr"),
             None => String::new(),
         };
 
@@ -493,7 +520,7 @@ impl Patcher {
             let keeps = was_empty.pieces.is_empty() && mark.is_some();
             let empty = kept == 0 && line.is_empty() && tail.is_empty();
             let mark = match look {
-                Some(Some(e)) if empty && !keeps => text_props_as(e, src, "endParaRPr", &LINKS),
+                Some(Some(e)) if empty && !keeps => look_as(e, src, "endParaRPr"),
                 // Words with no properties of their own.
                 Some(None) if empty && !keeps && mark.is_none_or(says_look) => {
                     format!("<{}/>", whose.p.qualify("endParaRPr"))
@@ -501,7 +528,7 @@ impl Patcher {
                 _ => mark
                     .map(|e| match end {
                         true => e.outer(src).to_string(),
-                        false => text_props_as(e, src, "endParaRPr", &LINKS),
+                        false => look_as(e, src, "endParaRPr"),
                     })
                     .unwrap_or_default(),
             };

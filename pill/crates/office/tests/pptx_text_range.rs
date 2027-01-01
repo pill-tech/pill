@@ -331,6 +331,64 @@ fn first_words_of_a_line_that_says_nothing_look_like_the_nearest_lines() {
 }
 
 #[test]
+fn a_blank_line_that_says_its_language_alone_gives_its_first_words_the_nearest_lines_look() {
+    const QUIET: &str = r#" lang="en-US" dirty="0""#;
+    let bold = |text: &str| r(r#"<a:rPr lang="en-US" b="1"/>"#, text);
+    let typed = |line: &str, at: usize, want: &str| {
+        let whole = |middle: &str| format!("{}{}{}", p(&bold("One")), p(middle), p(&bold("Two")));
+        gives(&whole(line), (1, at), (1, at), "", "x", &whole(want));
+    };
+    let mark = end(QUIET);
+    typed(&mark, 0, &format!("{}{mark}", bold("x")));
+    // A soft break's own says as little.
+    let br = format!("<a:br><a:rPr{QUIET}/></a:br>");
+    typed(
+        &format!("{br}{mark}"),
+        1,
+        &format!("{br}{}{mark}", bold("x")),
+    );
+    // One that says a look is taken, a plain field's words too.
+    let small = end(" lang=\"en-US\" sz=\"900\"");
+    typed(
+        &small,
+        0,
+        &format!("{}{small}", r(r#"<a:rPr lang="en-US" sz="900"/>"#, "x")),
+    );
+    let fld = r#"<a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US"/><a:t>12</a:t></a:fld>"#;
+    typed(
+        fld,
+        2,
+        &format!("{fld}{}", r(r#"<a:rPr lang="en-US"/>"#, "x")),
+    );
+    // The line below where there is none above; its link stays its own.
+    let link = r(
+        r#"<a:rPr u="sng"><a:hlinkClick r:id="rId9"/></a:rPr>"#,
+        "site",
+    );
+    gives(
+        &format!("{}{}", p(&mark), p(&link)),
+        (0, 0),
+        (0, 0),
+        "",
+        "x",
+        &format!(
+            "{}{}",
+            p(&format!("{}{mark}", r(r#"<a:rPr u="sng"/>"#, "x"))),
+            p(&link)
+        ),
+    );
+    // No words anywhere: the line's language is kept.
+    gives(
+        &p(&mark),
+        (0, 0),
+        (0, 0),
+        "",
+        "x",
+        &p(&format!("{}{mark}", r(&format!("<a:rPr{QUIET}/>"), "x"))),
+    );
+}
+
+#[test]
 fn runs_that_look_the_same_do_not_pile_up() {
     let mut bytes = deck(&p(&r(B, "Plan")));
     for n in 4..16 {

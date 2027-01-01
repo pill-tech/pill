@@ -393,6 +393,18 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     }
   });
 
+  test("words typed on a blank line that says its language alone, as most do, look like the line above", async () => {
+    const mark = '<a:endParaRPr lang="en-US"/>';
+    const box = (...blank) => p(run("One", BOLD)) + p(...blank) + p(run("Two", BOLD));
+    for (const blank of [[], [mark], ['<a:endParaRPr lang="en-US" dirty="0"/>']]) {
+      const d = await deckOf(box(...blank));
+      d.open();
+      d.type("One\nNew\nTwo");
+      await d.commit();
+      assert.deepEqual([looks(d.body()), d.said], [[["*One"], ["*New"], ["*Two"]], []], blank.join(""));
+    }
+  });
+
   test("a line emptied by a pause, then typed again, keeps its look, and so do the others", async () => {
     for (const [body, want] of [
       [REVENUE + p(run("Costs")), [["*Revenue", " by region"], ["Margin"]]],

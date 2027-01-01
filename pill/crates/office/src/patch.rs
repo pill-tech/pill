@@ -2205,7 +2205,14 @@ impl Patcher {
                 new_text,
             } => {
                 self.mark_shape(*slide_index, *shape_index);
-                self.replace_shape_text(i, *slide_index, *shape_index, expect_text, new_text)
+                self.replace_shape_text(
+                    i,
+                    *slide_index,
+                    *shape_index,
+                    expect_text,
+                    new_text,
+                    Blank::AsFirst,
+                )
             }
             OfficePatch::PptxSetSpeakerNotes {
                 slide_index,
@@ -2769,7 +2776,7 @@ impl Patcher {
                     .clone()
                     .map_or_else(|| self.shape_text(i, *slide_index, at), Ok)?;
                 self.mark_shape(*slide_index, at);
-                self.replace_shape_text(i, *slide_index, at, &current, new_text)
+                self.replace_shape_text(i, *slide_index, at, &current, new_text, Blank::HoldsLook)
             }
             OfficePatch::PptxReplaceTextRange {
                 slide_index,
@@ -3816,6 +3823,7 @@ impl Patcher {
         shape_index: usize,
         expect: &str,
         new_text: &str,
+        blank: Blank,
     ) -> Result<(), PatchError> {
         check_text(i, "new text", &new_text.replace('\u{b}', "\n"), 1_000_000)?;
         let part = self.slide_part(i, slide_index)?;
@@ -3839,7 +3847,7 @@ impl Patcher {
                 format!("shape {shape_index} reads {current}, expected {expect}"),
             ));
         }
-        let edit = text_body_edit(i, &doc, tx, new_text)?;
+        let edit = text_body_edit(i, &doc, tx, new_text, blank)?;
         let bytes = doc.splice(vec![edit])?;
         self.set_part(&part, bytes)
     }
@@ -3869,7 +3877,7 @@ impl Patcher {
                 }
             }
             let edit = match tx {
-                Some(tx) => text_body_edit(i, &doc, tx, new_text)?,
+                Some(tx) => text_body_edit(i, &doc, tx, new_text, Blank::AsFirst)?,
                 None => {
                     let a = ns_prefix(
                         &doc.root,
@@ -4005,6 +4013,19 @@ impl Patcher {
 /// The links a run's properties may hold.
 const LINKS: [&str; 2] = ["hlinkClick", "hlinkMouseOver"];
 
+/// The end mark of a paragraph written with no words.
+#[derive(Clone, Copy, PartialEq)]
+enum Blank {
+    /// The first paragraph's, as every other one's. `pptx_replace_text` and
+    /// `pptx_set_speaker_notes` write this and must go on doing so: the hub
+    /// keeps an agent's proposal as its patches and the hash of the file
+    /// they gave, and refuses it once they give other bytes.
+    AsFirst,
+    /// The look of the text, for the paragraph's first words: the editor's
+    /// own `pptx_replace_shape_text`, which agents are not offered.
+    HoldsLook,
+}
+
 /// The edit that replaces a text body's paragraphs, keeping `bodyPr`,
 /// `lstStyle` and the first paragraph's and run's properties.
 fn text_body_edit(
@@ -4012,6 +4033,7 @@ fn text_body_edit(
     doc: &Document,
     tx: &Element,
     new_text: &str,
+    blank: Blank,
 ) -> Result<Splice, PatchError> {
     if tx.self_closing {
         return Err(unsupported(i, "the text frame is empty"));
@@ -4098,10 +4120,13 @@ fn text_body_edit(
         .and_then(|p| p.child("endParaRPr"))
         .map(|e| outer_without(e, src, &LINKS))
         .unwrap_or_default();
-    let blank = first_run.and_then(|r| r.child("rPr")).map_or_else(
-        || end.clone(),
-        |e| text_props_as(e, src, "endParaRPr", &LINKS),
-    );
+    let blank = first_run
+        .and_then(|r| r.child("rPr"))
+        .filter(|_| blank == Blank::HoldsLook)
+        .map_or_else(
+            || end.clone(),
+            |e| text_props_as(e, src, "endParaRPr", &LINKS),
+        );
     Ok(Splice::replace(
         tx.open_end,
         tx.close_start,
@@ -4114,7 +4139,7 @@ fn text_body_edit(
 
 /// DrawingML paragraphs for text: `\n` separates paragraphs, `\u{b}`
 /// breaks a line within one. Each ends with the mark `end`; one with no
-/// words with `blank`, the text's look, for its first ones.
+/// words with `blank` ([`Blank`]).
 fn paragraphs_xml(a: &str, ppr: &str, rpr: &str, [end, blank]: [&str; 2], text: &str) -> String {
     let mut out = String::new();
     for line in text.split('\n') {
@@ -4172,10 +4197,6 @@ fn text_props_as(e: &Element, src: &str, local: &str, drop: &[&str]) -> String {
     let mut out = format!("<{name}{}", &src[e.start + 1 + e.name.len()..e.open_end]);
     if e.self_closing {
         return out;
-    }
-    if e.elements().all(|c| drop.contains(&c.local_name())) {
-        out.pop();
-        return out + "/>";
     }
     let mut cur = e.open_end;
     for c in e.elements() {
