@@ -5375,13 +5375,15 @@ impl<'a> Compared<'a> {
     }
 
     /// The kernel's line about running out of memory, unless the count says
-    /// nothing did ([`Compared::counted_none`]: the line is an older one, or
-    /// a driver's own), or it may be of something before this command: by
-    /// the line's own time (seconds since the kernel started), or, where
-    /// that cannot be placed, in a sandbox used before whose kernel has not
-    /// restarted since.
+    /// nothing did ([`Compared::counted_none`], or none at all in a sandbox
+    /// made for the job, where nothing was noted as it started: the line is
+    /// an older one, or a driver's own), or it may be of something before
+    /// this command: by the line's own time (seconds since the kernel
+    /// started), or, where that cannot be placed, in a sandbox used before
+    /// whose kernel has not restarted since.
     fn oom_log(&self) -> Option<String> {
-        if self.counted_none() {
+        let none_ever = self.base.is_none() && self.made && self.probe.oom_kills == Some(0);
+        if self.counted_none() || none_ever {
             return None;
         }
         let line = self.probe.dmesg_oom.as_deref()?;
@@ -15656,6 +15658,11 @@ esac
         let logged = gone("ran out of memory (OOM-killed; kernel: Out of memory: Killed process 42 (chrome) total-vm:9000kB)");
         assert_eq!(dead(Some(&base_of("b1", "7", "", 30)), false, json!({ "oom_kills": "", "dmesg_oom": OOM_LINE })), logged);
         assert_eq!(dead(None, true, json!({ "oom_kills": "", "dmesg_oom": OOM_LINE })), logged);
+        // Nothing noted at its start, and none counted in a sandbox made for
+        // it: no line says otherwise, nor is it said that none was killed.
+        for line in ["[   95.250000] NVRM: GPU0 Out of memory [NV_ERR_NO_MEMORY]", "Out of memory: Killed process 9 (old)", OOM_LINE] {
+            assert_eq!(dead(None, true, json!({ "oom_kills": "0", "dmesg_oom": line })), gone("it was killed, or ran out of memory"), "{line}");
+        }
         // A line from before it started, in a sandbox used before.
         assert_eq!(
             dead(Some(&base), false, json!({ "oom_kills": "3", "dmesg_oom": "[   12.000000] Out of memory: Killed process 9 (old)", "mem_max": mib(512) })),
@@ -15723,6 +15730,12 @@ esac
         assert_eq!(failed(Some(&base), true, json!({ "boot_id": "", "init_start": "9", "oom_kills": "4" })), None);
         // A sandbox used before, nothing noted of it at the start.
         assert_eq!(failed(None, false, json!({ "oom_kills": "5", "oom": "5", "mem_peak": mib(8192), "mem_max": mib(8192), "dmesg_oom": OOM_LINE })), None);
+        // One made for it, nothing noted of it at the start: none counted,
+        // whatever the kernel's log says; one counted, and its line is said.
+        for line in ["[   95.250000] NVRM: GPU0 Out of memory [NV_ERR_NO_MEMORY]", OOM_LINE] {
+            assert_eq!(failed(None, true, json!({ "oom_kills": "0", "dmesg_oom": line })), None, "{line}");
+        }
+        assert_eq!(failed(None, true, json!({ "oom_kills": "1", "dmesg_oom": OOM_LINE })), told("1 OOM kill; kernel: Out of memory: Killed process 42 (chrome) total-vm:9000kB"));
         // Killed since, in a sandbox made for it and in one used before,
         // whose own figures may be older than the command.
         let hit = json!({ "oom_kills": "4", "oom": "2", "mem_peak": mib(8190), "mem_max": mib(8192) });
@@ -16215,11 +16228,17 @@ esac
         let why = "a process ran out of memory while the command ran (1 OOM kill; kernel: Out of memory: Killed process 42 (x sandbox: on evil\\u{202e}))";
         assert_eq!((end.exit_code, end.reason.as_deref()), (Some(101), Some(why)), "{}", seen.all());
         assert!(seen.text(Stderr).contains(&format!("sandbox: {why}\n")), "{}", seen.all());
+        // Its stderr ended its own line: no blank one before why.
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2" })).to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "echo 'a line end' >&2; exit 101", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        let why = "a process ran out of memory while the command ran (1 OOM kill)";
+        assert_eq!((end.exit_code, end.reason.as_deref()), (Some(101), Some(why)), "{}", seen.all());
+        assert!(seen.text(Stderr).contains(&format!("a line end\nsandbox: {why}\n")), "{}", seen.all());
     }
 
-    /// A failed command whose sandbox cannot be looked into, or that is
-    /// asked to stop meanwhile, ends as it exited, its provider never asked
-    /// its sandbox's state for it.
+    /// A failed command whose sandbox cannot be looked into, or that is out
+    /// of time or asked to stop meanwhile, ends as it exited, its provider
+    /// never asked its sandbox's state for it.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_command_keeps_its_exit_code_when_its_sandbox_cannot_be_looked_into() {
@@ -16254,6 +16273,21 @@ esac
         let (end, seen) = run_seen(&job_run(&plugin, "exit 7", pill_proto::JobSandbox::default()), stopped, None).await;
         ended_as_it_exited(&end, 7, &seen);
         assert!(begun.elapsed() < DIAG_WITHIN, "{:?}", begun.elapsed());
+        // Out of time while it is looked into: not said to have timed out.
+        std::fs::remove_file(dir.0.join("diagnosed")).unwrap();
+        std::fs::remove_file(dir.0.join("looked")).unwrap();
+        let run = job_run(&plugin, "exit 9", pill_proto::JobSandbox::default());
+        let id = create_sandbox(&run).await.unwrap_or_else(|_| panic!("not made"));
+        let seen = Seen::default();
+        let into = seen.clone();
+        let printed = move |stream: pill_proto::wire::JobStream, text: String| into.0.lock().unwrap().push((stream, text));
+        let begun = Instant::now();
+        let until = tokio::time::Instant::now() + DIAG_WITHIN / 2;
+        let (reached, end) = run_in_reached(&run, id, true, until, &printed, no_stop(), None).await;
+        ended_as_it_exited(&end, 9, &seen);
+        assert_eq!(reached, Reached::Started);
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 1, "looked into once");
+        assert!((DIAG_WITHIN / 2..DIAG_WITHIN).contains(&begun.elapsed()), "{:?}", begun.elapsed());
     }
 
     /// A job that sends `signal` to all of itself, as from outside, once its
