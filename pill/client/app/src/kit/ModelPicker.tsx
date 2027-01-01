@@ -400,6 +400,9 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     if (!sources()) delete v.source;
     return v;
   });
+  // Read once, here: a screen gives it as a condition (`clear={allows() ? words() : undefined}`), a getter that makes a
+  // memo each time it is read, and read from the box's ref (`size`) that halts a development build.
+  const clear = createMemo(() => props.clear);
   // Shut, the chip reads only its own row: through the screen's lookups where it has them (a map read), else a walk.
   // Open, the row in what it offers; a saved model it does not offer (a narrower picker's) keeps the row the shut chip
   // showed, so the chip's mark does not change as it opens.
@@ -432,8 +435,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     const rs = rows();
     const stars = rs.filter((r) => favs.has(favKey(r.harness, r.model))).length;
     const view = at !== null && hasView(rs, at) ? at : openingView(rs, untrack(value), (k) => favs.has(k));
-    let n = viewRows(rs, view, stars, !!props.clear);
-    if (found !== null) n = grown = Math.max(grown, n, Math.min(found, mostRows(rs, stars, !!props.clear)));
+    let n = viewRows(rs, view, stars, !!clear());
+    if (found !== null) n = grown = Math.max(grown, n, Math.min(found, mostRows(rs, stars, !!clear())));
     box.style.setProperty("--u-mp-rows", String(n));
     // The dock takes room only while it shows: a chosen model with no effort, one speed and no second harness (or none
     // chosen) leaves no blank band under the rows. Choosing one with efforts keeps the picker open and brings the dock
@@ -569,7 +572,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
             value={value()}
             revert={props.revert}
             onChange={props.onChange}
-            clear={props.clear}
+            clear={clear()}
             unset={props.unset}
             speeds={speeds()}
             sources={sources()}

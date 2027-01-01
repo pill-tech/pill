@@ -3,7 +3,8 @@
 // registers a cleanup (CLEANUP_IN_FORBIDDEN_SCOPE) or makes an effect (PRIMITIVE_IN_EFFECT_CALLBACK) halts the
 // whole app (REACTIVITY_HALTED) the moment its element is drawn. Started against a real hub, with every screen that
 // had such a ref opened (the composer and its field, a connection's When to use, an ask's draft being edited, an ask's
-// context before and after the renderer of its words is here) and then left, so each one's cleanup runs too.
+// context before and after the renderer of its words is here, an ask's model picker) and then left, so each one's
+// cleanup runs too.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,7 +36,7 @@ function devBuild() {
   return out;
 }
 
-test("the development build starts, draws the composer, a connection's When to use, an ask's draft and an ask's context, and never halts", { timeout: 480_000 }, async (t) => {
+test("the development build starts, draws the composer, a connection's When to use, an ask's draft, its context and its model picker, and never halts", { timeout: 480_000 }, async (t) => {
   let dist;
   let app;
   try {
@@ -160,6 +161,26 @@ test("the development build starts, draws the composer, a connection's When to u
     await drawn("the context, rendered", `!!${lead} && !${lead}.classList.contains('plain') && ${lead}.querySelector('strong, [data-markdown="strong"]')?.textContent === 'Friday' && ${lead}.textContent.trim() === 'The venue closes on Friday.' && ${choices}`);
     check("an ask's context, rendered");
     await app.send("Fetch.disable");
+
+    step("an ask's model picker, opened: its box is sized with the Use default row its part allows");
+    // The part gives that row's words as a condition (`clear={allowsClear(part) ? USE_DEFAULT() : undefined}`), a getter
+    // that makes a memo as it is read: read from the box's ref, as it was sized, it halted the app as the picker opened.
+    const WHICH = "Which model writes the notes?";
+    const pick = cmd(app.hub, "ask.raise", { thread: made.output.row.id, title: WHICH, context: "For the release notes.", parts: [{ id: "model", kind: "model", question: "Which model?", allow_clear: true }] });
+    assert.notEqual(pick.ok, false, J(pick));
+    const chip = `[...document.querySelectorAll('.main article.ask, .th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${J(WHICH)})?.querySelector('.aki-model .u-mp-chip')`;
+    await app.until(`(() => { const c = ${chip}; if (c) c.scrollIntoView({ block: 'center' }); return !!c; })()`, 20_000);
+    await app.run(`${chip}.click()`);
+    const box = `document.querySelector('.u-mp')`;
+    await app.until(`Number(${box}?.style.getPropertyValue('--u-mp-rows')) > 0 && (${box}.querySelector('.u-mp-list')?.textContent ?? '').includes('Use default')`, 15_000).catch((e) => {
+      check("an ask's model picker");
+      throw e;
+    });
+    check("an ask's model picker");
+    await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await app.until(`!${box}`, 5_000);
+    check("an ask's model picker closed");
 
     step("each screen left (their cleanups run), and the app still answers");
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);

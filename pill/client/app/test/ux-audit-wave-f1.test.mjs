@@ -181,7 +181,10 @@ test("UX-29: a mascot mounted in a popover not yet shown is looked at again as i
 
 test("UX-37(1): the picker is the height of the view it shows, the dock's room held only while the dock shows", () => {
   const mp = source("kit/ModelPicker.tsx");
-  assert.match(mp, /let n = viewRows\(rs, view, stars, !!props\.clear\);/);
+  // `clear` is read once, in the picker's body: `size` runs from the box's ref, where reading a conditional prop halts a
+  // development build (dev-build.test.mjs opens one).
+  assert.match(mp, /const clear = createMemo\(\(\) => props\.clear\);/);
+  assert.match(mp, /let n = viewRows\(rs, view, stars, !!clear\(\)\);/);
   assert.match(mp, /box\.style\.setProperty\("--u-mp-rows", String\(n\)\);/);
   // The dock's room by what it holds (Slice 4 speed tiers, kit/modelPick.ts `dockKind`/`DOCK_ROOM`): the stylesheet's own
   // room while it shows the slider alone, the speed control's row added only for a model offered at two speeds or more,
@@ -198,7 +201,7 @@ test("UX-37(1) Review 1 P2-1: a search grows the box to its results (up to the l
   // The panel says what the search found across every harness, or null with no text.
   assert.match(mp, /createEffect\(\s*\(\) => \(q\(\)\.trim\(\) \? shown\(\)\.length : null\),\s*\(n\) => \{\s*props\.onFind\?\.\(n\);\s*\},\s*\);/);
   // Grow only: the most rows reached for this search, at least the view's, at most the longest view's.
-  assert.match(mp, /if \(found !== null\) n = grown = Math\.max\(grown, n, Math\.min\(found, mostRows\(rs, stars, !!props\.clear\)\)\);/);
+  assert.match(mp, /if \(found !== null\) n = grown = Math\.max\(grown, n, Math\.min\(found, mostRows\(rs, stars, !!clear\(\)\)\)\);/);
   // Cleared, or another view: the view's height again.
   assert.match(mp, /onView=\{\(id\) => \{\s*at = id;\s*grown = 0;\s*size\(\);\s*\}\}/);
   assert.match(mp, /onFind=\{\(n\) => \{\s*if \(n === found\) return;\s*if \(n === null\) grown = 0;\s*found = n;\s*size\(\);\s*\}\}/);
