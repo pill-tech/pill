@@ -67,7 +67,8 @@ fn answer(home: &str, world: &Mutex<World>, req: &Seen) -> Reply {
         }
         ("POST", "/sandboxes/sbx_1/commands") => {
             let line = req.body["command"].as_str().unwrap().replace("/home/user", home);
-            let mut child = Command::new("sh").args(["-c", &line]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            // Options a sandbox may have set for its own use, which fail both.
+            let mut child = Command::new("sh").args(["-c", &line]).env("TAR_OPTIONS", "--bogus").env("GZIP", "--bogus").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             let stdin = req.body["stdin"].as_str().unwrap_or("").as_bytes();
             let arrives = world.lock().unwrap().keeps.unwrap_or(stdin.len()).min(stdin.len());
             let _ = child.stdin.take().unwrap().write_all(&stdin[..arrives]);
@@ -176,6 +177,22 @@ fn gz(tar: &[u8]) -> Vec<u8> {
     let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     to.write_all(tar).unwrap();
     to.finish().unwrap()
+}
+
+/// A gzipped archive that takes long to look through, for its size: `len`
+/// bytes of noise, and then GiBs of padding, which gzip makes little of.
+fn slow(len: usize) -> Vec<u8> {
+    let mut tar = Vec::new();
+    entry(&mut tar, "src/noise", b'0', "", 0o644, &noise(len));
+    let mut sent = gz(&tar);
+    let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    to.write_all(&vec![0; 1024 * 1024]).unwrap();
+    let padding = to.finish().unwrap();
+    let most = if len < LARGE { 1024 * 1024 } else { sent.len() + 4000 * padding.len() };
+    while sent.len() + padding.len() <= most {
+        sent.extend_from_slice(&padding);
+    }
+    sent
 }
 
 fn mode(at: &Path) -> u32 {
@@ -370,6 +387,8 @@ fn an_archive_that_is_another_or_does_not_fit_is_said() {
         let out = lab.upload(&archive(len, |_| {}), &["--sha256", &"0".repeat(64)]);
         assert_eq!(out.error_code(), Some("invalid_input"), "{}", out.stdout);
         assert!(lab.untouched() && lab.clean());
+        // One that never left is not removed there either.
+        assert_eq!(lab.mock.seen().is_empty(), len < LARGE, "{:?}", lab.asked());
     }
     // A folder that is not empty is where a file is to go.
     std::fs::create_dir_all(lab.work().join("src/noise/in")).unwrap();
@@ -409,6 +428,55 @@ fn it_answers_in_its_time_and_as_it_is_cancelled() {
     // Each is dropped there, should it have arrived after all.
     let dropped = lab.mock.seen().iter().filter(|r| r.body["command"].as_str().is_some_and(|line| line.contains("rm -f /home/user/.pill-upload-"))).count();
     assert_eq!(dropped, 2);
+}
+
+/// Looking an archive through takes none of the time that is not there, be it
+/// on its way or not yet.
+#[test]
+fn a_look_through_ends_in_its_time_and_as_it_is_cancelled() {
+    for len in [10, LARGE] {
+        let lab = Lab::new();
+        let sent = slow(len);
+        assert_eq!(sent.len() <= 1024 * 1024, len < LARGE);
+        let file = lab.file("archive", &sent);
+        let asked = json!({ "sandbox_id": "sbx_1", "dest": "/home/user/work", "compression": "gzip", "source_path": file });
+        let mut daemon = lab.plugin.daemon();
+        let since = Instant::now();
+        let id = daemon.send("upload_tar", asked.clone(), 4_000);
+        let said = daemon.answer(id);
+        assert_eq!(said["error"]["code"], "timeout", "{len}: {said}");
+        assert!(since.elapsed() < Duration::from_secs(4), "{len}: {:?}", since.elapsed());
+        let puts = || lab.mock.seen().iter().filter(|r| r.method == "PUT").count();
+        let before = puts();
+        let id = daemon.send("upload_tar", asked, 60_000);
+        let since = Instant::now();
+        std::thread::sleep(Duration::from_millis(300));
+        while len == LARGE && puts() == before {
+            assert!(since.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        daemon.cancel(id);
+        let since = Instant::now();
+        let said = daemon.answer(id);
+        assert_eq!(said["error"]["code"], "cancelled", "{len}: {said}");
+        assert!(since.elapsed() < Duration::from_secs(4), "{len}: {:?}", since.elapsed());
+        assert!(lab.untouched() && lab.clean(), "{len}");
+        // Nothing was sent of a small one, so nothing is removed.
+        assert!(len == LARGE || !lab.asked().contains(&"POST commands".to_owned()), "{:?}", lab.asked());
+    }
+}
+
+#[test]
+fn no_address_is_waited_for_once_the_archive_is_found_unsafe() {
+    let lab = Lab::new();
+    lab.mock.always(Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)"));
+    let file = lab.file("archive", &gz(&archive(LARGE, |tar| entry(tar, "../out", b'0', "", 0o644, b"x"))));
+    let since = Instant::now();
+    let args = ["upload-tar", "--", "sbx_1", "--dest", "/home/user/work", "--compression", "gzip", "--file", &file];
+    let out = lab.plugin.run_with(&args, None, &[("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", "40000")]);
+    assert_eq!(out.error_code(), Some("unsafe_archive"), "{}", out.stdout);
+    assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
+    assert!(lab.asked().iter().all(|asked| asked == "POST upload-url"), "{:?}", lab.asked());
 }
 
 #[test]

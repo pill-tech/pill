@@ -349,6 +349,20 @@ pub fn unpack_with_limits(from: impl Read, root: &Path, max_bytes: u64, max_entr
     Ok(done)
 }
 
+/// The most headers that may say something of one entry: a `tar` writes
+/// four at most (`g`, `x`, `L` and `K`).
+const SAID_MOST: u64 = 16;
+/// The most those headers may hold in all.
+const SAID_BYTES_MOST: u64 = 1024 * 1024;
+/// The most memory the names [`survey`] keeps may take: one long name alone
+/// has as many folders above it as it has `/`.
+const KEPT_MOST: usize = 128 * 1024 * 1024;
+/// What keeping a name takes besides its text, about.
+const KEPT_EACH: usize = 64;
+/// The shortest name a header may have had to cut: its field holds 100
+/// bytes, which some end with a NUL.
+const CUT_LEAST: usize = 99;
+
 /// What an archive [`survey`] found nothing wrong with writes through.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Surveyed {
@@ -364,6 +378,29 @@ impl Surveyed {
     pub fn goes_through(&self, at: &Path) -> bool {
         self.passes.contains(at)
     }
+
+    /// Notes that `at`, and every folder above it, must be no link.
+    fn pass(&mut self, at: &Path, kept: &mut usize) -> Result<(), UntarError> {
+        for at in at.ancestors().filter(|at| !at.as_os_str().is_empty()) {
+            // Those above one that is in are in too.
+            if !keep(&mut self.passes, at, kept)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Adds `at` to `names`, within [`KEPT_MOST`]: whether it was not in yet.
+fn keep(names: &mut HashSet<PathBuf>, at: &Path, kept: &mut usize) -> Result<bool, UntarError> {
+    if names.contains(at) {
+        return Ok(false);
+    }
+    *kept += at.as_os_str().len() + KEPT_EACH;
+    if *kept > KEPT_MOST {
+        return Err(UntarError::TooLarge(format!("its names take more than {KEPT_MOST} bytes")));
+    }
+    Ok(names.insert(at.to_path_buf()))
 }
 
 /// Reads a tar archive (not compressed) through, writing nothing: whether
@@ -375,22 +412,36 @@ impl Surveyed {
 /// looked: an entry of a kind not known here, a sparse file, a size said
 /// twice and not alike, data on an entry that has none, or anything after its
 /// end.
-pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarError> {
+///
+/// `max_bytes` bounds all that is read of it, its headers and what pads it
+/// included, and `max_entries` the headers ([`UntarError::TooLarge`]): a small
+/// compressed archive may unpack to any size. What is kept of it meanwhile is
+/// bounded too.
+pub fn survey(mut from: impl Read, max_bytes: u64, max_entries: u64) -> Result<Surveyed, UntarError> {
     let odd = |why: String| Err(UntarError::Unsafe(why));
     let mut done = Surveyed::default();
     let mut links: HashSet<PathBuf> = HashSet::new();
     // What the headers before an entry say of it: every name and every link
     // they give, as readers may differ in which one holds, and its size.
     let (mut names, mut targets, mut said_size): (Vec<String>, Vec<String>, Option<u64>) = (Vec::new(), Vec::new(), None);
+    // How many such headers there were, and what they held.
+    let (mut said, mut said_bytes): (u64, u64) = (0, 0);
+    let (mut read, mut kept): (u64, usize) = (0, 0);
+    // An entry's data is counted before it is read.
+    let mut take = |size: u64| -> Result<(), UntarError> {
+        read = read.checked_add(size).filter(|r| *r <= max_bytes).ok_or_else(|| UntarError::TooLarge(format!("it unpacks to more than {max_bytes} bytes")))?;
+        Ok(())
+    };
     let mut block = [0u8; 512];
     while read_block(&mut from, &mut block)? {
+        take(512)?;
         if block.iter().all(|b| *b == 0) {
             // Its end: nothing but padding is left.
             let mut rest = [0u8; 16 * 1024];
             loop {
                 match from.read(&mut rest) {
                     Ok(0) => break,
-                    Ok(n) if rest[..n].iter().all(|b| *b == 0) => {}
+                    Ok(n) if rest[..n].iter().all(|b| *b == 0) => take(n as u64)?,
                     Ok(_) => return odd("it goes on after its end".into()),
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                     Err(err) => return Err(UntarError::Broken(err.to_string())),
@@ -409,33 +460,51 @@ pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarEr
         }
         let kind = block[156];
         let size = octal(&block[124..136])?;
+        take(padded(size)?)?;
+        if matches!(kind, b'L' | b'K' | b'x' | b'g') {
+            said += 1;
+            said_bytes = said_bytes.saturating_add(size);
+            if said > SAID_MOST || said_bytes > SAID_BYTES_MOST {
+                return Err(UntarError::TooLarge(format!("more than {SAID_MOST} headers, or {SAID_BYTES_MOST} bytes of them, are for one entry")));
+            }
+        }
         match kind {
             b'L' => {
-                names.push(text(&read_exact(&mut from, size, 1 << 20)?));
+                names.push(text(&read_exact(&mut from, size, SAID_BYTES_MOST)?));
                 continue;
             }
             b'K' => {
-                targets.push(text(&read_exact(&mut from, size, 1 << 20)?));
+                targets.push(text(&read_exact(&mut from, size, SAID_BYTES_MOST)?));
                 continue;
             }
             b'x' | b'g' => {
-                for (key, value) in whole_pax(&read_exact(&mut from, size, 1 << 20)?)? {
+                for (key, value) in whole_pax(&read_exact(&mut from, size, SAID_BYTES_MOST)?)? {
                     match key.as_str() {
                         // For one entry alone: for all that follow, each
                         // reader has its own way.
                         "path" if kind == b'x' => names.push(value),
                         "linkpath" if kind == b'x' => targets.push(value),
-                        "size" if kind == b'x' => said_size = Some(value.parse().map_err(|_| UntarError::Broken(format!("a pax size `{value}`")))?),
+                        "size" if kind == b'x' => {
+                            let size = value.parse().map_err(|_| UntarError::Broken(format!("a pax size `{value}`")))?;
+                            if said_size.replace(size).is_some_and(|before| before != size) {
+                                return odd("an entry is said to have two sizes".into());
+                            }
+                        }
                         "path" | "linkpath" | "size" => return odd(format!("a `{key}` for every entry after it")),
                         // A sparse file's own name and size, among others.
                         other if other.starts_with("GNU.") => return odd(format!("an entry with `{other}`")),
                         _ => {}
+                    }
+                    // One header may hold any number of them.
+                    if names.len().max(targets.len()) as u64 > SAID_MOST {
+                        return Err(UntarError::TooLarge(format!("one entry has more than {SAID_MOST} names")));
                     }
                 }
                 continue;
             }
             _ => {}
         }
+        (said, said_bytes) = (0, 0);
         // Its own, where no header before it gave one: else one cut short.
         let own = match &block[257..263] == b"ustar\0" && block[345] != 0 {
             true => format!("{}/{}", text(&block[345..500]), text(&block[0..100])),
@@ -446,8 +515,13 @@ pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarEr
         } else {
             safe_relative(&own)?;
         }
+        // What a reader that knows no such header takes it to lead to.
+        let mut own_target = None;
+        let target = text(&block[157..257]);
         if targets.is_empty() {
-            targets.push(text(&block[157..257]));
+            targets.push(target);
+        } else if !target.is_empty() {
+            own_target = Some(target);
         }
         let (names, targets) = (std::mem::take(&mut names), std::mem::take(&mut targets));
         if said_size.take().is_some_and(|said| said != size) {
@@ -467,11 +541,8 @@ pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarEr
                 }
                 return odd("an entry with no name".into());
             };
-            for folder in rel.ancestors().skip(1).filter(|at| !at.as_os_str().is_empty()) {
-                // Those above one that is in are in too.
-                if !done.passes.insert(folder.to_path_buf()) {
-                    break;
-                }
+            if let Some(folder) = rel.parent() {
+                done.pass(folder, &mut kept)?;
             }
             for target in &targets {
                 match kind {
@@ -480,13 +551,25 @@ pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarEr
                         let Some(to) = safe_relative(target)? else { return odd(format!("`{name}` is a hard link to the folder itself")) };
                         // A hard link to a link is that link in another place,
                         // from where it may lead elsewhere.
-                        done.passes.extend(to.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf));
+                        done.pass(&to, &mut kept)?;
                     }
                     _ => {}
                 }
             }
+            if let Some(own) = &own_target {
+                let stays = match kind {
+                    b'2' => link_stays(&rel, own),
+                    b'1' => matches!(safe_relative(own), Ok(Some(_))),
+                    _ => true,
+                };
+                // The start of one that stays, cut anywhere, may end on `..`.
+                let cut = own.len() >= CUT_LEAST && targets.iter().any(|target| target.starts_with(own.as_str()));
+                if !stays && !cut {
+                    return odd(format!("`{name}` is a link to `{own}` too, which leaves the folder"));
+                }
+            }
             if kind == b'2' {
-                links.insert(rel);
+                keep(&mut links, &rel, &mut kept)?;
             }
         }
         skip(&mut from, padded(size)?)?;
@@ -692,7 +775,7 @@ mod tests {
     fn surveyed(make: impl FnOnce(&mut Vec<u8>)) -> Result<Surveyed, UntarError> {
         let mut tar = Vec::new();
         make(&mut tar);
-        survey(&end(tar)[..], 100)
+        survey(&end(tar)[..], 1 << 20, 100)
     }
 
     #[test]
@@ -722,7 +805,7 @@ mod tests {
         // With no blocks at its end, as some leave them out.
         let mut bare = Vec::new();
         file(&mut bare, "a", b"1");
-        assert_eq!(survey(&bare[..], 1).unwrap().entries, 1);
+        assert_eq!(survey(&bare[..], 1024, 1).unwrap().entries, 1);
     }
 
     #[test]
@@ -781,6 +864,27 @@ mod tests {
                 says(tar, b'x', b"12 size=512\n");
                 file(tar, "x", b"");
             }),
+            ("two sizes in one header", |tar| {
+                says(tar, b'x', b"10 size=0\n12 size=512\n");
+                push(tar, header("x", b'0', &size_field(512), USTAR, b""), &[0; 512]);
+            }),
+            ("two sizes in two headers", |tar| {
+                says(tar, b'x', b"10 size=0\n");
+                says(tar, b'x', b"12 size=512\n");
+                push(tar, header("x", b'0', &size_field(512), USTAR, b""), &[0; 512]);
+            }),
+            ("link that leaves by its own, under a pax link", |tar| {
+                says(tar, b'x', b"14 linkpath=b\n");
+                entry(tar, "a", b'2', "../x");
+            }),
+            ("link that leaves by its own, short as the start of a long one", |tar| {
+                says(tar, b'K', b"b/..c\0");
+                entry(tar, "a", b'2', "b/..");
+            }),
+            ("hard link to a full path by its own, under a long link", |tar| {
+                says(tar, b'K', b"b\0");
+                entry(tar, "a", b'1', "/etc/shadow");
+            }),
             ("a pax record cut short", |tar| {
                 says(tar, b'x', b"99 path=x\n");
                 file(tar, "x", b"");
@@ -797,13 +901,85 @@ mod tests {
             assert!(matches!(surveyed(make), Err(UntarError::Unsafe(_))), "{what}: {:?}", surveyed(make));
         }
         for (what, tar) in [("no archive", b"not a tar archive at all".repeat(50)), ("nothing", Vec::new()), ("only an end", vec![0; 1024])] {
-            assert!(matches!(survey(&tar[..], 10), Err(UntarError::Broken(_))), "{what}");
+            assert!(matches!(survey(&tar[..], 1 << 20, 10), Err(UntarError::Broken(_))), "{what}");
         }
         let mut cut = Vec::new();
         file(&mut cut, "a", &[b'x'; 2000]);
-        assert!(matches!(survey(&cut[..1024], 10), Err(UntarError::Broken(_))));
+        assert!(matches!(survey(&cut[..1024], 1 << 20, 10), Err(UntarError::Broken(_))));
         let many = surveyed(|tar| (0..101).for_each(|n| file(tar, &n.to_string(), b"")));
         assert!(matches!(many, Err(UntarError::TooLarge(_))));
+    }
+
+    /// A `tar` cuts a long link in the header itself, wherever that falls.
+    #[test]
+    fn a_survey_lets_a_link_cut_short_by() {
+        let long = format!("{}/..data/x", "d".repeat(97));
+        for (said, record) in [(b'K', format!("{long}\0")), (b'x', format!("{} linkpath={long}\n", long.len() + 14))] {
+            for kind in *b"12" {
+                let seen = surveyed(|tar| {
+                    says(tar, said, record.as_bytes());
+                    entry(tar, "a", kind, &long[..100]);
+                    // The same size twice is one size.
+                    says(tar, b'x', b"10 size=0\n10 size=0\n");
+                    entry(tar, "b", b'2', "a");
+                });
+                assert_eq!(seen.map(|seen| seen.entries), Ok(4), "{record}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_survey_reads_no_more_than_it_may() {
+        let mut tar = Vec::new();
+        file(&mut tar, "a", &[b'x'; 600]);
+        let tar = end(tar);
+        let all = tar.len() as u64;
+        assert_eq!(survey(&tar[..], all, 10).unwrap().entries, 1);
+        // Its end, padding after that, and an entry's data before it is read.
+        let too_large = |from: &mut dyn Read, most: u64| matches!(survey(from, most, 10), Err(UntarError::TooLarge(_)));
+        assert!(too_large(&mut &tar[..], all - 1));
+        assert!(too_large(&mut (&tar[..]).chain(io::repeat(0)), 1 << 20));
+        assert!(too_large(&mut (&tar[..512]).chain(io::repeat(0)), 1024));
+        // A small archive that gzip makes of much.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        io::copy(&mut (&tar[..]).chain(io::repeat(0).take(8 << 20)), &mut gz).unwrap();
+        let gz = gz.finish().unwrap();
+        assert!(gz.len() < 1 << 20);
+        assert!(too_large(&mut flate2::read::MultiGzDecoder::new(&gz[..]), 4 << 20));
+        assert!(!too_large(&mut flate2::read::MultiGzDecoder::new(&gz[..]), 16 << 20));
+    }
+
+    #[test]
+    fn a_survey_keeps_no_more_than_it_may() {
+        let too_large = |make: &dyn Fn(&mut Vec<u8>)| {
+            let mut tar = Vec::new();
+            make(&mut tar);
+            file(&mut tar, "x", b"");
+            matches!(survey(&end(tar)[..], 1 << 30, 1000), Err(UntarError::TooLarge(_)))
+        };
+        let headers: [(u8, &[u8]); 4] = [(b'L', b"x\0"), (b'K', b"x\0"), (b'x', b"10 path=x\n"), (b'g', b"12 comment=\n")];
+        for (kind, data) in headers {
+            let many = |n: u64| move |tar: &mut Vec<u8>| (0..n).for_each(|_| says(tar, kind, data));
+            assert!(!too_large(&many(SAID_MOST)) && too_large(&many(SAID_MOST + 1)), "{}", char::from(kind));
+            // Each within what one may hold, and not together.
+            let mut long = vec![b'x'; SAID_BYTES_MOST as usize / 2 + 1];
+            if matches!(kind, b'x' | b'g') {
+                long.fill(0);
+            }
+            assert!(!too_large(&|tar| says(tar, kind, &long)), "{}", char::from(kind));
+            assert!(too_large(&|tar| (0..2).for_each(|_| says(tar, kind, &long))), "{}", char::from(kind));
+        }
+        // One header with many names, and one name with many folders.
+        assert!(too_large(&|tar| says(tar, b'x', &b"10 path=x\n".repeat(20))));
+        assert!(too_large(&|tar| says(tar, b'x', &b"14 linkpath=x\n".repeat(20))));
+        assert!(too_large(&|tar| says(tar, b'L', &b"a/".repeat(1 << 18))));
+        // The count starts anew with each entry.
+        assert!(!too_large(&|tar| {
+            for n in 0..40 {
+                says(tar, b'L', b"a/long/name\0");
+                file(tar, &n.to_string(), b"");
+            }
+        }));
     }
 
     fn file_of_kind(tar: &mut Vec<u8>, kind: u8) {

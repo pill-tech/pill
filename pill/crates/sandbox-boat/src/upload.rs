@@ -43,6 +43,9 @@ const ADDRESS_ASKS: u32 = 3;
 /// The most entries an archive sent whole may hold: what it is looked
 /// through with is kept in memory.
 const MAX_ENTRIES: u64 = 2_000_000;
+/// The most it may unpack to, its headers and padding included: well over what
+/// a job's folder of some 300 MiB, as it is sent, does.
+const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// The folder an archive waits in before it is unpacked: on the sandbox's
 /// disk, where boat.dev lets a file be put, and its user's own.
 const STAGE_DIR: &str = "/home/user";
@@ -65,7 +68,7 @@ const UNPACKED: &str = "pill-unpacked ";
 /// Two at once in one folder wait for each other: one whose answer was lost
 /// may still run as the archive is sent again.
 const UNPACK: &str = r#"f=$1 d=$2
-unset TAR_OPTIONS
+unset TAR_OPTIONS GZIP
 trap 'rm -f "$f"' EXIT
 command -v tar > /dev/null 2>&1 || exit 93
 if [ "$6" = 1 ]; then (umask 077; base64 -d > "$f") || exit 92; fi
@@ -156,28 +159,40 @@ impl Drop for Archive {
     }
 }
 
-/// A file read until `stop` is set.
-struct Until<'a>(File, &'a AtomicBool);
+/// What is read for as long as `.1` says to go on.
+struct Until<'a, R>(R, &'a dyn Fn() -> bool);
 
-impl Read for Until<'_> {
+impl<R: Read> Read for Until<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.1.load(Ordering::Relaxed) {
+        if !(self.1)() {
             return Err(io::Error::other("let go of"));
         }
         self.0.read(buf)
     }
 }
 
-/// Looks the archive through. Whatever is wrong with it is `unsafe_archive`:
-/// sent in pieces, the sandbox's own `tar` makes of it what it can.
-fn look_through(archive: impl Read, gzip: bool) -> Result<Surveyed, Fail> {
-    let from = io::BufReader::with_capacity(256 * 1024, archive);
+/// Looks the archive through, for as long as `go_on` says. Whatever is wrong
+/// with it is `unsafe_archive`: sent in pieces, the sandbox's own `tar` makes
+/// of it what it can.
+fn look_through(archive: impl Read, gzip: bool, go_on: &dyn Fn() -> bool) -> Result<Surveyed, Fail> {
+    let from = io::BufReader::with_capacity(256 * 1024, Until(archive, go_on));
     let seen = match gzip {
-        // Every member, as `gzip` reads it.
-        true => survey(io::BufReader::with_capacity(64 * 1024, flate2::bufread::MultiGzDecoder::new(from)), MAX_ENTRIES),
-        false => survey(from, MAX_ENTRIES),
+        // Every member, as `gzip` reads it. It is asked whether to go on for
+        // what comes out too: little of an archive may make a lot.
+        true => survey(io::BufReader::with_capacity(64 * 1024, Until(flate2::bufread::MultiGzDecoder::new(from), go_on)), MAX_BYTES, MAX_ENTRIES),
+        false => survey(from, MAX_BYTES, MAX_ENTRIES),
     };
     seen.map_err(|err: UntarError| Fail::new(1, codes::UNSAFE_ARCHIVE, err.to_string()))
+}
+
+/// What looking the archive through came to. One let go of, as its request
+/// was cancelled or its time ran out, says that, and nothing of the archive.
+fn looked(api: &Api, deadline: &Deadline, seen: Result<Surveyed, Fail>) -> Result<Surveyed, Fail> {
+    if seen.is_err() {
+        api.go_on()?;
+        deadline.request()?;
+    }
+    seen
 }
 
 /// Unpacks an archive (`file`, else stdin) in the sandbox.
@@ -197,23 +212,24 @@ pub fn upload_tar(api: &Api, env: &Env, id: &str, asked: &Asked, file: Option<&P
 /// whether it may be there.
 #[allow(clippy::too_many_arguments)]
 fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool) -> Result<UploadTarAnswer, Fail> {
+    let (ticket, stop) = (api.ticket(), AtomicBool::new(false));
+    let goes_on = || !stop.load(Ordering::SeqCst) && !ticket.is_cancelled() && !deadline.left().is_zero();
     let (seen, hash, inline) = if archive.bytes <= INLINE_MOST {
         let mut data = Vec::new();
         archive.open()?.take(INLINE_MOST + 1).read_to_end(&mut data).map_err(unread)?;
         if data.len() as u64 != archive.bytes {
             return Err(Fail::new(1, codes::INTERNAL, "the archive changed as it was read"));
         }
-        let seen = look_through(&data[..], asked.gzip)?;
-        *put = true;
+        let seen = looked(api, deadline, look_through(&data[..], asked.gzip, &goes_on))?;
         (seen, sha256_hex(&data), Some(base64::engine::general_purpose::STANDARD.encode(&data)))
     } else {
-        let (stop, refused) = (AtomicBool::new(false), AtomicBool::new(false));
-        let look = Until(archive.open()?, &stop);
+        let refused = AtomicBool::new(false);
+        let look = archive.open()?;
         let (seen, sent) = std::thread::scope(|scope| {
             let looks = scope.spawn(|| {
-                let seen = look_through(look, asked.gzip);
+                let seen = look_through(look, asked.gzip, &goes_on);
                 // By what it holds, not as it was let go of.
-                refused.store(seen.is_err() && !stop.load(Ordering::SeqCst), Ordering::SeqCst);
+                refused.store(seen.is_err() && goes_on(), Ordering::SeqCst);
                 seen
             });
             let sent = put_archive(api, env, id, archive, deadline, staged, put, &|| !refused.load(Ordering::SeqCst));
@@ -223,16 +239,17 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
         });
         // What is wrong with the archive, before what became of sending it.
         match refused.load(Ordering::SeqCst) {
-            true => (seen?, String::new(), None),
+            true => (looked(api, deadline, seen)?, String::new(), None),
             false => {
                 let hash = sent?;
-                (seen?, hash, None)
+                (looked(api, deadline, seen)?, hash, None)
             }
         }
     };
     if asked.sha256.as_ref().is_some_and(|said| *said != hash) {
         return Err(Fail::invalid_input("the archive is not the one `--sha256` is of"));
     }
+    *put = true;
     let extract_ms = match unpack(api, env, id, asked, archive, deadline, staged, inline.as_deref(), false)? {
         Unpacked::In(ms) => ms,
         Unpacked::HasLinks => {
@@ -253,7 +270,7 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
 fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool, go_on: &dyn Fn() -> bool) -> Result<String, Fail> {
     let mut sends = 1;
     loop {
-        let url = address(api, env, id, deadline, staged)?;
+        let url = address(api, env, id, deadline, staged, go_on)?;
         *put = true;
         let file = archive.open()?;
         let why = match api.put_file(&url, FileSent { file, bytes: archive.bytes, stall: STALL, go_on }, deadline.left()) {
@@ -273,13 +290,17 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
     }
 }
 
-/// The signed address `staged` is put to.
-fn address(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str) -> Result<String, Fail> {
+/// The signed address `staged` is put to, asked for as long as `go_on` says.
+fn address(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool) -> Result<String, Fail> {
     let began = Instant::now();
     let ttl_s = (deadline.left().as_secs() + 60).clamp(60, 3600);
     let body = json!({ "path": staged, "ttlSeconds": ttl_s });
     let mut asks = 1;
     let said = loop {
+        if !go_on() {
+            // Its caller knows what is wrong with the archive.
+            return Err(Fail::new(1, codes::UNSAFE_ARCHIVE, "the archive was let go of"));
+        }
         let err = match api.call(Method::POST, &format!("/sandboxes/{}/files/upload-url", segment(id)), Some(&body), &[], deadline.request()?) {
             Ok(said) => break said,
             Err(err) => err,
@@ -413,6 +434,37 @@ mod tests {
         for (dest, compression, sha256) in [("w", None, None), ("~/w", None, None), ("/w/../x", None, None), ("/w", Some("xz"), None), ("/w", None, Some("abc"))] {
             assert_eq!(read(Some(dest), compression, sha256).unwrap_err(), "invalid_input", "{dest} {compression:?} {sha256:?}");
         }
+    }
+
+    #[test]
+    fn a_look_through_let_go_of_says_why_and_not_that_the_archive_is_unsafe() {
+        let client = crate::api::client("http://127.0.0.1:9", "key").unwrap();
+        let (soon, over) = (Deadline::within(Duration::from_secs(60), "upload-tar"), Deadline::within(Duration::ZERO, "upload-tar"));
+        // All padding, and so to be read to its end; gzipped, in one read.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        io::copy(&mut io::repeat(0).take(8 << 20), &mut gz).unwrap();
+        let gz = gz.finish().unwrap();
+        for gzip in [false, true] {
+            let ticket = pill_sandbox_sdk::Ticket::default();
+            let api = client.with_ticket(ticket.clone());
+            let asked = std::cell::Cell::new(0);
+            let go_on = || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 5 {
+                    ticket.cancel();
+                }
+                !ticket.is_cancelled()
+            };
+            let seen = match gzip {
+                true => look_through(&gz[..], true, &go_on),
+                false => look_through(io::repeat(0), false, &go_on),
+            };
+            assert_eq!((seen.is_err(), asked.get()), (true, 5), "it stops there, gzip: {gzip}");
+            assert_eq!(looked(&api, &soon, seen).unwrap_err().code, "cancelled");
+        }
+        let wrong = || look_through(&b"no archive"[..], false, &|| true);
+        assert_eq!(looked(&client, &over, wrong()).unwrap_err().code, "timeout");
+        assert_eq!(looked(&client, &soon, wrong()).unwrap_err().code, "unsafe_archive");
     }
 
     #[test]
