@@ -529,7 +529,8 @@ keeps the defaults.
   after a `:` and blanks, which FFmpeg drops
   (`metadata=print:k:v:same_str:1: ../x`), after a `|` or a `]`
   (`a.wav|/x`, `[f=wav]../x`), or after any blank in a word naming
-  `sendcmd`; a `..` before a blank (`v:0,name:.. v:1`), an HLS variant's name
+  `sendcmd`; that filter reading its commands from a file
+  (`sendcmd=f=c.txt`), where no check sees them; a `..` before a blank (`v:0,name:.. v:1`), an HLS variant's name
   that is empty or dots alone, or holds a `/`, a `:` or a `\` (`v:0,name:./x`,
   `v:0,name:`), and a folder of dots and `%v` alone (`.%v/s.ts`); the option
   `pattern_type` (the image reader's `glob` matches `..` with `.?`) and the

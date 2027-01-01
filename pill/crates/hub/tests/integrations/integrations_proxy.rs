@@ -1972,6 +1972,8 @@ async fn a_coder_path_a_drive_relative_path_or_a_bare_variable_is_never_sent_to_
         ("ffmpeg", "[f=wav]../x.wav"),
         ("ffmpeg", "signature=off:1: ../x.bin"),
         ("ffmpeg", "sendcmd=c=0 curves plot ../x.gp"),
+        ("ffmpeg", "sendcmd=f=c.txt,curves=none:0/0"),
+        ("ffmpeg", "movie=/filename=p.txt"),
         ("ffmpeg", "movie=.?/x.bmp:image2:-1:0:v:1:0:0:pattern_type\\\\=glob"),
         ("ffmpeg", ".%v/s%d.ts"),
         ("ffmpeg", "v:0,name:.. v:1,name:b"),

@@ -1059,6 +1059,7 @@ fn ffmpeg_alone_blocks_ffmpeg_paths_and_only_beside_coder_paths() {
         .collect();
     assert_eq!(on, strings(&["ffmpeg"]));
     assert!(std::fs::read_to_string(root.join("ffmpeg/AUDIT.md")).unwrap().contains("runtime.block_ffmpeg_paths"), "its audit says why");
+    assert!(std::fs::read_to_string(root.join("auto-editor/AUDIT.md")).unwrap().contains("runtime.block_ffmpeg_paths"), "its audit says why it is left off");
 }
 
 #[test]

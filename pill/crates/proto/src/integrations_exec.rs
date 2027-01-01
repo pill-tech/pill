@@ -9256,19 +9256,25 @@ pub fn blocked_unquoted_name<'a, 'w>(names: &'a [String], caller: &'w [String]) 
 }
 
 fn holds_unquoted(word: &[u8], name: &[u8]) -> bool {
-    (0..word.len()).filter(|&at| word[at] == name[0] && (at == 0 || !word[at - 1].is_ascii_alphabetic())).any(|at| {
+    after_unquoted(word, name).next().is_some()
+}
+
+/// What follows `name` each time `word` holds it as [`blocked_unquoted_name`]
+/// reads one.
+fn after_unquoted<'w>(word: &'w [u8], name: &'w [u8]) -> impl Iterator<Item = &'w [u8]> {
+    (0..word.len()).filter(move |&at| word[at] == name[0] && (at == 0 || !word[at - 1].is_ascii_alphabetic())).filter_map(move |at| {
         let mut matched = 0;
-        for byte in &word[at..] {
+        for (past, byte) in word[at..].iter().enumerate() {
             if *byte == name[matched] {
                 matched += 1;
                 if matched == name.len() {
-                    return true;
+                    return Some(&word[at + past + 1..]);
                 }
             } else if !(quoting(*byte) || matches!(byte, b'\t' | b'\r' | b'\n') || (*byte == b' ' && name[matched] == b'=')) {
-                return false;
+                return None;
             }
         }
-        false
+        None
     })
 }
 
@@ -9958,8 +9964,8 @@ pub struct EscapeOptions {
     pub block_coder_paths: bool,
     /// Read only beside `block_coder_paths`: a word is held to FFmpeg's own
     /// argument syntax as well ([`ffmpeg_path_escape`]: `same_str:1: ../x`,
-    /// `a.wav|/x`, `[f=wav]../x`, `pattern_type`, a `tee` output)
-    /// (`runtime.block_ffmpeg_paths`).
+    /// `a.wav|/x`, `[f=wav]../x`, `pattern_type`, `sendcmd=f=c.txt`, a `tee`
+    /// output) (`runtime.block_ffmpeg_paths`).
     pub block_ffmpeg_paths: bool,
     /// A drive-relative path (`C:x`, `C:`) is one, and so is a bare or
     /// chained `%NAME%` (`%USERPROFILE%`, `%HOMEDRIVE%%HOMEPATH%`): a
@@ -10743,6 +10749,8 @@ fn single_colon_scheme_escape(text: &str, opts: EscapeOptions) -> bool {
 ///   FFmpeg does not expand (`title=Approx: ~5 min`).
 /// - One after any blank, in a word naming the `sendcmd` or `asendcmd` filter,
 ///   whose commands set another filter's options (`0 curves plot ../x`).
+/// - Either filter reading its commands from a file, where no check sees them
+///   ([`a_command_filter_reads_a_file`]: `sendcmd=f=c.txt`).
 /// - A `..` ended by a blank, where a value or a path's component starts: an
 ///   HLS variant's name, in a list split at blanks (`v:0,name:.. v:1`).
 /// - An HLS variant's name that is empty or dots alone, or holds a `/`, a `:` or
@@ -10768,7 +10776,7 @@ fn ffmpeg_path_escape(text: &str, opts: EscapeOptions) -> bool {
         return false;
     }
     let bytes = text.as_bytes();
-    if [&b"pattern_type"[..], b"strftime", b"tee:"].iter().any(|name| holds_unquoted(bytes, name)) || names_the_tee_format(bytes) || a_variant_names_a_folder(bytes) || a_template_names_the_parent(bytes) {
+    if [&b"pattern_type"[..], b"strftime", b"tee:"].iter().any(|name| holds_unquoted(bytes, name)) || names_the_tee_format(bytes) || a_variant_names_a_folder(bytes) || a_template_names_the_parent(bytes) || a_command_filter_reads_a_file(bytes) {
         return true;
     }
     let commands = [&b"sendcmd"[..], b"asendcmd"].iter().any(|name| holds_unquoted(bytes, name));
@@ -10792,6 +10800,35 @@ fn ffmpeg_path_escape(text: &str, opts: EscapeOptions) -> bool {
         }
     }
     false
+}
+
+/// Whether a `sendcmd` or `asendcmd` filter in `bytes` may read its commands
+/// from a file: its first option has a name, and not `c` or `commands`
+/// (`sendcmd=f=c.txt`, `asendcmd=filename=c.txt`, `sendcmd=threads=1:f=c.txt`),
+/// quoting and blanks passed over as FFmpeg does. Only the first is read, since
+/// FFmpeg refuses a filter given commands and a file both, and one with no name
+/// is its commands (`sendcmd='0 drawtext reinit text=hi'`); so another filter's
+/// `f=` in the same word (`highpass=f=200`) is never taken for it. An instance
+/// name (`sendcmd@x=`) is refused outright: a quoted one may hold an `=`
+/// (`sendcmd@'a=c=b'=f=c.txt`), and nothing sends these filters a command. Each
+/// stretch after a name is read once, up to its `=`.
+fn a_command_filter_reads_a_file(bytes: &[u8]) -> bool {
+    let skipped = |byte: &u8| quoting(*byte) || byte.is_ascii_whitespace();
+    let past = |rest: &[u8]| rest.iter().take_while(|byte| skipped(byte)).count();
+    let in_a_name = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'/' | b'.');
+    [&b"sendcmd"[..], b"asendcmd"].iter().flat_map(|name| after_unquoted(bytes, name)).any(|rest| {
+        let rest = &rest[past(rest)..];
+        match rest.first() {
+            Some(b'@') => return true,
+            Some(b'=') => {}
+            _ => return false,
+        }
+        let option = &rest[1..];
+        let option = &option[past(option)..];
+        let (name, left) = option.split_at(option.iter().take_while(|byte| in_a_name(byte) || quoting(**byte)).count());
+        let name = || name.iter().filter(|byte| !quoting(**byte));
+        name().next().is_some() && left[past(left)..].first() == Some(&b'=') && !name().eq(b"c") && !name().eq(b"commands")
+    })
 }
 
 /// Whether an HLS variant in `bytes` (`-var_stream_map`'s `v:0,name:low v:1`)
@@ -16912,6 +16949,27 @@ mod tests {
             "asendcmd=c=0 arnndn model /abs/x.rnnn",
             "movie=.?/secret.bmp:image2:-1:0:v:1:0:0:pattern_type\\\\=glob",
             "-pattern_type",
+            // `itm_01MB7X4SD82VJHHA7KS2TQYDA9`: commands read from a file.
+            "sendcmd=f=c.txt,curves=none:0/0",
+            "sendcmd=filename=c.txt,curves=none:0/0",
+            "asendcmd=f=c.txt",
+            "asendcmd=filename=c.txt",
+            "[0:v]sendcmd=f=c.txt[v]",
+            "[0:v]null[a];[a]sendcmd=f=c.txt",
+            "highpass=f=200,asendcmd=f=c.txt",
+            "sendcmd=c='0 curves interp pchip',sendcmd=f=c.txt",
+            "sendcmd=threads=1:f=c.txt",
+            "sendcmd=enable=1:filename=c.txt",
+            "sendcmd='f'=c.txt",
+            "sendcmd=f\\=c.txt",
+            "sendcmd='f=c.txt'",
+            "send\\cmd = f = c.txt",
+            "'sendcmd'=f=c.txt",
+            "sendcmd=\tfi''lename\n=c.txt",
+            "sendcmd@x=f=c.txt",
+            "sendcmd@'a=c=b'=f=c.txt",
+            "'sendcmd@a=c=b'=f=c.txt",
+            "sendcmd@x=c='0 curves interp pchip'",
             // Quoting and blanks taken out first, at any depth.
             "a.wav|\t/abs/x.wav",
             "a.wav| .\\./x.wav",
@@ -17003,6 +17061,15 @@ mod tests {
             "drawtext=text='Chapter 1\\: the start':x=10",
             "drawtext=text='[Live] now':x=(w-text_w)/2",
             "sendcmd=c='0.0 drawtext reinit text=hi;1.0 atempo tempo 1.5'",
+            // Commands in the word, and another filter's own `f=`.
+            "sendcmd=c='0.0 drawtext reinit text=hi',highpass=f=200",
+            "highpass=f=200,asendcmd=c='1.0 atempo tempo 1.5',lowpass=f=3000",
+            "sendcmd=commands='0.0 drawtext reinit text=hi'",
+            "sendcmd=c\\ = '0.0 drawtext reinit text=hi'",
+            "sendcmd='0.0 drawtext reinit text=hi'",
+            "sendcmd=0.0-5.0 [enter] hue s 0",
+            "title=sendcmd",
+            "title=sendcmd: f=x",
             "metadata=print:file=meta.txt",
             "metadata=print:k:hello:same_str:1: out.txt",
             "title=AC / DC",
@@ -17060,6 +17127,37 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // A filter's option named with a `/` is read from a file on 9.1
+        // (`movie=/filename=p.txt`). Every `=`, `:` and quote before a host path
+        // is read already, so it is refused wherever coder paths are blocked.
+        for bad in [
+            "movie=/filename=p.txt",
+            "scale=2:2,movie=/filename=p.txt",
+            "[0:v]null[a];movie=/filename=p.txt[b]",
+            "metadata=mode=print:/file=p.txt",
+            "metadata=mode=print: /file=p.txt",
+            "sendcmd=/c=c.txt",
+            "sendcmd=/f=c.txt",
+            "sendcmd=\\f\\=c.txt",
+            "sendcmd@x=/c=c.txt",
+            "movie='/filename'=p.txt",
+            "movie=\\/filename=p.txt",
+            "movie= /filename=p.txt",
+            "movie=\t/filename=p.txt",
+            "movie=''/filename=p.txt",
+            "movie= '/filename=p.txt'",
+            "movie=\\ /filename=p.txt",
+            "metadata=mode=print:\\/file=p.txt",
+            "metadata=mode=print:''/file=p.txt",
+        ] {
+            for on in [false, true] {
+                let o = EscapeOptions { block_ffmpeg_paths: on, ..opts(false, true, false) };
+                if !escapes_with(bad, o) {
+                    wrong.push(format!("{bad:?}: {o:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // Maps as they are mostly written, `v:0` first: on a Windows host each is
         // a drive-relative path besides, whatever it names.
         let ffmpeg = EscapeOptions { block_ffmpeg_paths: true, ..opts(false, true, false) };
@@ -17075,8 +17173,8 @@ mod tests {
     #[test]
     fn a_long_word_of_split_dots_is_read_in_linear_time() {
         let coder = EscapeOptions { block_ffmpeg_paths: true, ..opts(false, true, false) };
-        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:", ": ", "| '", "] .", "=f", "=\\", "f= ", "t\\", "sendcmd ", "f=te", ".%v", "%v\\", "/.. ", ":..", "name:", ",name:.", " name:a", "name:\\", ",", "strf"] {
-            for (start, end) in [("", ""), ("sendcmd", "x"), ("v:0,name:", "x"), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
+        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:", ": ", "| '", "] .", "=f", "=\\", "f= ", "t\\", "sendcmd ", "f=te", ".%v", "%v\\", "/.. ", ":..", "name:", ",name:.", " name:a", "name:\\", ",", "strf", "sendcmd=", "sendcmd=f", "sendcmd'", "sendcmd=c=", "asendcmd=''"] {
+            for (start, end) in [("", ""), ("sendcmd", "x"), ("sendcmd=", "x"), ("sendcmd=c", "="), ("v:0,name:", "x"), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
                 let word = format!("{start}{}{end}", unit.repeat((ARGV_BYTES_MOST - start.len() - end.len()) / unit.len()));
                 let started = std::time::Instant::now();
                 let _ = (escapes_with(&word, coder), escapes_non_path_value(&word, coder));

@@ -2258,7 +2258,7 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
     for (id, argv) in [("ffmpeg", &["-i", "in.mp4", "out.mp4"][..]), ("imagemagick", &["in.png", "out.png"][..]), ("auto-editor", &["talk.mp4"][..]), ("hledger", &["bal"][..]), ("pandoc", &["notes.md"][..])] {
         let run = plan(id, argv);
         assert_eq!(run.block_ffmpeg_paths, id == "ffmpeg", "{id}");
-        for word in ["note: /x", "a.wav|/x", "[f=wav]../x.wav", "metadata=print:k:v:same_str:1: ../x.txt", "sendcmd=c=0 curves plot ../x.gp", "-pattern_type", "-strftime", "sgroup:s,v:0,name:./x", "tee"] {
+        for word in ["note: /x", "a.wav|/x", "[f=wav]../x.wav", "metadata=print:k:v:same_str:1: ../x.txt", "sendcmd=c=0 curves plot ../x.gp", "asendcmd=f=c.txt", "-pattern_type", "-strftime", "sgroup:s,v:0,name:./x", "tee"] {
             assert_eq!(check(&run, word).is_err(), id == "ffmpeg", "{id}: {word}");
         }
         for word in ["[0:v][1:v]overlay=10:10", "pan=stereo|c0=c0|c1=c1", "title=AC / DC", "title=Approx: ~5 min"] {

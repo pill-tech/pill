@@ -64,9 +64,20 @@ Auto-Editor's parser matches option names exactly (`isKnownOption` in `src/main.
 
 ## Coder paths from another machine (`runtime.block_coder_paths`)
 
-auto-editor opens its inputs through FFmpeg's own libraries built into its binary (libavformat), so an input names any of FFmpeg's protocols, not only a file: `concat:a.mp4|/etc/passwd`, `subfile,,start,0,end,100,:/etc/passwd`, `cache:/etc/passwd`, `crypto:/x`, `file:` and URLs. `blocked_arg_prefixes` refuses `http://` and `https://` at a word's start; the manifest now also sets `"block_coder_paths": true`, so a call from another machine or a sandbox is refused any single-colon protocol aimed at a host path, any `:` or quote before one, and any `scheme://` address anywhere in a word, on the hub before it is sent and on the node again.
+auto-editor opens its inputs through FFmpeg's own libraries built into its binary (libavformat). In the pinned `31.12.0` no name reaches another of FFmpeg's protocols (next section), so this is a second layer, held for a later version or build: `concat:a.mp4|/etc/passwd`, `subfile,,start,0,end,100,:/etc/passwd`, `cache:/etc/passwd`, `crypto:/x`, `file:` and URLs. `blocked_arg_prefixes` refuses `http://` and `https://` at a word's start; the manifest now also sets `"block_coder_paths": true`, so a call from another machine or a sandbox is refused any single-colon protocol aimed at a host path, any `:` or quote before one, and any `scheme://` address anywhere in a word, on the hub before it is sent and on the node again.
 
 Its own syntax still passes: `--edit audio:threshold=0.04`, `audio:0.03`, `(or audio:0.04 motion:0.06)`, `--margin 0.2s`, `0.2s,0.3sec` and timecodes (`00:00:05`). A run on the member's own machine is not held to it. The manifest declares no `triggers`.
+
+### FFmpeg's own syntax is left off (`runtime.block_ffmpeg_paths`, 2027-01-01)
+
+`block_coder_paths` alone does not read a `|` after `tee:`, so `-o 'tee:a.mp4|/x'` passes it. That names one file here, not two outputs, so the switch FFmpeg's own manifest sets beside it is left off:
+
+- Every input and output is opened as `file:` and its name (`fileUrl` in `src/av.nim`, called by `openFormatCtx`, `openWrite` and `src/wavutil.nim`), which is the one protocol FFmpeg then reads.
+- The build has no other: `--disable-protocols --enable-protocol=file`, and its list of muxers has no `tee`, `segment`, `hls` or `fifo`, its demuxers no `concat` or `hls` (`ae.nimble`). `pattern_type` is set to `none`, so a name is never a pattern.
+- No argument is a filtergraph. The few filters it builds in read and write no file (no `movie`, `metadata`, `sendcmd` or `subtitles`).
+- Run on the pinned Linux x86_64 binary: `-o` with `tee:a.wav|../out/b.wav`, the same with a full path, and `[f=wav]../out/b.wav` each ended in `Could not open output file` and made no file (`-o o.wav` beside them did), and `info` read `concat:x.wav|../secret.wav` and `tee:x.wav` as `Invalid`, with both sound files there.
+
+The switch would cost text: a `:` and a blank before a path, or a `|` before one, is refused under it. Look again when the pin moves: a build with more protocols, or a name passed to FFmpeg without `file:`, needs the switch.
 
 ## Telemetry, self-updates and listeners
 

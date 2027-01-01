@@ -1730,8 +1730,9 @@ pub struct IntegrationRuntime {
     /// to FFmpeg's own argument syntax too. It drops the blanks after a `:`
     /// (`metadata=print:k:v:same_str:1: ../x`), starts a file after a `|` or a
     /// `]` (`-f tee "a.wav|/x"`, `[f=wav]../x`), and opens what no word spells
-    /// (`pattern_type=glob`'s `.?/x`). Proxied runs alone, on the hub and the
-    /// node. Left out: `false`, so `note: /x` passes for every other program.
+    /// (`pattern_type=glob`'s `.?/x`, `sendcmd=f=c.txt`'s commands). Proxied
+    /// runs alone, on the hub and the node. Left out: `false`, so `note: /x`
+    /// passes for every other program.
     /// See [`pill_proto::integrations_exec::escapes_with`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_ffmpeg_paths: Option<bool>,

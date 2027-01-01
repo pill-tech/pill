@@ -45,7 +45,9 @@
 //!   filters' ninth unnamed option, which is `format_opts` with no name, and
 //!   `concatf:` opens every line of a list file with no `safe` check to block.
 //!   `allowed_extensions`, `allowed_segment_extensions` and `extension_picky`
-//!   widen which files a local playlist may open, by flag or by place.
+//!   widen which files a local playlist may open, by flag or by place, and
+//!   `enable_drefs` and `use_absolute_path` let a local MOV open the files it
+//!   names. `-fpre` reads any option at all from a file: blocked as a flag.
 //!
 //! Text a call pipes in reaches more readers than any argument rule can
 //! list (`mvg:-`, `msl:-`, `-script fd:0`, Tesseract's image list,
@@ -139,7 +141,7 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
     let ffmpeg = shipped("ffmpeg");
     assert_eq!(ffmpeg.runtime.blocked_arg_substrings, v(&["-/", "graph_file", ";base64,", "data:,", "data\\:"]));
     assert_eq!(ffmpeg.runtime.blocked_arg_prefixes, v(&["'data:", "\"data:"]));
-    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts", "safe=", "concatf:", "allowed_extensions", "allowed_segment_extensions", "extension_picky"]));
+    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts", "safe=", "concatf:", "allowed_extensions", "allowed_segment_extensions", "extension_picky", "enable_drefs", "use_absolute_path"]));
     holds(
         "ffmpeg",
         &[
@@ -207,6 +209,17 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:extension_picky\\\\=0", "out.ts"],
             &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:allowed\\_extensions\\\\=ALL", "out.ts"],
             &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:allowed_segment_ext'ensions'\\\\=ALL", "out.ts"],
+            // Any option at all from a file: `vf=metadata=print:file=../x` in
+            // one wrote above the run's folder on 9.1.
+            &["-i", "in.mp4", "-fpre", "p.ffpreset", "out.mp4"],
+            &["-i", "in.mp4", "-fpre:v", "p.ffpreset", "out.mp4"],
+            &["-i", "in.mp4", "-FPRE", "p.ffpreset", "out.mp4"],
+            // The files a local MOV names, by flag and by place.
+            &["-enable_drefs", "1", "-i", "ref.mov", "out.mp4"],
+            &["-enable_drefs:v", "1", "-i", "ref.mov", "out.mp4"],
+            &["-use_absolute_path", "1", "-i", "ref.mov", "out.mp4"],
+            &["-f", "lavfi", "-i", "movie=ref.mov:mov:-1:0:v:1:0:0:enable_drefs\\=1", "out.mp4"],
+            &["-f", "lavfi", "-i", "movie=ref.mov:mov:-1:0:v:1:0:0:enable\\_drefs\\=1\\:use_abs'olute'_path\\=1", "out.mp4"],
             // The older `data\:` rule's cost: any case, plain text too.
             &["-i", "in.mp4", "-vf", "drawtext=text='Data\\: 5':x=10", "out.mp4"],
         ],
@@ -229,7 +242,10 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-f", "image2", "-pattern_type", "glob", "-i", "*.jpg", "out.mp4"],
             &["-i", "in.mp4", "-map", "0", "-f", "tee", "a.mp4|[f=mpegts]b.ts"],
             &["-i", "in.mp4", "-f", "segment", "-strftime", "1", "cam_%H-%M-%S.mp4"],
+            &["-i", "in.mp4", "-af", "asendcmd=f=cmds.txt,atempo=1", "out.mp4"],
             &["-i", "list.m3u8", "-c", "copy", "out.mp4"],
+            // libx264's own preset, and the member's own saved ones.
+            &["-i", "in.mp4", "-c:v", "libx264", "-preset", "slow", "-vpre", "mine", "out.mp4"],
             &["-f", "lavfi", "-i", "movie=in.mp4:format_name=mp4:stream_index=0", "-c:d", "copy", "-map", "0:d?", "out.mp4"],
         ],
     );

@@ -36,7 +36,7 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("opa", &[("version", "--check"), ("version", "-c"), ("bench", "--e2e")]),
     ("wp-cli", &[("", "--exec"), ("", "--require"), ("", "--ssh-args")]),
     ("openbao", &[("", "-address"), ("", "--address"), ("", "-agent-address"), ("", "--agent-address"), ("", "-tls-skip-verify"), ("", "--tls-skip-verify"), ("", "-autocomplete-install"), ("", "--autocomplete-install"), ("", "-autocomplete-uninstall"), ("", "--autocomplete-uninstall"), ("", "-header"), ("", "--header")]),
-    ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen"), ("", "-filter_script"), ("", "-filter_complex_script"), ("", "-safe"), ("", "-graph_file"), ("", "-allowed_extensions"), ("", "-allowed_segment_extensions"), ("", "-extension_picky")]),
+    ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen"), ("", "-filter_script"), ("", "-filter_complex_script"), ("", "-safe"), ("", "-graph_file"), ("", "-allowed_extensions"), ("", "-allowed_segment_extensions"), ("", "-extension_picky"), ("", "-fpre"), ("", "-enable_drefs"), ("", "-use_absolute_path")]),
     // Group C
     ("aws", &[("", "--profile"), ("", "--p"), ("", "--pr"), ("", "--pro"), ("", "--prof"), ("", "--profi"), ("", "--profil"), ("", "--no-verify-ssl"), ("", "--no-v"), ("", "--no-ve"), ("", "--no-ver"), ("", "--no-veri"), ("", "--no-verif"), ("", "--no-verify"), ("", "--no-verify-"), ("", "--no-verify-s"), ("", "--no-verify-ss"), ("", "--endpoint-url"), ("", "--e"), ("", "--en"), ("", "--end"), ("", "--endp"), ("", "--endpo"), ("", "--endpoi"), ("", "--endpoin"), ("", "--endpoint"), ("", "--endpoint-"), ("", "--endpoint-u"), ("", "--endpoint-ur"), ("", "--debug"), ("", "--debu"), ("", "--deb"), ("", "--de"), ("", "--d"), ("", "--ca-bundle"), ("", "--ca-bundl"), ("", "--ca-bund"), ("", "--ca-bun"), ("", "--ca-bu"), ("", "--ca-b"), ("", "--ca-"), ("", "--ca"), ("agent-registry list-skills", "--authorizer"), ("agent-registry list-skills", "--authorize"), ("agent-registry list-skills", "--authoriz"), ("agent-registry list-skills", "--authori"), ("agent-registry list-skills", "--author"), ("agent-registry list-skills", "--autho"), ("agent-registry list-skills", "--auth"), ("agent-registry list-skills", "--aut"), ("agent-registry list-skills", "--au"), ("agent-registry list-skills", "--a")]),
     ("cloudflare", &[("", "--temporary-account"), ("", "--temporaryAccount")]),
@@ -131,7 +131,7 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
     ("opa", &[&["version"], &["eval", "-d", "policy.rego", "data.x"], &["bench", "data.x"], &["check", "-c", "policy.rego"]]),
     ("wp-cli", &[&["post", "list", "--format=json"], &["plugin", "list"]]),
     ("openbao", &[&["token", "lookup", "-format=json"], &["kv", "get", "-mount=secret", "app"]]),
-    ("ffmpeg", &[&["-i", "in.mp4", "-c:v", "libx264", "out.mp4"], &["-i", "in.wav", "-listen_timeout", "5", "out.mp3"]]),
+    ("ffmpeg", &[&["-i", "in.mp4", "-c:v", "libx264", "-preset", "slow", "out.mp4"], &["-i", "in.wav", "-listen_timeout", "5", "out.mp3"]]),
     ("aws", &[&["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"], &["s3", "ls", "--region", "us-east-1"]]),
     ("cloudflare", &[&["auth", "whoami", "--json"], &["user", "tokens", "verify"], &["zones", "list"], &["zones", "list", "--name", "example.com"]]),
     ("diff-pdf", &[&["--output-diff=diff.pdf", "a.pdf", "b.pdf"], &["-v", "a.pdf", "b.pdf"]]),
@@ -187,7 +187,7 @@ const REFUSED: &[(&str, &[&[&str]])] = &[
     ("bruno", &[&["run", "--no-sandbox"], &["run", "requests/", "--NO-SANDBOX"]]),
     ("agent-browser", &[&["install", "-d"], &["install", "chromium", "-d"], &["--profile", "Default", "open", "https://example.com"], &["open", "https://example.com", "--auto-connect"], &["--cdp", "9222", "snapshot"], &["--args", "--user-data-dir=/x", "open", "https://example.com"]]),
     ("cloudflare", &[&["--temporaryAccount", "zones", "list"], &["zones", "list", "--temporary-account"], &["zones", "list", "--temporary-account:file", "t"], &["zones", "list", "--temporaryAccount:file=t"], &["zones", "list", "--name:file", "zone.txt"], &["dns", "records", "list", "--zone:file=zone.txt"], &["kv", "keys", "list", "--local"], &["kv", "keys", "list", "--local:file=t"]]),
-    ("ffmpeg", &[&["-rtmp_listen", "1", "-i", "rtmp://0.0.0.0/live", "out.mp4"]]),
+    ("ffmpeg", &[&["-rtmp_listen", "1", "-i", "rtmp://0.0.0.0/live", "out.mp4"], &["-i", "in.mp4", "-fpre", "p.ffpreset", "out.mp4"], &["-enable_drefs", "1", "-i", "ref.mov", "out.mp4"]]),
     ("netlify", &[&["--auth", "nfp_x", "status"], &["status", "--http-proxy", "http://127.0.0.1:1"], &["deploy", "--http-proxy-certificate-filename", "ca.pem"]]),
     ("excalidraw", &[&["export", "scene.excalidraw", "--browser-path", "/bin/sh"]]),
     // hledger (cmdargs) takes any unambiguous long-flag prefix: each spelling a mode accepts is its own row.
