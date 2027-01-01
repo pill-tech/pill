@@ -8084,6 +8084,9 @@ const DRAINER = "thr_01MB26WQSJK6CM2BDE5REWM2V4";
 const HOUR = 3_600_000;
 const NOW = 1_800_000_000_000;
 
+/** What the hub says to a rotation with a note sent by its local key while a device is paired, from its own source. */
+const DEVICE_ONLY = readFileSync(new URL("../../crates/record/src/reduce/direct.rs", import.meta.url), "utf8").match(/pub const DEVICE_ONLY: &str = "([^"]+)";/)?.[1];
+
 /** A board with one thread row, as the record writes it: its rotation state flattened into the row. */
 function sessionBoard(row, { rotate = () => ({ ok: true }) } = {}) {
   const calls = [];
@@ -8095,13 +8098,13 @@ function sessionBoard(row, { rotate = () => ({ ok: true }) } = {}) {
     },
     rotateThread: (id, o) => {
       calls.push(["rotateThread", id, o]);
-      return rotate();
+      return rotate(o);
     },
     rotations: () => calls.filter((c) => c[0] === "rotateThread"),
   };
 }
 const threadRow = (used, hours, extra = {}) => ({ id: DRAINER, context: { used, limit: 1_048_576 }, session_started_at: NOW - hours * HOUR, running_since: NOW - 60_000, ...extra });
-const check = (board, extra = {}) => checkDrainerSession({ board, threadId: DRAINER, lane: "A", head: "a".repeat(40), mergedCount: 3, rotateOver: 120_000, rotateAfterHours: 12, autoRotate: true, dryRun: false, now: NOW, ...extra });
+const check = (board, extra = {}) => checkDrainerSession({ board, threadId: DRAINER, lane: "A", batch: { status: "merged", head: "a".repeat(40), merged: [1, 2, 3] }, rotateOver: 120_000, rotateAfterHours: 12, autoRotate: true, dryRun: false, now: NOW, ...extra });
 const summaryOf = (session) => humanSummary({ lane: "A", status: "merged", merged: [], ejected: [], skipped: [], session });
 
 test("session rotation parseArgs: defaults, flags, environment, validation; never automatic in a dry run", (t) => {
@@ -8210,8 +8213,100 @@ test("session rotation: a hub that cannot be read, or refuses, is said and never
   assert.match(summaryOf(check(sessionBoard(threadRow(150_000, 1)))), /\n {2}session thr_\w+: rotation asked for, its next turn starts fresh \(context_used 150000 >= 120000\)$/);
 });
 
-/** A `pill-hub` with one ready root and one thread row; every call is logged. */
-function trainHub(t, { root, row, refuse = false }) {
+/** The handoff a due rotation leaves for a batch that ended as `batch`. */
+function handoffFor(batch) {
+  const board = sessionBoard(threadRow(150_000, 1));
+  assert.equal(check(board, { batch }).rotated, true);
+  const { handoff } = board.rotations()[0][2];
+  assert.ok(handoff.length < 2000, "the hub cuts a longer one");
+  return handoff;
+}
+
+test("session rotation handoff: says how the batch ended, and why a stopped one did", () => {
+  const base = "b".repeat(40);
+  assert.match(handoffFor({ status: "merged", base, head: "a".repeat(40), merged: [1] }), /: the last batch merged 1; main head a{40}\. .* Next: go on draining lane A of waves\/merges\.$/);
+  const stops = {
+    "base-red": ["rust: clippy", /Next: get main green at that check, then go on draining lane A/],
+    "infra-error": ["rust: nextest", /Next: find what killed that check \(no branch is blamed\), then go on/],
+    "ai-attribution": ["AI attribution", /Next: clear the AI attribution the runner's log names, then go on/],
+    "main-busy": ["main moved under the batch 3 times", /Next: go on draining/],
+  };
+  for (const [status, [step, next]] of Object.entries(stops)) {
+    const said = handoffFor({ status, base, merged: [], abort: { status, step, tail: "x".repeat(9000), log: null } });
+    assert.ok(said.includes(`the last batch ended ${status} at ${step} (merged 0); main head ${base}.`), said);
+    assert.match(said, next);
+  }
+  assert.ok(handoffFor({ status: "infra-error", base, merged: [], abort: { step: `a\n${"z".repeat(5000)}` } }).includes("at a zzz"), "a long step is cut and on one line");
+});
+
+test("session rotation handoff: a batch that read no main head says its status alone", () => {
+  for (const batch of [{ status: "idle", merged: [] }, { status: "lock-busy", merged: [], lockHolder: "thr_0THER" }, { status: "ai-attribution", merged: [], abort: { step: "AI attribution" } }]) {
+    const said = handoffFor(batch);
+    assert.doesNotMatch(said, /main head|not read|null|undefined/);
+    assert.ok(said.includes(`ended ${batch.status}`), said);
+  }
+  assert.match(handoffFor({ status: "idle", merged: [] }), /the last batch ended idle \(merged 0\)\. /);
+  assert.match(handoffFor({ status: "lock-busy", merged: [], lockHolder: "thr_0THER" }), /ended lock-busy, lane lock held by thr_0THER \(merged 0\)\. /);
+});
+
+test("session rotation handoff: a lock whose release failed is named, a sibling lane's may be held", (t) => {
+  const clean = handoffFor({ status: "merged", merged: [1] });
+  assert.match(clean, /This run holds no board lock\. A sibling lane's runner on this thread may hold its own\./);
+
+  const fx = fixture(t);
+  const ready = (branch, file) => post(101, branch, fx.branch(branch, { [file]: "x\n" }));
+  const failing = (root, seqs) => {
+    const board = new MockBoard([root]);
+    const label = board.label.bind(board);
+    board.label = (seq, o) => (seqs.includes(seq) && o.set?.lock === "free" ? { ok: false, error: "hub\nwent away" } : label(seq, o));
+    const d = deps(fx, board);
+    return { s: runBatch(opts(fx), d), lines: d.lines };
+  };
+  const one = failing(ready("fix/one", "one.txt"), [LOCKS.A]);
+  assert.equal(one.s.status, "merged", one.lines.join("\n"));
+  assert.deepEqual(one.s.unreleasedLocks, [{ lock: "lane A lock", seq: LOCKS.A, error: "hub\nwent away" }]);
+  assert.ok(one.lines.includes("lane A lock: could not release: hub\nwent away"));
+  const said = handoffFor(one.s);
+  assert.ok(said.includes(`This run may still hold the lane A lock #${LOCKS.A} (release failed: hub went away).`), said);
+  assert.doesNotMatch(said, /holds no board lock/);
+  assert.ok(humanSummary(one.s).includes(`\n  lane A lock #${LOCKS.A} may still be held, its release failed: hub went away`));
+
+  const both = failing(ready("fix/two", "two.txt"), [LOCKS.A, LOCKS["main-push"]]);
+  assert.deepEqual(both.s.unreleasedLocks.map((l) => l.lock), ["main-push lock", "lane A lock"]);
+  assert.match(handoffFor(both.s), /the main-push lock #\d+ \(release failed: hub went away\) and the lane A lock #\d+ /);
+
+  const none = failing(ready("fix/three", "three.txt"), []);
+  assert.equal(none.s.status, "merged");
+  assert.equal("unreleasedLocks" in none.s, false);
+});
+
+test("session rotation: a handoff the hub's local key may not leave is dropped, and the rotation asked for again", () => {
+  assert.match(DEVICE_ONLY || "", /local key/, "the hub's own words name the local key");
+  const error = `not_allowed: ${DEVICE_ONLY}`;
+  const lines = [];
+  const board = sessionBoard(threadRow(150_000, 1), { rotate: (o) => (o.handoff ? { ok: false, error } : { ok: true }) });
+  const s = check(board, { log: (l) => lines.push(l) });
+  assert.deepEqual([s.rotated, s.handoff_refused, s.error], [true, error, undefined]);
+  assert.equal(board.rotations().length, 2);
+  assert.ok(board.rotations()[0][2].handoff);
+  assert.deepEqual(board.rotations()[1], ["rotateThread", DRAINER, { includeRecent: true }]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /local key may not leave a handoff; rotating without one$/);
+  assert.match(summaryOf(s), /: rotation asked for without a handoff \(the hub's local key may not leave one\), its next turn starts fresh \(context_used/);
+
+  // Refused again: said once more, and not tried a third time.
+  const never = sessionBoard(threadRow(150_000, 1), { rotate: (o) => ({ ok: false, error: o.handoff ? error : "not_allowed: archived" }) });
+  const n = check(never);
+  assert.deepEqual([n.rotated, n.handoff_refused, n.error, never.rotations().length], [false, error, "not_allowed: archived", 2]);
+
+  // Any other refusal is not the note's: one call, no fallback.
+  const other = sessionBoard(threadRow(150_000, 1), { rotate: () => ({ ok: false, error: "not_allowed: no" }) });
+  const o = check(other);
+  assert.deepEqual([o.rotated, "handoff_refused" in o, other.rotations().length], [false, false, 1]);
+});
+
+/** A `pill-hub` with one ready root (or none) and one thread row; every call is logged. `localKey`: it refuses a rotation's note. */
+function trainHub(t, { root = null, row, refuse = false, localKey = false }) {
   const dir = mkdtempSync(join(tmpdir(), "pill-merge-train-hub-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const logFile = join(dir, "calls.jsonl");
@@ -8223,9 +8318,10 @@ const args = process.argv.slice(2);
 require("node:fs").appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
 const root = ${JSON.stringify(root)};
 const out = (v) => console.log(JSON.stringify(v));
-if (args[0] === "board" && args[1] === "read") out({ ok: true, result: { threads: args[2] === String(root.seq) || args.includes("status=ready") ? [{ root }] : [], more: false } });
+if (args[0] === "board" && args[1] === "read") out({ ok: true, result: { threads: root && (args[2] === String(root.seq) || args.includes("status=ready")) ? [{ root }] : [], more: false } });
 else if (args[0] === "read" && args[1] === "record.rows") out({ ok: true, result: { rows: [${JSON.stringify(row)}] } });
 else if (args[1] === "thread.rotate" && ${refuse}) out({ ok: false, error: { code: "not_allowed", reason: "no" } });
+else if (args[1] === "thread.rotate" && ${localKey} && JSON.parse(args[2]).handoff) out({ ok: false, error: { code: "not_allowed", reason: ${JSON.stringify(DEVICE_ONLY)} } });
 else out({ ok: true, result: {} });
 `,
   );
@@ -8259,6 +8355,21 @@ test("session rotation, the whole runner: asked once after the last lock is give
     assert.ok(args.handoff.includes(s.head) && args.handoff.includes("merged 1"), args.handoff);
     assert.deepEqual(JSON.parse(calls.find((a) => a[1] === "record.rows")[2]), { collection: "threads", id: DRAINER, view: "full" });
   }
+});
+
+test("session rotation, the whole runner: an idle batch on the hub's own host says so, and rotates without the refused handoff", (t) => {
+  const fx = fixture(t);
+  const row = { id: DRAINER, context: { used: 150_777, limit: 1_048_576 }, session_started_at: Date.now() - HOUR };
+  const hub = trainHub(t, { row, localKey: true });
+  const env = { ...process.env, PILL_THREAD: DRAINER, PILL_HUB_BIN: hub.bin, HOME: fx.root };
+  for (const k of ["PILL_THREAD_TOKEN", "PILL_PROJECT"]) delete env[k];
+  const r = spawnSync(process.execPath, [SCRIPT, "--lane", "A", "--once", "--no-verify", "--json"], { cwd: fx.runner, encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  const s = JSON.parse(r.stdout);
+  assert.deepEqual([s.status, s.session.rotated, s.session.handoff_refused, s.session.error], ["idle", true, `not_allowed: ${DEVICE_ONLY}`, undefined], r.stderr);
+  const asked = hub.calls().filter((a) => a[1] === "thread.rotate").map((a) => JSON.parse(a[2]));
+  assert.match(asked[0].handoff, /the last batch ended idle \(merged 0\)\. This run holds no board lock\./);
+  assert.deepEqual(asked.slice(1), [{ thread: DRAINER, include_recent: true }]);
 });
 
 test("session rotation over mcp: the thread's own thread_rotate tool, with the same arguments", () => {

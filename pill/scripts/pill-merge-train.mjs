@@ -119,11 +119,15 @@
 //   9. Label each merged root `status=merged, main_commit=<its merge commit>`,
 //      reply, close its item, tell the wiki which paths changed, and free the
 //      lane lock with `head=<sha>`.
-//  10. With every lock given back, look at the session of the thread that
-//      runs the train (checkDrainerSession): at --rotate-over tokens of
-//      context (default 120000) or --rotate-after-hours (default 12; 0 turns
-//      either off) its session is rotated in place with `thread.rotate`, so
-//      its next turn starts fresh. Never `thread.send` or `thread.steer`: a
+//  10. With this run's own locks let go (a release that failed is logged and
+//      kept in `summary.unreleasedLocks`; a sibling lane's runner on the same
+//      thread, such as C beside C-leaf, may hold its own), look at the session
+//      of the thread that runs the train (checkDrainerSession): at
+//      --rotate-over tokens of context (default 120000) or
+//      --rotate-after-hours (default 12; 0 turns either off) its session is
+//      rotated in place with `thread.rotate`, so its next turn starts fresh,
+//      told how this batch ended (no handoff where the hub's local key may
+//      not leave one). Never `thread.send` or `thread.steer`: a
 //      message could cap what the thread may push, a rotation changes nothing
 //      but its session. Best effort, never a batch's failure; a dry run or
 //      --no-auto-rotate only says it is due.
@@ -4925,6 +4929,16 @@ export function runBatch(opts, deps) {
   const mineIf = { status: "merging", batch_holder: opts.holder, batch_run: runId };
   const CLAIM_LABELS = ["batch_holder", "batch_run", "claimed_at"];
   const summary = { status: "idle", lane, dryRun: !!opts.dryRun, holder: opts.holder, run: runId, merged: [], ejected: [], deferred: [], skipped: [], recovered: [], notes: [] };
+  // Lets go of one of this run's locks. Never a batch's failure: one that could not be released is logged, and kept
+  // in `summary.unreleasedLocks` until a later release of the same lock goes through.
+  const letGo = (lock, seq, head) => {
+    const rel = releaseLock(board, seq, opts.holder, head, runId);
+    if (!rel.ok) log(`${lock}: could not release: ${rel.error}`);
+    const left = (summary.unreleasedLocks || []).filter((l) => l.seq !== seq);
+    if (!rel.ok) left.push({ lock, seq, error: rel.error });
+    if (left.length > 0) summary.unreleasedLocks = left;
+    else delete summary.unreleasedLocks;
+  };
   // Lanes C and C-leaf: the batch sized by what it touches (unless --max-batch said), C-leaf adopting leaf-only lane C roots.
   const dynamic = DYNAMIC_LANES.includes(lane) && !opts.maxBatchExplicit && opts.dynamicBatch !== false;
   const adopt = lane === "C-leaf" && opts.adoptLeafFromC !== false;
@@ -5364,8 +5378,7 @@ export function runBatch(opts, deps) {
             log(`push refused (${res.error.split("\n").pop()}); trying again`);
           }
         } finally {
-          const rel = releaseLock(board, LOCKS["main-push"], opts.holder, head, runId);
-          if (!rel.ok) log(`main-push lock: could not release: ${rel.error}`);
+          letGo("main-push lock", LOCKS["main-push"], head);
         }
         if (!again || live.length === 0) break;
         if (cycle + 1 >= (opts.maxReverify ?? 3)) throw new BatchAbort("main-busy", { step: `main moved under the batch ${cycle + 1} times while it was re-verified` });
@@ -5426,8 +5439,7 @@ export function runBatch(opts, deps) {
         const res = board.label(cand.seq, { if: mineIf, set: { status: "ready", ...b.set }, unset: [...CLAIM_LABELS, ...b.unset] });
         if (!res.ok) log(`#${cand.seq}: could not put back to ready: ${res.error}`);
       }
-      const rel = releaseLock(board, laneLock, opts.holder, head, runId);
-      if (!rel.ok) log(`lane ${lane} lock: could not release: ${rel.error}`);
+      letGo(`lane ${lane} lock`, laneLock, head);
     }
     for (const seq of new Set([...resolved.keys(), ...batch.map((c) => c.seq), ...extraRefs])) git.try(["update-ref", "-d", candidateRef(lane, seq)]);
     if (!deps.worktree) worktree.dispose();
@@ -5604,16 +5616,54 @@ export function drainerThread(holder, env = process.env) {
   return [env.PILL_THREAD, holder].find((id) => THREAD_ID.test(id || "")) || null;
 }
 
+/** What a stop leaves to do before the lane can merge again; any other status just goes on. */
+const STOP_FIX = {
+  "base-red": "get main green at that check",
+  "infra-error": "find what killed that check (no branch is blamed)",
+  "ai-attribution": "clear the AI attribution the runner's log names",
+};
+
+/**
+ * The note the drainer's next session starts with: how the last batch ended
+ * and why, main's head when the batch read one, which of this run's locks may
+ * still be held, and what to do next. Hub and board text in it is cut short:
+ * the hub keeps at most 2000 characters.
+ */
+export function drainerHandoff({ lane, status = null, abort = null, lockHolder = null, unreleasedLocks = [], head = null, mergedCount = 0, reason }) {
+  const short = (text) => String(text).replace(/\s+/g, " ").trim().slice(0, 200);
+  const why = abort?.step ? ` at ${short(abort.step)}` : lockHolder ? `, lane lock held by ${short(lockHolder)}` : "";
+  const ended = !status || status === "merged" ? `merged ${mergedCount}` : `ended ${status}${why} (merged ${mergedCount})`;
+  const locks = unreleasedLocks.length > 0 ? `This run may still hold ${unreleasedLocks.map((l) => `the ${l.lock} #${l.seq} (release failed: ${short(l.error)})`).join(" and ")}.` : "This run holds no board lock.";
+  const fix = Object.hasOwn(STOP_FIX, status || "") ? `${STOP_FIX[status]}, then ` : "";
+  return [
+    `pill-merge-train, lane ${lane}: the last batch ${ended}${head ? `; main head ${head}` : ""}.`,
+    `${locks} A sibling lane's runner on this thread may hold its own.`,
+    `Session rotated between batches (${reason}).`,
+    `Next: ${fix}go on draining lane ${lane} of waves/merges.`,
+  ].join(" ");
+}
+
+/**
+ * Whether the hub refused a rotation for the note it carried: sent with the
+ * hub's local key while a device is paired (`note_held`, DEVICE_ONLY in
+ * crates/record/src/reduce/direct.rs). The same rotation with no note is taken.
+ */
+const refusedForLocalKey = (res) => res?.ok === false && /\blocal key\b/i.test(String(res.error || ""));
+
 /**
  * Whether the session of the thread running the train is due a rotation, and
  * (`autoRotate`, no dry run, none pending) asks for it: `context.used` at
  * `rotateOver` tokens, or the session `rotateAfterHours` old; 0 turns either
- * off. Called between batches, with no lock held. Returns what
- * `summary.session` says, or null when there is nothing to look at (no thread
- * id, both marks off, a board that reads no threads). Never throws: a hub
- * that cannot be read or refuses is `error`.
+ * off. Called between batches, once this run has let go of its own locks
+ * (`batch.unreleasedLocks` are those whose release failed; a sibling lane's
+ * runner on the same thread may hold its own). `batch` is the batch's summary,
+ * told in the handoff. Where the hub's local key may not leave a handoff, the
+ * rotation is asked for again without one, and `handoff_refused` is the hub's
+ * reason. Returns what `summary.session` says, or null when there is nothing
+ * to look at (no thread id, both marks off, a board that reads no threads).
+ * Never throws: a hub that cannot be read or refuses is `error`.
  */
-export function checkDrainerSession({ board, threadId, lane, head = null, mergedCount = 0, rotateOver = DEFAULT_ROTATE_OVER, rotateAfterHours = DEFAULT_ROTATE_AFTER_HOURS, autoRotate = false, dryRun = false, now = Date.now(), log = () => {} }) {
+export function checkDrainerSession({ board, threadId, lane, batch = {}, rotateOver = DEFAULT_ROTATE_OVER, rotateAfterHours = DEFAULT_ROTATE_AFTER_HOURS, autoRotate = false, dryRun = false, now = Date.now(), log = () => {} }) {
   if (!THREAD_ID.test(threadId || "") || !(rotateOver > 0 || rotateAfterHours > 0) || typeof board?.readThread !== "function") return null;
   const session = { thread: threadId, context_used: null, session_age_hours: null, rotate_recommended: false, already_pending: false, rotated: false, reason: null };
   try {
@@ -5630,8 +5680,14 @@ export function checkDrainerSession({ board, threadId, lane, head = null, merged
     if (!session.rotate_recommended) return session;
     session.reason = [overTokens && `context_used ${session.context_used} >= ${rotateOver}`, overAge && `session_age_hours ${session.session_age_hours} >= ${rotateAfterHours}`].filter(Boolean).join(", ");
     if (session.already_pending || !autoRotate || dryRun) return session;
-    const handoff = `pill-merge-train, lane ${lane}: the last batch merged ${mergedCount}; main head ${head || "not read"}. Session rotated between batches (${session.reason}). Next: go on draining lane ${lane} of waves/merges.`;
-    const res = board.rotateThread(threadId, { includeRecent: true, handoff });
+    const { status, abort, lockHolder, unreleasedLocks, merged } = batch;
+    const handoff = drainerHandoff({ lane, status, abort, lockHolder, unreleasedLocks, head: batch.head || batch.base, mergedCount: merged?.length, reason: session.reason });
+    let res = board.rotateThread(threadId, { includeRecent: true, handoff });
+    if (refusedForLocalKey(res)) {
+      session.handoff_refused = res.error;
+      log(`session of ${threadId}: the hub's local key may not leave a handoff; rotating without one`);
+      res = board.rotateThread(threadId, { includeRecent: true });
+    }
     session.rotated = res?.ok === true;
     if (!session.rotated) session.error = res?.error || "thread.rotate gave no answer";
   } catch (err) {
@@ -5718,13 +5774,13 @@ function main(argv) {
       backoff(`error:${err.message}`);
       continue;
     }
-    // Every lock is given back by now: the thread's own session may be rotated.
+    // This run is done with its own locks (one it could not release is in summary.unreleasedLocks; a sibling
+    // lane's runner may hold its own), and a rotation stops nothing running: the thread's session may be rotated.
     const session = checkDrainerSession({
       board,
       threadId: drainerThread(opts.holder),
       lane: opts.lane,
-      head: summary.head || summary.base,
-      mergedCount: summary.merged.length,
+      batch: summary,
       rotateOver: opts.rotateOver,
       rotateAfterHours: opts.rotateAfterHours,
       autoRotate: opts.autoRotate,
@@ -5788,9 +5844,10 @@ export function humanSummary(s) {
   }
   if (s.plan) lines.push(`  verification plan: ${s.plan.length ? s.plan.join("; ") : "(nothing to check)"}`);
   if (s.lockHolder) lines.push(`  lane lock held by ${s.lockHolder}`);
+  for (const l of s.unreleasedLocks || []) lines.push(`  ${l.lock} #${l.seq} may still be held, its release failed: ${String(l.error).replace(/\s+/g, " ")}`);
   if (s.session?.rotate_recommended || s.session?.rotated) {
-    const { thread, rotated, already_pending: pending, reason, error } = s.session;
-    const said = rotated ? "rotation asked for, its next turn starts fresh" : pending ? "rotation already pending" : "rotation recommended";
+    const { thread, rotated, already_pending: pending, reason, error, handoff_refused: bare } = s.session;
+    const said = rotated ? `rotation asked for${bare ? " without a handoff (the hub's local key may not leave one)" : ""}, its next turn starts fresh` : pending ? "rotation already pending" : "rotation recommended";
     lines.push(`  session ${thread}: ${said} (${reason})${error ? `; not rotated: ${String(error).replace(/\s+/g, " ")}` : ""}`);
   }
   return lines.join("\n");
