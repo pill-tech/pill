@@ -101,7 +101,8 @@ const press = async (app, name) => {
 };
 const view = (id) => `document.querySelector(${J(`.main.akv[data-ask="${id}"]`)})`;
 const SHOWN = `([...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0)?.dataset.ask ?? null)`;
-const row = (id) => `document.querySelector(${J(`.main .akrl > li[data-ask-id="${id}"]`)})`;
+/** An ask's row in the Inbox: the desktop's list and the tablet's, or the phone's own (`MobileInbox`). */
+const row = (id) => `document.querySelector(${J(`.main :is(.akrl, .mbi-l) > li[data-ask-id="${id}"]`)})`;
 const ASKS = `[...document.querySelectorAll('[role=alertdialog]')].find((d) => d.getClientRects().length && !d.closest('[data-closed]'))`;
 const choice = (words) => `[...(${ASKS}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${J(words)})`;
 const title = (id) => `${view(id)}.querySelector('.nip :is(textarea.od-title, input[id$="-sub"])')`;
