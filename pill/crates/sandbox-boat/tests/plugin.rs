@@ -88,6 +88,8 @@ struct State {
     /// leaves the sandbox in: `202` taken, `409` `sandbox_stopping`, `0` no
     /// answer (the connection is closed), [`RESUME_HELD`] `409 sandbox_busy`.
     resume_answers: Vec<(u16, &'static str)>,
+    /// How long each of `resume_answers` takes to answer.
+    resume_delay: Duration,
     /// A resumed sandbox falls back to `archived`, with an error.
     falls_back: bool,
     /// A resumed sandbox never gets past `resuming`.
@@ -551,6 +553,9 @@ fn serve(mut conn: TcpStream, shared: &Mutex<State>) {
         ("POST", ["sandboxes", id, "resume"]) if !s.resume_answers.is_empty() && s.sandboxes.contains_key(*id) => {
             let (status, now) = s.resume_answers.remove(0);
             s.sandboxes.get_mut(*id).unwrap()["state"] = json!(now);
+            let delay = s.resume_delay;
+            drop(s);
+            std::thread::sleep(delay);
             match status {
                 0 => {}
                 RESUME_HELD => reply(&mut conn, 409, &json!({ "ok": false, "code": "sandbox_busy", "message": "a resume holds the machine", "error": { "code": "sandbox_busy", "message": "a resume holds the machine", "status": 409 } })),
@@ -1999,7 +2004,8 @@ fn resume_waits_out_a_stop_that_refuses_it() {
     assert_eq!(posts("sbx_g").len(), 2);
 
     // Refused as the stop ends, and too little time left to ask again: that
-    // refusal (or a look cut short), never a bare `timeout`.
+    // refusal, coded as the stop's (or a look cut short), never a bare
+    // `timeout`.
     mock.add("sbx_i", "archiving", "default", json!({}));
     {
         let mut s = mock.state.lock().unwrap();
@@ -2008,19 +2014,23 @@ fn resume_waits_out_a_stop_that_refuses_it() {
     }
     let out = mock.run_with(&["resume", "--", "sbx_i"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2900"), ("PILL_SANDBOX_BOAT_POLL_MS", "50")]);
     assert_eq!(out.code, 1, "{}", out.stdout);
-    assert!(matches!(out.json["error"]["code"].as_str(), Some("sandbox_busy" | "network")), "{}", out.stdout);
+    assert!(matches!(out.json["error"]["code"].as_str(), Some("sandbox_stopping" | "network")), "{}", out.stdout);
     {
         let mut s = mock.state.lock().unwrap();
         (s.resume_answers, s.look_delay) = (Vec::new(), Duration::ZERO);
     }
 
     // One that lasts is given back at the call's end, never a bare
-    // `timeout`, its asks a whole poll apart (at 0, 1 and 2 s).
+    // `timeout`, its asks a whole poll apart (at 0, 1 and 2 s). It is coded
+    // as the stop's, in boat.dev's words: the hub tries that again, and no
+    // `sandbox_busy`.
     let wait = [("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2900"), ("PILL_SANDBOX_BOAT_POLL_MS", "1000")];
     mock.add("sbx_l", "archiving", "default", json!({}));
     mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"); 50];
     let out = mock.run_with(&["resume", "--", "sbx_l"], None, &wait);
-    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_busy")), "{}", out.stdout);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_stopping")), "{}", out.stdout);
+    let said = out.json["error"]["message"].as_str().unwrap();
+    assert!(said.contains("409 (sandbox_busy)") && said.contains("a resume holds the machine"), "{said}");
     let asked = posts("sbx_l").len();
     assert!((2..=3).contains(&asked), "{asked}");
     mock.state.lock().unwrap().resume_answers = Vec::new();
@@ -2093,6 +2103,55 @@ fn resume_looks_again_when_the_look_after_a_409_fails() {
         done.join().unwrap();
         assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{state} {refusal}: {}", out.stdout);
         assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_m/resume").len(), 2, "{state} {refusal}");
+    }
+}
+
+/// A `409` asked past, and a look that answers after it with too little
+/// time left to ask again: that `409`, never a bare `timeout`. It is coded
+/// as a stop's only if a stop was behind it.
+#[test]
+fn resume_gives_a_409_back_though_a_later_look_answers() {
+    let check = |mock: &Mock, out: &Out, code: &str| {
+        // A slow runner may cut the last request short instead.
+        let said = out.json["error"]["code"].as_str();
+        assert!(out.code == 1 && (said == Some(code) || said == Some("network")), "{code}: {}", out.stdout);
+        assert_eq!(bodies(mock, "POST", "/sandboxes/sbx_m/resume").len(), 1, "{code}");
+    };
+    let refused = |state: &str, left: &'static str| {
+        let mock = Mock::start();
+        mock.add("sbx_m", state, "default", json!({}));
+        mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, left)];
+        mock
+    };
+
+    // Stopped all along, and the look after the `409` failed. Looks at 0 and
+    // 1.3 s, 0.9 s each: 150 ms are left.
+    let mock = refused("archived", "archived");
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.look_delay = Duration::from_millis(900);
+        (s.look_refusal, s.looks_before_refusal) = (Some(503), 1);
+    }
+    let done = after_post(&mock, "sbx_m", Duration::from_millis(200), |s| s.look_refusal = None);
+    let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2350"), ("PILL_SANDBOX_BOAT_POLL_MS", "400")]);
+    done.join().unwrap();
+    check(&mock, &out, "sandbox_busy");
+
+    // Read stopped before the `409`, stopping right after it, and stopped
+    // again. Looks at 0, 0.9 and 2.2 s: 150 ms are left.
+    let mock = refused("archived", "archiving");
+    mock.state.lock().unwrap().look_delay = Duration::from_millis(900);
+    let done = after_post(&mock, "sbx_m", Duration::from_millis(600), |s| s.sandboxes.get_mut("sbx_m").unwrap()["state"] = json!("archived"));
+    let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "3250"), ("PILL_SANDBOX_BOAT_POLL_MS", "400")]);
+    done.join().unwrap();
+    check(&mock, &out, "sandbox_stopping");
+
+    // The `409` itself leaves no time for the look after it.
+    for (state, code) in [("archived", "sandbox_busy"), ("archiving", "sandbox_stopping")] {
+        let mock = refused(state, state);
+        mock.state.lock().unwrap().resume_delay = Duration::from_millis(1850);
+        let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2000")]);
+        check(&mock, &out, code);
     }
 }
 

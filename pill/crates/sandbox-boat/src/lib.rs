@@ -1597,7 +1597,10 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 /// another `409` with the sandbox still stopped is asked past too, not given
 /// back at once. When the call's time is up, the newest error asked past is
 /// given back (that `network`, or a `409` that came after it), even if a
-/// look has answered since. A sandbox that falls back
+/// look has answered since (one that reads `updating` clears a refusal: it
+/// was the update's). A `409` a stop was behind is then coded
+/// `sandbox_stopping`, so the hub tries again ([`asked_past`]).
+/// A sandbox that falls back
 /// to stopped once it was waking is `resume_failed` (never by a look sent sooner
 /// than a poll after the `202`, nor by one that still reads the stop the
 /// `202` ended); a snapshot boat.dev
@@ -1641,8 +1644,11 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     // A resume got no answer, and boat.dev has taken none since.
     let mut lost = false;
     // The newest error asked past (`sandbox_stopping`, no answer, or another
-    // `409` after no answer), given back if it outlasts the call.
+    // `409`), given back if it outlasts the call. No look that answers
+    // clears it, but one that reads `updating`.
     let mut last_err: Option<Fail> = None;
+    // The newest look's own trouble, until a look answers.
+    let mut look_err: Option<Fail> = None;
     // The last look read `updating`: boat.dev's work on it, waited out.
     let mut updating = false;
     // The last look read a stop still going, or a resume was taken over one.
@@ -1661,13 +1667,13 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
         };
         if let Some(pause) = wait {
             if deadline.left() < pause + Duration::from_millis(200) {
-                return out_of_time(last_err);
+                return out_of_time(look_err.or(last_err));
             }
             api.pause(pause);
         }
         wait = Some(env.poll);
         let Ok(within) = deadline.request() else {
-            return out_of_time(last_err);
+            return out_of_time(look_err.or(last_err));
         };
         match step {
             Step::Look => {
@@ -1677,7 +1683,7 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     Ok(now) => now,
                     // A moment's trouble: look again.
                     Err(err @ ApiError::Network { .. }) => {
-                        last_err = Some(err.into());
+                        look_err = Some(err.into());
                         continue;
                     }
                     Err(err) if err.status().is_some_and(|s| s >= 500) => continue,
@@ -1686,17 +1692,19 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 thread_s = is_thread_s(&now);
                 let state = state_of(&now);
                 let stop_going = STOPPING.contains(&state.as_str());
-                // A look that answers settles a look's trouble, not a lost
-                // resume, nor one refused by a stop still going or just ended.
-                if !lost && !stop_going && !over_stop {
-                    last_err = None;
-                }
+                // A look that answers settles a look's trouble alone.
+                look_err = None;
                 updating = state == UPDATING;
                 if RUNNING.contains(&state.as_str()) {
                     return running(thread_s);
                 }
                 // Updated: running again after, or stopped (then resumed).
                 if updating {
+                    // The update is what refused a resume; one with no
+                    // answer is still lost.
+                    if !lost {
+                        last_err = None;
+                    }
                     wait = Some(ramp.pause());
                     continue;
                 }
@@ -1763,14 +1771,15 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 }
                 // Another refusal: running or waking after all, or the refusal.
                 Err(err) if err.status() == Some(409) => {
+                    let over = over_stop || stopping;
                     let Ok(within) = deadline.request() else {
-                        return out_of_time(last_err);
+                        return out_of_time(Some(asked_past(err, over)));
                     };
                     let now = match get(api, id, within) {
                         Ok(now) => now,
                         // A moment's trouble: look again before anything else.
                         Err(look) if look.is_network() || look.status().is_some_and(|s| s >= 500) => {
-                            last_err = Some(err.into());
+                            last_err = Some(asked_past(err, over));
                             if !stopping {
                                 step = Step::Look;
                             }
@@ -1801,7 +1810,7 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                         // The lost resume may be what refuses this one, not
                         // yet shown, or the stop is, until it ends: look
                         // again, as after no answer.
-                        last_err = Some(err.into());
+                        last_err = Some(asked_past(err, over || stop_going));
                         if !stopping {
                             step = Step::Look;
                         }
@@ -1823,6 +1832,17 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
             },
         }
     }
+}
+
+/// A `409` on a resume, kept to be given back if the call's time runs out:
+/// `sandbox_stopping` when a stop was behind it (`over_stop`), whatever code
+/// boat.dev gave it, its message as boat.dev gave it.
+fn asked_past(err: ApiError, over_stop: bool) -> Fail {
+    let fail = Fail::from(err);
+    if over_stop {
+        return Fail { code: pill_sandbox_sdk::codes::SANDBOX_STOPPING.to_owned(), ..fail };
+    }
+    fail
 }
 
 /// Whether boat.dev's sandbox is a thread's: labelled [`THREAD_LABEL`].
