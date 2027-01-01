@@ -2585,6 +2585,7 @@ impl Hub {
         stages.enter(phase::Phase::Binding { part: "socket" });
         let left_finished = sweeps.add();
         let removed_sign_ins_swept = sweeps.add();
+        let output_rewritten = sweeps.add();
         let socket = socket::Socket {
             clock: clock.clone(),
             record: record.clone(),
@@ -2675,9 +2676,19 @@ impl Hub {
                 let way = way.clone();
                 async move { remote_mcp_oauth::sweep_removed_profiles(&way, own_sign_ins).await }
             }));
+            // What an earlier hub kept in its receipts, gone from their file:
+            // up to a gigabyte written again, minutes on a slow disk, so
+            // beside the start, which never waits on it. Nor does a write it
+            // makes: jobs' output is written by nothing but the jobs
+            // themselves from here on, their sweep above being over.
+            tasks.push(sweeps.spawn(output_rewritten, {
+                let jobs = jobs.clone();
+                async move { jobs.rewrite_output_store().await }
+            }));
         } else {
             let _ = left_finished.send(true);
             let _ = removed_sign_ins_swept.send(true);
+            let _ = output_rewritten.send(true);
         }
 
         // Demoted by a move while it runs: every node is told the hub moved
@@ -2894,6 +2905,7 @@ impl Hub {
             // Every node's last word is taken in: what its jobs printed is
             // written now, for the hub that comes back to go on from.
             if let Some(jobs) = self.places.jobs.get() {
+                jobs.end_output_rewrite();
                 jobs.flush_all_output().await;
             }
             self.sweeps.abort_all();

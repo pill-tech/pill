@@ -23,8 +23,9 @@
 //! ended (nothing runs it now), so what it printed stays readable and is
 //! let go in its turn.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use pill_proto::reads::{JobOutputArgs, JobOutputFrom};
 use pill_proto::sandbox_jobs::PackGit;
@@ -32,7 +33,7 @@ use pill_proto::wire::JobStream;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-use crate::job_receipts::DigestKey;
+use crate::job_receipts::{DigestKey, RewriteStop};
 
 /// What is kept of each job's output: its newest bytes.
 pub const KEEP_BYTES: usize = 512 * 1024;
@@ -291,6 +292,35 @@ pub struct JobOutputStore {
     retention: Retention,
     /// What the digests of its receipts' commands are made with.
     digest_key: DigestKey,
+    path: PathBuf,
+    /// Whether its receipts are all kept under the hub's own key, so that
+    /// its file may be rid of what they were written over
+    /// ([`JobOutputStore::rewrite`]).
+    cut: bool,
+    rewriting: RewriteStop,
+}
+
+/// How long a write waits for another connection's.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
+/// How long one waits while the file is rewritten, which lets nothing else
+/// write until it is done: a job's last output and its receipt are written
+/// once, never tried again, so they wait rather than fail.
+const REWRITE_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// Has the store's writer wait out a rewrite, until dropped.
+struct WaitsOut<'a>(&'a JobOutputStore);
+
+impl<'a> WaitsOut<'a> {
+    fn of(store: &'a JobOutputStore) -> Result<WaitsOut<'a>, String> {
+        store.conn().busy_timeout(REWRITE_WAIT).map_err(|err| err.to_string())?;
+        Ok(WaitsOut(store))
+    }
+}
+
+impl Drop for WaitsOut<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.conn().busy_timeout(WRITE_WAIT);
+    }
 }
 
 /// Now, in milliseconds since the epoch.
@@ -971,9 +1001,11 @@ impl JobOutputStore {
     }
 
     /// Opens (or makes) the store at `path` with the hub's own key for the
-    /// digests of its receipts' commands, and rids the file of what an
+    /// digests of its receipts' commands, and keeps again under it what an
     /// earlier hub kept there without one ([`crate::job_receipts::clean`]).
-    /// Where that cannot be done it is said, and tried at the next open.
+    /// Where that cannot be done it is said, and tried at the next open. The
+    /// file is rid of what was written over by [`JobOutputStore::rewrite`],
+    /// which takes long and is the caller's to run.
     pub fn open_keyed(path: &Path, key: &[u8; 32]) -> Result<JobOutputStore, String> {
         Self::open_as(path, Retention::default(), DigestKey::new(key), true)
     }
@@ -997,14 +1029,14 @@ impl JobOutputStore {
         conn.execute_batch(SCHEMA).map_err(fail)?;
         conn.execute_batch(crate::job_receipts::SCHEMA).map_err(fail)?;
         add_missing_columns(&conn).map_err(fail)?;
+        let mut cut = own;
         if own {
             if made_now {
                 crate::job_receipts::note_clean(&conn).map_err(fail)?;
             }
-            // Before the reader is opened, which would keep the log from
-            // being emptied.
             if let Err(why) = crate::job_receipts::clean(&conn, &digest_key) {
                 eprintln!("pill-hub: what an earlier hub kept in its receipts is not cleared from {} yet, tried again at the next start: {why}", path.display());
+                cut = false;
             }
         }
         conn.set_prepared_statement_cache_capacity(16);
@@ -1012,7 +1044,38 @@ impl JobOutputStore {
         let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(fail)?;
         reader.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;").map_err(fail)?;
         reader.set_prepared_statement_cache_capacity(8);
-        Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention, digest_key })
+        Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention, digest_key, path: path.to_owned(), cut, rewriting: RewriteStop::default() })
+    }
+
+    /// Rids the file of what an earlier hub kept in its receipts and was
+    /// written over since ([`crate::job_receipts::rewrite`]), where that is
+    /// not noted as done: whether the file was rewritten. Never without the
+    /// hub's own key. It may take minutes: reads go on meanwhile, and writes
+    /// wait for it ([`REWRITE_WAIT`]), so it is run on a thread of its own,
+    /// once nothing the hub's start waits on writes here.
+    pub(crate) fn rewrite(&self) -> Result<bool, String> {
+        self.rewrite_with(crate::places::free_bytes)
+    }
+
+    /// As [`JobOutputStore::rewrite`], told by `free` what a folder's disk
+    /// has free.
+    pub(crate) fn rewrite_with(&self, free: impl Fn(&Path) -> Option<u64>) -> Result<bool, String> {
+        if !self.rewrite_due() {
+            return Ok(false);
+        }
+        let _waits = WaitsOut::of(self)?;
+        crate::job_receipts::rewrite(&self.path, &self.rewriting, free)
+    }
+
+    /// Whether [`JobOutputStore::rewrite`] has anything to look at.
+    pub(crate) fn rewrite_due(&self) -> bool {
+        self.cut && !crate::job_receipts::noted_clean(&self.reader()).unwrap_or(false)
+    }
+
+    /// Ends a rewrite under way, as far as SQLite lets it, and lets none
+    /// begin: the next start does it.
+    pub(crate) fn stop_rewrite(&self) {
+        self.rewriting.stop();
     }
 
     /// The key the digests of its receipts' commands are made with.

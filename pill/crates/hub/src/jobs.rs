@@ -1357,6 +1357,15 @@ struct Ending {
     done: watch::Sender<bool>,
 }
 
+/// Ends the rewrite of a store when dropped ([`Jobs::rewrite_output_store`]).
+struct EndsRewrite(Arc<JobOutputStore>);
+
+impl Drop for EndsRewrite {
+    fn drop(&mut self) {
+        self.0.stop_rewrite();
+    }
+}
+
 /// A job's final write in flight: noted in [`Inner::finishing`] until it is
 /// done, or its caller dropped (a stop): either way, whoever waits on it is
 /// told, and the note goes.
@@ -4226,6 +4235,38 @@ impl Jobs {
         let store = JobOutputStore::open_keyed(path, key)?;
         self.use_output_store_from(Arc::new(store));
         Ok(())
+    }
+
+    /// Rids the output store's file of what an earlier hub kept in its
+    /// receipts ([`JobOutputStore::rewrite`]), on a thread of its own: the
+    /// hub's start does not wait for it, nor does its process as it ends.
+    /// Dropped before it is over, it is ended as soon as SQLite lets it.
+    /// Done, or not and why, is said; the next start does what this one did
+    /// not.
+    pub(crate) async fn rewrite_output_store(&self) {
+        let Some(store) = self.output_store.get().cloned().filter(|store| store.rewrite_due()) else { return };
+        let _ends = EndsRewrite(store.clone());
+        let (said, over) = tokio::sync::oneshot::channel();
+        let begun = std::thread::Builder::new().name("pill-job-output-rewrite".into()).spawn(move || {
+            let _ = said.send(store.rewrite());
+        });
+        let over = match begun {
+            Ok(_) => over.await.unwrap_or_else(|_| Err("it ended without saying how".to_owned())),
+            Err(err) => Err(err.to_string()),
+        };
+        match over {
+            Ok(true) => eprintln!("pill-hub: jobs' output was rewritten without what an earlier hub kept in its receipts"),
+            Ok(false) => {}
+            Err(why) => eprintln!("pill-hub: jobs' output still holds what an earlier hub kept in its receipts, tried again at the next start: {why}"),
+        }
+    }
+
+    /// Ends [`Jobs::rewrite_output_store`] where it runs, so that nothing
+    /// written as the hub drains waits for it.
+    pub(crate) fn end_output_rewrite(&self) {
+        if let Some(store) = self.output_store.get() {
+            store.stop_rewrite();
+        }
     }
 
     fn use_output_store_from(&self, store: Arc<JobOutputStore>) {

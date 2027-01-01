@@ -203,8 +203,16 @@ async fn a_shadow_makes_no_receipts_key_and_keeps_no_receipt_again() {
     assert_eq!(kept(), plain);
 
     rusqlite::Connection::open(&keys_db).unwrap().execute("DELETE FROM meta WHERE name = 'receipt_digest_key'", []).unwrap();
-    Hub::start(config(false), clock.clone()).await.unwrap().stop().await;
-    assert!(made().is_some());
+    let hub = Hub::start(config(false), clock.clone()).await.unwrap();
+    // Found under the key as soon as it has started; the file is rid of what
+    // that was written over beside the start.
     let keyed = kept();
+    hub.settle().await;
+    hub.stop().await;
+    assert!(made().is_some());
+    let noted: i64 = rusqlite::Connection::open(&output_db).unwrap().query_row("SELECT COUNT(*) FROM job_store_notes WHERE name = 'receipts_cleaned'", [], |row| row.get(0)).unwrap();
+    assert_eq!(noted, 1, "noted once it is done");
+    let held = String::from_utf8_lossy(&std::fs::read(&output_db).unwrap()).into_owned();
+    assert!(!held.contains(&"ab".repeat(32)), "nothing of the plain digest is left in the file");
     assert!(keyed.starts_with("curl 'https://h/?_token=[redacted]'\0sha256:hmac:") && !keyed.contains(&"ab".repeat(32)), "{keyed:?}");
 }

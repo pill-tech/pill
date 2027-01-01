@@ -56,9 +56,11 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use pill_proto::sandbox_jobs::PackGit;
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, InterruptHandle, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -163,7 +165,7 @@ fn kept_summary(tail: &str) -> String {
 
 /// What notes in the store's file that nothing an earlier hub kept there
 /// whole, or with a plain digest, is left in it: neither in its rows nor in
-/// what they were written over ([`clean`]).
+/// what they were written over ([`rewrite`]).
 const CLEANED: &str = "receipts_cleaned";
 const NOTES: &str = "CREATE TABLE IF NOT EXISTS job_store_notes (name TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
@@ -173,36 +175,20 @@ pub(crate) fn note_clean(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("INSERT OR REPLACE INTO job_store_notes (name, value) VALUES (?1, '1')", [CLEANED]).map(drop)
 }
 
-/// Rids the store's file of every token, and every digest anyone can try
-/// tokens against, an earlier hub kept in its receipts. The rows are written
-/// again under `key` ([`cut_kept_keys`]), at each open; the file is then
-/// rewritten whole and its write-ahead log emptied, since both still hold
-/// what was written over. That is noted once both are done, never before:
-/// cut short, refused or kept waiting by a reader, it is done at the next
-/// open. How many receipts were written again.
+/// Writes again under `key` every receipt an earlier hub kept with a token in
+/// it, or with a digest anyone can try tokens against ([`cut_kept_keys`]): at
+/// each open, and quick, as it reads the receipts alone. What it writes over
+/// may still be in the file and its write-ahead log: [`rewrite`] rids them of
+/// it, beside the start. How many receipts were written again.
 ///
 /// Only ever with the hub's own key: under a passing one no receipt would be
 /// found again.
 pub(crate) fn clean(conn: &Connection, key: &DigestKey) -> Result<usize, String> {
     let fail = |err: rusqlite::Error| err.to_string();
-    // What is written over is zeroed meanwhile, and the free space of what
-    // the rewriting makes.
+    // What is written over is zeroed meanwhile.
     let was: i64 = conn.pragma_query_value(None, "secure_delete", |row| row.get(0)).map_err(fail)?;
     conn.pragma_update(None, "secure_delete", "ON").map_err(fail)?;
-    let cleaned = (|| {
-        conn.execute_batch(NOTES).map_err(fail)?;
-        let cut = cut_kept_keys(conn, key).map_err(fail)?;
-        let noted: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM job_store_notes WHERE name = ?1)", [CLEANED], |row| row.get(0)).map_err(fail)?;
-        if !noted {
-            conn.execute_batch("VACUUM").map_err(fail)?;
-            let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).map_err(fail)?;
-            if busy != 0 {
-                return Err("its write-ahead log is still being read".to_owned());
-            }
-            note_clean(conn).map_err(fail)?;
-        }
-        Ok(cut)
-    })();
+    let cleaned = conn.execute_batch(NOTES).and_then(|()| cut_kept_keys(conn, key)).map_err(fail);
     let back = match was {
         0 => "OFF",
         1 => "ON",
@@ -212,10 +198,186 @@ pub(crate) fn clean(conn: &Connection, key: &DigestKey) -> Result<usize, String>
     cleaned
 }
 
+/// Whether the store's file is noted to hold nothing to rid it of.
+pub(crate) fn noted_clean(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM job_store_notes WHERE name = ?1)", [CLEANED], |row| row.get(0))
+}
+
+/// What must be free beside what a rewrite itself writes, for everything
+/// else the hub keeps on that disk meanwhile.
+const REWRITE_SPARE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What ends a [`rewrite`] before it is done, from another thread.
+#[derive(Default)]
+pub(crate) struct RewriteStop {
+    stopped: AtomicBool,
+    running: Mutex<Option<InterruptHandle>>,
+}
+
+impl RewriteStop {
+    /// No step of a rewrite is begun from now on, and SQLite is told to give
+    /// up the one under way. Once it copies the new file over the old one it
+    /// hears nothing until that is done.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(running) = self.running().as_ref() {
+            running.interrupt();
+        }
+    }
+
+    fn running(&self) -> std::sync::MutexGuard<'_, Option<InterruptHandle>> {
+        self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err("the hub is stopping".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Rids the store's file at `path` of every token, and every plain digest, an
+/// earlier hub kept in its receipts and [`clean`] or a prune wrote over or let
+/// go of: the file is rewritten whole and its write-ahead log emptied, since
+/// both still hold them. Whether it was rewritten: one that holds none
+/// ([`holds_none`]) is not.
+///
+/// It is noted clean once that is done, never before: cut short (`stop`),
+/// refused, kept waiting by a reader, or not begun for want of room (`free`:
+/// what the disk of a folder has free, where that can be told), it is done at
+/// the next start.
+///
+/// On a connection of its own, so the store is read throughout. SQLite lets
+/// nothing else write meanwhile, minutes for a large file on a slow disk: the
+/// caller has the store's writer wait for it
+/// ([`JobOutputStore::rewrite`]), and begins it beside the hub's start, never
+/// in it.
+pub(crate) fn rewrite(path: &Path, stop: &RewriteStop, free: impl Fn(&Path) -> Option<u64>) -> Result<bool, String> {
+    let fail = |err: rusqlite::Error| err.to_string();
+    let conn = Connection::open(path).map_err(fail)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 67108864; PRAGMA secure_delete = ON;").map_err(fail)?;
+    *stop.running() = Some(conn.get_interrupt_handle());
+    // One that could not be looked at is taken for one that holds some.
+    let none = holds_none(&conn, path, stop).unwrap_or(false);
+    stop.check()?;
+    if none {
+        note_clean(&conn).map_err(fail)?;
+        return Ok(false);
+    }
+    has_room(&conn, path, free)?;
+    stop.check()?;
+    if let Err(err) = conn.execute_batch("VACUUM") {
+        // What it wrote to the log before it failed (the disk full, above
+        // all) is given back now: left there, it would keep the disk the
+        // record is on full until the next start.
+        return Err(match emptied(&conn) {
+            Ok(()) => err.to_string(),
+            Err(why) => format!("{err}; nor was its write-ahead log emptied: {why}"),
+        });
+    }
+    emptied(&conn)?;
+    note_clean(&conn).map_err(fail)?;
+    Ok(true)
+}
+
+/// Empties the write-ahead log into the file. An error unless all of it went.
+fn emptied(conn: &Connection) -> Result<(), String> {
+    let (busy, log, moved): (i64, i64, i64) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(|err| err.to_string())?;
+    if busy != 0 || log != moved {
+        return Err("its write-ahead log is still being read".to_owned());
+    }
+    Ok(())
+}
+
+/// An error where the disk has too little free for a rewrite: what the file
+/// holds twice over (a copy SQLite makes, which may be on the same disk, and
+/// the write-ahead log it is copied back through), and some to spare. Where
+/// that cannot be told it is tried.
+fn has_room(conn: &Connection, path: &Path, free: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
+    let asked = |name: &str| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0)).map(|n| n.max(0) as u64).map_err(|err| err.to_string());
+    let held = asked("page_count")?.saturating_sub(asked("freelist_count")?).saturating_mul(asked("page_size")?);
+    let needed = held.saturating_mul(2).saturating_add(REWRITE_SPARE_BYTES);
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match free(folder) {
+        Some(free) if free < needed => Err(format!("its disk has {} free, and rewriting it may take {}", crate::places::megabytes(free), crate::places::megabytes(needed))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether nothing an earlier hub kept whole or with a plain digest can be
+/// told to be in the store's file and its write-ahead log, what was let go of
+/// and not yet written over included. Told from their bytes, page by page
+/// ([`may_hold_one`]), so what anything else left there that reads as a token
+/// counts too. A file with free pages is never said to hold none: SQLite
+/// writes over the start of some of them, and a token whose name is gone is
+/// not known for one.
+fn holds_none(conn: &Connection, path: &Path, stop: &RewriteStop) -> Result<bool, String> {
+    let asked = |name: &str| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0)).map_err(|err| err.to_string());
+    if asked("freelist_count")? != 0 {
+        return Ok(false);
+    }
+    let page = asked("page_size")?.max(512) as usize;
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    // The log first: what is moved from it to the file meanwhile is read
+    // there.
+    match std::fs::File::open(Path::new(&log)) {
+        Ok(log) => {
+            if !pages_hold_none(&log, 32, 24, page, stop)? {
+                return Ok(false);
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("its write-ahead log could not be read: {err}")),
+    }
+    // Never closed again: on Unix, closing any handle a process has on a file
+    // lets go of every lock it holds there, SQLite's on this one too. One
+    // handle, at most once in each run of the hub.
+    let file = std::mem::ManuallyDrop::new(std::fs::File::open(path).map_err(|err| format!("it could not be read: {err}"))?);
+    pages_hold_none(&file, 0, 0, page, stop)
+}
+
+/// Whether none of the pages of `page` bytes in `file` may hold a token or a
+/// plain digest: `skip` bytes before the first, `head` before each.
+fn pages_hold_none(file: &std::fs::File, skip: usize, head: usize, page: usize, stop: &RewriteStop) -> Result<bool, String> {
+    let fail = |err: std::io::Error| format!("it could not be read: {err}");
+    let mut file = BufReader::with_capacity(1024 * 1024, file);
+    std::io::copy(&mut (&mut file).take(skip as u64), &mut std::io::sink()).map_err(fail)?;
+    let mut bytes = Vec::with_capacity(head + page);
+    loop {
+        stop.check()?;
+        bytes.clear();
+        if (&mut file).take((head + page) as u64).read_to_end(&mut bytes).map_err(fail)? == 0 {
+            return Ok(true);
+        }
+        if bytes.get(head..).is_some_and(may_hold_one) {
+            return Ok(false);
+        }
+    }
+}
+
+/// Whether a page of the store's file may hold a token, or a digest made
+/// without the hub's key: whole, or as far as the page has it where it goes
+/// on in another.
+fn may_hold_one(page: &[u8]) -> bool {
+    let mark = DIGEST_MARK.as_bytes();
+    // A page that carries on a longer value has four bytes before it.
+    let goes_on = page.get(4..).is_some_and(|rest| rest.starts_with(&mark[1..]));
+    // A mark's first byte alone is how most pages end.
+    let begins = (2..mark.len()).any(|most| page.ends_with(&mark[..most]));
+    let plain = page.windows(mark.len()).enumerate().any(|(at, found)| found == mark && !page[at + mark.len()..].starts_with(KEYED.as_bytes()));
+    if goes_on || begins || plain {
+        return true;
+    }
+    let text = String::from_utf8_lossy(page);
+    pill_proto::link_tokens::redact_unfinished::<&str>("", &text, &[]) != text
+}
+
 /// Keeps again, as [`DigestKey::kept_command`] and [`kept_summary`] have
 /// them, every command and last output an earlier hub kept whole with a
 /// token in it, or with a plain digest: all of them or none, and with any
-/// the note that the file is clean ([`clean`]) is taken back. How many
+/// the note that the file is clean ([`rewrite`]) is taken back. How many
 /// receipts; none once done.
 fn cut_kept_keys(conn: &Connection, key: &DigestKey) -> rusqlite::Result<usize> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -1030,7 +1192,41 @@ mod tests {
     }
 
     fn noted_clean(store: &JobOutputStore) -> bool {
-        store.reads().query_row("SELECT COUNT(*) FROM job_store_notes WHERE name = ?1", [CLEANED], |row| row.get::<_, i64>(0)).is_ok_and(|n| n == 1)
+        super::noted_clean(&store.reads()).unwrap_or(false)
+    }
+
+    /// A store an earlier hub left at `path`: one receipt kept with a plain
+    /// digest of `command`, and another let go of.
+    fn left_by_an_earlier_hub(path: &Path, command: &str) {
+        let store = JobOutputStore::open(path).unwrap();
+        let now = crate::job_output::now_ms();
+        for job in ["job_a", "job_gone"] {
+            store.put_receipt(&receipt(job, key("prj_a", "t1-x"), 0, now)).unwrap();
+        }
+        store.writer().execute("UPDATE job_receipts SET command = ?1", [plain_digest(command)]).unwrap();
+        assert!(store.remove_receipt("job_gone").unwrap());
+    }
+
+    fn wal_bytes(path: &Path) -> u64 {
+        let mut log = path.as_os_str().to_owned();
+        log.push("-wal");
+        std::fs::metadata(log).map_or(0, |found| found.len())
+    }
+
+    /// What a job printed, as the jobs hand it to the store.
+    fn printed(job: &str, text: &str) -> crate::job_output::Snapshot {
+        crate::job_output::Snapshot {
+            job: job.into(),
+            version: 1,
+            total_end: text.len() as u64,
+            first_at: 0,
+            kept_bytes: text.len() as u64,
+            ended: true,
+            ended_at_ms: Some(crate::job_output::now_ms()),
+            min_seq: Some(0),
+            chunks: vec![crate::job_output::StoredChunk { seq: 0, at: 0, stream: pill_proto::wire::JobStream::Stdout, text: text.into() }],
+            git: None,
+        }
     }
 
     /// A digest is the command's under one hub's key alone: HMAC-SHA256 of
@@ -1094,7 +1290,6 @@ mod tests {
         drop(passing);
 
         let own = JobOutputStore::open_keyed(&path, &OWN).unwrap();
-        assert!(noted_clean(&own));
         let keyed = DigestKey::new(&OWN);
         assert_eq!(rows(&own), [("job_a".to_owned(), keyed.kept_command(digested)), ("job_b".to_owned(), keyed.kept_command(whole))]);
         for (command, job) in [(digested, "job_a"), (whole, "job_b")] {
@@ -1131,6 +1326,8 @@ mod tests {
         assert!((0..200).all(|n| disk.contains(&digest(n))), "as an earlier hub left it");
 
         let own = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(!noted_clean(&own), "its file is the rewrite's to clean, never the open's");
+        assert_eq!(own.rewrite(), Ok(true));
         let disk = on_disk(&path);
         let left: Vec<usize> = (0..240).filter(|n| disk.contains(&digest(*n))).collect();
         assert!(left.is_empty(), "{left:?}");
@@ -1149,7 +1346,10 @@ mod tests {
         drop(plain);
         assert!(on_disk(&path).contains(&digest(7)));
         let again = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(!noted_clean(&again), "no longer noted clean");
+        assert_eq!(again.rewrite(), Ok(true));
         assert!(!on_disk(&path).contains(&digest(7)) && noted_clean(&again));
+        assert_eq!(again.rewrite(), Ok(false), "once is enough");
     }
 
     /// FIX-4: a clean-up a reader kept from emptying the log is not noted as
@@ -1173,6 +1373,14 @@ mod tests {
         reader.execute_batch("BEGIN").unwrap();
         assert_eq!(reader.query_row("SELECT COUNT(*) FROM job_receipts", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         let waiting = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        // The store is written and read while the rewrite goes on.
+        std::thread::scope(|threads| {
+            let rewriting = threads.spawn(|| waiting.rewrite());
+            waiting.put_receipt(&receipt("job_b", key("prj_a", "t1-y"), 0, now)).unwrap();
+            assert_eq!(waiting.write(&printed("job_b", "done\n")), Ok(true));
+            assert_eq!(waiting.receipt("job_b").unwrap().map(|r| r.job).as_deref(), Some("job_b"));
+            assert_eq!(rewriting.join().unwrap(), Err("its write-ahead log is still being read".to_owned()));
+        });
         assert!(!noted_clean(&waiting));
         assert!(on_disk(&path).contains(&digest), "what the reader still reads is kept");
         assert_eq!(waiting.green_receipt(&of, 0).unwrap().map(|r| r.job).as_deref(), Some("job_a"));
@@ -1181,7 +1389,151 @@ mod tests {
         drop(reader);
 
         let done = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        // It was rewritten: only its log was left to empty, which its last
+        // connection did as it closed.
+        assert!(!noted_clean(&done));
+        assert_eq!(done.rewrite(), Ok(false));
         assert!(noted_clean(&done) && !on_disk(&path).contains(&digest));
+        assert_eq!(done.receipt("job_b").unwrap().map(|r| r.job).as_deref(), Some("job_b"), "what was written meanwhile is kept");
+    }
+
+    /// Without room for it the file is not rewritten, and that is said and
+    /// not noted as done; once there is, it is. A write waits for a rewrite
+    /// meanwhile, and no longer than any other after.
+    #[test]
+    fn a_rewrite_without_room_is_left_for_later() {
+        let dir = Dir::new("no-room");
+        let path = dir.0.join("job-output.db");
+        let command = "curl 'https://h/?_token=first-key-1'";
+        let digest = crate::keys::hex(&Sha256::digest(command.as_bytes()));
+        left_by_an_earlier_hub(&path, command);
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        let waits = || store.writer().pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0)).unwrap();
+        let usual = waits();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let said = store.rewrite_with(|folder| {
+            asked.borrow_mut().push((folder.to_owned(), waits()));
+            Some(REWRITE_SPARE_BYTES)
+        });
+        let why = said.unwrap_err();
+        assert!(why.starts_with("its disk has 67 MB free, and rewriting it may take "), "{why}");
+        let asked = asked.into_inner();
+        assert!(asked.len() == 1 && asked[0].0 == dir.0 && asked[0].1 > 60_000, "{asked:?}");
+        assert_eq!((usual, waits()), (5_000, 5_000));
+        assert!(!noted_clean(&store) && on_disk(&path).contains(&digest), "left as it was");
+
+        assert_eq!(store.rewrite_with(|_| Some(u64::MAX)), Ok(true));
+        assert!(noted_clean(&store) && !on_disk(&path).contains(&digest));
+    }
+
+    /// A rewrite that fails gives back what the write-ahead log took, and is
+    /// not noted as done; the next one that does not fail is.
+    #[test]
+    fn a_rewrite_that_fails_empties_the_log_and_is_not_noted() {
+        let dir = Dir::new("fails");
+        let path = dir.0.join("job-output.db");
+        left_by_an_earlier_hub(&path, "curl 'https://h/?_token=first-key-1'");
+        // A table SQLite reads and cannot make again, as a rewrite does.
+        let odd = rusqlite::Connection::open(&path).unwrap();
+        odd.execute_batch("CREATE TABLE odd (a); PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE TABLE odd (a CHECK (no_such_function(a)))' WHERE name = 'odd';").unwrap();
+        drop(odd);
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert_eq!(store.write(&printed("job_a", &"a line\n".repeat(20_000))), Ok(true));
+        assert!(wal_bytes(&path) > 100_000);
+        let why = store.rewrite().unwrap_err();
+        assert!(why.contains("no_such_function") && !why.contains("write-ahead log"), "{why}");
+        assert_eq!(wal_bytes(&path), 0);
+        assert!(!noted_clean(&store));
+
+        store.writer().execute_batch("DROP TABLE odd").unwrap();
+        assert_eq!(store.rewrite(), Ok(true));
+        assert!(noted_clean(&store));
+        assert_eq!(store.stands("job_a").unwrap().map(|s| s.total_end), Some(140_000));
+    }
+
+    /// A rewrite a stopping hub ends is not noted as done: the next start
+    /// does it.
+    #[test]
+    fn a_rewrite_that_was_stopped_is_done_at_the_next_start() {
+        let dir = Dir::new("stopped");
+        let path = dir.0.join("job-output.db");
+        left_by_an_earlier_hub(&path, "curl 'https://h/?_token=first-key-1'");
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        // Stopped once it is under way.
+        let said = store.rewrite_with(|_| {
+            store.stop_rewrite();
+            None
+        });
+        assert_eq!(said, Err("the hub is stopping".to_owned()));
+        assert!(!noted_clean(&store));
+        drop(store);
+        let next = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert_eq!(next.rewrite(), Ok(true));
+        assert!(noted_clean(&next));
+    }
+
+    /// A file that holds nothing an earlier hub kept plain is noted clean as
+    /// it is, never rewritten; one that holds it in what was let go of alone,
+    /// in the file or in its log, is.
+    #[test]
+    fn only_a_file_that_may_hold_a_token_is_rewritten() {
+        let dir = Dir::new("looked-at");
+        let path = dir.0.join("job-output.db");
+        let now = crate::job_output::now_ms();
+        let of = ReceiptKey { command: "curl 'https://h/?_token=first-key-1'".into(), ..key("prj_a", "t1-x") };
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        store.put_receipt(&receipt("job_keyed", of, 0, now)).unwrap();
+        store.write(&printed("job_keyed", &"test result: ok\n".repeat(2_000))).unwrap();
+        let unnoted = |store: &JobOutputStore| store.writer().execute("DELETE FROM job_store_notes", []).unwrap();
+        unnoted(&store);
+        let untouched = |_: &Path| -> Option<u64> { panic!("no rewrite is begun") };
+        assert_eq!(store.rewrite_with(untouched), Ok(false), "read from its log too");
+        assert!(noted_clean(&store));
+        drop(store);
+
+        // One let go of: no row holds it, and no page is free.
+        for (n, left) in [plain_digest("curl 'https://h/?_token=other-key-2'"), "curl -H 'X-Blaxel-Preview-Token: other-key-2' https://h/".to_owned()].into_iter().enumerate() {
+            for in_log in [true, false] {
+                let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+                let job = format!("job_gone_{n}");
+                store.put_receipt(&receipt(&job, key("prj_a", "t1-x"), 0, now)).unwrap();
+                store.writer().execute("UPDATE job_receipts SET command = ?2 WHERE job_id = ?1", params![job, left]).unwrap();
+                assert!(store.remove_receipt(&job).unwrap());
+                unnoted(&store);
+                if !in_log {
+                    emptied(&store.writer()).unwrap();
+                    assert_eq!(wal_bytes(&path), 0);
+                }
+                assert_eq!(store.writer().pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0)).unwrap(), 0);
+                assert!(on_disk(&path).contains(&left), "{left}");
+                assert_eq!(store.rewrite(), Ok(true), "{left}, in its log: {in_log}");
+                assert!(noted_clean(&store) && !on_disk(&path).contains(&left));
+            }
+        }
+    }
+
+    /// What a page may hold is told where the mark is cut by the page's end
+    /// too, and what this hub keeps is not taken for it.
+    #[test]
+    fn a_page_is_told_by_what_it_holds() {
+        let hex = "ab".repeat(32);
+        let page = |said: &str| may_hold_one(format!("....{said}").as_bytes());
+        for held in [
+            format!("curl\0sha256:{hex}auto"),
+            format!("curl\0sha256:{}", &hex[..9]),
+            "curl\0sha256:".to_owned(),
+            "curl\0sha".to_owned(),
+            format!("sha256:{hex}auto"),
+            "curl 'https://h/?_token=first-key-1' auto".to_owned(),
+            "curl -H 'X-Blaxel-Preview-Token: first-key".to_owned(),
+            "clone https://bot:pa55word@git.example/r".to_owned(),
+        ] {
+            assert!(page(&held), "{held:?}");
+        }
+        let kept = DigestKey::new(&OWN).kept_command("curl 'https://h/?_token=first-key-1'");
+        for clean in [format!("{kept}auto"), format!("image: a@sha256:{hex}"), "test result: ok\n\0\0\0".to_owned(), String::new()] {
+            assert!(!page(&clean), "{clean:?}");
+        }
     }
 
     /// A store made with the hub's key has nothing to clean.
@@ -1191,6 +1543,7 @@ mod tests {
         let store = JobOutputStore::open_keyed(&dir.0.join("job-output.db"), &OWN).unwrap();
         assert!(noted_clean(&store));
         assert_eq!(clean(&store.writer(), &DigestKey::new(&OWN)), Ok(0));
+        assert!(noted_clean(&store) && !store.rewrite_due());
     }
 
     /// A command with a link's key in it: the key is never written, the
