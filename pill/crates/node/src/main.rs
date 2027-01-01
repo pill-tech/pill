@@ -53,39 +53,44 @@ use pill_proto::wire::Settings;
 /// threads freed between what they still hold, and never looks at them again.
 #[cfg(all(target_os = "linux", target_env = "musl"))]
 mod heap {
-    use std::time::Duration;
-
     #[global_allocator]
     static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
     unsafe extern "C" {
         /// Sets an option of mimalloc's unless its environment variable did.
         fn mi_option_set_default(option: libc::c_int, value: libc::c_long);
-        /// Gives back what mimalloc holds free: the calling thread's, and the
-        /// pages threads that ended left behind. `force`: all of it at once.
-        fn mi_collect(force: bool);
     }
 
     /// mimalloc's `mi_option_purge_delay`, which its crate does not name: how
     /// long, in milliseconds, it holds freed pages before the system has them.
     const PURGE_DELAY: libc::c_int = 15;
-    /// How often what ended threads left is given back.
-    const COLLECT_EVERY: Duration = Duration::from_secs(10);
 
-    /// Has freed pages given back at once, and those that ended threads (the
-    /// blocking pool's come and go) left looked at every so often. Called by
-    /// the node that stays, before its runtime starts.
-    pub fn keep_small() {
-        // SAFETY: it only sets a number of the allocator's own.
+    /// Has mimalloc give freed pages back at once, not a second later and only
+    /// if something is allocated then, unless `MIMALLOC_PURGE_DELAY` says
+    /// otherwise. Called before a second thread is started.
+    pub fn purge_at_once() {
+        // SAFETY: it only sets a number of the allocator's own; no other
+        // thread is running yet to read it.
         unsafe { mi_option_set_default(PURGE_DELAY, 0) };
-        let _ = std::thread::Builder::new().name("heap".into()).spawn(|| {
-            loop {
-                std::thread::sleep(COLLECT_EVERY);
-                // SAFETY: mimalloc is this program's allocator, and this may be
-                // called from any thread at any time; it frees nothing in use.
-                unsafe { mi_collect(false) };
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// The option [`super::purge_at_once`] sets is the purge delay: of
+        /// mimalloc's options, it alone is 1000 until set.
+        #[test]
+        fn the_option_set_is_mimallocs_purge_delay() {
+            unsafe extern "C" {
+                fn mi_option_get(option: libc::c_int) -> libc::c_long;
             }
-        });
+            // SAFETY: both only read or set a number of the allocator's own.
+            let get = |option| unsafe { mi_option_get(option) };
+            if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+                assert_eq!((0..47).filter(|option| get(*option) == 1000).collect::<Vec<_>>(), [super::PURGE_DELAY]);
+                super::purge_at_once();
+                assert_eq!(get(super::PURGE_DELAY), 0);
+            }
+        }
     }
 }
 
@@ -169,6 +174,8 @@ fn kickstart_node_job() {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    heap::purge_at_once();
     pill_platform::startup::release_relocations();
     // Before anything is started: what this node starts inherits it.
     #[cfg(windows)]
@@ -519,8 +526,6 @@ fn main() -> anyhow::Result<()> {
     let data = config.data.clone();
     let shared = Arc::new(node::Shared::open(config, store, settings)?);
     lifeline::watch()?;
-    #[cfg(all(target_os = "linux", target_env = "musl"))]
-    heap::keep_small();
     let runtime = tokio::runtime::Runtime::new()?;
     // Never let go of: a stop asked again while this one is under way, up to
     // the process's last moment, finds them still there ([`StopSignals`]).

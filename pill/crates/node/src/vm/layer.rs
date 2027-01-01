@@ -483,7 +483,11 @@ fn seen(folder: &Path) -> std::io::Result<Seen> {
         // the same bytes.
         all.update((name.len() as u64).to_le_bytes());
         all.update(name.as_bytes());
-        all.update(format!("|{}|{time:?}\n", meta.len()));
+        all.update(meta.len().to_le_bytes());
+        let (told, apart) = time.map_or((0u8, std::time::Duration::ZERO), |(before, apart)| (1 + u8::from(before), apart));
+        all.update([told]);
+        all.update(apart.as_secs().to_le_bytes());
+        all.update(apart.subsec_nanos().to_le_bytes());
     }
     Ok(all.finalize().into())
 }
