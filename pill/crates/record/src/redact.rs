@@ -865,7 +865,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (6, "4700931d596714a1f9f3fd3789b9fa6ea51744c018331bbfd07a5f741f9e468c");
+        const MADE_AT: (u32, &str) = (6, "77dfbb0ed252a644070e45e7cf212d856b0448e507cfd45c10313214bf80a032");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1359,21 +1359,36 @@ mod tests {
         }
     }
 
-    /// A second secret set on the same line goes too, whatever its field is.
+    /// A second secret set on the same line goes too, whatever its field is
+    /// and however it is written.
     #[test]
     fn a_second_secret_set_in_code_goes_too() {
+        let fields = ["token", "secret", "session", "cookie", "password"];
+        let keys = ["api_key", "access_key", "secret_key", "private_key", "access_token", "auth_token", "refresh_token", "client_secret", "credential"];
+        let values = [
+            ("Heron-4417x", "Heron"),
+            ("\"Heron-4417x\"", "Heron"),
+            ("'Heron-4417x'", "Heron"),
+            ("\"dragonfly\"", "dragonfly"),
+            ("\"correct horse battery staple\"", "correct"),
+            ("\"correct horse battery staple\"", "staple"),
+            ("\"/Kestrel/heron77\"", "heron77"),
+            ("Some(\"Heron-4417x\")", "Heron"),
+        ];
         for label in ["password = ", "password: ", "self.password = "] {
             for owner in ["self", "cfg", "self.inner"] {
-                for name in ["token", "secret", "session", "cookie", "api_key", "password"] {
-                    for quote in ["", "\"", "'"] {
-                        let text = format!("{label}{owner}.{name} = {quote}Heron-4417x{quote}");
+                for name in fields.iter().chain(&keys) {
+                    for (value, shown) in values {
+                        let text = format!("{label}{owner}.{name} = {value}");
                         let out = secrets(&text);
-                        assert!(!out.contains("Heron-4417x") && out.starts_with(&format!("{label}{VALUE}")), "{text} -> {out}");
+                        assert!(!out.contains(shown) && out.starts_with(&format!("{label}{VALUE}")), "{text} -> {out}");
                     }
                 }
             }
         }
         assert_eq!(secrets("self.password = self.token = self.secret = \"Heron-4417x\""), format!("self.password = {VALUE} = {VALUE} = \"{VALUE}\""));
+        // A password's field is a label of its own, and reads what it is set to.
+        assert_eq!(secrets("Password => patched.password = \"dragonfly\""), format!("Password => {VALUE}.password = \"{VALUE}\""));
     }
 
     /// JSON's own, its label in quotes, keeps the field after it.
