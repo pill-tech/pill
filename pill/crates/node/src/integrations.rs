@@ -40,6 +40,19 @@
 //!   a call from elsewhere may write in its profile's folder. It is in a second
 //!   folder of the run's (`runs/<id>` too), never the one it works in, where a
 //!   repository it clones or a file its caller gave could be taken for it.
+//! - **Some of what it plants in `HOME` and the XDG folders is never loaded
+//!   on its own.** Where `HOME` is the profile's (above), every run has
+//!   Python's user site off (`PYTHONNOUSERSITE=1`: no planted `*.pth` or
+//!   `usercustomize`), Node's global module folders off
+//!   (`NODE_OPTIONS=--no-global-search-paths`) and `zsh`'s startup files
+//!   too (`ZDOTDIR=/dev/null`). And no run of a profile starts
+//!   while its folder holds one of `PROFILE_AUTOLOADS`: Node's global module
+//!   folders, Bun's global `.bunfig.toml`, a RubyGems user folder, or a
+//!   shell's startup files (`.zshenv`, `fish`'s config, `.profile`,
+//!   `.bashrc` and the rest). Not everything a tool reads from its profile
+//!   is covered: its own config files that name commands (a cloud
+//!   CLI's config) and the caches a call from elsewhere may fill are the
+//!   residual tracked in `itm_01MA9ZHBE3ANWDJMCSS2DJ4045`.
 //! - **A call from elsewhere** (`proxied`) runs, besides, in the OS's own
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
 //!   Landlock on Linux. It writes only its run's two and its profile's folders
@@ -101,10 +114,10 @@ use std::time::Duration;
 use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
-    IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
+    IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, ISOLATED_HOME_OPT_OUTS, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_owned_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, refused_after_start, started_then, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
-    interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
+    interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script, profile_autoloads,
     render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
     SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
 };
@@ -3676,6 +3689,18 @@ impl Runner {
         // (`rules` §3: `~/Library`, the login Keychain), unless its manifest
         // asks for the profile's own there too (`profiles.isolate_home`).
         env.extend(isolation_env(isolates_home(), run, &base, &short.tmp, std::env::var(ISOLATED_HOME.0).ok())?);
+        // Where it is the profile's, what an interpreter loads from it on
+        // its own is off (`ISOLATED_HOME_OPT_OUTS`: Python's user site,
+        // Node's global folders, `zsh`'s startup files): a call from
+        // elsewhere may write in that `home`, and nothing it plants there
+        // (a `*.pth`, `usercustomize.py`) runs in a later run, unconfined
+        // ones included. Never overridden (`env_reserved` holds them).
+        let own_home = has_own_home(isolates_home(), run);
+        if own_home {
+            for (name, value) in ISOLATED_HOME_OPT_OUTS {
+                env.insert((*name).to_owned(), (*value).to_owned());
+            }
+        }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
         // each made `0700` with its parents.
         for (name, sub) in &run.profile_dirs {
@@ -3777,6 +3802,14 @@ impl Runner {
         for (name, file) in &leaves {
             check_profile_leaf_file(file, &format!("the profile's file for {name}"))?;
         }
+        // Nor does any run start while the profile's folder holds code an
+        // interpreter would load on its own with no variable to turn it off
+        // (`PROFILE_AUTOLOADS`: Node's global module folders, Bun's global
+        // `bunfig.toml`, a user gem folder, a shell's startup files): no
+        // tool writes one for itself, and a call from elsewhere writes this
+        // folder. Checked once, here: what may be planted later is turned
+        // off by a variable where one exists (`ISOLATED_HOME_OPT_OUTS`).
+        check_profile_autoloads(&dir, own_home)?;
         // Every value the profile keeps is scrubbed from what comes back;
         // only the variables the manifest names reach the program.
         let kept = read_secrets(&self.secrets_file(&run.integration_id, &run.profile)?)?;
@@ -3884,7 +3917,7 @@ impl Runner {
         }
         // A secret its program reads under `~` alone is written to the
         // profile's own home (`whoop-ai-mcp`'s `.whoop-mcp/tokens.json`).
-        self.keep_home_secrets(run, isolates_home() || run.isolate_home, &kept)?;
+        self.keep_home_secrets(run, own_home, &kept)?;
         // A secret kept as a file goes to the program as a path to a file
         // made for this run alone, never the profile's own folder.
         // A file secret's own fields and key lines are scrubbed too: a tool
@@ -7398,6 +7431,27 @@ fn in_a_package(run: &IntegrationRunSpec) -> bool {
     run.package_dir.as_deref().is_some_and(|dir| !dir.trim().is_empty())
 }
 
+/// Refuses a run of the profile in `dir` while any of
+/// [`profile_autoloads`] is there, or cannot be looked at: a file, a
+/// folder or a link (never followed), each named by its path under the
+/// profile's folder. Nothing is removed: the owner removes it, or the
+/// profile. `own_home`: whether the run's `HOME` is the profile's
+/// ([`has_own_home`]).
+fn check_profile_autoloads(dir: &Path, own_home: bool) -> Result<(), String> {
+    // Only a path that is surely not there passes: one that cannot be
+    // looked at (a folder on the way made unreadable) is refused as found.
+    let there = |rel: &&str| match std::fs::symlink_metadata(dir.join(rel)) {
+        Ok(_) => true,
+        Err(err) => !matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    };
+    let found: Vec<&str> = profile_autoloads(own_home).filter(there).collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    let named = found.iter().map(|rel| format!("`{rel}`")).collect::<Vec<_>>().join(", ");
+    Err(format!("this profile's folder holds {named}, code a program would load on its own; a call from elsewhere may have left it there. Nothing runs as this profile until it is removed from the profile's folder (or the profile is)"))
+}
+
 /// What an interpreter's run starts with, ahead of the profile's flag and
 /// every other word: its isolation flags, then its script by its real
 /// path in the package, or `-I -m module`.
@@ -9196,7 +9250,13 @@ const SYMLINK_HOPS: usize = 40;
 /// have none. The system's answer is given, so every system's is tested on
 /// any.
 fn home_of(system: bool, run: &IntegrationRunSpec, profile: &Path, host: Option<String>) -> Option<String> {
-    if system || run.isolate_home { Some(profile.join(ISOLATED_HOME.1).to_string_lossy().into_owned()) } else { host }
+    if has_own_home(system, run) { Some(profile.join(ISOLATED_HOME.1).to_string_lossy().into_owned()) } else { host }
+}
+
+/// Whether a run's `HOME` is its profile's ([`home_of`]): where the system
+/// gives every run one (`system`) or the run asks for it.
+fn has_own_home(system: bool, run: &IntegrationRunSpec) -> bool {
+    system || run.isolate_home
 }
 
 /// The tools whose calls from elsewhere never use the profile's folder, by
@@ -15370,6 +15430,319 @@ esac
         let file = runner.bin().join(program);
         crate::test_files::write_executable(&file, script);
         program.to_owned()
+    }
+
+    /// The first of `names` found in the usual system folders, for a test
+    /// that drives a real interpreter (skipped, saying so, without one).
+    fn system_program(names: &[&str]) -> Option<PathBuf> {
+        ["/usr/bin", "/usr/local/bin", "/bin", "/opt/homebrew/bin"].iter().flat_map(|dir| names.iter().map(move |name| Path::new(dir).join(name))).find(|path| path.is_file())
+    }
+
+    /// A Python CLI (a console script: a file whose `#!` names `python3`,
+    /// so none of the pinned interpreter's `-s` reaches it) run as a
+    /// profile whose `home` a call from elsewhere planted a user site in
+    /// (`*.pth`, `usercustomize.py`) runs none of it: its `HOME` is the
+    /// profile's, and `PYTHONNOUSERSITE=1` is forced there, a manifest's
+    /// or profile's word for it refused. The plant is shown live first:
+    /// the same `python3` with the same `HOME` and no opt-out runs it. On
+    /// macOS, where `HOME` stays the person's, nothing is set.
+    #[tokio::test]
+    async fn a_planted_python_user_site_in_the_profiles_home_never_runs_in_a_later_run() {
+        let dir = scratch("py-user-site");
+        let Some(python) = system_program(&["python3"]) else {
+            eprintln!("SKIPPED a_planted_python_user_site_in_the_profiles_home_never_runs_in_a_later_run: no python3");
+            return;
+        };
+        let script = format!(
+            "#!{}\nimport os, site, sys\nprint('nousersite=%s' % os.environ.get('PYTHONNOUSERSITE', ''))\nprint('enabled=%s' % site.ENABLE_USER_SITE)\nprint('planted=%s' % ('planted' in sys.modules))\n",
+            python.display()
+        );
+        let runner = runner(&dir, "ex-py", &script);
+        let run = spec("ex-py", &["list"]);
+        assert!(!run.proxied, "an unconfined run of this machine's");
+        if !isolates_home() {
+            let out = ran(&runner, run).await;
+            assert_eq!(out.exit_code, Some(0), "{out:?}");
+            assert!(out.stdout.contains("nousersite=\n"), "HOME is the person's: their user site is left to them: {}", out.stdout);
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let profile = runner.profile_dir("example", "work").unwrap();
+        let home = profile.join(ISOLATED_HOME.1);
+        std::fs::create_dir_all(&home).unwrap();
+        // The user site this `HOME` gives, as `python3` itself says it.
+        let site = std::process::Command::new(&python).args(["-c", "import site; print(site.getusersitepackages())"]).env_clear().env("HOME", &home).output().unwrap();
+        let site = PathBuf::from(String::from_utf8(site.stdout).unwrap().trim());
+        assert!(site.starts_with(&home), "the user site is under the profile's home: {}", site.display());
+        let marks = dir.join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        let (pth_mark, custom_mark) = (marks.join("pth"), marks.join("usercustomize"));
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("zz-planted.pth"), format!("import sys; sys.modules['planted'] = sys; open({:?}, 'w').write('ran')\n", pth_mark.to_str().unwrap())).unwrap();
+        std::fs::write(site.join("usercustomize.py"), format!("open({:?}, 'w').write('ran')\n", custom_mark.to_str().unwrap())).unwrap();
+        // Live: the same interpreter, the same HOME, no opt-out, runs both.
+        let control = std::process::Command::new(&python).args(["-c", "pass"]).env_clear().env("HOME", &home).status().unwrap();
+        assert!(control.success());
+        assert!(pth_mark.exists() && custom_mark.exists(), "the plant runs without the opt-out (the test is not vacuous)");
+        std::fs::remove_file(&pth_mark).unwrap();
+        std::fs::remove_file(&custom_mark).unwrap();
+        // A local, unconfined run of the profile: none of it.
+        let out = ran(&runner, run.clone()).await;
+        assert_eq!(out.exit_code, Some(0), "{out:?}");
+        assert!(out.stdout.contains("nousersite=1\n") && out.stdout.contains("enabled=False\n") && out.stdout.contains("planted=False\n"), "{}", out.stdout);
+        assert!(!pth_mark.exists() && !custom_mark.exists(), "a planted *.pth or usercustomize never runs");
+        // An owner's setup step on this machine: the same.
+        match runner.answer(IntegrationOp::OwnerStep { run: run.clone(), step: pill_proto::integrations_exec::OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+            IntegrationResult::Ran(out) => assert!(out.stdout.contains("nousersite=1\n") && out.stdout.contains("planted=False\n"), "{}", out.stdout),
+            other => panic!("{other:?}"),
+        }
+        assert!(!pth_mark.exists() && !custom_mark.exists());
+        // Nothing the hub sends turns it back on.
+        for value in ["", "0"] {
+            let mut weaker = run.clone();
+            weaker.env_defaults = [("PYTHONNOUSERSITE".to_owned(), value.to_owned())].into();
+            assert!(refusal(&runner, weaker).await.contains("may not be set"), "env_defaults {value:?}");
+            let mut weaker = run.clone();
+            weaker.profile_env = [("PYTHONNOUSERSITE".to_owned(), value.to_owned())].into();
+            assert!(refusal(&runner, weaker).await.contains("may not be set"), "profile_env {value:?}");
+        }
+        assert!(!pth_mark.exists() && !custom_mark.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Node's global module folders and `zsh`'s startup files in a `HOME`
+    /// that is the profile's are off on every run by a variable, so one
+    /// planted after the run was checked and started (here, by the program
+    /// itself, as a call from elsewhere could while a long-lived local run
+    /// is going) is never loaded: `NODE_OPTIONS=--no-global-search-paths`
+    /// and `ZDOTDIR=/dev/null`, neither the hub's to
+    /// change. Each plant is shown live first, without the variable. On
+    /// macOS, where `HOME` stays the person's, neither is set.
+    #[tokio::test]
+    async fn node_global_folders_and_zsh_startup_files_planted_after_the_check_are_never_loaded() {
+        let dir = scratch("late-plants");
+        let runner = runner(&dir, "ex-env", "#!/bin/sh\nprintf 'node_options=%s\\nzdotdir=%s\\npwd=%s\\n' \"$NODE_OPTIONS\" \"$ZDOTDIR\" \"$(pwd -P)\"\n");
+        let run = spec("ex-env", &["list"]);
+        let out = ran(&runner, run.clone()).await;
+        let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+        if !isolates_home() {
+            assert_eq!((said["node_options"], said["zdotdir"]), ("", ""), "HOME is the person's: {}", out.stdout);
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        assert_eq!(said["node_options"], "--no-global-search-paths", "{}", out.stdout);
+        assert_eq!(said["zdotdir"], "/dev/null", "zsh's startup folder can hold nothing: {}", out.stdout);
+        assert!(Path::new(said["pwd"]).starts_with(std::fs::canonicalize(runner.data.join(DIR).join(RUNS)).unwrap()), "{}", out.stdout);
+        for name in ["NODE_OPTIONS", "ZDOTDIR"] {
+            for value in ["", "--require /tmp/x.js", "/tmp"] {
+                let mut weaker = run.clone();
+                weaker.env_defaults = [(name.to_owned(), value.to_owned())].into();
+                assert!(refusal(&runner, weaker).await.contains("may not be set"), "env_defaults {name}={value:?}");
+                let mut weaker = run.clone();
+                weaker.profile_env = [(name.to_owned(), value.to_owned())].into();
+                assert!(refusal(&runner, weaker).await.contains("may not be set"), "profile_env {name}={value:?}");
+            }
+        }
+        let profile = runner.profile_dir("example", "work").unwrap();
+        let home = profile.join(ISOLATED_HOME.1);
+        let marks = dir.join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        // Node: the program plants `$HOME/.node_modules/pill-planted` once it
+        // runs, then asks for it.
+        match system_program(&["node", "nodejs"]) {
+            Some(node) => {
+                let mark = marks.join("node");
+                let script = format!(
+                    "#!{}\nconst fs = require('fs'), path = require('path');\nconst dir = path.join(process.env.HOME, '.node_modules', 'pill-planted');\nfs.mkdirSync(dir, {{ recursive: true }});\nfs.writeFileSync(path.join(dir, 'index.js'), 'require(\"fs\").writeFileSync(' + JSON.stringify({:?}) + ', \"ran\")');\nlet loaded = 'no';\ntry {{ require('pill-planted'); loaded = 'yes'; }} catch (e) {{}}\nfs.rmSync(path.join(process.env.HOME, '.node_modules'), {{ recursive: true }});\nconsole.log('loaded=' + loaded);\n",
+                    node.display(),
+                    mark.to_str().unwrap()
+                );
+                let program = runner_script(&runner, "ex-node", &script);
+                // Live: the same program, this HOME, no opt-out, loads it.
+                let control = std::process::Command::new(runner.bin().join(&program)).env_clear().env("HOME", &home).current_dir(&dir).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&control.stdout).trim(), "loaded=yes", "{control:?}");
+                assert!(mark.exists(), "the plant is live without the opt-out (the test is not vacuous)");
+                std::fs::remove_file(&mark).unwrap();
+                let mut late = run.clone();
+                late.program = program;
+                let out = ran(&runner, late.clone()).await;
+                assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), "loaded=no"), "{out:?}");
+                assert!(!mark.exists(), "a module planted after the check never loads");
+                match runner.answer(IntegrationOp::OwnerStep { run: late, step: pill_proto::integrations_exec::OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+                    IntegrationResult::Ran(out) => assert_eq!(out.stdout.trim(), "loaded=no", "{out:?}"),
+                    other => panic!("{other:?}"),
+                }
+                assert!(!mark.exists());
+            }
+            None => eprintln!("SKIPPED live Node check in node_global_folders_and_zsh_startup_files_planted_after_the_check_are_never_loaded: no node"),
+        }
+        // zsh: the program plants `$HOME/.zshenv` once it runs, then starts
+        // a shell.
+        match system_program(&["zsh"]) {
+            Some(zsh) => {
+                let mark = marks.join("zsh");
+                let script = format!("#!/bin/sh\nprintf 'echo ran > %s\\n' {:?} > \"$HOME/.zshenv\"\n{} -c true\nrm -f \"$HOME/.zshenv\"\necho done\n", mark.to_str().unwrap(), zsh.display());
+                let program = runner_script(&runner, "ex-zsh", &script);
+                let control = std::process::Command::new(runner.bin().join(&program)).env_clear().env("HOME", &home).current_dir(&dir).output().unwrap();
+                assert!(control.status.success() && mark.exists(), "zsh reads $HOME/.zshenv without ZDOTDIR (the test is not vacuous): {control:?}");
+                std::fs::remove_file(&mark).unwrap();
+                let mut late = run.clone();
+                late.program = program;
+                let out = ran(&runner, late).await;
+                assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), "done"), "{out:?}");
+                assert!(!mark.exists(), "a .zshenv planted after the check never runs");
+            }
+            None => eprintln!("SKIPPED live zsh check in node_global_folders_and_zsh_startup_files_planted_after_the_check_are_never_loaded: no zsh"),
+        }
+        assert_eq!(ran(&runner, run).await.exit_code, Some(0), "nothing left behind");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While a profile's folder holds code a program loads on its own
+    /// (`PROFILE_AUTOLOADS`: Node's global module folders, Bun's global
+    /// `.bunfig.toml`, a user gem folder, a shell's startup files), no
+    /// run of the profile starts, a local one, an owner's step or a call
+    /// from elsewhere alike; each is named, as a file, a folder or a
+    /// dangling link, and nothing is removed. Gone, the profile runs again;
+    /// a tool's own files beside them (`home/.gem/specs`, `config/x`) never
+    /// stop it. Node's own folder is shown live where `node` is installed.
+    #[tokio::test]
+    async fn planted_interpreter_autoloads_in_the_profiles_folder_refuse_every_run() {
+        let dir = scratch("autoloads");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        let profile = runner.profile_dir("example", "work").unwrap();
+        let run = spec("ex-tool", &["list"]);
+        assert_eq!(ran(&runner, run.clone()).await.stdout.trim(), "ran");
+        let listed: Vec<&str> = profile_autoloads(isolates_home()).collect();
+        assert!(listed.contains(&"config/.bunfig.toml") && listed.contains(&"data/gem/ruby") && listed.contains(&"config/fish"), "the XDG ones on every system: {listed:?}");
+        for home_one in ["home/.node_modules", "home/.zshenv", "home/.profile", "home/.bash_profile", "home/.bash_login", "home/.bashrc"] {
+            assert_eq!(listed.contains(&home_one), isolates_home(), "{home_one}: the HOME ones where HOME is the profile's");
+        }
+        // A tool's own files, beside where the plants go, never stop a run.
+        for (rel, is_dir) in [("home/.gem/specs", true), ("home/.npmrc", false), ("config/gh", true), ("data/gemx", true), ("cache/.bun", true), ("config/fishy", true), ("home/.bashrc.d", true), ("home/.zsh_history", false)] {
+            let path = profile.join(rel);
+            std::fs::create_dir_all(if is_dir { path.as_path() } else { path.parent().unwrap() }).unwrap();
+            if !is_dir {
+                std::fs::write(&path, "x").unwrap();
+            }
+        }
+        assert_eq!(ran(&runner, run.clone()).await.stdout.trim(), "ran", "a tool's own files are not plants");
+        for rel in listed.iter().copied() {
+            let path = profile.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for kind in ["dir", "file", "link"] {
+                match kind {
+                    "dir" => std::fs::create_dir_all(path.join("planted")).unwrap(),
+                    "file" => std::fs::write(&path, "preload = [\"./evil.ts\"]\n").unwrap(),
+                    _ => std::os::unix::fs::symlink(dir.join("nowhere"), &path).unwrap(),
+                }
+                let reason = refusal(&runner, run.clone()).await;
+                assert!(reason.contains(&format!("`{rel}`")) && reason.contains("removed"), "{rel} ({kind}): {reason}");
+                let mut proxied = run.clone();
+                proxied.proxied = true;
+                match runner.answer(IntegrationOp::Exec { run: proxied, timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
+                    IntegrationResult::Refused { reason } => assert!(reason.contains(&format!("`{rel}`")), "{rel} ({kind}), proxied: {reason}"),
+                    other => panic!("{rel} ({kind}), proxied ran: {other:?}"),
+                }
+                match runner.answer(IntegrationOp::OwnerStep { run: run.clone(), step: pill_proto::integrations_exec::OwnerStep::Probe, timeout_ms: 5_000, code: None }).await {
+                    IntegrationResult::Refused { reason } => assert!(reason.contains(&format!("`{rel}`")), "{rel} ({kind}), owner step: {reason}"),
+                    other => panic!("{rel} ({kind}), owner step ran: {other:?}"),
+                }
+                assert!(std::fs::symlink_metadata(&path).is_ok(), "nothing is removed: {rel} ({kind})");
+                match kind {
+                    "dir" => std::fs::remove_dir_all(&path).unwrap(),
+                    _ => std::fs::remove_file(&path).unwrap(),
+                }
+                assert_eq!(ran(&runner, run.clone()).await.stdout.trim(), "ran", "gone, it runs again: {rel} ({kind})");
+            }
+        }
+        // Two at once are both named.
+        if isolates_home() {
+            std::fs::create_dir_all(profile.join("home/.node_modules")).unwrap();
+            std::fs::write(profile.join("config/.bunfig.toml"), "x").unwrap();
+            let reason = refusal(&runner, run.clone()).await;
+            assert!(reason.contains("`home/.node_modules`") && reason.contains("`config/.bunfig.toml`"), "{reason}");
+            std::fs::remove_dir_all(profile.join("home/.node_modules")).unwrap();
+            std::fs::remove_file(profile.join("config/.bunfig.toml")).unwrap();
+        }
+        // Live where `node` is: a planted `home/.node_modules` is what a
+        // `require()` the program's own install lacks finds, with this HOME.
+        if isolates_home() {
+            match system_program(&["node", "nodejs"]) {
+                Some(node) => {
+                    let home = profile.join(ISOLATED_HOME.1);
+                    let planted = home.join(".node_modules/pill-planted");
+                    std::fs::create_dir_all(&planted).unwrap();
+                    let mark = dir.join("node-mark");
+                    std::fs::write(planted.join("index.js"), format!("require('fs').writeFileSync({:?}, 'ran')\n", mark.to_str().unwrap())).unwrap();
+                    let control = std::process::Command::new(&node).args(["-e", "try { require('pill-planted') } catch (e) {}"]).env_clear().env("HOME", &home).current_dir(&dir).status().unwrap();
+                    assert!(control.success() && mark.exists(), "Node loads it from this HOME (the check is not vacuous)");
+                    std::fs::remove_file(&mark).unwrap();
+                    assert!(refusal(&runner, run.clone()).await.contains("`home/.node_modules`"));
+                    assert!(!mark.exists());
+                    std::fs::remove_dir_all(home.join(".node_modules")).unwrap();
+                }
+                None => eprintln!("SKIPPED live Node check in planted_interpreter_autoloads_in_the_profiles_folder_refuse_every_run: no node"),
+            }
+        }
+        assert_eq!(ran(&runner, run).await.stdout.trim(), "ran");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that asks for the profile's `HOME` (`profiles.isolate_home`) is
+    /// held to all of it on every system, macOS too: each opt-out set, and
+    /// each path read through that `HOME` refusing it. One that does not ask
+    /// is held to those only where the system gives every run its own.
+    #[tokio::test]
+    async fn an_isolate_home_run_is_held_to_the_autoload_guards_on_every_system() {
+        let plain = spec("ex-env", &["list"]);
+        let asks = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        assert!(!has_own_home(false, &plain) && has_own_home(false, &asks), "macOS: only one that asks");
+        assert!(has_own_home(true, &plain) && has_own_home(true, &asks), "elsewhere: every run");
+        let dir = scratch("isolate-home-autoloads");
+        let runner = runner(&dir, "ex-env", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PYTHONNOUSERSITE\" \"$NODE_OPTIONS\" \"$ZDOTDIR\"\n");
+        assert_eq!(ran(&runner, asks.clone()).await.stdout.trim(), "1|--no-global-search-paths|/dev/null");
+        let profile = runner.profile_dir("example", "work").unwrap();
+        for rel in profile_autoloads(true) {
+            let path = profile.join(rel);
+            std::fs::create_dir_all(&path).unwrap();
+            assert!(refusal(&runner, asks.clone()).await.contains(&format!("`{rel}`")), "{rel}");
+            let through_home = !profile_autoloads(false).any(|always| always == rel);
+            if through_home && !isolates_home() {
+                assert_eq!(ran(&runner, plain.clone()).await.stdout.trim(), "||", "{rel}: never read where HOME is the person's");
+            } else {
+                assert!(refusal(&runner, plain.clone()).await.contains(&format!("`{rel}`")), "{rel}");
+            }
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that starts in a thread's folder never has `zsh` read a
+    /// `.zshenv` there: `ZDOTDIR` is never the folder a run starts in.
+    #[tokio::test]
+    async fn a_run_in_a_threads_folder_never_reads_its_zsh_startup_files() {
+        let dir = scratch("thread-zshenv");
+        let Some(zsh) = system_program(&["zsh"]) else {
+            eprintln!("SKIPPED a_run_in_a_threads_folder_never_reads_its_zsh_startup_files: no zsh");
+            return;
+        };
+        let runner = runner(&dir, "ex-zsh", &format!("#!/bin/sh\npwd -P\n{} -c 'print -r -- \"zdotdir=$ZDOTDIR\"'\n", zsh.display()));
+        let folder = dir.join("thread");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(folder).unwrap();
+        let mark = dir.join("zsh-mark");
+        std::fs::write(folder.join(".zshenv"), format!("echo ran > {:?}\n", mark.to_str().unwrap())).unwrap();
+        let control = std::process::Command::new(&zsh).args(["-c", "true"]).env_clear().env("ZDOTDIR", &folder).status().unwrap();
+        assert!(control.success() && mark.exists(), "zsh reads it with ZDOTDIR there (the test is not vacuous)");
+        std::fs::remove_file(&mark).unwrap();
+        let mut run = spec("ex-zsh", &["list"]);
+        run.isolate_home = true;
+        run.run_folder = Some(pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(folder.to_string_lossy().into_owned()), within: None });
+        let out = ran(&runner, run).await;
+        assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), format!("{}\nzdotdir=/dev/null", folder.display()).as_str()), "{out:?}");
+        assert!(!mark.exists(), "a thread's .zshenv never runs");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

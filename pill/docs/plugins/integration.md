@@ -978,7 +978,8 @@ which certificates it trusts, or where a profile lives:
   `VERIFY_SSL`, `STRICT_SSL` or `CHECK_CERTIFICATE`
   (`RCLONE_NO_CHECK_CERTIFICATE`, `YARN_ENABLE_STRICT_SSL`), and any name
   containing `SSLKEYLOG`, which writes TLS session keys to a file.
-- **Checksum and import guards:** `GOSUMDB`, `PYTHONSAFEPATH`. The node
+- **Checksum and import guards:** `GOSUMDB`, `PYTHONSAFEPATH`,
+  `PYTHONNOUSERSITE` (pill sets it itself wherever `HOME` is the profile's). The node
   sets `PYTHONSAFEPATH=1` itself on every call from another machine or a
   sandbox, so Python 3.11 and later never put the call's working folder
   first on `sys.path`: a `yaml.py` a caller downloads there is never
@@ -3738,6 +3739,33 @@ notes that only what the script prints goes on.
   program's own and its run's; writes only its run and profile folders).
   A node that cannot apply it (no `sandbox-exec`, a kernel without
   Landlock) refuses the call rather than run it unconfined.
+- **What a call from elsewhere leaves in its profile is kept from later
+  runs, where pill can tell.** A call from elsewhere may write its
+  profile's folder, so pill guards the places programs load code from on
+  their own:
+  - A run on this machine never starts in the profile's folder: it starts
+    in a new empty folder of its own, or with `run_folder` in its thread's.
+    Nothing left in the profile's `home` (`bunfig.toml`, `.env`, `.npmrc`) is
+    ever in the folder it starts in.
+  - Where `HOME` is the profile's (on Linux and Windows, and on macOS with
+    `profiles.isolate_home`), every run has Python's user site
+    off (`PYTHONNOUSERSITE=1`, so a planted `*.pth` or `usercustomize.py`
+    never runs), Node's global module folders off
+    (`NODE_OPTIONS=--no-global-search-paths`), and `zsh`'s startup files
+    off (`ZDOTDIR=/dev/null`), however late something is planted.
+  - No run of a profile starts while its folder holds one of these, and no
+    manifest may name a file or folder in one: Node's `home/.node_modules`
+    or `home/.node_libraries`; Bun's global `home/.bunfig.toml` or
+    `config/.bunfig.toml`, which its package manager reads (an
+    `[install] registry` there would fetch packages from anywhere); a
+    RubyGems user folder (`home/.gem/<engine>`, `data/gem/<engine>`); or a
+    shell's startup files (`home/.zshenv`, `config/fish`, `home/.profile`,
+    `home/.bash_profile`, `home/.bash_login`, `home/.bashrc`). The run is
+    refused, naming what it found, until it is removed.
+
+  Not covered: a tool's own config files that name commands to run (a
+  cloud CLI's config) and the caches it fills. A call from
+  elsewhere can still change those for later runs of its profile.
 - **A call from elsewhere names no host path.** The hub, before it sends
   the call, and the node again refuse any word, or any value inside one
   (after `=`, `@`, a long flag's `:`, or a short flag's attached value),

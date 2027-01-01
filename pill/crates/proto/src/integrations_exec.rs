@@ -1611,6 +1611,92 @@ pub const fn isolates_home() -> bool {
     !cfg!(target_os = "macos")
 }
 
+/// What an interpreter would load on its own from a `HOME` that is the
+/// profile's ([`isolates_home`], or a run that asks for it,
+/// [`IntegrationRunSpec::isolate_home`]), turned off on every run there by a
+/// variable, so nothing a call from elsewhere plants there runs in a later,
+/// unconfined run of this machine's, however late it is planted (a check
+/// of the folder before the run starts is not enough: a run from elsewhere
+/// may write it while a local one is starting or long-lived):
+///
+/// - `PYTHONNOUSERSITE=1`: Python's user site folder
+///   (`$HOME/.local/lib/python3.*/site-packages`), whose `*.pth` lines and
+///   `usercustomize` run before any program's own code, is never on
+///   `sys.path`. It covers a system Python's console scripts and every
+///   Python child a program starts; `python -E` ignores it (a pinned
+///   script runs with `-s` and a pinned module with `-I` besides), and a
+///   uv tool's own venv has no user site anyway.
+/// - `NODE_OPTIONS=--no-global-search-paths`: Node never looks in
+///   `$HOME/.node_modules` or `$HOME/.node_libraries` for a `require()` the
+///   program's own install lacks (an optional dependency). Those two stay
+///   in [`PROFILE_AUTOLOADS`] too, so one planted is found and named.
+/// - `ZDOTDIR=/dev/null`: `zsh` looks for its startup files (`.zshenv`, read
+///   by every `zsh`, `-c` too) under a path that can hold none, never in
+///   `$HOME`. Never the folder the run starts in: that may be a thread's, one
+///   the profile keeps, or hold files the caller gave it.
+///
+/// Never set where `HOME` is the person's (macOS, for a run that does not ask
+/// for its own): a call from elsewhere writes none of it, and a CLI they
+/// installed with `pip --user` needs its user site. `PYTHONSAFEPATH` is not
+/// one of these: it would drop a script's own folder from `sys.path`
+/// (`gcloud`'s `lib/gcloud.py`, a pinned `./script`'s package), so the node
+/// sets it on a call from elsewhere and one among a thread's files alone,
+/// where that is safe, whether or not `HOME` is the profile's (pill-node's
+/// `PYTHON_SAFE_PATH`).
+pub const ISOLATED_HOME_OPT_OUTS: &[(&str, &str)] = &[("PYTHONNOUSERSITE", "1"), ("NODE_OPTIONS", "--no-global-search-paths"), ("ZDOTDIR", "/dev/null")];
+
+/// Where, inside a profile's folder, a program finds code, or a config that
+/// runs or fetches code, on its own: never written by a tool for its own
+/// use, so one found there was planted (a call from elsewhere writes its
+/// profile's folder) and no run of the profile starts until it is gone.
+/// Never a folder or file a manifest names in the profile either
+/// ([`profile_subdir_check`]). Each is a path under the profile's folder,
+/// and whether it is read only through a `HOME` that is the profile's
+/// ([`profile_autoloads`]; under `XDG_*` folders it is read by every run):
+///
+/// - Node's global module folders, `$HOME/.node_modules` and
+///   `$HOME/.node_libraries`: found and named here, besides never being
+///   looked in ([`ISOLATED_HOME_OPT_OUTS`]).
+/// - Bun's global `bunfig.toml`, `$HOME/.bunfig.toml` and
+///   `$XDG_CONFIG_HOME/.bunfig.toml`, read by its package manager
+///   (`bun install`, `bun add`, `bunx`): an `[install] registry` there
+///   fetches packages from wherever it names. (`bun run`'s `preload` is read
+///   from the working folder's `bunfig.toml` alone, a run's own empty
+///   folder.)
+/// - RubyGems' user gem folder, `$HOME/.gem/<engine>` or, without one,
+///   `$XDG_DATA_HOME/gem/<engine>`: on `Gem.path` ahead of the system's, so
+///   a gem of a higher version there is the one a program's `gem` binstub
+///   or `require` activates.
+/// - Shell startup files a shell a program starts reads on its own: `zsh`'s
+///   `$HOME/.zshenv` (found here; never read, `ZDOTDIR` being elsewhere,
+///   [`ISOLATED_HOME_OPT_OUTS`]), `fish`'s `$XDG_CONFIG_HOME/fish` (`config.fish`,
+///   `conf.d/`), and `sh`'s and `bash`'s `.profile`, `.bash_profile`,
+///   `.bash_login` and `.bashrc`.
+pub const PROFILE_AUTOLOADS: &[(&str, bool)] = &[
+    ("home/.node_modules", true),
+    ("home/.node_libraries", true),
+    ("home/.bunfig.toml", true),
+    ("config/.bunfig.toml", false),
+    ("home/.gem/ruby", true),
+    ("home/.gem/jruby", true),
+    ("home/.gem/truffleruby", true),
+    ("data/gem/ruby", false),
+    ("data/gem/jruby", false),
+    ("data/gem/truffleruby", false),
+    ("home/.zshenv", true),
+    ("config/fish", false),
+    ("home/.profile", true),
+    ("home/.bash_profile", true),
+    ("home/.bash_login", true),
+    ("home/.bashrc", true),
+];
+
+/// The [`PROFILE_AUTOLOADS`] a run reads, as paths under its profile's
+/// folder: `own_home`, whether its `HOME` is the profile's.
+pub fn profile_autoloads(own_home: bool) -> impl Iterator<Item = &'static str> {
+    PROFILE_AUTOLOADS.iter().filter(move |(_, through_home)| !through_home || own_home).map(|(path, _)| *path)
+}
+
 /// Git's global config, pointed at this file in a folder made for each run
 /// alone, never the one it works in: no tool's `git` reads or writes the
 /// person's own, nor one an earlier run left or a repository brings.
@@ -5984,7 +6070,7 @@ pub const DANGEROUS_ENV: &[&str] = &[
     "PYTHONUSERBASE", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_PATH", "LUA_CPATH", "GCONV_PATH",
     "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
     "GIT_TEMPLATE_DIR", "BROWSER", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
-    "LOCALDOMAIN", "HOSTALIASES", "RES_OPTIONS", "PYTHONSAFEPATH",
+    "LOCALDOMAIN", "HOSTALIASES", "RES_OPTIONS", "PYTHONSAFEPATH", "PYTHONNOUSERSITE",
     // `off` (an opt-out value) stops Go checking modules against the checksum database.
     "GOSUMDB",
     // TLS downgrades: a "1" or a "0" here turns certificate checks off.
@@ -6083,6 +6169,7 @@ pub fn env_reserved(name: &str) -> bool {
         || HOST_SET_ENV.contains(&upper.as_str())
         || NODE_RESERVED_ENV_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
         || ISOLATED_ENV.iter().any(|(var, _)| *var == upper)
+        || ISOLATED_HOME_OPT_OUTS.iter().any(|(var, _)| *var == upper)
         || ISOLATED_HOME.0 == upper
         || TELEMETRY_BASELINE.iter().any(|(var, _)| *var == upper)
 }
@@ -7166,7 +7253,20 @@ pub fn profile_subdir_check(path: &str) -> Result<(), String> {
         && path.len() <= 256
         && parts.len() <= 8
         && parts.iter().all(|part| !part.bytes().all(|b| b == b'.') && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')));
-    if ok { Ok(()) } else { Err(format!("{path:?} is not a plain path inside the profile's folder")) }
+    if !ok {
+        return Err(format!("{path:?} is not a plain path inside the profile's folder"));
+    }
+    if let Some(autoload) = autoload_named(path) {
+        return Err(format!("{path:?} is, or is inside, `{autoload}`, where a program loads code on its own: never a folder or file of a profile's"));
+    }
+    Ok(())
+}
+
+/// The [`PROFILE_AUTOLOADS`] entry `path` is, or is inside, any case and on
+/// every system (a manifest is one for every machine).
+pub fn autoload_named(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    PROFILE_AUTOLOADS.iter().map(|(autoload, _)| *autoload).find(|autoload| lower == *autoload || lower.strip_prefix(autoload).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// The names a profile's folder keeps for itself, never a file a manifest
@@ -14124,7 +14224,7 @@ mod tests {
 
     #[test]
     fn isolation_and_the_baseline_are_never_the_hubs_to_set() {
-        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "BAKU_RUNTIME_DIR", "DO_NOT_TRACK", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSL_NO_VERIFY", "home", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD"] {
+        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "BAKU_RUNTIME_DIR", "DO_NOT_TRACK", "PYTHONNOUSERSITE", "pythonnousersite", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSL_NO_VERIFY", "home", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD"] {
             assert!(env_reserved(name), "{name}");
         }
         for name in ["GH_PROMPT_DISABLED", "GH_PAGER_X", "STRIPE_API_KEY", "AWS_PROFILE"] {
@@ -14236,7 +14336,7 @@ mod tests {
             "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "GCONV_PATH", "PYTHONUSERBASE",
             "PYTHONSAFEPATH", "GOSUMDB", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "RCLONE_NO_CHECK_CERTIFICATE", "NPM_STRICT_SSL", "DOCKER_TLS_VERIFY", "PIP_VERIFY_SSL", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION",
             "PYTHONHTTPSVERIFY", "PATHEXT", "COMSPEC", "PSMODULEPATH", "ZDOTDIR", "PERLLIB", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "LOCALDOMAIN",
-            "HOSTALIASES", "RES_OPTIONS",
+            "HOSTALIASES", "RES_OPTIONS", "PYTHONNOUSERSITE",
         ] {
             assert!(env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
         }
@@ -17970,6 +18070,21 @@ mod tests {
         for bad in ["", ".", "..", "...", "a/..", "../a", "/a", "~/a", "a//b", "a/", "a\\b", "a b", "a/b/c/d/e/f/g/h/i"] {
             assert!(profile_subdir_check(bad).is_err(), "{bad:?}");
         }
+        // Never where a program loads code on its own, nor inside it, any
+        // case, whatever system the manifest lands on.
+        for (autoload, _) in PROFILE_AUTOLOADS {
+            for named in [autoload.to_string(), format!("{autoload}/x"), autoload.to_ascii_uppercase(), format!("{}/conf.d/a.fish", autoload.to_ascii_uppercase())] {
+                let refused = profile_subdir_check(&named).unwrap_err();
+                assert!(refused.contains(autoload), "{named}: {refused}");
+                assert!(profile_file_check(&named).is_err(), "{named}");
+                let seed = SeedFile { parts: vec![SeedPart::Dir(named.clone())], ..SeedFile::default() };
+                assert!(seed.render("/p").is_err(), "{named}: a seed never names one either");
+            }
+        }
+        for beside in ["home/.gem/specs", "home/.node_modulesx", "home/.bashrc.d", "home/.profiles", "config/fishy", "config/bunfig.toml", "data/gems/ruby", "home/.npmrc", "config/gh/config.yml"] {
+            assert_eq!(profile_subdir_check(beside), Ok(()), "{beside}: only the entry and what is inside it");
+        }
+        assert_eq!(autoload_named("Config/Fish/config.fish"), Some("config/fish"));
     }
 
     #[test]

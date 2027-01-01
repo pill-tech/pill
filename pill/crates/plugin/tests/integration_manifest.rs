@@ -3866,7 +3866,7 @@ mod exec {
 #[test]
 fn tls_downgrades_and_electron_as_node_are_never_set() {
     let exact = [
-        "NODE_TLS_REJECT_UNAUTHORIZED", "GIT_SSL_NO_VERIFY", "VAULT_SKIP_VERIFY", "BAO_SKIP_VERIFY", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION", "PYTHONHTTPSVERIFY", "ELECTRON_RUN_AS_NODE", "PYTHONSAFEPATH",
+        "NODE_TLS_REJECT_UNAUTHORIZED", "GIT_SSL_NO_VERIFY", "VAULT_SKIP_VERIFY", "BAO_SKIP_VERIFY", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION", "PYTHONHTTPSVERIFY", "ELECTRON_RUN_AS_NODE", "PYTHONSAFEPATH", "PYTHONNOUSERSITE",
     ];
     // Any tool's switch of the same kind, by the words in its name.
     let patterned = [
@@ -11337,4 +11337,40 @@ fn working_folder_envs_are_set_by_nothing_else() {
     let mut mcp = with(json!(["TOOL_ROOTS"]));
     set(&mut mcp, &["runtime", "mode"], json!("stdio_mcp"));
     says(&wrong(mcp), "runtime.working_folder_envs is for runtime.mode cli alone");
+}
+
+// ------------------------ profile paths never an interpreter's autoloads
+
+/// No manifest names a folder or file of its profile's where a program
+/// loads code on its own (`PROFILE_AUTOLOADS`: Node's global module
+/// folders, Bun's global `bunfig.toml`, a RubyGems user folder, a shell's
+/// startup files), nor one inside it, any case: as an `extra_dir_envs`
+/// folder, a `file_envs` file or a seed file. Paths beside them stay fine.
+#[test]
+fn a_profile_path_never_names_an_interpreters_autoload() {
+    fn refusal(value: Value) -> String {
+        match IntegrationManifest::from_value(value) {
+            Err(err) => err,
+            Ok(manifest) => manifest.check(None, true).expect_err("refused").join("\n"),
+        }
+    }
+    for (autoload, _) in pill_proto::integrations_exec::PROFILE_AUTOLOADS {
+        for path in [autoload.to_string(), format!("{autoload}/x"), autoload.to_ascii_uppercase()] {
+            let mut dir = cli_manifest();
+            set(&mut dir, &["profiles", "extra_dir_envs"], json!({ "ACME_DIR": path }));
+            let mut file = cli_manifest();
+            set(&mut file, &["profiles", "file_envs"], json!({ "ACME_FILE": format!("{path}/f") }));
+            let mut seed = cli_manifest();
+            set(&mut seed, &["profiles", "seed_files"], json!([{ "path": path, "content": "{}" }]));
+            for (field, manifest) in [("extra_dir_envs", dir), ("file_envs", file), ("seed_files", seed)] {
+                let why = refusal(manifest);
+                assert!(why.contains("where a program loads code on its own"), "{field} {path}: {why}");
+            }
+        }
+    }
+    for path in ["home/.gem/specs", "config/fishy", "data/gems/ruby", "home/.npmrc"] {
+        let mut dir = cli_manifest();
+        set(&mut dir, &["profiles", "extra_dir_envs"], json!({ "ACME_DIR": path }));
+        assert_eq!(parse(dir).check(None, true), Ok(()), "{path} is beside them");
+    }
 }

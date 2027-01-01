@@ -259,7 +259,7 @@ const DANGEROUS_ENV = new Set([
   'PYTHONUSERBASE', 'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'LUA_INIT', 'LUA_PATH', 'LUA_CPATH', 'GCONV_PATH',
   'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_EXTERNAL_DIFF', 'GIT_PROXY_COMMAND',
   'GIT_TEMPLATE_DIR', 'BROWSER', 'GH_BROWSER', 'LESS', 'LESSOPEN', 'LESSCLOSE', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
-  'LOCALDOMAIN', 'HOSTALIASES', 'RES_OPTIONS', 'PYTHONSAFEPATH', 'GOSUMDB',
+  'LOCALDOMAIN', 'HOSTALIASES', 'RES_OPTIONS', 'PYTHONSAFEPATH', 'PYTHONNOUSERSITE', 'GOSUMDB',
   'NODE_TLS_REJECT_UNAUTHORIZED', 'GIT_SSL_NO_VERIFY', 'VAULT_SKIP_VERIFY', 'BAO_SKIP_VERIFY', 'CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION', 'AZURE_CLI_DISABLE_CONNECTION_VERIFICATION', 'PYTHONHTTPSVERIFY',
   'ELECTRON_RUN_AS_NODE',
   // Turn any Bun-compiled standalone CLI into a full `bun`, feed it flags, or
@@ -283,6 +283,29 @@ const DANGEROUS_ENV = new Set([
 ]);
 const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
+
+// Where, in a profile's folder, a program loads code on its own (pill-proto's
+// PROFILE_AUTOLOADS): no manifest names a folder or file there, nor inside
+// one, any case (profile_subdir_check). One list with Rust.
+const PROFILE_AUTOLOADS = [
+  'home/.node_modules', 'home/.node_libraries', 'home/.bunfig.toml', 'config/.bunfig.toml',
+  'home/.gem/ruby', 'home/.gem/jruby', 'home/.gem/truffleruby', 'data/gem/ruby', 'data/gem/jruby', 'data/gem/truffleruby',
+  'home/.zshenv', 'config/fish', 'home/.profile', 'home/.bash_profile', 'home/.bash_login', 'home/.bashrc',
+];
+
+function autoloadNamed(path) {
+  const lower = String(path).toLowerCase();
+  return PROFILE_AUTOLOADS.find((a) => lower === a || lower.startsWith(`${a}/`)) ?? null;
+}
+
+function profilePaths(m) {
+  const p = m.profiles ?? {};
+  return [
+    ...Object.entries(p.extra_dir_envs ?? {}).map(([name, path]) => [`profiles.extra_dir_envs.${name}`, path]),
+    ...Object.entries(p.file_envs ?? {}).map(([name, path]) => [`profiles.file_envs.${name}`, path]),
+    ...(p.seed_files ?? []).map((seed, i) => [`profiles.seed_files[${i}].path`, seed?.path]),
+  ].filter(([, path]) => typeof path === 'string');
+}
 
 function dangerousEnv(name) {
   const upper = name.toUpperCase();
@@ -3093,6 +3116,10 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
     if (dangerousEnv(name)) err(`${where} names ${name}, which changes what runs, where traffic goes, TLS checks or where a profile lives`);
     else if (reservedAt(where, name)) err(`${where} names ${name}, which pill-node keeps as the person's own or sets itself on every run (env_reserved), even emptied`);
   }
+  for (const [where, path] of profilePaths(manifest)) {
+    const autoload = autoloadNamed(path);
+    if (autoload) err(`${where} ${path} is, or is inside, ${autoload}, where a program loads code on its own: never a folder or file of a profile's`);
+  }
   for (const [where, program] of [['runtime.command', manifest.runtime?.command], ['binary_name', manifest.binary_name]]) {
     if (typeof program !== 'string') continue;
     if (programNames(program).some((n) => SHELLS.has(n) || LAUNCHERS.has(n))) err(`${where} ${program} is a shell or launcher`);
@@ -4684,7 +4711,11 @@ async function selfTest() {
     '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" style="fill:url(#x)"/></svg>',
   ]) ok(checkSvg(bad).length > 0, `bad icon accepted: ${bad}`);
   // Variables and programs.
-  for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'FOO_SKIP_VERIFY', 'npm_config_registry', 'XDG_CONFIG_HOME', 'https_proxy', 'GOSUMDB', 'PYTHONSAFEPATH', 'ELECTRON_RUN_AS_NODE', 'SSLKEYLOGFILE', 'X_STRICT_SSL', 'RCLONE_NO_CHECK_CERTIFICATE']) ok(dangerousEnv(name), `env ${name} allowed`);
+  for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'FOO_SKIP_VERIFY', 'npm_config_registry', 'XDG_CONFIG_HOME', 'https_proxy', 'GOSUMDB', 'PYTHONSAFEPATH', 'PYTHONNOUSERSITE', 'pythonnousersite', 'ELECTRON_RUN_AS_NODE', 'SSLKEYLOGFILE', 'X_STRICT_SSL', 'RCLONE_NO_CHECK_CERTIFICATE']) ok(dangerousEnv(name), `env ${name} allowed`);
+  // A profile's paths never name where a program loads code on its own.
+  for (const a of PROFILE_AUTOLOADS) for (const path of [a, `${a}/x`, a.toUpperCase(), `${a.toUpperCase()}/conf.d/a.fish`]) ok(autoloadNamed(path) === a, `profile path ${path} allowed`);
+  for (const path of ['home/.gem/specs', 'home/.node_modulesx', 'home/.bashrc.d', 'home/.profiles', 'config/fishy', 'config/bunfig.toml', 'data/gems/ruby', 'home/.npmrc', 'home/.env']) ok(autoloadNamed(path) === null, `profile path ${path} refused`);
+  ok(profilePaths({ profiles: { extra_dir_envs: { A: 'home/.node_modules' }, file_envs: { B: 'config/fish/config.fish' }, seed_files: [{ path: 'home/.bashrc', content: 'x' }] } }).filter(([, path]) => autoloadNamed(path)).length === 3, 'extra_dir_envs, file_envs and seed_files are checked');
   for (const name of ['BUN_BE_BUN', 'BUN_OPTIONS', 'bun_be_bun', 'bun_options']) ok(dangerousEnv(name), `env ${name} allowed`);
   for (const name of ['BUN_INSPECT', 'BUN_INSPECT_PRELOAD', 'BUN_INSPECT_CONNECT_TO', 'BUN_INSPECT_NOTIFY', 'bun_inspect', 'bun_inspect_preload', 'bun_inspect_brk']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!dangerousEnv('BUN_INSPECTOR_HOME') && !dangerousEnv('BUN_DISABLE_TELEMETRY'), 'only BUN_INSPECT and BUN_INSPECT_* are refused');
