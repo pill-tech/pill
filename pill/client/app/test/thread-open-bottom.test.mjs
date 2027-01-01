@@ -107,7 +107,7 @@ async function where(app, id) {
   return J({ hub, page });
 }
 
-/** The app on a slowed CPU (a phone, a busy laptop), with the long thread's history told. */
+/** The app on a slowed CPU (a phone, a busy laptop), with the long thread's history told and every rich thread's first turn begun. */
 async function workspace(t, width, height) {
   const end = Date.now() + TOLD_MS;
   const app = await openApp({ rich: true, long: 1, entries: 400, width, height, signal: t.signal });
@@ -121,8 +121,18 @@ async function workspace(t, width, height) {
       if (Date.now() > end) throw new Error(`the long history was not told in time: ${await where(app, id)}`);
       await sleep(500);
     }
+    // Each thread the tests open has something recorded: one whose turn was lost fails here, by name, not as a page
+    // that never draws.
+    let all;
+    for (;;) {
+      all = rows(app.hub, "thread");
+      const empty = all.filter((x) => RICH.includes(x.title) && !(Number(x.last_seq ?? 0) > 0));
+      if (!empty.length) break;
+      if (Date.now() > end) throw new Error(`threads with nothing recorded: ${(await Promise.all(empty.map((x) => where(app, x.id)))).join(" ")}`);
+      await sleep(500);
+    }
     await app.run(INJECT);
-    return { app, long: id, all: rows(app.hub, "thread") };
+    return { app, long: id, all };
   } catch (e) {
     await app.close();
     throw e;

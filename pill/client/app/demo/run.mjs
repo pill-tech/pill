@@ -723,6 +723,8 @@ const again = new Map();
 const answeredOn = new Map();
 // Each node turn said once: a pass still going on an old read of the threads can reach a turn a newer pass has said.
 const saidTurns = new Set();
+// Per thread, words the node was handed and never told, another message having come for the same turn first: `{ trn, text, answers }` (`answers`: it was to answer a contact).
+const overtaken = new Map();
 // Per thread, the threads it started that a Helper block has said already.
 const helpersSaid = new Map();
 /**
@@ -759,6 +761,12 @@ async function helpersOf(t, mentions, entries, all, roles) {
  * for the node's turn, or a slow turn told over minutes, holds up no other thread's. On a failure the turn is left
  * untold, so the next pass tries it again. Each names the turn it tells (`turn`): one stopped before this got to it is
  * never told, or its start would open a new turn in the thread just stopped.
+ *
+ * The node also refuses one that is no longer the last it was handed. The hub can hand a thread's next queued message
+ * for the same turn before the first has begun (an ask answered before its thread had a machine waits there so), and
+ * the record's turn is then the same one: taken for told, nothing would ever begin it, and the hub would end it
+ * minutes later. So a refusal is a failure like any other: the next pass tells what the node was handed last, with
+ * the words it overtook first. A stopped turn is off the thread's row by then, or has nothing newer to tell.
  */
 async function tell(t, roles) {
   const busy = BUSY.includes(t.title);
@@ -770,6 +778,18 @@ async function tell(t, roles) {
     if (saidTurns.has(turn.turn)) return;
     saidTurns.add(turn.turn);
     claimed = turn.turn;
+    const held = overtaken.get(t.id);
+    overtaken.delete(t.id);
+    // The first words lead, as they would have; the later ones follow them. Only within the one turn of the record's.
+    const later = held && turn.turn.startsWith(`turn:${t.id}:${held.trn}:`) ? turn.text : null;
+    if (later !== null) turn.text = held.text;
+    /** Tells the turn (`say` or `play`); throws when the node refuses it, keeping its words for what overtook it. */
+    const put = async (op, args) => {
+      const out = await ask(op, args);
+      if (out.started !== false) return;
+      overtaken.set(t.id, { trn: turn.turn.split(":")[2], text: turn.text, answers });
+      throw new Error("the node refused the turn: it has ended, or another was handed since");
+    };
     // On a contact's conversation, a turn their message on the channel began (it set `reply_on`), or the member's own.
     // `reply_on` is the thread's, set as soon as her message is in, so the member's own turn, told late on a busy
     // machine, sees it too: that turn is still the member's (its words are his brief), and she is answered once.
@@ -777,7 +797,7 @@ async function tell(t, roles) {
     const fresh = t.origin?.kind === "channel" ? (rows("thread").find((x) => x.id === t.id) ?? t) : t;
     const on = JSON.stringify(fresh.reply_on ?? null);
     const own = String(turn.text ?? "") === NOOR_BRIEF;
-    const answers = t.origin?.kind === "channel" && !!fresh.reply_on && !own && answeredOn.get(t.id) !== on;
+    const answers = t.origin?.kind === "channel" && !!fresh.reply_on && !own && (answeredOn.get(t.id) !== on || (later !== null && held.answers));
     if (answers) answeredOn.set(t.id, on);
     const scripted = richSeeded() && RICH_SCRIPTS[t.title] && world.rich.threads[t.title] === t.id ? richTurn(t.title, 0, turn.text, OWNER, lookup) : null;
     // Live work: played piece by piece and held open, as a harness's node sends it while it works.
@@ -787,113 +807,113 @@ async function tell(t, roles) {
       const from = t.parent?.thread ? { kind: "thread", thread: t.parent.thread } : null;
       const steps = asked.includes(LIVE_AGENT_ASK) ? liveAgent(turn.text, OWNER, from) : liveWork(turn.text, OWNER);
       // Each holds itself open, its subagent's call closed by its last step just before its turn ends (`liveAgent`).
-      await ask("play", { thread: t.id, turn: turn.turn, steps, hold_ms: 0 });
+      await put("play", { thread: t.id, turn: turn.turn, steps, hold_ms: 0 });
       return;
     }
     // The review's own threads, about its own work (demo/polish-review.mjs).
     const review = t.origin?.kind === "channel" ? null : reviewSaid(turn.text, OWNER);
     if (review) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: review, hold_ms: 0 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: review, hold_ms: 0 });
       return;
     }
     // One long discussion as real work reads (discussionTour.mjs, discussions-ux-browser.test.mjs): its last turn is held at work.
     const tour = t.origin?.kind !== "channel" ? tourWork(turn.text, OWNER, lookup) : null;
     if (tour) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), TOUR_REVIEW, ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), TOUR_REVIEW, ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
       return;
     }
     // A turn that waits on its background group, then runs on beside it, then ends with it still alive.
     if (t.origin?.kind !== "channel" && asked.includes(BACKGROUND_WAIT_ASK)) {
       const from = t.parent?.thread ? { kind: "thread", thread: t.parent.thread } : null;
-      await ask("play", { thread: t.id, turn: turn.turn, steps: backgroundWait(turn.text, OWNER, from), hold_ms: BACKGROUND_WAIT_RUN_MS });
+      await put("play", { thread: t.id, turn: turn.turn, steps: backgroundWait(turn.text, OWNER, from), hold_ms: BACKGROUND_WAIT_RUN_MS });
       return;
     }
     // A turn told in the action language (AN-3): played piece by piece, ended soon after.
     if (t.origin?.kind !== "channel" && asked.includes(ACTION_LANGUAGE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: actionLanguageWork(turn.text, OWNER, t.id), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: actionLanguageWork(turn.text, OWNER, t.id), hold_ms: 300 });
       return;
     }
     // A turn whose actions used integrations, each said with the one it used (integration-icons shots); and the same
     // held open on one that still runs.
     if (t.origin?.kind !== "channel" && asked.includes(INTEGRATION_ICONS_LIVE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationIconsLive(turn.text, OWNER), hold_ms: INTEGRATION_ICONS_HOLD_MS });
+      await put("play", { thread: t.id, turn: turn.turn, steps: integrationIconsLive(turn.text, OWNER), hold_ms: INTEGRATION_ICONS_HOLD_MS });
       return;
     }
     if (t.origin?.kind !== "channel" && asked.includes(INTEGRATION_ICONS_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationIconsWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: integrationIconsWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A turn whose actions open to native drawers (native-actions shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_ACTIONS_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeActionsWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: nativeActionsWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // And one whose actions are flagship integrations' (native-integrations shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_INTEGRATIONS_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeIntegrationsWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: nativeIntegrationsWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // The same of the tools every turn uses: files, the board, the Wiki, tasks, jobs, pages (native-core-tools shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_CORE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeCoreWork(turn.text, OWNER, Date.now(), rows("node").find((n) => n.name === "Home server")?.id, { peer: rows("thread").find((r) => r.id !== t.id && r.title && r.state !== "archived")?.id, item: rows("item").find((r) => r.title && r.state === "open")?.id }), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: nativeCoreWork(turn.text, OWNER, Date.now(), rows("node").find((n) => n.name === "Home server")?.id, { peer: rows("thread").find((r) => r.id !== t.id && r.title && r.state !== "archived")?.id, item: rows("item").find((r) => r.title && r.state === "open")?.id }), hold_ms: 300 });
       return;
     }
     // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).
     if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: codeModeWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: codeModeWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_LIVE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: codeModeLive(turn.text, OWNER), hold_ms: CODE_MODE_HOLD_MS });
+      await put("play", { thread: t.id, turn: turn.turn, steps: codeModeLive(turn.text, OWNER), hold_ms: CODE_MODE_HOLD_MS });
       return;
     }
     // A turn of file actions whose files are real, on the thread's machine (action-file-open shots).
     if (t.origin?.kind !== "channel" && asked.includes(FILE_OPEN_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: fileOpenWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: fileOpenWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A turn that opened a discussion with Hive (Wave S3c's shots: its line, paired once the device reads what it started).
     if (t.origin?.kind !== "channel" && asked.includes(DISCUSSION_LINE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: discussionLineWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: discussionLineWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // Words that end in code around a sub-agent whose trace keeps some times (timestamps.test.mjs).
     if (t.origin?.kind !== "channel" && asked.includes(RUN_TIMES_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: runTimesWork(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: runTimesWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // Plumbing running at the live end, held open; and a run that grows from one action into a fold.
     if (t.origin?.kind !== "channel" && asked.includes(PLUMBING_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: plumbingAtWork(turn.text, OWNER), hold_ms: LIVE_HOLD_MS });
+      await put("play", { thread: t.id, turn: turn.turn, steps: plumbingAtWork(turn.text, OWNER), hold_ms: LIVE_HOLD_MS });
       return;
     }
     if (t.origin?.kind !== "channel" && asked.includes(GROWING_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: growingRun(turn.text, OWNER), hold_ms: 300 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: growingRun(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A long reply streamed as a model streams it: about a minute at the default 48 parts (a number in the ask names more).
     if (t.origin?.kind !== "channel" && asked.startsWith(STREAM_ASK)) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: longStream(turn.text, OWNER), every_ms: 60, chunk: 12 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: longStream(turn.text, OWNER), every_ms: 60, chunk: 12 });
       return;
     }
     // A reply that ends in one long code block, at the same pace.
     if (t.origin?.kind !== "channel" && CODE_ASK.test(asked)) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: codeReply(turn.text, OWNER), every_ms: 60, chunk: 12 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: codeReply(turn.text, OWNER), every_ms: 60, chunk: 12 });
       return;
     }
     // A turn whose context is compacted on the way (compaction-row-shots).
     if (t.origin?.kind !== "channel" && asked.startsWith(COMPACTION_ASK)) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: compactionWork(turn.text, OWNER), every_ms: 40, chunk: 5 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: compactionWork(turn.text, OWNER), every_ms: 40, chunk: 5 });
       return;
     }
     // A long run of work, told quickly: each action is otherwise a tenth of a second or more.
     if (t.origin?.kind !== "channel" && asked.startsWith(LONG_RUN_ASK)) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: longRun(turn.text, OWNER), every_ms: 1, chunk: 200 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: longRun(turn.text, OWNER), every_ms: 1, chunk: 200 });
       return;
     }
     // One turn of many steps, told quickly (style-recalc-bench.mjs).
     if (t.origin?.kind !== "channel" && asked.startsWith(MANY_STEPS_ASK)) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: manySteps(turn.text, OWNER), every_ms: 1, chunk: 400 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: manySteps(turn.text, OWNER), every_ms: 1, chunk: 400 });
       return;
     }
     // Integrations (Wave B; INTEGRATIONS_UNIFIED_SPEC 8.1, 8.2): the thread calls the hub's own tools as an agent does,
@@ -906,7 +926,7 @@ async function tell(t, roles) {
       // the reason it gives, as long as it is ("show me integrations github because the fix is ready").
       const [names, why] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).split(/\sbecause\s([^]*)/i);
       const [named, profile] = names.trim().toLowerCase().split(/\s+/);
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile, why?.trim())), hold_ms: 0 });
+      await put("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile, why?.trim())), hold_ms: 0 });
       return;
     }
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
@@ -914,12 +934,12 @@ async function tell(t, roles) {
     if (/^Project setup started for /.test(String(turn.text ?? ""))) {
       // `PILL_DEMO_SETUP_HOLD_MS`: said whole, its turn held open that long after, for a picture of the setup running.
       const hold = Number(process.env.PILL_DEMO_SETUP_HOLD_MS) || 0;
-      if (hold) await ask("play", { thread: t.id, turn: turn.turn, steps: setupReply(turn.text).map((entry, i) => ({ block: `s${i}`, entry })), hold_ms: hold });
-      else await ask("say", { thread: t.id, turn: turn.turn, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
+      if (hold) await put("play", { thread: t.id, turn: turn.turn, steps: setupReply(turn.text).map((entry, i) => ({ block: `s${i}`, entry })), hold_ms: hold });
+      else await put("say", { thread: t.id, turn: turn.turn, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
       return;
     }
     if (/^What happened:[\s\S]*so the project .+ was made/.test(String(turn.text ?? ""))) {
-      await ask("say", { thread: t.id, turn: turn.turn, entries: madeReply(turn.text), every_ms: 70, chunk: 6 });
+      await put("say", { thread: t.id, turn: turn.turn, entries: madeReply(turn.text), every_ms: 70, chunk: 6 });
       return;
     }
     const asksFiles = String(turn.text ?? "").trim().toLowerCase() === FILES_ASK;
@@ -929,8 +949,9 @@ async function tell(t, roles) {
     const said = Array.isArray(turn.mentions) && turn.mentions.length ? entries.find((e) => e.kind === "message" && e.from?.kind === "member") : null;
     if (said) said.mentions = turn.mentions;
     if (t.origin?.kind !== "channel") await helpersOf(t, turn.mentions, entries, rows("thread"), roles);
-    const { started } = await ask("say", { thread: t.id, turn: turn.turn, entries, every_ms: busy ? 1500 : 40, chunk: 5 });
-    if (answers && started) void answerOnChannel(t.id);
+    if (later !== null) entries.splice(1, 0, { kind: "message", from: { kind: "member", member: OWNER }, text: later });
+    await put("say", { thread: t.id, turn: turn.turn, entries, every_ms: busy ? 1500 : 40, chunk: 5 });
+    if (answers) void answerOnChannel(t.id);
   } catch (e) {
     // Not said after all: the next pass tries it again.
     if (claimed) saidTurns.delete(claimed);
