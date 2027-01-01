@@ -49,12 +49,12 @@
           {
             "program": "antigravity",
             "of": "antigravity-cli",
-            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
-            "sha256": "67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0",
+            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+            "sha256": "5b977614001ccb9463753b89073c78ad2a38cb1f28f411512f9f1764e8d7f597",
             "take": {
               "antigravity": "bin/antigravity"
             },
-            "tree_sha256": "26f564c47223e1fd3fc27bac7a3bf15ade5e2a0b3cd719dfd90959a680d246de"
+            "tree_sha256": "4fe7be8510fc4306d0c8620b71c7fed7c2559f631d0dd4ca8ff03a7369ba0c52"
           }
         ],
         "linux-aarch64": [
@@ -75,12 +75,12 @@
           {
             "program": "antigravity",
             "of": "antigravity-cli",
-            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz",
-            "sha256": "eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564",
+            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-arm/cli_linux_arm64.tar.gz",
+            "sha256": "64e6b4a11b351e6b9a7bdd17763671cc0ed1bb49a439c2d0395d6057981b1200",
             "take": {
               "antigravity": "bin/antigravity"
             },
-            "tree_sha256": "2a109682fea031d3758b1787de9ed37315cee8a7bb33f0ab345a8d37c0f2eea9"
+            "tree_sha256": "d46e5d22013cf8bfa9ca2f2579397e9afaaacc35e9433c60fa9a43facadc50eb"
           }
         ]
       },
@@ -101,13 +101,13 @@
           {
             "kind": "archive",
             "name": "antigravity-cli",
-            "version": "1.6.4",
+            "version": "1.6.7",
             "digest": "sha512",
             "platforms": {
-              "darwin-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/darwin-arm/cli_mac_arm64.tar.gz", "entry": "antigravity", "sha512": "e250fdfbb7203499e66f1516668378a42695ce4500808cfc2bed571579c0f567d66fd7918c60782021685642cf4ac1ccb371f8785e5b3c69b6ea97b6b43c31e9" },
-              "darwin-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/darwin-x64/cli_mac_x64.tar.gz", "entry": "antigravity", "sha512": "722eef2cb110c311eda0ea161cc87234d87591f52c3af3c87f4f1c64071fd4cbcf273ac4f4670f06d2f17dfc2dfaa493c0eccf3b672d58e97453da4eddc68d3e" },
-              "linux-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz", "entry": "antigravity", "sha512": "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272" },
-              "linux-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz", "entry": "antigravity", "sha512": "4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265" }
+              "darwin-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/darwin-arm/cli_mac_arm64.tar.gz", "entry": "antigravity", "sha512": "09abca1355013b26cc7a711bd058c5a21318e4ba1a2f29dcef569bb3901e576088f3bcdcc30a0d680e43ce419aad9db336d89226582b897930c570ea68a75852" },
+              "darwin-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/darwin-x64/cli_mac_x64.tar.gz", "entry": "antigravity", "sha512": "82f23d448283f92bc55569731d0359e24e7fae4124fda866a28785f86b832ab2c68206b0227d46fdab07190d3b20f7ce9855b994ee0f98f7deaa0d7665f49144" },
+              "linux-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz", "entry": "antigravity", "sha512": "2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b" },
+              "linux-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-arm/cli_linux_arm64.tar.gz", "entry": "antigravity", "sha512": "07912ba513449f8804faf28dccf258482a104121f1c661f517f61dba1518533abcccef3451ef7b0463648a7260745ef2f088964a1c2de82d9727aacbab57eddd" }
             }
           }
         ],
@@ -419,36 +419,36 @@
       }
     },
     "opencode": {
-      "version": "2.6.7",
+      "version": "2.7.0",
       "mode": "live-openrouter",
       "wire": "native",
       "openrouter_model": "google/gemini-2.5-flash-lite",
       "contract_fixture": "crates/harness/tests/fixtures/contracts/opencode.json",
       "guest": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.6.7.tgz",
-          "sha256": "fdde270813c51927d3b1344f91465c253b92141c476639b72048be7a4448a1ab",
+          "url": "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.7.0.tgz",
+          "sha256": "f639c89ca8bf2f48f38f24aef00120238594540cacf89f32272e16dcc2e996e1",
           "take": {
             "package/bin/opencode": "bin/opencode"
           },
-          "tree_sha256": "98d2291ef7ad1f290d0636007f61ba4093e9e478f288fa5d2fc5741488133ea8"
+          "tree_sha256": "67bfc4755d16a135e95f1f8585495c93e21f8def99590d8e4c93babf3cdb1568"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.6.7.tgz",
-          "sha256": "844e642c5e194f58e0fa30d975edf222ba16549f449a51b726377f034640d5c7",
+          "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.7.0.tgz",
+          "sha256": "c6ce12e19eb0f8fd62f2f6e9c711c468ffded55ab4c1e76dc1b44c034f8446e6",
           "take": {
             "package/bin/opencode": "bin/opencode"
           },
-          "tree_sha256": "cd08008e86eb453309e768180534280b1e79a72035c085621ac6e12a59dbc2f6"
+          "tree_sha256": "52ba2d562d374b9b8cba3a5e04f48d756e02b255e0822c656a265079e867423f"
         }
       },
       "install": {
-        "pinned": [ { "kind": "npm", "name": "opencode", "package": "@opencode/cli", "version": "2.6.7", "bin": "opencode", "node": ">=18.0.0", "integrity": "sha512-T+EDqxKaa84+A3nfkIGPg6V6GTpHe8lCbeSGCMDELCbX3D9B+IzOW4+i9diM8sOx45HVUWwgrtdYBTQQz3cTkA==" } ],
+        "pinned": [ { "kind": "npm", "name": "opencode", "package": "@opencode/cli", "version": "2.7.0", "bin": "opencode", "node": ">=18.0.0", "integrity": "sha512-tPsF4X3FBAcdcfKIanxLFDG8xv7N+zbMDErWo1/U+EqgKrwxbj5bF9km0MY4Rhe+RvUk26TBXRtGe/D4vq2AEA==" } ],
         "latest": [ { "kind": "npm", "name": "opencode", "package": "@opencode/cli", "version": "latest", "bin": "opencode" } ]
       }
     },
     "pi": {
-      "version": "1.11.0",
+      "version": "1.12.0",
       "mode": "live-openrouter",
       "wire": "native",
       "openrouter_model": "google/gemini-2.5-flash-lite",
@@ -459,18 +459,18 @@
           "write": {
             "bin/pi": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n"
           },
-          "tree_sha256": "3eb28e5ece415366b2a0fbf39e946f1f0625c814ef5177c462319f5cab4003f9"
+          "tree_sha256": "c3e8bc4cebac25353e2a5a7c329dd25c3737418cdcee8c9644cb9d88fc8dba89"
         },
         "linux-aarch64": {
           "lock": "pi",
           "write": {
             "bin/pi": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n"
           },
-          "tree_sha256": "3eb28e5ece415366b2a0fbf39e946f1f0625c814ef5177c462319f5cab4003f9"
+          "tree_sha256": "c3e8bc4cebac25353e2a5a7c329dd25c3737418cdcee8c9644cb9d88fc8dba89"
         }
       },
       "install": {
-        "pinned": [ { "kind": "npm", "name": "pi", "package": "@earendil-works/pi-coding-agent", "version": "1.11.0", "bin": "pi", "node": ">=22.19.0", "integrity": "sha512-fbrXgetaUwe5gn6rU4KUe5kzqZOzuupjmerbTNCa+0KPtkdJpVUkQEMC1WF93T1zT6qC+oOk961uUFKv24WbPA==", "ignore_scripts": true } ],
+        "pinned": [ { "kind": "npm", "name": "pi", "package": "@earendil-works/pi-coding-agent", "version": "1.12.0", "bin": "pi", "node": ">=22.19.0", "integrity": "sha512-DI7YaoRnLoudJD1Foj+eN1aqTuXowMkM8Biix+IAstlSNPOMSdcESqQO8/YGLenf/JZOBzt5Cgc4FZs+ZANtXQ==", "ignore_scripts": true } ],
         "latest": [ { "kind": "npm", "name": "pi", "package": "@earendil-works/pi-coding-agent", "version": "latest", "bin": "pi", "ignore_scripts": true } ]
       }
     }

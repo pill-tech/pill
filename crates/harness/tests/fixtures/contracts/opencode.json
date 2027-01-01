@@ -1,9 +1,9 @@
 {
   "harness": "opencode",
-  "version": "2.6.7",
+  "version": "2.7.0",
   "wire": "native",
   "mode": "live-openrouter",
-  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7; re-verified on 2.6.7, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7; re-verified on 2.7.0, snapshot, every effort on the wire and resume: job_01MB81QB57EQTT981P9AH8RAA2), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
   "native": {
     "reasoning_levels": [
       "low",

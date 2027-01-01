@@ -6752,10 +6752,11 @@ fn is_edit_permission(permission: &str) -> bool {
 }
 
 /// What a restricted mode has opencode ask before, besides file changes in
-/// supervised: commands and the network. Reaching outside the project
-/// (`external_directory`) and a repeated identical call (`doom_loop`) are
-/// opencode's own asks already.
-const ASKED_PERMISSIONS: [&str; 3] = ["bash", "webfetch", "websearch"];
+/// supervised: commands, the network, and opencode's own server API, which
+/// 2.7.0 allows its Code Mode by default (`fetch("opencode:///api/...")`).
+/// Reaching outside the project (`external_directory`) and a repeated
+/// identical call (`doom_loop`) are opencode's own asks already.
+const ASKED_PERMISSIONS: [&str; 4] = ["bash", "webfetch", "websearch", "opencode_api"];
 
 /// Where the `plan` agent writes its plan: `.opencode/plans/` in a
 /// repository, opencode's data directory otherwise (a path relative to the
@@ -6765,10 +6766,10 @@ const PLAN_FILES: &str = "*opencode/plans/*.md";
 /// The `ask` rules a restricted `access` mode adds to the inline config.
 /// opencode allows every tool by default and raises a request only for an
 /// `ask` rule. Rules are ordered `{action, resource, effect}` entries, every
-/// config layer's appended in turn, then each agent's own. The general
-/// `edit: ask` of supervised would also relax the `plan` agent's own edit
-/// denial, so the plan agent gets it back, asking before its plan file
-/// instead of allowing it.
+/// config layer's appended in turn, then each agent's own. A general `ask`
+/// also relaxes what the read-only `plan` agent denies itself, so the plan
+/// agent gets its denials back: `opencode_api` (2.7.0), and in supervised
+/// `edit`, asking before its plan file instead of allowing it.
 fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, HarnessError> {
     let mut config = inline_config(inherited)?;
     let supervised = access == AccessMode::Supervised;
@@ -6782,24 +6783,23 @@ fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, 
     };
     permission_list(object, "OPENCODE_CONFIG_CONTENT")?
         .extend(asked.into_iter().map(|action| rule(action, "*", "ask")));
+    let plan = object
+        .entry("agents")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .and_then(|agents| {
+            agents
+                .entry("plan")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        })
+        .ok_or_else(|| {
+            HarnessError::Protocol("OPENCODE_CONFIG_CONTENT.agents.plan must be an object".into())
+        })?;
+    let plan = permission_list(plan, "OPENCODE_CONFIG_CONTENT.agents.plan")?;
+    plan.push(rule("opencode_api", "*", "deny"));
     if supervised {
-        let plan = object
-            .entry("agents")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .and_then(|agents| {
-                agents
-                    .entry("plan")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-            })
-            .ok_or_else(|| {
-                HarnessError::Protocol(
-                    "OPENCODE_CONFIG_CONTENT.agents.plan must be an object".into(),
-                )
-            })?;
-        permission_list(plan, "OPENCODE_CONFIG_CONTENT.agents.plan")?
-            .extend([rule("edit", "*", "deny"), rule("edit", PLAN_FILES, "ask")]);
+        plan.extend([rule("edit", "*", "deny"), rule("edit", PLAN_FILES, "ask")]);
     }
     Ok(config.to_string())
 }

@@ -2287,6 +2287,13 @@ fn permission_questions_name_what_is_asked() {
         ),
         "OpenCode wants to use webfetch (https://example.test). Allow it?"
     );
+    assert_eq!(
+        question(
+            json!({"action": "opencode_api", "resources": ["GET /api/session"]}),
+            None,
+        ),
+        "OpenCode wants to use opencode_api (GET /api/session). Allow it?"
+    );
 }
 
 /// A steer adopting `plan`, as the engine sends a changed configuration.
@@ -2391,16 +2398,23 @@ fn access_config_asks_through_opencode_permission_rules() {
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
             rule("websearch", "*", "ask"),
+            rule("opencode_api", "*", "ask"),
             rule("edit", "*", "ask"),
         ])
     );
-    // The plan agent keeps its edit denial and asks before its plan file.
+    // The plan agent keeps its denials of opencode's API and of edits, and
+    // asks before its plan file.
     assert_eq!(
         supervised["agents"]["plan"]["permissions"],
-        json!([rule("edit", "*", "deny"), rule("edit", PLAN_FILES, "ask")])
+        json!([
+            rule("opencode_api", "*", "deny"),
+            rule("edit", "*", "deny"),
+            rule("edit", PLAN_FILES, "ask"),
+        ])
     );
     // Short of supervised, file changes are not asked, and the plan agent
-    // keeps its own rules.
+    // keeps its own edit rules; the general `opencode_api: ask` would relax
+    // its denial of that, so it is said again.
     let edits = config(None, AccessMode::AutoAcceptEdits);
     assert_eq!(
         edits["permissions"],
@@ -2408,9 +2422,13 @@ fn access_config_asks_through_opencode_permission_rules() {
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
             rule("websearch", "*", "ask"),
+            rule("opencode_api", "*", "ask"),
         ])
     );
-    assert!(edits.get("agents").is_none());
+    assert_eq!(
+        edits["agents"],
+        json!({"plan": {"permissions": [rule("opencode_api", "*", "deny")]}})
+    );
     for invalid in [
         r#"{"permissions": {}}"#,
         r#"{"agents": []}"#,

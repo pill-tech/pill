@@ -1,5 +1,5 @@
 {
- "version": "1.11.0",
+ "version": "1.12.0",
  "linux-x86_64": [
   {
    "url": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.129.0.tgz",
@@ -16,43 +16,43 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.982.2.tgz",
-   "sha256": "99b54405d99e4f9edeab2ef73b7e079652d8b0e3bd0c17c80a791b11cedf2565",
+   "url": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.982.5.tgz",
+   "sha256": "2d9b18952c570f9733da0e27ea2622f0e56ae175241de13b49dc538bcc6e4dec",
    "take": {
     "package/": "node_modules/@aws-sdk/core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.91.tgz",
-   "sha256": "3278164af12e661a91c524684bf79c62fe20a0294e769bc53ef6c01fb7c6638f",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.94.tgz",
+   "sha256": "81a5a14245ee98073b61e88960a7eb51bb6e6188bf0f66b6a057b90ae3d383ba",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-env/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.973.2.tgz",
-   "sha256": "cb941ade4c6e9b35bafba79d54453fe49f795715f39a53905e008ad0072ea526",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.973.5.tgz",
+   "sha256": "141bd706b5523b80ebb608be57ef6dc4aa9595a1f8cc3ee37d8c1021ca1caf1f",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-http/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-   "sha256": "89f91c78f729d01b4b695ff36cb9267cd156a95fd9a74f5c9117057091901748",
+   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+   "sha256": "3b00e3b74324b54c9669533891132bc8bd37311fa4ada3f1387a7ae3934d6a98",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.974.2.tgz",
-   "sha256": "bbf97676b4e4111efd9c3cf6c7eeb73f277c56c1e219d6f7f18ddcdb4c87504b",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.974.5.tgz",
+   "sha256": "e69f4abf3512e9e7b985f88a035258891bc03152a69fd7a3dda89543c75ebaaa",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-ini/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.973.2.tgz",
-   "sha256": "8af582b163392ab4cb1a4424b5cec34b67cd177eba14a2ffae820b8d1a167ac7",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.973.5.tgz",
+   "sha256": "7f02e7a56ba55bfa3f39663d35dbcc94acff13dd7a94afdc9311ae9531586fb8",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-login/"
    }
@@ -65,71 +65,71 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.91.tgz",
-   "sha256": "f8c9941a2cb607a680731859770ca9f8cc1b4abe8d27b088f8166b94f037b521",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.94.tgz",
+   "sha256": "671cc2c9c44b911ce99d377669bc6321c78b5f9d5b484e7dfdca150fa1853d6f",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-process/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.974.2.tgz",
-   "sha256": "42a6ccd9e170dfe5095bb0421799c16cea538885b5db4d3544a0fc9bcd07e58b",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.974.5.tgz",
+   "sha256": "f306d5e5b35c91607e0c1ef0923f2b7b0b9164884aaa68fde9e40785af45c222",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-sso/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1197.0.tgz",
-   "sha256": "72803baf848ca75906eabe6eafe3d0c76121ccaab1cecaf2fe2e5cc50a8cd50d",
+   "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1200.0.tgz",
+   "sha256": "4f47f710452c4937d82e314631467b9a749a29faa44c304ad5a78a715e8d9b5a",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.973.2.tgz",
-   "sha256": "ee1325285457756cedab3273f2e06bb64f413a11045ef6148baa5cedcb5a063a",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.973.5.tgz",
+   "sha256": "ac73680fc2f80e7a55663274772a75ee381aab46b2738b3d7b13bb5ad2f30d4e",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-web-identity/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.46.tgz",
-   "sha256": "4dbd00127ccb90e0de7a61e078657ab31d7d8c342026e08e2f1287d26e8adcc0",
+   "url": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.47.tgz",
+   "sha256": "fd66d9c56db09c7136354016db31a24dfb99e2c557c9ec75054d0e7afacb106c",
    "take": {
     "package/": "node_modules/@aws-sdk/eventstream-handler-node/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.42.tgz",
-   "sha256": "f5539e0a086f318bf93762262af809a6c35536a75377a47cfc31b6921c149064",
+   "url": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.43.tgz",
+   "sha256": "78b20749b5f34d32f0d6bbfc3e19837e654a58455c1e500533c853e31a25530f",
    "take": {
     "package/": "node_modules/@aws-sdk/middleware-eventstream/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.73.tgz",
-   "sha256": "f871b903226cd078feb64eae81b543569b1024a51f5d14140750b410f790dac3",
+   "url": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.76.tgz",
+   "sha256": "244ce4b95b2daf0e95dbf19339dc47f6a9089da36aea8c473f79181a6583953c",
    "take": {
     "package/": "node_modules/@aws-sdk/middleware-websocket/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.998.10.tgz",
-   "sha256": "bceb332675fa939a481c27e76a857b13dc9fe0aebfd281d208243513393b9020",
+   "url": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.998.13.tgz",
+   "sha256": "367f1cc73633b4f18b3649ae2eda20b313fa839e519fb6b675fbf3a55e64d1b2",
    "take": {
     "package/": "node_modules/@aws-sdk/nested-clients/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-   "sha256": "89f91c78f729d01b4b695ff36cb9267cd156a95fd9a74f5c9117057091901748",
+   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+   "sha256": "3b00e3b74324b54c9669533891132bc8bd37311fa4ada3f1387a7ae3934d6a98",
    "take": {
     "package/": "node_modules/@aws-sdk/nested-clients/node_modules/@smithy/node-http-handler/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.53.tgz",
-   "sha256": "5090b84d3d5e1e89c36c1ad19e2a08a3201066e9b7bbb0cb440b766b6cc42802",
+   "url": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.56.tgz",
+   "sha256": "b53ebc4a5e052b3a8514055b5eb1f6ff7a22cedbd776dc2bd92c8284fd958123",
    "take": {
     "package/": "node_modules/@aws-sdk/signature-v4-multi-region/"
    }
@@ -142,15 +142,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.2.tgz",
-   "sha256": "e9e1b82a4b09ccc9e6ab66beb95d0b2d1e403c7810e4dbe0c0643ddc06bf6798",
+   "url": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.3.tgz",
+   "sha256": "d5ce46853c855a0119e11e63fa379658971ae84b032479188d418f14a57720e4",
    "take": {
     "package/": "node_modules/@aws-sdk/types/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.45.tgz",
-   "sha256": "d5c5c0e83c655830d6f75a37a8285284fe31d4f28b88734dfca0ecd70995d846",
+   "url": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.47.tgz",
+   "sha256": "58dcd7b52bd3526a3e7aa690eb1b28313e34b35d0f53fc0d72e9cc6e9468c8fb",
    "take": {
     "package/": "node_modules/@aws-sdk/xml-builder/"
    }
@@ -170,57 +170,57 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.11.0.tgz",
-   "sha256": "c9e101a69a5046a66857abe37d9f9176d56bab90b47c474f37f8777a429b7ed4",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.12.0.tgz",
+   "sha256": "a97d3544dd1d1880bb2c6a0e6e0947100df7d63bbc51bf0dfc839eb8c47bb857",
    "take": {
     "package/": "node_modules/@earendil-works/pi-agent-core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.11.0.tgz",
-   "sha256": "b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz",
+   "sha256": "dea811d675a96b72d70f757edd5ce9fdd57c314b7faa202ac570d26453289c03",
    "take": {
     "package/": "node_modules/@earendil-works/pi-ai/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.11.0.tgz",
-   "sha256": "d4ee9fe9963aa99b2d19a7b1da17ca681a2245cc8e9791db8b4b1b2165b9e2dd",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.12.0.tgz",
+   "sha256": "cc83f7eace9f717e28813b94531bb08d519c8c11b4f99f1352653400b7e0ad32",
    "take": {
     "package/": "node_modules/@earendil-works/pi-codemode/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.11.0.tgz",
-   "sha256": "a8d6a684af4c6744dafc12a72a58e85aa188534f54dee4db03a277e3a9e2638e",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.12.0.tgz",
+   "sha256": "a5fc1fe385c0860780dac88ae5cd94282b099ec5da7ee397b11582de5713bf12",
    "take": {
     "package/": "node_modules/@earendil-works/pi-coding-agent/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.11.0.tgz",
-   "sha256": "c4b052f7d830afb091952b24e1bf88a2ce28351d2daaab7d3538c6254db230dd",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.12.0.tgz",
+   "sha256": "d836dcab0040371e27d08ba73260b1652c85245bf4087acb0cf758978d6c1e86",
    "take": {
     "package/": "node_modules/@earendil-works/pi-mcp/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.11.0.tgz",
-   "sha256": "057f012d92617451a77c757fbc0ef7639bc322f7f810b8c54c73d96303d353b0",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.12.0.tgz",
+   "sha256": "8767b272795577c01b074b0d417812e40f48c2ae288ac7a11e56a8243be9a767",
    "take": {
     "package/": "node_modules/@earendil-works/pi-schema/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.11.0.tgz",
-   "sha256": "a775ba97c42233fa45a0ff513eb53a2d2cf998600e5eb2d62fb399891db50f50",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.12.0.tgz",
+   "sha256": "233b38d5b37d6051982c2dae516dad8b42d629e62d768324e1dbee1d5fa91e45",
    "take": {
     "package/": "node_modules/@earendil-works/pi-telemetry/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.11.0.tgz",
-   "sha256": "ed0f3d7a107f7e72f67649953fc9940ee905c13663d7ab69de422240c1d049d3",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.12.0.tgz",
+   "sha256": "1debd3389023d449931ed4e5633fa7984bf1f769fd3bffda679ecb5d5f5eae7c",
    "take": {
     "package/": "node_modules/@earendil-works/pi-tui/"
    }
@@ -233,8 +233,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.10.tgz",
-   "sha256": "66377aafd124c8e67d677b32086025af2d38eda9527cbb34641e25eb1bb44442",
+   "url": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.15.tgz",
+   "sha256": "39610f78ee11e9e0573f9ad2851483bb03d9ac6b66fb8ba24e4ef1dca6a7d481",
    "take": {
     "package/": "node_modules/@isaacs/nonrecursive-glob-match/"
    }
@@ -310,15 +310,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/core/-/core-3.43.3.tgz",
-   "sha256": "87c8124a78319bf7ed7c81b262fa0699fada176b7c20beac66ff2ffc28379098",
+   "url": "https://registry.npmjs.org/@smithy/core/-/core-3.44.0.tgz",
+   "sha256": "ba4cae6a050481add584baefdf240426687531fcb2fafe95a8803f98b8790688",
    "take": {
     "package/": "node_modules/@smithy/core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.0.tgz",
-   "sha256": "6a1d05784c22c309305a14be4680d0a0a8bc0a5986a99f96ad0765cc0f976fd8",
+   "url": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.1.tgz",
+   "sha256": "d53dac2dd62cd68474bfd770a3d5d9bad23b87ed9e08be1ec9b558eb079f25ca",
    "take": {
     "package/": "node_modules/@smithy/credential-provider-imds/"
    }
@@ -338,15 +338,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.7.6.tgz",
-   "sha256": "43b5c5eb87fe9b2055bb14e3b90b39e0eab534191fc0503bea1ffd5664886f92",
+   "url": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.8.0.tgz",
+   "sha256": "05634c5085113734d7326fd7fd4faa33c23fa39fd966d45dc429559b04443ca8",
    "take": {
     "package/": "node_modules/@smithy/signature-v4/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/types/-/types-4.21.0.tgz",
-   "sha256": "3383fdd2be9385769d9e2060bdc6f25fada4ad908af8bc9bbff99cf14404ea3d",
+   "url": "https://registry.npmjs.org/@smithy/types/-/types-4.22.0.tgz",
+   "sha256": "83ab61066b4f650c0f62e8b69505d179b2b2ef2ec232ae06438e4aa42be8ff6f",
    "take": {
     "package/": "node_modules/@smithy/types/"
    }
@@ -492,8 +492,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
-   "sha256": "960f89e8e5240882f64249d04a538421dd39d62ffacc138544647cc3251bc0e0",
+   "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.7.tgz",
+   "sha256": "1de1beac11165195bf78c06e4febd0078ea73e603c725a90931d9efa1dd8c93c",
    "take": {
     "package/": "node_modules/gaxios/node_modules/https-proxy-agent/"
    }
@@ -625,8 +625,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.6.tgz",
-   "sha256": "e4148483e418c55093708b7a0cbb67ebb6c48c1cf498f51edc193d38782bc966",
+   "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.9.tgz",
+   "sha256": "1d5381dfe8e275d2cccad007b7e022e8950921309ff296d09d054c7a54eae087",
    "take": {
     "package/": "node_modules/lru-cache/"
    }
@@ -751,8 +751,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
-   "sha256": "d85045d4300d7d57c891336b95df532e73f34c22ffcd222452b6d08b9d127d5d",
+   "url": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+   "sha256": "c6584c324e8b1e5d0403c6c16ee2b25dd61567c13f0449a58820350c21cd71bf",
    "take": {
     "package/": "node_modules/semver/"
    }
@@ -865,43 +865,43 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.982.2.tgz",
-   "sha256": "99b54405d99e4f9edeab2ef73b7e079652d8b0e3bd0c17c80a791b11cedf2565",
+   "url": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.982.5.tgz",
+   "sha256": "2d9b18952c570f9733da0e27ea2622f0e56ae175241de13b49dc538bcc6e4dec",
    "take": {
     "package/": "node_modules/@aws-sdk/core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.91.tgz",
-   "sha256": "3278164af12e661a91c524684bf79c62fe20a0294e769bc53ef6c01fb7c6638f",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.94.tgz",
+   "sha256": "81a5a14245ee98073b61e88960a7eb51bb6e6188bf0f66b6a057b90ae3d383ba",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-env/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.973.2.tgz",
-   "sha256": "cb941ade4c6e9b35bafba79d54453fe49f795715f39a53905e008ad0072ea526",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.973.5.tgz",
+   "sha256": "141bd706b5523b80ebb608be57ef6dc4aa9595a1f8cc3ee37d8c1021ca1caf1f",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-http/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-   "sha256": "89f91c78f729d01b4b695ff36cb9267cd156a95fd9a74f5c9117057091901748",
+   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+   "sha256": "3b00e3b74324b54c9669533891132bc8bd37311fa4ada3f1387a7ae3934d6a98",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.974.2.tgz",
-   "sha256": "bbf97676b4e4111efd9c3cf6c7eeb73f277c56c1e219d6f7f18ddcdb4c87504b",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.974.5.tgz",
+   "sha256": "e69f4abf3512e9e7b985f88a035258891bc03152a69fd7a3dda89543c75ebaaa",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-ini/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.973.2.tgz",
-   "sha256": "8af582b163392ab4cb1a4424b5cec34b67cd177eba14a2ffae820b8d1a167ac7",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.973.5.tgz",
+   "sha256": "7f02e7a56ba55bfa3f39663d35dbcc94acff13dd7a94afdc9311ae9531586fb8",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-login/"
    }
@@ -914,71 +914,71 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.91.tgz",
-   "sha256": "f8c9941a2cb607a680731859770ca9f8cc1b4abe8d27b088f8166b94f037b521",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.94.tgz",
+   "sha256": "671cc2c9c44b911ce99d377669bc6321c78b5f9d5b484e7dfdca150fa1853d6f",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-process/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.974.2.tgz",
-   "sha256": "42a6ccd9e170dfe5095bb0421799c16cea538885b5db4d3544a0fc9bcd07e58b",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.974.5.tgz",
+   "sha256": "f306d5e5b35c91607e0c1ef0923f2b7b0b9164884aaa68fde9e40785af45c222",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-sso/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1197.0.tgz",
-   "sha256": "72803baf848ca75906eabe6eafe3d0c76121ccaab1cecaf2fe2e5cc50a8cd50d",
+   "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1200.0.tgz",
+   "sha256": "4f47f710452c4937d82e314631467b9a749a29faa44c304ad5a78a715e8d9b5a",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.973.2.tgz",
-   "sha256": "ee1325285457756cedab3273f2e06bb64f413a11045ef6148baa5cedcb5a063a",
+   "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.973.5.tgz",
+   "sha256": "ac73680fc2f80e7a55663274772a75ee381aab46b2738b3d7b13bb5ad2f30d4e",
    "take": {
     "package/": "node_modules/@aws-sdk/credential-provider-web-identity/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.46.tgz",
-   "sha256": "4dbd00127ccb90e0de7a61e078657ab31d7d8c342026e08e2f1287d26e8adcc0",
+   "url": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.47.tgz",
+   "sha256": "fd66d9c56db09c7136354016db31a24dfb99e2c557c9ec75054d0e7afacb106c",
    "take": {
     "package/": "node_modules/@aws-sdk/eventstream-handler-node/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.42.tgz",
-   "sha256": "f5539e0a086f318bf93762262af809a6c35536a75377a47cfc31b6921c149064",
+   "url": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.43.tgz",
+   "sha256": "78b20749b5f34d32f0d6bbfc3e19837e654a58455c1e500533c853e31a25530f",
    "take": {
     "package/": "node_modules/@aws-sdk/middleware-eventstream/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.73.tgz",
-   "sha256": "f871b903226cd078feb64eae81b543569b1024a51f5d14140750b410f790dac3",
+   "url": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.76.tgz",
+   "sha256": "244ce4b95b2daf0e95dbf19339dc47f6a9089da36aea8c473f79181a6583953c",
    "take": {
     "package/": "node_modules/@aws-sdk/middleware-websocket/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.998.10.tgz",
-   "sha256": "bceb332675fa939a481c27e76a857b13dc9fe0aebfd281d208243513393b9020",
+   "url": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.998.13.tgz",
+   "sha256": "367f1cc73633b4f18b3649ae2eda20b313fa839e519fb6b675fbf3a55e64d1b2",
    "take": {
     "package/": "node_modules/@aws-sdk/nested-clients/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-   "sha256": "89f91c78f729d01b4b695ff36cb9267cd156a95fd9a74f5c9117057091901748",
+   "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+   "sha256": "3b00e3b74324b54c9669533891132bc8bd37311fa4ada3f1387a7ae3934d6a98",
    "take": {
     "package/": "node_modules/@aws-sdk/nested-clients/node_modules/@smithy/node-http-handler/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.53.tgz",
-   "sha256": "5090b84d3d5e1e89c36c1ad19e2a08a3201066e9b7bbb0cb440b766b6cc42802",
+   "url": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.56.tgz",
+   "sha256": "b53ebc4a5e052b3a8514055b5eb1f6ff7a22cedbd776dc2bd92c8284fd958123",
    "take": {
     "package/": "node_modules/@aws-sdk/signature-v4-multi-region/"
    }
@@ -991,15 +991,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.2.tgz",
-   "sha256": "e9e1b82a4b09ccc9e6ab66beb95d0b2d1e403c7810e4dbe0c0643ddc06bf6798",
+   "url": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.3.tgz",
+   "sha256": "d5ce46853c855a0119e11e63fa379658971ae84b032479188d418f14a57720e4",
    "take": {
     "package/": "node_modules/@aws-sdk/types/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.45.tgz",
-   "sha256": "d5c5c0e83c655830d6f75a37a8285284fe31d4f28b88734dfca0ecd70995d846",
+   "url": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.47.tgz",
+   "sha256": "58dcd7b52bd3526a3e7aa690eb1b28313e34b35d0f53fc0d72e9cc6e9468c8fb",
    "take": {
     "package/": "node_modules/@aws-sdk/xml-builder/"
    }
@@ -1019,57 +1019,57 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.11.0.tgz",
-   "sha256": "c9e101a69a5046a66857abe37d9f9176d56bab90b47c474f37f8777a429b7ed4",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.12.0.tgz",
+   "sha256": "a97d3544dd1d1880bb2c6a0e6e0947100df7d63bbc51bf0dfc839eb8c47bb857",
    "take": {
     "package/": "node_modules/@earendil-works/pi-agent-core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.11.0.tgz",
-   "sha256": "b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz",
+   "sha256": "dea811d675a96b72d70f757edd5ce9fdd57c314b7faa202ac570d26453289c03",
    "take": {
     "package/": "node_modules/@earendil-works/pi-ai/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.11.0.tgz",
-   "sha256": "d4ee9fe9963aa99b2d19a7b1da17ca681a2245cc8e9791db8b4b1b2165b9e2dd",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.12.0.tgz",
+   "sha256": "cc83f7eace9f717e28813b94531bb08d519c8c11b4f99f1352653400b7e0ad32",
    "take": {
     "package/": "node_modules/@earendil-works/pi-codemode/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.11.0.tgz",
-   "sha256": "a8d6a684af4c6744dafc12a72a58e85aa188534f54dee4db03a277e3a9e2638e",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.12.0.tgz",
+   "sha256": "a5fc1fe385c0860780dac88ae5cd94282b099ec5da7ee397b11582de5713bf12",
    "take": {
     "package/": "node_modules/@earendil-works/pi-coding-agent/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.11.0.tgz",
-   "sha256": "c4b052f7d830afb091952b24e1bf88a2ce28351d2daaab7d3538c6254db230dd",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.12.0.tgz",
+   "sha256": "d836dcab0040371e27d08ba73260b1652c85245bf4087acb0cf758978d6c1e86",
    "take": {
     "package/": "node_modules/@earendil-works/pi-mcp/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.11.0.tgz",
-   "sha256": "057f012d92617451a77c757fbc0ef7639bc322f7f810b8c54c73d96303d353b0",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.12.0.tgz",
+   "sha256": "8767b272795577c01b074b0d417812e40f48c2ae288ac7a11e56a8243be9a767",
    "take": {
     "package/": "node_modules/@earendil-works/pi-schema/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.11.0.tgz",
-   "sha256": "a775ba97c42233fa45a0ff513eb53a2d2cf998600e5eb2d62fb399891db50f50",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.12.0.tgz",
+   "sha256": "233b38d5b37d6051982c2dae516dad8b42d629e62d768324e1dbee1d5fa91e45",
    "take": {
     "package/": "node_modules/@earendil-works/pi-telemetry/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.11.0.tgz",
-   "sha256": "ed0f3d7a107f7e72f67649953fc9940ee905c13663d7ab69de422240c1d049d3",
+   "url": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.12.0.tgz",
+   "sha256": "1debd3389023d449931ed4e5633fa7984bf1f769fd3bffda679ecb5d5f5eae7c",
    "take": {
     "package/": "node_modules/@earendil-works/pi-tui/"
    }
@@ -1082,8 +1082,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.10.tgz",
-   "sha256": "66377aafd124c8e67d677b32086025af2d38eda9527cbb34641e25eb1bb44442",
+   "url": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.15.tgz",
+   "sha256": "39610f78ee11e9e0573f9ad2851483bb03d9ac6b66fb8ba24e4ef1dca6a7d481",
    "take": {
     "package/": "node_modules/@isaacs/nonrecursive-glob-match/"
    }
@@ -1159,15 +1159,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/core/-/core-3.43.3.tgz",
-   "sha256": "87c8124a78319bf7ed7c81b262fa0699fada176b7c20beac66ff2ffc28379098",
+   "url": "https://registry.npmjs.org/@smithy/core/-/core-3.44.0.tgz",
+   "sha256": "ba4cae6a050481add584baefdf240426687531fcb2fafe95a8803f98b8790688",
    "take": {
     "package/": "node_modules/@smithy/core/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.0.tgz",
-   "sha256": "6a1d05784c22c309305a14be4680d0a0a8bc0a5986a99f96ad0765cc0f976fd8",
+   "url": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.1.tgz",
+   "sha256": "d53dac2dd62cd68474bfd770a3d5d9bad23b87ed9e08be1ec9b558eb079f25ca",
    "take": {
     "package/": "node_modules/@smithy/credential-provider-imds/"
    }
@@ -1187,15 +1187,15 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.7.6.tgz",
-   "sha256": "43b5c5eb87fe9b2055bb14e3b90b39e0eab534191fc0503bea1ffd5664886f92",
+   "url": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.8.0.tgz",
+   "sha256": "05634c5085113734d7326fd7fd4faa33c23fa39fd966d45dc429559b04443ca8",
    "take": {
     "package/": "node_modules/@smithy/signature-v4/"
    }
   },
   {
-   "url": "https://registry.npmjs.org/@smithy/types/-/types-4.21.0.tgz",
-   "sha256": "3383fdd2be9385769d9e2060bdc6f25fada4ad908af8bc9bbff99cf14404ea3d",
+   "url": "https://registry.npmjs.org/@smithy/types/-/types-4.22.0.tgz",
+   "sha256": "83ab61066b4f650c0f62e8b69505d179b2b2ef2ec232ae06438e4aa42be8ff6f",
    "take": {
     "package/": "node_modules/@smithy/types/"
    }
@@ -1341,8 +1341,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
-   "sha256": "960f89e8e5240882f64249d04a538421dd39d62ffacc138544647cc3251bc0e0",
+   "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.7.tgz",
+   "sha256": "1de1beac11165195bf78c06e4febd0078ea73e603c725a90931d9efa1dd8c93c",
    "take": {
     "package/": "node_modules/gaxios/node_modules/https-proxy-agent/"
    }
@@ -1474,8 +1474,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.6.tgz",
-   "sha256": "e4148483e418c55093708b7a0cbb67ebb6c48c1cf498f51edc193d38782bc966",
+   "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.9.tgz",
+   "sha256": "1d5381dfe8e275d2cccad007b7e022e8950921309ff296d09d054c7a54eae087",
    "take": {
     "package/": "node_modules/lru-cache/"
    }
@@ -1600,8 +1600,8 @@
    }
   },
   {
-   "url": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
-   "sha256": "d85045d4300d7d57c891336b95df532e73f34c22ffcd222452b6d08b9d127d5d",
+   "url": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+   "sha256": "c6584c324e8b1e5d0403c6c16ee2b25dd61567c13f0449a58820350c21cd71bf",
    "take": {
     "package/": "node_modules/semver/"
    }

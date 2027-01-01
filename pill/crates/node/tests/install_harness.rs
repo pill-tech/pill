@@ -208,7 +208,7 @@ fn an_npm_harness_is_verified_installed_and_kept() {
 
     // The pinned build, through a stand-in whose tarball is not the pinned
     // one: refused before any install.
-    fake_npm(&fake, "@earendil-works/pi-coding-agent", "1.11.0", "pi", &tarball, &digest);
+    fake_npm(&fake, "@earendil-works/pi-coding-agent", "1.12.0", "pi", &tarball, &digest);
     let mut cmd = node(&home, &data);
     with_npm(&mut cmd);
     let out = cmd.args(["install-harness", "pi"]).output().unwrap();
