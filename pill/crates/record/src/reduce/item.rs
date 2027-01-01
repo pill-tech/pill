@@ -4932,44 +4932,49 @@ mod tests {
     /// state` would for one under no outcome) every project's unfiled ones.
     /// So with no statistics, and with those of a record of many outcomes
     /// and few threads and projects, where SQLite would choose another index
-    /// for the last two but for their `+`.
+    /// for the last two but for their `+`. Each is asked about a place that is
+    /// there, as a filing's is: SQLite weighs the value bound (`STAT4`), and
+    /// for a `NULL` one would read the whole table.
     #[test]
     fn a_filings_retry_is_looked_for_through_the_index_of_its_place() {
         let mut store = SqliteStore::in_memory().unwrap();
         store.init("A workspace", "The owner", 1_000).unwrap();
         let table = crate::schema::table(RowKind::Item);
-        let places = [(FILED_UNDER_OUTCOME, "(outcome=? AND state=?)"), (FILED_FOR_THREAD, "(thread=?)"), (FILED_IN_PROJECT, "(project=? AND state=?)")];
+        let places = [
+            (FILED_UNDER_OUTCOME, "out_10", "(outcome=? AND state=?)"),
+            (FILED_FOR_THREAD, "thr_0", "(thread=?)"),
+            (FILED_IN_PROJECT, "prj_1", "(project=? AND state=?)"),
+        ];
         store
             .in_test_ctx(Actor::Hub, |ctx| {
-                let plan = |cond: &str| -> R<Vec<String>> {
+                let plan = |cond: &str, at: &str| -> R<Vec<String>> {
                     // The same text `ctx::list` makes.
                     let sql = format!("EXPLAIN QUERY PLAN SELECT body FROM {table} WHERE gone = 0 AND ({cond})");
                     let mut stmt = ctx.conn.prepare(&sql)?;
-                    let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
-                    let plan = stmt.query_map(rusqlite::params_from_iter(nulls), |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+                    let plan = stmt.query_map(rusqlite::params![at, "A title", 1_000, 121_000], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
                     Ok(plan)
                 };
                 let sought = |plan: &[String], seeks: &str| matches!(plan, [one] if one.starts_with("SEARCH ") && one.contains(" USING INDEX ") && one.ends_with(seeks));
-                for (cond, seeks) in places {
-                    let plan = plan(cond)?;
+                for (cond, at, seeks) in places {
+                    let plan = plan(cond, at)?;
                     assert!(sought(&plan, seeks), "no statistics: {cond}: {plan:?}");
                 }
 
-                // Of every eight items one is owed by a thread, one unfiled
-                // and the rest under one of 300 outcomes, in 4 projects; a
-                // quarter are open.
+                // Of every twenty items one is owed by one of 2 threads, one
+                // unfiled and the rest under one of 1000 outcomes, in 3
+                // projects; an eighth are open.
                 ctx.conn.execute_batch(&format!(
                     "WITH RECURSIVE n(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM n WHERE n < 1999) \
                      INSERT INTO {table} (id, rev, created_rev, body, project, outcome, thread, state) \
-                     SELECT printf('itm_%05d', n), n, n, '{{}}', 'prj_' || (n % 4), iif(n % 8 < 2, NULL, 'out_' || (n % 300)), \
-                       iif(n % 8 = 0, 'thr_' || (n / 8 % 40), NULL), iif(n / 8 % 4 = 0, 'open', 'closed') FROM n; \
+                     SELECT printf('itm_%05d', n), n, n, '{{}}', 'prj_' || (n % 3), iif(n % 20 < 2, NULL, 'out_' || (n % 1000)), \
+                       iif(n % 20 = 0, 'thr_' || (n / 20 % 2), NULL), iif(n / 20 % 8 = 0, 'open', 'closed') FROM n; \
                      ANALYZE;"
                 ))?;
-                for (cond, seeks) in places {
-                    let said = plan(cond)?;
+                for (cond, at, seeks) in places {
+                    let said = plan(cond, at)?;
                     assert!(sought(&said, seeks), "with statistics: {cond}: {said:?}");
                     if cond.contains('+') {
-                        let bare = plan(&cond.replace('+', ""))?;
+                        let bare = plan(&cond.replace('+', ""), at)?;
                         assert!(!sought(&bare, seeks), "the premise: these statistics tempt it elsewhere: {cond}: {bare:?}");
                     }
                 }
