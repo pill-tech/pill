@@ -386,7 +386,7 @@ test("On your machines waits for the harnesses' list, still Looking, so no harne
       window.__imported = [];
       const look = () => {
         const i = document.querySelector('.mmy section[data-sec-name="Imported"]');
-        const has = i && ([...i.querySelectorAll('.us-row-n')].map((n) => n.textContent.trim()).join() || (i.querySelector('.us-none')?.textContent.trim() ?? ''));
+        const has = i && ([...i.querySelectorAll('li .us-row-n')].map((n) => n.textContent.trim()).join() || (i.querySelector('.us-none')?.textContent.trim() ?? ''));
         if (i && has !== window.__imported.at(-1)) window.__imported.push(has);
         const s = document.querySelector('.mmy .mmdt');
         if (!s) return;
