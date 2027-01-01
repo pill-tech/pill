@@ -953,9 +953,12 @@ html[data-u-kb] .phn .iac-foot {
   border: 0;
   border-radius: 50%;
   background: var(--iac-blue);
-  color: var(--iac-on-blue);
   cursor: pointer;
   transition: opacity 0.15s var(--u-ease-out, ease-out);
+}
+/* Two classes: `.scr button` (board9c.css) gives every button the page's ink, and outranks one. */
+.iac-field .iac-send {
+  color: var(--iac-on-blue);
 }
 .iac-send:disabled {
   opacity: 0.38;

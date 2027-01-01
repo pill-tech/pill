@@ -11,6 +11,7 @@
 //   home-rtl         Desktop and phone, right to left: the card mirrored, its chevron turned.
 //   home-narrow      Desktop: a 180px sidebar and a long name, cut with an ellipsis inside the card.
 //   in-app           The chat (beside it on a desktop or a tablet, Home's card open, `aria-current`): stamps, runs, a photo, tapbacks, a reply's quote, Read and Delivered, the three dots.
+//   in-app-send      The same with words typed: Send's arrow white on the blue, as it is (dimmed) with nothing to send.
 //   in-app-long      A longer conversation scrolled up: its messages pass right under the head, no strip between.
 //   in-app-offline   The same offline: the bar's row flush under the chat's head, the transcript flush under it.
 //   in-app-find      Beside the sidebar: its search open, flush under the head.
@@ -261,6 +262,42 @@ function fitFound(s, found, { rtl = false, rows = [], recording = false, quotes 
   for (const want of ["iac-h", ...rows, "iac-log", "iac-foot"]) if (!s.rows.some((q) => q.startsWith(`.${want}`))) found.push(`no ${want} on screen: ${J(s.rows)}`);
   for (const [between, gap] of s.gaps) if (Math.abs(gap) > 0.5) found.push(`${gap}px from ${between}`);
 }
+/** Send as drawn: its arrow's ink, the blue under it and the contrast of the two, at full strength and dimmed. */
+const SEND = `(() => {
+  const b = document.querySelector('.iac-field > .iac-send'), svg = b.querySelector('svg'), cs = getComputedStyle(b), gs = getComputedStyle(svg);
+  const rgb = (c) => (c.match(/[\\d.]+/g) ?? []).slice(0, 3).map(Number);
+  const light = (c) => { const [r, g, l] = rgb(c).map((x) => ((x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * l; };
+  const [hi, lo] = [light(gs.color), light(cs.backgroundColor)].sort((a, b) => b - a);
+  return { mode: document.documentElement.dataset.mode, disabled: b.disabled, color: cs.color, arrow: gs.color, paint: [gs.stroke, gs.fill].filter((x) => x !== 'none'), page: getComputedStyle(b.closest('.scr')).color, blue: cs.backgroundColor, contrast: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100, opacity: cs.opacity };
+})()`;
+/** White on the blue in Ink and Paper, with something to send or not (then dimmed whole). */
+function sendFound(s, found, { disabled }) {
+  const state = disabled ? "with nothing to send" : "with words to send";
+  if (s.disabled !== disabled) found.push(`Send ${state} is ${s.disabled ? "off" : "on"}`);
+  const inks = [s.color, s.arrow, ...s.paint];
+  if (!s.paint.length || inks.some((c) => c !== "rgb(255, 255, 255)")) found.push(`Send's arrow ${state} is not white: ${J(inks)}`);
+  if (s.contrast < 4.5) found.push(`Send's arrow ${state} is ${s.contrast}:1 on ${s.blue}`);
+  if (s.opacity !== (disabled ? "0.38" : "1")) found.push(`Send ${state} at opacity ${s.opacity}`);
+}
+/** Words in the message box, as the keyboard leaves them. */
+const typeIn = (app, words) => app.run(`(() => { const t = document.querySelector('#iac-msg'); t.value = ${J(words)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+/** Send with nothing to send (read alone: every other picture shows it), then with words (`in-app-send`). */
+async function sendScene(app, d, mode) {
+  await typeIn(app, "");
+  await app.until(`document.querySelector('.iac-send').disabled`, 5_000);
+  await wait(300);
+  const off = await app.run(SEND);
+  await typeIn(app, "See you at 16:00");
+  await app.until(`!document.querySelector('.iac-send').disabled`, 5_000);
+  await shot(app, d, mode, "in-app-send", async (found) => {
+    const on = await app.run(SEND);
+    sendFound(off, found, { disabled: true });
+    sendFound(on, found, { disabled: false });
+    return { send: { off, on } };
+  });
+  await typeIn(app, "");
+  await app.until(`document.querySelector('.iac-send').disabled`, 5_000);
+}
 const offline = (app, on) => app.run(`__pill.showSync(${on ? J({ phase: "offline", initial: false }) : "null"}).then(() => true)`);
 const OFF_BAR = `!!document.querySelector('.main.iac > .sy-off:not([hidden])')`;
 const FIND = `document.querySelector('.iac-h [aria-label="Search messages"]')`;
@@ -298,7 +335,7 @@ async function draftScrolls(app, found) {
 /** The narrowest computer's window: the chat's foot and rows in each state, both ways the words read (`fit-*`). */
 async function fitScenes(app, d, mode) {
   const MIC = `document.querySelector('.iac-field [data-mic]')?.dataset.mic`;
-  const type = (words) => app.run(`(() => { const t = document.querySelector('#iac-msg'); t.value = ${J(words)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  const type = (words) => typeIn(app, words);
   const states = [
     { name: "chat" },
     {
@@ -342,6 +379,8 @@ async function fitScenes(app, d, mode) {
   ];
   await go(app, { project: null, screen: { kind: "in-app" } });
   await app.until(`document.querySelectorAll('.iac .iac-b').length >= 6`, 15_000);
+  await app.run(`(() => { const l = document.querySelector('.iac-log'); l.scrollTop = l.scrollHeight; return true; })()`);
+  await sendScene(app, d, mode);
   for (const rtl of [false, true]) {
     await app.run(`document.documentElement.setAttribute('dir', ${J(rtl ? "rtl" : "ltr")}); true`);
     for (const s of states) {
@@ -469,6 +508,7 @@ for (const d of DEVICES) {
           fitFound(fit, found);
           return { ...s, fit };
         });
+        await sendScene(app, d, mode);
         // Offline, and (beside the sidebar) its search open: each row flush under the one before.
         await offline(app, true);
         await app.until(OFF_BAR, 5_000);

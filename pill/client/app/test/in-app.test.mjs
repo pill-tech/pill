@@ -435,6 +435,18 @@ test("a reply's quote is never wider than its message, and a long draft scrolls 
   assert.doesNotMatch(rule("\n.iac-field textarea"), /\n {2}overflow(-y)?: (hidden|clip)/, "it still scrolls");
 });
 
+test("Send's arrow is white on the blue, Ink and Paper: its colour outranks the page's ink on every button", () => {
+  const css = source("design/in-app.css");
+  const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf("}", css.indexOf(`${name} {`)));
+  // `.scr button` is a class and an element: one class alone lost to it, and the arrow was the page's ink in Paper.
+  assert.match(source("design/board9c.css"), /\n\.scr button\{[^}]*color:inherit/, "the rule it outranks");
+  assert.match(rule("\n.iac-field .iac-send"), /\n {2}color: var\(--iac-on-blue\);/);
+  assert.match(css, /--iac-on-blue: #ffffff;/);
+  assert.equal(css.match(/--iac-on-blue:/g).length, 1, "one white for both");
+  // Its colour is said nowhere else: not by the class alone, nor when there is nothing to send (dimmed instead).
+  for (const name of ["\n.iac-send", "\n.iac-send:disabled"]) assert.doesNotMatch(rule(name), /\n {2}color:/, name);
+});
+
 test("P2-2: a link to the assistant's own thread opens the In-app chat while In-app is on; anything else as before", async () => {
   const { inAppLinkHash } = await load("chat/inApp", { "../times": "const hm = () => '';" });
   const A = "thr_assistant";
