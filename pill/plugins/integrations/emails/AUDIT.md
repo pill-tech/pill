@@ -133,7 +133,7 @@ Two runtime switches hold a caller's words:
 
 `runtime.args` (`--config=$XDG_CONFIG_HOME/...`) is pill's own and never checked by either switch or by the path check.
 
-What is left: a bare `$VAR` in the middle of a word still expands in `MessageArg` when the variable is set, since mail text holds `$` too: a host variable passed through to the run (`LANG`, `TZ`) and left empty on the host, or another set, non-secret variable (`x$HOME`). An unset variable makes `shellexpand` fail the call. On a proxied run the OS sandbox confines the paths the run can reach, and the runner and node scrub the run's secrets (those of 6 bytes or more) from what it prints, as defense in depth.
+What is left: a bare `$VAR` in the middle of a word still expands in `MessageArg` when the variable is set, since mail text holds `$` too: a set, non-secret variable (`x$HOME`). An unset variable makes `shellexpand` fail the call, and a host variable passed through to the run (`LANG`, `TZ`) but empty on the host is now left unset; only a node from before that change passes it on as `""`, where `a/.$LANG./x` would become `a/../x`. On a proxied run the OS sandbox confines the paths the run can reach, and the runner and node scrub the run's secrets (those of 6 bytes or more) from what it prints, as defense in depth.
 
 ## Webhooks and listeners
 
