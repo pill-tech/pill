@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pill_git_handoff::{
-    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgeLimits, BridgePackFile, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
+    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgeLimits, BridgePackFile, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, UnjoinedBridge, BRIDGE_COMMITS_MOST,
     DELETE_BATCH_MOST, DROPPED_PIN_TTL, UNSHALLOW_COMMITS_MOST, ZERO_OID,
 };
 use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST};
@@ -876,10 +876,10 @@ fn every_missing_prerequisite_of_a_merge_is_bridged_whichever_the_sandbox_holds(
 }
 
 /// main raced far past an old merge parent: a prerequisite beside the base
-/// further than a bridge carries comes alone, as a new shallow root; the
-/// base itself that far is still refused.
+/// further than a bridge carries comes alone, as a new shallow root; and so
+/// does the base itself that far, said unjoined.
 #[test]
-fn an_old_secondary_prerequisite_past_the_most_comes_alone_and_the_base_never_does() {
+fn an_old_secondary_prerequisite_past_the_most_comes_alone_and_so_does_the_base() {
     let tmp = Dir::new("far");
     let git = Git::default();
     let (bare, dev, b0) = origin(&tmp);
@@ -911,11 +911,15 @@ fn an_old_secondary_prerequisite_past_the_most_comes_alone_and_the_base_never_do
     assert!(whole(&r));
     assert_eq!(sh(&r, &["rev-parse", "refs/pill/handoffs/feat/far"]), info.commit);
 
-    // The handoff built on B0 itself, for a sandbox at B4: refused.
+    // The handoff built on B0 itself, for a sandbox at B4: B0 alone too.
     let late = sandbox(&tmp, "late", &bare);
-    let why = fetch_within(&git, &tmp, &cache, &bare, &late, &old_info, &old_bundle, 2).unwrap_err();
-    assert!(why.contains("newer checkout"), "{why}");
-    assert_eq!(shallow_of(&late), std::slice::from_ref(&b4), "nothing moved");
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &bare, &late, &old_info, &old_bundle, 2).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged && !plan.ancestor, "{plan:?}");
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.unjoined), (1, std::slice::from_ref(&b0), Some(UnjoinedBridge::Drifted)), "{plan:?}");
+    assert_eq!(shallow_of(&late), sorted(vec![b0.clone(), b4.clone()]));
+    assert_eq!(sh(&late, &["diff", "--name-only", &format!("{b0}..{}", old_info.commit)]), "old.txt");
+    assert!(fsck_full(&late));
 }
 
 /// A full checkout behind both the base and a side commit merged into
@@ -2001,12 +2005,205 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
     // Both fit seven, but leave a later target no room: one root does.
     let got = plan([&b3, &c3], &c3, &[d.b0.clone(), lone.clone()], primary, 7).unwrap();
     assert_eq!((got.commits, got.drop_shallow_roots.as_slice()), (5, std::slice::from_ref(&c3)), "{got:?}");
-    // None fits: the base refused, saying how far, and a prerequisite alone.
-    let why = plan([&b3, &c3], &c3, base, primary, 3).unwrap_err();
-    assert!(why.contains("is 7 commits from the handoff's base, past the 3 the hub bridges"), "{why}");
+    // None fits: the base alone, said unjoined, and a prerequisite alone.
+    let got = plan([&b3, &c3], &c3, base, primary, 3).unwrap();
+    assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.ancestor), (1, base, false), "{got:?}");
+    assert_eq!((got.unjoined, got.unjoined_beside), (Some(UnjoinedBridge::Drifted), false), "{got:?}");
     let got = plan([&b3, &c3], &c3, base, None, 3).unwrap();
     assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.ancestor), (1, base, false), "{got:?}");
     assert!(got.drop_shallow_roots.is_empty() && !got.unjoined_beside, "{got:?}");
+}
+
+/// origin's main in one line, `n` commits from its root up, a branch
+/// `at-<i>` at each: origin and the commits, the root first.
+fn line(tmp: &Dir, n: usize) -> (PathBuf, Vec<String>) {
+    let (bare, dev, b0) = origin(tmp);
+    let mut c = vec![sh(&dev, &["rev-parse", "main~1"]), b0];
+    while c.len() < n {
+        let i = c.len();
+        c.push(commit_file(&dev, "line.txt", &format!("{i}\n"), &format!("C{i}")));
+    }
+    let refs: Vec<String> = c.iter().enumerate().map(|(i, sha)| format!("{sha}:refs/heads/at-{i}")).collect();
+    sh(&dev, &[&["push", "-q", "origin", "main"], refs.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat());
+    (bare, c)
+}
+
+/// A sandbox's checkout of [`line`], one deep at its commit `i`.
+fn at_line(tmp: &Dir, name: &str, bare: &Path, i: usize) -> PathBuf {
+    let at = tmp.at(name);
+    sh(&tmp.0, &["clone", "-q", "--depth=1", "--branch", &format!("at-{i}"), &file_url(bare), at.to_str().unwrap()]);
+    at
+}
+
+/// `commit` of origin's fetched into `repo` as `git_fetch` does, its first
+/// parent the base, bridging at most `most` commits: the bridge, if any.
+fn fetch_commit(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, commit: &str, most: usize) -> Option<BridgePlan> {
+    git.sync_cache(cache, &local(bare)).unwrap();
+    let out = tmp.at(&unique_name("fetch-"));
+    let carried = unique_name("pill-fetch/");
+    let base = git.bundle_commit(cache, commit, &carried, &out).unwrap();
+    let (needs, _) = bundle_header(&out).unwrap();
+    let checked = git.check_prerequisites(repo, &base, &needs).unwrap();
+    let pack = tmp.at(&unique_name("bridge-"));
+    let plan = (!checked.missing_prerequisites.is_empty()).then(|| git.build_bridge_for(cache, &checked.missing_prerequisites, Some(&base), &checked, most, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap());
+    let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, extra_packs: &[], new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
+    let target = format!("refs/pill/handoffs/commits/{}", &commit[..12]);
+    git.apply(&ApplyRequest { folder: repo, branch: &carried, bundle: &out, bundle_sha256: &sha256_file(&out).unwrap(), bridge, target_ref: &target, expected_commit: commit, checkout: false, reads_only: true }).unwrap();
+    assert_eq!(sh(repo, &["rev-parse", &target]), commit);
+    assert!(fsck_full(repo));
+    plan
+}
+
+/// A commit pinned far under a sandbox's checkout (`git_fetch` of one 1,610
+/// back, past the 1,000 a bridge carries) lands cut off, said drifted past;
+/// one near it is then bridged from it, and unshallowing joins it all.
+/// Exactly within the most, it is joined as ever.
+#[test]
+fn a_base_far_under_the_boundary_comes_alone_and_the_next_near_it_go_through_it() {
+    let tmp = Dir::new("far-under");
+    let git = Git::default();
+    let (bare, c) = line(&tmp, 10);
+    let cache = tmp.at("cache.git");
+
+    // C7 to C9: three, exactly within three.
+    let r = at_line(&tmp, "near", &bare, 9);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[8], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined, plan.ancestor), (3, None, true), "{plan:?}");
+    assert_eq!((plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (&c[7..8], &c[9..10]), "{plan:?}");
+
+    // C6 to C9: four, one past it.
+    let r = at_line(&tmp, "past", &bare, 9);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[7], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined), (1, Some(UnjoinedBridge::Drifted)), "{plan:?}");
+
+    let r = at_line(&tmp, "r", &bare, 9);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[2], 3).unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.is_empty()), (1, &c[1..2], true), "{plan:?}");
+    assert_eq!((plan.unjoined, plan.unjoined_beside, plan.ancestor), (Some(UnjoinedBridge::Drifted), false, false), "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![c[1].clone(), c[9].clone()]));
+    assert_eq!(sh(&r, &["show", "--format=%s", "--name-only", &c[2]]), "C2\n\nline.txt");
+    assert_eq!(sh(&r, &["diff", "--name-only", &format!("{}..HEAD", c[2])]), "line.txt");
+    assert!(!sh_ok(&r, &["merge-base", "HEAD", &c[2]]));
+
+    // C3 and C4, over C2: never the six down from HEAD's own boundary.
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[5], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined, plan.ancestor), (2, None, false), "{plan:?}");
+    assert!(plan.new_shallow_roots.is_empty() && plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(sh(&r, &["merge-base", &c[2], &c[5]]), c[2]);
+
+    let (_, plan) = unshallow_within(&git, &tmp, &cache, &bare, &r, &c[9], "main", UNSHALLOW_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST).unwrap();
+    assert_eq!(sorted(plan.unwrap().drop_shallow_roots), sorted(vec![c[1].clone(), c[9].clone()]));
+    assert!(!is_shallow(&r) && fsck_full(&r));
+    assert_eq!((sh(&r, &["merge-base", "HEAD", &c[5]]), count(&r, "HEAD")), (c[5].clone(), 10));
+}
+
+/// A sandbox from an old snapshot, far behind what it fetches: it lands cut
+/// off, said ahead; the next commits are bridged from it, and unshallowing
+/// joins them to the checkout. Exactly within the most, it is joined.
+#[test]
+fn a_base_far_over_the_boundary_comes_alone_and_the_next_go_on_from_it() {
+    let tmp = Dir::new("far-over");
+    let git = Git::default();
+    let (bare, c) = line(&tmp, 11);
+    let cache = tmp.at("cache.git");
+
+    // C2 to C4: three, exactly within three; then C2 to C5, one past it.
+    let r = at_line(&tmp, "near", &bare, 1);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[5], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined, plan.new_shallow_roots.len()), (3, None, 0), "{plan:?}");
+    assert_eq!(sh(&r, &["merge-base", "HEAD", &c[5]]), c[1]);
+    let r = at_line(&tmp, "past", &bare, 1);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[6], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined), (1, Some(UnjoinedBridge::Behind)), "{plan:?}");
+
+    let r = at_line(&tmp, "r", &bare, 1);
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[8], 3).unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.is_empty()), (1, &c[7..8], true), "{plan:?}");
+    assert_eq!((plan.unjoined, plan.unjoined_beside, plan.ancestor), (Some(UnjoinedBridge::Behind), false, false), "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![c[1].clone(), c[7].clone()]));
+    assert!(!sh_ok(&r, &["merge-base", "HEAD", &c[8]]));
+
+    // C9 alone, on C8.
+    let plan = fetch_commit(&git, &tmp, &cache, &bare, &r, &c[10], 3).unwrap();
+    assert_eq!((plan.commits, plan.unjoined, plan.new_shallow_roots.len()), (1, None, 0), "{plan:?}");
+    assert_eq!(sh(&r, &["merge-base", &c[8], &c[10]]), c[8]);
+
+    unshallow_within(&git, &tmp, &cache, &bare, &r, &c[10], "main", UNSHALLOW_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST).unwrap();
+    assert!(!is_shallow(&r) && fsck_full(&r));
+    assert_eq!((sh(&r, &["merge-base", "HEAD", &c[10]]), count(&r, &c[10])), (c[1].clone(), 11));
+}
+
+/// origin's very first commit, far under the boundary: nothing is under it
+/// to cut off, so it is no shallow root, and it is still said unjoined.
+#[test]
+fn a_first_commit_far_under_the_boundary_is_no_root_and_still_said_unjoined() {
+    let tmp = Dir::new("far-first");
+    let git = Git::default();
+    let (bare, c) = line(&tmp, 10);
+    let r = at_line(&tmp, "r", &bare, 9);
+    let plan = fetch_commit(&git, &tmp, &tmp.at("cache.git"), &bare, &r, &c[1], 3).unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.len(), plan.unjoined), (1, 0, Some(UnjoinedBridge::Drifted)), "{plan:?}");
+    assert_eq!(shallow_of(&r), &c[9..10]);
+    assert_eq!(count(&r, &c[1]), 2);
+    assert!(!sh_ok(&r, &["merge-base", "HEAD", &c[1]]));
+}
+
+/// A base between two boundary commits of one line (a far fetch left one of
+/// them) is joined to the side that fits; of two that fit, to the one HEAD
+/// is on, then the nearer. Neither fitting, it comes alone, said as it lies
+/// from HEAD's.
+#[test]
+fn a_base_between_two_boundary_commits_is_joined_to_the_side_that_fits() {
+    let tmp = Dir::new("between");
+    let git = Git::default();
+    let (bare, c) = line(&tmp, 10);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let plan = |roots: &[usize], head: Option<usize>, targets: &[usize], most: usize| {
+        let receiver = BaseCheck { is_shallow: true, head_commit: head.map(|i| c[i].clone()), shallow_roots: roots.iter().map(|i| c[*i].clone()).collect(), ..BaseCheck::default() };
+        let targets: Vec<String> = targets.iter().map(|i| c[*i].clone()).collect();
+        git.build_bridge_for(&cache, &targets, Some(&targets[0]), &receiver, most, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("plan-")))
+    };
+    let up = |most: usize, head: Option<usize>, t: usize, commits: usize| {
+        for roots in [[1, 9], [9, 1]] {
+            let got = plan(&roots, head, &[t], most).unwrap();
+            assert_eq!((got.commits, got.ancestor, got.unjoined), (commits, false, None), "{got:?}");
+            assert!(got.new_shallow_roots.is_empty() && got.drop_shallow_roots.is_empty(), "{got:?}");
+        }
+    };
+    let down = |most: usize, head: Option<usize>, t: usize, commits: usize| {
+        for roots in [[1, 9], [9, 1]] {
+            let got = plan(&roots, head, &[t], most).unwrap();
+            assert_eq!((got.commits, got.ancestor, got.unjoined), (commits, true, None), "{got:?}");
+            assert_eq!((got.new_shallow_roots.as_slice(), got.drop_shallow_roots.as_slice()), (&c[t..=t], &c[9..10]), "{got:?}");
+        }
+    };
+    // Only one side fits: up from C1, or down from C9, wherever HEAD is.
+    for head in [None, Some(1), Some(9)] {
+        up(3, head, 3, 2);
+        down(3, head, 7, 3);
+    }
+    // Both fit: HEAD's, however far; the nearer when HEAD is not known.
+    down(10, Some(9), 3, 7);
+    up(10, Some(1), 7, 6);
+    up(10, None, 3, 2);
+    down(10, None, 7, 3);
+    // Neither (four up, five down).
+    for (head, lies) in [(1, UnjoinedBridge::Behind), (9, UnjoinedBridge::Drifted)] {
+        let got = plan(&[1, 9], Some(head), &[5], 3).unwrap();
+        assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.unjoined), (1, &c[5..6], Some(lies)), "{got:?}");
+    }
+    // A base that fits but leaves a prerequisite no room, even alone, comes
+    // alone too; with room for both, it is joined.
+    let got = plan(&[9], Some(9), &[7, 0], 3).unwrap();
+    assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.unjoined), (2, &c[7..8], Some(UnjoinedBridge::Drifted)), "{got:?}");
+    let got = plan(&[9], Some(9), &[7, 0], 4).unwrap();
+    assert_eq!((got.commits, got.unjoined, got.ancestor), (4, None, true), "{got:?}");
+    // Nothing may be carried: refused either way.
+    for (root, t) in [(9, 1), (1, 9)] {
+        let why = plan(&[root], Some(root), &[t], 0).unwrap_err();
+        assert!(why.contains("past the 0 the hub bridges"), "{why}");
+    }
 }
 
 /// The item's Step 3 recovery: a sandbox the old bridge left with C3 as a
@@ -4045,8 +4242,8 @@ fn merge_each(tmp: &Dir, bare: &Path, others: &[String]) -> String {
 
 /// However many merges reach below the boundary, and however far apart, the
 /// walks a bridge takes through the receiver's view of its history (each as
-/// long as that history, with no commit-graph) do not grow with them; and a
-/// bridge past the most is refused after the first.
+/// long as that history, with no commit-graph) do not grow with them, nor
+/// for a base past the most, which comes alone.
 #[cfg(unix)]
 #[test]
 fn a_bridge_over_many_merges_below_the_boundary_takes_a_few_walks_alone() {
@@ -4083,19 +4280,22 @@ fn a_bridge_over_many_merges_below_the_boundary_takes_a_few_walks_alone() {
         assert_eq!((plan.commits, plan.new_shallow_roots.len()), (6, 6), "{plan:?}");
         assert!(took <= 2, "{took} walks within {most}");
     }
+    // Nor room for the merges themselves: the last alone, joined to nothing.
     let (made, took) = walks(5);
-    assert!(made.unwrap_err().contains("6 commits"));
-    assert_eq!(took, 1, "nothing is judged for a bridge refused");
+    let far = made.unwrap().0;
+    assert_eq!((far.commits, far.new_shallow_roots.as_slice(), far.unjoined), (1, std::slice::from_ref(&tip), Some(UnjoinedBridge::Behind)), "{far:?}");
+    assert!(took <= 2, "{took} walks for a base alone");
 
     assert!(apply_over(&git, &repo, &info, &bundle, &plan, &pack).unwrap().bridged);
     assert!(whole(&repo) && fsck_full(&repo));
     assert_eq!(sh(&repo, &["merge-base", "HEAD", &info.commit]), boundary);
 }
 
-/// A shallow checkout that fetched nothing since is refused past the most,
-/// by what it truly lacks, and told how to go on.
+/// A shallow checkout that fetched nothing since is joined to origin's tip
+/// while what it truly lacks is within the most; one past it, the tip comes
+/// alone, and is said to be ahead.
 #[test]
-fn a_stale_shallow_checkout_past_the_most_is_told_to_unshallow() {
+fn a_stale_shallow_checkout_past_the_most_gets_the_tip_alone() {
     let tmp = Dir::new("deepened-stale");
     let git = Git::default();
     let (bare, _, _) = origin(&tmp);
@@ -4103,8 +4303,14 @@ fn a_stale_shallow_checkout_past_the_most_is_told_to_unshallow() {
     let tip = grow_main(&bare, 12);
     let cache = tmp.at("cache.git");
     git.sync_cache(&cache, &local(&bare)).unwrap();
-    let why = cut(&git, &tmp, &cache, std::slice::from_ref(&tip), Some(&tip), &check(&git, &stale, &tip), 5).unwrap_err();
-    assert!(why.contains("12 commits") && why.contains("unshallow: true"), "{why}");
+    let checked = check(&git, &stale, &tip);
+    let within = |most: usize| cut(&git, &tmp, &cache, std::slice::from_ref(&tip), Some(&tip), &checked, most).unwrap().0;
+    let plan = within(12);
+    assert_eq!((plan.commits, plan.new_shallow_roots.len(), plan.unjoined), (12, 0, None), "{plan:?}");
+    for most in [11, 5] {
+        let plan = within(most);
+        assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.unjoined), (1, std::slice::from_ref(&tip), Some(UnjoinedBridge::Behind)), "{plan:?}");
+    }
 }
 
 /// A shallow checkout says no commit it cannot walk: a remote-tracking ref

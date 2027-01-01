@@ -8351,8 +8351,13 @@ impl FarWorld {
 
     /// A sandbox's checkout, one deep on `dev`.
     fn on_dev(&self, name: &str) -> PathBuf {
+        self.on(name, "dev")
+    }
+
+    /// The same on `branch`.
+    fn on(&self, name: &str, branch: &str) -> PathBuf {
         let at = self.tmp.0.join(name);
-        sh(&self.tmp.0, &["clone", "-q", "--depth=1", "--branch", "dev", &self.url, at.to_str().unwrap()]);
+        sh(&self.tmp.0, &["clone", "-q", "--depth=1", "--branch", branch, &self.url, at.to_str().unwrap()]);
         at
     }
 
@@ -8628,6 +8633,120 @@ async fn a_base_too_far_beside_from_a_stale_cache_says_both_and_not_joined_once(
     assert!(beside.contains("the two histories not joined") && beside.contains("once origin is reachable, run git_fetch with unshallow: true first"), "{warning}");
     assert_eq!((warning.matches("not joined").count(), warning.matches("git rebase --onto").count()), (1, 1), "{warning}");
     assert_eq!(sh(&unknown, &["rev-parse", "refs/pill/handoffs/feat/far"]), w.f);
+}
+
+/// What a fetch whose base came alone warns, checked for what every such
+/// warning says: never of origin being away.
+fn said_unjoined(got: &Value, lies: &str, most: usize) -> String {
+    assert_eq!((got["bridged"].as_bool(), got["bridged_commits"].as_u64()), (Some(true), Some(1)), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.contains(lies) && warning.contains(&format!("more than {most} commits")) && warning.contains("the two histories not joined"), "{warning}");
+    assert!(warning.contains("run git_fetch with unshallow: true"), "{warning}");
+    assert!(!warning.contains("reachable") && !warning.contains("could not be reached") && !warning.contains("beside"), "{warning}");
+    warning.to_owned()
+}
+
+const OLDER: &str = "is older than this checkout's shallow boundary";
+const AHEAD: &str = "is ahead of this checkout's shallow boundary";
+
+/// A commit pinned further under a sandbox's checkout than a bridge carries
+/// lands by its id, readable, and is said older; what the warning advises
+/// joins it. So does a handoff built that far back.
+#[tokio::test]
+async fn a_commit_or_handoff_far_under_the_checkout_lands_and_is_said_older() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    w.push("main", "main", &["M1", "M2", "M3", "M4", "M5"]);
+    bridge_at_most(&w.url, 3);
+    let b1 = sh(&w.dev, &["rev-parse", "main~7"]);
+    assert_eq!(sh(&w.dev, &["rev-parse", &format!("{b1}~1")]), w.b0);
+
+    let repo = w.on("pinned", "main");
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": b1, "checkout": false })).await.unwrap();
+    let lands = format!("refs/pill/handoffs/commits/{}", &b1[..12]);
+    assert_eq!((got["commit"].as_str(), got["target_ref"].as_str(), got["checked_out"].as_bool()), (Some(b1.as_str()), Some(lands.as_str()), Some(false)), "{got}");
+    let warning = said_unjoined(&got, OLDER, 3);
+    assert!(warning.starts_with(&format!("commit `{}`'s first parent {} {OLDER}", &b1[..12], &w.b0[..12])) && !warning.contains("handoff"), "{warning}");
+    assert_eq!(sh(&repo, &["show", "--format=%s", "--name-only", &b1]), "B1\n\nmain.txt");
+    sh(&repo, &["fsck", "--full", "--no-progress"]);
+    assert!(!joined(&repo, "HEAD", &b1));
+    let whole = w.fetch(&repo, &origin, true, json!({ "branch": "main", "unshallow": true })).await.unwrap();
+    assert_eq!((whole["unshallowed"].as_bool(), whole.get("warning")), (Some(true), None), "{whole}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &b1]), b1);
+
+    let repo = w.on("handed", "main");
+    let got = w.fetch(&repo, &origin, false, json!({ "branch": "feat/far" })).await.unwrap();
+    let (from, to) = (&w.b3[..12], &w.f[..12]);
+    let warning = said_unjoined(&got, OLDER, 3);
+    assert!(warning.starts_with(&format!("the handoff's base {from} {OLDER}")) && warning.contains(&format!("`git diff {from}..{to}` works")), "{warning}");
+    assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{}..{}", w.b3, w.f)]), "far.txt");
+
+    // B3 to M5: six, exactly within six.
+    bridge_at_most(&w.url, 6);
+    let got = w.fetch(&w.on("near", "main"), &origin, false, json!({ "branch": "feat/far" })).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(6), None), "{got}");
+}
+
+/// A sandbox from a snapshot further behind than a bridge carries: origin's
+/// branch lands on its tracking ref, moved there from the old tip it is no
+/// longer joined to, a commit by its id and a handoff on theirs, each said
+/// ahead.
+#[tokio::test]
+async fn a_branch_commit_or_handoff_far_ahead_of_the_checkout_lands_and_is_said_ahead() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let (stale, pinned) = (w.on("stale", "main"), w.on("pinned", "main"));
+    let made = w.push("main", "main", &["M1", "M2", "M3", "M4", "M5"]);
+    let (m4, m5) = (&made[3], &made[4]);
+    bridge_at_most(&w.url, 3);
+
+    assert_eq!(sh(&stale, &["rev-parse", "refs/remotes/origin/main"]), w.b3);
+    let got = w.fetch(&stale, &origin, true, json!({ "branch": "main" })).await.unwrap();
+    let warning = said_unjoined(&got, AHEAD, 3);
+    assert!(warning.starts_with(&format!("`refs/heads/main` ({})'s first parent {} {AHEAD}", &m5[..12], &m4[..12])) && !warning.contains("handoff"), "{warning}");
+    assert_eq!(sh(&stale, &["rev-parse", "refs/remotes/origin/main"]), *m5);
+    sh(&stale, &["fsck", "--full", "--no-progress"]);
+    assert!(!joined(&stale, "HEAD", m5));
+    // The next one goes on from it, and says nothing.
+    let next = w.push("main", "main", &["M6", "M7"]).pop().unwrap();
+    let got = w.fetch(&stale, &origin, true, json!({ "branch": "main" })).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got.get("warning")), (Some(next.as_str()), Some(1), None), "{got}");
+
+    let got = w.fetch(&pinned, &origin, true, json!({ "commit": m5, "checkout": false })).await.unwrap();
+    let warning = said_unjoined(&got, AHEAD, 3);
+    assert!(warning.starts_with(&format!("commit `{}`'s first parent {} {AHEAD}", &m5[..12], &m4[..12])), "{warning}");
+    assert_eq!(sh(&pinned, &["show", "--format=%s", "--name-only", m5]), "M5\n\nmain.txt");
+
+    // B1 to B3 over B0: three, past two.
+    w.push("old", &w.b0, &[]);
+    bridge_at_most(&w.url, 2);
+    let old = w.on("old", "old");
+    let got = w.fetch(&old, &origin, false, json!({ "branch": "feat/far" })).await.unwrap();
+    let (from, to) = (&w.b3[..12], &w.f[..12]);
+    let warning = said_unjoined(&got, AHEAD, 2);
+    assert!(warning.starts_with(&format!("the handoff's base {from} {AHEAD}")) && warning.contains(&format!("`git diff {from}..{to}` works")), "{warning}");
+    assert_eq!(sh(&old, &["diff", "--name-only", &format!("{}..{}", w.b3, w.f)]), "far.txt");
+}
+
+/// A checkout that holds most of the way, known only by a branch the hub's
+/// cache has not seen: origin is asked before the base is given alone, and
+/// the two are joined.
+#[tokio::test]
+async fn a_base_ahead_is_not_cut_off_for_a_cache_behind_on_what_the_checkout_holds() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let made = w.push("line", "main", &["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]);
+    bridge_at_most(&w.url, 3);
+    hub_git().sync_cache(&w.store.cache_path(w.project.as_str(), &w.url), &Remote { url: w.url.clone(), auth: None, allow_local: true }).unwrap();
+    let twig = w.push("twig", &made[4], &["T1"]).pop().unwrap();
+    let repo = w.on("sandbox", "main");
+    sh(&repo, &["fetch", "-q", "origin", "twig:refs/remotes/origin/twig"]);
+    assert_eq!((shallow_lines(&repo), sh(&repo, &["rev-parse", "origin/twig~1"])), (vec![w.b3.clone()], made[4].clone()));
+
+    // L6 and L7 past L5, which only T1 says it holds; seven past B3.
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": made[7] })).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(2), None), "{got}");
+    assert_eq!((sh(&repo, &["merge-base", "HEAD", &made[7]]), sh(&repo, &["merge-base", &twig, &made[7]])), (w.b3.clone(), made[4].clone()));
 }
 
 // ------------------------------- a pull request's follow-up (PrTie)
