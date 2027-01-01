@@ -8354,12 +8354,27 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 ///   from its opening.
 pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send", "item.stuck", "outcome.propose"];
 
+/// What the lazy opening of a thread outside every project (Home, the
+/// owner's own assistant) never says, however much room is left, as
+/// [`HIVE_NOTE_LAZY`] is a Hive's: each stays listed and callable, its schema
+/// read when needed, and Pi's bare tools are as they were.
+///
+/// - the outward edits (`channel.*`) and `project.create`, which no such
+///   thread called in a week measured, while their 3.4 KB kept the owner's
+///   `assistant.a2a.reply` out of its opening;
+/// - `job.start`, never said there for want of room: [`FLAT_ONLY`], so ranked
+///   before Home's own core, its 4 KB would take all the room those leave.
+///
+/// `ask.raise` stays said: how such a thread reaches its person.
+pub const HOME_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "project.create", "job.start"];
+
 /// What a lazy opening of a thread of this tier never says
-/// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.
-pub fn note_lazy(tier: Core) -> &'static [&'static str] {
+/// ([`HIVE_NOTE_LAZY`], [`HOME_NOTE_LAZY`]); nothing of a worker's.
+pub const fn note_lazy(tier: Core) -> &'static [&'static str] {
     match tier {
+        Core::Home => HOME_NOTE_LAZY,
         Core::Hive => HIVE_NOTE_LAZY,
-        Core::Worker | Core::Home => &[],
+        Core::Worker => &[],
     }
 }
 
@@ -8394,7 +8409,8 @@ pub const PI_FIRST_REACHED: &[&str] = &[
 /// the record and Memory, the owner's channels, a project offered, and its
 /// machines' files and jobs. Never a project's items, board or wiki: it has
 /// no project of its own, so those stay lazy (read when needed). Said in
-/// this order while each fits the budget; one that does not is passed over.
+/// this order while each fits the budget; one that does not is passed over,
+/// and so is one a lazy opening never says ([`HOME_NOTE_LAZY`]).
 pub const HOME_FIRST_REACHED: &[&str] = &[
     "thread.create",
     "thread.send",

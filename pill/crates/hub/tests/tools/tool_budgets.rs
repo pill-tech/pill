@@ -3033,14 +3033,21 @@ fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
 /// `node::lazy_tools::TIERED_FILL_HEAD`, said again here.
 const TIERED_FILL_HEAD: [&str; 7] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list", "integration_exec"];
 
+/// `node::lazy_tools::HOME_FILL`, said again here.
+const HOME_FILL: [&str; 2] = ["integration_exec", "integration_catalog"];
+
 /// How early `node::lazy_tools::note_rank` says it in an opening (said again
 /// here, as [`lazy_rank`] is): on a tiered list a Hive's check-in tools just
 /// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`];
 /// and on a project's tiered list one that ranks none after all of those,
-/// [`TIERED_FILL_HEAD`] in its order and then the rest.
+/// [`TIERED_FILL_HEAD`] in its order and then the rest; on Home's,
+/// [`HOME_FILL`] alone.
 fn lazy_note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
     let last = pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.len();
     lazy_ranked_alone(name, tier, tiered).or_else(|| {
+        if tiered && tier == Core::Home {
+            return HOME_FILL.iter().position(|head| *head == name).map(|at| (6, 0, at));
+        }
         (tiered && matches!(tier, Core::Hive | Core::Worker)).then(|| match TIERED_FILL_HEAD.iter().position(|head| *head == name) {
             Some(at) => (6, 0, at),
             None => (7, 0, last),
@@ -3131,7 +3138,7 @@ const HIVE_FULL: &[&str] = &["thread_register", "thread_create", "thread_send", 
 fn lazy_first_reached_fit_the_opening() {
     type Case = (&'static str, Core, AssistantCaller, ToolSurface, &'static [&'static str]);
     const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
-    const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
+    const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "discussion_create"];
     // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in; 31A took `item_stuck` and `outcome_propose` out);
@@ -3354,8 +3361,8 @@ fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
         }
     }
 
-    // Home's, the owner's and every full surface's are as they were, with the
-    // two tools listed too.
+    // Every full surface's is as it was, with the two tools listed too, and
+    // so is a contact's, who holds neither.
     for (kind, caller, _) in callers() {
         let tier = match caller {
             AssistantCaller::Hive => Core::Hive,
@@ -3363,12 +3370,65 @@ fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
             _ => Core::Home,
         };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            if tier != Core::Home && matches!(surface, ToolSurface::Tiered) {
+            if kind != "contact" && matches!(surface, ToolSurface::Tiered) {
                 continue;
             }
             let list = listed_for_with(held_to(every_tool(), &caller), &caller, surface, CLI_INTEGRATIONS_LISTED);
             assert_eq!(lazy_opening(&list, tier), lazy_opening_by(&list, tier, lazy_ranked_alone), "{kind} {surface:?}");
         }
+    }
+}
+
+/// Hill-Climb 32A: a tiered opening outside every project (Home's, the
+/// owner's assistant's) leaves `HOME_NOTE_LAZY` lazy, and with the room says
+/// every ranked tool it is listed, the owner's `assistant_a2a_reply` among
+/// them, then the two that run a command-line integration, whole
+/// ([`HOME_FILL`]) and nothing else unranked. At least [`HOME_SPARE`] is left
+/// for the schemas said to grow in: past it re-weigh `HOME_NOTE_LAZY` or
+/// trim on purpose, never bump a constant. Pi's bare tools are as they were.
+#[test]
+fn a_tiered_home_opening_says_its_replies_and_cli_tools_and_leaves_room() {
+    use pill_proto::command::{note_lazy, HOME_NOTE_LAZY, LAZY_SLIM_OVER};
+    const HOME_SPARE: usize = 512;
+    const A2A_REPLY: &str = "assistant_a2a_reply";
+    assert_eq!((LAZY_BUDGET, LAZY_PER_TOOL_MAX, PI_EAGER_BUDGET, LAZY_SLIM_OVER), (16_384, 6_144, 12_288, 2_048), "no budget moved");
+    assert_eq!(note_lazy(Core::Home), HOME_NOTE_LAZY);
+    assert!(!HOME_NOTE_LAZY.contains(&"ask.raise"), "how Home reaches its person is said");
+    assert!(!HOME_FILL.iter().any(|name| ["item_", "board_", "wiki_"].iter().any(|prefix| name.starts_with(prefix))), "{HOME_FILL:?}");
+    for (kind, caller) in [("home", AssistantCaller::Work), ("owner", AssistantCaller::Owner)] {
+        let owner = kind == "owner";
+        let plain = tiered(&caller);
+        assert!(cli_omitted(&caller, false).is_empty(), "{kind} is listed the two with every field");
+        let list = listed_for_with(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered, CLI_INTEGRATIONS_LISTED);
+        let (ranked, was) = lazy_opening_by(&list, Core::Home, lazy_ranked_alone);
+        let (said, used) = lazy_opening(&list, Core::Home);
+        let trace: Vec<String> = said.iter().map(|name| format!("{name} {}", lazy_said(list.iter().find(|tool| &tool.name == name).unwrap(), Core::Home))).collect();
+        eprintln!("LAZY-TRACE {kind} Tiered with a CLI integration: {} tools, {used} B ({was} B before the fill): {}", said.len(), trace.join(", "));
+        // Listed without them, it says all it ranks.
+        assert_eq!(lazy_opening(&plain, Core::Home), (ranked.clone(), was), "{kind}");
+        // The ranked ones first and as they were, then these two alone.
+        assert_eq!(said.strip_prefix(ranked.as_slice()), Some(&HOME_FILL.map(str::to_owned)[..]), "{kind}: {used} B: {said:?}");
+        for name in HOME_FILL {
+            let tool = list.iter().find(|tool| tool.name == name).unwrap();
+            assert_eq!(lazy_said(tool, Core::Home), lazy_input(tool), "{kind}: `{name}` is said whole");
+        }
+        // Every ranked tool but those left lazy is said: none is evicted.
+        let lazy: Vec<String> = HOME_NOTE_LAZY.iter().map(|name| pill_hub::tools::tool_name(name)).collect();
+        for tool in list.iter().filter(|tool| lazy_rank(&tool.name, Core::Home).is_some()) {
+            assert_ne!(said.contains(&tool.name), lazy.contains(&tool.name), "{kind}: `{}` in {used} B: {said:?}", tool.name);
+        }
+        for name in &lazy {
+            assert!(list.iter().any(|tool| &tool.name == name), "{kind}: `{name}` is left lazy and is not listed");
+        }
+        assert_eq!(ranked.iter().any(|name| name == A2A_REPLY), owner, "{kind}: {ranked:?}");
+        assert!(used <= LAZY_BUDGET - HOME_SPARE, "{kind}: {used} B leave under {HOME_SPARE} of {LAZY_BUDGET}");
+
+        // Pi reads none of this: the same bare tools, in the same order, with
+        // the two listed as without, those an opening leaves lazy among them.
+        let (eager, size) = pi_eager(&plain, Core::Home);
+        eprintln!("PI {kind} Tiered: {size} B: {}", eager.join(", "));
+        assert_eq!(pi_eager(&list, Core::Home), (eager.clone(), size), "{kind}: Pi");
+        assert_eq!(eager, ["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"], "{kind}: Pi");
     }
 }
 
