@@ -23813,41 +23813,44 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let mut late: Option<(JobId, std::process::Child)> = None;
         let (mut unpacks, mut told_to_stop, mut ran) = (0, false, Vec::new());
         let (mut second_unpack, mut there) = (String::new(), Vec::new());
+        let mut orders: VecDeque<RunJob> = VecDeque::new();
         for _ in 0..1_500 {
+            // Each order but the first unpack is said started as it comes,
+            // before any is run: however slow this machine is, the hub
+            // gives up on that one alone.
             for frame in w.sent() {
-                let order = match frame {
-                    HubFrame::RunJob(order) => order,
-                    HubFrame::StopJob(stop) => {
-                        told_to_stop |= late.as_ref().is_some_and(|(id, _)| *id == stop.job);
-                        continue;
-                    }
-                    _ => continue,
-                };
-                let packs = w.machine_packs(&order.thread);
-                if is_unpack(&order.command) {
-                    unpacks += 1;
-                }
-                if is_unpack(&order.command) && unpacks == 1 {
-                    // Run, in a group of its own as a node runs it; the hub
-                    // hears nothing of it.
-                    assert!(order.command.contains(&first), "{}", order.command);
-                    let mut sh = w.machine_command(&order, &folder, &home);
-                    let child = sh.env("PATH", &slow_path).process_group(0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-                    for _ in 0..400 {
-                        if held.exists() {
-                            break;
+                match frame {
+                    HubFrame::RunJob(order) => {
+                        unpacks += usize::from(is_unpack(&order.command));
+                        if is_unpack(&order.command) && unpacks == 1 {
+                            // Run, in a group of its own as a node runs it;
+                            // the hub hears nothing of it.
+                            assert!(order.command.contains(&first), "{}", order.command);
+                            let mut sh = w.machine_command(&order, &folder, &home);
+                            let child = sh.env("PATH", &slow_path).process_group(0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+                            late = Some((order.job.clone(), child));
+                            continue;
                         }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        jobs.out(&w.node, said(&order.job, JobOutKind::Started)).await;
+                        orders.push_back(order);
                     }
-                    assert!(held.exists() && packs.join(&first).exists(), "it put its pieces together: {:?}", names_in(&packs));
-                    late = Some((order.job.clone(), child));
-                    continue;
+                    HubFrame::StopJob(stop) => told_to_stop |= late.as_ref().is_some_and(|(id, _)| *id == stop.job),
+                    _ => {}
                 }
+            }
+            // None of the second try's is run until the first unpack put
+            // its pieces together. One at a time, those that came meanwhile
+            // said started before the next.
+            let next = if late.is_some() && !held.exists() { None } else { orders.pop_front() };
+            if let Some(order) = next {
+                let packs = w.machine_packs(&order.thread);
                 if is_unpack(&order.command) {
                     // Every piece of the second try is there: only now is
                     // the first unpack stopped, as a node stops one.
+                    assert_eq!(unpacks, 2, "the second try lands: {}", all_text(&jobs, &job));
                     second_unpack = order.command.clone();
                     assert!(told_to_stop, "the hub gave it up");
+                    assert!(packs.join(&first).exists(), "it put its pieces together: {:?}", names_in(&packs));
                     let (_, mut child) = late.take().expect("the first unpack runs on");
                     assert!(child.try_wait().unwrap().is_none(), "the first unpack ran on until now");
                     // SAFETY: a signal to the group this test started and
@@ -23866,12 +23869,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 }
                 ran.push(order.command.clone());
                 w.run_on_the_machine(&jobs, &order, &folder, &home).await;
+                continue;
             }
             if ran.contains(&clean) && w.row(&job).await.state.ended() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert!(held.exists(), "the first unpack got to its check: {}", all_text(&jobs, &job));
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
