@@ -3738,7 +3738,7 @@ mod pairing_id_tests {
         hub.way.lines.held().lines.remove(&line);
 
         assert!(unclaimed.sweep(&mut noticed).await.is_empty(), "noticed again");
-        assert_eq!(unclaimed.sweep(&mut noticed).await, [phone.clone()]);
+        assert_eq!(unclaimed.sweep(&mut noticed).await, std::slice::from_ref(&phone));
         assert!(device(&hub, &phone).await.revoked && !device(&hub, &desk).await.revoked);
         assert!(unclaimed.sweep(&mut noticed).await.is_empty() && noticed.is_empty(), "once");
         drop(hub);
