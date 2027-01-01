@@ -212,13 +212,17 @@ rm -rf "$WORK/build/repo/status"
 echo "==> Checking the index"
 helper verify "$WORK/build" "$WORK/apks.tsv" "$WORK/options.json" || fail "the index is not the one expected"
 # With -strict, 4 is a good signature by a key no authority vouches for, which is what a repository's is. 0 is no proof:
-# jarsigner gives it for a jar that is not signed at all. A certificate out of its dates is 4 too, so its words are read.
+# jarsigner gives it for a jar that is not signed at all. A certificate out of its dates, or soon to be, is 4 too, so its
+# words are read. Soon is jarsigner's six months: keytool's own default is 90 days, and a new key has to be added by hand
+# on every phone.
 signed() { # <name> [JVM option]
   local jar="$WORK/build/repo/$1" name="$1" status=0
   shift
   jarsigner -J-Duser.language=en "$@" -verify -strict "$jar" >"$WORK/jarsigner.out" 2>&1 || status=$?
   [[ "$status" == 4 ]] || fail "$name's signature does not verify (jarsigner: $status)"$'\n'"$(cat "$WORK/jarsigner.out")"
   ! grep -qE 'has expired|not yet valid' "$WORK/jarsigner.out" || fail "$name is signed with a certificate that has expired or is not valid yet"
+  ! grep -q 'will expire within six months' "$WORK/jarsigner.out" ||
+    fail "$name is signed with a certificate that expires within six months: make the repository's key with -validity 10000 (see docs/fdroid.md)"
   grep -q 'PKIX path building failed' "$WORK/jarsigner.out" || fail "$name's certificate is not as expected"$'\n'"$(cat "$WORK/jarsigner.out")"
   [[ "$(jar_signer "$jar" "$@")" == "$fingerprint" ]] || fail "$name is not signed with $alias_"
 }

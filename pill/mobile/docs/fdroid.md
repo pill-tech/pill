@@ -74,6 +74,17 @@ Cloudflare Pages: it takes no file over 25 MiB, and the APK is about 70. Both th
 
 The first two are RSA 4096 and are kept in the Keychain, never in this repository or its CI. The script stops if they are one key.
 
+Both are made with `-validity 10000`, some 27 years. It has to be written out: without it `keytool` makes a certificate of 90 days.
+
+```sh
+keytool -genkeypair -keystore /path/pill-fdroid-repo.p12 -storetype PKCS12 -alias pill-fdroid-repo \
+  -keyalg RSA -keysize 4096 -validity 10000   # asks for the password and the name
+keytool -list -v -keystore /path/pill-fdroid-repo.p12 -alias pill-fdroid-repo   # "Valid from: ... until: ..."
+```
+
+`pill-foss-release` is made the same way, under its own alias and in its own file. The script refuses a repository key that expires
+within six months. It does not read the dates of the APK's.
+
 ### Build it, then publish it
 
 ```sh
@@ -104,7 +115,8 @@ header lists every option.
 - **The check.** Every APK is in the index with its SHA-256, version and signer; every language's texts are there whole; every file the
   index names is there; `entry.jar` names this index; and it and `index-v1.jar`, which older clients read, each hold the file beside
   them and are signed with this key. `jarsigner -verify -strict` answers 4 for that, not 0: no authority vouches for the key. It answers 0 for a jar that is not signed,
-  and 4 again for a certificate that has expired or is not valid yet, which the script refuses by its words.
+  and 4 again for a certificate that has expired, is not valid yet or expires within six months, each of which the script refuses by
+  its words.
 
 ### The order of the upload
 
@@ -116,7 +128,9 @@ header lists every option.
 A file whose name no other bytes will ever have is cached for a year (`immutable`): an APK, its icons, and pictures named by their
 own hash. `entry.jar` is asked for again each time (`no-cache`): Cloudflare caches a `.jar` by itself but not a `.json`, and an old
 one beside a new index does not match it. Everything else is cached for five minutes. `diff/` is among the latter, as fdroidserver
-writes `diff/<older index>.json` again for each new index. The script makes no diffs: with one app the whole index is a few kilobytes.
+writes `diff/<older index>.json` again for each new index. So are screenshots, though the script adds a hash to their names
+(`1.png` goes up as `1.<hash>.png`, still in the order of the names): another picture is another file, and an index still in a
+cache keeps the one it names. The script makes no diffs: with one app the whole index is a few kilobytes.
 
 ### The live setup
 

@@ -54,9 +54,9 @@ h1 { margin-left: -0.04em; font-size: 56px; line-height: 1.05; font-weight: 600;
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 56px; }
 .panel { padding: 24px; border-radius: 16px; background: var(--panel); }
 h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
-dl { display: grid; gap: 12px; margin-top: 8px; }
-dl div { position: relative; }
-dl .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; margin-top: 8px; }
+dl div { position: relative; grid-column: 1 / -1; }
+dl .half { grid-column: auto; }
 dt { font-size: 14px; line-height: 32px; color: var(--muted); }
 dd { margin-top: 2px; font: 400 13px/22px var(--mono); font-variant-ligatures: none; }
 .hash { display: block; max-width: 39.5ch; }
@@ -123,7 +123,8 @@ footer a { padding: 6px 0; text-decoration: none; }
       <section class="panel">
         <h2>APK</h2>
         <dl>
-          <div class="pair"><div><dt>Version</dt><dd>__VERSION_NAME__ (__VERSION_CODE__)</dd></div><div><dt>Package</dt><dd>dev.pill.app</dd></div></div>
+          <div class="half"><dt>Version</dt><dd>__VERSION_NAME__ (__VERSION_CODE__)</dd></div>
+          <div class="half"><dt>Package</dt><dd>dev.pill.app</dd></div>
           <div><dt>SHA-256</dt><dd><span class="hash">__APK_SHA256_GROUPED__</span><button class="copy" type="button" data-copy="__APK_SHA256__" aria-label="Copy APK SHA-256">Copy</button></dd></div>
         </dl>
       </section>

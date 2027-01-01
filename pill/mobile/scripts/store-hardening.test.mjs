@@ -2065,7 +2065,7 @@ else
 fi`);
   if (!key) tool("bin/jarsigner", `${entry}\n[[ "$*" == *" -verify -strict "* ]] || exit 99
 status="$(entry "\${@: -1}" META-INF/STATUS)"\n[[ "$status" != 4 ]] || echo "Reason: PKIX path building failed"\nexit "$status"`);
-  const fdroid = `import hashlib, json, os, re, subprocess, sys, time, zipfile
+  const fdroid = `import glob, hashlib, json, os, re, subprocess, sys, time, zipfile
 assert sys.argv[1:] == ["update", "--pretty"]
 config = dict(line.split(": ", 1) for line in open("config.yml").read().splitlines())
 config = {k: json.loads(v) for k, v in config.items()}
@@ -2099,7 +2099,9 @@ if breaks == "drops an APK": versions.pop(min(versions))
 write("repo/icons/" + config["repo_icon"], open(config["repo_icon"], "rb").read().hex())
 write("repo/icons-640/dev.pill.app.10001900.png", "icon")
 write("repo/dev.pill.app/en-US/featureGraphic.png", "art")
-if breaks == "a screenshot": write("repo/dev.pill.app/en-US/phoneScreenshots/1.png", "art")
+for shot in glob.glob("metadata/dev.pill.app/*/images/*Screenshots/*.*"):
+    _, _, locale, _, kind, name = shot.split("/")
+    write(f"repo/dev.pill.app/{locale}/{kind}/{name}", open(shot).read())
 write("repo/dev.pill.app/en-US/featureGraphic_" + "x" * 43 + "=.png", "art")
 yml = open("metadata/dev.pill.app.yml").read()
 metadata = {k[0].lower() + k[1:]: json.loads(v) if v[0] == '"' else v for k, v in re.findall(r"^(\\w+): (.+)$", yml, re.M)}
@@ -2345,8 +2347,22 @@ test("every language's store texts are laid out for F-Droid, with the icon and t
   const own = { ...texts("es-419"), ...texts("zh-Hant-HK"), "en-US/images/icon.png": "its icon", "zh-CN/changelogs/10001900.txt": "新\n", "zh-CN/images/phoneScreenshots/1.png": "zh" };
   const more = prepare({ ...own, "zh-TW/images/phoneScreenshots/1.PNG": "tw", "zh-CN/images/notes.txt": "x", "zh-CN/changelogs/default.txt": "x" });
   assert.equal(more.status, 0, more.said);
-  assert.deepEqual(more.laid, [...Object.keys({ ...store, ...own }), "zh-TW/images/phoneScreenshots/1.png"].sort());
+  const shot = (rel, bytes) => rel.replace(/\.png$/i, `.${sha256(bytes).slice(0, 16)}.png`);
+  const laid = Object.keys({ ...store, ...own }).map((rel) => (rel.includes("Screenshots/") ? shot(rel, own[rel]) : rel));
+  assert.deepEqual(more.laid, [...laid, shot("zh-TW/images/phoneScreenshots/1.PNG", "tw")].sort());
   assert.equal(readFileSync(join(more.app, "en-US/images/icon.png"), "utf8"), "its icon");
+
+  // Another picture under a screenshot's name is another file, and they stay in the order of the names they had.
+  const names = ["1.png", "1-wide.png", "10.png", "2.png", "a.b.jpg"];
+  const shots = (bytes) => {
+    const r = prepare(Object.fromEntries(names.map((n) => [`en-US/images/tenInchScreenshots/${n}`, bytes(n)])));
+    assert.equal(r.status, 0, r.said);
+    return r.laid.filter((f) => f.includes("Screenshots/")).map((f) => f.split("/").at(-1));
+  };
+  const before = shots((n) => n), after = shots((n) => `another ${n}`);
+  for (const laid of [before, after]) assert.deepEqual(laid.map((f) => f.replace(/\.[0-9a-f]{16}(?=\.\w+$)/, "")), names.toSorted());
+  assert.deepEqual(before.filter((f) => after.includes(f)), [], "no name is used again");
+  assert.deepEqual(shots((n) => n), before, "the same picture keeps its name");
 
   // Only en-US's changelog is asked for, and a translated one does not stand in for it.
   const quiet = prepare({ "en-US/changelogs/10001900.txt": null, "zh-CN/changelogs/10001900.txt": "新\n" });
@@ -2411,7 +2427,9 @@ test("a leaked secret is named by the first file that holds it, in the same orde
   assert.equal(clean.stdout + clean.stderr, "");
 });
 
-test("both signed jars of the index are read by the JDK itself: their signature, their signer and its dates", { skip: noPublisher || noJdk }, (t) => {
+// The one test that reads the signatures for real: CI, which installs a JDK for it, never passes by leaving it out.
+test("both signed jars of the index are read by the JDK itself: their signature, their signer and its dates", { skip: !process.env.CI && (noPublisher || noJdk) }, (t) => {
+  assert.ok(!noPublisher && !noJdk, `CI has to run this test: ${noPublisher || noJdk}`);
   const key = repoKey("repo");
   const other = { "other.p12": repoKey("other") };
   const good = fdroidRepo(t, { key, env: R2, flags: ["--publish"] });
@@ -2422,9 +2440,10 @@ test("both signed jars of the index are read by the JDK itself: their signature,
     ["index-v1.jar: another index", { key }, /index-v1\.jar and index-v1\.json differ/],
     ["entry.jar: not signed", { key }, /entry\.jar's signature does not verify \(jarsigner: 0\)/],
     ["entry.jar: another signer", { key, files: other }, /entry\.jar is not signed with pill-fdroid-repo/],
-    // Java answers 4 for these two as well, with the same words about the path beside them.
+    // Java answers 4 for these three as well, with the same words about the path beside them.
     ["an expired certificate", { key: repoKey("old", ["-startdate", "-400d", "-validity", "30"]) }, /entry\.jar is signed with a certificate that has expired/],
     ["a certificate of tomorrow", { key: repoKey("new", ["-startdate", "+30d", "-validity", "400"]) }, /entry\.jar is signed with a certificate that .*is not valid yet/],
+    ["a certificate of keytool's own 90 days", { key: repoKey("short", []) }, /entry\.jar is signed with a certificate that expires within six months: .*-validity 10000/],
   ]) {
     const b = fdroidRepo(t, { ...options, breaks: what, env: R2, flags: ["--publish"] });
     assert.equal(b.status, 1, `${what}\n${b.output}`);
@@ -2443,9 +2462,11 @@ test("the F-Droid repository is uploaded with entry.jar last, then read back, th
   const local = fdroidRepo(t, { env: R2, flags: ["--publish", "--local-fdroid"] });
   assert.equal(local.status, 1);
   assert.match(local.output, /--publish takes no --local-fdroid/);
-  // A screenshot too, which fdroidserver writes again under the name it had.
-  const b = fdroidRepo(t, { env: R2, flags: ["--publish"], breaks: "a screenshot" });
+  // Screenshots too, which fdroidserver publishes under the names it is given.
+  const store = Object.fromEntries([...["title", "short_description", "full_description"].map((n) => [`store/en-US/${n}.txt`, "Pill\n"]), ["store/en-US/images/phoneScreenshots/1.png", "one"]]);
+  const b = fdroidRepo(t, { env: R2, flags: ["--publish"], args: { "--fastlane-dir": "store" }, files: store });
   assert.equal(b.status, 0, b.output);
+  assert.ok(b.puts.some(([path]) => path === `repo/dev.pill.app/en-US/phoneScreenshots/1.${sha256("one").slice(0, 16)}.png`), "a screenshot's name has its hash");
   const at = (path) => {
     const i = b.log.findIndex((l) => l.startsWith(`put ${path}\t`));
     assert.notEqual(i, -1, path);
@@ -2555,6 +2576,10 @@ test("the F-Droid landing page names this build, loads nothing from elsewhere, a
   assert.doesNotMatch(page, /<script[^>]+src=|<link[^>]+stylesheet|@import|<iframe|fetch\(|sendBeacon|XMLHttpRequest/);
   for (const [, url] of page.matchAll(/(?:src|srcset)="([^"]*)"|url\(([^)]{0,40})/g)) if (url) assert.doesNotMatch(url, /^(https?:)?\/\//, url);
   assert.deepEqual([...page.matchAll(/ href="(https:[^"]+)"/g)].map((m) => m[1]).sort(), ["https://f-droid.org/", "https://github.com/pill-tech/pill", "https://github.com/pill-tech/pill/blob/main/LICENSE", "https://pill.dev/", "https://pill.dev/discord", "https://pill.dev/privacy/"]);
+  // HTML lets a <dl> hold <div>s, and each of those only <dt> and <dd>.
+  const lists = [...page.matchAll(/<dl>([\s\S]*?)<\/dl>/g)].map((m) => m[1]);
+  assert.equal(lists.length, 2);
+  for (const list of lists) assert.equal(list.replace(/<div[^>]*><dt>[^<]*<\/dt><dd>(?:(?!<\/?d(?:iv|[dtl])\b)[\s\S])*<\/dd><\/div>/g, "").trim(), "");
   const css = read("fdroid/index.html.tmpl").split("<style>")[1].split("</style>")[0];
   assert.match(css, /prefers-color-scheme: dark/);
   for (const colour of ["#121311", "#F4F4F1", "#FF4019"]) assert.ok(css.includes(colour), colour);

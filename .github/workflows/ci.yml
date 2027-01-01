@@ -703,6 +703,16 @@ jobs:
       - name: The client's bundled licences match their sources
         if: ${{ !cancelled() }}
         run: node pill/scripts/client-licenses.mjs --check
+      # store-hardening.test.mjs has the JDK's own keytool and jarsigner sign and
+      # read the F-Droid repository's index, and with CI set fails without them.
+      # GitHub's ubuntu-24.04 has a JDK on PATH; Boat's stock Ubuntu may not.
+      - name: A JDK for the mobile shell's checks
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          if ! { command -v keytool && command -v jarsigner; }; then
+            bash pill/scripts/ci/apt-install.sh openjdk-21-jdk-headless
+          fi
       # The mobile shell's static checks: every pill/mobile/scripts/*.test.mjs
       # (the iOS Swift read as text, beside the installed @capacitor/ios's
       # own; the Android manifest; the web sync's config) and the push

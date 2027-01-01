@@ -123,6 +123,10 @@ def copy_locale(source, to):
         if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
             continue
         image = (to / "images" / path.relative_to(source / "images")).with_suffix(path.suffix.lower())
+        # fdroidserver adds the hash of a graphic to its name, but publishes a screenshot under the name it has: another 1.png
+        # would be served against the index before it. The hash goes after the name, which is what they are put in order by.
+        if path.parent.name.endswith("Screenshots"):
+            image = image.with_name(f"{path.stem}.{sha256(path)[:16]}{image.suffix}")
         image.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, image)
 
@@ -311,9 +315,10 @@ def forward(live_file, new_file):
 
 
 # In order, the first that matches. A path that matches none stops the upload. "Forever" is for names no other bytes will
-# ever have. diff/ is not one: fdroidserver writes diff/<old index>.json again for each new index. Nor is a screenshot, which
-# keeps its own name. entry.jar is asked for again each time: Cloudflare caches a .jar by itself but not a .json, and an old
-# entry.jar beside a new index-v2.json does not match it.
+# ever have. diff/ is not one: fdroidserver writes diff/<old index>.json again for each new index. Nor is a screenshot: its
+# name has the hash of the file fdroidserver was given, and what it publishes is that picture saved again. entry.jar is asked
+# for again each time: Cloudflare caches a .jar by itself but not a .json, and an old entry.jar beside a new index-v2.json does
+# not match it.
 PLAN = [
     (1, FOREVER, r"repo/dev\.pill\.app_\d+\.apk(\.idsig)?"),
     (1, FOREVER, r"repo/icons(-\d+)?/(dev\.pill\.app\.\d+|icon-[0-9a-f]{16})\.png"),
