@@ -7216,6 +7216,56 @@ mod tests {
         assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none());
     }
 
+    /// `itm_01MB8PZFFFDPY8R4XQE47AP18P`: one the engine drops should the run
+    /// go is looked for as long as its harness holds it back unsent (ACP: 30 s
+    /// behind a Cascade, 600 s behind a silent call, and any while behind a
+    /// live wire), so its start is said as it is sent, however late; once sent,
+    /// for as long again as any other. Never past its run.
+    #[test]
+    fn a_steer_held_back_unsent_is_looked_for_until_it_is_sent() {
+        use crate::threads::{BEGUN_LOOKED_EVERY, BEGUN_LOOKED_FOR, TurnGiven, begin_given};
+        let parked = || {
+            let (mut merge, who, given) = given_into_a_turn(true);
+            assert!(!given[0].looked_for(merge.turn_open()), "never while the turn it was given into goes on");
+            merge.journal(5, &json!({ "type": "done", "status": "completed" }), 6, &who);
+            merge.take();
+            (merge, who, given.into_iter().map(TurnGiven::dropped_with_run).collect::<Vec<_>>())
+        };
+        let unasked = |_: &str| -> anyhow::Result<Option<bool>> { panic!("not sent") };
+        let later = |given: &mut Vec<TurnGiven>, by| *given = given.drain(..).map(|given| given.given_ago(by)).collect();
+
+        // Past the longest of ACP's bounded holds, looked at as the thread does.
+        let (mut merge, who, mut given) = parked();
+        let held = std::time::Duration::from_secs(660);
+        for look in 0..held.as_millis() / BEGUN_LOOKED_EVERY.as_millis() {
+            assert!(!begin_given(&mut given, &mut merge, 7, &who, unasked, || true, |_| false));
+            later(&mut given, BEGUN_LOOKED_EVERY);
+            assert!(given.len() == 1 && given[0].looked_for(merge.turn_open()), "given up on at look {look}");
+        }
+        assert!(merge.take().is_none(), "nothing said while it is held");
+
+        // Sent, the engine yet to say what it made of it: a while longer, no more.
+        assert!(!begin_given(&mut given, &mut merge, 8, &who, |_| Ok(None), || true, |_| true));
+        assert!(given.len() == 1 && given[0].looked_for(merge.turn_open()));
+        let mut late = given.clone();
+        later(&mut late, BEGUN_LOOKED_FOR);
+        assert!(!begin_given(&mut late, &mut merge, 8, &who, |_| Ok(None), || true, |_| true));
+        assert!(late.len() == 1 && !late[0].looked_for(merge.turn_open()), "sent a while ago: with whatever else the thread is");
+        assert!(begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true, |_| true));
+        assert!(given.is_empty() && merge.turn_open());
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"]);
+
+        // Held as long, its run gone: let go, and so looked for no more.
+        let (mut merge, who, mut given) = parked();
+        assert!(!begin_given(&mut given, &mut merge, 7, &who, unasked, || true, |_| false));
+        assert!(!begin_given(&mut given, &mut merge, 8, &who, unasked, || false, |_| false));
+        assert!(given.is_empty() && merge.take().is_none());
+
+        // One the engine keeps past its run is looked for as long as ever.
+        let (_, _, turn) = next_turn_given();
+        assert!(turn.looked_for(false) && !turn.given_ago(BEGUN_LOOKED_FOR).looked_for(false));
+    }
+
     /// Taken at once by a harness parked between turns, the agent's word on
     /// it comes before the turn says anything: its start is due all the same.
     #[test]

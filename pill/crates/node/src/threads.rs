@@ -270,15 +270,15 @@ pub struct TurnGiven {
     /// the run's last, so its start waits until the agent was sent it.
     dropped_with_run: bool,
     at: Instant,
-    /// When the turn before was first found over, it not sent yet.
-    unsent_since: Option<Instant>,
+    /// When it was last found not sent yet, the turn before being over.
+    unsent_at: Option<Instant>,
     /// What the turn it begins was given to run on, as the thread stood then.
     on: Option<crate::entries::RunsOn>,
 }
 
 impl TurnGiven {
     pub(crate) fn new(chat: &str, message: &str, command: String, after: u64) -> Self {
-        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, dropped_with_run: false, at: Instant::now(), unsent_since: None, on: None }
+        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, dropped_with_run: false, at: Instant::now(), unsent_at: None, on: None }
     }
 
     /// One given to run on `harness`, on `model` where one is named.
@@ -296,17 +296,21 @@ impl TurnGiven {
         Self { dropped_with_run: true, ..self }
     }
 
-    /// As one given `ago`.
+    /// As one given, and last found unsent, `ago` earlier.
     #[cfg(test)]
     pub(crate) fn given_ago(self, ago: Duration) -> Self {
-        Self { at: Instant::now().checked_sub(ago).unwrap(), ..self }
+        let earlier = |at: Instant| at.checked_sub(ago).unwrap();
+        Self { at: earlier(self.at), unsent_at: self.unsent_at.map(earlier), ..self }
     }
 
     /// Whether its start is looked for every [`BEGUN_LOOKED_EVERY`]: not
     /// while the turn it was given into goes on (`turn_open`), nor once it
-    /// was given, or that turn ended with it unsent, a while ago.
-    fn looked_for(&self, turn_open: bool) -> bool {
-        self.unsent_since.unwrap_or(self.at).elapsed() < BEGUN_LOOKED_FOR && !(self.into_running && turn_open)
+    /// was given, or last found unsent with that turn over, a while ago.
+    /// Each look that finds it unsent counts that anew, so one its harness
+    /// holds back (ACP does for as long as its agent works on by itself,
+    /// minutes at times) is looked for until it is sent, or its run goes.
+    pub(crate) fn looked_for(&self, turn_open: bool) -> bool {
+        self.unsent_at.unwrap_or(self.at).elapsed() < BEGUN_LOOKED_FOR && !(self.into_running && turn_open)
     }
 }
 
@@ -323,9 +327,10 @@ pub(crate) fn note_given(given: &mut Vec<TurnGiven>, turn: TurnGiven) {
 }
 
 /// How often, and for how long, a steer given to begin a turn is looked at
-/// for its start; after that, with whatever else the thread is.
-const BEGUN_LOOKED_EVERY: Duration = Duration::from_millis(50);
-const BEGUN_LOOKED_FOR: Duration = Duration::from_secs(10);
+/// for its start ([`TurnGiven::looked_for`]); after that, with whatever else
+/// the thread is.
+pub(crate) const BEGUN_LOOKED_EVERY: Duration = Duration::from_millis(50);
+pub(crate) const BEGUN_LOOKED_FOR: Duration = Duration::from_secs(10);
 
 /// Says the start of a turn that a steer (`given`) began in a session that
 /// lives already. Such a turn has no start of its own in the journal, and
@@ -359,7 +364,7 @@ pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i6
             StartOf::Due => {}
         }
         if given.dropped_with_run && !merge.took(&given.message, given.after) && !prompted(&given.message) {
-            given.unsent_since.get_or_insert_with(Instant::now);
+            given.unsent_at = Some(Instant::now());
             return running();
         }
         match began_live(&given.command) {

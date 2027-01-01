@@ -11890,9 +11890,13 @@ async fn run_session(session: Session) {
             sent
         }};
     }
-    // Ahead of a turn's `Done` (any status; every `Done` site goes through
-    // here): the prompt marks are spent, and no steer is in a prompt in
-    // flight any more (`TurnControl::set_prompted`). An errored turn whose prompt in
+    // Ahead of a turn's `Done` (any status): the prompt marks are spent, and
+    // no steer is in a prompt in flight any more
+    // (`TurnControl::set_prompted`). Every `Done` from here on goes through
+    // here but two: that of a message whose config could not be applied (never
+    // sent, no turn open; it clears the marks itself), and the last of a run
+    // an interrupt ended, after the loop (nothing reads the marks, and the
+    // `TurnControl` goes with the run). An errored turn whose prompt in
     // flight agy wrote into its session (`USER_INPUT` past `prompt_mark`)
     // confirms the steers that prompt carried (the session has them: left
     // unconfirmed, the engine would send them again); one whose prompts
