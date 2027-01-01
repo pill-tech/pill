@@ -885,7 +885,7 @@ async fn the_hello_runs_no_harness_and_the_versions_follow() {
     hub.welcome(Vec::new());
     hub.send(&HubFrame::Settings(codex_settings("exit 1")));
     let said = |frame: &NodeFrame| if let NodeFrame::Carries(carries) = frame { version_of(carries, "codex").flatten() } else { None };
-    assert_eq!(hub.wait_for("Codex's version", said).await, "1.2.3");
+    assert_eq!(hub.wait_for("Codex's version", said).await, "codex-cli 1.2.3");
     drop(hub);
 
     // Replaced while no hub was there, then a hub comes back.
@@ -894,9 +894,9 @@ async fn the_hello_runs_no_harness_and_the_versions_follow() {
     let mut hub = dial(sandbox.port, Auth::Bearer(SECRET)).await.unwrap();
     let hello = hub.hello().await;
     assert_eq!(called(), before, "nor before a later hello");
-    assert_eq!(version_of(&hello.carries, "codex"), Some(Some("1.2.3".into())), "as last heard: {:?}", hello.carries);
+    assert_eq!(version_of(&hello.carries, "codex"), Some(Some("codex-cli 1.2.3".into())), "as last heard: {:?}", hello.carries);
     hub.welcome(Vec::new());
-    assert_eq!(hub.wait_for("Codex's new version", said).await, "1.2.40");
+    assert_eq!(hub.wait_for("Codex's new version", said).await, "codex-cli 1.2.40");
 }
 
 /// From the moment its port is open, a hub's dial is held rather than
