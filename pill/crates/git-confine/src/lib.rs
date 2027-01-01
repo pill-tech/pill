@@ -3391,6 +3391,14 @@ fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString
 }
 
 impl Held {
+    /// Whether a repository was found for git to run in. Where one was, git's
+    /// "not a git repository" is of that one, damaged (its `HEAD` says nothing,
+    /// say), not that the folder is in none. (Of no `init` or `clone`, which
+    /// make theirs.)
+    pub fn in_repository(&self) -> bool {
+        self.confined.is_some()
+    }
+
     /// The folders this run of git writes in, held open, for the caller to
     /// have the system keep it to them: git goes by paths, any of which may
     /// be a link elsewhere by the time it does. Of [`hold_within`] and

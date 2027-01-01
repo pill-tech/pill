@@ -165,22 +165,24 @@ async fn git_run_timeout(git: &Path, args: &[String], cwd: Option<&Path>, wait: 
     git_env_timeout(git, args, cwd, &[], wait).await
 }
 
-/// [`git_run`], with `env` set for that one command (the C locale, say,
-/// where its words are read).
-async fn git_run_with(git: &Path, args: &[String], cwd: Option<&Path>, env: &[(&str, &str)]) -> Result<(bool, String, String), String> {
-    git_env_timeout(git, args, cwd, env, CLI_WAIT).await
-}
-
-/// [`git_run`], with both.
+/// [`git_run`], given `wait` to answer in, with `env` set for that one command
+/// (the C locale, say, where its words are read).
 async fn git_env_timeout(git: &Path, args: &[String], cwd: Option<&Path>, env: &[(&str, &str)], wait: Duration) -> Result<(bool, String, String), String> {
     // In no folder, there is no repository to be kept from; what this
     // process's own variables name (an `ssh`, a setting) is no more git's.
     let Some(dir) = cwd else { return run_held(git, args, None, &no_ambient(), env, wait).await };
+    Ok(git_in(git, args, dir, env, wait).await?.0)
+}
+
+/// [`git_env_timeout`] in the folder `dir`, and whether a repository was found
+/// there for git to run in ([`pill_git_confine::Held::in_repository`]).
+async fn git_in(git: &Path, args: &[String], dir: &Path, env: &[(&str, &str)], wait: Duration) -> Result<((bool, String, String), bool), String> {
     let held = {
         let (git, dir, args) = (git.to_path_buf(), dir.to_path_buf(), args.to_vec());
         blocking(move || pill_git_confine::hold(&git, &dir, &args)).await??
     };
-    let ran = run_held(git, &held.args, cwd, &held.env, env, wait).await;
+    let in_repository = held.in_repository();
+    let ran = run_held(git, &held.args, Some(dir), &held.env, env, wait).await;
     // Whether or not it succeeded, or answered in time: git may have made
     // what it was asked for.
     let (ran, said) = match ran {
@@ -189,7 +191,7 @@ async fn git_env_timeout(git: &Path, args: &[String], cwd: Option<&Path>, env: &
     };
     let finished = blocking(move || held.finish(&said)).await?;
     let (ok, out) = ran?;
-    Ok((ok, out, finished?))
+    Ok(((ok, out, finished?), in_repository))
 }
 
 /// This process's own variables that name a program or a setting for git,
@@ -1608,7 +1610,8 @@ fn worktree_cleared(node: &Node, row: &crate::store::ThreadRow) -> bool {
 /// there but in no checkout (or inside a `.git` folder); an error for a
 /// folder that is not there, one whose `.git` file leads to a repository that
 /// is not there or cannot be read (refused before git is run,
-/// [`pill_git_confine::hold`]), or git failing for any other reason.
+/// [`pill_git_confine::hold`]), one in a repository git does not take for one
+/// (its `HEAD` is damaged), or git failing for any other reason.
 pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
     if !folder.is_dir() {
         return Err(format!("{} is not a folder on this machine", folder.display()));
@@ -1622,11 +1625,12 @@ pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
     }
     // In the C locale, so "not a git repository" reads the same in any
     // language git speaks.
-    let (ok, out, err) = git_run_with(&git, &["rev-parse".to_owned(), "--is-inside-work-tree".to_owned()], Some(folder), C_LOCALE).await?;
+    let ((ok, out, err), in_repository) = git_in(&git, &["rev-parse".to_owned(), "--is-inside-work-tree".to_owned()], folder, C_LOCALE, CLI_WAIT).await?;
     Ok(match (ok, out.trim()) {
         (true, "true") => true,
         (true, _) => false,
-        (false, _) if not_a_repository(&err) => false,
+        // (Said of a repository that was found, it is damaged, not absent.)
+        (false, _) if !in_repository && not_a_repository(&err) => false,
         (false, _) => return Err(format!("{}: {}", folder.display(), last_words(&err, &out))),
     })
 }
@@ -2022,7 +2026,8 @@ mod tests {
     /// checkout": a rewind would leave the files as they are and not say so, and
     /// a removed thread's checkpoints there would be taken for gone. It is told
     /// before git is run, so whichever words git has for it (2.56 has others) are
-    /// not what is read. Git's own are, of a folder that only looks like one.
+    /// not what is read. Git's own are, of a folder that only looks like one. A
+    /// repository that is there but damaged is an error too, in git's words.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_git_file_whose_repository_is_not_there_is_an_error() {
@@ -2060,6 +2065,35 @@ mod tests {
                 assert_eq!(in_checkout(&at).await, Ok(false), "{}", at.display());
                 assert!(matches!(Repo::probe(&at).await, Opened::NotGit), "{}", at.display());
             }
+        }
+
+        // A repository whose `HEAD` says nothing git can read: a linked
+        // worktree's, and a checkout's own.
+        let (main, linked) = (root.join("main"), root.join("linked"));
+        std::fs::create_dir_all(&main).unwrap();
+        let linked_at = linked.to_string_lossy().into_owned();
+        for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "one"], &["worktree", "add", "-q", "--detach", &linked_at]] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let (ok, _, err) = run(&git, &args, Some(&main)).await.unwrap();
+            assert!(ok, "{args:?}: {err}");
+        }
+        for (at, git_dir) in [(&linked, main.join(".git/worktrees/linked")), (&main, main.join(".git"))] {
+            std::fs::create_dir_all(at.join("sub")).unwrap();
+            assert_eq!(in_checkout(at).await, Ok(true), "{}", at.display());
+            let head = git_dir.join("HEAD");
+            let was = std::fs::read(&head).unwrap();
+            for damaged in [&b""[..], &[0; 41], b"no commit's\n"] {
+                std::fs::write(&head, damaged).unwrap();
+                for at in [at.clone(), at.join("sub")] {
+                    let why = in_checkout(&at).await.expect_err("damaged");
+                    assert!(not_a_repository(&why) && why.contains(&*git_dir.to_string_lossy()), "{damaged:?}: {why}");
+                    assert!(matches!(Repo::probe(&at).await, Opened::Failed(_)), "{damaged:?}: {}", at.display());
+                    let shown = crate::checkpoints::preview_at(Some(&at), "thr_damaged", 1, &Default::default()).await;
+                    assert!(shown.is_err(), "{damaged:?}: a rewind's preview says so: {shown:?}");
+                }
+            }
+            std::fs::write(&head, was).unwrap();
+            assert_eq!(in_checkout(at).await, Ok(true), "{}", at.display());
         }
 
         let real = root.join("volume/repo");
