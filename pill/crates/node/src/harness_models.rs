@@ -1385,7 +1385,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("pill-harness-models-{name}-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             let exe = dir.join("bin/muse");
-            crate::test_files::write_executable(&exe, std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand-in-muse.py")).unwrap());
+            crate::test_files::write_executable(&exe, std::fs::read(crate::test_files::source("tests/fixtures/stand-in-muse.py")).unwrap());
             let mut table = muse();
             table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();
             let data = dir.join("node");
@@ -1949,7 +1949,7 @@ fi
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             let exe = dir.join("bin/claude");
             crate::test_files::write_executable(&exe, STAND_IN_CLAUDE.replace("PROBE", CLAUDE_PROBE_ID));
-            let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/claude-code.json")).unwrap();
+            let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/claude-code.json")).unwrap();
             let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
             table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();
             // A home that would have the look attach files and send more: no say.

@@ -10615,7 +10615,7 @@ pub(crate) mod tests {
     /// of the node's is looked for in.
     #[test]
     fn a_link_is_looked_for_in_every_shipped_harnesss_folder_of_skills() {
-        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let shipped = crate::test_files::source("../../harnesses");
         let mut seen = 0;
         for entry in std::fs::read_dir(&shipped).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")) {
             let table: Value = serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
@@ -12498,7 +12498,7 @@ NOTES = "1"
     #[test]
     fn the_shared_antigravity_home_is_the_one_the_shipped_settings_name() {
         let w = brains("hub-skills-shipped", "thr_s");
-        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/antigravity.json");
+        let shipped = crate::test_files::source("../../harnesses/antigravity.json");
         let table: HarnessSettings = serde_json::from_str(&std::fs::read_to_string(&shipped).unwrap()).unwrap();
         assert!(!table.env.contains_key("GEMINI_HOME") && table.home.as_ref().is_some_and(|home| home.env.contains_key("GEMINI_HOME")), "the shipped settings name it among the home's variables");
         let settings = Settings { harnesses: vec![table], ..Default::default() };
@@ -12562,7 +12562,7 @@ NOTES = "1"
         use crate::grants::RunAuth;
         let dir = scratch("hub-skills-muse-modes");
         let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
-        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/muse.json");
+        let shipped = crate::test_files::source("../../harnesses/muse.json");
         let table: HarnessSettings = serde_json::from_str(&std::fs::read_to_string(&shipped).unwrap()).unwrap();
         let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![table.clone()], ..Default::default() };
         crate::settings::prepare_home(&table, &paths).unwrap();

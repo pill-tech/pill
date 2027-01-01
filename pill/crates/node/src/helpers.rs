@@ -1550,7 +1550,7 @@ mod tests {
     async fn a_known_helpers_parked_process_of_the_other_mode_is_ended_unless_busy() {
         let dir = std::env::temp_dir().join(format!("pill-node-helper-switch-{}", uuid::Uuid::new_v4()));
         let paths = crate::harness_tools::Paths::with_home(&dir.join("node"), dir.join("realhome"));
-        let text = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/codex.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/codex.json")).unwrap();
         let mut table: pill_proto::wire::HarnessSettings = serde_json::from_str(&text).unwrap();
         table.models.insert("default".into(), "gpt-6-sol".into());
         assert!(table.account.is_some(), "Codex runs in either mode");
@@ -1602,7 +1602,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pill-node-helper-mode-{}", uuid::Uuid::new_v4()));
         let data = dir.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        let text = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/antigravity.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/antigravity.json")).unwrap();
         let mut table: pill_proto::wire::HarnessSettings = serde_json::from_str(&text).unwrap();
         table.models.insert("default".into(), "gemini-4-neon".into());
         let order = pill_proto::wire::Settings { id: "s".into(), address: Some("http://127.0.0.1:7422".into()), harnesses: vec![table], ..Default::default() };

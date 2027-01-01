@@ -1655,7 +1655,7 @@ mod tests {
         // A shipped harness's defaults, as far as reaching the gateway goes:
         // its variables and its files' words.
         let shipped = |name: &str| -> HarnessSettings {
-            let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{name}.json"))).unwrap();
+            let text = std::fs::read_to_string(crate::test_files::source(&format!("../../harnesses/{name}.json"))).unwrap();
             let table: serde_json::Value = serde_json::from_str(&text).unwrap();
             let env = table["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect();
             let files = table["files"].as_array().into_iter().flatten().map(|f| pill_proto::wire::SettingsFile { path: f["path"].as_str().unwrap_or_default().to_owned(), body: f["body"].as_str().unwrap_or_default().to_owned() }).collect();
@@ -1720,7 +1720,7 @@ mod tests {
     #[test]
     fn opencode_runs_in_a_sandbox_on_the_hubs_grant_alone() {
         use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, HarnessSettings, Settings, TurnAuth};
-        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/opencode.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/opencode.json")).unwrap();
         let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
         assert!(table.account.is_some(), "OpenCode says what changes on its own account");
         let dir = std::env::temp_dir().join(format!("pill-sandbox-opencode-{}", uuid::Uuid::new_v4()));

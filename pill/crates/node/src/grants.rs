@@ -5050,7 +5050,7 @@ mod tests {
     /// rather than the hub's re-mint on a refused key stopping unnoticed.
     #[test]
     fn a_refused_key_is_known_by_the_words_the_muse_normaliser_gives_it() {
-        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/harness/src/muse/normalize.rs")).unwrap();
+        let source = std::fs::read_to_string(crate::test_files::source("../../../crates/harness/src/muse/normalize.rs")).unwrap();
         let arm = source.split("\"authRequired\" => Some(").nth(1).expect("the normaliser's authRequired arm");
         let said = arm.split('"').nth(1).expect("its words");
         let grant = TurnGrant { account: "Muse".into(), token_digest: TurnGrant::token_digest_of("mk"), auth_rejected: false };
@@ -6136,7 +6136,7 @@ mod tests {
     }
 
     fn opencode_table() -> pill_proto::wire::HarnessSettings {
-        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/opencode.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/opencode.json")).unwrap();
         serde_json::from_str(&text).unwrap()
     }
 
@@ -6146,7 +6146,7 @@ mod tests {
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             let exe = dir.join("bin/opencode");
             if installed {
-                crate::test_files::write_executable(&exe, std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand-in-opencode.py")).unwrap());
+                crate::test_files::write_executable(&exe, std::fs::read(crate::test_files::source("tests/fixtures/stand-in-opencode.py")).unwrap());
             }
             let mut table = opencode_table();
             table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();

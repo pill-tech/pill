@@ -5403,7 +5403,7 @@ mod tests {
     /// Pi's table as the hub sends it: the extension's body put in where
     /// the shipped defaults name it (`body_from`).
     fn pi_table() -> HarnessSettings {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let folder = crate::test_files::source("../../harnesses");
         let mut value: Value = serde_json::from_str(&std::fs::read_to_string(folder.join("pi.json")).unwrap()).unwrap();
         let body = std::fs::read_to_string(folder.join("pi/pill.ts")).unwrap();
         let file = value["files"][0].as_object_mut().unwrap();
@@ -5442,7 +5442,7 @@ mod tests {
 
         write_files(&settings, Some(("pi", RunAuth::Api)), &paths).unwrap();
         let staged = std::fs::read_to_string(dir.join("node/homes/pi/agent/extensions/pill.ts")).unwrap();
-        assert_eq!(staged, std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/pi/pill.ts")).unwrap());
+        assert_eq!(staged, std::fs::read_to_string(crate::test_files::source("../../harnesses/pi/pill.ts")).unwrap());
         assert!(!staged.contains("tk_thread"), "the file holds no thread's key");
         let _ = std::fs::remove_dir_all(dir);
     }

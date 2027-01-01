@@ -1649,7 +1649,7 @@ mod tests {
     #[test]
     fn pills_own_installer_is_started_with_no_shell() {
         let mut shipped = 0;
-        for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses")).unwrap().flatten() {
+        for entry in std::fs::read_dir(crate::test_files::source("../../harnesses")).unwrap().flatten() {
             if entry.path().extension().is_none_or(|ext| ext != "json") {
                 continue;
             }

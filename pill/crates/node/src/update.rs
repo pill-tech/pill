@@ -4534,8 +4534,8 @@ mod tests {
     /// use), so either's prompts name the reason.
     #[test]
     fn each_app_a_node_runs_in_says_why_it_asks_for_everything() {
-        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
-        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        let node = std::fs::read_to_string(crate::test_files::source("../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(crate::test_files::source("../../desktop/Info.plist")).unwrap();
         for key in PURPOSES {
             let why = |file: &str, plist: &str| crate::cua::discover::plist_string(plist, key).unwrap_or_else(|| panic!("{file}: {key} missing"));
             let (node, desktop) = (why("macos-node/Info.plist", &node), why("desktop/Info.plist", &desktop));
@@ -4554,8 +4554,8 @@ mod tests {
     /// each app a node runs in.
     #[test]
     fn the_automation_reason_covers_integrations_and_computer_use() {
-        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
-        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        let node = std::fs::read_to_string(crate::test_files::source("../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(crate::test_files::source("../../desktop/Info.plist")).unwrap();
         for plist in [node, desktop] {
             let why = plist.split_once("<key>NSAppleEventsUsageDescription</key>").unwrap().1.split_once("<string>").unwrap().1.split_once("</string>").unwrap().0;
             for said in ["Messages", "Notes", "other apps"] {
@@ -4568,8 +4568,8 @@ mod tests {
     /// pill.dev is its address.
     #[test]
     fn the_reasons_macos_shows_say_pill_never_its_address() {
-        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
-        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        let node = std::fs::read_to_string(crate::test_files::source("../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(crate::test_files::source("../../desktop/Info.plist")).unwrap();
         for (file, plist) in [("macos-node/Info.plist", node), ("desktop/Info.plist", desktop)] {
             let reasons: Vec<&str> = plist.split("UsageDescription</key>").skip(1).map(|rest| rest.split_once("<string>").unwrap().1.split_once("</string>").unwrap().0).collect();
             assert!(!reasons.is_empty(), "{file} gives reasons");
@@ -4583,9 +4583,9 @@ mod tests {
     /// `PillNode.app`. (A node inside `Pill.app` is listed as Pill.)
     #[test]
     fn guidance_names_the_app_as_macos_shows_it() {
-        let names = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/en.lproj/InfoPlist.strings")).unwrap();
+        let names = std::fs::read_to_string(crate::test_files::source("../../packaging/macos-node/en.lproj/InfoPlist.strings")).unwrap();
         assert!(names.lines().any(|line| line == format!("CFBundleDisplayName = \"{}\";", crate::os_alerts::HOST_APP)), "{names}");
-        let plist = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        let plist = std::fs::read_to_string(crate::test_files::source("../../packaging/macos-node/Info.plist")).unwrap();
         assert_eq!(crate::cua::discover::plist_string(&plist, "CFBundleName").as_deref(), Some(crate::os_alerts::HOST_APP), "the name read from the app is the fallback's");
     }
 }

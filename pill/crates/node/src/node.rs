@@ -3447,7 +3447,7 @@ mod tests {
             run_taken: std::time::Duration::from_secs(5),
             join: None,
         };
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let folder = crate::test_files::source("../../harnesses");
         let mut agy: pill_proto::wire::HarnessSettings = serde_json::from_str(&std::fs::read_to_string(folder.join("antigravity.json")).unwrap()).unwrap();
         agy.models.insert("default".into(), "a-model".into());
         let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![agy], ..Default::default() };
@@ -3773,7 +3773,7 @@ mod tests {
             run_taken: std::time::Duration::from_secs(5),
             join: None,
         };
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let folder = crate::test_files::source("../../harnesses");
         let mut codex: pill_proto::wire::HarnessSettings = serde_json::from_str(&std::fs::read_to_string(folder.join("codex.json")).unwrap()).unwrap();
         codex.models.insert("default".into(), "a-model".into());
         let mut settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![codex], ..Default::default() };
@@ -4540,7 +4540,7 @@ mod tests {
         use zeron_harness::codex::VOUCHED_GIT_DIR_ENV;
         const MARKS: [&str; 2] = [VOUCHED_GIT_DIR_ENV, ANTIGRAVITY_HOST_ACCESS_ENV];
         let (dir, shared, row) = shared_with_agy_thread("vouch-job", "chat-vouch-job");
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let folder = crate::test_files::source("../../harnesses");
         let mut codex: pill_proto::wire::HarnessSettings = serde_json::from_str(&std::fs::read_to_string(folder.join("codex.json")).unwrap()).unwrap();
         codex.models.insert("default".into(), "a-model".into());
         codex.env.extend(MARKS.map(|mark| (mark.to_owned(), "/set/by/settings".to_owned())));

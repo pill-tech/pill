@@ -4133,7 +4133,7 @@ fn every_process_windows_starts_is_started_under_the_spawn_lock() {
         ("update.rs", 1, "a Unix function"),
         ("vm/linux.rs", 4, "Unix functions"),
     ];
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = crate::test_files::source("src");
     if !src.is_dir() {
         return;
     }

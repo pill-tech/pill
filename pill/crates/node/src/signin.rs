@@ -1278,7 +1278,7 @@ mod tests {
     use std::path::Path;
 
     fn antigravity() -> HarnessSettings {
-        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/antigravity.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/antigravity.json")).unwrap();
         serde_json::from_str(&text).unwrap()
     }
 
@@ -1418,7 +1418,7 @@ mod tests {
     }
 
     fn muse() -> HarnessSettings {
-        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/muse.json")).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source("../../harnesses/muse.json")).unwrap();
         serde_json::from_str(&text).unwrap()
     }
 
@@ -1846,7 +1846,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("pill-signin-app-{name}-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             let exe = dir.join("bin/muse");
-            crate::test_files::write_executable(&exe, std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand-in-muse.py")).unwrap());
+            crate::test_files::write_executable(&exe, std::fs::read(crate::test_files::source("tests/fixtures/stand-in-muse.py")).unwrap());
             let mut table = muse();
             table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();
             let data = dir.join("node");

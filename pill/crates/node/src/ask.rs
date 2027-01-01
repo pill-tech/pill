@@ -4409,7 +4409,7 @@ mod tests {
     /// The hub's settings of a harness as shipped (`harnesses/<name>.json`):
     /// its variables and files.
     fn shipped(name: &str) -> pill_proto::wire::HarnessSettings {
-        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{name}.json"))).unwrap();
+        let text = std::fs::read_to_string(crate::test_files::source(&format!("../../harnesses/{name}.json"))).unwrap();
         let table: Value = serde_json::from_str(&text).unwrap();
         let env = table["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect();
         let files = table["files"].as_array().into_iter().flatten().map(|f| pill_proto::wire::SettingsFile { path: f["path"].as_str().unwrap_or_default().to_owned(), body: f["body"].as_str().unwrap_or_default().to_owned() }).collect();

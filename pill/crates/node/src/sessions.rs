@@ -5341,7 +5341,7 @@ pub(crate) mod tests {
     /// reads it as the sample says. Nothing here names a harness.
     #[test]
     fn the_shipped_harness_settings_read_their_sample_sessions() {
-        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let shipped = crate::test_files::source("../../harnesses");
         let check = |name: &str, head: &past::Head, entries: &[pill_proto::wire::PastEntry], expect: &Value| {
             assert_eq!(head.id, expect["id"].as_str().unwrap(), "{}", name);
             assert_eq!(head.title, expect["title"].as_str().unwrap(), "{}", name);

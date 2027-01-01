@@ -32,7 +32,7 @@ fn by_its_day(n: usize) -> String {
 }
 
 fn shape(harness: &str) -> SessionShape {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{harness}.json"));
+    let file = crate::test_files::source(&format!("../../harnesses/{harness}.json"));
     let table: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     serde_json::from_value(table["sessions"].clone()).unwrap()
 }

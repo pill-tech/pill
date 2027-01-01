@@ -575,7 +575,7 @@ mod tests {
     }
 
     fn shipped(name: &str) -> HarnessSettings {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let folder = crate::test_files::source("../../harnesses");
         let mut table: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap()).unwrap();
         // A file whose body the hub reads from beside the settings (Pi's
         // extension): its body does not matter here.
