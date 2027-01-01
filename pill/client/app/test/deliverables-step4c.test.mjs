@@ -1199,8 +1199,8 @@ describe("P1-N1: the adapters in Chrome", () => {
       __t.dropLocalFile(r.url);
       return { ...out, whole: r.log.whole };
     })()`);
-    // Read whole once: the open the fresh address superseded reads nothing more.
-    assert.deepEqual(s, { words: "Page 1", remints: 1, fetched: ["/long/c1"], notice: null, whole: 1 });
+    // The view reads on by range: the whole read the fresh address superseded is never made.
+    assert.deepEqual(s, { words: "Page 1", remints: 1, fetched: ["/long/c1"], notice: null, whole: 0 });
   });
 
   test("Compare's diff, its ticket run out as the file moved to pill.link: the diff the fresh address superseded reads nothing more", async () => {
@@ -1210,7 +1210,7 @@ describe("P1-N1: the adapters in Chrome", () => {
       const t = __t.mount("pdf", "/long/d1", { placement: "compare", compareWith: "/long/other", moved: { url: r.url, first: "the view" } });
       const words = () => (t.el.querySelector(".textLayer")?.textContent ?? "").trim();
       const end = Date.now() + 15000;
-      while ((words() !== "Page 1" || r.log.whole < 2) && Date.now() < end) await __sleep(50);
+      while ((words() !== "Page 1" || r.log.whole < 1) && Date.now() < end) await __sleep(50);
       // Past the host's answer, which the superseded reads wait on.
       await __sleep(1000);
       const out = { words: words(), remints: t.log.remints, whole: r.log.whole };
@@ -1218,8 +1218,8 @@ describe("P1-N1: the adapters in Chrome", () => {
       __t.dropLocalFile(r.url);
       return out;
     })()`);
-    // The view's own read and the diff's: none for what the fresh address superseded.
-    assert.deepEqual(s, { words: "Page 1", remints: 1, whole: 2 });
+    // The new diff's read alone (the view reads by range): none for what the fresh address superseded.
+    assert.deepEqual(s, { words: "Page 1", remints: 1, whole: 1 });
   });
 
   test("a PDF that reads on from a fresh address still says a part it lost, and Try again reads it", async () => {

@@ -463,30 +463,33 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     const readout = `(document.querySelector(".dla-pdf .dla-readout")?.textContent ?? "")`;
     const at = `({ of: ${readout}.match(/of \\d+/)?.[0] ?? null, notice: document.querySelector(".dla-notice-t")?.textContent ?? null, ink: window.__ink() > 0 })`;
     await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", gate: true }); true`);
-    await page.until("window.__pageDrawn()");
-    await page.until(`!!document.querySelector(".pdfe-toggle")`);
-    await page.run(`document.querySelector(".pdfe-toggle").click()`);
-    await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
-    await page.run(`window.__btn("Add a blank page").click()`);
-    await page.until(`${readout}.includes("of 2")`, 30_000);
-    await page.run(`window.__btn("Previous page").click()`);
-    await page.until(`window.__ink() > 0`);
-    // The address the file is read from moves to pill.link, its save not landed yet.
-    await page.run(`window.__m.toRelay().then(() => true)`);
-    await page.until(`window.__m.url().startsWith("local:range-")`);
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true }, "the edited document is still the one drawn");
-    // The save lands, its revision taken in place: the document on screen still turns its pages.
-    await page.until(`window.__m.log.saved.length === 1`);
-    await page.run(`window.__m.land(); true`);
-    await page.until(`window.__m.url() === "/f/rev_3.pdf"`);
-    await page.run(`window.__btn("Next page").click()`);
-    await page.until(`window.__ink() === 0`);
-    await page.run(`window.__btn("Previous page").click()`);
-    await page.until(`window.__ink() > 0`);
-    assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true });
-    assert.equal(SERVED.get("/f/rev_3.pdf") ?? 0, 0, "its own save is never read again");
-    await page.run(`window.__m.dispose(); true`);
+    try {
+      await page.until("window.__pageDrawn()");
+      await page.until(`!!document.querySelector(".pdfe-toggle")`);
+      await page.run(`document.querySelector(".pdfe-toggle").click()`);
+      await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+      await page.run(`window.__btn("Add a blank page").click()`);
+      await page.until(`${readout}.includes("of 2")`, 30_000);
+      await page.run(`window.__btn("Previous page").click()`);
+      await page.until(`window.__ink() > 0`);
+      // The address the file is read from moves to pill.link, its save not landed yet.
+      await page.run(`window.__m.toRelay().then(() => true)`);
+      await page.until(`window.__m.url().startsWith("local:range-")`);
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true }, "the edited document is still the one drawn");
+      // The save lands, its revision taken in place: the document on screen still turns its pages.
+      await page.until(`window.__m.log.saved.length === 1`);
+      await page.run(`window.__m.land(); true`);
+      await page.until(`window.__m.url() === "/f/rev_3.pdf"`);
+      await page.run(`window.__btn("Next page").click()`);
+      await page.until(`window.__ink() === 0`);
+      await page.run(`window.__btn("Previous page").click()`);
+      await page.until(`window.__ink() > 0`);
+      assert.deepEqual(await page.run(at), { of: "of 2", notice: null, ink: true });
+      assert.equal(SERVED.get("/f/rev_3.pdf") ?? 0, 0, "its own save is never read again");
+    } finally {
+      await page.run(`window.__m.dispose(); true`);
+    }
   });
 
   test("Compare fills the stepper from the engine's diff", async () => {
