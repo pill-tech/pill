@@ -20,8 +20,10 @@ class FlavorReviewTest {
 
     @Test
     fun saysNothingWasAskedOnce() {
-        val said = mutableListOf<Boolean>()
-        FlavorReview.request(null, { true }) { said += it }
-        assertEquals(listOf(false), said)
+        for (inFront in listOf(true, false)) {
+            val said = mutableListOf<Boolean>()
+            FlavorReview.request(null, { inFront }) { said += it }
+            assertEquals(listOf(false), said)
+        }
     }
 }

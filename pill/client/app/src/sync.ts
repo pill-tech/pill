@@ -1401,7 +1401,7 @@ export function send(name: string, args: Record<string, unknown>, opts?: { expec
   // An ask that leaves the Inbox now is known to be the member's doing (`asks/cleared.ts`).
   sentByHand(name, args, sent?.answer);
   // And a few that went through, in a phone's app, may be followed by the store's own rating sheet.
-  void recordDelightAction(name, sent?.answer, () => untrack(() => ({ hub: hub(), status: status(), version: builtAs })));
+  void recordDelightAction(name, args, sent?.answer, () => untrack(() => ({ hub: hub(), status: status(), version: builtAs })));
   return sent;
 }
 

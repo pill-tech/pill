@@ -19,13 +19,17 @@ export const REVIEW_REST_MS = 90 * 24 * 60 * 60 * 1000;
 const DELIGHTS: ReadonlySet<string> = new Set(["ask.answer", "ask.answer_many", "thread.steer"]);
 
 /**
- * Whether the hub took it and it settled something. A batch is taken even where every ask in it was left for the member to
- * answer one by one (`left_asks`): its `answered` counts those it settled. Each one left is sent again as its own answer.
+ * Whether the hub took it, and with it an answer or a steer. A batch is taken even where every ask it names was left for
+ * the member to answer one by one (`left`), and each of those is sent again as its own answer: one that took an answer to
+ * any other counts, as that answer sent alone would, though it only part answered the ask or changed one answered before
+ * (`answered` counts neither).
  */
-function settled(name: string, answer: unknown): boolean {
-  const a = answer as { ok?: unknown; output?: { answered?: unknown } | null } | null | undefined;
+function took(name: string, args: Readonly<Record<string, unknown>>, answer: unknown): boolean {
+  const a = answer as { ok?: unknown; output?: { left?: unknown } | null } | null | undefined;
   if (a?.ok !== true) return false;
-  return name !== "ask.answer_many" || Number(a.output?.answered) > 0;
+  if (name !== "ask.answer_many") return true;
+  const named = new Set((Array.isArray(args.answers) ? args.answers : []).map((one: { ask?: unknown } | null) => one?.ask));
+  return typeof a.output?.left === "number" && named.size > a.output.left;
 }
 
 /** What this device keeps of it. */
@@ -46,7 +50,10 @@ export interface ReviewAt {
 type Platform = Pick<PlatformBridge, "kind" | "review">;
 
 let platformNow: () => Platform | null = () => null;
-/** Asked already since the app was opened, whatever came of it: a build with no store, or an older app, is asked once. */
+/**
+ * The store has it now, or took it since the app was opened. One it did not take is let go of, to be asked again after the
+ * next that counts: the app was not in front, say, which the answer does not tell from a build with no store.
+ */
 let asked = false;
 
 /** Where the platform is read from. Until it is said, nothing is counted or asked. */
@@ -89,7 +96,7 @@ function keep(state: ReviewState): boolean {
 /** A phone's app that can ask its store. */
 const canAsk = (p: Platform | null): p is Platform & { review: NonNullable<Platform["review"]> } => (p?.kind === "ios" || p?.kind === "android") && typeof p.review?.request === "function";
 
-/** Whether the sheet may be asked for now, by all but what this session has asked already. */
+/** Whether the sheet may be asked for now, by all but what the store has, or took, this session. */
 export function reviewDue(state: ReviewState, at: ReviewAt, now: number): boolean {
   const { hub, status, version } = at;
   if (hub === null || hub === undefined || status?.line !== "open" || status.ready !== true || status.why) return false;
@@ -98,13 +105,13 @@ export function reviewDue(state: ReviewState, at: ReviewAt, now: number): boolea
 }
 
 /**
- * A command sent: `answer` says whether the hub took it, and one that settled something is counted, and may be followed by
- * the sheet. `at` is read only then. Never throws and never holds the command up; the promise is for the tests.
+ * A command sent with `args`: `answer` says whether the hub took it, and one that did something is counted, and may be
+ * followed by the sheet. `at` is read only then. Never throws and never holds the command up; the promise is for the tests.
  */
-export async function recordDelightAction(name: string, answer: unknown, at: () => ReviewAt, now: () => number = Date.now): Promise<void> {
+export async function recordDelightAction(name: string, args: Readonly<Record<string, unknown>>, answer: unknown, at: () => ReviewAt, now: () => number = Date.now): Promise<void> {
   if (!DELIGHTS.has(name)) return;
   try {
-    if (!settled(name, await answer)) return;
+    if (!took(name, args, await answer)) return;
     const platform = platformNow();
     if (!canAsk(platform)) return;
     const was = kept();
@@ -115,7 +122,12 @@ export async function recordDelightAction(name: string, answer: unknown, at: () 
     const when = at();
     if (!reviewDue(state, when, now())) return;
     asked = true;
-    if ((await platform.review.request()) !== true) return;
+    try {
+      asked = (await platform.review.request()) === true;
+    } catch {
+      asked = false;
+    }
+    if (!asked) return;
     // Read again: more may have been counted while the store had it.
     keep({ ...(kept() ?? state), lastPromptAt: now(), lastPromptVersion: when.version });
   } catch {

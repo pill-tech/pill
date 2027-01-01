@@ -10,6 +10,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const KEY = "pill.review-prompt.v1";
 const OK = { ok: true };
 const batch = (answered, ...left_asks) => ({ ok: true, output: { kind: "batch", answered, left: left_asks.length, ...(left_asks.length && { left_asks }) } });
+/** What a batch sends: an answer to a part of each of `asks`. */
+const named = (...asks) => ({ answers: asks.map((ask, i) => ({ ask, part: `p${i}`, value: { kind: "yes" } })) });
 const WELL = { hub: { url: "wss://hub" }, status: { line: "open", ready: true }, version: "1.0.6" };
 
 const was = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -37,7 +39,8 @@ async function open({ kind = "ios", says = true, review } = {}) {
   };
   m.reviewOn(() => ({ kind, review: review === undefined ? { request } : review }));
   // `answer` left out is one the hub took; given as undefined, it is a command that was never sent.
-  s.act = (name = "ask.answer", ...answer) => m.recordDelightAction(name, answer.length ? answer[0] : Promise.resolve(OK), () => s.at, () => s.now);
+  s.act = (name = "ask.answer", ...answer) => m.recordDelightAction(name, { ask: "ask_1", part: "p0" }, answer.length ? answer[0] : Promise.resolve(OK), () => s.at, () => s.now);
+  s.many = (args, answer) => m.recordDelightAction("ask.answer_many", args, Promise.resolve(answer), () => s.at, () => s.now);
   s.times = async (n) => { for (let i = 0; i < n; i++) await s.act(); };
   return s;
 }
@@ -51,7 +54,7 @@ test("the third that went through asks, once, and what was asked is kept", async
     disk.clear();
     const s = await open({ kind });
     await s.act("ask.answer");
-    await s.act("ask.answer_many", Promise.resolve(batch(2)));
+    await s.many(named("ask_1", "ask_2"), batch(2));
     assert.deepEqual([s.asks, state()], [0, { actions: 2, lastPromptAt: null, lastPromptVersion: null }]);
     await s.act("thread.steer");
     assert.deepEqual([s.asks, state()], [1, { actions: 3, lastPromptAt: s.now, lastPromptVersion: "1.0.6" }]);
@@ -76,14 +79,36 @@ test("only an answer or a steer the hub took counts", async () => {
   assert.deepEqual([s.asks, state()], [0, null]);
 });
 
-test("several answered at once count where one was settled, not where all were left to answer one by one", async () => {
+test("several answered at once count as one where the hub took any, not where all were left to answer one by one", async () => {
   const s = await open();
-  for (const answer of [batch(0, "ask_1", "ask_2"), batch(0), OK, { ok: true, output: null }, { ...batch(2), ok: false }]) await s.act("ask.answer_many", Promise.resolve(answer));
+  const two = named("ask_1", "ask_2");
+  for (const [args, answer] of [
+    [two, batch(0, "ask_1", "ask_2")],
+    // Two parts of the one ask it left are one ask left.
+    [named("ask_1", "ask_1"), batch(0, "ask_1")],
+    [two, { ...batch(2), ok: false }],
+    // Not a batch's answer, or nothing known to have been sent.
+    [two, OK],
+    [two, { ok: true, output: null }],
+    [{}, batch(0)],
+    [{ answers: null }, batch(0)],
+  ]) await s.many(args, answer);
   assert.deepEqual([s.asks, state()], [0, null]);
-  await s.act("ask.answer_many", Promise.resolve(batch(1, "ask_2")));
+  await s.many(two, batch(1, "ask_2"));
   assert.equal(state().actions, 1, "one action, some left or not");
-  await s.act("ask.answer_many", Promise.resolve(batch(5)));
+  await s.many(named("ask_1", "ask_2", "ask_3"), batch(3));
   assert.equal(state().actions, 2, "and one however many it settled");
+});
+
+test("a batch that part answers an ask, or changes one answered before, counts as that answer sent alone does", async () => {
+  const s = await open();
+  await s.act("ask.answer");
+  assert.equal(state().actions, 1);
+  // The hub's `answered` counts an ask answered now and not before, so it says 0 of both.
+  await s.many(named("ask_1"), batch(0));
+  assert.equal(state().actions, 2);
+  await s.many(named("ask_1", "ask_2"), batch(0, "ask_2"));
+  assert.deepEqual([s.asks, state().actions], [1, 3], "and where another was left");
 });
 
 test("it waits for the hub's answer, and holds nothing up", async () => {
@@ -136,16 +161,46 @@ test("once for a version, and once in 90 days", async () => {
   }
 });
 
-test("a store that did not take it uses nothing up, and is not asked again until the app is opened anew", async () => {
+test("a store that did not take it uses nothing up, and is asked again after the next that counts, until it does", async () => {
   for (const says of [false, undefined, "true", new Error("refused")]) {
     keep({ actions: 2 });
-    const s = await open({ kind: "android", says: says === undefined ? () => undefined : says });
-    await s.times(4);
-    assert.deepEqual([s.asks, state()], [1, { actions: 6, lastPromptAt: null, lastPromptVersion: null }], String(says));
-    const next = await open();
-    await next.act();
-    assert.equal(next.asks, 1);
+    let took = false;
+    const s = await open({
+      kind: "android",
+      says: () => {
+        if (took) return true;
+        if (says instanceof Error) throw says;
+        return says;
+      },
+    });
+    await s.act();
+    assert.deepEqual([s.asks, state()], [1, { actions: 3, lastPromptAt: null, lastPromptVersion: null }], String(says));
+    // Only by something that counts.
+    await s.act("thread.send");
+    assert.equal(s.asks, 1, String(says));
+    await s.act();
+    assert.deepEqual([s.asks, state()], [2, { actions: 4, lastPromptAt: null, lastPromptVersion: null }], String(says));
+    // Back in front.
+    took = true;
+    await s.act();
+    assert.deepEqual([s.asks, state()], [3, { actions: 5, lastPromptAt: s.now, lastPromptVersion: "1.0.6" }], String(says));
+    await s.times(3);
+    assert.equal(s.asks, 3, String(says));
   }
+});
+
+test("one it took is not asked for again this session, though that could not be kept", async () => {
+  keep({ actions: 2 });
+  const s = await open({
+    says: () => {
+      stand({ value: { getItem: (k) => disk.get(k) ?? null, setItem: () => { throw new Error("QuotaExceededError"); } } });
+      return true;
+    },
+  });
+  await s.act();
+  stand({ value: { getItem: (k) => disk.get(k) ?? null, setItem: (k, v) => void disk.set(k, String(v)) } });
+  await s.times(3);
+  assert.deepEqual([s.asks, state().lastPromptAt], [1, null]);
 });
 
 test("two at once ask once, and what was counted meanwhile is kept", async () => {
@@ -169,7 +224,7 @@ test("a browser, the desktop app and an app with no such thing keep nothing and 
   }
   // Nor before the app has said what it runs on.
   const m = await load("platform/reviewPrompt");
-  for (let i = 0; i < 5; i++) await m.recordDelightAction("ask.answer", Promise.resolve(OK), () => WELL);
+  for (let i = 0; i < 5; i++) await m.recordDelightAction("ask.answer", {}, Promise.resolve(OK), () => WELL);
   assert.equal(disk.size, 0);
 });
 
