@@ -55,7 +55,11 @@ const MAIN = "section.dlv:not([data-placement=inline])";
 /** The bookmarked form and the tax form the PDF suites are measured on (pdf-iter3a-browser.test.mjs), by their own source. */
 function forms() {
   const src = readFileSync(join(HERE, "pdf-iter3a-browser.test.mjs"), "utf8");
-  const take = (n) => src.slice(src.indexOf(`function ${n}() {`), src.indexOf("\n}\n", src.indexOf(`function ${n}() {`)) + 2);
+  const take = (n) => {
+    const at = src.indexOf(`function ${n}(`);
+    assert.ok(at >= 0, `function ${n} in pdf-iter3a-browser.test.mjs`);
+    return src.slice(at, src.indexOf("\n}\n", at) + 2);
+  };
   return new Function("Buffer", `${take("formPdf")}\n${take("w9Pdf")}\nreturn { form: formPdf(), w9: w9Pdf() };`)(Buffer);
 }
 
