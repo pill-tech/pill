@@ -2051,15 +2051,16 @@ impl Worker {
             if named.is_empty() {
                 continue;
             }
-            let (parts, payload) = self.parts_of(ev, actor).await;
+            let (parts, extra) = self.parts_of(ev, actor).await;
             for routine in named {
                 if !parts.matches(routine.filter.as_ref()) {
                     continue;
                 }
+                let payload = payload_of(&self.told(&routine.id, ev).await, &parts, extra.clone());
                 let trigger = RoutineTriggerEvent {
                     routine: routine.id.clone(),
                     event: kind.to_owned(),
-                    payload: payload.clone(),
+                    payload: Some(payload),
                     cause: Some(ev.seq),
                     origin_is_routine: false,
                     channel: parts.channel.clone(),
@@ -2072,11 +2073,29 @@ impl Worker {
         }
     }
 
+    /// An event as one routine is told it, before its payload is made and cut
+    /// to size ([`payload_of`]): an item's names no thread or source that
+    /// routine's work does not see
+    /// (`SqliteStore::event_told_to_routine`). Worked out for each routine,
+    /// as each has its own sight. Where that cannot be read, the detail is
+    /// left out (it fails closed).
+    async fn told(&self, routine: &RoutineId, ev: &Event) -> Event {
+        let (of, event) = (routine.clone(), ev.clone());
+        let detail = match self.record.read(move |store| store.event_told_to_routine(&of, &event)).await {
+            Ok(detail) => detail,
+            Err(why) => {
+                eprintln!("pill-hub: what {routine} may be told of event {} could not be read, so its detail is left out: {why}", ev.seq);
+                serde_json::Value::Null
+            }
+        };
+        Event { detail, ..ev.clone() }
+    }
+
     /// An event's parts a filter matches, and what the routine is given of
-    /// it ([`payload_of`]): the event, the row it is about and its detail,
-    /// with a board post's words or an item's title. The parts are the
-    /// event's as the record keeps it: a filter matches what it did.
-    async fn parts_of(&self, ev: &Event, actor: &str) -> (EventParts, Option<String>) {
+    /// its row beside them ([`payload_of`]'s `extra`): a board post's words
+    /// or an item's title. The parts are the event's as the record keeps it:
+    /// a filter matches what it did.
+    async fn parts_of(&self, ev: &Event, actor: &str) -> (EventParts, serde_json::Map<String, serde_json::Value>) {
         let mut parts = EventParts { actor_kind: Some(actor.to_owned()), ..EventParts::default() };
         let detail = &ev.detail;
         let text = |key: &str| detail.get(key).and_then(|v| v.as_str()).map(str::to_owned);
@@ -2126,8 +2145,7 @@ impl Worker {
             }
             _ => {}
         }
-        let payload = payload_of(ev, &parts, extra);
-        (parts, Some(payload))
+        (parts, extra)
     }
 
     // ----------------------------------------------------------- watchers

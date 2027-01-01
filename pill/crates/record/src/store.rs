@@ -4793,6 +4793,14 @@ impl SqliteStore {
         })
     }
 
+    /// An event's detail as `routine`, which it sets off, is told it: with no
+    /// thread or source its work does not see
+    /// ([`reduce::routine::event_told`]). What the hub writes into the
+    /// routine's payload.
+    pub fn event_told_to_routine(&self, routine: &RoutineId, event: &Event) -> Result<serde_json::Value, StoreError> {
+        self.reading(wall_clock(), |ctx| reduce::routine::event_told(ctx, routine, &event.row, &event.detail))
+    }
+
     /// The workspace's default model as a project made with none would get
     /// it ([`pill_proto::command::RoleModel::workspace_default`]), of the
     /// models that run now ([`reduce::setup::default_runs`]): the member's,

@@ -532,6 +532,45 @@ fn an_item_whose_owner_is_gone_is_reached_by_no_job_out_of_its_projects_sight() 
     }
 }
 
+/// An item whose owner, there still, is across a sealed wall from its project
+/// (moved behind one, or out of one) is reached by no job, the owner's own
+/// included: what waited on one stays as it was, and one named now reads as a
+/// job that is not there. The project's work sees the item, so its wake or
+/// its wait going would tell of a job behind the wall. Owner and item on one
+/// side, both go.
+#[test]
+fn an_item_whose_owner_is_across_a_wall_is_reached_by_no_job() {
+    for (what, sealed_home, moves) in [("an open owner", false, false), ("a sealed owner", true, false), ("an owner moved behind a wall", false, true), ("an owner moved out of one", true, true)] {
+        let mut w = World::new();
+        let (web, _) = project(&mut w, "Web");
+        let vault = sealed_project(&mut w, "Vault");
+        w.hive(&vault);
+        let (home, away) = if sealed_home { (&vault, &web) } else { (&web, &vault) };
+        let owner = w.discussion(home, "Planning");
+        let [bare, by_name] = ["Cut the build", "Tag the build"].map(|title| owed_by(&mut w, &owner, title));
+        let build = own_job(&mut w, &owner, Some(false));
+        w.ok(w.member(), wait_on(&bare, "job.ended"));
+        w.ok(w.member(), wait_on(&by_name, &named(&build)));
+        let set: WakeId = made(&w.ok(w.member(), wake_set(on_item(&by_name), &named(&build))));
+        if moves {
+            w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: owner.clone(), project: Some(away.clone()) }));
+        }
+        let row = w.item(&by_name);
+        assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(home), Some(&owner)), "{what}: the premise: its project's, owed by it");
+
+        let unknown: JobId = "job_01M9ZZZZZZZZZZZZZZZZZZZZZZ".parse().unwrap();
+        if moves {
+            let words = |w: &mut World, job: &JobId| invalid_reason(&w.refused(w.member(), wake_set(on_item(&by_name), &named(job)))).replace(job.as_str(), "<job>");
+            assert_eq!(words(&mut w, &build), words(&mut w, &unknown), "{what}: its job reads as none");
+        }
+        ends(&mut w, &build, JobState::Done, Some(0), None, 0, None);
+        w.tick();
+        let waits = |w: &World, item: &ItemId| w.item(item).waits_on.iter().any(|wait| wait.open());
+        assert_eq!((waits(&w, &bare), waits(&w, &by_name)), (moves, moves), "{what}: still waiting, on any job of its own and on the one named");
+        assert_eq!(wake(&w, &set).state, if moves { WakeState::Pending } else { WakeState::Fired }, "{what}: its wake");
+    }
+}
+
 /// In no project, one whose owner is gone is nobody's: not even a job of the
 /// thread that has it claimed reaches it.
 #[test]

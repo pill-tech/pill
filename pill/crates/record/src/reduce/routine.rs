@@ -3749,7 +3749,9 @@ fn sees_whose(ctx: &Ctx, routine: &Routine, whose: Whose) -> R<bool> {
 /// parts name (`ask_in_reach`). A playbook's event, and an outcome's
 /// filing from one, is seen only by a routine whose work sees each
 /// playbook it names (`playbook_reaches_routine`); an outcome handed over
-/// only by one that sees each keeper it names (`keeper_reaches_routine`).
+/// only by one that sees each keeper it names (`keeper_reaches_routine`); an
+/// item's source told of its close only by one that sees that source
+/// (`source_reaches_routine`).
 /// Otherwise it is as if there were no such event.
 fn event_in_reach(ctx: &Ctx, routine: &Routine, seq: u64, cause: &Cause) -> R<()> {
     let row = &cause.row;
@@ -3760,6 +3762,7 @@ fn event_in_reach(ctx: &Ctx, routine: &Routine, seq: u64, cause: &Cause) -> R<()
                 && account_reaches_routine(ctx, routine, row)?
                 && playbook_reaches_routine(ctx, routine, cause)?
                 && keeper_reaches_routine(ctx, routine, cause)?
+                && source_reaches_routine(ctx, routine, cause)?
         }
     };
     if !seen {
@@ -3826,6 +3829,99 @@ fn keeper_reaches_routine(ctx: &Ctx, routine: &Routine, cause: &Cause) -> R<bool
         }
     }
     Ok(true)
+}
+
+/// Whether a routine's work sees the source an `item.source_told` tells of
+/// its item's close (`Viewer::sees_source`): one across a sealed wall, held
+/// from it, gone, or that does not read fails closed. The event is of that
+/// source alone, so one unseen is as if there were none, as a read leaves it
+/// out of the item's `sources`; the close itself is `item.closed`. True for
+/// any other event: what else names a source is trimmed ([`event_told`]).
+fn source_reaches_routine(ctx: &Ctx, routine: &Routine, cause: &Cause) -> R<bool> {
+    if cause.kind != EventKind::SourceTold.as_str() {
+        return Ok(true);
+    }
+    let detail = serde_json::from_str::<serde_json::Value>(&cause.detail).ok();
+    sees_named_source(ctx, &Viewer::routine(ctx, routine)?, detail.as_ref().and_then(|d| d.get("source")))
+}
+
+/// Whether `viewer` sees the source an event's detail names; one left out, or
+/// that does not read, is not seen.
+fn sees_named_source(ctx: &Ctx, viewer: &Viewer, source: Option<&serde_json::Value>) -> R<bool> {
+    match source.and_then(|source| serde_json::from_value::<SourceOf>(source.clone()).ok()) {
+        Some(source) => viewer.sees_source(ctx, &source),
+        None => Ok(false),
+    }
+}
+
+/// An event's detail as a routine it sets off is told it. Of an item's event,
+/// and of a wake's (which may be on one), only what the routine's work sees,
+/// as a read of the item's row tells it (`reads::scrub_item_threads`,
+/// `Seer::scrub_sources`): the item's source, where it names one
+/// (`item.joined`), and each thread, wherever its id stands by itself (who
+/// claimed it, had it, closed it or was told). Only the id goes: what is said
+/// beside it stays, and words (a note, a reason) are told as written. The
+/// other items an `item.overlap` names were weighed as it was written
+/// ([`super::sight::ItemPlace`]). Any other row's event is told as it is,
+/// placed already by all it names ([`event_in_reach`]).
+///
+/// A routine that is gone is told nothing.
+pub(crate) fn event_told(ctx: &Ctx, routine: &RoutineId, row: &RowRef, detail: &serde_json::Value) -> R<serde_json::Value> {
+    let Some(routine) = ctx.get::<Routine>(routine.as_str())? else {
+        return Ok(serde_json::Value::Null);
+    };
+    let mut told = detail.clone();
+    if !matches!(row.kind, RowKind::Item | RowKind::Wake) {
+        return Ok(told);
+    }
+    let viewer = Viewer::routine(ctx, &routine)?;
+    if let Some(fields) = told.as_object_mut() {
+        if fields.contains_key("source") && !sees_named_source(ctx, &viewer, fields.get("source"))? {
+            fields.remove("source");
+            fields.remove("reported_at");
+        }
+    }
+    let mut named = std::collections::BTreeSet::new();
+    threads_named(&told, &mut named);
+    let mut unseen = std::collections::BTreeSet::new();
+    for thread in named {
+        if !viewer.sees_thread_id(ctx, &thread)? {
+            unseen.insert(thread);
+        }
+    }
+    if !unseen.is_empty() {
+        drop_named(&mut told, &unseen);
+    }
+    Ok(told)
+}
+
+/// Every string of `value` that is a thread's id and nothing else, however
+/// deep.
+fn threads_named(value: &serde_json::Value, out: &mut std::collections::BTreeSet<ThreadId>) {
+    match value {
+        serde_json::Value::String(text) => out.extend(ThreadId::parse(text).ok()),
+        serde_json::Value::Array(items) => items.iter().for_each(|v| threads_named(v, out)),
+        serde_json::Value::Object(fields) => fields.values().for_each(|v| threads_named(v, out)),
+        _ => {}
+    }
+}
+
+/// `value` with every string that is one of these threads' ids taken out,
+/// however deep: an object's key holding one goes, as does an array's entry
+/// that is one.
+fn drop_named(value: &mut serde_json::Value, ids: &std::collections::BTreeSet<ThreadId>) {
+    let is_one = |v: &serde_json::Value| v.as_str().and_then(|text| ThreadId::parse(text).ok()).is_some_and(|id| ids.contains(&id));
+    match value {
+        serde_json::Value::Array(items) => {
+            items.retain(|v| !is_one(v));
+            items.iter_mut().for_each(|v| drop_named(v, ids));
+        }
+        serde_json::Value::Object(fields) => {
+            fields.retain(|_, v| !is_one(v));
+            fields.values_mut().for_each(|v| drop_named(v, ids));
+        }
+        _ => {}
+    }
 }
 
 /// Where the hub went, when this is the copy a hub move left behind

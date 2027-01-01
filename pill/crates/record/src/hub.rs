@@ -3928,11 +3928,8 @@ fn item_target_sees_ask(ctx: &Ctx, row: &Item, ask: &Ask, claimed_by_asker: bool
     if let Some(owner) = &row.thread {
         return match ctx.get::<Thread>(owner.as_str())? {
             Some(owner) => {
-                if let Some(project) = &row.project {
-                    let work = crate::reduce::reach::of_work(ctx, Some(project))?;
-                    if !sees_thread(&work, &crate::reduce::reach::reaching(ctx, &owner)?) {
-                        return Ok(false);
-                    }
+                if !owner_on_its_wall(ctx, row, &owner)? {
+                    return Ok(false);
                 }
                 Viewer::thread(ctx, &owner)?.sees_ask(ctx, ask)
             }
@@ -3954,6 +3951,17 @@ fn item_target_sees_ask(ctx: &Ctx, row: &Item, ask: &Ask, claimed_by_asker: bool
         return Viewer::thread(ctx, &claimant)?.sees_ask(ctx, ask);
     }
     Viewer::work(ctx, row.project.as_ref())?.sees_ask(ctx, ask)
+}
+
+/// Whether the thread that owes an item is one the item's project's work
+/// sees across no sealed wall. An item in no project is its owner's alone.
+/// What is out of this reaches the item by neither side: told by the owner's
+/// sight, it would tell the project's work of what is behind the owner's
+/// wall ([`item_target_sees_ask`], [`job_reaches`]).
+fn owner_on_its_wall(ctx: &Ctx, item: &Item, owner: &Thread) -> R<bool> {
+    let Some(project) = &item.project else { return Ok(true) };
+    let work = crate::reduce::reach::of_work(ctx, Some(project))?;
+    Ok(sees_thread(&work, &crate::reduce::reach::reaching(ctx, owner)?))
 }
 
 /// Whether the caller setting a wake or wait sees the ask it names: a
@@ -4285,6 +4293,12 @@ fn actor_sees_job(ctx: &Ctx, job: &Job) -> R<bool> {
 /// see the job, across no sealed wall ([`viewer_sees_job`]). A job whose
 /// thread is gone reaches nothing.
 ///
+/// An item whose owing thread is across a sealed wall from its project (moved
+/// behind one since, or a straddler) is reached by no job, the owner's own
+/// and its claimant's included, as [`item_target_sees_ask`] has it of asks:
+/// the project's work sees the item's wakes and waits, so one that fired
+/// would tell it of a job behind the wall.
+///
 /// An item owed by a thread that is gone is its project's work, as
 /// [`ItemPlace`] has it: that thread owes it no more, so its jobs are the
 /// item's own by a claim alone. In no project, it is reached by nothing (it
@@ -4334,9 +4348,11 @@ fn job_reaches(ctx: &Ctx, job: &Job, named: bool, target: &WakeTarget) -> R<bool
             if !own && (!named || owner.project.is_none() || row.project != owner.project) {
                 return Ok(false);
             }
-            // Seen by the thread that owes it, else by its project's work, or
-            // work outside projects.
+            // Seen by the thread that owes it, so long as its project's work
+            // sees that thread, else by its project's work, or work outside
+            // projects.
             let viewer = match &owes {
+                Some(owes) if !owner_on_its_wall(ctx, &row, owes)? => return Ok(false),
                 Some(owes) => Viewer::thread(ctx, owes)?,
                 None => Viewer::work(ctx, row.project.as_ref())?,
             };

@@ -20,6 +20,10 @@
 //! While the key is still there, a member withdrawing its sign-in sets off
 //! the covering compartment's `on: ask.withdrawn` routine alone.
 //!
+//! An item's events go the same way: each routine is handed one with no
+//! thread or source its work does not see (`routine::event_told`), and the
+//! telling of a source (`item.source_told`) sets off only those that see it.
+//!
 //! Every name and key here is synthetic.
 //!
 //! `itm_01M9W24W9GYTPB13V9RZKCKW3Q`, with `itm_01MA06NVP5MA52P4FPA9F8XRJT`
@@ -143,6 +147,16 @@ impl Started {
             .read(move |store| Ok(store.all::<Run>()?.into_iter().filter(|run| run.routine == routine).flat_map(|run| run.trigger.map(|t| t.payloads).unwrap_or_default()).collect()))
             .await
             .unwrap()
+    }
+
+    /// The payloads `routine` was handed: each run's, and those folded into
+    /// its next.
+    async fn handed(&self, routine: &RoutineId) -> Vec<String> {
+        let mut given = self.payloads(routine).await;
+        let routine = routine.clone();
+        let folded = self.hub.record.read(move |store| store.find::<Routine>(routine.as_str())).await.unwrap().and_then(|row| row.pending);
+        given.extend(folded.into_iter().flat_map(|trigger| trigger.payloads));
+        given
     }
 
     /// The hub learns `account` needs signing in again: the record raises
@@ -332,4 +346,62 @@ async fn a_removed_sealed_accounts_withdrawn_sign_in_sets_off_no_routine() {
         .await
         .unwrap();
     assert!(leaked.is_empty(), "the removed sealed key reached a routine: {leaked:?}");
+}
+
+/// An item's events, through the same dispatch: each routine is handed the
+/// event as its own work sees it (`Worker::told`). An open item's worker, its
+/// reporter too, moves behind a wall: the open routines are still set off as
+/// its claim is let go of and as the item closes, handed no id of that
+/// thread; the telling of that source (`item.source_told`) sets off none of
+/// them. A worker and reporter they see is named to them in both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_items_events_name_no_walled_thread_to_a_routine() {
+    let s = start("sealed-item-events").await;
+    let launch = s.project("Spring launch").await;
+    let client_a = s.project("Client A").await;
+    s.seal(&client_a, "Clients").await;
+    let here = Scope::Project { project: launch.clone() };
+    let mut routines = Vec::new();
+    for (who, scope) in [("the workspace's", Scope::Workspace), ("the project's", here)] {
+        let mut on = Vec::new();
+        for event in ["item.released", "item.closed", "item.source_told"] {
+            on.push(s.on_event(scope.clone(), event, &format!("{who} {event}")).await);
+        }
+        routines.push((who, on));
+    }
+    s.hub.settle().await;
+
+    for moves in [false, true] {
+        let title = if moves { "Proof the poster" } else { "Proof the banner" };
+        let id = |what: &str| format!("{title}: {what}");
+        let worker: ThreadId = s.made(&id("worker"), Command::ThreadCreate(serde_json::from_value(json!({ "project": launch, "title": title })).unwrap())).await;
+        let filed = s.apply(&id("file"), Command::ItemFile(serde_json::from_value(json!({ "project": launch, "title": title, "source": { "kind": "thread", "thread": worker } })).unwrap())).await;
+        let item = match &filed.output {
+            Output::Filed { item, .. } => item.clone(),
+            other => panic!("filing gave {other:?}"),
+        };
+        let by_worker = Envelope::new(id("claim"), Actor::Thread { thread: worker.clone() }, Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: 3_600_000 }));
+        s.hub.record.apply(by_worker).await.unwrap_or_else(|why| panic!("the claim was refused: {why:?}"));
+        if moves {
+            s.apply(&id("move"), Command::ThreadMove(ThreadMove { thread: worker.clone(), project: Some(client_a.clone()) })).await;
+        }
+        let claimed = item.clone();
+        if s.hub.record.read(move |store| Ok(store.find::<Item>(claimed.as_str())?.and_then(|row| row.claim).is_some())).await.unwrap() {
+            s.apply(&id("release"), Command::ItemRelease(serde_json::from_value(json!({ "item": item, "note": "Handed back." })).unwrap())).await;
+        }
+        s.apply(&id("close"), Command::ItemClose(serde_json::from_value(json!({ "item": item, "proof": { "kind": "manual", "note": "Done." } })).unwrap())).await;
+        s.hub.settle().await;
+
+        for (who, on) in &routines {
+            let mut given = Vec::new();
+            for routine in on {
+                given.push(s.handed(routine).await.into_iter().filter(|payload| payload.contains(item.as_str())).collect::<Vec<_>>());
+            }
+            let [released, closed, told] = &given[..] else { panic!("three routines") };
+            assert_eq!((released.len(), closed.len(), told.len()), (1, 1, usize::from(!moves)), "{who}, moved: {moves}: {given:?}");
+            assert!(released[0].contains(title) && closed[0].contains("Done."), "{who} is told the rest: {given:?}");
+            assert_eq!(released[0].contains(worker.as_str()), !moves, "{who} is told who let it go only where it sees it: {}", released[0]);
+            assert_eq!(given.iter().flatten().any(|payload| payload.contains(worker.as_str())), !moves, "{who}: {given:?}");
+        }
+    }
 }
