@@ -1183,8 +1183,10 @@ async fn pinned_refused(record: &Record, args: &Value) -> Result<(), String> {
 /// model (or its speed), a place, its folders or a claim would each be passed off as
 /// someone else's choice, or name a row no wall was checked for.
 fn thread_create_held(args: &Value) -> Result<(), String> {
-    for key in ["id", "origin", "parent", "claim_item", "ask", "place", "model", "harness", "source", "effort", "speed", "target", "folder", "paths", "anywhere", "role", "focus_paths"] {
-        if given(args, key) && args.get(key) != Some(&Value::Bool(false)) {
+    for key in ["id", "origin", "parent", "claim_item", "ask", "place", "model", "harness", "source", "effort", "speed", "target", "folder", "paths", "anywhere", "role", "focus_paths", "worktree"] {
+        // `false` says nothing of any of them but `worktree`, where it is the
+        // choice: a thread that edits its folder itself.
+        if given(args, key) && (key == "worktree" || args.get(key) != Some(&Value::Bool(false))) {
             return Err(format!("a page starts a thread without `{key}`: a `project`, `title`, `outcomes` and `short_desc` alone"));
         }
     }
@@ -1753,6 +1755,10 @@ mod tests {
         for key in ["origin", "parent", "claim_item", "model", "place", "paths", "id"] {
             let why = thread_create_held(&json!({ "title": "Triage", key: "x" })).unwrap_err();
             assert!(why.contains(key), "{key}: {why}");
+        }
+        for said in [true, false] {
+            let why = thread_create_held(&json!({ "title": "Triage", "worktree": said })).unwrap_err();
+            assert!(why.contains("`worktree`"), "{said}: {why}");
         }
     }
 

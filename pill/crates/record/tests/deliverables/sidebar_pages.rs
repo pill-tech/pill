@@ -2043,13 +2043,18 @@ fn a_thread_a_view_started_speaks_for_nobody_and_approves_nothing() {
         let (id, ..) = page_of(&w.ok(World::agent(&started), Command::SidebarPageUpsert(up)));
         assert!(page(&w, &id).approved.is_empty(), "a view's thread approved an action on the owner's machine");
     }
-    // A view starts no thread in a role, nor with focus paths.
+    // A view starts no thread in a role, nor with focus paths, nor says
+    // whether it gets a worktree.
     let actor = Actor::Page { page: view.clone(), member: w.owner.clone() };
     let hive = w.project_role(&launch, ProjectRole::Hive);
     let roled = ThreadCreate { role: Some(hive), ..new_thread(Some(&launch), "As Hive") };
     assert!(matches!(w.refused(actor.clone(), Command::ThreadCreate(roled)), Rejected::Invalid { .. }));
     let focused = ThreadCreate { focus_paths: vec!["pill/crates/hub/src/runner.rs".into()], ..new_thread(Some(&launch), "Focused") };
-    assert!(matches!(w.refused(actor, Command::ThreadCreate(focused)), Rejected::Invalid { .. }));
+    assert!(matches!(w.refused(actor.clone(), Command::ThreadCreate(focused)), Rejected::Invalid { .. }));
+    for said in [true, false] {
+        let refused = w.refused(actor.clone(), Command::ThreadCreate(ThreadCreate { worktree: Some(said), ..new_thread(Some(&launch), "In place") }));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("a view starts a thread plainly")), "{said}: {refused:?}");
+    }
 }
 
 #[test]

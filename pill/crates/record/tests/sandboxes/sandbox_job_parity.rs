@@ -726,6 +726,39 @@ fn a_job_is_refused_anothers_own_folder_to_send_where_it_names_it_or_only_reads(
     assert_eq!(tried(&mut w, &parent, JobSandbox::default()), "ran", "no folder of its own given");
 }
 
+/// One started to edit the folder it was given itself (`worktree: false`) has
+/// no worktree there, so its row does say where it runs: given another's own,
+/// it is refused an unnamed folder to send or to land a pull in, as one that
+/// only reads is, before anything is run or asked. Its own, named, is let
+/// through, and so is any other folder it was given.
+#[test]
+fn one_that_edits_its_folder_itself_is_refused_an_unnamed_folder_of_anothers() {
+    let mut w = World::new();
+    boat(&mut w);
+    let other = w.thread(None, "Other");
+    let itself = |w: &mut World, folder: &str| -> ThreadId {
+        let mut create = new_thread(None, "In place");
+        create.folder = Some(folder.to_owned());
+        create.worktree = Some(false);
+        made(&w.ok(w.member(), Command::ThreadCreate(create)))
+    };
+    let back = JobSandbox { upload: false, ..pulls(None, None) };
+    for folder in [format!("~/.pill/node/threads/{other}"), format!("/Users/ardud/.pill/node/threads/{other}/tree")] {
+        let t = itself(&mut w, &folder);
+        let said = tried_why(&mut w, &t, JobSandbox::default());
+        assert!(said.contains("works in that folder itself") && said.contains("nothing is sent from there") && !said.contains(other.as_str()), "{said}");
+        for sandbox in [back.clone(), pulls(None, None)] {
+            assert_eq!(tried(&mut w, &t, sandbox), "refused", "{folder}");
+        }
+        let own = format!("~/.pill/node/threads/{t}");
+        assert_eq!(tried(&mut w, &t, JobSandbox { upload: false, ..pulls(None, Some(&own)) }), "ran", "{folder}: its own, named");
+    }
+    let t = itself(&mut w, "/srv/data/app");
+    for sandbox in [JobSandbox::default(), back] {
+        assert_eq!(tried(&mut w, &t, sandbox), "ran", "a folder that is no thread's");
+    }
+}
+
 /// The same where a machine said it keeps its threads' folders elsewhere: a
 /// pull that names no folder, and a job that names none to send, are refused
 /// only a thread that only reads, given another's there. Another's named is

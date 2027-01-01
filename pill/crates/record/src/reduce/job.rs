@@ -270,6 +270,11 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             Some(folder) => Some(folder),
             None => turn_workspace(ctx, &thread)?,
         };
+        // Whether it works in the folder it was given itself, as the two
+        // looks below at a job that names none take it: one that only reads
+        // does, and so does one started to edit that folder itself
+        // (`Thread::shares_folder`), which has no worktree.
+        let in_given = thread.shares_folder || super::ask::reads_only(ctx, &thread.id)?;
         // A folder a cloud sandbox loses as it sleeps would be gone by the
         // time its pack is read (its thread may sleep while the job waits
         // its turn to upload): refused now, never after that wait. With none
@@ -298,7 +303,7 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         if sandbox.upload {
             match (sandbox.folder.as_deref(), works_in.as_deref()) {
                 (Some(folder), _) if lands_in_anothers(ctx, &thread, folder)? => return invalid(SENT_FROM_ANOTHERS),
-                (None, Some(given)) if super::ask::reads_only(ctx, &thread.id)? && lands_in_anothers(ctx, &thread, given)? => return invalid(READER_SENDS_ANOTHERS),
+                (None, Some(given)) if in_given && lands_in_anothers(ctx, &thread, given)? => return invalid(GIVEN_IS_ANOTHERS),
                 _ => {}
             }
         }
@@ -318,10 +323,11 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             // read-only once made, it keeps its worktree, and moved to a
             // machine without that folder, it is given one there. The row
             // does not tell these apart, so they are refused too, and name
-            // their own folder in `sandbox.pull.to`. One that edits may run in
-            // a worktree of its own (as above), so that is left to its
+            // their own folder in `sandbox.pull.to`, as does one started to
+            // edit the folder it was given itself. Any other that edits may run
+            // in a worktree of its own (as above), so that is left to its
             // machine.
-            if (named.is_some() || super::ask::reads_only(ctx, &thread.id)?) && lands_in_anothers(ctx, &thread, folder)? {
+            if (named.is_some() || in_given) && lands_in_anothers(ctx, &thread, folder)? {
                 return invalid(LANDS_IN_ANOTHERS);
             }
         }
@@ -473,9 +479,9 @@ const LANDS_IN_ANOTHERS: &str = "the folder a pull lands in (`sandbox.pull.to`, 
 const SENT_FROM_ANOTHERS: &str = "the folder named to send to a sandbox (`sandbox.folder`) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is sent from there; name this thread's own folder or another it may send, leave `sandbox.folder` out to send the one this thread works in where that is not another's, or send none with `upload: false`";
 
 /// Why a job that names no folder to send is refused a thread that only
-/// reads, where the one it was given [`lands_in_anothers`]. Names no path, as
+/// reads, or edits the folder it was given itself, where the one it was given [`lands_in_anothers`]. Names no path, as
 /// [`LANDS_IN_ANOTHERS`] names none.
-const READER_SENDS_ANOTHERS: &str = "the folder this thread was given, which a thread that only reads sends where `sandbox.folder` names none, is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is sent from there; name in `sandbox.folder` this thread's own folder or another it may send, or send none with `upload: false`";
+const GIVEN_IS_ANOTHERS: &str = "the folder this thread was given, which a thread that only reads sends where `sandbox.folder` names none, as does one that works in that folder itself, is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is sent from there; name in `sandbox.folder` this thread's own folder or another it may send, or send none with `upload: false`";
 
 /// Whether `folder`, which a pull of `thread`'s lands in or a job of its
 /// names to send, lies where a machine keeps its threads' own folders and is
@@ -483,7 +489,8 @@ const READER_SENDS_ANOTHERS: &str = "the folder this thread was given, which a t
 /// nor unpacks a pull there, whoever named it (`sandbox_jobs`'
 /// `folder_guard`: of its state, the thread's own alone), so none is asked of
 /// the member first. Of the folder on the thread's row it says only whose
-/// that is, not whether the thread runs there: one made to only read does;
+/// that is, not whether the thread runs there: one made to only read does, as
+/// does one started to edit it itself;
 /// one that edits gets a worktree of its own where the folder is in a Git
 /// repository with a commit, kept if it is later switched to read-only, and
 /// shares any other; and one moved to a machine without the folder gets one

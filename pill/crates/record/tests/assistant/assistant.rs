@@ -12551,6 +12551,8 @@ fn a_trusted_contacts_subagent_names_nothing_of_the_owners_workspace() {
         ("anywhere", with(&|a: &mut ThreadCreate| a.anywhere = true)),
         ("paths", with(&|a: &mut ThreadCreate| a.paths = vec!["/Users/me/secrets".into()])),
         ("folder", with(&|a: &mut ThreadCreate| a.folder = Some("/Users/me".into()))),
+        ("worktree", with(&|a: &mut ThreadCreate| a.worktree = Some(false))),
+        ("worktree", with(&|a: &mut ThreadCreate| a.worktree = Some(true))),
         ("focus_paths", with(&|a: &mut ThreadCreate| a.focus_paths = vec!["crates/hub/src/runner".into()])),
         ("handoff", with(&|a: &mut ThreadCreate| a.handoff = Some(serde_json::json!({"v": "handoff@1", "goal": "Escape"})))),
         ("handoff_post", with(&|a: &mut ThreadCreate| a.handoff_post = Some(1))),

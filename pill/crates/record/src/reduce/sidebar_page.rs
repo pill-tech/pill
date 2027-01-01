@@ -2263,7 +2263,7 @@ pub(crate) fn page_may(ctx: &Ctx, page: &SidebarPageId, member: &MemberId, comma
     };
     match command {
         Command::ThreadCreate(a) => {
-            if a.id.is_some() || a.origin.is_some() || a.parent.is_some() || a.claim_item.is_some() || a.ask.is_some() || a.place.is_some() || a.model.is_some() || a.harness.is_some() || a.effort.is_some() || a.target.is_some() || a.folder.is_some() || !a.paths.is_empty() || a.anywhere || a.role.is_some() || !a.focus_paths.is_empty() {
+            if a.id.is_some() || a.origin.is_some() || a.parent.is_some() || a.claim_item.is_some() || a.ask.is_some() || a.place.is_some() || a.model.is_some() || a.harness.is_some() || a.effort.is_some() || a.target.is_some() || a.folder.is_some() || a.worktree.is_some() || !a.paths.is_empty() || a.anywhere || a.role.is_some() || !a.focus_paths.is_empty() {
                 return invalid("a view starts a thread plainly: a `project`, `title`, `outcomes` and `short_desc` alone, never a role");
             }
             own(a.project.as_ref())

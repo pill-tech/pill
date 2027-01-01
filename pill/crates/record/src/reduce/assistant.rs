@@ -696,6 +696,7 @@ fn contact_helper_names_nothing(tag: &AssistantSession, by: &ThreadId, a: &Threa
         ("anywhere", a.anywhere),
         ("paths", !a.paths.is_empty()),
         ("folder", a.folder.is_some()),
+        ("worktree", a.worktree.is_some()),
         ("focus_paths", !a.focus_paths.is_empty()),
         // A handoff is a board post of a project or told to a worker of one:
         // never a contact's helper's (P0-A2 N3).
@@ -774,6 +775,7 @@ pub(crate) fn contain_contact_helper(ctx: &Ctx, parent: &Thread, helper: &mut Th
     helper.role = None;
     helper.target = None;
     helper.folder = None;
+    helper.shares_folder = false;
     helper.paths = Vec::new();
     helper.granted_paths = Vec::new();
     helper.outcomes = Vec::new();
