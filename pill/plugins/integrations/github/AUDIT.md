@@ -321,6 +321,7 @@ Source read at tag `v2.107.0`:
 What the exemption still refuses (tests in `crates/proto`, `crates/hub` and `crates/node`):
 
 - The value, or what follows any `@` in it, starting at `/`, `\`, `~`, `file:`/`fileb:`, `..`, a rooted drive or a variable that expands to a path; a `..` component or a `file:/` or `fileb:/` anywhere, any case; a `scheme://` address on the host. So `gist create -d --jq /etc/passwd` (`-d` takes `--jq` as its value and `/etc/passwd` is a file to upload), `api -F --jq=@/etc/passwd`, `api -F -qfoo=@/etc/passwd` and `api --input -q/../../etc/passwd` are refused.
+- One exception to the leading `\`: off a Windows host, a jq string interpolation `\(` starting the value, what follows an `@`, or a scheme's path after `://` is no path, so `"https://\(.full_name)@\(.default_branch)"` and `"\(.name)@\(.sha)"` pass (2026-12-22: before this, both were refused as host paths). On a Windows host, where a leading `\` roots a path, the node still refuses them. `\\host\share`, `\x`, `https://\etc\passwd` and a `..` after the interpolation (`https://\(/../../etc/passwd`) are refused everywhere.
 - A next word starting with `-` gets the full check, so a flag that consumes `--jq` as its own value cannot smuggle a path: `api -X --jq --input=/etc/passwd` and `api -X --jq -Fbody=@/etc/passwd` are refused.
 - A cluster is never read as the flag: `-Fq=...` is `-F` with `q=...` and gets the full check.
 - After a standalone `--`, every word gets the full check (`api -- --jq "total=\($t)"` is refused).

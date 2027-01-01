@@ -502,12 +502,16 @@ keeps the defaults.
   start, or what follows any `@` in it, at `/`, `\`, `~`, `file:`, a
   rooted drive or a variable that expands into a path (and a coder path
   under `block_coder_paths`), so `gist create -d --jq /etc/passwd` and
-  `api -F --jq=@/etc/passwd` are refused. A next word starting with `-` is
-  held to the full check (`api -X --jq --input=/etc/passwd`); an attached
-  short value is also read past a leading `=` or `:` (`-q=/etc/passwd` is
-  refused); and from a standalone `--` anywhere on, a flag's value place
-  included (`--jq -- ...`), every word is. Checked on the hub and again on the
-  node; a hub or node from before it holds every word to the full check.
+  `api -F --jq=@/etc/passwd` are refused. Off a Windows host, a jq
+  interpolation `\(` at such a start, or just past `://`, is no `\` path
+  (`"https://\(.full_name)@\(.default_branch)"` passes); on a Windows host,
+  where a leading `\` roots a path, it is refused. A next word starting
+  with `-` is held to the full check (`api -X --jq --input=/etc/passwd`);
+  an attached short value is also read past a leading `=` or `:`
+  (`-q=/etc/passwd` is refused); and from a standalone `--` anywhere on,
+  a flag's value place included (`--jq -- ...`), every word is. Checked on
+  the hub and again on the node; a hub or node from before it holds every
+  word to the full check.
   Never name a flag that reads a file anywhere it is accepted
   (`gh pr create --template` reads a template file: GitHub scopes its
   `--template` to `api` and its read subcommands). Never on `remote_mcp`

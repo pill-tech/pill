@@ -9605,7 +9605,9 @@ pub struct EscapeOptions {
     /// Windows host's (`cfg!(windows)` on the node, the hosting node's OS on
     /// the hub). Off on macOS and Linux, where `X:100-200`, `-c:V:0` and
     /// `%foo%` name no path; a rooted drive (`C:\`, `C:/`) and `%NAME%/` or
-    /// `%NAME%\` are refused either way.
+    /// `%NAME%\` are refused either way. On, it also takes back the jq
+    /// interpolation (`\(`) exemption of [`escapes_non_path_value`]: on a
+    /// Windows host a leading `\` roots a path.
     pub block_drive_relative: bool,
     /// Exactly [`DEV_STDIN`], alone or as a long flag's `=` value, names the
     /// run's own standard input ([`is_dev_stdin_word`]) and passes: AWS CLI
@@ -9801,10 +9803,16 @@ fn dot_dot_component(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// `://..`; `s3://bucket/key` and `https://[::1]/` name a host, never a
 /// path.
 fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
+    host_scheme_path_read(arg, opts, false)
+}
+
+/// [`host_scheme_path`], a jq interpolation (`\(`) just past `://` read as
+/// no path when `interpolation` ([`jq_interpolation`]).
+fn host_scheme_path_read(arg: &str, opts: EscapeOptions, interpolation: bool) -> bool {
     let bytes = arg.as_bytes();
     arg.match_indices("://").any(|(at, _)| {
         let rest = &bytes[at + 3..];
-        matches!(rest.first(), Some(b'/' | b'\\' | b'~' | b'$' | b'%'))
+        (matches!(rest.first(), Some(b'/' | b'\\' | b'~' | b'$' | b'%')) && !(interpolation && jq_interpolation(rest)))
             || drive_rooted(rest)
             || (opts.block_drive_relative && drive_relative(rest))
             || file_scheme(rest)
@@ -9820,7 +9828,7 @@ fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
 /// `=`, nor read as a short-option cluster. Still refused, for a program
 /// that reads its flags otherwise than its manifest says: a `..`
 /// component ([`dot_dot_component`]), a scheme's address on the host
-/// ([`host_scheme_path`]), a `file:/` or `fileb:/` anywhere in it, any case
+/// ([`host_scheme_path_read`]), a `file:/` or `fileb:/` anywhere in it, any case
 /// (AWS CLI's paramfiles: a whole value, or one a shorthand `key@=` loads in
 /// the middle of it, `/a,file:///etc/passwd`, `Key=Name,Values@=file://x`,
 /// `Key@=fileb://x`), the value or what follows any `@` in it
@@ -9829,7 +9837,11 @@ fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
 /// `~`, `file:`/`fileb:`, `..`, a rooted drive, a drive-relative path
 /// where the host is Windows, or a variable a program expands into a path;
 /// and, under `block_coder_paths`, a single-colon scheme or coder aimed at
-/// a host path ([`single_colon_scheme_escape`]). Linear in its length.
+/// a host path ([`single_colon_scheme_escape`]). A jq interpolation (`\(`)
+/// where a part or a scheme's path starts is no `\` path but where the host
+/// is Windows (`block_drive_relative`), so `"https://\(.host)"` and
+/// `"\(.name)@\(.sha)"` pass; `\\host\share` and `\x` are still refused.
+/// Linear in its length.
 /// [`escapes_non_path_value_with`] under the plain reading.
 pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
     escapes_non_path_value_with(val, opts, NonPathReading::default())
@@ -9863,7 +9875,8 @@ pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonP
 /// [`escapes_non_path_value_with`] on one spelling of a value.
 fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
     let bytes = val.as_bytes();
-    if dot_dot_component(bytes, opts) || host_scheme_path(val, opts) {
+    let interpolation = !opts.block_drive_relative;
+    if dot_dot_component(bytes, opts) || host_scheme_path_read(val, opts, interpolation) {
         return true;
     }
     if opts.block_coder_paths && single_colon_scheme_escape(val, opts) {
@@ -9892,7 +9905,7 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
     }
     std::iter::once((val, rooted_key)).chain(val.char_indices().filter(|(_, c)| *c == '@').map(|(at, _)| (&val[at + 1..], false))).map(|(part, rooted)| (without_leading_blanks(part), rooted)).any(|(part, rooted)| {
         let bytes = part.as_bytes();
-        (!rooted && matches!(bytes.first(), Some(b'/' | b'\\' | b'~')))
+        (!rooted && matches!(bytes.first(), Some(b'/' | b'\\' | b'~')) && !(interpolation && jq_interpolation(bytes)))
             || file_scheme(bytes)
             || dot_dot(bytes, opts)
             || drive_rooted(bytes)
@@ -9900,6 +9913,12 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
             || expands_to_path(bytes, opts)
             || defaulted.as_ref().is_some_and(|starts| starts.at(val.len() - part.len()))
     })
+}
+
+/// Whether `bytes` start with a jq string interpolation, `\(` (`"\(.a)"`):
+/// in a filter it is never a `\` path's root.
+fn jq_interpolation(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\\(")
 }
 
 /// How a proxied call reads an active `runtime.non_path_flags` flag: the
@@ -19681,6 +19700,101 @@ mod tests {
                 assert_eq!(proxied_escaping_word(&v(&["api", "--jq", &ok]), o, &gh), None, "{ok:?}");
             }
         }
+    }
+
+    /// `itm_01MAAB4WEXSDEDH871113QEPA6`: a jq interpolation (`\(`) where a
+    /// value part (after `@`) or a scheme's path (after `://`) starts is no
+    /// `\` path, so a filter that builds a URL or `name@sha` passes; with
+    /// no rule it is still refused (fail closed), a Windows host still reads
+    /// `\` as a path root, and every real path shape beside it is refused.
+    #[test]
+    fn a_jq_interpolation_after_a_scheme_or_an_at_is_no_path() {
+        let rules = gh_non_path_flags();
+        let o = EscapeOptions::default();
+        let windows = EscapeOptions { block_drive_relative: true, ..o };
+        // `gh`'s manifest blocks no coder path; a bare variable blocked or not.
+        let bare = EscapeOptions { block_bare_env_vars: true, ..o };
+        for filter in [
+            r#""https://\(.full_name)@\(.default_branch)""#,
+            r#""\(.name)@\(.sha)""#,
+            r#".commits[] | "\(.sha[0:7])@\(.commit.author.name)\t\(.commit.message | split("\n")[0])""#,
+            r#""https://github.com/\(.owner)/\(.repo)/compare/\(.a)...\(.b)""#,
+            r#""git://\(.host)""#,
+            r#"@text "\(.status) \(.ahead_by)"; .x"#,
+            r#""\(.status)\n\(.ahead_by // 0)""#,
+        ] {
+            for argv in [v(&["api", "repos/o/r/compare/a...b", "--jq", filter]), v(&["api", "repos/o/r", &format!("--jq={filter}")]), v(&["api", "repos/o/r", "-q", filter])] {
+                assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+                assert_eq!(proxied_escaping_word(&argv, bare, &rules), None, "bare variables blocked: {argv:?}");
+            }
+            assert!(!escapes_non_path_value(filter, o), "{filter}");
+        }
+        for filter in [r#""https://\(.a)""#, r#""\(.a)@\(.b)""#] {
+            assert!(escapes_with(filter, o), "{filter}: no rule, the full check");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", filter]), o, &[]), Some(&filter.to_string()), "an older hub's empty rules");
+            assert!(escapes_non_path_value(filter, windows), "{filter}: a Windows host reads `\\` as a path's root");
+        }
+        for bad in [
+            r"https://\etc\passwd",
+            r"git://\\host\share",
+            r"https://\(/../../etc/passwd",
+            "custom://~/y",
+            r"x://\etc\passwd",
+            r"x://\\host\share",
+            r"@\\host\share",
+            r"a@\x",
+            r"\x",
+            r"\\host\share",
+            "x@/etc/passwd",
+            r"x://\(/../../etc/passwd",
+            r"a@\(/../x",
+            "x://~/y",
+            "x@~/y",
+        ] {
+            assert!(escapes_non_path_value(bad, o), "{bad}");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", bad]), o, &rules), Some(&bad.to_string()), "{bad}");
+        }
+        // A whole value, or an attached short one past `=` or `:`, that
+        // starts with `\(` is read as every part is: no path off Windows, a
+        // path root on a Windows host; a `..` after it is refused either way.
+        for word in [r"\(.x)", r"-q=\(.x)", r"-q:\(.x)"] {
+            let argv = if word.starts_with('-') { v(&["api", "x", word]) } else { v(&["api", "x", "--jq", word]) };
+            assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+            assert_eq!(proxied_escaping_word(&argv, windows, &rules), Some(&word.to_string()), "Windows host: {argv:?}");
+        }
+        let bad = r"\(/../x";
+        for opts in [o, windows] {
+            assert!(escapes_non_path_value(bad, opts), "{opts:?}");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", bad]), opts, &rules), Some(&bad.to_string()), "{opts:?}");
+        }
+        // Outside a non-path flag's value, a word is read in full.
+        let word = r#"--field=u=https://\(.a)"#;
+        assert_eq!(proxied_escaping_word(&v(&["api", "x", word]), o, &rules), Some(&word.to_string()));
+    }
+
+    /// The jq interpolation (`\(`) exemption opens nothing in the other
+    /// readings that share it: a `\` a dropped tab or line break puts before
+    /// a `(` is still a path's root, a paramfile past one is refused, a
+    /// rooted key takes no `/\`, and a positional word is read alike.
+    #[test]
+    fn a_jq_interpolation_opens_no_other_reading() {
+        let o = EscapeOptions::default();
+        let windows = EscapeOptions { block_drive_relative: true, ..o };
+        let rooted = NonPathReading { allow_leading_slash: true, multiple: false };
+        for reading in [NonPathReading::default(), rooted] {
+            for bad in ["\\\t(.x)", "a@\\\n(.x)", "https://\\\t(.x)", r"\(.x)file:///etc/passwd", r"\(.x)@/etc/passwd", r"/\(.x)", r"//\(.x)", "\\(.x)@fi\tle:/etc/passwd", r"\(/.. "] {
+                assert!(escapes_non_path_value_with(bad, o, reading), "{bad:?}: {reading:?}");
+            }
+            for ok in [r"\(.x)", r" \(.x)", r"a@\(.x)", r"https://\(.x)"] {
+                assert!(!escapes_non_path_value_with(ok, o, reading), "{ok:?}: {reading:?}");
+                assert!(escapes_non_path_value_with(ok, windows, reading), "Windows host: {ok:?}: {reading:?}");
+            }
+        }
+        let positionals = gh_search_positionals("code");
+        let argv = v(&["search", "code", r"\(foo"]);
+        assert_eq!(proxied_escaping_word_with(&argv, o, &[], &positionals), None);
+        assert_eq!(proxied_escaping_word_with(&argv, windows, &[], &positionals), Some(&argv[2]));
+        assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[]), Some(&argv[2]), "no rule, the full check");
     }
 
     /// Every way past a `non_path_flags` exemption is refused: a path
