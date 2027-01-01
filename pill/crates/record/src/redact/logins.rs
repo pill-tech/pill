@@ -35,7 +35,10 @@
 //! before version 4 took a user name in brackets or quotes for the password
 //! (`Password: [redacted] Kestrel77!`, once `Password: (root@pam) …`).
 //!
-//! Every look ahead is bounded, so a text takes time as it is long.
+//! Every look ahead is bounded or ends where the text is read on from, and
+//! no part is read again but a note in brackets before a label's mark
+//! ([`Scan::note`]), at most [`PAREN_MOST`] bytes and alone: so a text takes
+//! time as it is long, and no more stack.
 
 use super::names_secret;
 
@@ -60,6 +63,9 @@ const HOST_LINES: usize = 3;
 
 /// Accounts a password is written beside with no label.
 const ACCOUNTS: &[&str] = &["root", "admin", "administrator", "ubuntu", "postgres", "sa", "pi"];
+/// What an account signs in to, after its `@`, where that is no host: these
+/// alone, since any other word may be a password's (`Root@BlueSkyHorse`).
+const REALMS: &[&str] = &["pam", "pve", "pbs", "pmg", "ad", "ldap", "local", "localhost"];
 /// Words that name who signs in.
 const USERS: &[&str] = &["user", "username", "login", "creds", "credentials"];
 /// Words after a label that are another label or no value at all.
@@ -92,7 +98,7 @@ const NO_USER: &[&str] = &["mailto", "cc", "bcc", "to", "from", "email", "mail",
 
 /// Every table of words a login is told by, for [`super::fingerprint`]: a
 /// table added above goes here too.
-pub(super) const WORDS: &[&[&str]] = &[ACCOUNTS, USERS, NO_VALUE, PASSES, TURNS, WHOSE, HOST_ENDS, TECH, NO_USER];
+pub(super) const WORDS: &[&[&str]] = &[ACCOUNTS, REALMS, USERS, NO_VALUE, PASSES, TURNS, WHOSE, HOST_ENDS, TECH, NO_USER];
 
 /// Whether `lower` (a text in lower case) may hold a login.
 pub(super) fn could_hold(lower: &str) -> bool {
@@ -108,11 +114,11 @@ pub(super) fn logins(text: &str) -> String {
     if !could_hold(&lower) {
         return text.to_owned();
     }
-    let addresses = Scan { text, lower: &lower, spans: Vec::new() }.addresses();
+    let addresses = Scan::of_all(text, &lower).addresses();
     let text = with_values(text, addresses);
     let text = with_values(&text, tables(&text));
     let lower = text.to_ascii_lowercase();
-    let labelled = Scan { text: &text, lower: &lower, spans: Vec::new() }.labels();
+    let labelled = Scan::of_all(&text, &lower).labels();
     with_values(&text, labelled)
 }
 
@@ -169,19 +175,27 @@ struct SignsIn {
     surely: bool,
     /// After a label of a user name and a password both, or its own.
     both: bool,
-    /// An account's with its realm (`root@pam`).
+    /// An account's with its realm (`root@pam`), and surely that ([`plain`]).
     realm: bool,
-    /// Nothing else is in it ([`plain`]).
+    /// Nothing else is in it, and no quotes around it ([`plain`]): one that
+    /// may be a password (``Password: `Admin@123` / …``) never stays.
     plain: bool,
 }
 
 struct Scan<'a> {
     text: &'a str,
     lower: &'a str,
+    /// All of the text in lower case, also where only a part is read
+    /// ([`Scan::note`]): a host may be named after it.
+    around: &'a str,
     spans: Vec<(usize, usize)>,
 }
 
 impl<'a> Scan<'a> {
+    fn of_all(text: &'a str, lower: &'a str) -> Self {
+        Scan { text, lower, around: lower, spans: Vec::new() }
+    }
+
     fn byte(&self, at: usize) -> Option<u8> {
         self.text.as_bytes().get(at).copied()
     }
@@ -215,10 +229,14 @@ impl<'a> Scan<'a> {
         let end = self.within(at, most);
         let rest = &self.text[at..end];
         if !tight {
-            let run = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-            // Only what JSON writes with no quotes has a field after it.
-            let bare = run.find(',').filter(|&n| matches!(&run[..n], "null" | "true" | "false") || (n > 0 && run[..n].bytes().all(|b| b.is_ascii_digit())));
-            return at + bare.filter(|&n| run[n + 1..].starts_with(['"', '\'']) && self.field(at + n + 2, true)).unwrap_or(run.len());
+            // Only what JSON writes with no quotes has a field after it: told
+            // at the first `,`, before the rest is looked through.
+            let first = rest.find(|c: char| c.is_whitespace() || c == ',').unwrap_or(rest.len());
+            let bare = matches!(&rest[..first], "null" | "true" | "false") || (first > 0 && rest[..first].bytes().all(|b| b.is_ascii_digit()));
+            if bare && (rest[first..].starts_with(",\"") || rest[first..].starts_with(",'")) && self.field(at + first + 2, true) {
+                return at + first;
+            }
+            return at + rest[first..].find(char::is_whitespace).map_or(rest.len(), |n| first + n);
         }
         // Looked at to its first mark and [`JOINED_MOST`] bytes, never to its
         // end: a text with no spaces is one run from each of its labels on.
@@ -345,7 +363,7 @@ impl<'a> Scan<'a> {
 
     /// The values given to a label, and those beside a user name.
     fn labels(mut self) -> Vec<(usize, usize)> {
-        self.read(0, self.text.len());
+        self.read(0);
         // Nearly in order as they are found: one read on from the first of
         // two labels may come before the last.
         self.spans.sort_unstable();
@@ -359,14 +377,14 @@ impl<'a> Scan<'a> {
         spans
     }
 
-    /// Finds the values of the labels and user names from `at` to `stop`.
-    fn read(&mut self, at: usize, stop: usize) {
+    /// Finds the values of the labels and user names from `at` on.
+    fn read(&mut self, at: usize) {
         let bytes = self.lower.as_bytes();
         let mut at = at;
         // Where the last user name given ends: a password's label right
         // after it is part of the same login, whatever its value reads as.
         let mut user_end: Option<usize> = None;
-        while at < stop {
+        while at < bytes.len() {
             if !super::name_char(bytes[at] as char) || (at > 0 && super::name_char(bytes[at - 1] as char)) {
                 at += 1;
                 continue;
@@ -427,9 +445,14 @@ impl<'a> Scan<'a> {
             // on from.
             let value = if user { value } else { self.whole(value, self.tight(&value)) };
             let mut next = self.last_label(&value);
-            // So is what stands between a label and its mark, never longer
-            // than is looked through there: `password (rack, pass: …): …`.
-            self.read(end, value.from);
+            // So is a note between a label and its mark (`password (rack,
+            // pass: …): …`): all there is for who reads it, so nothing is
+            // found past its end, and a note in it is shorter still.
+            if let Some((open, close, _)) = self.note(self.wrapping(end)).filter(|&(_, close, _)| close < value.from) {
+                let mut note = Scan { text: &self.text[..=close], lower: &self.lower[..=close], around: self.around, spans: std::mem::take(&mut self.spans) };
+                note.read(open);
+                self.spans = note.spans;
+            }
             at = end;
             for value in (!user).then_some(value).into_iter().chain(login.map(|(password, _)| password)) {
                 let value = self.whole(value, self.tight(&value));
@@ -504,16 +527,8 @@ impl<'a> Scan<'a> {
             // A form copied from a page: a label alone, its value below.
             return self.begins(at).then(|| self.next_line(p)).flatten().map(|value| (By::Space, value));
         }
-        if self.byte(p) == Some(b'(') {
-            let most = (p + PAREN_MOST).min(self.text.len());
-            let close = self.text.as_bytes()[p..most].iter().position(|&b| b == b')' || b == b'\n').map(|n| p + n);
-            if let Some(close) = close.filter(|&close| self.byte(close) == Some(b')')) {
-                let after = self.wrapping(close + 1);
-                // Else the bracket is the value's own.
-                if matches!(self.byte(after), Some(b':' | b'=' | b'|' | b'-')) || matches!(self.word(after), "is" | "was") {
-                    p = after;
-                }
-            }
+        if let Some((_, _, after)) = self.note(p) {
+            p = after;
         }
         // What closes around the label before its mark: `_**Password**_:`,
         // `<b>Password</b>:`, `[Password]:`.
@@ -587,6 +602,22 @@ impl<'a> Scan<'a> {
         }
         let value = self.value(from, by)?;
         (!shut.is_some_and(|close| self.bracketed_code(close, &value))).then_some((by, value))
+    }
+
+    /// The note in brackets at `at`, after a label and before its mark
+    /// (`(root)`): where it opens and closes, and where the mark is. None
+    /// where no mark follows: then the bracket is the value's own.
+    fn note(&self, at: usize) -> Option<(usize, usize, usize)> {
+        if self.byte(at) != Some(b'(') {
+            return None;
+        }
+        let most = (at + PAREN_MOST).min(self.text.len());
+        let close = self.text.as_bytes()[at..most].iter().position(|&b| b == b')' || b == b'\n').map(|n| at + n)?;
+        if self.byte(close) != Some(b')') {
+            return None;
+        }
+        let after = self.wrapping(close + 1);
+        (matches!(self.byte(after), Some(b':' | b'=' | b'|' | b'-')) || matches!(self.word(after), "is" | "was")).then_some((at, close, after))
     }
 
     /// The bracket that closes the one a label at `at` is alone in
@@ -928,18 +959,18 @@ impl<'a> Scan<'a> {
     /// (`Password: (root@pam) …`). One in quotes is the password, but for an
     /// account with its realm (`"root@pam"`).
     fn may_sign_in(&self, at: usize, value: &Value) -> Option<SignsIn> {
-        let who = &self.lower[self.past_tags(value)..value.to];
-        let (wrapped, who) = (who, unwrapped(who));
-        let own = who.split_once([':', '=']).filter(|(label, who)| USERS.contains(&label.trim_matches(['*', '_', '~', '`', '[', '('])) && !who.is_empty());
+        let who = unwrapped(&self.text[self.past_tags(value)..value.to]);
+        let one_of = |words: &[&str], name: &str| words.iter().any(|word| word.eq_ignore_ascii_case(name));
+        let own = who.split_once([':', '=']).filter(|(label, who)| one_of(USERS, label.trim_matches(['*', '_', '~', '`', '[', '('])) && !who.is_empty());
         let who = own.map_or(who, |(_, who)| who);
-        let account = !who.contains(['/', ':', ',', ';', '|']) && ACCOUNTS.contains(&who.split('@').next().unwrap_or(who));
+        let account = !who.contains(['/', ':', ',', ';', '|']) && one_of(ACCOUNTS, who.split('@').next().unwrap_or(who));
         let before = self.lower[self.back(at, PAREN_MOST)..at].trim_end_matches(blank);
         let both = ["/", "&", "+", "|", " and", " or"].iter().find_map(|join| before.strip_suffix(join)).is_some_and(|before| {
             before.trim_end_matches(blank).rsplit(|c| !super::name_char(c)).next().is_some_and(|word| USERS.contains(&word))
         });
         let both = both || own.is_some();
-        let realm = account && who.contains('@');
-        ((!value.quoted || realm) && !value.cut && (account || both)).then_some(SignsIn { surely: account || !loose(who), both, realm, plain: plain(wrapped, who) })
+        let realm = account && who.contains('@') && plain(who);
+        ((!value.quoted || realm) && !value.cut && (account || both)).then(|| SignsIn { surely: account || !loose(&who.to_ascii_lowercase()), both, realm, plain: !value.quoted && plain(who) })
     }
 
     /// Whether a label's value is a user name whose password is redacted
@@ -964,8 +995,10 @@ impl<'a> Scan<'a> {
         }
         let beside = self.beside(to)?;
         let said = self.of(&beside.value);
-        let other = unwrapped(said);
-        if ACCOUNTS.contains(&other.split('@').next().unwrap_or(other)) && plain(said, other) {
+        // In bold too (`Password: (root): **root@pam** / …`); never what is
+        // left of one cut at a label after its `@` (`root@my-pass: …`).
+        let other = unwrapped(said.trim_matches(['*', '_', '~']));
+        if ACCOUNTS.contains(&other.split('@').next().unwrap_or(other)) && plain(other) && self.byte(beside.value.to) != Some(b'@') {
             return None;
         }
         let password = if beside.below {
@@ -975,7 +1008,7 @@ impl<'a> Scan<'a> {
         } else {
             who.surely && strict(said)
         };
-        password.then_some((beside.value, who.surely && who.plain && beside.slashed && !beside.below))
+        password.then_some((beside.value, who.surely && who.plain && to == value.to && beside.slashed && !beside.below))
     }
 
     /// Whether a value is a call, or in brackets of its own: `compute(a1)`,
@@ -1212,7 +1245,7 @@ impl<'a> Scan<'a> {
     /// to `from..to`: on the same line, or on one of the `lines` before it
     /// or, with any, the line after.
     fn near_host(&self, from: usize, to: usize, lines: usize) -> bool {
-        let bytes = self.lower.as_bytes();
+        let bytes = self.around.as_bytes();
         let first = from.saturating_sub(HOST_WITHIN);
         let start = (first..from).rev().filter(|&n| bytes[n] == b'\n').nth(lines).map_or(first, |n| n + 1);
         let most = (to + HOST_WITHIN).min(bytes.len());
@@ -1372,13 +1405,14 @@ fn trimmed(mut value: &str) -> &str {
 fn unwrapped(who: &str) -> &str {
     let Some(inside) = who.strip_prefix(['(', '[', '<']) else { return who };
     let inside = inside.trim_end_matches([')', ']', '>']).trim_matches(['"', '\'', '`']);
-    if inside.chars().all(|c| super::name_char(c) || matches!(c, '.' | '@')) { inside } else { who }
+    if !inside.is_empty() && inside.chars().all(|c| super::name_char(c) || matches!(c, '.' | '@')) { inside } else { who }
 }
 
-/// Whether `who`, [`unwrapped`] from `said`, is surely a user name alone: in
-/// `(root@pamKestrel77` its end may be a password's.
-fn plain(said: &str, who: &str) -> bool {
-    who.len() == said.len() || who.split_once('@').is_none_or(|(_, realm)| host_like(realm) || !realm.bytes().any(|b| b.is_ascii_digit()))
+/// Whether an account's name is surely that alone: what is after its `@` is
+/// one of [`REALMS`] or a host, in lower case. In `root@pamKestrel77`,
+/// `Admin@123` and `(root@BlueSkyHorse)` it may be a password's.
+fn plain(who: &str) -> bool {
+    who.split_once('@').is_none_or(|(_, realm)| REALMS.contains(&realm) || ipv4(realm.as_bytes()) || host_name(realm.as_bytes()))
 }
 
 /// White space on a line.

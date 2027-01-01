@@ -856,7 +856,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (4, "c5db327cd7485f17ef23719d340a00b8928ac7a4a3bdc1ddb29012af1c64e8a8");
+        const MADE_AT: (u32, &str) = (4, "f4b881395ca52c9abf35c67e72e93d59e9ea4b04442864635fac87a5057f8284");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1586,6 +1586,41 @@ mod tests {
         }
     }
 
+    /// A password that starts as an account's name does (`Admin@123`) is no
+    /// user name: it goes, in quotes, in brackets or bare, whatever is beside
+    /// it. Only what is surely a user name stays.
+    #[test]
+    fn a_password_that_starts_as_an_account_goes() {
+        for (text, safe) in [
+            ("Password: `Admin@123` / server1", "Password: `[redacted]` / server1"),
+            ("**Password:** `Admin@2024!` | `node42` |", "**Password:** `[redacted]` | `node42` |"),
+            ("pass: \"Admin@123\" / server1", "pass: \"[redacted]\" / server1"),
+            ("user: root, pass: \"Root@Kestrel77\" / node42", "user: root, pass: \"[redacted]\" / node42"),
+            ("token (pass: Admin@123)=\"x7Kq2mP9\" : vlan20", "token (pass: [redacted]\" : vlan20"),
+            ("pass: Admin@123 / server1", "pass: [redacted] / [redacted]"),
+            // Beside a user name.
+            ("Password: root / (root@BlueSkyHorse)", "Password: [redacted] / [redacted]"),
+            ("Password: root (root@BlueSkyHorse)", "Password: [redacted] [redacted]"),
+            ("Password: root / (root@my-secret-pass)", "Password: [redacted] / [redacted]"),
+            ("User / password: alice / (root@SecretPass)", "User / password: [redacted] / [redacted]"),
+            ("Password: root / admin@123", "Password: [redacted] / [redacted]"),
+            // Beside a user name in bold, whose password comes after it.
+            ("**Password:** (root): **root@pam** / \"Heron88!\"", "**Password:** [redacted]: **root@pam** / \"[redacted]\""),
+            ("**Password:** (root): **root@pve1.lan**, Heron88! at 192.0.2.10", "**Password:** [redacted]: **root@pve1.lan**, [redacted] at 192.0.2.10"),
+            // In brackets, its password after it.
+            ("Password: (Root@BlueSkyHorse) / Heron88!", "Password: [redacted] / [redacted]"),
+            ("Password: (root@dragonfly) / Heron88!", "Password: [redacted] / [redacted]"),
+            // Surely a user name.
+            ("pass: root@pam / Heron88!", "pass: root@pam / [redacted]"),
+            ("pass: root@192.0.2.10 / Heron88!", "pass: root@192.0.2.10 / [redacted]"),
+            // Brackets with nothing in them name no one.
+            ("User / password: () / Heron88!", "User / password: () / Heron88!"),
+        ] {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
     /// Brackets between a label and its mark may hold a label of their own:
     /// what that gives goes, and what comes after the mark.
     #[test]
@@ -1601,6 +1636,11 @@ mod tests {
             // Only a note.
             ("password (rack42): Kestrel77", "password (rack42): [redacted]"),
             ("password (user: root): Kestrel77", "password (user: root): [redacted]"),
+            // Told by a host named after it, and by a note in the note.
+            ("password (root Heron88!): Kestrel77 at 192.0.2.10", "password (root [redacted]): [redacted] at 192.0.2.10"),
+            ("password (pass (pass: Heron88!): Kestrel77", "password (pass (pass: [redacted]): [redacted]"),
+            // A label in it whose value would be past its end.
+            ("password (a: x1y2z3 password for b)| Kes77x ", "password (a: x1y2z3 password for b)| [redacted] "),
         ] {
             assert_eq!(secrets(text), safe, "{text}");
             assert_eq!(secrets(safe), safe, "once redacted, left as it is");
@@ -1675,6 +1715,7 @@ mod tests {
     /// Four times the text takes some four times as long, never sixteen.
     #[test]
     fn many_logins_read_the_text_once() {
+        let [three, four] = interleaved();
         let took = |text: &str| {
             let started = std::time::Instant::now();
             let _ = secrets(text);
@@ -1694,6 +1735,11 @@ mod tests {
             // Each value longer than is looked at, ended by its own mark.
             &format!("pass={long},"), &format!("pass={long}&"), &format!("pass={long}\""), &format!("pass:{long};"), &format!("user=root,pass={long},"), &format!("token={long},"),
             &format!("pass={},", "é".repeat(300)),
+            // The same where a mark or a tag is before it.
+            &format!("\"password\":*{},", "7".repeat(600)), &format!("<b>password:</b>{},", "7".repeat(600)), &format!("\"password\":*{},\"", "7".repeat(600)),
+            // A label in a note whose own value is past its end, and quotes that
+            // each close past the next label.
+            "password (a: x1y2z3 password for b)| Kes77x ", "password (pass: x1y2z3 password for b)| Kes77x ", &three, &four,
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));
@@ -1702,6 +1748,27 @@ mod tests {
             let (one, four) = (best(&small), best(&large));
             assert!(four < one * 9 + std::time::Duration::from_millis(30), "{piece:?}: {one:?}, then {four:?} for four times the text");
         }
+    }
+
+    /// Blocks of `password (login:"root)|a1b2 …" / …`, with three and with four
+    /// kinds of quotes in turn: each login goes on past the next one's label.
+    fn interleaved() -> [String; 2] {
+        let blocks = |quotes: &[&str]| -> String {
+            let opens = |n: usize| quotes[n % quotes.len()];
+            // What block `n` opens, the one two after it closes.
+            (0..quotes.len()).map(|n| format!("password (login:{}root)|a1b2 {} / Kestrel77 ", opens(n), opens(n + quotes.len() - 2))).collect()
+        };
+        [blocks(&["\"", "'", "`"]), blocks(&["\"", "'", "`", "\\\""])]
+    }
+
+    /// However many labels hold one another, a text takes no more stack.
+    #[test]
+    fn many_logins_take_no_more_stack() {
+        let [three, four] = interleaved();
+        let pieces = ["password (a: x1y2z3 password for b)| Kes77x ", "password (pass: x1y2z3 password for b)| Kes77x ", "password (pass: ", "pw(", &three, &four].map(str::to_owned);
+        let read = move || pieces.iter().map(|piece| secrets(&piece.repeat((256 << 10) / piece.len())).len()).sum::<usize>();
+        let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(read).unwrap();
+        assert!(thread.join().unwrap() > 0);
     }
 
     /// A table of very many password columns is read once too.
