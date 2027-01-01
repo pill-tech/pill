@@ -1180,9 +1180,11 @@ pub struct WipeTarget {
 /// or as the Git account it is on is (`git_account.update`), leaves all but
 /// that one: the Git token it kept goes with it nowhere, and is not left for
 /// whatever has that slug there next. So does what a forge's connection kept
-/// with no profile, as it is moved. Any other integration's is there still,
-/// for it to be moved back to: a browser open on the machine it left too, which
-/// ends by itself. Disconnected, it is wiped off each of them. A connection that
+/// with no profile, as it is moved: each machine that was `used` on, and while
+/// it has no profile the one it is on now. But for the one a profile of
+/// [`DEFAULT_PROFILE`] is pinned to, where it is that one's by now. Any other
+/// integration's is there still, for it to be moved back to: a browser open on
+/// the machine it left too, which ends by itself. Disconnected, it is wiped off each of them. A connection that
 /// names no machine any more is used on any, and leaves none.
 ///
 /// Another integration's profile or connection that does not read is no error
@@ -1192,6 +1194,9 @@ pub struct WipeTarget {
 pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_places::Used]) -> Result<Vec<WipeTarget>, pill_record::StoreError> {
     // The machine a profile that is only moved goes to.
     let mut stays_on = None;
+    // Whether the connection has no profile, and where one that stays as it
+    // moves has the slug of its own use.
+    let (mut alone, mut default_pinned) = (false, None);
     let (connection, profiles): (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>) = match command {
         Command::IntegrationProfileRemove(remove) => (None, store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect()),
         Command::IntegrationProfileUpdate(update) => {
@@ -1226,15 +1231,15 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
             let Some(to) = update.default_node.clone().filter(|to| connection.default_node_id.as_ref() != Some(to)) else { return Ok(Vec::new()) };
             stays_on = Some(to);
             let profiles = store.integration_profiles_of(&connection.integration_id)?;
-            // What is under a slug some profile has is that one's by now, which
-            // may be pinned to the machine left.
-            let own = !profiles.iter().any(|row| row.slug == DEFAULT_PROFILE);
-            (own.then_some(connection), profiles.into_iter().filter(|row| row.node_id.is_none()).collect())
+            alone = profiles.is_empty();
+            default_pinned = profiles.iter().find(|row| row.slug == DEFAULT_PROFILE).and_then(|row| row.node_id.clone());
+            (Some(connection), profiles.into_iter().filter(|row| row.node_id.is_none()).collect())
         }
         Command::GitAccountRemove(remove) => (None, store.all::<IntegrationProfileRow>()?.into_iter().filter(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&remove.git_account)).collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
             Some(connection) => {
                 let profiles = store.integration_profiles_of(&connection.integration_id)?;
+                alone = profiles.is_empty();
                 (Some(connection), profiles)
             }
             None => return Ok(Vec::new()),
@@ -1258,13 +1263,12 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
         }
     }
     if let Some(connection) = &connection {
-        let alone = store.integration_profiles_of(&connection.integration_id)?.is_empty();
         let alert_assistant = alone && told_of_connection(store, connection);
         // One only moved that has profiles left just what it was used for.
         if alone || stays_on.is_none() {
             targets.extend(own_wipe_target(connection, alert_assistant));
         }
-        for used in used.iter().filter(|used| used.by == connection.id.as_str()) {
+        for used in used.iter().filter(|used| used.by == connection.id.as_str() && default_pinned.as_ref() != Some(&used.node)) {
             targets.push(WipeTarget { integration_id: used.integration.clone(), profile: used.slug.clone(), node: used.node.clone(), id: used.by.clone(), at: None, alert_assistant });
         }
     }

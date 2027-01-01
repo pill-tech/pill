@@ -185,7 +185,8 @@ impl UsedPlaces {
 /// A forge's connection's own use is wiped as it moves too, but is not told from
 /// where that is now: its owner may have set it up on another machine before
 /// moving it there. Were the hub to stop right between the two, what it left
-/// stays listed, and is wiped as it is next moved or disconnected.
+/// stays listed, and is wiped as it is next moved to a third machine or
+/// disconnected. Not as it is moved straight back: it is in use there again.
 pub(crate) fn owed(store: &SqliteStore, used: &Used) -> Result<bool, StoreError> {
     if let Some(row) = store.find::<IntegrationProfileRow>(&used.by)? {
         if row.slug != used.slug {

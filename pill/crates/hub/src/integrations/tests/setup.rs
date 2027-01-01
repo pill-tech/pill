@@ -2738,6 +2738,60 @@ async fn a_forges_own_use_leaves_nothing_on_the_machine_it_is_moved_off() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A forge's connection moved once it has profiles: what its own use kept is
+/// wiped off each machine that was on, whichever profile there is. But for the
+/// one a profile of that slug is pinned to, whose it is by now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_own_use_is_wiped_as_it_is_moved_though_it_has_profiles() {
+    // The profile's slug, and the machine it is pinned to.
+    for (n, (slug, pinned)) in [(DEFAULT_PROFILE, Some("laptop")), (DEFAULT_PROFILE, Some("node")), (DEFAULT_PROFILE, None), ("work", None)].into_iter().enumerate() {
+        let said = format!("{slug} pinned to {pinned:?}");
+        let (dir, hub, actor, node) = connected_hub(&format!("used-forge-own-beside-{n}")).await;
+        let attic = another_machine(&hub, &actor).await;
+        let mut paired = Vec::new();
+        for (name, key) in [("Cellar", "3c"), ("Laptop", "4d")] {
+            let pair = json!({ "name": "node.pair", "args": { "name": name, "public_key": format!("sha256:{}", key.repeat(32)) } });
+            let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, &format!("pair-{name}"), pair).await else { panic!("no machine") };
+            paired.push(row.id.parse::<NodeId>().unwrap());
+        }
+        let [cellar, laptop] = <[NodeId; 2]>::try_from(paired).unwrap();
+        let connection = connection_of(&hub).await;
+        let machines = [&node, &cellar, &laptop].map(|on| Machine::connect(&hub, on, 1));
+        // On the one it is on, and set up on two others besides.
+        for (on, planned) in [(&node, Planned::Connection(connection.clone())), (&cellar, Planned::Elsewhere(connection.clone())), (&laptop, Planned::Elsewhere(connection.clone()))] {
+            signs_in_planned(&hub, on, &planned, "secret-P").await.unwrap();
+        }
+        let row = add_slugged(&hub, &actor, "add", slug).await;
+        let pin = pinned.map(|on| if on == "node" { &node } else { &laptop });
+        if let Some(pin) = pin {
+            send_wiped(&hub, &actor, "pin", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": pin } })).await;
+        }
+        let files = hub.way.files().unwrap().clone();
+        let own = |on: &NodeId| used_places::Used::of(&(on.clone(), "github".to_owned(), DEFAULT_PROFILE.to_owned()), connection.as_str());
+        assert!([&node, &cellar, &laptop].iter().all(|on| files.used_places().contains(&own(on))), "{said}: the premise");
+        let moved = json!({ "name": "integration.update", "args": { "connection": connection, "default_node": attic } });
+
+        // Its own target first where the profile goes with it, which its
+        // owner's assistant may be told of.
+        let (command, used) = (serde_json::from_value::<Command>(moved.clone()).unwrap(), files.used_places());
+        let targets = hub.record.read(move |store| wipe_targets(store, &command, &used)).await.unwrap();
+        let of_row: Vec<_> = targets.iter().filter(|target| target.id == row.id.as_str()).map(|target| (&target.node, target.alert_assistant)).collect();
+        assert_eq!(of_row, if pin.is_none() { vec![(&node, true)] } else { Vec::new() }, "{said}");
+        assert!(targets.iter().filter(|target| target.id == connection.as_str()).all(|target| !target.alert_assistant), "{said}");
+
+        on_the_way_in(&hub, &actor, "move", moved).await;
+        let stays = [&node, &cellar, &laptop].map(|on| pin == Some(on));
+        let kept = || machines.each_ref().map(|machine| machine.kept("github", DEFAULT_PROFILE).is_some());
+        until_so("the wipe wherever it was", || kept() == stays).await;
+        until_so("their end", || [&node, &cellar, &laptop].iter().all(|on| !files.wipes_pending_of(on, "github"))).await;
+        assert_eq!(kept(), stays, "{said}");
+        let left: Vec<_> = [&node, &cellar, &laptop].into_iter().filter(|on| files.used_places().contains(&own(on))).collect();
+        assert_eq!(left, pin.into_iter().collect::<Vec<_>>(), "{said}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Web Browser with no profile, its default machine changed or cleared: what it
 /// kept on that one, and on one its owner set it up on besides, is there still,
 /// for it to be moved back to, though the hub starts again. Disconnected, it is
