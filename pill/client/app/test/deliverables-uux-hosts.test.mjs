@@ -470,25 +470,28 @@ describe("the More menu's rows and what says it has any", () => {
       n = bare(n);
       return ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.BarBarToken ? [...terms(n.left), ...terms(n.right)] : [n.getText(file).replace(/\s+/g, " ")];
     };
+    // What a tag holds, its blank lines and comments aside.
+    const held = (n) => n.children.filter((c) => !(ts.isJsxText(c) && !c.text.trim()) && !(ts.isJsxExpression(c) && !c.expression));
+    // What a guard draws each time it holds: what stands in it, or what its callback does nothing but return.
+    const drawn = (n) => {
+      if (ts.isJsxExpression(n) || ts.isParenthesizedExpression(n)) return drawn(n.expression);
+      return ts.isArrowFunction(n) && !ts.isBlock(n.body) ? drawn(n.body) : n;
+    };
     const groups = [[]];
     const rules = [];
-    for (const child of menus[0].children) {
-      if (ts.isJsxText(child) && !child.text.trim()) continue;
-      if (ts.isJsxExpression(child) && !child.expression) continue;
+    for (const child of held(menus[0])) {
       const said = child.getText(file).slice(0, 80);
       const tag = ts.isJsxElement(child) ? named(child.openingElement) : "";
       assert.ok(tag === "Show" || tag === "For", `every row in More stands in a Show or a For of its own: ${said}`);
       const attrs = child.openingElement.attributes.properties;
       assert.deepEqual(attrs.map((a) => a.name?.getText(file)), [tag === "Show" ? "when" : "each"], `with its guard and nothing else: ${said}`);
       const guard = attrs[0].initializer.expression;
-      const inside = [];
-      const look = (n) => {
+      const inside = held(child).map(drawn).map((n) => {
         const t = ts.isJsxElement(n) ? named(n.openingElement) : ts.isJsxSelfClosingElement(n) ? named(n) : "";
-        if (/^Menu.*(Item|Separator)$/.test(t)) return void inside.push(t);
-        assert.ok(!["Show", "For", "Switch"].includes(t), `a row has one guard, the one that is counted: ${said}`);
-        ts.forEachChild(n, look);
-      };
-      child.children.forEach(look);
+        // Anything else between the two (a Show, `&&`, `? :`, `??`, a callback with an `if`) may draw no row where one is counted.
+        assert.match(t, /^Menu.*(Item|Separator)$/, `a row has one guard, the one that is counted: ${said}`);
+        return t;
+      });
       assert.equal(inside.length, 1, `one row, or one rule, to a guard: ${said}`);
       if (inside[0] === "MenuSeparator") {
         rules.push(guard.getText(file));
@@ -522,6 +525,36 @@ describe("the More menu's rows and what says it has any", () => {
     assert.throws(() => complete(put("    offersCompareRow() ||\n", "    offersCompareRow() ||\n    offersNew() ||\n")), /moreHasFile counts/);
     assert.throws(() => complete(put(COPY, `<MenuItem class="mi" value="new">New</MenuItem>${COPY}`)), /every row in More stands in/);
     assert.throws(() => complete(put(COPY, `<Show when={offersCopyPath()}>${row("offersNew()")}</Show>${COPY}`)), /one guard, the one that is counted/);
+  });
+
+  test("a counted row that may still draw nothing is caught, however that is written", () => {
+    /** The menu with what stands in one guard written another way: its count is left as it was. */
+    const rewrite = (open, close, to) => {
+      const [before, rest, ...more] = SURFACE.split(open);
+      assert.ok(rest && !more.length, `once: ${open}`);
+      const end = rest.indexOf(close);
+      return `${before}${open}${to(rest.slice(0, end).trim())}${rest.slice(end)}`;
+    };
+    const inShow = (to) => rewrite("<Show when={offersCopyPath()}>", "</Show>", to);
+    // The row alone, out of the callback it is written in: `{(a) => ( … )}`.
+    const inFor = (to) => rewrite("<For each={sidebarRows()}>", "</For>", (was) => to(/^\{\(a\) => \(([\s\S]*)\)\}$/.exec(was)[1].trim()));
+
+    for (const same of [inShow((row) => row), inShow((row) => `{/* said */}{() => (${row})}`), inFor((row) => `{(a) => ${row}}`)]) complete(same);
+
+    for (const [how, text] of Object.entries({
+      "&&": inShow((row) => `{cond() && ${row}}`),
+      "||": inShow((row) => `{cond() || ${row}}`),
+      "??": inShow((row) => `{other() ?? ${row}}`),
+      "? :": inShow((row) => `{cond() ? ${row} : null}`),
+      "&& in brackets": inShow((row) => `{(cond() && (${row}))}`),
+      "&& in a Show's callback": inShow((row) => `{() => cond() && ${row}}`),
+      "&& round a wrapper": inShow((row) => `{cond() && <>${row}</>}`),
+      "&& in a wrapper": inShow((row) => `<>{cond() && ${row}}</>`),
+      "a Switch": inShow((row) => `<Switch><Match when={cond()}>${row}</Match></Switch>`),
+      "&& in a For": inFor((row) => `{(a) => a.value && ${row}}`),
+      "? : in a For": inFor((row) => `{(a) => (a.value ? ${row} : null)}`),
+      "an early return in a For": inFor((row) => `{(a) => { if (!a.value) return null; return ${row}; }}`),
+    })) assert.throws(() => complete(text), /one guard, the one that is counted/, how);
   });
 });
 
