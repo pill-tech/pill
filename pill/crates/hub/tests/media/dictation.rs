@@ -4123,6 +4123,44 @@ async fn a_recording_given_up_on_part_way_reaps_the_worker_and_never_leaks_its_w
     assert!(pool.view().is_none(), "reaped");
 }
 
+/// What the worker says it reads again is given its own time from then, so a
+/// slow machine's second and third readings are not taken for a hang; one
+/// that hangs is still caught, over the first reading or after it, and never
+/// past the time left.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_worker_reads_again_is_given_its_own_time() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("dictation-resident-again");
+    let model = parakeet_model_dir(&scratch.dir.join("model"));
+    // Each reading takes as many seconds as the worker's file says; 800
+    // samples are given 3 s here (4 times their own 0.05 s is less).
+    let worker = |name: &str, first: &str, again: &str| {
+        let path = scratch.dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\nread -r init\necho '{{\"ok\":true}}'\nread -r head\ncase \"$head\" in *'\"again\":true'*) ;; *) exit 3;; esac\nhead -c 3200 > /dev/null\nsleep {first}\necho '{{\"ok\":true,\"id\":1,\"again\":800}}'\nsleep {again}\necho '{{\"ok\":true,\"id\":1,\"text\":\"One two.\",\"dropped\":1}}'\nread -r end\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    for (name, first, again, left, said, its_fault) in [
+        ("slow", "2", "2", 60, Ok("One two."), false),
+        ("hangs-at-once", "30", "0", 60, Err("took over 3 s"), true),
+        ("hangs-again", "0", "30", 60, Err("took over 3 s"), true),
+        ("out-of-time", "0.5", "30", 2, Err("took over"), false),
+    ] {
+        let pool = ResidentPool::new(scratch.dir.join("hub"), None).with_run_least(Duration::from_secs(3));
+        let spec = parakeet_spec(worker(name, first, again), std::path::Path::new("lib"), &model);
+        let deadline = std::time::Instant::now() + Duration::from_secs(left);
+        let got = pool.transcribe(&spec, Input::Samples { rate: 16_000, samples: &[0.0; 800] }, deadline).await;
+        match (&got, said) {
+            (Ok((text, _)), Ok(said)) => assert_eq!(text, said, "{name}"),
+            (Err(why), Err(said)) => assert!(why.contains(said), "{name}: {why}"),
+            _ => panic!("{name}: {got:?}"),
+        }
+        assert_eq!(pool.failed_recently(&spec.key), its_fault, "{name}");
+        assert_eq!(pool.view().is_some(), got.is_ok(), "{name}: one given up on is reaped");
+    }
+}
+
 /// Parakeet's worker holds what its longest recording took until it ends:
 /// after one over a minute it is kept for the next segment, then reaped soon,
 /// not in five minutes. A mic press meanwhile loads a fresh one, kept as

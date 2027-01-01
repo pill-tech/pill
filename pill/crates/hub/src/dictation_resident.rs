@@ -83,10 +83,18 @@ pub const RESIDENT_RUN_PER_SECOND: u32 = 4;
 /// How long a resident runner is given over a recording of `seconds`, with
 /// `left` of the local model's own time left: [`RESIDENT_RUN_LEAST`] or
 /// [`RESIDENT_RUN_PER_SECOND`] times its length, whichever is longer, but
-/// never more than is left.
+/// never more than is left. What Parakeet's worker says it reads again is
+/// given as long once more, from then: with one time for all of it, 15 s read
+/// three times (33 s in all) took up to 27 of its 60 s on a busy machine, and
+/// one a little over twice as slow would be taken to hang.
 pub fn run_within(seconds: f64, left: Duration) -> Duration {
+    run_within_of(RESIDENT_RUN_LEAST, seconds, left)
+}
+
+/// [`run_within`], with `least` for [`RESIDENT_RUN_LEAST`].
+fn run_within_of(least: Duration, seconds: f64, left: Duration) -> Duration {
     let scaled = Duration::from_secs_f64((seconds.max(0.0) * f64::from(RESIDENT_RUN_PER_SECOND)).min(86_400.0));
-    scaled.max(RESIDENT_RUN_LEAST).min(left)
+    scaled.max(least).min(left)
 }
 
 /// How long a model whose resident runner failed is run once a recording
@@ -231,11 +239,19 @@ impl Worker {
         }
     }
 
-    async fn transcribe(&mut self, input: &Input<'_>) -> Result<String, String> {
+    async fn transcribe(&mut self, input: &Input<'_>) -> Result<Progress, String> {
         match (self, input) {
             (Worker::Parakeet(worker), Input::Samples { rate, samples }) => worker.transcribe(*rate, samples).await,
-            (Worker::Whisper(server), Input::Wav { wav, language, prompt }) => server.transcribe(wav, language, prompt).await,
+            (Worker::Whisper(server), Input::Wav { wav, language, prompt }) => server.transcribe(wav, language, prompt).await.map(Progress::Said),
             _ => Err("a recording of the other kind".into()),
+        }
+    }
+
+    /// What comes after [`Progress::Again`].
+    async fn go_on(&mut self, input: &Input<'_>) -> Result<Progress, String> {
+        match (self, input) {
+            (Worker::Parakeet(worker), Input::Samples { rate, .. }) => worker.progress(*rate).await,
+            _ => Err("a recording read once".into()),
         }
     }
 
@@ -252,6 +268,15 @@ impl Worker {
             Worker::Whisper(server) => Some(&server.place.sock),
         }
     }
+}
+
+/// What a resident runner says of a recording it was given.
+enum Progress {
+    /// Its words.
+    Said(String),
+    /// It is about to read this many seconds of it again, for its words to
+    /// come after.
+    Again(f64),
 }
 
 /// Parakeet's worker, its pipes.
@@ -317,12 +342,12 @@ impl ParakeetWorker {
     }
 
     /// One recording: its header, its samples streamed down the pipe a
-    /// chunk at a time (never a second copy of them all), then the answer
-    /// carrying its own id. An answer for any other id is a broken stream.
-    async fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+    /// chunk at a time (never a second copy of them all), then what it says
+    /// of it ([`ParakeetWorker::progress`]).
+    async fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Progress, String> {
         let id = self.next_id;
         self.next_id += 1;
-        let head = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{}}}\n", samples.len());
+        let head = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{},\"again\":true}}\n", samples.len());
         self.send(head.as_bytes()).await?;
         let mut chunk = Vec::with_capacity(SAMPLES_CHUNK);
         for part in samples.chunks(SAMPLES_CHUNK / 4) {
@@ -334,12 +359,32 @@ impl ParakeetWorker {
             sent.map_err(|err| format!("the dictation worker stopped listening ({err}): {}", last_said(&self.said)))?;
         }
         self.send(&[]).await?;
-        let said = self.answer().await?;
+        self.progress(rate).await
+    }
+
+    /// What it says next of the recording it was given last, which came at
+    /// `rate`: its words, or that it reads some of it again. A line carrying
+    /// any other id is a broken stream.
+    async fn progress(&mut self, rate: u32) -> Result<Progress, String> {
+        let (id, said) = (self.next_id - 1, self.answer().await?);
         if said["id"].as_u64() != Some(id) {
             return Err(format!("the dictation worker answered recording {} when {id} was asked: its stream is out of step", said["id"]));
         }
-        Ok(said["text"].as_str().unwrap_or_default().trim().to_owned())
+        if let Some(samples) = said["again"].as_u64() {
+            return Ok(Progress::Again(samples as f64 / f64::from(rate.max(1))));
+        }
+        if let Some(dropped) = said["dropped"].as_u64().filter(|n| *n > 0) {
+            eprintln!("pill-hub: dictation: {}", halves_dropped(dropped));
+        }
+        Ok(Progress::Said(said["text"].as_str().unwrap_or_default().trim().to_owned()))
     }
+}
+
+/// What the hub's log says where `dropped` halves of a recording that has the
+/// words of its halves had some the model was not sure of
+/// ([`crate::dictation_worker::joined`]): how many, never the words.
+pub(crate) fn halves_dropped(dropped: u64) -> String {
+    format!("a recording was read again in two halves, {dropped} of them left out: the model was not sure of its words")
 }
 
 /// Held while a socket's folder is made and claimed, and while one is let
@@ -685,6 +730,8 @@ struct Inner {
     idle_ttl: Duration,
     long_ttl: Duration,
     start_within: Duration,
+    /// [`RESIDENT_RUN_LEAST`], or a test's own.
+    run_least: Duration,
     slot: Mutex<Slot>,
     generations: AtomicU64,
     /// Models whose resident runner failed, and when.
@@ -729,11 +776,21 @@ impl ResidentPool {
                 idle_ttl,
                 long_ttl,
                 start_within,
+                run_least: RESIDENT_RUN_LEAST,
                 slot: Mutex::new(Slot { generation: 0, key: None, phase: Phase::Empty }),
                 generations: AtomicU64::new(1),
                 failed: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// Giving each run `least` in place of [`RESIDENT_RUN_LEAST`]: for a pool
+    /// just made.
+    pub fn with_run_least(mut self, least: Duration) -> ResidentPool {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.run_least = least;
+        }
+        self
     }
 
     /// The program Parakeet's worker is run as, if Parakeet is kept loaded.
@@ -867,7 +924,8 @@ impl ResidentPool {
     /// One recording written down by `spec`'s resident runner, loaded
     /// first if it is not (or waited for, if it is loading), all by
     /// `deadline`: the words, and whether it was loaded already. The run
-    /// itself is given [`run_within`] its length. A failure reaps it, and it
+    /// itself is given [`run_within`] its length, and what of it is read again
+    /// as long for its own, from then. A failure reaps it, and it
     /// is not tried again for this model for a while, unless all it lacked
     /// was the time left. A recording given up on by its caller part way
     /// (its future dropped: the client gone, the local model's own time up)
@@ -885,15 +943,26 @@ impl ResidentPool {
         let held = worker.lock().await;
         // Armed until the exchange ends: dropped part way, it reaps.
         let mut guard = Exchange { held: Some(held), pool: self, generation };
-        let left = deadline.saturating_duration_since(Instant::now());
-        let within = run_within(input.seconds(), left);
+        let time = |seconds: f64| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            (run_within_of(self.inner.run_least, seconds, left), left)
+        };
         let said = {
             let Some(running) = guard.held.as_mut().and_then(|held| held.as_mut()) else { return Err("reaped before it was used".into()) };
-            match tokio::time::timeout(within, running.transcribe(&input)).await {
-                Ok(said) => said.map_err(|why| (why, true)),
-                // Given all the time left, it was slow rather than hung: not
-                // counted against the model.
-                Err(_) => Err((format!("the resident runner took over {} s", within.as_secs()), within < left)),
+            let (mut within, mut left) = time(input.seconds());
+            let mut progress = tokio::time::timeout(within, running.transcribe(&input)).await;
+            loop {
+                match progress {
+                    Ok(Ok(Progress::Said(text))) => break Ok(text),
+                    Ok(Ok(Progress::Again(seconds))) => {
+                        (within, left) = time(seconds);
+                        progress = tokio::time::timeout(within, running.go_on(&input)).await;
+                    }
+                    Ok(Err(why)) => break Err((why, true)),
+                    // Given all the time left, it was slow rather than hung:
+                    // not counted against the model.
+                    Err(_) => break Err((format!("the resident runner took over {} s", within.as_secs()), within < left)),
+                }
             }
         };
         let mut held = guard.held.take().expect("held until here");
