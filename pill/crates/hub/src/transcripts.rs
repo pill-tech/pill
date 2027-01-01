@@ -16015,7 +16015,7 @@ mod tests {
                     hand(&store, &node, vec![text(&thread, 4, 1, false, "going on")]).await;
                     store.flush().await;
                     assert!(ended_by_hub(&store.view(&thread).unwrap()) && !open_on_disk(&dir, &thread), "{what}");
-                    drop(store);
+                    store.close();
                     store = self::store(&dir, &node).0;
                     assert!(ended_by_hub(&store.view(&thread).unwrap()), "{what}: across a restart");
                     // The next turn is another.
@@ -16023,7 +16023,7 @@ mod tests {
                     store.flush().await;
                     assert!(store.view(&thread).unwrap().turn_open && open_on_disk(&dir, &thread), "{what}");
                 }
-                drop(store);
+                store.close();
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
@@ -16063,14 +16063,14 @@ mod tests {
             store.flush().await;
             for kept in ["in memory", "on disk"] {
                 if kept == "on disk" {
-                    drop(store);
+                    store.close();
                     store = self::store(&dir, &node).0;
                 }
                 let view = store.view(&thread).unwrap();
                 assert_eq!((view.turn_open, view.started_seq, view.ended_seq), (false, 3, 2), "{what}, {kept}");
                 assert_eq!((view.outcome, view.error.as_deref()), (Some(TurnOutcome::Interrupted), Some("it was stopped")), "{what}, {kept}");
             }
-            drop(store);
+            store.close();
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
