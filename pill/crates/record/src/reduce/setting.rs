@@ -7390,10 +7390,12 @@ fn answered_one(ctx: &mut Ctx, ask: &mut Ask, at: usize, bundle: bool) -> R<()> 
         }
     }
     // A role's change that stays on the source one before it in this ask put
-    // the role on names it from here: made, recorded and told with it.
+    // the role on names it from here, and one that would not stay on a source
+    // none puts it on says nothing of it: made, recorded and told so.
     if let Command::RoleUpdate(a) = &mut command {
-        if let Some(source) = source_before(ask, at, &a.role).filter(|_| carries_source(a)) {
-            a.source = Some(source);
+        let source = source_as_made(ask, at, a);
+        if a.source != source {
+            a.source = source;
             if let PartSpec::Change { of: Some(ChangeOf::Setting { command: kept }), .. } = &mut ask.parts[at].spec {
                 **kept = command.clone();
             }
@@ -8599,7 +8601,8 @@ fn empties_source(a: &RoleUpdate) -> bool {
 /// and as it is made ([`source_before`]), and never written in this one
 /// until then, so a no to the one before, or the member's edit of it,
 /// leaves nothing of it here. One named empty is the member's own edit
-/// saying it runs on none (`ask::setting_edited`).
+/// saying it does not stay on that one (`ask::setting_edited`), and no more
+/// than that ([`source_as_made`]).
 fn carries_source(a: &RoleUpdate) -> bool {
     (a.model.is_some() || a.harness.is_some()) && a.source.is_none() && !empties_source(a)
 }
@@ -8637,8 +8640,21 @@ fn source_before(ask: &Ask, at: usize, role: &RoleId) -> Option<String> {
     source_asked_before(ask.parts.iter().take(at).filter(|part| may_be_made(ask, part)).map(|part| &part.spec), role)
 }
 
-/// The same for the member's edit of part `at`, which also settles what it
-/// says should he take back a no to one before it.
+/// The source part `at`, the role's change `a`, is made with after the
+/// changes to the role before it that are made, or still may be: the one
+/// they put it on where it stays on that ([`carries_source`]). One named
+/// empty only leaves theirs behind: where they put the role on none, it
+/// says nothing of a source, and the role keeps its own as with any change.
+fn source_as_made(ask: &Ask, at: usize, a: &RoleUpdate) -> Option<String> {
+    let before = source_before(ask, at, &a.role);
+    if carries_source(a) {
+        return before;
+    }
+    a.source.clone().filter(|source| !ask.together || before.is_some() || !source.trim().is_empty())
+}
+
+/// [`source_before`] for the member's edit of part `at`, which also settles
+/// what it says should he take back a no to one before it.
 pub(crate) fn source_before_edit(ask: &Ask, at: usize, role: &RoleId) -> Option<String> {
     if !ask.together {
         return None;
@@ -8661,8 +8677,7 @@ pub(crate) fn role_so_far(ctx: &Ctx, ask: &Ask, at: usize, role: &RoleId) -> R<O
             continue;
         }
         let Some(row) = so_far.clone().map_or_else(|| ctx.get::<Role>(role.as_str()), |row| Ok(Some(row)))? else { return Ok(None) };
-        let source = if carries_source(a) { source_before(ask, index, role) } else { a.source.clone() };
-        match super::setup::role_updated(ctx, row, &RoleUpdate { source, ..a.clone() }) {
+        match super::setup::role_updated(ctx, row, &RoleUpdate { source: source_as_made(ask, index, a), ..a.clone() }) {
             Ok(will) => so_far = Some(will),
             Err(Stop::No(_)) => {}
             Err(other) => return Err(other),
@@ -8728,11 +8743,15 @@ fn role_change_refused<T>(ctx: &Ctx, a: &RoleUpdate, was: &Role, before: &RoleBe
 /// shown again as that one now leaves the role: answered, taken back or
 /// edited, it may no longer put it on the model or source their cards say.
 /// What they change is as it was asked, and one that no longer holds keeps
-/// its card: its yes says why.
+/// its card: its yes says why. One already made keeps its card too: it says
+/// what was made.
 pub(crate) fn later_reshown(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
     let Some(Command::RoleUpdate(a)) = ask.parts.get(at).filter(|_| ask.together).and_then(|part| change(&part.spec)) else { return Ok(()) };
     let role = a.role.clone();
     for later in at + 1..ask.parts.len() {
+        if ask.parts[later].answer.as_ref().is_some_and(|given| given.used.is_some()) {
+            continue;
+        }
         let command = match change(&ask.parts[later].spec) {
             Some(Command::RoleUpdate(a)) if a.role == role => Command::RoleUpdate(a.clone()),
             _ => continue,
@@ -9024,13 +9043,21 @@ fn reshown_in(ctx: &mut Ctx, ask: &Ask, at: usize, command: &Command, settled: b
     };
     let placed = header_why(&part.blocks).is_some() && spans_places(ctx, ask)?;
     // A role's change after others to it in the same ask is shown from what
-    // they leave.
-    let before = match command {
-        Command::RoleUpdate(a) => role_so_far(ctx, ask, at, &a.role)?.map(|role| RoleBefore { role, source: source_before(ask, at, &a.role), number: None }),
+    // they leave, and one named no source only to leave theirs behind is
+    // shown as it is made. One that stays on theirs is not written so
+    // ([`role_changed_after`]).
+    let mut shown_as = command.clone();
+    let before = match &mut shown_as {
+        Command::RoleUpdate(a) => {
+            if a.source.is_some() {
+                a.source = source_as_made(ask, at, a);
+            }
+            role_so_far(ctx, ask, at, &a.role)?.map(|role| RoleBefore { role, source: source_before(ask, at, &a.role), number: None })
+        }
         _ => None,
     };
     let by = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: asker });
-    let shown = reshown_as(ctx, &row, command, placed, before.as_ref(), settled);
+    let shown = reshown_as(ctx, &row, &shown_as, placed, before.as_ref(), settled);
     ctx.actor = by;
     let (title, part) = shown?;
     let PartSpec::Change { before, after, .. } = part.spec else {

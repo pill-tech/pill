@@ -1590,6 +1590,63 @@ fn a_later_change_edited_again_has_the_source_before_it_again() {
     }
 }
 
+/// A source a declined change named is nothing to the next: his pick there
+/// of the model the role runs leaves the role's own source alone, edited
+/// before the no or after it. The no taken back, his pick leaves the source
+/// of the change before it behind again, and the role ends on none.
+#[test]
+fn a_pick_after_a_declined_change_keeps_the_roles_own_source() {
+    let started = || {
+        let Setup { mut w, launch, reviewer } = setup_sources();
+        api_provider(&mut w, "Qwen", &["qwen-4"]);
+        w.ok(w.member(), command("harness.set_sources", json!({ "harness": "opencode", "account": false, "pill_router": false, "providers": ["Router", "Moon", "Qwen"] })));
+        w.ok(w.member(), role_update(json!({ "role": reviewer, "model": "qwen-4", "source": "api:Qwen" })));
+        let hive = w.hive(&launch);
+        let parts = [bundled(&reviewer, json!({ "model": "kimi-k3", "source": "api:Moon" })), bundled(&reviewer, json!({ "at_once": 2 }))];
+        let ask = raised(&w.ok(World::agent(&hive), bundle(&parts, true)));
+        (w, reviewer, ask)
+    };
+    for no_first in [true, false] {
+        for taken_back in [false, true] {
+            let case = format!("no first: {no_first}, taken back: {taken_back}");
+            let (mut w, reviewer, ask) = started();
+            assert_eq!(runs_on(&w, &reviewer), on("qwen-4", "opencode", Some("api:Qwen")), "{case}");
+            if no_first {
+                w.ok(w.member(), answer_part(&ask, 0, AnswerValue::No));
+                pick_in_part(&mut w, &ask, 1, "qwen-4", "opencode");
+            } else {
+                pick_in_part(&mut w, &ask, 1, "qwen-4", "opencode");
+                w.ok(w.member(), answer_part(&ask, 0, AnswerValue::No));
+            }
+            assert_eq!(source_row(&w.ask(&ask.id), 1), None, "its card leaves the source alone, {case}: {:?}", w.ask(&ask.id).parts[1].blocks);
+            if taken_back {
+                w.ok(w.member(), command("ask.take_back", json!({ "ask": ask.id, "part": ask.parts[0].id })));
+                assert!(source_row(&w.ask(&ask.id), 1).is_some(), "its card takes the source off, {case}: {:?}", w.ask(&ask.id).parts[1].blocks);
+                w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+            }
+            w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+            assert_eq!(runs_on(&w, &reviewer), on("qwen-4", "opencode", (!taken_back).then_some("api:Qwen")), "{case}");
+            assert_eq!(role_row(&w, &reviewer).at_once, Some(2), "{case}");
+        }
+    }
+}
+
+/// A change already made keeps the card it was made from when the no to one
+/// before it is taken back.
+#[test]
+fn a_change_made_keeps_its_card_when_a_no_before_it_is_taken_back() {
+    let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &[json!({ "source": "api:Moon" }), json!({ "model": "kimi-k3" })]);
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::No));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    let made = w.ask(&ask.id);
+    assert!(made.parts[1].answer.as_ref().is_some_and(|given| given.used.is_some()), "{:?}", made.parts[1].answer);
+    w.ok(w.member(), command("ask.take_back", json!({ "ask": ask.id, "part": ask.parts[0].id })));
+    let after = w.ask(&ask.id);
+    assert!(after.parts[0].answer.is_none());
+    assert_eq!((&after.parts[1].spec, &after.parts[1].blocks), (&made.parts[1].spec, &made.parts[1].blocks));
+    assert_eq!(runs_on(&w, &reviewer), on("kimi-k3", "opencode", None));
+}
+
 /// The member picks a role's model in his edit with no effort and no speed:
 /// it runs at its model's own and at `standard`, never at what the role had,
 /// whether the model he picks is a new one, the one asked for or the role's

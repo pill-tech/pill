@@ -2771,7 +2771,10 @@ fn setting_edited(ctx: &Ctx, ask: &Ask, at: usize, command: Command, after: Opti
                     // either. That one is left to be worked out from the
                     // change before (`setting::carries_source`), or named
                     // empty where it does not serve his pick, so a later
-                    // edit to one it serves has it again.
+                    // edit to one it serves has it again. Named empty, it
+                    // leaves that one behind and nothing else: with that
+                    // change said no to, the role keeps its own source
+                    // (`setting::source_as_made`).
                     a.source = match (named, super::setting::source_before_edit(ask, at, &a.role)) {
                         (None, Some(before)) if !a.clear.contains(&RoleField::Source) && serves(&before)?.is_none() => Some(String::new()),
                         (named, _) => named,
