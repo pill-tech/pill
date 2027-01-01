@@ -3284,11 +3284,15 @@ pub struct MadeWorktree {
 /// is that of the git folder the thread's worktree was made from: the
 /// working folder is in the worktree the node made (`made`), and the git
 /// folder is the one every record of that worktree agrees on, the node's
-/// own among them ([`crate::git::vouched_common`]). Neither a `.git` nor a
-/// `.git-common` pin is taken at its word: both are in the thread's own
-/// folder, where what runs there may write them. No worktree noted: no.
+/// own among them ([`crate::git::vouched_common`]). Any other folder in
+/// that git folder (its `hooks`, say) is not vouched for. Neither a `.git`
+/// nor a `.git-common` pin is taken at its word: both are in the thread's
+/// own folder, where what runs there may write them. No worktree noted: no.
 fn common_dir_vouched(info: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> bool {
     let (Some(common), Some(made)) = (info.parent(), made) else { return false };
+    if info.file_name() != Some(OsStr::new("info")) {
+        return false;
+    }
     let real = |path: &Path| std::fs::canonicalize(path).ok();
     real(&made.tree).is_some_and(|tree| owned.folder_real.starts_with(tree)) && real(common).is_some_and(|common| crate::git::vouched_common(&made.tree, &made.repo_root) == Some(common))
 }
@@ -12139,6 +12143,10 @@ NOTES = "1"
         let vouched = |common: &Path, folder: &Path, made: Option<&MadeWorktree>| common_dir_vouched(&common.join("info"), &open_owned(&paths, folder, &["thr_p"]).unwrap(), made);
         assert!(vouched(&common, &real, Some(&made)));
         assert!(!vouched(&common, &real, None), "not noted, whatever the pin and git say");
+        let owned = open_owned(&paths, &real, &["thr_p"]).unwrap();
+        for other in [common.join("hooks"), common.clone(), common.join("info/..")] {
+            assert!(!common_dir_vouched(&other, &owned, Some(&made)), "{}: not its `info`", other.display());
+        }
         assert!(!vouched(&common, &thread_folder(&paths, "thr_p"), Some(&made)), "a working folder outside the worktree");
         assert!(!vouched(&common, &real, Some(&made_of(&victim, &real))), "noted as made from another");
 

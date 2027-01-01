@@ -696,10 +696,10 @@ impl Shared {
             let Some(at) = thread.take() else {
                 return;
             };
-            if let Ok(Some(noted)) = self.store.worktree(&at) {
+            if let Some(made) = self.made_worktree(&at) {
                 let own = self.config.data.join("threads").join(at.as_str());
                 if crate::drive::tree_subpath(&own, &row.folder).is_some()
-                    && let Some(common) = crate::git::vouched_common(&own.join("tree"), std::path::Path::new(&noted.repo_root))
+                    && let Some(common) = crate::git::vouched_common(&made.tree, &made.repo_root)
                     && let Some(common) = common.to_str()
                 {
                     extras.env.insert(zeron_harness::codex::VOUCHED_GIT_DIR_ENV.to_owned(), common.to_owned());
@@ -4093,6 +4093,54 @@ mod tests {
         extras.env.insert(VOUCHED_GIT_DIR_ENV.to_owned(), "/set/by/settings".to_owned());
         shared.vouch_for_worktree("codex", None, &mut extras);
         assert!(extras.env.is_empty());
+        drop(shared);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run in a worktree the node made takes the skills the node linked
+    /// there before out of the `info/exclude` of the repository it was made
+    /// from too: the run is told of its worktree by the node's own store
+    /// ([`Shared::made_worktree`]), without which that file is never written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_takes_the_nodes_old_skills_out_of_the_exclude_file_its_worktree_was_made_from() {
+        use pill_proto::wire::{HarnessSettings, HarnessTools};
+        let (dir, shared, row) = shared_with_agy_thread("run-exclude", "chat-agy");
+        let thread: ThreadId = IdGen::new().id(2);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "a"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        }
+        let tree = dir.join("threads").join(thread.as_str()).join("tree");
+        crate::git::worktree_for(&repo, &tree, "pill/exclude").await.unwrap().unwrap();
+        let noted = crate::store::ThreadWorktree { source: repo.to_string_lossy().into_owned(), repo_root: repo.to_string_lossy().into_owned(), branch: None };
+        let claude = crate::store::ThreadRow { thread, chat: "chat-exclude".into(), harness: "claude-code".into(), folder: tree.to_string_lossy().into_owned(), ..row };
+        shared.store.add_thread(&claude).unwrap();
+        shared.store.set_worktree(&claude.thread, &noted).unwrap();
+
+        // As an older node left it: the skill linked in the worktree, and
+        // named in the repository's exclude file.
+        let skill = dir.join("src/review-kit");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Review kit\n").unwrap();
+        let project: pill_proto::ProjectId = "prj_01M9ECNYV31QHP2887N7N1083P".parse().unwrap();
+        let table = HarnessSettings { harness: "claude-code".into(), tools: Some(HarnessTools { project_skills: Some(".claude/skills".into()), ..HarnessTools::default() }), ..HarnessSettings::default() };
+        let settings = Settings {
+            skills: vec![pill_proto::NodeSkill { name: "review-kit".into(), from: skill.to_string_lossy().into_owned(), on: true, projects: vec![project.clone()] }],
+            harnesses: vec![table.clone()],
+            ..Settings::default()
+        };
+        let made = crate::harness_tools::MadeWorktree { tree: tree.clone(), repo_root: repo.clone() };
+        let linked = crate::harness_tools::put_project_skills(&settings, &table, &tree, &[claude.thread.as_str()], Some(&project), &shared.config.paths(), Some(&made)).unwrap();
+        let excluded = || std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap().contains("/.claude/skills/review-kit");
+        assert!(linked == 1 && excluded(), "linked and named before");
+
+        shared.set_settings(settings);
+        shared.set_hub_skills(true);
+        shared.before_run("claude-code", Some("chat-exclude")).unwrap();
+        assert!(tree.join(".claude/skills/review-kit").symlink_metadata().is_err(), "the link is taken away");
+        assert!(!excluded(), "and its name, from the repository the worktree was made from");
         drop(shared);
         let _ = std::fs::remove_dir_all(dir);
     }

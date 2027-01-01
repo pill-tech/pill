@@ -416,12 +416,16 @@ async fn unborn_head(git: &Path, top: &Path) -> Result<bool, String> {
 
 /// The git folder the worktree at `at` was made from (`common`, as git
 /// named it for the member's folder, never as the worktree's own `.git`
-/// says), pinned beside it, outside it ([`worktree_common_pin`]): the only
-/// folder outside the thread's own the node ever writes in for it (an
-/// `info/exclude`), whatever its `.git` says later. Written beside its
-/// place under a name of its own (`O_EXCL`, never through a link) and
-/// moved onto it whole: a link left at the pin's name is replaced, never
-/// followed, and no reader sees half a pin.
+/// says), pinned beside it, outside it ([`worktree_common_pin`]). The pin
+/// is in the thread's own folder, where what runs there may write it, so it
+/// grants nothing by itself: the node writes outside that folder (an
+/// `info/exclude`) only in the git folder of the repository its own store
+/// says the worktree was made from (`thread_worktrees`,
+/// [`crate::store::Store::worktree`]), and a pin that is there only has to
+/// agree with that ([`vouched_common`]). Written beside its place under a
+/// name of its own (`O_EXCL`, never through a link) and moved onto it
+/// whole: a link left at the pin's name is replaced, never followed, and no
+/// reader sees half a pin.
 fn pin_common(at: &Path, common: &Path) {
     let pin = worktree_common_pin(at);
     if let Err(err) = write_pin(&pin, format!("{}\n", common.display()).as_bytes()) {
