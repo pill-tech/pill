@@ -81,7 +81,7 @@ function soon(wait, what, own) {
 async function put(page, own, { mode = "dark", named = mode, kit = KIT, font = FACE, width = 354, down = 0 } = {}) {
   await page.goto(`${origin}/`);
   await wear(page, mode, named);
-  await page.evaluate(
+  const up = page.evaluate(
     ([width, down]) =>
       new Promise((ready) => {
         const box = document.createElement("div");
@@ -96,6 +96,7 @@ async function put(page, own, { mode = "dark", named = mode, kit = KIT, font = F
       }),
     [width, down],
   );
+  await soon(up, "the frame never said it was ready", own);
   const frame = await (await page.$(".iac-frame iframe")).contentFrame();
   await frame.waitForURL("**/sandbox/frame.html#*");
   // Firefox may load a frame before it gives it its size: a page written then is 0 wide as its scripts run, and has
@@ -303,8 +304,8 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
   const errors = [];
   // The device's own mode. Playwright's `colorScheme` is forced on every frame in Chromium, over the scheme a frame has
   // from its element, which no device does: there the browser is started in that mode instead, and nothing is forced.
-  // Nor are its letters fitted to whole pixels by the machine's font settings, as Chromium's are on Linux: the same typeface
-  // is then wider at 11px than it is in the other two browsers.
+  // Nor are its letters fitted to whole pixels, as headless Chromium fits them on Linux by its own default (full hinting),
+  // whatever the machine's font settings say: the same typeface is then wider at 11px than it is in the other two browsers.
   const started = async (device) => {
     const own = name === "chromium";
     const browser = await type.launch(own ? { args: ["--font-render-hinting=none", `--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
@@ -428,22 +429,26 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
     got = await own();
     check(got.button === "rgb(200, 0, 0)", `and its button keeps its colour under a mouse (${got.button})`);
 
-    for (const [what, html] of Object.entries(PAIRS)) {
-      frame = await put(page, html, { width: 390 });
-      const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
-      const [x, y] = at.figures;
-      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
-      if (what === "columns") await shot("two-figures");
+    for (const [as, font] of FONTS) {
+      for (const [what, html] of Object.entries(PAIRS)) {
+        frame = await put(page, html, { width: 390, font });
+        const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
+        const [x, y] = at.figures;
+        check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px${as}: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
+        if (what === "columns" && font === FACE) await shot("two-figures");
+      }
     }
     for (const [what, [size, html]] of Object.entries(KEPT)) {
       frame = await put(page, html, { width: 390 });
       const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
       check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
     }
+    const tiled = [];
     for (const [as, font, over] of FONTS) {
       frame = await put(page, wrapped(tile(A).repeat(3)).replace("overflow-x", "overflow"), { width: 390, font });
       const three = await frame.evaluate(() => { const s = document.querySelector("body > div"); return [s.scrollWidth - s.clientWidth, ...[...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize))]; });
       check(three[0] === 0 && three.slice(1).every((s) => s > (font === WIDE ? 11 : 15) && s < 46), `three large tiles in a row, in a box that scrolls either way${as}: fitted, and nothing left to scroll (${three})`);
+      tiled.push(three.slice(1));
       for (const [what, html] of Object.entries(NARROW)) {
         frame = await put(page, html, { width: 390, font });
         const at = await frame.evaluate(() => {
@@ -454,6 +459,9 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
         check(at.laps.length > 1 && at.laps.every((l) => l <= (most ?? 0.5)) && new Set(at.sizes).size === 1 && (!most || at.sizes[0] === 11), `${what}${as}: ${most ? `at their least, none over another by more than ${most}px` : "none drawn over another"} (${at.laps}), at ${at.sizes}px`);
       }
     }
+    // Else all that is checked in the wide font is checked in the app's own twice.
+    const [usual, wide] = tiled;
+    check(wide.length === 3 && wide.every((s, i) => s < usual[i]), `the wide font is drawn wider than the app's typeface: the three tiles are smaller in it (${wide}; ${usual})`);
     for (const [what, html] of Object.entries(STAYS)) {
       frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
       const at = () => frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft, s.scrollTop, document.getElementById("r").getBoundingClientRect().top].map(Math.round); });
