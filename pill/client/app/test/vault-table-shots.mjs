@@ -312,13 +312,12 @@ for (const finger of [false, true]) {
       // A card's grants, each with its limit: the Assistant's, then the projects'.
       await take("access", async () => (await vault(), await vault("SOFTWARE_CARD"), await app.until("document.querySelectorAll('[data-vault=access] .vt-cap-in').length >= 2", 10_000), await app.run(`(document.querySelector('[data-vault=access]').scrollIntoView({ block: "center" }), true)`), await sleep(400)));
       await take("login", async () => (await vault(), await vault(item), await sleep(400)));
-      // Kept to no sites: what its field says depends on whether the hub lets it go anywhere.
       await take("fill-on", async () => {
         await vault();
         await vault("SUPPLIER_PORTAL");
         await sleep(400);
         const said = await app.run(`(() => { const e = document.querySelector("#vt-ad-in"); e.closest(".vt-tf").scrollIntoView({ block: "center" }); return e.placeholder; })()`);
-        if (said !== (ANYWHERE ? "Anywhere" : "Any of its websites")) throw new Error("Fill only on says " + J(said));
+        if (said !== "Any of its websites") throw new Error("Fill only on says " + J(said));
       });
       // What it does, behind its info mark: pressed, the tip is whole in the window, off the field it is about and a step off all it lies over, and the field is left alone.
       await take("fill-on-help", async () => {
@@ -343,9 +342,9 @@ for (const finger of [false, true]) {
           const lines = new Set([...w.getClientRects()].map((x) => Math.round(x.top))).size;
           return { text: t.textContent.trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 7.5 && r.top >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5, cut: t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1, mark: contrast(m), words: contrast(t), lit: getComputedStyle(m).color === getComputedStyle(document.querySelector(".vt-tf-n[for=vt-ad-in]")).color, own: !!at && m.contains(at), field: document.activeElement?.id === "vt-ad-in", inLabel: !!m.closest("label"), covers: r.left < fr.right && r.right > fr.left && r.top < fr.bottom && r.bottom > fr.top, lines, step: over.length ? Math.round(Math.min(...over) * 1000) / 1000 : 0 };
         })()`);
-        const HELP = ANYWHERE ? "Leave empty for any website, app or job. Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
+        const HELP = ANYWHERE ? "Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
         const right = (how, s) => {
-          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel || s.covers || s.lines !== 2 || s.step < 1.08) throw new Error(`the tip, ${how}: ${J(s)}`);
+          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel || s.covers || s.lines !== (ANYWHERE ? 1 : 2) || s.step < 1.08) throw new Error(`the tip, ${how}: ${J(s)}`);
           console.log(`${TAG}fill-on-help-${of}, ${how}: mark ${s.mark}:1, words ${s.words}:1, ${s.step}:1 off what it lies over, ${s.lines} lines, at ${s.box.join(", ")}`);
         };
         await vault();

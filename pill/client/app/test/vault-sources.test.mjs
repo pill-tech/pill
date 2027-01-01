@@ -105,13 +105,14 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
   for (const send of ["restoreSecretVersion", "setSecretOwner"]) assert.match(author, new RegExp(`${send}\\(\\{ send: vaultSend \\}`), send);
 });
 
-test("a login kept to no sites is said to go anywhere only on a hub that lets it", () => {
+test("a login is said to go anywhere only on a hub that lets it, once its owner turned it on", () => {
   assert.match(code("settings/vaultParts.tsx"), /export const loginAnywhereOn = \(\): boolean => hasFeature\("vault_login_anywhere"\);/);
-  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" domains placeholder=\{loginAnywhereOn\(\) \? "Anywhere" : "Any of its websites"\}/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" domains placeholder=\{loginAnywhereOn\(\) && now\(\)\.anywhere \? "Anywhere" : "Any of its websites"\}/);
+  assert.match(code("settings/VaultAccess.tsx"), /<Show when=\{isLogin\(\) && loginAnywhereOn\(\) && !now\(\)\.allow_domains\.length\}>\s*<SetRow name="Always allow on any website or app"/);
 });
 
 test("Fill only on says what it does behind the info mark, true of the hub it is on, and the mark is beside the label, never in it", () => {
-  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Leave empty for any website, app or job\. Add websites to allow only those\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Add websites to allow only those\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
   const form = code("settings/vaultForm.tsx");
   const field = form.slice(form.indexOf("export function TokenField("), form.indexOf('<div class="vt-tf-f"'));
   assert.match(field, /help\?: string \}\): JSX\.Element/);

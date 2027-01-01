@@ -65,6 +65,7 @@ fn vault_an_agent_made_secrets_first_policy_is_the_hubs_to_give() {
     for bad in [
         VaultPolicy { secret: "acme".into(), ..Default::default() },
         VaultPolicy { channels_may_approve: true, ..first("acme") },
+        VaultPolicy { anywhere: true, ..first("acme") },
         VaultPolicy { clear: true, ..first("acme") },
         first("1p/acme"),
         VaultPolicy { projects: [(ProjectId::parse("prj_01JD0000000000000000000009").unwrap(), blanket())].into(), ..first("acme") },

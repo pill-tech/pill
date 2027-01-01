@@ -387,6 +387,10 @@ pub struct VaultPolicy {
     /// alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_domains: Vec<String>,
+    /// A login's: its grants reach any secure page and app, not its own
+    /// websites alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anywhere: bool,
     /// Let its policy go, whatever the rest says: the secret has none (a
     /// synced login then has its source's default). Without it, a synced
     /// login's `ask_each_time` is kept as its own (VS-1R2).
@@ -404,7 +408,7 @@ pub struct VaultPolicy {
 /// left out).
 impl Default for VaultPolicy {
     fn default() -> VaultPolicy {
-        VaultPolicy { secret: String::new(), assistant: GrantRule::default(), channels_may_approve: false, home: GrantRule::default(), projects: BTreeMap::new(), allow_projects_list: true, allow_domains: Vec::new(), clear: false, settings_token: None }
+        VaultPolicy { secret: String::new(), assistant: GrantRule::default(), channels_may_approve: false, home: GrantRule::default(), projects: BTreeMap::new(), allow_projects_list: true, allow_domains: Vec::new(), anywhere: false, clear: false, settings_token: None }
     }
 }
 
@@ -435,7 +439,7 @@ impl VaultPolicy {
     /// projects told): what a secret with no policy has, so it is kept as
     /// none.
     pub fn is_plain(&self) -> bool {
-        self.assistant.is_plain() && self.home.is_plain() && !self.channels_may_approve && self.allow_projects_list && self.allow_domains.is_empty() && self.projects.values().all(GrantRule::is_plain)
+        self.assistant.is_plain() && self.home.is_plain() && !self.channels_may_approve && self.allow_projects_list && self.allow_domains.is_empty() && !self.anywhere && self.projects.values().all(GrantRule::is_plain)
     }
 
     /// The grant a caller has: the assistant's, a project's, or, in no
@@ -2510,6 +2514,9 @@ mod tests {
         // The default is what a policy left out reads as: projects told of it.
         let read: VaultPolicy = serde_json::from_value(serde_json::json!({ "secret": "X" })).unwrap();
         assert_eq!(read, VaultPolicy { secret: "X".into(), ..Default::default() });
+        // One from before `anywhere` stays on the login's own websites.
+        assert!(!read.anywhere && serde_json::to_value(&read).unwrap().get("anywhere").is_none());
+        assert!(!VaultPolicy { anywhere: true, ..read }.is_plain());
     }
 
     #[test]

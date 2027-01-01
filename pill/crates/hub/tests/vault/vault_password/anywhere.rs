@@ -94,7 +94,7 @@ async fn a_login_goes_to_any_page_on_a_machine_that_can() {
     keep_login(&h, "GH_LOGIN", json!(["https://github.com", "http://plain.example.com"])).await;
     keep_login(&h, "BARE_LOGIN", json!([])).await;
     for name in ["GH_LOGIN", "BARE_LOGIN"] {
-        grant(&h, &project, name, json!({})).await;
+        grant(&h, &project, name, json!({ "anywhere": true })).await;
     }
     let tab = json!({ "target": "T1" });
     let mut older = machine(&h).await;
@@ -119,6 +119,68 @@ async fn a_login_goes_to_any_page_on_a_machine_that_can() {
     assert!(told.unwrap_err().contains("origin_mismatch"));
     node.close().await;
     h.hub.stop().await;
+}
+
+/// A grant from before `anywhere`, and any the owner does not widen, is the
+/// login's own websites alone: another page, an app and a job each need a yes
+/// of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_keeps_a_login_to_its_own_sites_until_its_owner_says_anywhere() {
+    let h = start_hub("va-own-sites").await;
+    let (own, project, thread) = at_work(&h).await;
+    keep_login(&h, "GH_LOGIN", json!(["https://github.com"])).await;
+    keep_login(&h, "BARE_LOGIN", json!([])).await;
+    for name in ["GH_LOGIN", "BARE_LOGIN"] {
+        grant(&h, &project, name, json!({})).await;
+    }
+    let mut node = desktop(&h).await;
+    let (tab, app) = (json!({ "target": "T1" }), json!({ "focused": true }));
+    let on = |extra: &Value, ask: &str| fill("GH_LOGIN", "password", over(extra.clone(), json!({ "ask": ask })));
+
+    let (order, told) = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", tab.clone()), None).await.unwrap();
+    assert_eq!((order.origins.clone(), told.is_ok()), (vec!["https://github.com".to_owned()], true));
+    let (_, told) = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", tab.clone()), Some("origin_mismatch: elsewhere")).await.unwrap();
+    assert!(told.unwrap_err().contains("its own websites alone"));
+    for (login, extra) in [("BARE_LOGIN", &tab), ("GH_LOGIN", &app)] {
+        let refused = sent(&h, &mut node, &thread, fill(login, "password", extra.clone()), None).await.unwrap_err();
+        assert!(refused.contains("its own websites alone") && refused.contains("ask_raise"), "{login}: {refused}");
+    }
+
+    // A yes of its own reaches further. One not given yet leaves the grant.
+    let ask = approved(&h, &thread, "GH_LOGIN", "sign in").await;
+    let (order, _) = sent(&h, &mut node, &thread, on(&tab, &ask), None).await.unwrap();
+    assert!(order.origins.is_empty());
+    let (order, _) = sent(&h, &mut node, &thread, on(&app, &ask), None).await.unwrap();
+    assert!(order.cua.is_some());
+    let other = approved(&h, &thread, "BARE_LOGIN", "sign in").await;
+    let (order, _) = sent(&h, &mut node, &thread, on(&tab, &other), None).await.unwrap();
+    assert_eq!(order.origins, ["https://github.com"]);
+
+    // Widened by the owner, and narrowed again.
+    for (anywhere, origins) in [(true, 0), (false, 1)] {
+        grant(&h, &project, "GH_LOGIN", json!({ "anywhere": anywhere })).await;
+        let (order, _) = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", tab.clone()), None).await.unwrap();
+        assert_eq!(order.origins.len(), origins, "anywhere {anywhere}");
+    }
+    own.close().await;
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// No grant gives a job a login, however wide: it takes a yes of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_is_given_no_login_on_a_grant() {
+    let mut r = Runs::new("va-job-grant").await;
+    let project = r.project.clone();
+    for anywhere in [false, true] {
+        grant(&r.h, &project, "GH_LOGIN", json!({ "anywhere": anywhere })).await;
+        let refused = r.refused(json!({}));
+        assert!(refused.contains("approved ask") && refused.contains("secret_ask") && !refused.contains(LOGIN_PASSWORD), "anywhere {anywhere}: {refused}");
+    }
+    let ask = approved(&r.h, r.thread.as_str(), "GH_LOGIN", "deploy").await;
+    let (_, env) = r.given(json!({ "secret_ask": ask })).await;
+    assert_eq!(env.get("PW").map(String::as_str), Some(LOGIN_PASSWORD));
+    r.done().await;
 }
 
 /// A hub told to leave it out: a login is filled on its
@@ -174,7 +236,7 @@ async fn a_login_is_typed_by_computer_use_where_its_thread_may_drive() {
 
     // Neither a grant nor an ask: refused on that alone.
     assert!(sent(&h, &mut node, &thread, cua(focused.clone()), None).await.unwrap_err().contains("approved ask"));
-    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    grant(&h, &project, "MAC_LOGIN", json!({ "anywhere": true })).await;
     for (args, why) in [
         (json!({}), "say where it goes"),
         (json!({ "via": "browser" }), "name the tab it fills"),
@@ -232,7 +294,7 @@ async fn a_login_is_typed_by_computer_use_where_its_thread_may_drive() {
     assert!(sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), None).await.unwrap_err().contains("used already"));
 
     // Where the thread's own computer use would not be let act, nor is this.
-    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    grant(&h, &project, "MAC_LOGIN", json!({ "anywhere": true })).await;
     h.send("node.cua_configure", json!({ "node": MACHINE, "remote_enabled": false })).await.expect("set");
     let refused = sent(&h, &mut node, &thread, cua(focused.clone()), None).await.unwrap_err();
     assert!(refused.contains("computer use"), "{refused}");
@@ -357,11 +419,12 @@ impl Runs {
 }
 
 /// A job is given a login's password as it is, never what it is sealed in,
-/// on what a fill of it is; and none of it, however written, is shown.
+/// on the owner's yes; and none of it, however written, is shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_is_given_a_logins_password_alone_and_never_prints_it() {
     let mut r = Runs::new("va-job").await;
-    let (job, env) = r.given(json!({ "secrets": { "PW": "GH_LOGIN", "SAME": "GH_LOGIN", "KEY": "DEPLOY_KEY" } })).await;
+    let ask = approved(&r.h, r.thread.as_str(), "GH_LOGIN", "deploy").await;
+    let (job, env) = r.given(json!({ "secrets": { "PW": "GH_LOGIN", "SAME": "GH_LOGIN", "KEY": "DEPLOY_KEY" }, "secret_ask": ask })).await;
     assert_eq!(env, [("PW", LOGIN_PASSWORD), ("SAME", LOGIN_PASSWORD), ("KEY", API_KEY)].map(|(k, v)| (k.to_owned(), v.to_owned())).into());
     let shown = r.printed(&job, format!("using {LOGIN_PASSWORD} as {LOGIN_PASSWORD_64} and {API_KEY}\n")).await;
     assert!(shown.contains("using ") && ![LOGIN_PASSWORD, LOGIN_PASSWORD_64, API_KEY].iter().any(|secret| shown.contains(secret)), "{shown}");
@@ -420,44 +483,36 @@ async fn an_approved_ask_gives_a_job_its_password_and_is_given_back_unused() {
     r.done().await;
 }
 
-/// Running when the hub restarts, a job is hidden from as before where its
-/// password can be read again with nothing asked anew: on a grant. On an
-/// ask, used for that one job, it is shown nothing more, and none of the
-/// ask is used for looking.
+/// Running when the hub restarts, a job is shown nothing more: its ask was
+/// used for that one job, and none of it is used for looking.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_outliving_a_restart_never_shows_its_password() {
-    for granted in [true, false] {
-        let mut r = Runs::new(if granted { "va-restart-grant" } else { "va-restart-ask" }).await;
-        // Kept before it was asked for, not as it was.
-        r.h.clock.advance(1000);
-        let mut on = json!({});
-        if !granted {
-            r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("no grant");
-            on = json!({ "secret_ask": approved(&r.h, r.thread.as_str(), "GH_LOGIN", "deploy").await });
-        }
-        let (job, _) = r.given(on).await;
-        r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
-        wait("the job, running", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] == "running"));
-        let Runs { h, node, member, project, thread } = r;
-        node.close().await;
-        drop(member);
-        let h = h.again().await;
-        let node = machine_running(&h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE], std::slice::from_ref(&job)).await;
-        let member = h.client();
-        let mut r = Runs { h, node, member, project, thread };
-        for out in [JobOutKind::Printed { stream: JobStream::Stdout, text: format!("later {LOGIN_PASSWORD}\n") }, JobOutKind::Ended { exit_code: Some(0), stopped: false }] {
-            r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out })).await;
-        }
-        let end = wait("the job's end", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] != "running")).to_string();
-        assert!(!end.contains(LOGIN_PASSWORD) && end.contains("later") == granted, "granted {granted}: {end}");
-        r.done().await;
+    let mut r = Runs::new("va-restart-ask").await;
+    // Kept before it was asked for, not as it was.
+    r.h.clock.advance(1000);
+    let on = json!({ "secret_ask": approved(&r.h, r.thread.as_str(), "GH_LOGIN", "deploy").await });
+    let (job, _) = r.given(on).await;
+    r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    wait("the job, running", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] == "running"));
+    let Runs { h, node, member, project, thread } = r;
+    node.close().await;
+    drop(member);
+    let h = h.again().await;
+    let node = machine_running(&h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE], std::slice::from_ref(&job)).await;
+    let member = h.client();
+    let mut r = Runs { h, node, member, project, thread };
+    for out in [JobOutKind::Printed { stream: JobStream::Stdout, text: format!("later {LOGIN_PASSWORD}\n") }, JobOutKind::Ended { exit_code: Some(0), stopped: false }] {
+        r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out })).await;
     }
+    let end = wait("the job's end", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] != "running")).to_string();
+    assert!(!end.contains(LOGIN_PASSWORD) && !end.contains("later"), "{end}");
+    r.done().await;
 }
 
 /// A password however short is never shown, as it is or as anything writes it:
 /// one that can be hidden is, split between two pieces too; with a shorter one
-/// nothing the job prints is, nor why it failed. So too once the hub starts
-/// again.
+/// nothing the job prints is, nor why it failed. Once the hub starts again,
+/// nothing is shown of either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_short_password_is_never_shown() {
     // As it is, in base64, in a URL, in JSON, and after a name in base64 (as
@@ -467,12 +522,10 @@ async fn a_short_password_is_never_shown() {
     let three = ["q\"~", "cSJ+", "cSJ+", "q%22~", "q\\\"~", "dTpxIn4=", "dXNlcjpxIn4=", "bWUyOnEifg=="];
     for (name, forms, hidden) in [("va-four", four, true), ("va-five", five, true), ("va-three", three, false)] {
         let mut r = Runs::new(name).await;
-        let project = r.project.clone();
         r.h.send("secret.save", json!({ "name": "SHORT", "kind": "password", "value": json!({ "username": "me", "password": forms[0], "urls": [] }).to_string() })).await.expect("kept");
-        grant(&r.h, &project, "SHORT", json!({})).await;
         // Kept before it was asked for, not as it was.
         r.h.clock.advance(1000);
-        let on = json!({ "secrets": { "PW": "SHORT" } });
+        let on = json!({ "secrets": { "PW": "SHORT" }, "secret_ask": approved(&r.h, r.thread.as_str(), "SHORT", "deploy").await });
         let told = |shown: &str| {
             let shown: Value = serde_json::from_str(shown).unwrap();
             format!("{} {}", shown["chunks"], shown["reason"]).replace("\\\\", "\\").replace("\\\"", "\"")
@@ -507,7 +560,8 @@ async fn a_short_password_is_never_shown() {
         let node = machine_running(&h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE], std::slice::from_ref(&job)).await;
         let member = h.client();
         let mut r = Runs { h, node, member, project, thread };
-        clean(&r.prints(&job, &pieces, JobOutKind::Failed { reason: format!("no {} there", forms[0]) }).await);
+        let told = told(&r.prints(&job, &pieces, JobOutKind::Failed { reason: format!("no {} there", forms[0]) }).await);
+        assert!(!forms.iter().any(|form| told.contains(form)) && !told.contains("before"), "{name}: {told}");
         r.done().await;
     }
 }
@@ -1528,20 +1582,21 @@ async fn a_live_login_is_fetched_for_a_job_and_never_from_a_vm() {
         assert!(end["state"] == "done" && printed.contains("length 19") && !printed.contains("fetched-secret"), "given, and hidden: {end}");
     };
 
-    // On a grant.
-    grant(&h, &project, "1p/portal", json!({})).await;
-    let refused = member.created("job.start", start(&inside));
+    // On an ask.
+    let (ask, in_vm) = (approved(&h, &outside, "1p/portal", "deploy").await, approved(&h, &inside, "1p/portal", "deploy").await);
+    let asked = |ask: &str| json!({ "secret_ask": ask });
+    let refused = member.created("job.start", over(start(&inside), asked(&in_vm)));
     let end = job_ended(&mut member, &refused);
     assert!(end["state"] == "failed" && refused_in_a_vm(&end.to_string()), "{end}");
-    let job = member.created("job.start", start(&outside));
+    let job = member.created("job.start", over(start(&outside), asked(&ask)));
     fetched_live(&mut mac, full()).await;
     shows(&job_ended(&mut member, &job));
     // Stopped as it is fetched: never run.
-    let stopped = member.created("job.start", start(&outside));
+    let stopped = member.created("job.start", over(start(&outside), asked(&ask)));
     let fetch = fetch_asked(&mut mac).await;
     member.done("job.stop", json!({ "job": stopped }));
     fetch_answered(&mut mac, fetch, full()).await;
-    let job = member.created("job.start", start(&outside));
+    let job = member.created("job.start", over(start(&outside), asked(&ask)));
     fetched_live(&mut mac, full()).await;
     shows(&job_ended(&mut member, &job));
     let never_ran = |end: Value| assert!(end["state"] == "stopped" && end["end"] == 0, "never run: {end}");
@@ -1721,82 +1776,76 @@ impl Queue {
     }
 }
 
-/// A job that waits is given a login only as it would be given it then: on a
-/// grant, an ask or an unlock alike, what the owner changes meanwhile holds,
-/// and no sandbox is made for one it stops.
+/// A job that waits is given a login only as it would be given it then: on an
+/// ask or an unlock alike, what the owner changes meanwhile holds, and no
+/// sandbox is made for one it stops. One on a grant alone never waits.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_waiting_job_is_held_to_what_its_owner_changed_meanwhile() {
     let mut q = Queue::new("va-waits").await;
     let project = q.project.clone();
     let thread = q.thread.clone();
-    let (granted, asked) = (["UNGRANTED", "PINNED", "DELETED", "HIDDEN", "KEPT"], ["ASK_PINNED", "ASK_DELETED", "ASK_KEPT"]);
-    for name in granted.iter().chain(&asked) {
+    let asked = ["PINNED", "DELETED", "KEPT"];
+    for name in asked.iter().chain(&["GRANTED", "SPARE"]) {
         keep_login(&q.h, name, json!([])).await;
     }
-    for name in granted {
-        grant(&q.h, &project, name, json!({})).await;
-    }
+    grant(&q.h, &project, "GRANTED", json!({ "anywhere": true })).await;
     let mut asks = Vec::new();
     for name in asked {
         asks.push(approved(&q.h, &thread, name, "deploy").await);
     }
-    let logins: Vec<(&str, Option<&str>)> = granted.iter().map(|name| (*name, None)).chain(asked.iter().zip(&asks).map(|(name, ask)| (*name, Some(ask.as_str())))).collect();
+    let refused = q.start("true", json!({ "secrets": { "PW": "GRANTED" } }));
+    let end = job_ended(&mut q.member, &refused);
+    assert!(end["state"] == "failed" && end["reason"].as_str().unwrap().contains("approved ask"), "{end}");
+    let logins: Vec<(&str, Option<&str>)> = asked.iter().zip(&asks).map(|(name, ask)| (*name, Some(ask.as_str()))).collect();
     let jobs = q.waiting(&logins).await;
-    q.h.send("secret.set_policy", json!({ "secret": "UNGRANTED" })).await.expect("no grant");
-    q.h.send("secret.set_policy", json!({ "secret": "HIDDEN", "allow_projects_list": false })).await.expect("hidden");
-    for name in ["PINNED", "ASK_PINNED"] {
-        grant(&q.h, &project, name, json!({ "allow_domains": ["example.com"] })).await;
-    }
-    for name in ["DELETED", "ASK_DELETED"] {
-        q.h.send("secret.delete", json!({ "name": name })).await.expect("deleted");
-    }
+    grant(&q.h, &project, "PINNED", json!({ "allow_domains": ["example.com"] })).await;
+    q.h.send("secret.delete", json!({ "name": "DELETED" })).await.expect("deleted");
     let before = q.made();
     let ends = q.ends(&jobs);
     for ((login, _), end) in logins.iter().zip(&ends) {
         let said = end.to_string();
         assert!(!said.contains(LOGIN_PASSWORD), "{login}: {end}");
         let why = match *login {
-            "KEPT" | "ASK_KEPT" => {
+            "KEPT" => {
                 assert!(end["state"] == "done" && said.contains(&format!("length {}", LOGIN_PASSWORD.len())), "{login}: {end}");
                 continue;
             }
-            "UNGRANTED" => "approved ask",
-            "PINNED" | "ASK_PINNED" => "given to no command",
+            "PINNED" => "given to no command",
             _ => "is kept",
         };
         assert!(end["state"] == "failed" && end["reason"].as_str().unwrap().contains(why), "{login}: {end}");
     }
-    assert_eq!(q.made(), before + 2, "one for each given its login, and none for another");
+    assert_eq!(q.made(), before + 1, "one for the one given its login, and none for another");
 
     // An ask's five minutes run while its job waits, which its own use of it
     // does not stop: over, it goes back, for another.
-    let ask = approved(&q.h, &thread, "ASK_KEPT", "publish").await;
-    let jobs = q.waiting(&[("ASK_KEPT", Some(&ask))]).await;
+    let ask = approved(&q.h, &thread, "KEPT", "publish").await;
+    let jobs = q.waiting(&[("KEPT", Some(&ask))]).await;
     q.h.clock.advance(6 * MINUTE);
     let end = q.ends(&jobs).remove(0);
     let why = end["reason"].as_str().unwrap();
     assert!(end["state"] == "failed" && why.contains("more than 5 minutes") && why.contains("start the job again on the same ask") && !why.contains("used already"), "{end}");
-    let jobs = q.waiting(&[("ASK_KEPT", Some(&ask))]).await;
+    let jobs = q.waiting(&[("KEPT", Some(&ask))]).await;
     let end = q.ends(&jobs).remove(0);
     assert!(end["state"] == "done", "its own use never shuts it out: {end}");
 
-    // Locked meanwhile, neither a grant nor an ask gives one.
-    let jobs = q.waiting(&[("KEPT", None), ("ASK_KEPT", Some(&ask))]).await;
+    // Locked meanwhile, an ask gives none.
+    let jobs = q.waiting(&[("KEPT", Some(&ask))]).await;
     let (_, token) = q.h.enable().await;
     for end in q.ends(&jobs) {
         assert!(end["state"] == "failed" && end.to_string().contains(LOCKED), "{end}");
     }
     // Nor does an unlock give one kept to sites, or deleted, since.
     let mut unlocks = Vec::new();
-    for name in ["KEPT", "ASK_KEPT", "UNGRANTED"] {
+    for name in ["GRANTED", "KEPT", "SPARE"] {
         let ask = raise(&mut q.h.thread(&thread), unlock_part(name, "secret_env")).unwrap();
         q.h.unlock(&ask, "u").await;
         unlocks.push(ask);
     }
-    let jobs = q.waiting(&[("KEPT", Some(&unlocks[0])), ("ASK_KEPT", Some(&unlocks[1])), ("UNGRANTED", Some(&unlocks[2]))]).await;
-    grant(&q.h, &project, "KEPT", json!({ "allow_domains": ["example.com"], "settings_token": token })).await;
-    q.h.send("secret.delete", json!({ "name": "ASK_KEPT", "settings_token": token })).await.expect("deleted");
+    let jobs = q.waiting(&[("GRANTED", Some(&unlocks[0])), ("KEPT", Some(&unlocks[1])), ("SPARE", Some(&unlocks[2]))]).await;
+    grant(&q.h, &project, "GRANTED", json!({ "allow_domains": ["example.com"], "settings_token": token })).await;
+    q.h.send("secret.delete", json!({ "name": "KEPT", "settings_token": token })).await.expect("deleted");
     let ends = q.ends(&jobs);
     assert!(ends[0]["state"] == "failed" && ends[0].to_string().contains("given to no command"), "{}", ends[0]);
     assert_eq!(ends[1]["state"], "failed", "{}", ends[1]);
@@ -1815,7 +1864,7 @@ async fn a_stopped_turn_types_nothing_on_its_own_machine() {
     let (project, _) = member.project_with("Trips", json!({ "harness": "a-harness" }));
     let thread = worker(&mut member, &mut node, &project).await.as_str().to_owned();
     keep_login(&h, "MAC_LOGIN", json!([])).await;
-    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    grant(&h, &project, "MAC_LOGIN", json!({ "anywhere": true })).await;
     let args = || fill("MAC_LOGIN", "password", json!({ "focused": true }));
     sent(&h, &mut node, &thread, args(), None).await.expect("in its turn").1.expect("filled");
     h.output("thread.cua_stop", json!({ "thread": thread, "node": MACHINE })).await;
@@ -1863,9 +1912,10 @@ async fn a_waiting_jobs_unlock_ends_as_the_vault_password_is_turned_off() {
         assert!(!said.contains(LOGIN_PASSWORD) && !said.contains(ANOTHER), "{name}: {end}");
     }
     assert_eq!(q.made(), before, "no sandbox is made for them");
-    // Started again, each is given what is kept now, on its grant.
+    // Started again, each is given what is kept now, on a yes.
     for (name, password) in [("KEPT", LOGIN_PASSWORD), ("REPLACED", ANOTHER), ("RECREATED", ANOTHER)] {
-        let job = q.start("echo \"length ${#PW}\"", json!({ "secrets": { "PW": name } }));
+        let ask = approved(&q.h, &thread, name, "deploy").await;
+        let job = q.start("echo \"length ${#PW}\"", json!({ "secrets": { "PW": name }, "secret_ask": ask }));
         let end = job_ended(&mut q.member, &job);
         assert!(end["state"] == "done" && end.to_string().contains(&format!("length {}", password.len())), "{name}: {end}");
     }
@@ -1888,11 +1938,10 @@ async fn a_waiting_jobs_unlock_ends_as_the_vault_password_is_turned_off() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_job_with_a_password_too_short_to_hide_shows_nothing() {
     let mut q = Queue::new("va-short-sandbox").await;
-    let project = q.project.clone();
     q.h.send("secret.save", json!({ "name": "SHORT", "kind": "password", "value": json!({ "username": "me", "password": "q~7", "urls": [] }).to_string() })).await.expect("kept");
-    grant(&q.h, &project, "SHORT", json!({})).await;
+    let ask = approved(&q.h, &q.thread, "SHORT", "deploy").await;
     for (command, state) in [("echo \"seen $PW\"", "done"), ("echo \"seen $PW\"; exit 3", "failed")] {
-        let job = q.start(command, json!({ "secrets": { "PW": "SHORT" } }));
+        let job = q.start(command, json!({ "secrets": { "PW": "SHORT" }, "secret_ask": ask }));
         let end = job_ended(&mut q.member, &job);
         let said = format!("{} {}", end["chunks"], end["reason"]);
         assert!(end["state"] == state && said.contains("too short to hide") && !said.contains("seen") && !said.contains("q~7"), "{end}");

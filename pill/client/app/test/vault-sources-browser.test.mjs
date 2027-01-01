@@ -1755,6 +1755,24 @@ test("r3 P2-1: a grant the hub refuses is never carried by the change made after
   assert.equal(await words('[data-chips="vt-ad"] .vt-tk'), "github.com", "and the second stands");
 });
 
+test("Always allow keeps a login to its own websites until any website or app is turned on", async () => {
+  const SWITCH = `${ACCESS} .u-switch[aria-labelledby="vt-aw-n"]`;
+  const says = () => run(`[document.querySelector(${J(SWITCH)})?.getAttribute("aria-checked"), document.querySelector("#vt-ad-in").placeholder]`);
+  await open({ path: "GITHUB_LOGIN" });
+  assert.equal(await run(`!!document.querySelector(${J(SWITCH)})`), false, "a hub that lets no login go anywhere");
+  await world({ features: ["feat:vault_sync_ui", "feat:vault_login_anywhere"] });
+  assert.ok(await until(`document.querySelector(${J(SWITCH)})`));
+  assert.ok(await pressWords(`${ACCESS} [data-grant="assistant"]`, "Always allow"));
+  assert.ok(await until(`${policySent} === 1`));
+  assert.notEqual((await sent("secret.set_policy"))[0].anywhere, true);
+  assert.deepEqual(await says(), ["false", "Any of its websites"]);
+  await click(SWITCH);
+  assert.ok(await until(`${policySent} === 2`));
+  const second = (await sent("secret.set_policy"))[1];
+  assert.deepEqual([second.assistant.mode, second.anywhere], ["blanket", true]);
+  assert.deepEqual(await says(), ["true", "Anywhere"]);
+});
+
 test("r3 P2-1: two grants made at once both stand, though the page is left; with the line down none is held to be sent", async () => {
   await open({ path: "GITHUB_LOGIN", delay: "300", echo: "100" });
   assert.ok(await pressWords(`${ACCESS} [data-grant="assistant"]`, "Always allow"));

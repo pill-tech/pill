@@ -81,7 +81,7 @@ pub(crate) fn policy_first(ctx: &mut Ctx, a: &VaultPolicy) -> R<Output> {
         ctx.emit(EventKind::VaultPolicySet, ctx::row_ref(&row), json!({ "secret": name, "cleared": true }));
         return Ok(Output::Done);
     }
-    if a.clear || a.is_plain() || a.channels_may_approve || pill_proto::vault::synced_name(&a.secret) {
+    if a.clear || a.is_plain() || a.channels_may_approve || a.anywhere || pill_proto::vault::synced_name(&a.secret) {
         return no(Rejected::invalid("a first policy grants whoever made the secret, and nothing more"));
     }
     for project in a.projects.keys() {

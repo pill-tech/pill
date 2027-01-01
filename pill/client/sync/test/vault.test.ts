@@ -142,6 +142,8 @@ test("a card's metadata from the hub, read; the policy's safe default", () => {
   assert.equal(cardMetaOf({ brand: "nope", last4: "1111" })?.brand, "card");
   const none = policyFor([], "TRAVEL_CARD");
   assert.deepEqual(none, { secret: "TRAVEL_CARD", assistant: { mode: "ask_each_time", max_amount_minor: null, currency: null, note: "" }, channels_may_approve: false, projects: {}, allow_projects_list: true, allow_domains: [] }, "fail closed: channels never approve unless turned on");
+  assert.equal(policyFor([{ secret: "GH", assistant: { mode: "blanket" } }], "GH").anywhere, undefined, "an older grant stays on the login's own websites");
+  assert.equal(policyFor([{ secret: "GH", anywhere: true }], "GH").anywhere, true);
   const kept = policyFor(
     [{ secret: "TRAVEL_CARD", assistant: { mode: "blanket", max_amount_minor: 50000, currency: "EUR" }, channels_may_approve: false, projects: { prj_01M97EWDP5QCEZDEZM20FGYDE0: { mode: "blanket" }, bad: { mode: "blanket" } } }],
     "TRAVEL_CARD",

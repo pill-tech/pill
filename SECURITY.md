@@ -1644,8 +1644,10 @@ these from a caller that shows the local key alone, and takes them only from a s
   - using one as you, whom no grant limits: filling a card or a login, reading a sign-in code, or making a link
     to type a secret into (`secret.card_fill`, `secret.login_fill`, `secret.totp_code`, `secret.intake_link`). A
     thread's own calls of these are not held here, even one the local key started. They follow what that thread
-    may reach, your policy for the item and your approvals. Two of them ask for no grant: the code of a sign-in
-    key you kept by hand and set no policy for, and a link for you to type a secret into;
+    may reach, your policy for the item and your approvals. **Always allow** covers a login on its own websites
+    until you let it go anywhere, and a job is given a login only when you approve that job's request. Two of
+    them ask for no grant: the code of a sign-in key you kept by hand and set no policy for, and a link for you
+    to type a secret into;
   - the Vault password, and what it unlocks (`vault.password_enable`, `vault.password_change`,
     `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`,
     `vault.replace_secret_for_ask`).

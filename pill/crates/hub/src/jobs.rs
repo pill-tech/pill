@@ -3370,9 +3370,9 @@ impl Jobs {
     /// lent by its own yes, from another vault.
     ///
     /// A vaulted login among them gives its password alone, as the vault
-    /// lets it out ([`crate::way_in::WayIn::vault_password_for_job`]): on a
-    /// blanket grant, on the yes to the ask the job names (`Job::secret_ask`,
-    /// held here for its one start too), or on the owner's unlock. It is
+    /// lets it out ([`crate::way_in::WayIn::vault_password_for_job`]): on
+    /// the yes to the ask the job names (`Job::secret_ask`, held here for its
+    /// one start too), or on the owner's unlock, never on a grant. It is
     /// hidden as base64, a URL or JSON would write it besides.
     async fn given_kept(&self, row: &Job, kept: &std::collections::BTreeMap<String, String>, hide: bool, first: bool) -> Result<Given, String> {
         if kept.is_empty() && !hide {

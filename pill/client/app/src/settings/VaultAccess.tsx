@@ -270,7 +270,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
   // A policy of this login's own over its source's: let go in one press, asked first when more than the Assistant's goes.
   const [unsetting, setUnsetting] = createSignal(false);
   const overrides = () => !isCard() && !!props.source && own();
-  const more = () => now().allow_domains.length > 0 || !now().allow_projects_list || projects().some((p) => free(str(p.id))) || (agentWritesOn() && home().mode === "blanket");
+  const more = () => now().allow_domains.length > 0 || !!now().anywhere || !now().allow_projects_list || projects().some((p) => free(str(p.id))) || (agentWritesOn() && home().mode === "blanket");
   const use = () => (isCard() ? t("settings.vaultAccess.cardUse") : isLogin() ? t("settings.vaultAccess.loginUse") : t("settings.vaultAccess.codeUse"));
   /** The one project it is kept for: that project's grant is the only one there is to give. */
   const only = () => keptFor(props.entry);
@@ -339,9 +339,14 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
             </li>
           </Show>
         </Show>
+        <Show when={isLogin() && loginAnywhereOn() && !now().allow_domains.length}>
+          <SetRow name={t("settings.vaultAccess.useAnywhere")} id="vt-aw-n" line={t("settings.vaultAccess.useAnywhereLine")}>
+            <SwitchIn id="vt-aw-n" checked={!!now().anywhere} onChange={(on) => void write((p) => ({ ...p, anywhere: on }))} />
+          </SetRow>
+        </Show>
         <Show when={isLogin()}>
           <li>
-            <TokenField id="vt-ad" name={t("settings.vaultAccess.fillOnly")} domains placeholder={loginAnywhereOn() ? t("settings.vaultAccess.anywhere") : t("settings.vaultAccess.anyWebsites")} help={loginAnywhereOn() ? t("settings.vaultAccess.fillOnlyAnywhereHelp") : t("settings.vaultAccess.fillOnlySavedHelp")} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
+            <TokenField id="vt-ad" name={t("settings.vaultAccess.fillOnly")} domains placeholder={loginAnywhereOn() && now().anywhere ? t("settings.vaultAccess.anywhere") : t("settings.vaultAccess.anyWebsites")} help={loginAnywhereOn() ? t("settings.vaultAccess.fillOnlyAnywhereHelp") : t("settings.vaultAccess.fillOnlySavedHelp")} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
           </li>
         </Show>
       </ul>

@@ -1248,6 +1248,8 @@ struct SpentOn {
 enum UsedOn {
     /// The owner's own word, or a grant that asks nothing: not counted.
     Grant,
+    /// The same, of a login granted on its own websites alone.
+    OwnSites,
     /// An approved ask, which counts it ([`ApprovedUses::login_reserved`]).
     Ask(AskId),
     /// The owner's unlock, a Vault password being on.
@@ -1258,7 +1260,7 @@ impl UsedOn {
     fn unlock(&self) -> Option<&LeaseId> {
         match self {
             UsedOn::Unlock(unlock) => Some(unlock),
-            UsedOn::Grant | UsedOn::Ask(_) => None,
+            UsedOn::Grant | UsedOn::OwnSites | UsedOn::Ask(_) => None,
         }
     }
 }
@@ -2720,7 +2722,8 @@ impl WayIn {
     /// closed): the owner himself; else, where the item has a policy of its
     /// own, that policy alone decides (a blanket grant to the assistant or
     /// its project); with none, the assistant on its source's default of
-    /// `blanket`; or an approved `approve` ask naming the item (in its
+    /// `blanket`, either on a login's own websites alone unless its policy
+    /// says further; or an approved `approve` ask naming the item (in its
     /// `action` or `where`) that its own thread raised, answered yes by the
     /// owner in the app within 4 hours, at most [`SPEND_FILLS_MOST`]
     /// uses within [`SPEND_CHECKOUT_MS`] of the first. Of an ask whose parts
@@ -2729,26 +2732,41 @@ impl WayIn {
     /// The use itself is counted as it is made ([`WayIn::login_held`]).
     async fn vault_may_use_login(&self, caller: &VaultCaller, name: &str, ask: Option<&AskId>, policy: Option<&v::VaultPolicy>) -> Result<UsedOn, Rejected> {
         let Some(thread) = &caller.thread else { return Ok(UsedOn::Grant) };
-        match policy {
-            Some(policy) => {
-                if caller.grant(policy).is_some_and(v::GrantRule::is_blanket) {
-                    return Ok(UsedOn::Grant);
-                }
-            }
-            None if caller.assistant && self.source_blanket(name).await? => return Ok(UsedOn::Grant),
-            None => {}
-        }
-        let refused = || {
-            Rejected::not_allowed(format!(
-                "`{name}` is used only on a blanket grant or an approved ask naming it: raise one (`ask_raise`, kind `approve`, naming `{name}` in its `action`) and pass its id as `ask` (`job_start`: as `secret_ask`)"
-            ))
+        let granted = match policy {
+            Some(policy) => caller.grant(policy).is_some_and(v::GrantRule::is_blanket),
+            None => caller.assistant && self.source_blanket(name).await?,
         };
-        let Some(ask) = ask else { return Err(refused()) };
-        if !self.login_approved(&thread.id, name, ask).await? {
-            return Err(refused());
+        // Sites the owner names are his own word on where it goes.
+        if granted && policy.is_some_and(|policy| policy.anywhere || !policy.allow_domains.is_empty()) {
+            return Ok(UsedOn::Grant);
         }
+        let asked = match ask {
+            Some(ask) if self.login_approved(&thread.id, name, ask).await? => Some((ask, self.approved_uses.login_open(ask, self.clock.now()))),
+            _ => None,
+        };
+        match asked {
+            Some((ask, Ok(()))) => Ok(UsedOn::Ask(ask.clone())),
+            _ if granted => Ok(UsedOn::OwnSites),
+            Some((_, Err(why))) => Err(Rejected::not_allowed(why)),
+            None => Err(Rejected::not_allowed(format!(
+                "`{name}` is used only on a blanket grant or an approved ask naming it: raise one (`ask_raise`, kind `approve`, naming `{name}` in its `action`) and pass its id as `ask`"
+            ))),
+        }
+    }
+
+    /// The approved ask that gives a job of `thread` the login `name`: no
+    /// grant does.
+    async fn vault_job_ask(&self, thread: &ThreadId, name: &str, ask: Option<&AskId>) -> Result<AskId, Rejected> {
+        let ask = match ask {
+            Some(ask) if self.login_approved(thread, name, ask).await? => ask,
+            _ => {
+                return Err(Rejected::not_allowed(format!(
+                    "a job is given `{name}` only on an approved ask naming it, whatever its grant: raise one (`ask_raise`, kind `approve`, naming `{name}` and the job in its `action`) and pass its id as `secret_ask`"
+                )))
+            }
+        };
         self.approved_uses.login_open(ask, self.clock.now()).map_err(Rejected::not_allowed)?;
-        Ok(UsedOn::Ask(ask.clone()))
+        Ok(ask.clone())
     }
 
     /// Whether the owner's yes to `thread`'s own `ask` lets it use the login
@@ -2779,9 +2797,9 @@ impl WayIn {
     /// The password of the login `name`, for one variable of a job of
     /// `thread` (`job.start`'s `secrets`), and the use of the approved ask it
     /// is given on, when it is on one. Held to what a fill of it is (the
-    /// thread's reach, its grant or its own approved `ask`, the owner's
-    /// unlock with a Vault password on), and to more: one its owner keeps to
-    /// named sites is given to no command, which is on none.
+    /// thread's reach, its own approved `ask`, the owner's unlock with a
+    /// Vault password on), and to more: no grant gives it, and one its owner
+    /// keeps to named sites is given to no command, which is on none.
     ///
     /// `unlocks`: what the owner unlocked for this very job, with a Vault
     /// password on. `start`: this is the job's one start, and what is set as
@@ -2797,7 +2815,7 @@ impl WayIn {
         let not_kept = || format!("no secret `{name}` is kept");
         let caller = self.vault_caller(&Actor::Thread { thread: thread.clone() }).await.map_err(said)?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
-        let (hidden, policy) = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
+        let hidden = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
         let told = |why: String| if hidden { not_kept() } else { why };
         let prov = self.synced_as(name).map_err(|refused| told(said(refused)))?;
         let locked = || told(vault_locked_err(name));
@@ -2812,9 +2830,9 @@ impl WayIn {
             }
             Some(unlocks) => (Zeroizing::new(unlocks.value(name).ok_or_else(locked)?.to_owned()), None),
             None if self.keys.vault_lock_on() => return Err(locked()),
-            None if start.is_none() && (ask.is_some() || self.is_synced_jit(name, ws.as_ref())) => return Err(told(format!("`{name}` was given once, as the job started"))),
+            None if start.is_none() => return Err(told(format!("`{name}` was given once, as the job started"))),
             None => {
-                let on = self.vault_may_use_login(&caller, name, ask, policy).await.map_err(|refused| told(said(refused)))?;
+                let on = self.vault_job_ask(thread, name, ask).await.map_err(|refused| told(said(refused)))?;
                 let (sealed, _) = self.item_sealed(&caller, name, prov.as_ref(), None, None).await.map_err(|refused| told(said(refused)))?;
                 (sealed, Some(on))
             }
@@ -2829,7 +2847,7 @@ impl WayIn {
         // Held last, as a fill's is: counted from here on, and given back if
         // the job is never handed it.
         let held = match (on, start) {
-            (Some(UsedOn::Ask(ask)), Some(handed_over)) => {
+            (Some(ask), Some(handed_over)) => {
                 let _writing = self.vault_writing().await.map_err(|refused| told(said(refused)))?;
                 Some(self.approved_uses.login_held_for_job(ask, name, handed_over, self.clock.now()).map_err(told)?)
             }
@@ -2844,16 +2862,16 @@ impl WayIn {
     /// The thread reaches it, it is kept, by its manager too, and to no named
     /// sites; and what it was let out on stands. `held`: the owner's yes to an
     /// ask, not taken back nor lapsed, its five minutes not over (the use held
-    /// is this job's own, so none is asked for anew). `unlocked`: his unlock,
-    /// which [`JobUnlocks::stand`] answers for. Else a grant, there still. The
-    /// last two on no hub locked since. Why not, else.
+    /// is this job's own, so none is asked for anew), on no hub locked since.
+    /// `unlocked`: his unlock, which [`JobUnlocks::stand`] answers for. Why
+    /// not, else.
     ///
     /// [`JobUnlocks::stand`]: crate::vault_unlock::JobUnlocks::stand
     pub(crate) async fn job_login_stands(&self, thread: &ThreadId, name: &str, held: Option<&JobApproval>, unlocked: bool) -> Result<(), String> {
         let said = |refused: Rejected| crate::secret_intake::said(&refused);
         let caller = self.vault_caller(&Actor::Thread { thread: thread.clone() }).await.map_err(said)?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
-        let (hidden, policy) = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
+        let hidden = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
         let told = |why: String| if hidden { format!("no secret `{name}` is kept") } else { why };
         if unlocked {
             return Ok(());
@@ -2862,7 +2880,7 @@ impl WayIn {
             return Err(told(vault_locked_err(name)));
         }
         let Some(held) = held else {
-            return self.vault_may_use_login(&caller, name, None, policy).await.map(drop).map_err(|refused| told(said(refused)));
+            return self.vault_job_ask(thread, name, None).await.map(drop).map_err(|refused| told(said(refused)));
         };
         if !self.login_approved(thread, name, &held.ask).await.map_err(said)? {
             return Err(told(format!("the ask it was given `{name}` on no longer allows it: raise a new one")));
@@ -2873,9 +2891,9 @@ impl WayIn {
     /// Whether a job of `thread` may be given the login `name` at all, whatever
     /// lets it out: the thread reaches it, it is kept, by its manager too, and
     /// its owner keeps it to no named sites. Whether it is kept from the
-    /// thread's sight, and its policy; else why not, told of one the thread may
-    /// not know of as of one not kept (`routines::secret_env`).
-    async fn job_login_kept<'a>(&self, caller: &VaultCaller, thread: &ThreadId, name: &str, ws: Option<&'a Workspace>) -> Result<(bool, Option<&'a v::VaultPolicy>), String> {
+    /// thread's sight; else why not, told of one the thread may not know of as
+    /// of one not kept (`routines::secret_env`).
+    async fn job_login_kept(&self, caller: &VaultCaller, thread: &ThreadId, name: &str, ws: Option<&Workspace>) -> Result<bool, String> {
         let not_kept = || format!("no secret `{name}` is kept");
         if !self.vault_reaches(thread, name).await.map_err(|refused| crate::secret_intake::said(&refused))? || self.hub_keeps(name) || self.keys.secret_typed(name).is_none_or(|typed| typed.kind != SecretKind::Password) {
             return Err(not_kept());
@@ -2889,7 +2907,7 @@ impl WayIn {
         if policy.is_some_and(|policy| !policy.allow_domains.is_empty()) {
             return Err(if hidden { not_kept() } else { kept_to_sites(name, "given to no command") });
         }
-        Ok((hidden, policy))
+        Ok(hidden)
     }
 
     /// Whether `caller` may use a login or a code now: with a Vault
@@ -2912,7 +2930,7 @@ impl WayIn {
                 let _writing = self.vault_writing().await?;
                 self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed)
             }
-            UsedOn::Grant | UsedOn::Unlock(_) => Ok(unlocked.map_or(FillHeld::Free, FillHeld::Unlock)),
+            UsedOn::Grant | UsedOn::OwnSites | UsedOn::Unlock(_) => Ok(unlocked.map_or(FillHeld::Free, FillHeld::Unlock)),
         }
     }
 
@@ -3025,13 +3043,18 @@ impl WayIn {
             Err(_) if hidden => return Err(not_kept()),
             Err(refused) => return Err(refused),
         };
+        let own_sites = matches!(on, UsedOn::OwnSites);
+        if own_sites && matches!(way, FillWay::Cua(_)) {
+            return Err(if hidden { not_kept() } else { Rejected::not_allowed(granted_on_its_sites(&login)) });
+        }
         if way == FillWay::Browser && tab.is_none_or(|tab| tab.trim().is_empty()) {
             return Err(Rejected::invalid("name the tab it fills (`target`, a `targetId` from `dia_tab_create`)"));
         }
         // Where a login goes nowhere but its own sites, one with none has
         // nowhere to go, whatever the machine could do.
-        if !offered && login_origins(typed.meta.as_ref(), &allow).is_empty() {
-            return Err(Rejected::invalid(format!("`{login}` names no https site it may be filled on")));
+        if (!offered || own_sites) && login_origins(typed.meta.as_ref(), &allow).is_empty() {
+            let more = if offered { format!(": {}", granted_on_its_sites(&login)) } else { String::new() };
+            return Err(Rejected::invalid(format!("`{login}` names no https site it may be filled on{more}")));
         }
         let node = fill.node.clone().or_else(|| caller.thread.as_ref().and_then(|t| t.node.clone())).ok_or_else(|| Rejected::invalid("name the machine it is typed on (`node`)"))?;
         let nodes = self.places.nodes.get().ok_or_else(|| Rejected::Failed { error: "the hub has no machines yet".into() })?;
@@ -3055,7 +3078,7 @@ impl WayIn {
         let (origins, cannot) = match &way {
             FillWay::Cua(_) if !anywhere => return Err(Rejected::invalid(CANNOT_TYPE_LOGIN)),
             FillWay::Cua(_) => (Vec::new(), CANNOT_TYPE_LOGIN),
-            FillWay::Browser if anywhere => (Vec::new(), CANNOT_FILL_LOGIN),
+            FillWay::Browser if anywhere && !own_sites => (Vec::new(), CANNOT_FILL_LOGIN),
             FillWay::Browser => (login_origins(typed.meta.as_ref(), &allow), CANNOT_FILL_LOGIN),
         };
         if !anywhere && origins.is_empty() {
@@ -3100,13 +3123,14 @@ impl WayIn {
         let on = match &on {
             UsedOn::Unlock(unlock) => format!(" for ask {} part {:?}", unlock.ask, unlock.part),
             UsedOn::Ask(ask) => format!(" for ask {ask}"),
-            UsedOn::Grant => String::new(),
+            UsedOn::Grant | UsedOn::OwnSites => String::new(),
         };
         let by = caller.thread.as_ref().map(|thread| format!(" by thread {}", thread.id)).unwrap_or_default();
         let what = format!("the {} of login `{login}` on {node}{by}{on}", fill.field.as_str());
         held.sent();
         let answer = files.vault_login_fill(&node, order).await.map(|mut filled| (filled.ok, filled.error.take()));
-        fill_ended(held, answer, &what, cannot)?;
+        let elsewhere = own_sites && matches!(&answer, Ok((false, error)) if v::fill_error_code(error.as_deref()) == Some("origin_mismatch"));
+        fill_ended(held, answer, &what, cannot).map_err(|refused| if elsewhere { Rejected::not_allowed(granted_on_its_sites(&login)) } else { refused })?;
         eprintln!("pill-hub: filled {what}");
         Ok(self.vault_done(Output::LoginFilled { ok: true, login, field: fill.field }))
     }
@@ -3507,6 +3531,11 @@ impl WayIn {
 /// site to hold it to.
 pub(crate) fn kept_to_sites(login: &str, refused: &str) -> String {
     format!("`{login}` is kept by its owner to the sites its policy names (`allow_domains`): it is {refused}, only filled into a browser page there")
+}
+
+/// Why a login is refused off its own websites, on a grant of those alone.
+fn granted_on_its_sites(login: &str) -> String {
+    format!("`{login}` is granted on its own websites alone: for another page or an app raise an ask (`ask_raise`, kind `approve`, naming `{login}` in its `action`) and pass its id as `ask`")
 }
 
 /// The one tab on one machine a fill names (or what computer use types it

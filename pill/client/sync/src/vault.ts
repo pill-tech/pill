@@ -103,6 +103,8 @@ export interface VaultPolicy {
   allow_projects_list: boolean;
   /** A login's (VS-1): it fills only on pages of these domains, narrowing its own addresses; none: its own alone. */
   allow_domains: string[];
+  /** A login's: Always allow reaches any secure page and app, not its own websites alone. Left out while off. */
+  anywhere?: boolean;
   /**
    * Sent alone (VS-1R2), never read: the policy is let go, whatever else it says, and a synced login has its source's
    * default again. Without it an `ask_each_time` written for a synced login is kept as its own.
@@ -214,6 +216,7 @@ export function policyOf(raw: unknown, secret: string): VaultPolicy {
     projects,
     allow_projects_list: o.allow_projects_list !== false,
     allow_domains: Array.isArray(o.allow_domains) ? o.allow_domains.filter((d): d is string => typeof d === "string" && domainOk(d)) : [],
+    ...(o.anywhere === true ? { anywhere: true } : {}),
   };
 }
 

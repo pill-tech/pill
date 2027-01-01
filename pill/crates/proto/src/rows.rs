@@ -9706,7 +9706,7 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
     /// The approved ask its vaulted logins are given on, as its caller named
-    /// it. None: a blanket grant, or it is given none. Never told a thread.
+    /// it. None: it is given none. Never told a thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ask: Option<AskId>,
     pub state: JobState,
