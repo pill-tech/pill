@@ -2307,9 +2307,9 @@ async fn compacting_in_a_sandbox(name: &str) -> (Many, ThreadId, Conn, u64) {
     let last = end_turn(&mut conn, &thread, seq).await;
     m.member.at_rest(thread.as_str(), last - 1, WITHIN);
     let ended = m.member.thread(thread.as_str()).0["last_turn"]["at"].as_i64().expect("its last turn's end");
-    // Asked for until it begins: an ask the runner cannot take up as it comes
-    // (a read that is slow on a busy machine) is dropped, never kept, and one
-    // that comes while it is begun already is let go of.
+    // Asked for until it begins: on a busy machine the thread can be at rest
+    // while the runner still has its turn as handed. An ask that comes then is
+    // dropped, never kept, as is one that comes once it has begun.
     let ask = async {
         loop {
             m.hub.compact_standalone(&thread, ended, None);
