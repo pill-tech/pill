@@ -192,7 +192,7 @@ test("lint: a family beside or behind a var() is held to the kit's, and a symbol
   // Escaped, in a style or a script: drawn alike.
   for (const f of FIX.emoji_escapes) assert.equal(has(f.html, "emoji"), f.refused, f.html);
   // Each at its own line.
-  for (const f of FIX.emoji_lines) assert.deepEqual(lintPage(f.html).filter((x) => x.rule === "emoji").map((x) => x.line), [f.line], f.name);
+  for (const f of FIX.emoji_lines) assert.deepEqual(lintPage(f.html).filter((x) => x.rule === "emoji").map((x) => x.line), f.lines ?? [f.line], f.name);
   assert.deepEqual(lintPage("<main>x</main>\n<script>\nlet a = '\\u2705';\n\nlet b = '\\u{1F680}';</script>").map((x) => [x.rule, x.line]), [["emoji", 3], ["emoji", 5]]);
   assert.deepEqual(lintPage("<style>\n.a\u2705 {\n  --a: '/* \u2705 */'; /* \u2705 */\n}\n/* \u2705 */\n.b { --b: '\\2705'; }</style>").map((x) => [x.rule, x.line]), [["emoji", 2], ["emoji", 3], ["emoji", 6]]);
   assert.deepEqual(lintPage("<style>.a { /* x\n y */ --a: '\u2705'; }\n.b\u2705 { margin: 0; }</style>").map((x) => [x.rule, x.line]), [["emoji", 2], ["emoji", 3]], "past a comment over lines");

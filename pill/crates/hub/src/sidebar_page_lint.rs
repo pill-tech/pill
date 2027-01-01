@@ -706,10 +706,10 @@ impl AsRead {
     }
 }
 
-/// Each hex escape of a style (`\2705 `, its space with it), as
+/// Each hex escape of a style (`\2705 `, its space or line break with it), as
 /// [`css_unescape`] reads it: where it starts, its character, where it ends.
 fn css_escapes(text: &str, mut put: impl FnMut(usize, char, usize)) {
-    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\\(?:([0-9A-Fa-f]{1,6})[ \t\n\x0C\r]?|.)").expect("the CSS escape pattern"));
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\\(?:([0-9A-Fa-f]{1,6})(?:\r\n|[ \t\n\x0C\r])?|.)").expect("the CSS escape pattern"));
     for m in ESCAPE.captures_iter(text) {
         let Some(c) = m.get(1).and_then(|hex| u32::from_str_radix(hex.as_str(), 16).ok()).and_then(char::from_u32) else { continue };
         let whole = m.get_match();
@@ -1054,15 +1054,27 @@ fn customize(found: &mut Found, html: &str) {
 }
 
 /// Text with every CSS comment blanked, offsets kept. One begins nowhere
-/// inside a quoted string (`content: '/* x */'`, which a line's end closes too)
-/// nor at an escaped `/`. The app's `blankComments` reads alike.
+/// inside a quoted string (`content: '/* x */'`, which a line's end closes too,
+/// unless an escape takes it) nor at an escaped `/`. The app's `blankComments`
+/// reads alike.
 pub(crate) fn without_css_comments(text: &str) -> String {
     if !text.contains("/*") {
         return text.to_owned();
     }
     let bytes = text.as_bytes();
-    // Past the `\` at `i` and what it escapes: a line break is one, CRLF too.
-    let escaped = |i: usize| i + if bytes[i + 1..].starts_with(b"\r\n") { 3 } else { 2 };
+    // Past the `\` at `i` and what it escapes: a character, or up to six hex
+    // digits and a space after them. A line break is one of either, CRLF too.
+    let escaped = |i: usize| {
+        let hex = bytes[i + 1..].iter().take(6).take_while(|b| b.is_ascii_hexdigit()).count();
+        let at = i + 1 + hex;
+        if bytes[at..].starts_with(b"\r\n") {
+            at + 2
+        } else if hex == 0 || bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at + 1
+        } else {
+            at
+        }
+    };
     let mut out = Blanked::of(text);
     let mut i = 0;
     while i < bytes.len() {
@@ -1246,8 +1258,8 @@ fn css_unescape(text: &str) -> std::borrow::Cow<'_, str> {
             }
             continue;
         }
-        if chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
-            chars.next();
+        if chars.next_if(char::is_ascii_whitespace) == Some('\r') {
+            chars.next_if_eq(&'\n');
         }
         out.push(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'));
     }
@@ -2916,8 +2928,24 @@ fn clipboard_api(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// The words an expression follows, so that a `/` after one opens a regex.
-const BEFORE_REGEX: &[&str] = &["await", "case", "default", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"];
+/// The words an expression follows, so that a `/` after one opens a regex, and
+/// those a name or a pattern does, so that a `{` after one opens no block. An
+/// `of` is such a word in a `for (…)` alone.
+const BEFORE_REGEX: &[&str] = &["await", "case", "const", "default", "delete", "do", "else", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void", "yield"];
+
+/// What the word that came last says of what follows it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// Nothing, or what came last is no word.
+    Nothing,
+    /// Its `(…)` is no value: `if (a) /b/.test(c)`.
+    Head,
+    /// A `for`, whose `(…)` is none either, and may have an `of`.
+    For,
+    /// A `return` or a `yield`, which a line's end ends: a `{` on the next
+    /// line opens a block.
+    Ends,
+}
 
 /// What a `{` opens in a script.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2943,29 +2971,31 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = Blanked::of(text);
     // Whether what came last is a value, which a `/` after it divides; whether
-    // it is a `.`, so that a word after it is a property's name; and whether it
-    // is the word of a `(…)` that no value is (`if (a) /b/.test(c)`).
-    let (mut value, mut dot, mut head) = (false, false, false);
+    // it is a `.` or a private name's `#`, so that a word after it is a
+    // property's name; and which word it is.
+    let (mut value, mut dot, mut said) = (false, false, Said::Nothing);
     // Whether a statement may start here, so that a `{` opens a block and no
     // object; and how many `?` in this `{…}` still wait for their `:`.
     let (mut statement, mut asks) = (true, 0_usize);
-    // Each `(` still open: whether such a word is before it. Each `{` and
-    // `${` still open: what it is, and the `asks` around it.
-    let (mut parens, mut braces): (Vec<bool>, Vec<(Brace, usize)>) = (Vec::new(), Vec::new());
+    // Each `(` still open: the word before it, and how many `{` are open
+    // around it. Each `{` and `${` still open: what it is, and the `asks`
+    // around it.
+    let (mut parens, mut braces): (Vec<(Said, usize)>, Vec<(Brace, usize)>) = (Vec::new(), Vec::new());
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
     let mut i = 0;
     while i < bytes.len() {
         let (b, next) = (bytes[i], bytes.get(i + 1).copied());
-        if b == b'/' && next == Some(b'/') {
-            let end = text[i..].find('\n').map_or(bytes.len(), |end| i + end);
-            out.blank(i, end);
-            i = end;
-            continue;
-        }
-        if b == b'/' && next == Some(b'*') {
-            // The `*` that opens it never closes it: `/*/` is still open.
-            let end = text[i + 2..].find("*/").map_or(bytes.len(), |end| i + 2 + end + 2);
+        if b == b'/' && matches!(next, Some(b'/' | b'*')) {
+            let end = if next == Some(b'/') {
+                text[i..].find('\n').map(|end| i + end)
+            } else {
+                // The `*` that opens it never closes it: `/*/` is still open.
+                text[i + 2..].find("*/").map(|end| i + 2 + end + 2)
+            };
+            let end = end.unwrap_or(bytes.len());
+            // One over lines ends a line.
+            statement |= said == Said::Ends && text[i..end].contains(line_end);
             out.blank(i, end);
             i = end;
             continue;
@@ -2992,13 +3022,13 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
                 out.blank(from, i);
             }
             i += if value { 1 } else { 2 };
-            (dot, head, statement) = (false, false, false);
+            (dot, said, statement) = (false, Said::Nothing, false);
             continue;
         }
         if b == b'/' && !value && i >= no_regex {
             match regex_end(text, i) {
                 Ok(end) => {
-                    (value, dot, head) = (true, false, false);
+                    (value, dot, said) = (true, false, Said::Nothing);
                     i = end;
                     continue;
                 }
@@ -3008,20 +3038,31 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
         if js_ident(b) || b >= 0x80 {
             let c = text[i..].chars().next().unwrap_or(' ');
             if js_space(c) {
+                statement |= said == Said::Ends && line_end(c);
                 i += c.len_utf8();
                 continue;
             }
             let end = text[i..].find(|c: char| !in_name(c) || c == '#').map_or(bytes.len(), |end| i + end);
             let word = &text[i..end];
-            value = dot || !BEFORE_REGEX.contains(&word);
-            // `for await (…)` is a `for (…)`.
-            head = !dot && (matches!(word, "if" | "while" | "for" | "with") || head && word == "await");
+            // `for (a of b)` has an `of` past what it sets; any other is a name.
+            let of = word == "of" && value && parens.last() == Some(&(Said::For, braces.len()));
+            value = dot || !(of || BEFORE_REGEX.contains(&word));
             statement = !dot && matches!(word, "do" | "else");
+            said = match word {
+                _ if dot => Said::Nothing,
+                "if" | "while" | "with" => Said::Head,
+                "for" => Said::For,
+                // `for await (…)` is a `for (…)`.
+                "await" if said == Said::For => Said::For,
+                "return" | "yield" => Said::Ends,
+                _ => Said::Nothing,
+            };
             dot = false;
             i = end;
             continue;
         }
         if js_space(char::from(b)) {
+            statement |= said == Said::Ends && line_end(char::from(b));
             i += 1;
             continue;
         }
@@ -3031,22 +3072,22 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             continue;
         }
         if bytes[i..].starts_with(b"...") {
-            (value, dot, head, statement) = (false, false, false, false);
+            (value, dot, said, statement) = (false, false, Said::Nothing, false);
             i += 3;
             continue;
         }
         if b == b'?' && next == Some(b'?') {
-            (value, dot, head, statement) = (false, false, false, false);
+            (value, dot, said, statement) = (false, false, Said::Nothing, false);
             i += 2;
             continue;
         }
         (value, statement) = match b {
             b'(' => {
-                parens.push(head);
+                parens.push((said, braces.len()));
                 (false, false)
             }
             b')' => {
-                let head = parens.pop().unwrap_or(false);
+                let head = matches!(parens.pop(), Some((Said::Head | Said::For, _)));
                 (!head, head)
             }
             b'{' => {
@@ -3078,7 +3119,7 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             b']' | b'.' => (true, false),
             _ => (false, false),
         };
-        (dot, head) = (b == b'.', false);
+        (dot, said) = (matches!(b, b'.' | b'#'), Said::Nothing);
         i += 1;
     }
     out.text()
@@ -3092,7 +3133,7 @@ fn regex_end(text: &str, at: usize) -> Result<usize, usize> {
     for (i, c) in text[at + 1..].char_indices() {
         let i = at + 1 + i;
         match c {
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' => return Err(i),
+            _ if line_end(c) => return Err(i),
             _ if escaped => escaped = false,
             '\\' => escaped = true,
             '[' => class = true,
@@ -3102,6 +3143,11 @@ fn regex_end(text: &str, at: usize) -> Result<usize, usize> {
         }
     }
     Err(text.len())
+}
+
+/// Whether `c` ends a line of a script.
+fn line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
 fn js_ident(b: u8) -> bool {
@@ -3967,7 +4013,8 @@ mod tests {
         for case in fixtures["emoji_lines"].as_array().unwrap() {
             let html = case["html"].as_str().unwrap();
             let told: Vec<u64> = check(html).issues.iter().filter(|issue| issue.rule == "emoji").map(|issue| issue.line as u64).collect();
-            assert_eq!(told, [case["line"].as_u64().unwrap()], "{}: {html}", case["name"]);
+            let wanted: Vec<u64> = case["lines"].as_array().map_or_else(|| vec![&case["line"]], |lines| lines.iter().collect()).into_iter().map(|line| line.as_u64().unwrap()).collect();
+            assert_eq!(told, wanted, "{}: {html}", case["name"]);
         }
         // A family a script sets is held to the same; one whose token it puts in is not written whole.
         for (js, refused) in [
@@ -4053,6 +4100,12 @@ mod tests {
             ("\"a/*", "\"a/*"),
             ("/*/a", "    "),
             ("/**/\\", "    \\"),
+            // A line's end an escape takes closes no string; the next one does.
+            ("'\\25B6\n/*a*/'/*b*/", "'\\25B6\n/*a*/'     "),
+            ("'\\25B6\r\n/*a*/'/*b*/", "'\\25B6\r\n/*a*/'     "),
+            ("'\\25B6 \n/*b*/", "'\\25B6 \n     "),
+            ("'\\0025B6a\n/*b*/", "'\\0025B6a\n     "),
+            ("'\\2", "'\\2"),
         ] {
             assert_eq!(without_css_comments(css), clean, "{css}");
         }
@@ -4078,6 +4131,20 @@ mod tests {
             // `for await (…)` is a `for (…)`; `await (…)` is a value.
             ("for await(a of b)/'/.c//d", "for await(a of b)/'/.c   ", "for await(a of b)/'/.c   "),
             ("await(a)/2//'", "await(a)/2   ", "await(a)/2   "),
+            // A line's end ends a `return`: a `{` after it opens a block.
+            ("return\n{}/'/.a//b", "return\n{}/'/.a   ", "return\n{}/'/.a   "),
+            ("yield/*\n*/{}/'/.a//b", "yield  \n  {}/'/.a   ", "yield  \n  {}/'/.a   "),
+            ("return\u{2028}{}/'/.a//b", "return\u{2028}{}/'/.a   ", "return\u{2028}{}/'/.a   "),
+            ("return/**/{a:1}/2//'", "return    {a:1}/2   ", "return    {a:1}/2   "),
+            ("return[\n{a:1}/2]//'", "return[\n{a:1}/2]   ", "return[\n{a:1}/2]   "),
+            // `of` is a name but where a `for (…)` has one.
+            ("a\nof/2//'", "a\nof/2   ", "a\nof/2   "),
+            ("for(const{a}of/'/.b);//c", "for(const{a}of/'/.b);   ", "for(const{a}of/'/.b);   "),
+            ("for(const of of/'/.b);//c", "for(const of of/'/.b);   ", "for(const of of/'/.b);   "),
+            ("for(a=()=>{b\nof/2};;);//'", "for(a=()=>{b\nof/2};;);   ", "for(a=()=>{b\nof/2};;);   "),
+            // A private name is a name, whatever word it is.
+            ("a.#if(b)/2//'", "a.#if(b)/2   ", "a.#if(b)/2   "),
+            ("#return/2//'", "#return/2   ", "#return/2   "),
         ] {
             assert_eq!(blank_js(js, true), kept, "{js}");
             assert_eq!(blank_js(js, false), blanked, "{js}");

@@ -151,9 +151,10 @@ export interface Attr {
   from: number;
 }
 
-const NAMED_REFS: Record<string, string> = { colon: ":", tab: "\t", newline: "\n", num: "#", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", sol: "/", period: ".", comma: ",", semi: ";", equals: "=", nbsp: "\u00a0" };
+/** The named references read, those of the hub's `references`. */
+const NAMED_REFS: Record<string, string> = { colon: ":", tab: "\t", newline: "\n", num: "#", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", sol: "/", bsol: "\\", period: ".", comma: ",", semi: ";", excl: "!", quest: "?", equals: "=", percnt: "%", nbsp: "\u00a0" };
 
-const REFS = /&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8}));?/g;
+const REFS = /&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8})(?![a-zA-Z0-9]));?/g;
 /** What one of REFS spells: itself, when it is no reference. */
 function refSays(all: string, dec: string | undefined, hex: string | undefined, name: string | undefined): string {
   if (dec || hex) {
@@ -169,16 +170,22 @@ export function decode(s: string): string {
 }
 
 /** Where in `raw` the character at an offset of `decode(raw)` is written: ask in order, each offset at or past the last. */
-export function writtenAt(raw: string): (at: number) => number {
-  const refs = raw.matchAll(REFS);
+export const writtenAt = (raw: string) => writtenIn(raw, REFS, refSays);
+
+/**
+ * Where in `raw` the character at an offset of `raw.replace(escapes, says)` is written, asked as {@link writtenAt} is.
+ * `says` takes the match and its groups alone.
+ */
+export function writtenIn(raw: string, escapes: RegExp, says: (all: string, ...groups: (string | undefined)[]) => string): (at: number) => number {
+  const refs = raw.matchAll(escapes);
   let ref = refs.next();
-  // Where the last reference before it ends, as read and as written.
+  // Where the last escape before it ends, as read and as written.
   let read = 0;
   let written = 0;
   return (at) => {
     while (!ref.done) {
       const m = ref.value;
-      const end = read + (m.index - written) + refSays(m[0], m[1], m[2], m[3]).length;
+      const end = read + (m.index - written) + says(...(m as unknown as [string])).length;
       if (end > at) break;
       read = end;
       written = m.index + m[0].length;

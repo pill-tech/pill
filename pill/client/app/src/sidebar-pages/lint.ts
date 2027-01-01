@@ -15,7 +15,7 @@
 import { ICON_NAMES, KIT_ICON_NAMES } from "./icons";
 import { BUNDLE_MOST } from "./cache";
 import { BLOCK_ID, blockAt, blockProblems } from "./customize";
-import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName, writtenAt } from "./tags";
+import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName, writtenAt, writtenIn } from "./tags";
 import type { Attr } from "./tags";
 import { TOKEN_NAMES } from "./tokens";
 import { KIT_LEAST, KIT_VERSION } from "./types";
@@ -202,6 +202,7 @@ const FAMILY_OK = /^(?:var\(--u-(?:sans|mono)\)|inherit|initial|unset|revert|Ins
 const FONT_WORD = /^(?:[\d.]+[a-z%]*|normal|italic|oblique|bold|bolder|lighter|small-caps|(?:ultra-|extra-|semi-)?(?:condensed|expanded)|(?:xx?-)?(?:small|large)|medium|larger|smaller|xxx-large|inherit|initial|unset|revert|caption|icon|menu|message-box|small-caption|status-bar)$/i;
 /** An emoji: one drawn as one, a pictograph with VS16, or a keycap's enclosing mark (`1\uFE0F\u20E3`, as the hub's lint). */
 const EMOJI = /\p{Extended_Pictographic}\uFE0F|\p{Emoji_Presentation}|\u20E3/u;
+const EMOJIS = new RegExp(EMOJI, "gu");
 /** A colour attribute's values that draw nothing of the Page's own choosing. */
 const PAINT_OK = /^(?:|none|currentcolor|transparent|inherit|context-fill|context-stroke|var\(--u-[a-z0-9-]+\)|url\(#[^)]*\))$/i;
 const PAINT_ATTRS = new Set(["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "bgcolor", "text", "link", "vlink", "alink"]);
@@ -302,14 +303,20 @@ function parse(html: string): Parsed {
 
 /**
  * CSS with its comments blanked out (offsets and line breaks kept); an unclosed comment runs to the end. One begins nowhere
- * inside a quoted string (`content: '/* x *\/'`, which a line's end closes too) nor at an escaped `/`. The hub's
- * `without_css_comments` reads alike.
+ * inside a quoted string (`content: '/* x *\/'`, which a line's end closes too, unless an escape takes it) nor at an
+ * escaped `/`. The hub's `without_css_comments` reads alike.
  */
 function blankComments(css: string): string {
   if (!css.includes("/*")) return css;
   const n = css.length;
-  // Past the `\` at `i` and what it escapes: a line break is one, CRLF too.
-  const escaped = (i: number) => i + (css[i + 1] === "\r" && css[i + 2] === "\n" ? 3 : 2);
+  // Past the `\` at `i` and what it escapes: a character, or up to six hex digits and a space after them. A line break is
+  // one of either, CRLF too.
+  const escaped = (i: number) => {
+    let at = i + 1;
+    while (at < i + 7 && /[0-9a-f]/i.test(css[at] ?? "")) at++;
+    if (css[at] === "\r" && css[at + 1] === "\n") return at + 2;
+    return at === i + 1 || /[ \t\n\f\r]/.test(css[at] ?? "") ? at + 1 : at;
+  };
   let out = "";
   let from = 0;
   let i = 0;
@@ -334,13 +341,13 @@ function blankComments(css: string): string {
  * CSS's backslash escapes read (`\68 ` is `h`, `\i` is `i`), as a browser reads them before it reads an address. The hub's
  * `css_unescape` reads the same.
  */
-function cssUnescape(css: string): string {
-  if (!css.includes("\\")) return css;
-  return css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n\f\r]?|([^]?))/giu, (_, hex: string | undefined, other: string | undefined) => {
-    if (hex === undefined) return other === "\n" ? "" : (other ?? "");
-    const cp = parseInt(hex, 16);
-    return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "\ufffd";
-  });
+const cssUnescape = (css: string) => (css.includes("\\") ? css.replace(CSS_ESCAPE, escapeSays) : css);
+const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\n\f\r])?|([^]?))/giu;
+/** What one of CSS_ESCAPE spells. */
+function escapeSays(_: string, hex: string | undefined, other: string | undefined): string {
+  if (hex === undefined) return other === "\n" ? "" : (other ?? "");
+  const cp = parseInt(hex, 16);
+  return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "\ufffd";
 }
 
 /**
@@ -1411,18 +1418,22 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (far !== undefined) add("external-url", where(m.index!), far);
     }
     tokens(clean, where);
-    // An emoji anywhere but in a comment, a selector too: told at its line, once for each. A line's end that an escape takes
-    // as its own (`\25B6` before one, never `\\25B6`) ends no line here.
-    if (!full("emoji") && /[^\0-\x7f]|\\/.test(clean)) {
+    // An emoji anywhere but in a comment, a selector too: told at the line it is written on, once for each. A line's end
+    // that an escape takes as its own (`\25B6` before one) is not read, and still ends a line.
+    if (!full("emoji") && /[^\0-\x7f]/.test(plain)) {
       const { attr } = part;
+      const unescaped = writtenIn(clean, CSS_ESCAPE, escapeSays);
       const written = attr && writtenAt(attr.raw);
-      let at = 0;
-      for (const line of clean.split(/(?<!(?<!\\)(?:\\\\)*\\[0-9a-f]{1,6}\r?)\n/i)) {
+      let last = 0;
+      for (const m of plain.matchAll(EMOJIS)) {
         if (full("emoji")) break;
-        const text = cssUnescape(line);
-        const m = EMOJI.exec(text);
-        if (m) add("emoji", written ? attr.from + written(at) : where(at), text.slice(Math.max(0, m.index - 20), m.index + 20));
-        at += line.length + 1;
+        const i = unescaped(m.index);
+        const at = written ? attr.from + written(i) : where(i);
+        const line = lineOf(at);
+        if (line === last) continue;
+        last = line;
+        const before = plain.slice(Math.max(0, m.index - 20), m.index).split("\n").pop()!;
+        add("emoji", at, before + plain.slice(m.index, m.index + 20).split("\n")[0]!);
       }
     }
     for (const d of declarations(clean)) {
@@ -1543,10 +1554,20 @@ function customize(html: string, doc: Parsed, add: (rule: Rule, at: number, exce
 export const lintHtml = lintPage;
 
 
-/** The words an expression follows, so that a `/` after one opens a regex. The hub's `BEFORE_REGEX`. */
-const BEFORE_REGEX = new Set(["await", "case", "default", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"]);
-/** The words of a `(…)` that is no value: `if (a) /b/.test(c)`. */
-const HEADS = new Set(["if", "while", "for", "with"]);
+/**
+ * The words an expression follows, so that a `/` after one opens a regex, and those a name or a pattern does, so that a `{`
+ * after one opens no block. An `of` is such a word in a `for (…)` alone. The hub's `BEFORE_REGEX`.
+ */
+const BEFORE_REGEX = new Set(["await", "case", "const", "default", "delete", "do", "else", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void", "yield"]);
+
+/**
+ * What the word that came last says of what follows it. A `head`'s `(…)` is no value (`if (a) /b/.test(c)`), nor is a
+ * `for`'s, which may have an `of`. What `ends` (a `return`, a `yield`) a line's end ends: a `{` on the next line opens a
+ * block. The hub's `Said`.
+ */
+type Said = "" | "head" | "for" | "ends";
+const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["yield", "ends"]]);
+const LINE_END = /[\n\r\u2028\u2029]/;
 
 /**
  * What a `{` opens in a script: an `object` (or a pattern of one) is a value, which a `/` after its `}` divides; after a
@@ -1569,13 +1590,13 @@ function blankJs(js: string, keepStrings: boolean): string {
     out += js.slice(done, from) + js.slice(from, to).replace(/[^\n]/g, " ");
     done = to;
   };
-  // Whether what came last is a value, which a `/` after it divides; whether it is a `.`, so that a word after it is a
-  // property's name; and whether it is one of HEADS.
+  // Whether what came last is a value, which a `/` after it divides; whether it is a `.` or a private name's `#`, so
+  // that a word after it is a property's name; and which word it is.
   let value = false;
   let dot = false;
-  let head = false;
-  /** Each `(` still open: whether one of HEADS is before it. */
-  const parens: boolean[] = [];
+  let said: Said = "";
+  /** Each `(` still open: the word before it, and how many `{` are open around it. */
+  const parens: { said: Said; within: number }[] = [];
   /** Whether a statement may start here, so that a `{` opens a block and no object. */
   let statement = true;
   /** How many `?` in this `{…}` still wait for their `:`. */
@@ -1596,6 +1617,8 @@ function blankJs(js: string, keepStrings: boolean): string {
       // The `*` that opens it never closes it: `/*/` is still open.
       const e = next === "/" ? js.indexOf("\n", i) : js.indexOf("*/", i + 2);
       const end = e < 0 ? n : next === "/" ? e : e + 2;
+      // One over lines ends a line.
+      if (said === "ends" && LINE_END.test(js.slice(i, end))) statement = true;
       blank(i, end);
       i = end;
       continue;
@@ -1617,20 +1640,23 @@ function blankJs(js: string, keepStrings: boolean): string {
       i = Math.min(i, n);
       if (!keepStrings) blank(from, i);
       i += value ? 1 : 2;
-      dot = head = statement = false;
+      dot = statement = false;
+      said = "";
       continue;
     }
     if (c === "/" && !value && i >= noRegex) {
       const r = regexEnd(js, i);
       if (r.closed) {
         value = true;
-        dot = head = false;
+        dot = false;
+        said = "";
         i = r.end;
         continue;
       }
       noRegex = r.end;
     }
     if (isJsSpace(c) || isWide(c)) {
+      if (said === "ends" && LINE_END.test(c)) statement = true;
       i++;
       continue;
     }
@@ -1638,9 +1664,12 @@ function blankJs(js: string, keepStrings: boolean): string {
       const from = i;
       while (i < n && js[i] !== "#" && inName(js[i])) i++;
       const word = js.slice(from, i);
-      value = dot || !BEFORE_REGEX.has(word);
+      // `for (a of b)` has an `of` past what it sets; any other is a name.
+      const round = parens[parens.length - 1];
+      const of = word === "of" && value && round?.said === "for" && round.within === braces.length;
+      value = dot || !(of || BEFORE_REGEX.has(word));
       // `for await (…)` is a `for (…)`.
-      head = !dot && (HEADS.has(word) || (head && word === "await"));
+      said = dot ? "" : said === "for" && word === "await" ? "for" : (SAID.get(word) ?? "");
       statement = !dot && (word === "do" || word === "else");
       dot = false;
       continue;
@@ -1651,12 +1680,14 @@ function blankJs(js: string, keepStrings: boolean): string {
       continue;
     }
     if (js.startsWith("...", i)) {
-      value = dot = head = statement = false;
+      value = dot = statement = false;
+      said = "";
       i += 3;
       continue;
     }
     if (c === "?" && next === "?") {
-      value = dot = head = statement = false;
+      value = dot = statement = false;
+      said = "";
       i += 2;
       continue;
     }
@@ -1664,9 +1695,10 @@ function blankJs(js: string, keepStrings: boolean): string {
     value = c === "]" || c === ".";
     // An arrow's `{` opens its body.
     statement = c === ";" || (c === ">" && js[i - 1] === "=");
-    if (c === "(") parens.push(head);
+    if (c === "(") parens.push({ said, within: braces.length });
     else if (c === ")") {
-      statement = parens.pop() ?? false;
+      const word = parens.pop()?.said;
+      statement = word === "head" || word === "for";
       value = !statement;
     } else if (c === "{") {
       open(had ? "block" : "object");
@@ -1684,8 +1716,8 @@ function blankJs(js: string, keepStrings: boolean): string {
       if (asks > 0) asks--;
       else statement = braces[braces.length - 1]?.brace !== "object";
     }
-    dot = c === ".";
-    head = false;
+    dot = c === "." || c === "#";
+    said = "";
     i++;
   }
   return out + js.slice(done);
@@ -1699,10 +1731,10 @@ function regexEnd(js: string, at: number): { end: number; closed: boolean } {
   let inClass = false;
   for (let i = at + 1; i < js.length; i++) {
     const c = js[i]!;
-    if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") return { end: i, closed: false };
+    if (LINE_END.test(c)) return { end: i, closed: false };
     if (c === "\\") {
       // What it escapes, but never the line's end.
-      if (!/[\n\r\u2028\u2029]/.test(js[i + 1] ?? "")) i++;
+      if (!LINE_END.test(js[i + 1] ?? "")) i++;
     } else if (c === "[") inClass = true;
     else if (c === "]") inClass = false;
     else if (c === "/" && !inClass) return { end: i + 1, closed: true };

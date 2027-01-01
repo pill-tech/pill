@@ -17,6 +17,10 @@
     {
       "name": "copying through pill.clipboard.write",
       "html": "<main class=\"u-page\"><button class=\"u-btn\" id=\"copy\">Copy</button></main><script>document.getElementById('copy').addEventListener('click', () => pill.clipboard.write(document.title).then((ok) => pill.toast(ok ? 'Copied' : 'Not copied')));\npill.ready();</script>"
+    },
+    {
+      "name": "named references in a style attribute",
+      "html": "<main><p style=\"font-family: var(--u-sans) &excl;important; width: 50&percnt;\">What&quest;</p></main>"
     }
   ],
   "bad": [
@@ -2677,6 +2681,16 @@
       "name": "a stylesheet imported, escaped",
       "html": "<main>x</main><style>@\\69mport \"https://example.com/a.css\";</style>",
       "refused": true
+    },
+    {
+      "name": "an escape's CRLF in a style",
+      "html": "<style>.a { background: u\\72\r\nl(https://example.com/a.png); }</style>",
+      "refused": true
+    },
+    {
+      "name": "a named backslash in a style attribute",
+      "html": "<p style=\"background: u&bsol;72 l(https://example.com/a.png)\">x</p>",
+      "refused": true
     }
   ],
   "fonts": [
@@ -3279,6 +3293,22 @@
     {
       "html": "<script>const a = await (b) / 2; // ✅ x/y</script>",
       "refused": false
+    },
+    {
+      "html": "<p style=\"--mark: '&bsol;2705'\">x</p>",
+      "refused": true
+    },
+    {
+      "html": "<p style=\"--mark: '&BSOL;1F680'\">x</p>",
+      "refused": true
+    },
+    {
+      "html": "<p style=\"--mark: '&bsol2705'\">x</p>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: '&bsol;2705'; }</style>",
+      "refused": false
     }
   ],
   "emoji_lines": [
@@ -3316,6 +3346,132 @@
       "name": "past a for await and its regex",
       "html": "<script>\nfor await (const a of b) /'/.test(a); // ✅\nconst c = '✅';</script>",
       "line": 3
+    },
+    {
+      "name": "past a block on the line after a return",
+      "html": "<script>\nfunction f() { return\n{} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a block on the line after a yield",
+      "html": "<script>\nfunction* f() { yield\n{} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a block after a return's line comment",
+      "html": "<script>\nfunction f() { return // x\n{} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a block after a return's comment over lines",
+      "html": "<script>\nfunction f() { return /* x\n*/ {} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a block after a return's Unicode line end",
+      "html": "<script>\nfunction f() { return\u2028{} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past an object on a return's own line",
+      "html": "<script>\nfunction f() { return /* x */ {b:1} / 2; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past an object in what a return puts in brackets",
+      "html": "<script>\nfunction f() { return (\n{b:1} / 2); // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a regex on the line after a return",
+      "html": "<script>\nfunction f() { return\n/'/.test(a); // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a variable named of that is divided",
+      "html": "<script>\nconst of = 4;\nof / 2; // ✅ x/y\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past an of divided in the head of a for",
+      "html": "<script>\nfor (let of = 9; of / 2 > 1; of--) a(); // ✅ x/y\nconst c = '✅';</script>",
+      "line": 3
+    },
+    {
+      "name": "past an of divided in a body in the head of a for",
+      "html": "<script>\nfor (const f = () => { a\nof / 2 };;) f(); // ✅ x/y\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past the regex a for's of takes",
+      "html": "<script>\nfor (const {a} of /'/.exec(b)) a(); // ✅\nfor (const of of /'/.exec(b)) a(); // ✅\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past a private method named if that is divided",
+      "html": "<script>\nclass A { #if(a) { return a }\nb() { return this.#if(1) / 2; } // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a private field named return that is divided",
+      "html": "<script>\nclass A { #return = 4;\nb() { return this.#return / 2; } // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 5
+    },
+    {
+      "name": "past a line's end an escape takes in a style",
+      "html": "<style>\n.a { --a: '\\25B6\n✅'; }</style>",
+      "line": 3
+    },
+    {
+      "name": "past a CRLF an escape takes in a style",
+      "html": "<style>\r\n.a { --a: '\\25B6\r\n✅'; }</style>",
+      "line": 3
+    },
+    {
+      "name": "past a line's end an escape takes in a style attribute",
+      "html": "<p style=\"--a:'&bsol;25B6\n✅'\">x</p>",
+      "line": 2
+    },
+    {
+      "name": "on a line an escape ends, whose mark is on the next",
+      "html": "<style>\n.a { --a: '\\25B6\n\\FE0F '; }</style>",
+      "line": 2
+    },
+    {
+      "name": "on both sides of a line's end an escape takes",
+      "html": "<style>\n.a { --a: '✅ \\25B6\n✅'; }</style>",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "past a comment's start in a string an escape keeps open",
+      "html": "<style>\n.a { --a: '\\25B6\n/*'; --b: '✅'; }</style>",
+      "line": 3
+    },
+    {
+      "name": "past a comment's start in a string an escape keeps open over a CRLF",
+      "html": "<style>\r\n.a { --a: '\\25B6\r\n/*'; --b: '✅'; }</style>",
+      "line": 3
+    },
+    {
+      "name": "past a comment after a string an escape keeps open",
+      "html": "<style>\n.a { --a: '\\25B6\n'; /* ' ✅ */ --b: '✅'; }\n.b { --c: '✅'; }</style>",
+      "lines": [
+        3,
+        4
+      ]
+    },
+    {
+      "name": "past a comment after a string that a line ends",
+      "html": "<style>\n.a { --a: '\\25B6 \n/* ✅ */\n--b: '✅'; }</style>",
+      "line": 4
+    },
+    {
+      "name": "past a comment after seven hex digits and a line's end",
+      "html": "<style>\n.a { --a: '\\0025B6a\n/* ✅ */\n--b: '✅'; }</style>",
+      "line": 4
     }
   ],
   "system_colors": [
