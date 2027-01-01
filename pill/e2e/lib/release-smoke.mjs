@@ -133,7 +133,11 @@ export const NAMING = {
   regions: ["us.", "eu.", "apac.", "au.", "jp.", "ca.", "us-gov.", "global."],
   vendors: ["anthropic.", "openai.", "google.", "meta.", "amazon.", "mistral.", "deepseek."],
   suffixes: ["-thinking", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-none", "-fast", "-ultra", "-persistent"],
+  tags: ["latest", "preview", "exp", "experimental", "snapshot"],
 };
+/** Of those suffixes, the ones that may as well be part of another model's own name (`gpt-5.1-codex-max`): only the price book can tell. */
+const AMBIGUOUS = ["-thinking", "-max", "-ultra"];
+const PLAIN = NAMING.suffixes.filter((s) => !AMBIGUOUS.includes(s));
 
 /** `normalise_model`: no routing prefix, `[1m]`, `@`, `-latest` or date; Claude's versions with dashes. */
 function normalised(raw) {
@@ -165,10 +169,16 @@ const BOOK = (() => {
 })();
 const known = (name) => (BOOK.ids.has(name) ? name : BOOK.aliases.get(name));
 
+/** `snapshot_of`: whether a name is a priced model's with a date, a build number or a tag after it, which the hub prices as that model. */
+const dated = (text) => /^\d+(-\d+)*$/.test(text) && text.replaceAll("-", "").length >= 4;
+const snapshotTag = (rest) => dated(rest) || NAMING.tags.some((tag) => rest === tag || (rest.startsWith(`${tag}-`) && dated(rest.slice(tag.length + 1))));
+const isSnapshot = (name) => [...BOOK.ids].some((id) => name.startsWith(`${id}-`) && snapshotTag(name.slice(id.length + 1)));
+
 /**
  * A model's name as the hub's usage keeps it (`Book::resolve`), but for one
- * the hub does not price: there it keeps how hard the model thinks and
- * `-fast` too, which name no other model and are left out here.
+ * the hub does not price: that one it keeps as written. Its plain effort and
+ * `-fast` name no other model and are left out here; `-max`, `-ultra` and
+ * `-thinking` may name one, so they stay, and `acme-x-max` is not `acme-x`.
  */
 export function usageName(raw) {
   const written = normalised(raw).split("(")[0].trim();
@@ -180,16 +190,20 @@ export function usageName(raw) {
     bare = bare.slice(0, -suffix.length);
     if (known(bare)) return known(bare);
   }
-  return bare;
+  if (isSnapshot(bare)) return bare;
+  let plain = name;
+  for (let suffix; (suffix = PLAIN.find((s) => plain.endsWith(s))); ) plain = plain.slice(0, -suffix.length);
+  return plain;
 }
 
 /**
  * How long after a turn's first usage is seen the rest of it may come: the
  * gateway writes what it took every 500 ms (`batch_every_ms`,
- * crates/gateway/src/server.rs; a test holds this above it), and the node
- * may read Antigravity's session file, half written, 30 s before it does again.
+ * crates/gateway/src/server.rs), and the node may read Antigravity's session
+ * file half written, then sleep 30 s (`EVERY`, crates/node/src/run_usage.rs)
+ * and take a moment to read them all again. A test holds this above both.
  */
-export const settleMs = (harness) => (harness === "antigravity" ? 31_000 : 1000);
+export const settleMs = (harness) => (harness === "antigravity" ? 35_000 : 1000);
 
 /** The models of a turn's usage, looked at (`read`) once more after `settle()`: the first look may hold its first request alone. None seen first: none. */
 export async function settledModels(first, read, settle) {
@@ -260,10 +274,11 @@ export function verdict(report, { harnesses, strictIsolation = false }) {
   // Its line in the hub's output is the usual evidence; the hub's own count is a second.
   const starts = report.supervised?.node?.starts ?? 1;
   if (starts > 1 && !(report.crashes ?? []).some((c) => c.program === "node")) why.push(`the hub started its node ${starts} times: ${report.supervised.node.last_exit}`);
-  // It outlives its hub, so none there to stop is one that ended by itself; with the hub gone, no line says so.
+  // It outlives its hub, so none there to stop is one that ended by itself (with the hub gone, no line says so) or one
+  // that never started: the hub's own count, read while it ran, tells which.
   const gateway = report.gateway_stop;
   if (gateway && !gateway.ok) why.push(`the gateway could not be stopped: ${gateway.error || "no reason given"}`);
-  else if (gateway && !gateway.stopped && !(report.crashes ?? []).some((c) => c.program === "gateway")) why.push("the gateway ended by itself: none was there to stop after the hub");
+  else if (gateway && !gateway.stopped && !(report.crashes ?? []).some((c) => c.program === "gateway")) why.push(gatewayGone(report.supervised?.gateway));
   const exit = report.hub_exit;
   if (!exit) why.push("the hub never ran");
   else if (exit.by_itself) why.push(`the hub stopped by itself: ${said(exit)}`);
@@ -276,6 +291,12 @@ export function verdict(report, { harnesses, strictIsolation = false }) {
     if (strictIsolation && report.isolation.truncated?.length) why.push(`not all of the real harness homes was listed: ${report.isolation.truncated.join(", ")}`);
   }
   return { pass: why.length === 0, complete: ROUTER_HARNESSES.every((h) => harnesses.includes(h)), why };
+}
+/** Why there was no gateway to stop after the hub, from what the hub said of it (`supervised.gateway`) while it ran. */
+function gatewayGone(was) {
+  if (typeof was?.starts !== "number") return "no gateway was there to stop after the hub: whether it ever started is not known";
+  if (was.starts === 0 && was.pid == null) return "the gateway never started: the hub had started none by the time it was stopped";
+  return "the gateway ended by itself: none was there to stop after the hub";
 }
 const said = ({ code, signal, error }) => error ?? (signal ? `signal ${signal}` : `exit ${code}`);
 

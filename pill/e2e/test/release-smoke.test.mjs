@@ -170,6 +170,7 @@ test("a model is named as the hub names it in its usage: the hub's own lists and
   assert.deepEqual(NAMING.regions, list(price, /const REGIONS: &\[&str\] = &\[([^\]]*)\]/));
   assert.deepEqual(NAMING.vendors, list(price, /const VENDORS: &\[&str\] = &\[([^\]]*)\]/));
   assert.deepEqual(NAMING.suffixes, list(price, /const EFFORT: &\[&str\] = &\[([^\]]*)\]/));
+  assert.deepEqual(NAMING.tags, list(price, /fn is_snapshot_tag[\s\S]*?\n    \[([^\]]*)\]\.iter\(\)/));
   // The table price.rs holds its own `resolve` to.
   const at = price.indexOf('("gpt-5.1-codex-max-xhigh", "gpt-5.1-codex-max")');
   const table = [...price.slice(price.lastIndexOf("let table", at), price.indexOf("];", at)).matchAll(/^\s*\("([^"]+)", "([^"]+)"\),/gm)];
@@ -186,6 +187,14 @@ test("a model is named as the hub names it in its usage: the hub's own lists and
     ["acme/mystery-2:free", "mystery-2"],
     ["acme-mystery-high", "acme-mystery"],
     ["acme-mystery-fast", "acme-mystery"],
+    ["acme-mystery-max", "acme-mystery-max"],
+    ["acme-mystery-max-high-fast", "acme-mystery-max"],
+    ["acme-mystery-thinking", "acme-mystery-thinking"],
+    ["acme-mystery-ultra", "acme-mystery-ultra"],
+    ["gpt-6-luna-max", "gpt-6-luna"],
+    ["claude-opus-5-6-thinking-high", "claude-opus-5-6"],
+    ["gemini-4-neon-0925-thinking", "gemini-4-neon-0925"],
+    ["gemini-4-neon-preview-max", "gemini-4-neon-preview"],
     ["gpt-5.5-pro", "gpt-5.5-pro"],
   ]) assert.equal(usageName(raw), want, raw);
 });
@@ -196,6 +205,17 @@ test("a fallback pick is verified under the name usage has for it, and a swap is
   assert.deepEqual(checkModel("antigravity", "gemini-4-helium", { used: ["gemini-helium"] }), ok);
   assert.deepEqual(checkModel("claude-code", "claude-opus-5-6-fast", { used: ["claude-opus-5-6"] }), ok);
   for (const [asked, used] of [["openai/gpt-5.6-luna", "gpt-5.6-sol"], ["gpt-5.1-codex-max", "gpt-5.1-codex"], ["gemini-4-helium", "gemini-4-neon"], ["gpt-5-mini", "gpt-5"]]) assert.match(checkModel("pi", asked, { used: [used] }).wrong, /^it ran /, asked);
+});
+
+test("a model the hub does not price: an effort is no other model, a -max, -ultra or -thinking may be", () => {
+  const ok = { verified: true, wrong: null };
+  for (const used of ["acme-x", "acme-x-high", "acme-x-fast"]) assert.deepEqual(checkModel("pi", "acme-x", { used: [used] }), ok, used);
+  for (const used of ["acme-x-max", "acme-x-ultra", "acme-x-thinking"]) {
+    assert.deepEqual(checkModel("pi", "acme-x", { used: [used] }), { verified: false, wrong: `it ran ${used}, not acme-x` });
+    assert.ok(checkModel("pi", used, { used: ["acme-x"] }).wrong, used);
+    assert.deepEqual(checkModel("pi", used, { used: [used] }), ok, used);
+  }
+  assert.deepEqual(checkModel("codex", "gpt-6-luna", { used: ["gpt-6-luna-max"] }), ok, "a priced one: the book tells it is an effort");
 });
 
 test("usage is looked at once more when all of it is in: a later request on another model is seen", async () => {
@@ -212,6 +232,14 @@ test("usage is looked at once more when all of it is in: a later request on anot
   did.length = 0;
   assert.deepEqual(await settledModels(null, look("x"), settle), []);
   assert.deepEqual(did, [], "no usage came: nothing to wait for");
+});
+
+test("Antigravity's second look comes after the node has read its session file again", () => {
+  const src = readFileSync(path("../../crates/node/src/run_usage.rs"), "utf8");
+  const every = 1000 * Number(src.match(/^pub const EVERY: Duration = Duration::from_secs\((\d+)\);/m)?.[1] ?? assert.fail("run_usage.rs says it another way now"));
+  assert.match(src, /tokio::time::sleep\(EVERY\)/);
+  // It sleeps that long between reads, so the next one ends a read later than that.
+  assert.ok(settleMs("antigravity") >= every + 4000, `${settleMs("antigravity")} ms, the node reads every ${every} and the time a read takes`);
 });
 
 test("every failed try is kept, those before a pass too", () => {
@@ -264,7 +292,12 @@ test("the verdict passes a clean run of every harness, and fails on anything tha
   fails({ hub_exit: { by_itself: false, code: 101, signal: null } }, /did not stop cleanly: exit 101/);
   fails({ hub_exit: { by_itself: false, code: null, signal: "SIGKILL" } }, /did not stop cleanly: signal SIGKILL/);
   fails({ hub_exit: null }, /never ran/);
-  fails({ gateway_stop: { ok: true, stopped: false } }, /the gateway ended by itself/);
+  fails({ gateway_stop: { ok: true, stopped: false } }, /^the gateway ended by itself/);
+  const gone = (gateway) => ({ gateway_stop: { ok: true, stopped: false }, supervised: { node: good().supervised.node, gateway } });
+  fails(gone({ pid: null, starts: 2, last_exit: "exit status: 1" }), /^the gateway ended by itself/);
+  fails(gone({ pid: null, starts: 0, last_exit: null }), /^the gateway never started/);
+  fails(gone(null), /^no gateway was there to stop .* not known/);
+  fails({ ...gone(null), supervised: null }, /^no gateway was there to stop .* not known/);
   fails({ gateway_stop: { ok: false, error: "could not be told to stop" } }, /gateway could not be stopped: could not be told/);
   fails({ gateway_stop: { ok: true, stopped: false }, crashes: [{ program: "gateway", said: "it exited" }] }, /the gateway crashed/);
   fails({ leftovers: [{ pid: 9, command: "pill-node run" }] }, /left 1 process running/);
