@@ -301,7 +301,12 @@ fn main() -> anyhow::Result<()> {
         }
         // `pill-node run --exit-with-parent`: started by a hub that keeps
         // standard input's pipe open while it runs (`lifeline`).
-        Some("run") if lifeline::asked(std::env::args().skip(2)) => lifeline::take().map_err(|err| anyhow::anyhow!("{}: standard input is not a lifeline: {err}", lifeline::FLAG))?,
+        Some("run") if lifeline::asked(std::env::args().skip(2)) => {
+            // SAFETY: no other thread exists yet, and the lifeline is taken
+            // only after it.
+            unsafe { pill_node::responsible::answer_for_itself() };
+            lifeline::take().map_err(|err| anyhow::anyhow!("{}: standard input is not a lifeline: {err}", lifeline::FLAG))?
+        }
         Some("run") | None => {}
         Some(other) => anyhow::bail!("unknown argument {other}: pill-node takes `run` (the default), `join --join-stdin`, `sandbox-server`, `install-harness <harness>`, `gc [--dry-run] [--json] [--dir <path>]`, `sign-in muse`, `mcp`, `tools`, `mcp-http` (address in `PILL_MCP_HTTP_URL`), `vm image install`, `vm check`, `uninstall` or `--version`"),
     }

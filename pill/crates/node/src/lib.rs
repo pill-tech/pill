@@ -109,6 +109,7 @@ pub mod past;
 pub mod process;
 pub mod protobuf;
 pub mod readers;
+pub mod responsible;
 pub mod retention;
 pub mod routines;
 pub mod row_hint;
