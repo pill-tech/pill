@@ -7704,10 +7704,11 @@ impl WayIn {
                     // The owner's assistant's answer, finished as the member
                     // its yes names (`assistant_finishes_as`). Why an
                     // account's, a decisions provider's or a sandbox
-                    // provider's key setup (or a sandbox plugin) was
-                    // refused may name what the asking thread, the
-                    // assistant and every open thread listing the Inbox's
-                    // notices never see (a sealed account, a channel): the
+                    // provider's key setup (or a sandbox plugin), or a
+                    // profile's secrets cleared, was refused may name what
+                    // the asking thread, the assistant and every open
+                    // thread listing the Inbox's notices never see (a
+                    // sealed account, a channel, a hidden profile): the
                     // member's notice and the assistant are told only that
                     // it was refused (`refused_notice`); he reads why by
                     // trying it again from Settings.
@@ -7846,10 +7847,12 @@ impl WayIn {
         let (inner, unkept) = with_kept_secret(&row, inner);
         let name = inner.name();
         // Why an account's, a decisions provider's or a sandbox provider's
-        // key setup (or a sandbox plugin) was refused may name what the
+        // key setup (or a sandbox plugin), or a profile's secrets cleared
+        // (`IntegrationProfileSecretClear`), was refused may name what the
         // asking thread never sees (a sealed account, a channel, a
-        // provider's other account): the thread is told only that it was
-        // refused (`answer_used_lines`); the member, why.
+        // provider's other account, a profile hidden from it): the thread is
+        // told only that it was refused (`answer_used_lines`); the member,
+        // why.
         let alone = refusal_told_member_alone(&inner);
         // A sandbox provider's job ceilings moved since they were asked
         // about (another ask's yes, given in the same step or on another

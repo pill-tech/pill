@@ -2,7 +2,7 @@
 
 use super::super::custom_plugins::{open_privacy_pane_by, setup_command_by, SetupPin, NOT_HUB_KEYED_NOW, OFF_ITS_MACHINE_NOW};
 use super::super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread, PinnedPair};
-use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed, ASKER_SEES_NO_MACHINE, ASKER_SEES_NO_PROFILE, ASKER_SETS_NONE_UP};
+use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed, ASKER_SEES_NO_MACHINE, ASKER_SEES_NO_PROFILE, ASKER_SEES_NO_TEST_PLUGIN, ASKER_SETS_NONE_UP};
 use super::*;
 use crate::remote_mcp_key::PROFILE_REMOVED;
 
@@ -3911,7 +3911,12 @@ fn hidden_in(hub: &crate::Hub, row: &IntegrationProfileRow, sealed: &str) {
 
 /// `thread` on a turn that goes back to the hub's local key, as its row says.
 fn on_the_local_key(hub: &crate::Hub, thread: &ThreadId) {
-    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_thread SET body = json_set(body, '$.local_key', json('true')) WHERE id = '{thread}'"));
+    thread_set(hub, thread, "local_key", &json!(true));
+}
+
+/// `field` of `thread`'s row put as `value`, straight to the record.
+fn thread_set(hub: &crate::Hub, thread: &ThreadId, field: &str, value: &Value) {
+    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_thread SET body = json_set(body, '$.{field}', json('{value}')) WHERE id = '{thread}'"));
 }
 
 /// Nothing is asked of any of `machines`.
@@ -4805,9 +4810,10 @@ async fn a_yes_does_nothing_to_a_profile_hidden_from_its_thread_since() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A thread that may set no integration up any more, moved into sealed work
-/// or gone back to the hub's local key while its ask waits: the owner's yes
-/// does nothing for it, whether its step names a profile or none.
+/// A thread that may set no integration up any more, moved into sealed work,
+/// gone back to the hub's local key, placed in an Isolated VM or given a role
+/// that only reads while its ask waits: the owner's yes does nothing for it,
+/// whether its step names a profile or none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_does_nothing_for_a_thread_that_may_set_nothing_up_since() {
     let (dir, hub, actor, node) = connected_hub("yes-asker").await;
@@ -4822,16 +4828,23 @@ async fn a_yes_does_nothing_for_a_thread_that_may_set_nothing_up_since() {
     let unnamed = Command::IntegrationInstall(pill_proto::IntegrationInstall { integration_id: ON_A_MACHINE.into(), node_id: node.clone(), profile_id: None });
     let removes: Command = serde_json::from_value(json!({ "name": "integration.plugin_remove", "args": { "plugin": ASKDESK } })).unwrap();
 
-    for (since, sealed_off) in [("sealed", true), ("local", false)] {
+    let role = json!({ "name": "role.create", "args": { "scope": { "kind": "project", "project": sealed }, "name": "reviewer", "reads_only": true } });
+    let pill_proto::Output::Created { row: reads } = send_wiped(&hub, &actor, "a-reader", role).await else { panic!("no role made") };
+
+    for since in ["sealed", "local", "vm", "reader"] {
+        let sealed_off = since == "sealed";
         for (n, step) in [sets_secret(AT_THE_HUB, "unkept"), clears_secrets(AT_THE_HUB, "kept"), unnamed.clone(), removes.clone()].iter().enumerate() {
             let id = format!("{since}-{n}");
             let thread = another_thread(&hub, &actor, &node, &id).await;
             let ask = asked_of_owner(&hub, &thread, step).await;
             pasted(&hub, &actor, &ask).await;
-            if sealed_off {
-                send_wiped(&hub, &actor, &format!("{id}-moved"), json!({ "name": "thread.move", "args": { "thread": thread, "project": sealed } })).await;
-            } else {
-                on_the_local_key(&hub, &thread);
+            match since {
+                "sealed" => {
+                    send_wiped(&hub, &actor, &format!("{id}-moved"), json!({ "name": "thread.move", "args": { "thread": thread, "project": sealed } })).await;
+                }
+                "local" => on_the_local_key(&hub, &thread),
+                "vm" => thread_set(&hub, &thread, "turn_in_vm", &json!(true)),
+                _ => thread_set(&hub, &thread, "role", &json!(reads.id)),
             }
             if sealed_off && matches!(step, Command::IntegrationInstall(_)) {
                 // Its machine is none the thread is told of any more: the
@@ -4848,6 +4861,102 @@ async fn a_yes_does_nothing_for_a_thread_that_may_set_nothing_up_since() {
         }
     }
     nothing_asked("its thread kept off setup since", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An approved plugin removed while a thread's ask for it waits, and added
+/// again in test: no thread is told of it now, so the owner's yes installs
+/// nothing and keeps and clears no secret of it, whether the ask names a
+/// profile or none. His own call still does, and so does his yes where the
+/// plugin is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_does_nothing_for_a_plugin_back_in_test_since() {
+    use crate::custom_plugins::{CustomPluginState, StoredCustomPlugin};
+    let (dir, hub, actor, node) = connected_hub("yes-in-test").await;
+    let attic = another_machine(&hub, &actor).await;
+    let plugins = &hub.way.custom_plugins;
+    let approved = || StoredCustomPlugin { node: node.clone(), ..askdesk(false) };
+    plugins.add(approved()).unwrap();
+    connected(&hub, &actor, ASKDESK, &node).await;
+    kept_profile(&hub, &actor, ASKDESK, "work", None).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let unnamed = Command::IntegrationInstall(pill_proto::IntegrationInstall { integration_id: ASKDESK.into(), node_id: node.clone(), profile_id: None });
+
+    // Approved still: installed on his yes.
+    let thread = another_thread(&hub, &actor, &node, "approved-still").await;
+    let ask = asked_of_owner(&hub, &thread, &unnamed).await;
+    let installs_it = async {
+        let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("its machine is asked");
+        assert!(matches!(order.op, IntegrationOp::Install { .. }), "{:?}", order.op);
+        wiped_answer(&hub, &node, order.id, IntegrationResult::Installed { installed: true, version: None, reason: None });
+    };
+    let ((), done) = tokio::join!(installs_it, answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })));
+    done.unwrap();
+
+    for (id, step) in [("install", unnamed.clone()), ("install-named", installs(ASKDESK, "work", &node)), ("set", sets_secret(ASKDESK, "work")), ("clear", clears_secrets(ASKDESK, "work"))] {
+        let thread = another_thread(&hub, &actor, &node, &format!("asks-{id}")).await;
+        let ask = asked_of_owner(&hub, &thread, &step).await;
+        pasted(&hub, &actor, &ask).await;
+        plugins.remove(ASKDESK).unwrap().expect("it was there");
+        plugins.add(StoredCustomPlugin { state: CustomPluginState::Test, approved_at: None, ..approved() }).unwrap();
+        yes_spent(&hub, &actor, &thread, &ask, ASKER_SEES_NO_TEST_PLUGIN).await;
+        plugins.remove(ASKDESK).unwrap().expect("it was there");
+        plugins.add(approved()).unwrap();
+    }
+    nothing_asked("in test since", [&mut studio, &mut there]).await;
+
+    // The premise: the step itself reaches one in test.
+    plugins.update(ASKDESK, |kept| (kept.state, kept.approved_at) = (CustomPluginState::Test, None)).unwrap().expect("kept");
+    yes_answered(&hub, &actor, &node, &mut studio, &unnamed).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An ask that names no thread of its own, only the one that raised it, is
+/// weighed as that one's: a saved secret it may name no more is not sent on
+/// the owner's yes, and one it still may is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_sends_no_secret_out_of_reach_of_the_thread_that_only_raised_its_ask() {
+    let (dir, hub, actor, node) = connected_hub("yes-raiser").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": AT_THE_HUB } })).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    hub.way.keys.put_secret(KEPT_AS, KEPT_VALUE, 1).unwrap();
+
+    for (slug, reached) in [("reached", true), ("moved", false)] {
+        let row = kept_profile(&hub, &actor, AT_THE_HUB, slug, None).await;
+        let thread = another_thread(&hub, &actor, &node, slug).await;
+        let mut step = sets_secret(AT_THE_HUB, slug);
+        let Command::IntegrationProfileSecretSet(set) = &mut step else { unreachable!() };
+        set.secret_ref = KEPT_AS.into();
+        let ask = asked_of_owner(&hub, &thread, &step).await;
+        assert!(!ask.parts.iter().any(|part| matches!(part.spec, pill_proto::PartSpec::Secret { .. })), "{slug}: nothing to paste");
+        crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_ask SET body = json_remove(body, '$.thread'), thread = NULL WHERE id = '{}'", ask.id));
+        let id = ask.id.clone();
+        let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap();
+        assert_eq!((now.thread, now.raised.by.thread()), (None, Some(&thread)), "{slug}: the premise");
+        if !reached {
+            let owner = crate::keys::SecretOwner::Project(pill_proto::ProjectId::parse(&sealed).unwrap());
+            assert!(hub.way.keys.set_secret_owner(KEPT_AS, &owner).unwrap());
+        }
+
+        let said = answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })).await;
+        assert_eq!(hub_keeps_key(&hub, &row), reached, "{slug}: {said:?}");
+        if reached {
+            said.unwrap();
+            continue;
+        }
+        let refused = said.expect_err(slug);
+        assert!(refused.contains("no secret this thread may name is kept under"), "{refused}");
+        let id = ask.id.clone();
+        let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap();
+        assert!(now.parts.iter().any(|part| part.answer.as_ref().is_some_and(|given| given.used.is_some())), "its yes waits still: {now:?}");
+        // The premise: the step itself, the owner's, would send it.
+        let Command::IntegrationProfileSecretSet(set) = &mut step else { unreachable!() };
+        (set.profile_id, set.hub_keyed) = (row.id.to_string(), true);
+        run_setup_step(&hub.way, &actor, &step).await.unwrap();
+        assert!(hub_keeps_key(&hub, &row), "sent by the owner's own");
+    }
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

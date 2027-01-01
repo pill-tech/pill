@@ -1040,6 +1040,9 @@ pub(crate) const ASKER_SETS_NONE_UP: &str = "the thread that asked may no longer
 pub(crate) const ASKER_SEES_NO_PROFILE: &str = "the thread that asked may no longer use that profile: do it from Settings instead";
 /// What he is told where it does not see the machine the step is for any more.
 pub(crate) const ASKER_SEES_NO_MACHINE: &str = "the thread that asked may no longer use the machine that is on: do it from Settings instead";
+/// What he is told where the plugin under the step's id is one in test now,
+/// which no thread is told of.
+pub(crate) const ASKER_SEES_NO_TEST_PLUGIN: &str = "the thread that asked may not use that plugin while it is in test: do it from Settings instead";
 
 /// The machine of the plugin a step approves or removes, where a thread's ask
 /// for it is held to seeing it ([`check_thread_setup_step`]): any it
@@ -1068,14 +1071,20 @@ fn plugin_weighed_on(way: &WayIn, command: &Command) -> Option<Option<NodeId>> {
 /// machine of a plugin it approves or removes ([`plugin_weighed_on`]), and
 /// that of a profile's secrets asked for before they were pinned to one: a
 /// machine the step itself names, the record weighs (`setting::machines_named`).
-/// Any may have changed while the ask waited (the thread moved into sealed
-/// work, a Git account's reach narrowed, a machine sealed off), and the step
-/// itself runs as the owner, who sees them all. A profile or plugin that is
-/// there no more is left to the step, which says so. All are read at once;
-/// unread, it is refused.
+/// An install, or a change of a profile's secrets, is refused for a plugin
+/// that is in test now, which no thread finds
+/// ([`crate::remote_mcp_oauth::known_to`]). Any may have changed while the
+/// ask waited (the thread moved into sealed work, a Git account's reach
+/// narrowed, a machine sealed off, a plugin removed and added again), and the
+/// step itself runs as the owner, who sees them all. A profile or plugin that
+/// is there no more is left to the step, which says so. The kept plugins and
+/// the catalog are read just before the record, whose rows are all read at
+/// once; the record unread, it is refused.
 pub(crate) async fn setup_asker_holds(way: &WayIn, thread: &ThreadId, command: &Command) -> Result<(), Rejected> {
     let args = setup_args(command).map(|(_, args)| args).unwrap_or_default();
-    let named = opt_text(&args, "integration_id")?.map(|id| id.to_lowercase()).zip(opt_text(&args, "profile_id")?);
+    let integration = opt_text(&args, "integration_id")?.map(|id| id.to_lowercase());
+    let in_test = integration.as_ref().and_then(|id| way.custom_plugins.kept_as(id)).is_some_and(|kept| kept.is_ok_and(|plugin| plugin.state == crate::custom_plugins::CustomPluginState::Test));
+    let named = integration.zip(opt_text(&args, "profile_id")?);
     let plugin_on = plugin_weighed_on(way, command);
     let unpinned = matches!(command, Command::IntegrationProfileSecretSet(_) | Command::IntegrationProfileSecretClear(_)) && matches!(setup_pin(command)?, SetupPin::None);
     let entry = named.as_ref().filter(|_| unpinned).and_then(|(integration, _)| crate::remote_mcp_oauth::known_to(way, None).get(integration).cloned());
@@ -1084,6 +1093,9 @@ pub(crate) async fn setup_asker_holds(way: &WayIn, thread: &ThreadId, command: &
         .read(move |store| {
             if setup_owner_in(store, &thread)?.is_err() {
                 return Ok(Err(Rejected::not_allowed(ASKER_SETS_NONE_UP)));
+            }
+            if in_test {
+                return Ok(Err(Rejected::not_allowed(ASKER_SEES_NO_TEST_PLUGIN)));
             }
             let sees = |node: &NodeId| node_visible_to_thread_in(store, &thread, node);
             if let Some(on) = plugin_on {
