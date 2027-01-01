@@ -1317,7 +1317,7 @@ fn a_turn_placed_again_elsewhere_is_told_by_each_place_it_was_placed() {
         let hive = hive_told(&events[0], "A worker failed holding its claim");
         assert!(hive.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "told {told}: {hive}");
         let [run] = runs(&w, &id).try_into().expect("one run");
-        assert_eq!(run.tried, [sandbox(&ids[0]), sandbox(&ids[1])], "told {told}");
+        assert_eq!(run.tried, [sandbox(&ids[1]), sandbox(&ids[0])], "told {told}: where its thread runs now, then where its turn was tried");
         let error = run.error.expect("it failed");
         assert_eq!(error == format!("its turn failed: {FULL}"), told, "{error}");
         assert_eq!(error.contains(FULL), told, "{error}");
@@ -1373,7 +1373,13 @@ fn a_helper_left_to_its_parents_vm_is_told_by_that_machine_too() {
         let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
         let [on_box, in_vm] = [ExecTarget::Node { node: shared.clone() }, ExecTarget::Vm { node: mac.clone() }];
         project_runs_at(&mut w, &office, &on_box);
-        let [(parent, helper)] = helped(&mut w, [&office], &office);
+        let parent = w.thread(Some(&office), "Parent");
+        let mut create = new_thread(Some(&office), "Helper");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        // Its parent's own role: with none named it is in Hive's, which its
+        // parent may give no task.
+        create.role = Some(w.project_role(&office, ProjectRole::Workhorse));
+        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
         let outcome = w.outcome(&office, "The work");
         let mut file = item_under(&outcome, "Draft it");
         file.auto_dispatch = Some(false);
