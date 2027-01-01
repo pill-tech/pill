@@ -1408,7 +1408,7 @@ const MODEL_SET = `${MODEL_CHIP}?.querySelector('.u-mp-chip-n')?.textContent ===
 /** The phone's bar over what is open: its height, its name, whether the name is cut and stands beside its trail, whether
  *  Pre-approve is right after the model on the same row, and whether its box ends on the screen's edge (its plus on the
  *  16px one: the bar's end and `--phx` more). Read either way round. */
-const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'), s = getComputedStyle(b), rtl = s.direction === 'rtl'; const at = (e) => { const r = e.getBoundingClientRect(); return { start: rtl ? -r.right : r.left, end: rtl ? -r.left : r.right, mid: (r.top + r.bottom) / 2 }; }; const [back, name, model, plus, bar] = [b.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a'), t, b.querySelector('.amm'), b.querySelector('.ib.apreb'), b].map(at); const near = (x, y) => Math.abs(x - y) <= 1; return { h: Math.round(b.getBoundingClientRect().height), name: t.textContent, cut: t.scrollWidth > t.clientWidth, beside: name.start >= back.end && near(name.mid, back.mid), paired: near(plus.mid, model.mid) && near(plus.start - model.end, 8), atEnd: near(plus.end, bar.end - parseFloat(s.paddingInlineEnd) + parseFloat(s.getPropertyValue('--phx'))) && near(plus.end, rtl ? 0 : innerWidth) }; })()`;
+const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'), w = t.firstElementChild, s = getComputedStyle(b), rtl = s.direction === 'rtl'; const at = (e) => { const r = e.getBoundingClientRect(); return { start: rtl ? -r.right : r.left, end: rtl ? -r.left : r.right, mid: (r.top + r.bottom) / 2 }; }; const [back, name, model, plus, bar] = [b.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a'), t, b.querySelector('.amm'), b.querySelector('.ib.apreb'), b].map(at); const near = (x, y) => Math.abs(x - y) <= 1; return { h: Math.round(b.getBoundingClientRect().height), name: t.textContent, cut: w.scrollWidth > w.clientWidth, beside: name.start >= back.end && near(name.mid, back.mid), paired: near(plus.mid, model.mid) && near(plus.start - model.end, 8), atEnd: near(plus.end, bar.end - parseFloat(s.paddingInlineEnd) + parseFloat(s.getPropertyValue('--phx'))) && near(plus.end, rtl ? 0 : innerWidth) }; })()`;
 /** How wide the page is, the window, and what the Assistant's pane holds past its own width. */
 const WIDTHS = `({ page: document.documentElement.scrollWidth, view: innerWidth, pane: document.querySelector('.asx').scrollWidth - document.querySelector('.asx').clientWidth })`;
 /** 79 characters: two lines or more in every head that shows it. */
@@ -1501,7 +1501,7 @@ test("a two-line row keeps its box while renamed, and a contact's head keeps its
       assert.deepEqual(await app.run(WIDTHS), { page: v.width, view: v.width, pane: 0 }, `${v.name}: a long name never widens the page`);
       if (v.phone) {
         assert.deepEqual(await app.run(BAR), { h: 96, name: LONG_CONTACT, cut: true, beside: true, paired: true, atEnd: true }, "phone: a long one ends in an ellipsis, beside Back");
-        assert.equal(await app.run(`getComputedStyle(document.querySelector('.asx .amh .amt')).textOverflow`), "ellipsis");
+        assert.equal(await app.run(`getComputedStyle(document.querySelector('.asx .amh .amt>span')).textOverflow`), "ellipsis");
       }
       await shut();
 
@@ -1514,14 +1514,13 @@ test("a two-line row keeps its box while renamed, and a contact's head keeps its
       await shut();
       await app.run(`(document.documentElement.dir = 'ltr', true)`);
 
-      // A short name: whole beside its trail, the model and Pre-approve under it as under a longer one (the row never
-      // changes with the name's length).
+      // A short name: whole beside its trail, and the model and Pre-approve on the same row, with no empty band over the page.
       if (v.phone) {
         await app.run(`${CONTACT_PENCIL}.click()`);
         await app.until(`!!${CONTACT_IN} && document.activeElement === ${CONTACT_IN}`);
         await app.run(`(${CONTACT_IN}.value = 'Sam', ${CONTACT_IN}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))`);
         await app.until(`!${CONTACT_IN} && document.querySelector('.asx .amh .amt')?.textContent === 'Sam'`);
-        assert.deepEqual(await app.run(BAR), { h: 96, name: "Sam", cut: false, beside: true, paired: true, atEnd: true }, "phone: a short name, the same two rows");
+        assert.deepEqual(await app.run(BAR), { h: 44, name: "Sam", cut: false, beside: true, paired: true, atEnd: true }, "phone: a short name, one row");
       }
 
       // A person in the group: the same field, the same finger's height.

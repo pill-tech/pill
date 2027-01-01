@@ -502,7 +502,7 @@ test("a request from an address with no name: a phone says the whole of it over 
           // A short number is whole in the bar: not said again under it.
           await go(`arq_01JDAS${"1".padStart(20, "0")}`);
           await app.until(`document.querySelector('.asx .adp>.adh h2')?.textContent === '+44 7700 900418'`, 10_000);
-          assert.deepEqual(await app.run(`[document.querySelector('.asx .adp>.adh .ameta').textContent.includes('7700'), (() => { const t = document.querySelector('.asx .amh .amt'); return t.textContent.trim() + (t.scrollWidth > t.clientWidth ? ' cut' : ''); })()]`), [false, "+44 7700 900418"], `${at}: a short number once`);
+          assert.deepEqual(await app.run(`[document.querySelector('.asx .adp>.adh .ameta').textContent.includes('7700'), (() => { const t = document.querySelector('.asx .amh .amt'); return t.textContent.trim() + (t.firstElementChild.scrollWidth > t.firstElementChild.clientWidth ? ' cut' : ''); })()]`), [false, "+44 7700 900418"], `${at}: a short number once`);
           // One known only by a provider's own id says none of it.
           await go(`arq_01JDAS${"10".padStart(20, "0")}`);
           await app.until(`document.querySelector('.asx .adp>.adh h2') && document.querySelector('.asx .adp>.adh h2').textContent !== ${J(EMAIL)}`, 10_000);

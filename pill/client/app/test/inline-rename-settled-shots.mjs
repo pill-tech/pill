@@ -34,7 +34,7 @@ const PENCIL = `document.querySelector('.asx .adp .adh button.arn-b')`;
 const CIN = `document.querySelector('.asx .adp .adh input.arn-in')`;
 const CHIP = `document.querySelector('.asx .amh .amm .u-mp-chip')`;
 /** The phone's bar: its height, the room its name has and needs, and how far Pre-approve is under the model (0: beside it). */
-const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'); return 'bar ' + Math.round(b.getBoundingClientRect().height) + 'px, ' + JSON.stringify(t.textContent) + ' ' + t.clientWidth + ' of ' + t.scrollWidth + 'px, plus ' + Math.round(b.querySelector('.ib.apreb').getBoundingClientRect().top - b.querySelector('.amm').getBoundingClientRect().top) + 'px under the model, page ' + document.documentElement.scrollWidth + ' of ' + innerWidth + 'px'; })()`;
+const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'); return 'bar ' + Math.round(b.getBoundingClientRect().height) + 'px, ' + JSON.stringify(t.textContent) + ' ' + t.firstElementChild.clientWidth + ' of ' + t.firstElementChild.scrollWidth + 'px, plus ' + Math.round(b.querySelector('.ib.apreb').getBoundingClientRect().top - b.querySelector('.amm').getBoundingClientRect().top) + 'px under the model, page ' + document.documentElement.scrollWidth + ' of ' + innerWidth + 'px'; })()`;
 /** How far a box stands from its pane's left and right sides. */
 const CLEAR = (el) => `(() => { const r = ${el}.getBoundingClientRect(), p = ${el}.closest('.th').getBoundingClientRect(); return (r.left - p.left).toFixed(1) + 'px left, ' + (p.right - r.right).toFixed(1) + 'px right'; })()`;
 const H = (el) => `Math.round(${el}.getBoundingClientRect().height)`;

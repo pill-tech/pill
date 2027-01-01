@@ -263,7 +263,9 @@ export function Assistant(): JSX.Element {
           <header class="amh">
             {/* What is open on its own stands under the Assistant's list; beside it, the list is there to press. */}
             <ScreenTrail frame={() => ({ assistant: !ctx.detail() })} onGo={goUp} />
-            <h1 id="as-h" class={{ amt: true }}>{ctx.detail() && shown() ? shown() : t("assistant.assistant")}</h1>
+            <h1 id="as-h" class={{ amt: true }}>
+              <span>{ctx.detail() && shown() ? shown() : t("assistant.assistant")}</span>
+            </h1>
             {tabs}
             {/* The Assistant's model: its one home, in the bar right before Pre-approve, on both frames (R2). */}
             <Show when={(listed() ?? []).some((x) => x.name === "Assistant model")}>

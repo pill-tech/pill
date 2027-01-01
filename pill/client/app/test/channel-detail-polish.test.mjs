@@ -49,16 +49,19 @@ test("1. the head holds the state: no row under it names the channel again", () 
   assert.doesNotMatch(sheet, /(^|[^-\w])\.lnst\{/m, "no state row's own rules are left");
   assert.match(rule(sheet, ".adh.lnh>.lnhs"), /justify-content:flex-end/, "the state at the head's end");
   assert.match(sheet, /@container \(max-width:559px\)\{\.adh\.lnh:has\(>\.lnhs\)\{grid-template-columns:auto minmax\(0,1fr\) auto\}\}/, "and still beside the name in a narrow detail");
-  // A phone hides the head's name (the bar says it), never the state: the head keeps a 44px line with its padding.
-  const phone = rule(sheet, ".asx.aphn.adet .adp .adh.lnh:has(>.lnhs)");
+  // A page on its own (a phone, a tablet's one column) hides the head's name (the bar says it), never the state: the head
+  // keeps a 44px line, on its page's own gutter.
+  const phone = rule(sheet, ".asx.astk.adet .adp .adh.lnh:has(>.lnhs)");
   assert.match(phone, /display:flex/);
   assert.match(phone, /min-height:44px/);
-  assert.match(phone, /padding:8px 16px/);
+  assert.match(phone, /padding:8px 24px/);
+  assert.match(rule(sheet, ".asx.aphn.adet .adp .adh.lnh:has(>.lnhs)"), /^padding:8px 16px$/);
+  assert.match(rule(sheet, ".asx.astk.adet .adp .adh.lnh h2"), /clip-path:inset\(50%\)/, "one visible name, the heading kept");
   // Reading order as on the desktop (Step 4, Minor 5): account and address at the start, the state word at the end; with
   // nothing under the name, the name's box gives way (its heading kept for a screen reader) and the state word starts.
   assert.match(phone, /justify-content:space-between/);
   assert.doesNotMatch(sheet, /order:-1/, "never the state word before the account in the DOM's stead");
-  assert.match(rule(sheet, ".asx.aphn.adet .adp .adh.lnh>.lnk:not(:has(.ameta))"), /^display:contents$/, "never display:none: the heading stays");
+  assert.match(rule(sheet, ".asx.astk.adet .adp .adh.lnh>.lnk:not(:has(.ameta))"), /^display:contents$/, "never display:none: the heading stays");
   assert.match(rule(sheet, ".lnfault"), /background:var\(--step\)/);
 });
 
@@ -170,6 +173,11 @@ test("6. a link out wears the open-in-new icon, and the channel's provider dashb
   assert.match(page, /<LRow name="Provider">\s*<OutLink href=\{setup\(\)\.url\} class="u-btn quiet lnlink">\s*<span>\{dashboardName\(siteName\(setup\(\)\.url\)\)\}<\/span>\s*<\/OutLink>\s*<\/LRow>/);
   assert.doesNotMatch(page, /<div class="lnr">\s*<OutLink/, "never a bare row of its own");
   assert.match(rule(css(), ".lnlink>.ic"), /width:16px;height:16px/);
+  // The chevron and the arrow end on the edge the other rows' controls do: the fill's side padding hangs past it.
+  assert.match(rule(css(), ".asx .lnv>.u-btn.quiet"), /padding:0 10px/);
+  assert.match(rule(css(), ".asx .lnv>.u-btn.quiet.lnlink"), /margin-inline-end:-10px/);
+  assert.match(rule(css(), ".asx .lnv>button.lnlink>.u-ic,.lnacc .u-list .u-row-e>.u-ic"), /margin-inline-end:-5px/, "Plugin's, and Access's rows with it");
+  assert.match(rule(css(), ".asx .lnv>a.lnlink>.ic"), /margin-inline-end:-2px/);
   // OutLink's .olk (and its reset) is replaced by the class it is passed: the link resets its own underline (P2-1).
   assert.match(rule(css(), ".lnlink"), /text-decoration:none/);
 });
@@ -197,6 +205,8 @@ test("9. a phone's row puts a control too wide to share the line under its name,
   const name = rule(sheet, ".asx.aphn .lnr>.lnk");
   for (const d of ["flex:1 0 120px", "min-width:min(120px,100%)", "overflow-wrap:break-word"]) assert.ok(name.includes(d), d);
   assert.match(rule(sheet, ".asx.aphn .lnv"), /max-width:100%/);
+  // And a tablet's narrow column, where a value kept to 60% of the row cut the same choice short.
+  assert.ok(sheet.includes("@container (max-width:559px){.asx .lnr{flex-wrap:wrap;row-gap:6px}.asx .lnr>.lnk{flex:1 0 120px;min-width:min(120px,100%);overflow-wrap:break-word}.asx .lnv{max-width:100%}}"));
 });
 
 test("8. reported facts recede; Change and Add read as buttons", () => {

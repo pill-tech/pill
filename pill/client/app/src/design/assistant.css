@@ -512,10 +512,13 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* Under 520px of screen the tabs take their own row, three equal 44px segments on the phone. */
 .asx.aphn .atabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
 .asx.aphn .atabs [data-slot=tabs-tab]{justify-content:center;min-height:44px;padding:0 8px}
-/* A pushed page's bar holds Back and the name of what is shown; the page does not say it again. */
-.asx.aphn.adet .adp .adh.lnh h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.asx.aphn.adet .adp .adh.lnh{padding:0;min-height:0}
-.asx.aphn.adet .adp .adh.lnh .apic{display:none}
+/* A page on its own (the phone, and a tablet's one column): its bar holds Back and the name of what is shown, so the page
+   does not say it again. Its heading stays for a screen reader. */
+.asx.astk.adet .adp .adh.lnh h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.asx.astk.adet .adp .adh.lnh{padding:0;min-height:0}
+.asx.astk.adet .adp .adh.lnh .apic{display:none}
+/* With no state to show, such a head has no height: on a tablet what follows starts the panel, with no line over it. */
+.asx.astk:not(.aphn).adet .adp .adh.lnh:not(:has(>.lnhs))+.ads{border-top:0}
 .amh .amt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---------------------------------------------------------------- Channels and routines: the list's ways on */
@@ -556,6 +559,13 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* A link out passes its own class, so OutLink's .olk (and its reset) is not on it: no browser underline. */
 .lnlink{gap:4px;text-decoration:none}
 .lnlink>.ic{flex:none;width:16px;height:16px;color:var(--text-2)}
+/* Its chevron or arrow ends where the switch, the values and the buttons of the other rows do: the fill's own side
+   padding (10px) and the blank each icon's 16px box has after its drawing (a chevron's 5px, the arrow's 2px) hang past
+   that edge, in the page's gutter (16px at least), where the fill and its ring have their room. Access's rows, with no
+   fill round them, end their chevrons there too. */
+.asx .lnv>.u-btn.quiet.lnlink{margin-inline-end:-10px}
+.asx .lnv>button.lnlink>.u-ic,.lnacc .u-list .u-row-e>.u-ic{margin-inline-end:-5px}
+.asx .lnv>a.lnlink>.ic{margin-inline-end:-2px}
 /* How it writes: the ledger's own row, its words on the start edge in the text colour and its chip at the end, as
    every row is. Scoped as the ledger's own .asx .lns/.lnr are, so a row's rule never outweighs these; StyleField keeps
    its own grid everywhere else. */
@@ -607,14 +617,15 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 .adh.lnh>.lnhs{display:flex;justify-content:flex-end;min-width:0}
 .adh.lnh>.lnhs>.lnv{max-width:none}
 @container (max-width:559px){.adh.lnh:has(>.lnhs){grid-template-columns:auto minmax(0,1fr) auto}}
-/* A pushed page on the phone: the bar names the channel, so its head is the account and address on the start edge and
+/* A page on its own (the phone, a tablet's one column): the bar names the channel, so its head is the account and address on the start edge and
    the state word at the end, in reading order as on the desktop, never a head of no height. With nothing under the
    name, the name's box gives way (its heading stays for a screen reader) and the state word starts the line. */
-.asx.aphn.adet .adp .adh.lnh:has(>.lnhs){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;min-height:44px;padding:8px 16px}
-.asx.aphn.adet .adp .adh.lnh>.lnhs{justify-content:flex-start}
-.asx.aphn.adet .adp .adh.lnh>.lnk{flex:1 1 auto;min-width:0}
-.asx.aphn.adet .adp .adh.lnh>.lnk:not(:has(.ameta)){display:contents}
-.asx.aphn.adet .adp .adh.lnh>.lnk>.ameta{margin-top:0}
+.asx.astk.adet .adp .adh.lnh:has(>.lnhs){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;min-height:44px;padding:8px 24px}
+.asx.aphn.adet .adp .adh.lnh:has(>.lnhs){padding:8px 16px}
+.asx.astk.adet .adp .adh.lnh>.lnhs{justify-content:flex-start}
+.asx.astk.adet .adp .adh.lnh>.lnk{flex:1 1 auto;min-width:0}
+.asx.astk.adet .adp .adh.lnh>.lnk:not(:has(.ameta)){display:contents}
+.asx.astk.adet .adp .adh.lnh>.lnk>.ameta{margin-top:0}
 /* A fault: its own block under the head, the hub's reason and one filled button that names what mends it (never "Fix"). */
 .lnfault{display:grid;justify-items:start;gap:10px;padding:12px 14px;border-radius:12px;background:var(--step)}
 .lnfault>p{max-width:64ch;color:var(--text);text-wrap:pretty}
@@ -642,11 +653,12 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
   .asx .lnr{min-height:44px}
   .asx :is(.lna,.lnrm,.lnfault,.lnact)>.u-btn{min-height:44px}
 }
-/* A phone's row: the name keeps a real width (a 0% basis let a wide control, "As every channel (…)", sit beside it and
+/* A narrow page's row (the phone; a tablet's column under 560px): the name keeps a real width (a 0% basis let a wide control, "As every channel (…)", sit beside it and
    crush it), so a control too wide to share the line goes under the name, 6px down, from the same start edge. */
 .asx.aphn .lnr{flex-wrap:wrap;row-gap:6px}
 .asx.aphn .lnr>.lnk{flex:1 0 120px;min-width:min(120px,100%);overflow-wrap:break-word}
 .asx.aphn .lnv{max-width:100%}
+@container (max-width:559px){.asx .lnr{flex-wrap:wrap;row-gap:6px}.asx .lnr>.lnk{flex:1 0 120px;min-width:min(120px,100%);overflow-wrap:break-word}.asx .lnv{max-width:100%}}
 /* R2: the tabs stand in the bar, 8px after its name, with the model and Pre-approve at its end. */
 .asx .amh{flex-wrap:wrap;row-gap:8px}
 .asx .amh>h1{margin-inline-end:0}
@@ -674,14 +686,17 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 /* On the phone that row runs to the screen's edges, its own 16px inside it: the first starts under the title. */
 .asx.aphn .amh>.atabs{order:9;flex-basis:calc(100% + var(--phx,16px) * 2);margin-inline:calc(var(--phx,16px) * -1)}
 .asx.aphn .amh>.amt{margin-inline-end:auto}
-/* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps
-   its trail's row, half of it at least, and the model goes under it. Only one longer than that ends in an ellipsis. The page is one column the screen's width: an implicit one grew to that name, and slid sideways. */
+/* What is open names the bar there, and nowhere else on the page. A name that fits beside the model stands on one row
+   with it. One that does not keeps its trail's row, half of it at least, and the model goes under it; only one longer
+   than that ends in an ellipsis. So the name asks for its own width, up to that half (its words' box holds the limit,
+   for a limit on the name itself would stop it growing), and takes the room its row has left. The page is one column the screen's width: an implicit one grew to that name, and slid sideways. */
 .app.r27>.main.asx.astk.adet{grid-template-columns:minmax(0,1fr)}
-.asx.astk.adet .amh>.amt{flex:1 1 0;min-width:calc(50% - 8px)}
+.asx.astk.adet .amh>.amt{flex:1 1 auto;min-width:0}
+.asx.astk.adet .amh>.amt>span{display:block;min-width:100%;max-width:calc(50cqi - 8px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Pre-approve goes with the model, never under the name alone: the model asks for both widths (its own, the 8px and the
-   button's 44px) before it takes a row, and Pre-approve stands in that room. */
-.asx.aphn.adet .amh>.amm:has(+.ib.apreb){margin-inline:auto 52px}
-.asx.aphn.adet .amh>.amm+.ib.apreb{margin-inline-start:-52px}
+   button's 44px, less the 16px that button hangs past the bar) before it takes a row, and Pre-approve stands in that room. */
+.asx.aphn.adet .amh>.amm:has(+.ib.apreb){margin-inline:auto calc(52px - var(--phx,16px))}
+.asx.aphn.adet .amh>.amm+.ib.apreb{margin-inline-start:calc(var(--phx,16px) - 52px)}
 
 /* The channel setup wizard is the kit's own page, gutters and foot included: none of the Assistant's padding. Spelled
    as the frame's own rules are (0,6,0), so it beats `.app.r27.phn>.main.asx` and `.bd .app.r27.phn>.main` on the phone. */

@@ -162,7 +162,7 @@ const EXEMPT = new Map([
   ["deliverables/pdf/pdf-editor.css :: .pdfe-tool .pdfe-tool-word,.pdfe-seg .pdfe-tool-word", "the PDF editor's tool words (Review 1: left as they are)"],
   ["design/accounts.css :: .acx .acx-try:empty", "an empty retry slot"],
   ["design/assistant.css :: .asx.aphn.adet .adp>.adh h2", "the phone Assistant's detail heading"],
-  ["design/assistant.css :: .asx.aphn.adet .adp .adh.lnh h2", "the phone Assistant's detail heading"],
+  ["design/assistant.css :: .asx.astk.adet .adp .adh.lnh h2", "the stacked Assistant's page heading, its bar naming it"],
   ["design/assistant.css :: .asx.aphn .atabs .atl-l", "the phone Assistant's tab labels"],
   ["design/board.css :: .phn .s10m .bnc span", "the phone board's count words"],
   ["design/canvas.css :: .vsg .vtw", "a segmented toggle's word beside its icon"],
