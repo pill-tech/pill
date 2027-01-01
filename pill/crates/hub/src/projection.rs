@@ -308,6 +308,20 @@ pub fn bound_names(entry: &mut Value, key: &str) {
     }
 }
 
+/// An entry's list at `key`, newest last, held to its last `keep` entries,
+/// in their order, and `<key>_omitted`, how many older ones were left out,
+/// only when some were. One already held says the count of them all.
+pub fn bound_tail(entry: &mut Value, key: &str, keep: usize) {
+    let Some(Value::Array(items)) = entry.get_mut(key) else { return };
+    let over = items.len().saturating_sub(keep);
+    if over > 0 {
+        items.drain(..over);
+        let said = format!("{key}_omitted");
+        let before = entry.get(&said).and_then(Value::as_u64).unwrap_or(0) as usize;
+        entry[said] = json!(before + over);
+    }
+}
+
 /// Which entries of a list cut for a thread are kept, in their own order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Keep {
@@ -921,6 +935,22 @@ fn escaped_over(body: &str) -> bool {
     body.len() > AGENT_READ_ESCAPED || json_bytes(&json!(body)) - 2 > AGENT_READ_ESCAPED
 }
 
+/// How many of a page's source threads and commits a thread is given.
+const WIKI_PROVENANCE_TAIL: usize = 3;
+/// A page's lists of where its words came from, newest last.
+const WIKI_PROVENANCE: [&str; 2] = ["source_threads", "source_commits"];
+
+/// A thread's `wiki.read`, whatever its view, with the newest
+/// [`WIKI_PROVENANCE_TAIL`] of the page's source threads and commits (Hill-Climb
+/// Wave 29A). Sent back in a `wiki.write`, which only adds to them, they
+/// take none away. An earlier version (`revision`) has neither.
+pub fn cap_wiki_read_provenance(answer: &mut Value) {
+    let Some(page) = answer.get_mut("page") else { return };
+    for key in WIKI_PROVENANCE {
+        bound_tail(page, key, WIKI_PROVENANCE_TAIL);
+    }
+}
+
 /// The most bytes, as sent, an outline over its size keeps of its preview.
 const OUTLINE_PREVIEW_BYTES: usize = 2 * 1024;
 
@@ -945,8 +975,17 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
     }
     let page = &mut answer["page"];
     bound_text(page, "stale_reason");
-    for key in ["watch_paths", "review_paths", "source_threads", "source_commits", "review_commits", "retention_sources"] {
+    for key in ["watch_paths", "review_paths", "review_commits", "retention_sources"] {
         bound_names(page, key);
+    }
+    // The newest, and as many of them as fit: a commit is of any length.
+    for key in WIKI_PROVENANCE {
+        for keep in (0..=WIKI_PROVENANCE_TAIL).rev() {
+            bound_tail(page, key, keep);
+            if json_bytes(&page[key]) <= ENTRY_TEXT_BYTES {
+                break;
+            }
+        }
     }
     if let (cut, true) = truncate_json_bytes(page["preview"].as_str().unwrap_or_default(), OUTLINE_PREVIEW_BYTES) {
         page["preview"] = json!(cut);
@@ -1461,6 +1500,61 @@ mod tests {
         let mut long = json!({ "ids": ["x".repeat(600), "b"] });
         bound_names(&mut long, "ids");
         assert_eq!(long, json!({ "ids": [], "ids_omitted": 2 }));
+    }
+
+    /// Wave 29A: a list newest last keeps its last entries, in their order,
+    /// saying how many older ones were left out only when some were.
+    #[test]
+    fn a_tail_keeps_the_newest_in_order_or_is_untouched() {
+        for few in [json!({ "ids": [] }), json!({ "ids": ["a", "b", "c"] }), json!({ "ids": "abcd" }), json!({}), json!(null)] {
+            let mut same = few.clone();
+            bound_tail(&mut same, "ids", 3);
+            assert_eq!(same, few);
+        }
+        let mut many = json!({ "ids": ["a", "b", "c", "d", "e"] });
+        for _ in 0..2 {
+            bound_tail(&mut many, "ids", 3);
+            assert_eq!(many, json!({ "ids": ["c", "d", "e"], "ids_omitted": 2 }));
+        }
+        bound_tail(&mut many, "ids", 1);
+        assert_eq!(many, json!({ "ids": ["e"], "ids_omitted": 4 }), "all those left out are counted");
+    }
+
+    /// Wave 29A: a page's source threads and commits alone are held to their
+    /// newest three, and an earlier version is given no `page`.
+    #[test]
+    fn a_pages_provenance_alone_is_held_to_its_newest() {
+        let ten = json!((0..10).collect::<Vec<_>>());
+        let mut answer = json!({ "page": { "source_threads": ten, "source_commits": ten, "watch_paths": ten, "review_paths": ten, "review_commits": ten, "retention_sources": ten } });
+        cap_wiki_read_provenance(&mut answer);
+        assert_eq!(answer, json!({ "page": { "source_threads": [7, 8, 9], "source_threads_omitted": 7, "source_commits": [7, 8, 9], "source_commits_omitted": 7, "watch_paths": ten, "review_paths": ten, "review_commits": ten, "retention_sources": ten } }));
+        let old = json!({ "revision": { "body": "Words." } });
+        let mut same = old.clone();
+        cap_wiki_read_provenance(&mut same);
+        assert_eq!(same, old);
+    }
+
+    /// Wave 29A: an outline over its size keeps the newest of its provenance,
+    /// held to it before or not, and commits of any length never spill it.
+    #[test]
+    fn an_outline_keeps_the_newest_provenance_and_counts_the_rest_once() {
+        let commits = |long: usize| json!((0..10).map(|n| format!("{n}{}", "c".repeat(long))).collect::<Vec<_>>());
+        let page = |long: usize| {
+            let body: String = (0..60).map(|n| format!("## Part {n:02} {}\n{}\n", "of a long heading ".repeat(16).trim_end(), "w".repeat(400))).collect();
+            json!({ "page": { "slug": "big", "body": body, "source_threads": (0..10).map(|n| format!("thr_{n}")).collect::<Vec<_>>(), "source_commits": commits(long) }, "rev": 1 })
+        };
+        for (long, kept) in [(39, 3), (300, 1), (20_000, 0)] {
+            let mut direct = page(long);
+            brief_wiki_page_for_a_thread(&mut direct, true);
+            let mut held = page(long);
+            cap_wiki_read_provenance(&mut held);
+            brief_wiki_page_for_a_thread(&mut held, true);
+            assert_eq!(direct, held, "{long}");
+            let page = &held["page"];
+            assert_eq!((&page["source_threads"], &page["source_threads_omitted"]), (&json!(["thr_7", "thr_8", "thr_9"]), &json!(7)));
+            assert_eq!((&page["source_commits"], &page["source_commits_omitted"]), (&json!(commits(long).as_array().unwrap()[10 - kept..]), &json!(10 - kept)));
+            assert!(json_bytes(&held) <= AGENT_READ_ESCAPED && !page["headings"].as_array().unwrap().is_empty(), "{} B", json_bytes(&held));
+        }
     }
 
     /// Wave 23B: a list that fits, to the last byte, is left as it is; one

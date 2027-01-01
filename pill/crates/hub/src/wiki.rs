@@ -68,9 +68,11 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     let (rev, answer) = answer.map_err(|err| err.to_string())?;
     let mut answer = answer.map_err(|err| err.to_string())?;
     // A thread is given no `null` field: a guard, as a page leaves out what
-    // is not set already.
-    if name == "wiki.read" && matches!(actor, Actor::Thread { .. }) {
+    // is not set already. Of where a page came from it is given the newest,
+    // whatever the view: the member's and the hub's own reads stay whole.
+    if name == "wiki.read" && agent {
         crate::reads::strip_nulls(&mut answer);
+        crate::projection::cap_wiki_read_provenance(&mut answer);
     }
     answer["rev"] = json!(rev);
     // One section asked: that heading through the next of its level or
@@ -630,6 +632,94 @@ mod tests {
         golden["view"] = json!("brief");
         assert_eq!(brief.to_string(), golden.to_string());
         assert_eq!(brief["note"], json!(format!("oversized page ({bytes} bytes): read one heading at a time with section=\"<heading>\" (shown in headings), or omit view for the whole body")));
+        drop(record);
+    }
+
+    /// Wave 29A: a thread is given the newest three of a page's source
+    /// threads and commits in every view, its paths whole, so a page whose
+    /// body fits is no longer pushed past what a harness keeps inline; the
+    /// member and the hub are given them all, and what a thread was given,
+    /// sent back in a write, takes none of the stored ones away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_given_the_newest_of_a_pages_provenance_and_others_all() {
+        use crate::job_output::AGENT_READ_ESCAPED;
+        use crate::projection::json_bytes;
+        let (record, me, project, now, _transcripts) = a_wiki("provenance", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let threads: Vec<String> = (0..30).map(|n| format!("thr_01JD{n:022}")).collect();
+        let commits: Vec<String> = (0..30).map(|n| format!("{n:040x}")).collect();
+        let paths: Vec<String> = (0..12).map(|n| format!("crates/hub/src/part_{n}.rs")).collect();
+        let body = |bytes: usize| {
+            let opening = "# Guide\nIntro.\n\n## Setup\nInstall it.\n\n## Run\n";
+            format!("{opening}{}", "w".repeat(bytes - opening.len()))
+        };
+        let (fits, long) = (body(7_500), body(3 * AGENT_READ_ESCAPED));
+        for (slug, body) in [("fits", &fits), ("long", &long)] {
+            done(&record, slug.into(), &me, "wiki.write", json!({ "project": project, "slug": slug, "title": "A page", "summary": "How it is run", "body": body, "change_summary": "Written", "watch_paths": paths, "source_threads": threads, "source_commits": commits })).await;
+            // A change to what it watches: `review_paths`, and its commit last.
+            done(&record, format!("{slug}-touched"), &Actor::Hub, "wiki.check_watch_paths", json!({ "project": project, "paths": [paths[0]], "commit": "f".repeat(40) })).await;
+        }
+
+        // The member's and the hub's: the record's own answer, all of it.
+        for slug in ["fits", "long"] {
+            for who in [&me, &Actor::Hub] {
+                let (as_who, asked) = (who.clone(), WikiReadArgs { project: Some(project.clone()), slug: slug.into(), ..Default::default() });
+                let mut golden = record.read(move |store| Ok(store.wiki_read(&as_who, &asked, now))).await.unwrap().unwrap();
+                let got = read(&record, who, "wiki.read", json!({ "project": project, "slug": slug }), now).await.unwrap();
+                golden["rev"] = got["rev"].clone();
+                assert_eq!(got.to_string(), golden.to_string(), "{who:?} {slug}");
+                for view in [json!({}), json!({ "view": "full" }), json!({ "section": "Setup" }), json!({ "view": "brief" })] {
+                    let mut args = json!({ "project": project, "slug": slug });
+                    args.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
+                    let page = read(&record, who, "wiki.read", args, now).await.unwrap()["page"].take();
+                    assert_eq!((&page["source_threads"], &page["source_commits"]), (&golden["page"]["source_threads"], &golden["page"]["source_commits"]), "{who:?} {view}");
+                    assert!(page["source_threads"].as_array().unwrap().len() >= 30 && page["source_commits"].as_array().unwrap().len() >= 30, "the premise: {page}");
+                    assert!(page.get("source_threads_omitted").is_none() && page.get("source_commits_omitted").is_none(), "{who:?} {view}");
+                }
+            }
+        }
+
+        // A thread's, in every view.
+        for (slug, outlined) in [("fits", false), ("long", true)] {
+            let whole = read(&record, &me, "wiki.read", json!({ "project": project, "slug": slug }), now).await.unwrap()["page"].take();
+            assert!(!whole["review_paths"].as_array().unwrap().is_empty(), "the premise: {whole}");
+            for view in [json!({}), json!({ "view": "full" }), json!({ "section": "Setup" }), json!({ "view": "brief" })] {
+                let mut args = json!({ "slug": slug });
+                args.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
+                let got = read(&record, &agent, "wiki.read", args, now).await.unwrap();
+                let page = &got["page"];
+                for key in ["source_threads", "source_commits"] {
+                    let all = whole[key].as_array().unwrap();
+                    assert_eq!((&page[key], &page[format!("{key}_omitted")]), (&json!(all[all.len() - 3..]), &json!(all.len() - 3)), "{slug} {view} {key}");
+                }
+                for key in ["watch_paths", "review_paths"] {
+                    assert_eq!((&page[key], page.get(format!("{key}_omitted"))), (&whole[key], None), "{slug} {view} {key}");
+                }
+                assert_eq!(page.get("body").is_none(), view["view"] == json!("brief") || (outlined && view == json!({})), "{slug} {view}");
+            }
+        }
+
+        // What its provenance pushed over 10 KiB is whole, and under it.
+        let before = json_bytes(&read(&record, &me, "wiki.read", json!({ "project": project, "slug": "fits" }), now).await.unwrap());
+        let given = read(&record, &agent, "wiki.read", json!({ "slug": "fits" }), now).await.unwrap();
+        assert!(before > 10_240 && json_bytes(&given) < 10_240, "{before} B, then {} B", json_bytes(&given));
+        assert_eq!((&given["page"]["body"], given.get("view")), (&json!(fits), None));
+
+        // Sent back as it was given: nothing stored is lost.
+        let stored = || async { read(&record, &me, "wiki.read", json!({ "project": project, "slug": "fits" }), now).await.unwrap()["page"].take() };
+        let had = stored().await;
+        let mut echoed = given["page"].clone();
+        echoed["body"] = json!(format!("{fits}\nMore."));
+        echoed["expected_version"] = given["page"]["version"].clone();
+        echoed["change_summary"] = json!("Said more");
+        let write: pill_proto::WikiWrite = crate::tool_args::from_args(echoed).unwrap();
+        record.apply(pill_proto::Envelope::new("echoed", agent.clone(), pill_proto::Command::WikiWrite(write))).await.unwrap();
+        let has = stored().await;
+        assert_eq!(has["version"], json!(2), "{has}");
+        for key in ["source_threads", "source_commits"] {
+            let now_has = has[key].as_array().unwrap();
+            assert!(had[key].as_array().unwrap().iter().all(|one| now_has.contains(one)), "{key}: {had} then {has}");
+        }
         drop(record);
     }
 
