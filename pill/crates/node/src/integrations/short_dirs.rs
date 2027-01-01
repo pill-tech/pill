@@ -1109,6 +1109,11 @@ pub(crate) mod tests {
         assert!(dir.is_dir(), "kept");
         drop(let_go);
         assert!(holding.join().unwrap().unwrap(), "it answered in the end");
+        // Its answer comes before its key is let go, and a sweep in between is
+        // refused at once.
+        while crate::fs_probe::Probes::global().is_held(&other) {
+            std::thread::yield_now();
+        }
         assert_eq!((sweep_in(&base, &data), dir.exists()), (1, false), "gone at the next start");
         for dir in [base, data] {
             let _ = std::fs::remove_dir_all(dir);

@@ -128,6 +128,7 @@ Quarto's own command line is a Deno program, but `render` starts the bundled pan
 - On Linux and macOS `bin/quarto` is a launcher script that starts the bundled Deno from `bin/tools/`. The program needs the rest of its archive beside it at run time (libraries, data files). The node's install unpacks the whole verified archive into the version's own folder and runs the program from there, so they stay beside it.
 - PDF output needs a LaTeX engine or Typst on the machine (`quarto install tinytex` is blocked as an unpinned download).
 - `create … --open` launches an editor on the machine; `runtime.blocked_flags` refuses `--open` under `create` (`--no-open` runs).
+- Quarto opens Chrome to draw Mermaid diagrams for PDF and Word, so on Linux its temporary folder (`TMPDIR`) stays in `/var/tmp` even where that is mounted `noexec`: in the node's data its path can be too long for Chrome to start. On such a machine, document code that compiles a library in `TMPDIR` and loads it from there (Rcpp, for example) cannot run.
 
 ## Blocked flags (`runtime.blocked_flags`)
 
