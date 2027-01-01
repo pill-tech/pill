@@ -2425,7 +2425,6 @@ fn access_config_asks_through_opencode_permission_rules() {
         json!([
             rule("read", "*", "allow"),
             rule("shell", "*", "ask"),
-            rule("shell", "*", "ask"),
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
             rule("websearch", "*", "ask"),
@@ -2443,14 +2442,18 @@ fn access_config_asks_through_opencode_permission_rules() {
             rule("edit", PLAN_FILES, "ask"),
         ])
     );
-    // Short of supervised, file changes are not asked, and the plan agent
-    // keeps its own edit rules; the general `opencode_api: ask` would relax
-    // its denial of that, so it is said again.
+    // So does the read-only explore subagent, which has no file of its own.
+    assert_eq!(
+        supervised["agents"]["explore"]["permissions"],
+        json!([rule("opencode_api", "*", "deny"), rule("edit", "*", "deny")])
+    );
+    // Short of supervised, file changes are not asked, and both agents keep
+    // their own edit rules; the general `opencode_api: ask` would relax their
+    // denial of that, so it is said again.
     let edits = config(None, AccessMode::AutoAcceptEdits);
     assert_eq!(
         edits["permissions"],
         json!([
-            rule("shell", "*", "ask"),
             rule("shell", "*", "ask"),
             rule("bash", "*", "ask"),
             rule("webfetch", "*", "ask"),
@@ -2460,12 +2463,30 @@ fn access_config_asks_through_opencode_permission_rules() {
     );
     assert_eq!(
         edits["agents"],
-        json!({"plan": {"permissions": [rule("opencode_api", "*", "deny")]}})
+        json!({
+            "plan": {"permissions": [rule("opencode_api", "*", "deny")]},
+            "explore": {"permissions": [rule("opencode_api", "*", "deny")]},
+        })
+    );
+    // An inherited agent keeps its own settings; the denial comes last.
+    let inherited = config(
+        Some(
+            r#"{"agents": {"explore": {"model": "keep", "permissions": [{"action": "opencode_api", "resource": "*", "effect": "allow"}]}}}"#,
+        ),
+        AccessMode::AutoAcceptEdits,
+    );
+    assert_eq!(
+        inherited["agents"]["explore"],
+        json!({"model": "keep", "permissions": [
+            rule("opencode_api", "*", "allow"),
+            rule("opencode_api", "*", "deny"),
+        ]})
     );
     for invalid in [
         r#"{"permissions": {}}"#,
         r#"{"agents": []}"#,
         r#"{"agents": {"plan": {"permissions": 1}}}"#,
+        r#"{"agents": {"explore": []}}"#,
         "[]",
     ] {
         assert!(

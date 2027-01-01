@@ -6769,9 +6769,10 @@ const PLAN_FILES: &str = "*opencode/plans/*.md";
 /// opencode allows every tool by default and raises a request only for an
 /// `ask` rule. Rules are ordered `{action, resource, effect}` entries, every
 /// config layer's appended in turn, then each agent's own. A general `ask`
-/// also relaxes what the read-only `plan` agent denies itself, so the plan
-/// agent gets its denials back: `opencode_api` (2.7.0), and in supervised
-/// `edit`, asking before its plan file instead of allowing it.
+/// also relaxes what the read-only `plan` and `explore` agents deny
+/// themselves, so both get their denials back: `opencode_api` (2.7.0), and in
+/// supervised `edit`, where plan asks before its plan file instead of
+/// allowing it.
 fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, HarnessError> {
     let mut config = inline_config(inherited)?;
     let supervised = access == AccessMode::Supervised;
@@ -6785,25 +6786,37 @@ fn access_config(inherited: Option<&str>, access: AccessMode) -> Result<String, 
     };
     permission_list(object, "OPENCODE_CONFIG_CONTENT")?
         .extend(asked.into_iter().map(|action| rule(action, "*", "ask")));
-    let plan = object
+    for agent in ["plan", "explore"] {
+        let rules = agent_permissions(object, agent)?;
+        rules.push(rule("opencode_api", "*", "deny"));
+        if supervised {
+            rules.push(rule("edit", "*", "deny"));
+            if agent == "plan" {
+                rules.push(rule("edit", PLAN_FILES, "ask"));
+            }
+        }
+    }
+    Ok(config.to_string())
+}
+
+/// `agents.<agent>.permissions` of an inline config, as a rule list.
+fn agent_permissions<'a>(
+    config: &'a mut serde_json::Map<String, Value>,
+    agent: &str,
+) -> Result<&'a mut Vec<Value>, HarnessError> {
+    let path = format!("OPENCODE_CONFIG_CONTENT.agents.{agent}");
+    let owner = config
         .entry("agents")
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .and_then(|agents| {
             agents
-                .entry("plan")
+                .entry(agent)
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
         })
-        .ok_or_else(|| {
-            HarnessError::Protocol("OPENCODE_CONFIG_CONTENT.agents.plan must be an object".into())
-        })?;
-    let plan = permission_list(plan, "OPENCODE_CONFIG_CONTENT.agents.plan")?;
-    plan.push(rule("opencode_api", "*", "deny"));
-    if supervised {
-        plan.extend([rule("edit", "*", "deny"), rule("edit", PLAN_FILES, "ask")]);
-    }
-    Ok(config.to_string())
+        .ok_or_else(|| HarnessError::Protocol(format!("{path} must be an object")))?;
+    permission_list(owner, &path)
 }
 
 /// `owner.permissions` as a rule list.
