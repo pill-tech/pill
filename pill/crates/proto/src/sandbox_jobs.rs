@@ -1734,13 +1734,15 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 /// What `find` and Git say as they list the folder is held in `$t.lerr`,
 /// apart from what `tar` says (`$t.err`, which alone tells a pack whose files
 /// changed), and said by `le`: once packed, after the files left out; where
-/// it fails, before why. That file is made first, as a listing whose errors
-/// had nowhere to go would never run, and an empty folder be sent.
+/// it fails, after why, as the hub keeps only the start of what a pack says.
+/// A pack whose files changed never says it: the hub counts each line of that
+/// one as a file, and packs the folder again, which lists it again. That file
+/// is made first, as a listing whose errors had nowhere to go would never
+/// run, and an empty folder be sent.
 ///
 /// With `sync` ([`pack_line_with_sync`]) it is told what the hub has, and says
 /// so in its own lines; with none, not a byte of it differs from what it was.
 fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64, sync: Option<&PackSyncHint<'_>>) -> String {
-    let refuse = |why: &str| format!("{{ pe \"the folder $p {why}\"; exit {PACK_REFUSED}; }}");
     let synced = sync.map(SyncedPack::new).unwrap_or_default();
     format!(
         "{dir}; {guard}\
@@ -1766,9 +1768,9 @@ elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\
 {meta} \
 tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 $lp tar $u $x -czf - -T \"$t\"; }}; fi; \
 {{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ le; rm -f \"$a\"; exit 1; }}; \
-s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; le; {big}; fi; \
-if [ -e \"$t.bad\" ]; then le; cat \"$t.err\" >&2; rm -f \"$a\"; \
-if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
+s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; pe \"the folder $p packs past {most_said}, the most a sandbox is sent: send a smaller folder\"; le; exit {PACK_REFUSED}; fi; \
+if [ -e \"$t.bad\" ]; then cat \"$t.err\" >&2; rm -f \"$a\"; \
+if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; le; exit 1; fi; \
 if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; le; cat \"$t.err\" >&2; \
 d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
@@ -1787,7 +1789,7 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         within = PACK_NAMES_WITHIN,
         dirty = PACK_GIT_DIRTY,
         entry_most = PACK_GIT_DIRTY_ENTRY_MOST,
-        big = refuse(&format!("packs past {}, the most a sandbox is sent: send a smaller folder", in_mib(most))),
+        most_said = in_mib(most),
         past = most + 1,
         archive = sh_quote(archive),
         re = sh_quote(&secret_names_re()),
@@ -6115,7 +6117,8 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
     /// However much `find` or Git says as it lists the folder, what was left
     /// out is said first, within the 4 KiB the hub keeps: of a folder outside
     /// Git, one in it, and one it ignores, which both list. A pack that fails
-    /// says what they said, then why, and is told apart by `tar`'s words alone.
+    /// says why first, then what they said; one whose files changed says those
+    /// files alone, each line of it a file to the hub.
     #[cfg(unix)]
     #[test]
     fn what_listing_a_folder_says_never_hides_what_was_left_out() {
@@ -6145,16 +6148,18 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
                 assert_eq!(left, ["sandbox-job_T.tgz"], "{shell}: {folder}");
                 std::fs::remove_file(pack_said(&out).unwrap().2).unwrap();
 
-                for (exits, code) in [(1, PACK_FILE_CHANGED), (2, 1)] {
-                    let fake = format!("printf 'half an archive'; printf '%s' {} >&2; exit {exits}", sh_quote(changed));
+                let broke = "tar: ./a.txt: Cannot open: Permission denied\ntar: Exiting with failure status due to previous errors\n";
+                for (says, exits, code, then) in [(changed, 1, PACK_FILE_CHANGED, ""), (changed, 2, 1, listing.as_str()), (broke, 2, 1, listing.as_str())] {
+                    let fake = format!("printf 'half an archive'; printf '%s' {} >&2; exit {exits}", sh_quote(says));
                     let (got, out, err, left) = packed_by(shell, &dir, folder, SANDBOX_ARCHIVE_MOST, &fake, &[]);
                     assert_eq!((got, pack_said(&out)), (Some(code), None), "{shell}: {folder}: {err}");
-                    assert_eq!(err, format!("{listing}{changed}"), "{shell}: {folder}");
+                    assert_eq!(err, format!("{says}{then}"), "{shell}: {folder}: exits {exits}");
                     assert!(left.is_empty(), "{shell}: {folder}: left {left:?}");
                 }
                 let (got, _, err, left) = packed_by(shell, &dir, folder, 4, "printf 'past the most'", &[]);
                 assert_eq!(got, Some(PACK_REFUSED), "{shell}: {folder}: {err}");
-                assert!(err.strip_prefix(listing.as_str()).is_some_and(|why| why.contains("packs past 4 bytes") && !why.contains("not sent")), "{shell}: {folder}: {err}");
+                let why = err.strip_suffix(listing.as_str()).unwrap_or_else(|| panic!("{shell}: {folder}: {err}"));
+                assert!(why.lines().count() == 1 && why.len() < 4 * 1024 && why.ends_with("packs past 4 bytes, the most a sandbox is sent: send a smaller folder\n"), "{shell}: {folder}: {err}");
                 assert!(left.is_empty(), "{shell}: {folder}: left {left:?}");
             }
         }
