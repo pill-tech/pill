@@ -1196,10 +1196,11 @@ const PACK_NO_METADATA: &str =
 /// (`auth.json` in `~/.codex`) is left out too; and so are links'
 /// targets and Git submodules. The files left out for their names, tracked
 /// by Git or not, are said on stderr once the folder is packed: how many,
-/// and the first few by their names in it ([`PACK_NAMES_AWK`]), before
-/// anything `find` or Git said as they listed it (a folder they may not
-/// read) or `tar` warned of, as the hub keeps only the first 4 KiB; a pack
-/// that fails says nothing of them, only what those said, in turn. The
+/// and the first few by their names in it ([`PACK_NAMES_AWK`]), then what
+/// packed it said (the names it did not send, what `tar` warned of), and last
+/// anything `find` or Git said as they listed it (each folder they may not
+/// read), as the hub shows only the first 4 KiB; a pack that fails says
+/// nothing of the files left out, only why, then what those said. The
 /// archive is capped as it is written: one
 /// past [`SANDBOX_ARCHIVE_MOST`] stops the pack there and then, refused
 /// and removed, never left to grow. The gzipped tar is written to the
@@ -1737,10 +1738,11 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 ///
 /// What `find` and Git say as they list the folder is held in `$t.lerr`,
 /// apart from what `tar` says (`$t.err`, which alone tells a pack whose files
-/// changed), and said by `le`: once packed, after the files left out; where
-/// it fails, after why, as the hub keeps only the start of what a pack says.
-/// A pack whose files changed never says it: the hub counts each line of that
-/// one as a file, and packs the folder again, which lists it again. That file
+/// changed), and said by `le`, last: once packed, after the files left out and
+/// what packed it said; where it fails, after why. It may be a line for each
+/// of many folders, and the hub shows only the start of what a pack says.
+/// A pack whose files changed says those files alone: the hub packs the
+/// folder again, which lists it again. That file
 /// is made first, as a listing whose errors had nowhere to go would never
 /// run, and an empty folder be sent.
 ///
@@ -1775,7 +1777,7 @@ tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; pe \"the folder $p packs past {most_said}, the most a sandbox is sent: send a smaller folder\"; le; exit {PACK_REFUSED}; fi; \
 if [ -e \"$t.bad\" ]; then cat \"$t.err\" >&2; rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; le; exit 1; fi; \
-if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; le; cat \"$t.err\" >&2; \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; cat \"$t.err\" >&2; le; \
 d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
@@ -6126,10 +6128,10 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
     }
 
     /// However much `find` or Git says as it lists the folder, what was left
-    /// out is said first, within the 4 KiB the hub keeps: of a folder outside
-    /// Git, one in it, and one it ignores, which both list. A pack that fails
-    /// says why first, then what they said; one whose files changed says those
-    /// files alone, each line of it a file to the hub.
+    /// out and what packed it said come first, within the 4 KiB the hub shows:
+    /// of a folder outside Git, one in it, and one it ignores, which both list.
+    /// A pack that fails says why first, then what they said; one whose files
+    /// changed says those files alone, as it is packed again.
     #[cfg(unix)]
     #[test]
     fn what_listing_a_folder_says_never_hides_what_was_left_out() {
@@ -6155,7 +6157,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             for (folder, listing) in &cases {
                 let (got, out, err, left) = packed_by(shell, &dir, folder, SANDBOX_ARCHIVE_MOST, "printf x; echo 'tar: a warning' >&2", &[]);
                 assert!(got == Some(0) && pack_said(&out).is_some(), "{shell}: {folder}: {got:?} {err}");
-                assert_eq!(err, format!("{notice}{listing}tar: a warning\n"), "{shell}: {folder}");
+                assert_eq!(err, format!("{notice}tar: a warning\n{listing}"), "{shell}: {folder}");
                 assert_eq!(left, ["sandbox-job_T.tgz"], "{shell}: {folder}");
                 std::fs::remove_file(pack_said(&out).unwrap().2).unwrap();
 

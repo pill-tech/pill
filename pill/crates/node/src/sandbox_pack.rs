@@ -675,7 +675,11 @@ fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[
             let mut whole = Whole { file: &opened, left: before.len(), short: false };
             append(tar, &mut header, name, None, &mut whole)?;
             let after = opened.metadata()?;
-            let same = !whole.short && (before.len(), before.mtime(), before.mtime_nsec()) == (after.len(), after.mtime(), after.mtime_nsec());
+            // `ctime` too: whoever writes a file can set its `mtime` back. A
+            // link made to it, or its mode changed, moves it as well: packed
+            // once more, for nothing.
+            let as_it_is = |meta: &std::fs::Metadata| (meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec());
+            let same = !whole.short && as_it_is(&before) == as_it_is(&after);
             // As it was before it was read: whatever is done to it since shows.
             Ok(if same { Sent::Whole(Seen::file(&before, looked_at)) } else { Sent::Changed })
         }
@@ -1210,6 +1214,30 @@ mod tests {
             assert_eq!(sent[0].text == noise, grows);
             assert_eq!((sent[1].path.as_str(), sent[1].text.as_slice()), ("a.txt", &b"a"[..]));
         }
+    }
+
+    /// ... and so is one written to as it is read whose length is as it was
+    /// and whose `mtime` is set back to what it was: its `ctime` tells.
+    #[test]
+    fn a_file_changed_as_it_is_read_with_its_time_set_back_is_said() {
+        let dir = Scratch::new("backdated");
+        let big = dir.work().join("big");
+        std::fs::write(&big, noise(2 << 20)).unwrap();
+        let before = std::fs::metadata(&big).unwrap();
+        // Or the write may fall in the tick of the clock the file was made in.
+        settle();
+        let mut out = Meddling {
+            out: Vec::new(),
+            then: Some(|| {
+                let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+                std::os::unix::fs::FileExt::write_all_at(&file, b"other", before.len() - 5).unwrap();
+                file.set_modified(before.modified().unwrap()).unwrap();
+            }),
+        };
+        let packed = pack(at::open_path(&dir.work()).unwrap(), [Ok(b"./big".to_vec())].into_iter(), &mut out).unwrap();
+        let after = std::fs::metadata(&big).unwrap();
+        assert_eq!((after.len(), after.modified().unwrap()), (before.len(), before.modified().unwrap()), "only its `ctime` tells");
+        assert_eq!(packed.changed, [b"./big".to_vec()]);
     }
 
     /// A name, or a link's target, past what a header holds and not UTF-8

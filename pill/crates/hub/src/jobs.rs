@@ -157,9 +157,13 @@ const PACKS_PER_NODE: usize = 3;
 /// machine's jobs hold at most [`PACKS_PER_NODE`] turns while their folders
 /// are packed and read, so a slow machine never holds up another's uploads.
 const PRE_SLOT_SPOOL_PERMITS: usize = 16;
-/// The most of a command on a thread's machine's stdout and stderr kept
-/// (a pack says one line; its stderr says why it failed).
+/// The most of a command on a thread's machine's stdout kept (a pack says
+/// one line), and of its stderr shown (why it failed: [`node_err_shown`]).
 const NODE_SAID_MOST: usize = 4 * 1024;
+/// The most of its stderr kept: far more than is shown, so a secret in what
+/// is shown is there whole to be hidden, and every file a pack says changed
+/// is counted ([`pack_changed_summary`]) but for thousands of them.
+const NODE_ERR_KEPT_MOST: usize = 64 * 1024;
 /// How many pieces of what a sandbox job brought back are sent to its
 /// thread's machine at once.
 const PULL_SENDS_AT_ONCE: usize = 8;
@@ -2342,8 +2346,9 @@ enum FetchOnceErr {
     /// For what another try may not meet, its link up or not: files changed
     /// while they were packed ([`pill_proto::sandbox_jobs::PACK_FILE_CHANGED`]),
     /// tried again until given up ([`DeliverPace::gives_up_pack_changed`]).
-    /// `why` says it whole, for the upload given up; `said` is what `tar`
-    /// said alone, for the line of a try made again
+    /// `why` says it as it is shown ([`node_err_shown`]), for the upload
+    /// given up; `said` is all that was kept of what the pack said alone, its
+    /// secrets not hidden yet, for the line of a try made again
     /// ([`pack_changed_summary`]).
     Retryable { why: String, said: String },
     /// For anything else: tried again only if its link went away
@@ -2457,26 +2462,49 @@ impl From<Option<String>> for FetchOnceErr {
 /// Why a folder is packed again, on one short line: how many files changed
 /// while they were packed and the first of them, of what GNU `tar`, or the
 /// node's own packer in the same words (`pill-node: ...`), `said`
-/// (a line each; one that is not `tar: <path>: file changed as we read it`
-/// is shown as it is), its path cut at [`PACK_FILE_CHANGED_PATH_MOST`]
+/// (a line each, `tar: <path>: file changed as we read it`; what listing the
+/// folder said beside them is no file, and where no line is one the first is
+/// shown as it is), its path cut at [`PACK_FILE_CHANGED_PATH_MOST`]
 /// characters. Give it `said` with its secrets hidden already: one the cut
-/// falls in would no longer be found whole, its start left showing.
-fn pack_changed_summary(said: &str) -> String {
+/// falls in would no longer be found whole, its start left showing. With
+/// `more`, more was said than was kept: there are at least as many.
+fn pack_changed_summary(said: &str, more: bool) -> String {
     let why = "files changed while packing";
     let mut lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
-    let Some(line) = lines.next() else {
-        return why.into();
+    let mut changed = lines.clone().filter_map(|line| {
+        let path = line.strip_suffix(": file changed as we read it")?;
+        Some(["tar: ", "pill-node: "].iter().find_map(|by| path.strip_prefix(by)).unwrap_or(path))
+    });
+    let (path, count) = match (changed.next(), lines.next()) {
+        (Some(path), _) => (path, 1 + changed.count()),
+        (None, Some(line)) => (line, 1 + lines.count()),
+        (None, None) => return why.into(),
     };
-    let path = line.strip_suffix(": file changed as we read it").map_or(line, |path| ["tar: ", "pill-node: "].iter().find_map(|by| path.strip_prefix(by)).unwrap_or(path));
     let first = if path.chars().count() > PACK_FILE_CHANGED_PATH_MOST {
         path.chars().take(PACK_FILE_CHANGED_PATH_MOST - 1).chain(['…']).collect()
     } else {
         path.to_owned()
     };
-    match 1 + lines.count() {
-        1 => format!("{why} (1 file: {first})"),
-        n => format!("{why} ({n} files, first: {first})"),
+    let least = if more { "at least " } else { "" };
+    match count {
+        1 => format!("{why} ({least}1 file: {first})"),
+        n => format!("{why} ({least}{n} files, first: {first})"),
     }
+}
+
+/// What a command on a thread's machine said on stderr (`err`), as it is
+/// shown: its first [`NODE_SAID_MOST`] bytes, cut only once `hide` has hidden
+/// its secrets, as one the cut falls in would no longer be found whole.
+fn node_err_shown(err: &str, hide: &(dyn Fn(&str) -> String + Sync)) -> String {
+    let mut shown = hide(err.trim());
+    shown.truncate(floor_char(&shown, NODE_SAID_MOST.min(shown.len())));
+    shown
+}
+
+/// Whether more may have been said on stderr than was kept of it (`err`):
+/// cut at a character, what was kept is at most 3 bytes short of the most.
+fn node_err_cut(err: &str) -> bool {
+    err.len() + 3 >= NODE_ERR_KEPT_MOST
 }
 
 /// Once the scheduler says what it places may have changed
@@ -8631,8 +8659,8 @@ impl Jobs {
                                 // Refused (a node too old to stage it outside
                                 // where it lands): says why, shown as it is,
                                 // as the unpack's and the pack's are.
-                                Ok((_, err, Some(PACK_REFUSED))) if !err.trim().is_empty() => Err(Some(err.trim().chars().take(NODE_SAID_MOST).collect())),
-                                Ok((_, err, code)) => Err(Some(format!("{PIECE_FAILED}{}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), err.trim().chars().take(NODE_SAID_MOST).collect::<String>()))),
+                                Ok((_, err, Some(PACK_REFUSED))) if !err.trim().is_empty() => Err(Some(node_err_shown(&err, hide))),
+                                Ok((_, err, code)) => Err(Some(format!("{PIECE_FAILED}{}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), node_err_shown(&err, hide)))),
                                 Err(why) => Err(why),
                             },
                             Err(why) => Err(why),
@@ -8665,7 +8693,7 @@ impl Jobs {
                 None => Err(Some("its machine unpacked it and did not say where".into())),
             },
             Ok((_, err, code)) => {
-                let err: String = err.trim().chars().take(NODE_SAID_MOST).collect();
+                let err = node_err_shown(&err, hide);
                 Err(Some(match code {
                     Some(PULL_REFUSED | PACK_REFUSED) if !err.is_empty() => err,
                     // Its trap on `HUP`, `INT` and `TERM` exits 128 + the signal.
@@ -9101,7 +9129,7 @@ impl Jobs {
                 return Err(Some(why));
             }
             // Hidden before it is cut short, never after.
-            let said = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said)));
+            let said = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said), node_err_cut(&said)));
             self.printed(&row.id, JobStream::Stderr, format!("sandbox: sending its folder stopped ({said}); trying again ({} of {most})\n", failures + 1));
             if !self.pause_before_retry(sent, &why, pace.backoff(failures), stop).await {
                 return Err(None);
@@ -9170,7 +9198,7 @@ impl Jobs {
         // through the read below.
         drop(turn);
         let noted = |err: &str| {
-            let noted: String = hide(err.trim()).chars().take(NODE_SAID_MOST).collect();
+            let noted = node_err_shown(err, hide);
             if !noted.is_empty() {
                 self.printed(&row.id, JobStream::Stderr, format!("sandbox: packing its folder said: {noted}\n"));
             }
@@ -9208,10 +9236,11 @@ impl Jobs {
                 None => Err(FetchOnceErr::Failed("its machine packed it and did not say where".into())),
             },
             Ok((_, err, code)) => {
-                let err: String = err.trim().chars().take(NODE_SAID_MOST).collect();
+                let said = err;
+                let err = node_err_shown(&said, hide);
                 if code == Some(PACK_FILE_CHANGED) {
                     let why = "files changed while packing";
-                    return Err(FetchOnceErr::Retryable { why: if err.is_empty() { why.into() } else { format!("{why}: {err}") }, said: err });
+                    return Err(FetchOnceErr::Retryable { why: if err.is_empty() { why.into() } else { format!("{why}: {err}") }, said });
                 }
                 // Whatever went wrong with what it was told: a whole pack
                 // says it, if it is the folder's.
@@ -9687,7 +9716,9 @@ impl Jobs {
 
     /// Runs a command on a thread's machine, in the thread's folder, as a
     /// job of the hub's own that the record never holds: what it printed
-    /// (each stream's first [`NODE_SAID_MOST`] bytes) and its exit code
+    /// (the first [`NODE_SAID_MOST`] bytes of its stdout and
+    /// [`NODE_ERR_KEPT_MOST`] of its stderr, no secret hidden:
+    /// [`node_err_shown`]) and its exit code
     /// (none where the machine says it stopped it, on its own shutdown or
     /// update, whatever code a command trapping the signal exited with),
     /// or why it did not end (`None`: the job was stopped). Stopped, timed
@@ -9708,8 +9739,8 @@ impl Jobs {
         let until = tokio::time::Instant::now() + within;
         let start_by = tokio::time::Instant::now() + self.start_within;
         let (mut started, mut out, mut err) = (false, String::new(), String::new());
-        let keep = |into: &mut String, text: &str| {
-            let room = NODE_SAID_MOST.saturating_sub(into.len());
+        let keep = |into: &mut String, most: usize, text: &str| {
+            let room = most.saturating_sub(into.len());
             into.push_str(&text[..floor_char(text, room.min(text.len()))]);
         };
         let got: NodeSaid = loop {
@@ -9718,7 +9749,10 @@ impl Jobs {
                     Some(JobOutKind::Started) => started = true,
                     Some(JobOutKind::Printed { stream, text }) => {
                         started = true;
-                        keep(if stream == JobStream::Stdout { &mut out } else { &mut err }, &text);
+                        match stream {
+                            JobStream::Stdout => keep(&mut out, NODE_SAID_MOST, &text),
+                            JobStream::Stderr => keep(&mut err, NODE_ERR_KEPT_MOST, &text),
+                        }
                     }
                     Some(JobOutKind::Ended { exit_code, stopped }) => break Ok((out, err, if stopped { None } else { exit_code })),
                     Some(JobOutKind::Failed { reason }) => break Err(Some(reason)),
@@ -20871,7 +20905,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let node = w.node.clone();
         let left_out = "pill-node: 2 files were not sent, reached through a link or no longer files, first: ./SECRET-1234/f.txt\n";
         let shown = "sandbox: packing its folder said: pill-node: 2 files were not sent, reached through a link or no longer files, first: ./[redacted]/f.txt\n";
-        for (err, arrives, says) in [(left_out, true, shown), ("", true, ""), (" \n", true, ""), (left_out, false, "")] {
+        // A secret where what is shown is cut is hidden all the same.
+        let astride = format!("{}SECRET-1234\n", "a".repeat(NODE_SAID_MOST - 6));
+        let cut = format!("sandbox: packing its folder said: {}[redac\n", "a".repeat(NODE_SAID_MOST - 6));
+        for (err, arrives, says) in [(left_out, true, shown), (&astride, true, &cut), ("", true, ""), (" \n", true, ""), (left_out, false, "")] {
             let files = if arrives { HashMap::from([(ARCHIVE.to_owned(), data.clone())]) } else { HashMap::new() };
             let pieces = Arc::new(Pieces { files, ..Pieces::default() });
             let jobs = packing_within(&w, &pieces, START_WITHIN, PACK_WITHIN);
@@ -20984,9 +21021,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// Many files changing while they are packed are one short line at each
-    /// try, how many and the first, what is kept from its output hidden even
-    /// where the first's path is cut short; the upload given up still says
-    /// each of them.
+    /// try, how many (at least, past what is kept of them) and the first, what
+    /// is kept from its output hidden even where the first's path is cut
+    /// short; the upload given up says each of them that fits.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_upload_packed_again_says_in_short_which_files_changed() {
         let mut w = World::new("upload-changed-short").await;
@@ -21000,7 +21037,13 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(many.len() > 3 * 1024 && many.len() < NODE_SAID_MOST, "{}", many.len());
         // Its secret is where its path is cut.
         let long = format!("tar: ./{}SECRET-1234{}: file changed as we read it\n", "a".repeat(150), "b".repeat(40));
+        let by_node = |n: usize| (1..=n).map(|n| format!("pill-node: ./a-folder/file-{n:05}.bin: file changed as we read it\n")).collect::<String>();
+        let (past_shown, past_kept) = (by_node(500), by_node(2000));
+        assert!(past_shown.len() > 4 * NODE_SAID_MOST && past_shown.len() < NODE_ERR_KEPT_MOST && past_kept.len() > NODE_ERR_KEPT_MOST);
+        let counted = NODE_ERR_KEPT_MOST / by_node(1).len();
         let cases = [
+            (past_shown, "files changed while packing (500 files, first: ./a-folder/file-00001.bin)".to_owned()),
+            (past_kept, format!("files changed while packing (at least {counted} files, first: ./a-folder/file-00001.bin)")),
             (many, "files changed while packing (50 files, first: ./[redacted]/a-folder/file-01.bin)".to_owned()),
             (long, format!("files changed while packing (1 file: ./{}[redact…)", "a".repeat(150))),
         ];
@@ -21017,7 +21060,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 let order = until_packs(&mut w.rx, 1).await.remove(0);
                 changed_while_packed(&jobs, &node, &order, &err).await;
             }
-            assert_eq!(fetched(going).await, Err(Some(format!("files changed while packing: {}", err.trim()))), "whole, as its caller hides it");
+            let hidden = crate::sandboxes::redact(err.trim(), &["SECRET-1234"]);
+            assert_eq!(fetched(going).await, Err(Some(format!("files changed while packing: {}", &hidden[..hidden.len().min(NODE_SAID_MOST)]))), "hidden, then cut");
             let text = said_of(&jobs, &row.id);
             for n in 2..=PACK_FILE_CHANGED_MIN_ATTEMPTS {
                 assert_eq!(text.matches(&format!("sandbox: sending its folder stopped ({short}); trying again ({n} of 8)\n")).count(), 1, "{n}: {text}");
@@ -21034,25 +21078,50 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     fn files_that_changed_while_packed_are_summed_up_on_one_line() {
         let changed = |path: &str| format!("tar: {path}: file changed as we read it\n");
         for none in ["", "\n  \n"] {
-            assert_eq!(pack_changed_summary(none), "files changed while packing");
+            assert_eq!(pack_changed_summary(none, false), "files changed while packing");
         }
-        assert_eq!(pack_changed_summary(&changed("./a: b.txt")), "files changed while packing (1 file: ./a: b.txt)");
-        assert_eq!(pack_changed_summary("./a.txt: file changed as we read it"), "files changed while packing (1 file: ./a.txt)", "with no `tar: `");
-        assert_eq!(pack_changed_summary(&format!("\n{}\n{}", changed("./a.txt"), changed("./b.txt"))), "files changed while packing (2 files, first: ./a.txt)", "blank lines are no files");
+        assert_eq!(pack_changed_summary(&changed("./a: b.txt"), false), "files changed while packing (1 file: ./a: b.txt)");
+        assert_eq!(pack_changed_summary("./a.txt: file changed as we read it", false), "files changed while packing (1 file: ./a.txt)", "with no `tar: `");
+        assert_eq!(pack_changed_summary(&format!("\n{}\n{}", changed("./a.txt"), changed("./b.txt")), false), "files changed while packing (2 files, first: ./a.txt)", "blank lines are no files");
         let many: String = (0..50).map(|n| changed(&format!("./a-folder/of-many/a-file-{n:02}.bin"))).collect();
         assert!(many.len() > 3 * 1024, "{}", many.len());
-        assert_eq!(pack_changed_summary(&many), "files changed while packing (50 files, first: ./a-folder/of-many/a-file-00.bin)");
+        assert_eq!(pack_changed_summary(&many, false), "files changed while packing (50 files, first: ./a-folder/of-many/a-file-00.bin)");
         // A node's own packer says it in the same words.
         let by_node = |n: usize| (0..n).map(|n| format!("pill-node: ./f{n}: file changed as we read it\n")).collect::<String>();
-        assert_eq!(pack_changed_summary(&by_node(1)), "files changed while packing (1 file: ./f0)");
-        assert_eq!(pack_changed_summary(&by_node(30)), "files changed while packing (30 files, first: ./f0)");
-        assert_eq!(pack_changed_summary("  tar: something else \n"), "files changed while packing (1 file: tar: something else)");
+        assert_eq!(pack_changed_summary(&by_node(1), false), "files changed while packing (1 file: ./f0)");
+        assert_eq!(pack_changed_summary(&by_node(30), false), "files changed while packing (30 files, first: ./f0)");
+        assert_eq!(pack_changed_summary("  tar: something else \n", false), "files changed while packing (1 file: tar: something else)");
         // Characters of several bytes: at the most shown whole, past it cut.
         let most = "é".repeat(PACK_FILE_CHANGED_PATH_MOST);
-        assert_eq!(pack_changed_summary(&changed(&most)), format!("files changed while packing (1 file: {most})"));
+        assert_eq!(pack_changed_summary(&changed(&most), false), format!("files changed while packing (1 file: {most})"));
         for past in [format!("{most}é"), format!("{most}{}", "日本".repeat(900))] {
             let cut = format!("{}…", "é".repeat(PACK_FILE_CHANGED_PATH_MOST - 1));
-            assert_eq!(pack_changed_summary(&changed(&past)), format!("files changed while packing (1 file: {cut})"));
+            assert_eq!(pack_changed_summary(&changed(&past), false), format!("files changed while packing (1 file: {cut})"));
+        }
+        // What listing the folder said is no file, whichever comes first.
+        let listing = "find: ./no-1: Permission denied\nfind: ./no-2: Permission denied\n";
+        for said in [format!("{}{listing}", by_node(2)), format!("{listing}{}", by_node(2))] {
+            assert_eq!(pack_changed_summary(&said, false), "files changed while packing (2 files, first: ./f0)");
+        }
+        // More was said than was kept, its last line cut short.
+        assert_eq!(pack_changed_summary(&format!("{}pill-node: ./f3: file cha", by_node(3)), true), "files changed while packing (at least 3 files, first: ./f0)");
+        assert_eq!(pack_changed_summary(&by_node(1), true), "files changed while packing (at least 1 file: ./f0)");
+    }
+
+    /// What a machine's command said on stderr is hidden whole, then cut: a
+    /// secret the cut falls in never leaves its start showing.
+    #[test]
+    fn what_a_machine_said_is_hidden_before_it_is_cut() {
+        let hide = |text: &str| crate::sandboxes::redact(text, &["SECRET-1234"]);
+        for at in NODE_SAID_MOST - 12..=NODE_SAID_MOST + 1 {
+            let shown = node_err_shown(&format!("\n{}SECRET-1234 and on\n", "a".repeat(at)), &hide);
+            assert!(shown.len() == NODE_SAID_MOST && !shown.contains('S'), "{at}: {}", &shown[NODE_SAID_MOST - 20..]);
+        }
+        // Cut at a character.
+        assert_eq!(node_err_shown(&"日".repeat(NODE_SAID_MOST), &hide), "日".repeat(NODE_SAID_MOST / 3));
+        assert_eq!(node_err_shown(" \n", &hide), "");
+        for (len, cut) in [(0, false), (NODE_ERR_KEPT_MOST - 4, false), (NODE_ERR_KEPT_MOST - 3, true), (NODE_ERR_KEPT_MOST, true)] {
+            assert_eq!(node_err_cut(&"a".repeat(len)), cut, "{len}");
         }
     }
 
