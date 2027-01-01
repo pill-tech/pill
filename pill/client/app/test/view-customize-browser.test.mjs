@@ -618,10 +618,44 @@ describe("a hub that offers it", () => {
     assert.equal(shown.button, true);
     // A name as long as `Release readiness` is whole beside the word; a longer one is cut, and never lies over the trail.
     assert.deepEqual([shown.cut, long.cut, long.button], [false, true, true], J({ shown, long }));
-    for (const bar of [shown, long]) assert.ok(bar.before >= 3.5 && bar.after >= 11.5, `4px after the chevron, 12 before the word: ${J({ shown, long })}`);
+    for (const bar of [shown, long, hidden]) assert.ok(bar.before >= 3.5 && bar.after >= 11.5, `4px after the chevron, 12 before the word: ${J({ shown, long, hidden })}`);
     assert.deepEqual(shown.crumbs, [{ says: "Cobalt", named: false, tile: true }]);
     assert.ok(hidden.crumbs.length > 1 && hidden.crumbs.every((c) => c.named || c.tile), J(hidden));
     assert.ok(hidden.crumbs.some((c) => c.says === "Views" && c.named), J(hidden));
+  });
+
+  test("a narrow pop-out gone on from a long-titled thread, the line down: the thread's crumb gives way, never the View's name or its buttons", { timeout: 200_000 }, async () => {
+    const title = "Compare the regional renewal forecasts with last year's signed contracts and write up every difference for the board";
+    const thread = rows(app.hub, "thread").find((t) => t.project === project && t.title && !t.parent && t.state !== "archived").id;
+    cmd(app.hub, "thread.rename", { thread, title });
+    // The query is another each time, so the address is loaded, never only its hash changed.
+    const load = async (query, at, there) => {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?${query}at=${Date.now()}${at}` });
+      await app.until(`typeof __pill !== 'undefined' && !!document.querySelector(${J(there)}) && __pill.the().status.caughtUp === true`, 30_000);
+    };
+    await size(420, 800);
+    try {
+      await load("popout=1&", `#/p/${project}/t/${thread}`, ".app.r27.popout.phn");
+      await held("the thread it was opened on", async () => (await text("#th-title"))?.includes(title));
+      await go({ kind: "view", slug: "odd-settings" });
+      await ready();
+      const pid = hubPid(app.hub);
+      process.kill(pid, "SIGSTOP");
+      try {
+        await app.until("!!document.querySelector('.vw-screen .u-bar .sy-st:not([hidden])')", 90_000);
+        const [crumb, name, customize, more] = [await text(".vw-screen .u-cr-it .u-cr-l"), await box(".vw-screen .u-bar-t"), await box(".vw-screen .vwc-btn"), await box(".vw-screen .vw-more")];
+        const seen = J({ crumb, name, customize, more });
+        assert.equal(crumb, title, "the way back to the thread, by its whole title");
+        assert.ok(name.w > 0, `the View's name is seen: ${seen}`);
+        for (const b of [customize, more]) assert.ok(b.w > 0 && b.x >= 0 && b.r <= 420, `inside the window: ${seen}`);
+      } finally {
+        process.kill(pid, "SIGCONT");
+        await app.until("__pill.the().status.line === 'open' && __pill.the().status.caughtUp === true", 60_000);
+      }
+    } finally {
+      await size(1440, 900);
+      await load("", "#/", ".col");
+    }
   });
 
   test("a version that adds settings brings them into the open panel, with what is kept", async () => {

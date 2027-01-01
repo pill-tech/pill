@@ -47,7 +47,7 @@ html[data-u-at="phone"] .vw-screen .vwc-btn.is-icon {
 /* A phone's bar with the line's word and Customize in it: the project by its tile alone, its name still read out, so the View keeps
    its own. Only a crumb with a tile (`data-root`), and only beside the button: every other View's bar is as it was. The trail is
    then at its least, and a longer name is cut: squeezed further, it would lie under the name. */
-html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) > .u-cr {
+html[data-u-at="phone"] .vw-screen .u-bar:has(.sy-st:not([hidden]) ~ .vwc-btn) > .u-cr:has(.u-cr-it[data-root]) {
   flex: none;
   min-width: 0;
 }
