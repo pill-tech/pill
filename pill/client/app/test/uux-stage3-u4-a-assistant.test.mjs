@@ -408,8 +408,9 @@ test("R3 + Assistant 4: a contact's page draws the facts, Open chat on every cha
   assert.equal(c.split('label="Block"').length, 2, "one Block");
   assert.equal(c.split("void unblock()").length, 2, "one Unblock");
   // Block and Unblock each fold their own section away: focus goes on with refocus(), never to the page's body (m6).
-  assert.match(c, /const block = async \(\) => \{[\s\S]*?if \(out\.ok\) refocus\(\);\s*\};/);
-  assert.match(c, /const unblock = async \(\) => \{\s*const out = await act\("assistant\.contact\.set_tier", \{ contact: id\(\), access: accessArg\("read_only", null\) \}\);\s*say\([^;]*\);\s*\/\/[^\n]*\n\s*if \(out\.ok\) refocus\(\);\s*\};/);
+  // Only while the contact is still open (`ctx.stay()`, taken before the hub is asked): a late answer never takes the focus.
+  assert.match(c, /const block = async \(\) => \{[^}]*?const \[name, here\] = \[nameOf\(props\.c\), ctx\.stay\(\)\];\s*const out = await act\("assistant\.contact\.block", \{ contact: id\(\) \}\);\s*say\([^;]*\);\s*if \(out\.ok && here\(\)\) refocus\(\);\s*\};/);
+  assert.match(c, /const unblock = async \(\) => \{\s*const \[name, here\] = \[nameOf\(props\.c\), ctx\.stay\(\)\];\s*const out = await act\("assistant\.contact\.set_tier", \{ contact: id\(\), access: accessArg\("read_only", null\) \}\);\s*say\([^;]*\);\s*\/\/[^\n]*\n\s*if \(out\.ok && here\(\)\) refocus\(\);\s*\};/);
   // Block is spoken with the name, as Remove is (m8): DoNow carries an aria-label through to its button.
   assert.match(PARTS, /export function DoNow\(props: \{ label: string; "aria-label"\?: string;/);
   assert.match(fn(PARTS, "export function DoNow("), /aria-label=\{props\["aria-label"\]\}/);
