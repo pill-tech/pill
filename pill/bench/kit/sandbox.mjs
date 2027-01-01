@@ -78,7 +78,8 @@ export function prepareSandbox({ root, tmp = join(root, "tmp"), node, platform =
     made = tls(join(dir, "tls"), { quiet: true });
   } catch (err) {
     if (err?.noOpenssl) return none("no openssl on PATH to make the sandbox's certificate with");
-    throw err;
+    // Every world is set up here, most with no Contact to run: a gap for the one that has, never the end of the others.
+    return none(`the sandbox's certificate was not made (${String(err?.message ?? err).replace(/\s+/g, " ").trim().slice(0, 200)})`);
   }
   // SSL_CERT_FILE replaces the system's roots: without them in the bundle, the hub could dial nothing else.
   if (!made.system) return none(made.note);

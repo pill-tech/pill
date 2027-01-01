@@ -362,8 +362,11 @@ export const BENCH_SANDBOX = Object.freeze({ name: "Bench sandbox", secret: "pil
 /**
  * Adds the world's own sandbox provider (`world.sandbox`, kit/sandbox.mjs)
  * to its hub for the line `channel` alone: it runs the conversations on that
- * line, and no other thread is given it or told of it, so what every other
- * scenario measures stays as it was. Answers its id, or null (a setup gap).
+ * line. No other thread is given it or told its name: one that asks for a
+ * sandbox is still refused, though in the words for a provider out of its
+ * reach or not for heavy jobs ("none set up reaches this work", "no sandbox
+ * provider takes heavy jobs"; proto/src/sandbox_jobs.rs), not for none set
+ * up. Answers its id, or null (a setup gap).
  */
 export async function addBenchSandbox(world, channel) {
   const gap = (why, command) => world.gap?.(why, command);

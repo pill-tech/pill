@@ -3790,79 +3790,79 @@
       "kind": "sandbox",
       "core": null,
       "flat": false,
-      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Acts on a running cloud sandbox thread; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_preview": {
       "kind": "sandbox",
       "core": null,
       "flat": false,
-      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Acts on a running cloud sandbox thread; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_preview_revoke": {
       "kind": "sandbox",
       "core": null,
       "flat": false,
-      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Acts on a running cloud sandbox thread; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_provider_add": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread is shown one to change, reorder or remove."
     },
     "sandbox_provider_remove": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread is shown one to change, reorder or remove."
     },
     "sandbox_provider_reorder": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread is shown one to change, reorder or remove."
     },
     "sandbox_provider_update": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread is shown one to change, reorder or remove."
     },
     "sandbox_screen_action": {
       "kind": "hub",
       "core": null,
       "flat": false,
-      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Drives a cloud sandbox's screen; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_screen_start": {
       "kind": "hub",
       "core": null,
       "flat": false,
-      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Drives a cloud sandbox's screen; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_screen_stop": {
       "kind": "hub",
       "core": null,
       "flat": false,
-      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Drives a cloud sandbox's screen; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_stop": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Acts on a running cloud sandbox thread; the hub takes it from a member alone, never a thread, and the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone."
     },
     "sandbox_wake": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Wakes a sleeping cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+      "exempt": "Wakes a sleeping cloud sandbox thread; the hub takes it from a member alone, never a thread, and the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone."
     },
     "sandboxes_list": {
       "kind": "read",
       "core": null,
       "flat": false,
-      "exempt": "Requires a configured cloud sandbox provider (hub/src/board.rs refuses when none is configured); the isolated bench world configures no cloud sandbox provider."
+      "exempt": "Requires a sandbox provider that reaches the asking thread (hub/src/board.rs refuses when none does); the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone."
     },
     "secret_card_fill": {
       "kind": "command",

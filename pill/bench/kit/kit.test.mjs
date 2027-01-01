@@ -1339,6 +1339,7 @@ test("a world's sandbox provider: its own copy of the mock plugin, isolated and 
   for (const [over, why] of [
     [{ platform: "darwin" }, /darwin/],
     [{ tls: () => { throw Object.assign(new Error("no"), { noOpenssl: true }); } }, /no openssl/],
+    [{ tls: () => { throw new Error("openssl req:\n  disk full"); } }, /^the sandbox's certificate was not made \(openssl req: disk full\)$/],
     [{ tls: () => ({ system: null, note: "no system CA bundle" }) }, /no system CA bundle/],
     [{ most: 1 }, /past the hub's/],
   ]) {
@@ -1347,7 +1348,6 @@ test("a world's sandbox provider: its own copy of the mock plugin, isolated and 
     assert.deepEqual(out.env, {}, "its hub is started as ever");
     assert.match(out.why, why);
   }
-  assert.throws(() => without({ tls: () => { throw new Error("disk full"); } }), /disk full/, "any other failure is not hidden");
 
   const out = join(top, "stripped");
   const strip = (size, status = 0) => (_cmd, [, to]) => (writeFileSync(to, "x".repeat(size)), { status });

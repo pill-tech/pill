@@ -5,6 +5,9 @@
 #
 #   docker build -f pill/bench/Dockerfile -t pillbench .
 #     [--build-arg CARGO_PROFILE=dev]   a quicker, unoptimised build (default release)
+#                                       (its pill-node, unstripped, is past the hub's 256 MiB for a sandbox
+#                                       and this image has no strip: WayBench then reports a setup gap for
+#                                       its read-only Contact; the release build is stripped already)
 #     [--build-arg CARGO_JOBS=4]        cargo's jobs (default 2: a release build per job needs ~3 GiB)
 #   docker run --rm -e ANTHROPIC_API_KEY -v "$PWD/out:/out" pillbench \
 #     node pill/bench/hive/cli.mjs --hub /usr/local/bin/pill-hub --node /usr/local/bin/pill-node \
