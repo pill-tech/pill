@@ -1769,16 +1769,13 @@ async fn node_gone(line: &mut Line) {
     });
 }
 
-/// Review 2 P2: on a node that reads the hub's own durable steers but not
-/// `only_running`, a member's line message kept while it was away (U) stays
-/// unsent behind the hub's own steer sent again (S, an ask's answer). Both
-/// were for a turn handed on a dying connection and never begun; the node
-/// comes back holding none, so S is sent again ahead of that turn handed
-/// again, and the node hands S back. U is folded right behind S, never sent
-/// into that turn ahead of it, and the two run in the order they came.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_follows_it() {
-    let mut line = Line::open("steer-old-node-mixed", |_| {}, &["durable_steer"]).await;
+/// A node that reads the hub's own durable steers but not `only_running`,
+/// back holding no turn: the hub's own steer sent again there (S, an ask's
+/// answer, "Thursday"), not answered yet, a member's line message kept while
+/// it was away (U, "And book the dentist") unsent behind it, and the turn
+/// both were for handed again. The line, S and that turn.
+async fn kept_behind_the_hubs_own(name: &str) -> (Line, Steer, StartTurn) {
+    let mut line = Line::open(name, |_| {}, &["durable_steer"]).await;
     let home = line.home.clone();
     let raised = line.client.done(
         "ask.raise",
@@ -1801,7 +1798,26 @@ async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_fo
     let again = steer_for(line.node(), &home, "Thursday", "the answer, sent again before the turn").await;
     assert_eq!((again.id.as_str(), again.only_running), (answer.id.as_str(), false));
     let handed = turn_for(line.node(), Some(&home), "his first message, handed again").await;
-    line.node().send(&NodeFrame::Applied(Applied { id: again.id.clone(), ok: false, error: Some("the turn it was sent into is not running".into()), stopped: false, rotated: false })).await;
+    (line, again, handed)
+}
+
+/// Its node's word that the turn `steer` was sent into is not running.
+fn missed(steer: &Steer) -> NodeFrame {
+    NodeFrame::Applied(Applied { id: steer.id.clone(), ok: false, error: Some("the turn it was sent into is not running".into()), stopped: false, rotated: false })
+}
+
+/// Review 2 P2: on a node that reads the hub's own durable steers but not
+/// `only_running`, a member's line message kept while it was away (U) stays
+/// unsent behind the hub's own steer sent again (S, an ask's answer). Both
+/// were for a turn handed on a dying connection and never begun; the node
+/// comes back holding none, so S is sent again ahead of that turn handed
+/// again, and the node hands S back. U is folded right behind S, never sent
+/// into that turn ahead of it, and the two run in the order they came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_follows_it() {
+    let (mut line, again, handed) = kept_behind_the_hubs_own("steer-old-node-mixed").await;
+    let home = line.home.clone();
+    line.node().send(&missed(&again)).await;
     no_steer(line.node(), &home, Duration::from_millis(1_500)).await;
     wait("his message, waiting right behind the answer", SOON, || queued_in_order(&mut line.client, &home, "Thursday", "And book the dentist"));
     begun(line.node(), &home, &handed, 1).await;
@@ -1809,6 +1825,26 @@ async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_fo
     let next = turn_for(line.node(), Some(&home), "the next turn").await;
     let (s, u) = (next.message.text.find("Thursday"), next.message.text.find("And book the dentist"));
     assert!(s.is_some() && (u.is_none() || s < u), "the answer first: {}", next.message.text);
+}
+
+/// A stop never waits behind a steer kept unsent: with one that its node has
+/// yet to answer ahead of both, the stop goes to the turn that runs at once,
+/// and neither steer is lost nor told out of order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_goes_at_once_past_a_steer_kept_behind_one_not_answered() {
+    let (mut line, again, handed) = kept_behind_the_hubs_own("steer-old-node-stop").await;
+    let home = line.home.clone();
+    begun(line.node(), &home, &handed, 1).await;
+    line.client.done("thread.interrupt", json!({ "thread": home }));
+    let stopped = line.node().until("the stop", |frame| match frame {
+        HubFrame::Interrupt(order) if order.thread == home => Some(order.id.clone()),
+        HubFrame::Steer(steer) if steer.thread == home => panic!("a steer overtook the one not answered: {}", steer.message.text),
+        _ => None,
+    });
+    let stopped = tokio::time::timeout(QUICK, stopped).await.expect("the stop, in time");
+    line.node().applied(&stopped).await;
+    line.node().send(&missed(&again)).await;
+    wait("his message, waiting right behind the answer", SOON, || queued_in_order(&mut line.client, &home, "Thursday", "And book the dentist"));
 }
 
 /// One of a group's people writes on the line, the group's own name and

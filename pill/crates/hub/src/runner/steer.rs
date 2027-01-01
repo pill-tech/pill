@@ -1265,10 +1265,18 @@ impl Runner {
         // the hub starts and takes again what the one before never got to
         // ([`Runner::steers_at_start`]): no node's welcome is read yet.
         let starting = self.steer_cursor.replaying;
+        // What was kept unsent for a node that is here goes first: nothing
+        // else may come to send it.
+        if !starting && self.keeps_unsent(&thread) && assigned.as_ref().is_some_and(|node| self.taken_link(&thread, node).is_some()) {
+            Box::pin(self.release_kept(&thread, true)).await;
+        }
         let node = assigned.filter(|_| !starting).and_then(|node| self.taken_link(&thread, &node).map(|link| (node, link)));
         // Kept in order when the node is away, or when something kept
-        // before and not sent yet is still to go first.
-        let waiting = self.kept.get(&thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent));
+        // before and not sent yet is still to go first (it waits behind a
+        // steer its node has not answered). Never a stop, while its node is
+        // here: it goes at once, and what waited goes into the thread's next
+        // message as the turn ends.
+        let waiting = matches!(order, Order::Steer { .. }) && self.keeps_unsent(&thread);
         if (node.is_none() && !starting) || waiting {
             self.orders.keep(turn.as_deref(), &order);
             self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
@@ -1311,6 +1319,26 @@ impl Runner {
             self.orders.keep(turn.as_deref(), &order);
             self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order: order.clone(), sent: false, node: None });
             self.send_order(&node, link, order, false).await;
+        }
+    }
+
+    /// Whether an order kept for `thread` was never sent.
+    fn keeps_unsent(&self, thread: &ThreadId) -> bool {
+        self.kept.get(thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent))
+    }
+
+    /// `thread`'s turn was handed to its node, if it was: what was kept for
+    /// it before, and never sent, goes right behind it, in order
+    /// ([`Runner::release_kept`]). A hub that starts again has steers on disk
+    /// for a turn no node had yet: that node's `NodeUp` came before the
+    /// thread was its own, so it sent none of them ([`Runner::send_kept`]).
+    pub(super) async fn send_kept_behind_start(&mut self, thread: &ThreadId) {
+        if !self.keeps_unsent(thread) {
+            return;
+        }
+        let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
+        if self.handed_running(thread, Some(turn.as_str())) {
+            Box::pin(self.release_kept(thread, true)).await;
         }
     }
 
@@ -2049,16 +2077,19 @@ impl Runner {
     }
 
     /// What was kept unsent behind a durable steer that went out, once that
-    /// one is answered ([`Runner::kept_steers`], [`Runner::send_kept`]): the
-    /// orders at the front of the thread's kept, up to the next durable
-    /// steer still waiting for its answer, go now, in order. Each goes to
-    /// the node where [`Runner::on_order`] would send it: the one ahead was
-    /// given (`answered_ok`), and the turn it was for still runs there,
-    /// handed, and takes it. One whose node is away while its turn runs
-    /// waits for it. Else a durable steer goes into the thread's next
-    /// message, right after the one just answered (folded first when it was
-    /// handed back, so never overtaken by what came after it), and the rest
-    /// is dropped. A turn held after a limit keeps them all, unsent, for
+    /// one is answered ([`Runner::kept_steers`], [`Runner::send_kept`]), or
+    /// for a turn its node was only now handed
+    /// ([`Runner::send_kept_behind_start`]): the orders at the front of the
+    /// thread's kept, up to the next durable steer still waiting for its
+    /// answer, go now, in order. Each goes to the node where
+    /// [`Runner::on_order`] would send it: the one ahead was given
+    /// (`answered_ok`), and the turn it was for still runs there, handed,
+    /// and takes it (a compaction there takes a stop, never a steer). One
+    /// whose node is away while its turn runs waits for it. Else a durable
+    /// steer goes into the thread's next message, right after the one just
+    /// answered (folded first when it was handed back, so never overtaken by
+    /// what came after it), and the rest is dropped. A turn held after a
+    /// limit keeps them all, unsent, for
     /// the message it is run again with, as `on_order` keeps a steer then.
     /// Never left behind with nothing to send it.
     pub(super) async fn release_kept(&mut self, thread: &ThreadId, answered_ok: bool) {
@@ -2075,6 +2106,7 @@ impl Runner {
         let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
         let node = self.transcripts.view(thread).and_then(|view| view.runner()).and_then(|node| self.taken_link(thread, &node).map(|link| (node, link)));
         let open = self.transcripts.view(thread).is_some_and(|view| view.turn_open) || self.handed_running(thread, running.as_deref());
+        let compacting = self.compacting.contains_key(thread);
         let mut keep = Vec::new();
         let mut send = Vec::new();
         let mut late = Vec::new();
@@ -2085,7 +2117,7 @@ impl Runner {
             }
             let runs = answered_ok && running.is_some() && (kept.turn.is_none() || kept.turn == running);
             match &node {
-                Some((_, (_, speaks))) if runs && open && takes_steer(speaks, &kept.order) => {
+                Some((_, (_, speaks))) if runs && open && takes_steer(speaks, &kept.order) && (!compacting || matches!(kept.order, Order::Interrupt { .. })) => {
                     send.push(kept.order.clone());
                     keep.push(kept);
                 }

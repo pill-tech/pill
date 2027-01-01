@@ -2995,7 +2995,11 @@ impl Runner {
         let Some(prep) = self.chunked.preps.done(&thread, generation) else { return };
         let began = std::time::Instant::now();
         match Box::pin(self.hand_prepared(&thread, prep, got)).await {
-            After::Tell(held) => self.tell_held(&thread, held).await,
+            After::Tell(held) => {
+                // What was kept for it came before what was held.
+                self.send_kept_behind_start(&thread).await;
+                self.tell_held(&thread, held).await;
+            }
             After::Stopped(held) => Box::pin(self.tell_stopped(&thread, held)).await,
             After::Keep(waiting) => Box::pin(self.keep_for_waiting(&thread, waiting)).await,
             After::Again => {}
