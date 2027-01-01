@@ -88,6 +88,48 @@ pub fn rewarded(samples: u64, rate: u32) -> bool {
     samples >= TOKEN_REWARD_SECS * u64::from(rate)
 }
 
+/// The longest recording, in seconds, whose words may be [`doubted`]. In one
+/// this short the model now and then hears a word in a sound that is none:
+/// of 120 two-second coughs, laughs and breaths, 43 came back as one
+/// ("Yeah." 28 times); of the same sounds at ten seconds, none.
+pub const DOUBTED_SECS: u64 = 5;
+/// The mean score of a reading's tokens (each the log of how likely the model
+/// held it) under which its words are [`doubted`].
+pub const DOUBTED_UNDER: f64 = -0.3;
+/// The quiet put before a doubted recording for its second reading, and after
+/// it, in milliseconds. Amid it a sound that is no speech is no longer heard
+/// as a word. Speech now and then is not heard either, which is why only a
+/// doubted recording is read so, and only for whether it holds any.
+pub const QUIET_MS: (u32, u32) = (500, 1_000);
+
+/// Whether a recording of `samples` at `rate` is short enough for its words to
+/// be [`doubted`].
+pub fn short(samples: u64, rate: u32) -> bool {
+    samples <= DOUBTED_SECS * u64::from(rate)
+}
+
+/// Whether the words of a recording of `samples` at `rate`, whose tokens
+/// scored `scores`, may be of no speech at all: it is [`short`] and the model
+/// was not sure of them. Then it is read again amid quiet ([`quiet`]), and
+/// keeps its words only where that reading has any. With no scores there is
+/// nothing to doubt them by.
+pub fn doubted(samples: u64, rate: u32, scores: &[f64]) -> bool {
+    short(samples, rate) && !scores.is_empty() && scores.iter().sum::<f64>() / (scores.len() as f64) < DOUBTED_UNDER
+}
+
+/// How many samples of [`QUIET_MS`] go before a doubted recording at `rate`,
+/// and how many after it.
+pub fn quiet(rate: u32) -> (usize, usize) {
+    let of = |ms: u32| (u64::from(rate) * u64::from(ms) / 1_000) as usize;
+    (of(QUIET_MS.0), of(QUIET_MS.1))
+}
+
+/// The scores of a result's tokens, in the JSON sherpa-onnx writes of it:
+/// none where it says none.
+pub fn scores(result: &Value) -> Vec<f64> {
+    result["ys_log_probs"].as_array().map(|all| all.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
+}
+
 /// The most samples one recording may hold: ten minutes at 16 kHz. The hub
 /// hands a longer one over in segments of about five
 /// (`pill_hub::dictation::SEGMENT_SECS`), so the worker never holds hours.
@@ -323,10 +365,12 @@ struct Api {
     result: unsafe extern "C" fn(Handle) -> *const RecognizerResult,
     destroy_result: unsafe extern "C" fn(*const RecognizerResult),
     set_option: unsafe extern "C" fn(Handle, CStrPtr, CStrPtr),
+    result_json: unsafe extern "C" fn(Handle) -> CStrPtr,
+    destroy_json: unsafe extern "C" fn(CStrPtr),
 }
 
 /// The symbols the worker resolves, all of them before any is called.
-pub const SYMBOLS: [&str; 10] = [
+pub const SYMBOLS: [&str; 12] = [
     "SherpaOnnxGetVersionStr",
     "SherpaOnnxCreateOfflineRecognizer",
     "SherpaOnnxDestroyOfflineRecognizer",
@@ -337,6 +381,8 @@ pub const SYMBOLS: [&str; 10] = [
     "SherpaOnnxGetOfflineStreamResult",
     "SherpaOnnxDestroyOfflineRecognizerResult",
     "SherpaOnnxOfflineStreamSetOption",
+    "SherpaOnnxGetOfflineStreamResultAsJson",
+    "SherpaOnnxDestroyOfflineStreamResultJson",
 ];
 
 #[cfg(unix)]
@@ -417,6 +463,8 @@ fn load(lib: &Path, libraries: Libraries) -> Result<Api, String> {
             result: dl_sym(handle, SYMBOLS[7])?,
             destroy_result: dl_sym(handle, SYMBOLS[8])?,
             set_option: dl_sym(handle, SYMBOLS[9])?,
+            result_json: dl_sym(handle, SYMBOLS[10])?,
+            destroy_json: dl_sym(handle, SYMBOLS[11])?,
         }
     };
     // SAFETY: resolved above; it takes nothing and returns a static string.
@@ -467,11 +515,34 @@ impl Init {
     }
 }
 
+/// What an [`Engine`] heard in a recording.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heard {
+    pub text: String,
+    /// Each token's score ([`DOUBTED_UNDER`]): none for a recording that is
+    /// not [`short`], whose words are never doubted.
+    pub scores: Vec<f64>,
+}
+
 /// What writes speech down in the worker: the C library, or a stand-in in
 /// the protocol's own tests.
 pub trait Engine {
     fn init(&mut self, init: &Init) -> Result<(), String>;
-    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String>;
+    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String>;
+}
+
+/// The words `engine` hears in a recording, and none where it is [`doubted`]
+/// and read again amid quiet has none.
+fn words(engine: &mut impl Engine, rate: u32, samples: &[f32]) -> Result<String, String> {
+    let heard = engine.transcribe(rate, samples)?;
+    if heard.text.trim().is_empty() || !doubted(samples.len() as u64, rate, &heard.scores) {
+        return Ok(heard.text);
+    }
+    let (before, after) = quiet(rate);
+    let mut amid = vec![0.0; before + samples.len() + after];
+    amid[before..before + samples.len()].copy_from_slice(samples);
+    let again = engine.transcribe(rate, &amid)?;
+    Ok(if again.text.trim().is_empty() { String::new() } else { heard.text })
 }
 
 /// The C library's recognizer: made once, used for every recording.
@@ -508,17 +579,18 @@ impl Engine for Sherpa {
         Ok(())
     }
 
-    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String> {
         if self.recognizer.is_null() {
             return Err("no recognizer".into());
         }
         let n = i32::try_from(samples.len()).map_err(|_| "too many samples".to_owned())?;
-        let rewarded = rewarded(samples.len() as u64, rate);
+        let (rewarded, short) = (rewarded(samples.len() as u64, rate), short(samples.len() as u64, rate));
         let rate = i32::try_from(rate).map_err(|_| "a rate out of range".to_owned())?;
         let text = |s: &str| CString::new(s).map_err(|_| "an option holds a NUL".to_owned());
         let (option, reward) = (text(TOKEN_REWARD_OPTION)?, text(TOKEN_REWARD)?);
-        // SAFETY: the recognizer made above; the stream and result are the
-        // library's, destroyed here before the next; it copies the option.
+        // SAFETY: the recognizer made above; the stream, the result and its
+        // JSON are the library's, destroyed here before the next; it copies
+        // the option.
         unsafe {
             let stream = (self.api.create_stream)(self.recognizer);
             if stream.is_null() {
@@ -534,8 +606,16 @@ impl Engine for Sherpa {
             if !result.is_null() {
                 (self.api.destroy_result)(result);
             }
+            let mut of_tokens = Vec::new();
+            if short {
+                let json = (self.api.result_json)(stream);
+                if !json.is_null() {
+                    of_tokens = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).map(|said| scores(&said)).unwrap_or_default();
+                    (self.api.destroy_json)(json);
+                }
+            }
             (self.api.destroy_stream)(stream);
-            Ok(text)
+            Ok(Heard { text, scores: of_tokens })
         }
     }
 }
@@ -621,7 +701,7 @@ pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl 
         }
         let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         drop(bytes);
-        let said = if samples.is_empty() { Ok(String::new()) } else { engine.transcribe(rate, &samples) };
+        let said = if samples.is_empty() { Ok(String::new()) } else { words(engine, rate, &samples) };
         match said {
             Ok(text) => answer(out, &json!({ "ok": true, "id": id, "text": text }))?,
             Err(why) => return fail(out, why),
@@ -756,12 +836,66 @@ mod tests {
             self.inits += 1;
             Ok(())
         }
-        fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+        fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String> {
             if self.fail_on == Some(samples.len()) {
                 return Err("it broke".into());
             }
             self.heard.push((rate, samples.len()));
-            Ok(format!("{} at {rate}, first {}", samples.len(), samples[0]))
+            Ok(Heard { text: format!("{} at {rate}, first {}", samples.len(), samples[0]), scores: vec![-0.1] })
+        }
+    }
+
+    /// A stand-in engine that says what it is told to, in turn, and keeps
+    /// what it was given.
+    struct Says(Vec<Heard>, Vec<Vec<f32>>);
+
+    impl Engine for Says {
+        fn init(&mut self, _: &Init) -> Result<(), String> {
+            Ok(())
+        }
+        fn transcribe(&mut self, _: u32, samples: &[f32]) -> Result<Heard, String> {
+            self.1.push(samples.to_vec());
+            Ok(self.0.remove(0))
+        }
+    }
+
+    /// A short recording whose words the model was not sure of is read again
+    /// amid quiet: with no words there it has none, with any it keeps its
+    /// own. One it was sure of, one with no words or no scores, and a longer
+    /// one are read once.
+    #[test]
+    fn only_a_short_recordings_unsure_words_are_read_again_amid_quiet() {
+        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into() };
+        let unsure = heard("Yeah.", &[-1.2, -0.1]);
+        let rate = 8_000;
+        for (n, first, again, said) in [
+            (16_000, unsure.clone(), Some(heard("", &[])), ""),
+            (16_000, unsure.clone(), Some(heard(" ", &[])), ""),
+            (16_000, unsure.clone(), Some(heard("Yes.", &[-2.0])), "Yeah."),
+            (40_000, unsure.clone(), Some(heard("", &[])), ""),
+            (40_001, unsure.clone(), None, "Yeah."),
+            (16_000, heard("No.", &[-0.5, -0.1]), None, "No."),
+            (16_000, heard("No.", &[]), None, "No."),
+            (16_000, heard("", &[-3.0]), None, ""),
+        ] {
+            let twice = again.is_some();
+            let mut engine = Says(std::iter::once(first.clone()).chain(again).collect(), Vec::new());
+            assert_eq!(words(&mut engine, rate, &vec![0.5; n]).unwrap(), said, "{n}: {first:?}");
+            assert_eq!(engine.1.len(), 1 + usize::from(twice), "{n}: {first:?}");
+            assert!(engine.1[0].len() == n && engine.1[0].iter().all(|s| *s == 0.5));
+            if twice {
+                let amid = &engine.1[1];
+                assert_eq!(amid.len(), 4_000 + n + 8_000);
+                assert!(amid[..4_000].iter().chain(&amid[4_000 + n..]).all(|s| *s == 0.0) && amid[4_000..4_000 + n].iter().all(|s| *s == 0.5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_results_scores_are_read_from_its_json() {
+        assert_eq!(scores(&json!({ "text": "Yeah.", "ys_log_probs": [-1.5, -0.25] })), [-1.5, -0.25]);
+        for none in [json!({ "text": "Yeah." }), json!({ "ys_log_probs": null }), json!({ "ys_log_probs": [] }), json!("Yeah.")] {
+            assert!(scores(&none).is_empty(), "{none}");
         }
     }
 

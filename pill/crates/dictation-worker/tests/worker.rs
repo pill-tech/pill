@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 /// A stand-in `libsherpa-onnx-c-api`: says how many samples it is given and
 /// the option set for them, and needs a symbol of the ONNX Runtime beside it.
+/// It is not sure of 32,000 samples, and hears nothing in them amid quiet.
 const LIBRARY: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,8 +30,14 @@ void SherpaOnnxAcceptWaveformOffline(const void *s, int rate, const float *f, in
 void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {}
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
   static char text[64]; Result *r = malloc(sizeof *r);
-  snprintf(text, sizeof text, "heard %d, %s", heard, option[0] ? option : "no option"); r->text = text; return r;
+  if (heard == 32000 + 8000 + 16000) text[0] = 0;
+  else snprintf(text, sizeof text, "heard %d, %s", heard, option[0] ? option : "no option");
+  r->text = text; return r;
 }
+const char *SherpaOnnxGetOfflineStreamResultAsJson(const void *s) {
+  char *json = malloc(64); snprintf(json, 64, "{\"text\": \"\", \"ys_log_probs\": [%s]}", heard == 32000 || heard == 32001 ? "-1.5, -0.1" : "-0.1"); return json;
+}
+void SherpaOnnxDestroyOfflineStreamResultJson(const char *json) { free((void *)json); }
 void SherpaOnnxDestroyOfflineRecognizerResult(const Result *r) { free((void *)r); }
 "#;
 
@@ -89,7 +96,8 @@ fn it_says_its_version_and_how_it_is_used() {
 /// before its arguments or without, it checks a library and serves it, what
 /// the library prints kept out of the answers. A recording of 30 s or more
 /// is given the token reward, a shorter one not, at whatever rate it comes
-/// and whichever came before it.
+/// and whichever came before it. Words it is not sure of in a short one are
+/// kept only where it hears some amid quiet too.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn it_checks_and_serves_a_library_started_either_way() {
@@ -101,6 +109,11 @@ fn it_checks_and_serves_a_library_started_either_way() {
         input.extend(format!("{}\n", json!({ "op": "transcribe", "id": id, "sample_rate": rate, "samples": n })).into_bytes());
         input.resize(input.len() + n * 4, 0);
         said.push(json!({ "ok": true, "id": id, "text": format!("heard {n}, {option}") }));
+    }
+    for (id, n, text) in [(14, 32_000, ""), (15, 32_001, "heard 32001, no option")] {
+        input.extend(format!("{}\n", json!({ "op": "transcribe", "id": id, "sample_rate": 16_000, "samples": n })).into_bytes());
+        input.resize(input.len() + n * 4, 0);
+        said.push(json!({ "ok": true, "id": id, "text": text }));
     }
     for first in [&["dictation-worker"][..], &[]] {
         let out = ran(&[first, &["--check-lib"]].concat(), Some(&lib), b"");

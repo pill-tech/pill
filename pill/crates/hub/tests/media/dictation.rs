@@ -3433,7 +3433,8 @@ fn lib_ext() -> &'static str {
 /// structures: it refuses a config any field of which is not what the
 /// worker sets for a NeMo transducer, says how many samples it heard and
 /// at what rate, crashes on a recording of exactly 1234 samples, takes 5 s
-/// over one of exactly 4321, writes to
+/// over one of exactly 4321, is not sure of one of exactly 2222 (and hears
+/// nothing in it amid quiet), writes to
 /// its standard output (which must never reach the worker's protocol), and
 /// notes each call in `<tokens>.calls`.
 #[cfg(unix)]
@@ -3513,10 +3514,18 @@ const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
   const Stream *st = s;
   Result *res = calloc(1, sizeof *res);
   char *text = malloc(64);
-  snprintf(text, 64, "heard %d samples at %d", st->n, st->rate);
+  if (st->n == 2222 + 8000 + 16000) text[0] = 0;
+  else snprintf(text, 64, "heard %d samples at %d", st->n, st->rate);
   res->text = text;
   return res;
 }
+const char *SherpaOnnxGetOfflineStreamResultAsJson(const void *s) {
+  const Stream *st = s;
+  char *json = malloc(64);
+  snprintf(json, 64, "{\"text\": \"\", \"ys_log_probs\": [%s]}", st->n == 2222 ? "-1.5" : "-0.1");
+  return json;
+}
+void SherpaOnnxDestroyOfflineStreamResultJson(const char *json) { free((void *)json); }
 void SherpaOnnxDestroyOfflineRecognizerResult(const Result *r) { free((void *)r->text); free((void *)r); }
 "#;
 
@@ -3664,7 +3673,7 @@ fn the_worker_takes_only_2_0_3_keeps_one_recognizer_and_ends_with_its_input() {
     let mut input = worker.stdin.take().unwrap();
     let init = json!({ "op": "init", "encoder": path("encoder.int8.onnx"), "decoder": path("decoder.int8.onnx"), "joiner": path("joiner.int8.onnx"), "tokens": path("tokens.txt"), "threads": 2 });
     input.write_all(format!("{init}\n").as_bytes()).unwrap();
-    for (id, rate, n) in [(7u64, 16_000u32, 8_000usize), (8, 16_000, 480_000), (9, 16_000, 3)] {
+    for (id, rate, n) in [(7u64, 16_000u32, 8_000usize), (8, 16_000, 480_000), (9, 16_000, 3), (10, 16_000, 2222)] {
         input.write_all(format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{n}}}\n").as_bytes()).unwrap();
         input.write_all(&vec![0u8; n * 4]).unwrap();
     }
@@ -3673,10 +3682,10 @@ fn the_worker_takes_only_2_0_3_keeps_one_recognizer_and_ends_with_its_input() {
     assert!(done.status.success(), "it ends with its input: {:?} {}", done.status, String::from_utf8_lossy(&done.stderr));
     let out = String::from_utf8(done.stdout).unwrap();
     let lines: Vec<Value> = out.lines().map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("not a protocol line: {line:?}"))).collect();
-    assert_eq!(lines, [json!({ "ok": true }), json!({ "ok": true, "id": 7, "text": "heard 8000 samples at 16000" }), json!({ "ok": true, "id": 8, "text": "heard 480000 samples at 16000" }), json!({ "ok": true, "id": 9, "text": "heard 3 samples at 16000" })]);
+    assert_eq!(lines, [json!({ "ok": true }), json!({ "ok": true, "id": 7, "text": "heard 8000 samples at 16000" }), json!({ "ok": true, "id": 8, "text": "heard 480000 samples at 16000" }), json!({ "ok": true, "id": 9, "text": "heard 3 samples at 16000" }), json!({ "ok": true, "id": 10, "text": "" })]);
     assert!(String::from_utf8_lossy(&done.stderr).contains("stdout pollution from the library"), "what the library printed went to stderr");
     let calls = std::fs::read_to_string(scratch.dir.join("tokens.txt.calls")).unwrap();
-    assert_eq!(calls.lines().collect::<Vec<_>>(), ["create", "decode", "decode-rewarded", "decode", "destroy"], "only one of 30 s or more is given the reward");
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["create", "decode", "decode-rewarded", "decode", "decode", "decode", "destroy"], "only one of 30 s or more is given the reward, and only the unsure one is read twice");
 
     // Another version is never called, even to make a recognizer.
     let mut refused = worker_command().args(["dictation-worker", "--lib"]).arg(newer).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
@@ -3735,6 +3744,10 @@ async fn parakeet_stays_loaded_in_the_hubs_own_worker_and_falls_back_when_it_cra
     assert_eq!(pool.view().unwrap().pid, ready.pid, "the same worker");
     let calls = std::fs::read_to_string(pill_hub::dictation::models_dir(&data).join(&model.id).join("tokens.txt.calls")).unwrap();
     assert_eq!(calls.lines().collect::<Vec<_>>(), ["create", "decode", "decode"], "one recognizer for both");
+
+    // A sound it takes for a word, but not amid quiet: nothing was said.
+    let said = dictation.transcribe(&wav_n(2222), "audio/wav", None, true).await;
+    assert_eq!((said.ok, said.text.as_str()), (true, ""), "{said:?}");
 
     // The worker crashes on this one: written down by the runner run once.
     let said = dictation.transcribe(&wav_n(1234), "audio/wav", None, true).await;

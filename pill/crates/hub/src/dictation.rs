@@ -4121,22 +4121,66 @@ pub fn wav_16k_mono(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
+/// The last JSON with a `text` in a runner's output.
+fn runner_json(out: &str) -> Option<Value> {
+    out.lines().rev().map(str::trim).filter(|line| line.starts_with('{')).filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|said| said["text"].is_string())
+}
+
 /// The words in a runner's output: its last JSON `text`, else its text.
 pub(crate) fn runner_text(out: &str) -> String {
-    for line in out.lines().rev() {
-        let line = line.trim();
-        if line.starts_with('{') {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                if let Some(text) = value.get("text").and_then(Value::as_str) {
-                    return text.trim().to_owned();
-                }
-            }
-        }
+    if let Some(text) = runner_json(out).as_ref().and_then(|said| said["text"].as_str()) {
+        return text.trim().to_owned();
     }
     out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// Runs a local runner until it ends, or `deadline` comes before it starts:
+/// what it wrote to its standard output and its standard error.
+async fn run_local(mut command: tokio::process::Command, deadline: Instant) -> Result<(String, String), String> {
+    command.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let not_started = |err: std::io::Error| format!("the local runner did not start: {err}");
+    let child = crate::dictation_runners::spawn_retrying_busy(&mut command, Some(deadline.into())).await.map_err(not_started)?;
+    let ran = child.wait_with_output().await.map_err(not_started)?;
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let err = String::from_utf8_lossy(&ran.stderr).into_owned();
+    if !ran.status.success() {
+        return Err(format!("the local runner failed: {}", short(err.trim())));
+    }
+    Ok((out, err))
+}
+
+/// Whether `runner` hears no words in the short recording `pcm` once there is
+/// quiet around it, as the resident worker asks itself of one it
+/// [doubts](crate::dictation_worker::doubted). Anything that goes wrong is a
+/// no: the words it had are kept.
+async fn silent_amid_quiet(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left < FALLBACK_LEAST {
+        return false;
+    }
+    let Ok(work) = scratch_dir() else { return false };
+    let _work = KeptDir::over(work.clone());
+    let wav = work.join("quiet.wav");
+    let read = async {
+        let to = wav.clone();
+        tokio::task::spawn_blocking(move || {
+            let (before, after) = crate::dictation_worker::quiet(WAV_RATE);
+            let said = pcm.wav(0..pcm.samples)?;
+            let silence = |samples: usize| vec![0u8; samples * 2];
+            std::fs::write(to, wav_of_pcm(WAV_RATE, &[silence(before).as_slice(), &said[WAV_HEADER_LEN..], silence(after).as_slice()].concat()))
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        let command = runner_command(runner, job, &wav, u64::from(WAV_RATE), local_stt_threads())?;
+        run_local(command, deadline).await
+    };
+    // Half of what is left, so what was heard first is still said in time.
+    matches!(tokio::time::timeout(left / 2, read).await, Ok(Ok((out, _))) if runner_json(&out).is_some_and(|said| said["text"].as_str().is_some_and(|text| text.trim().is_empty())))
+}
+
 /// The program a local model is run with.
+#[derive(Clone)]
 enum Runner {
     /// `searches`: it takes the worker's own search
     /// ([`crate::dictation_worker::SEARCH`]) and its options.
@@ -4311,7 +4355,9 @@ impl LocalSttBackend for RunnerBackend {
             let deadline = Instant::now() + LOCAL_WITHIN;
             let mut wav_used: Option<PathBuf> = None;
             let mut fell_back = false;
-            let mut command = if let Some(given) = &self.command {
+            // What may be read again, where its words are doubted.
+            let mut doubtful: Option<(Runner, PcmFile)> = None;
+            let command = if let Some(given) = &self.command {
                 let _ = job.stt_backend.set("command");
                 ensure_audio_file(&job).await?;
                 let preparing = Instant::now();
@@ -4372,20 +4418,16 @@ impl LocalSttBackend for RunnerBackend {
                 // One whose length its first bytes do not tell is taken as
                 // long: the WAVs made here tell theirs.
                 let path = wav.clone();
-                let samples = tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.ok().and_then(Result::ok).flatten().map_or(u64::MAX, |pcm| pcm.samples);
+                let pcm = tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.ok().and_then(Result::ok).flatten();
+                let samples = pcm.as_ref().map_or(u64::MAX, |pcm| pcm.samples);
+                if matches!(runner, Runner::Sherpa { .. }) {
+                    doubtful = pcm.map(|pcm| (runner.clone(), pcm));
+                }
                 let command = runner_command(runner, &job, &wav, samples, local_stt_threads())?;
                 wav_used = Some(wav);
                 command
             };
-            command.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-            let not_started = |err: std::io::Error| format!("the local runner did not start: {err}");
-            let child = crate::dictation_runners::spawn_retrying_busy(&mut command, Some(deadline.into())).await.map_err(not_started)?;
-            let ran = child.wait_with_output().await.map_err(not_started)?;
-            let out = String::from_utf8_lossy(&ran.stdout).into_owned();
-            let err = String::from_utf8_lossy(&ran.stderr).into_owned();
-            if !ran.status.success() {
-                return Err(format!("the local runner failed: {}", short(err.trim())));
-            }
+            let (out, err) = run_local(command, deadline).await?;
             // parakeet-mlx writes a text file beside the WAV it was given.
             if out.trim().is_empty() {
                 if let Some(text) = wav_used.as_deref().and_then(|wav| std::fs::read_to_string(mlx_text_of(wav)).ok()) {
@@ -4393,7 +4435,14 @@ impl LocalSttBackend for RunnerBackend {
                 }
                 return Ok(runner_text(&err));
             }
-            Ok(runner_text(&out))
+            let said = runner_text(&out);
+            if let Some((runner, pcm)) = doubtful {
+                let scores = runner_json(&out).map(|said| crate::dictation_worker::scores(&said)).unwrap_or_default();
+                if !said.is_empty() && crate::dictation_worker::doubted(pcm.samples, WAV_RATE, &scores) && silent_amid_quiet(runner, &job, pcm, deadline).await {
+                    return Ok(String::new());
+                }
+            }
+            Ok(said)
         })
     }
 }
@@ -6112,19 +6161,15 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    /// The hub's own runner run once is told to search as the worker does
-    /// by how long the WAV it is given is: 30 s or more, never a hair less.
+    /// `script` as the hub's own `sherpa-onnx-offline`, installed whole under
+    /// `data`, which is made anew.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_runner_run_once_searches_by_how_long_the_recording_is() {
+    fn own_sherpa(data: &Path, script: &str) {
         use std::os::unix::fs::PermissionsExt as _;
-        let data = std::env::temp_dir().join(format!("pill-run-once-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        let dir = runners::runner_dir(&data, LocalRuntime::ParakeetOnnx);
+        let _ = std::fs::remove_dir_all(data);
+        let dir = runners::runner_dir(data, LocalRuntime::ParakeetOnnx);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let own = dir.join("bin/sherpa-onnx-offline");
-        // Its words are the flags it was given.
-        let script = b"#!/bin/sh\necho \"$*\"\n";
         std::fs::write(&own, script).unwrap();
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (os, arch) = runners::platform();
@@ -6141,6 +6186,50 @@ pub(crate) mod tests {
             installed_at: 0,
         };
         std::fs::write(dir.join(runners::MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
+
+    /// A runner run once has its words doubted as the worker has: unsure ones
+    /// of a short recording are kept only where it hears some with quiet
+    /// around it too, or where that cannot be told.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_run_once_says_no_words_it_does_not_hear_amid_quiet() {
+        let data = std::env::temp_dir().join(format!("pill-run-once-doubted-{}", std::process::id()));
+        let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
+        let said = |text: &str, scores: &str| format!("echo '{{\"text\": \"{text}\", \"ys_log_probs\": [{scores}]}}'");
+        let (unsure, sure, nothing) = (said("Yeah.", "-1.2, -0.1"), said("Yeah.", "-0.1, -0.1"), said("", ""));
+        // What it says of the recording, and of it amid quiet (1.5 s more).
+        for (case, samples, first, again, words, runs) in [
+            ("a cough", 32_000, &unsure, nothing.clone(), "", 2),
+            ("speech", 32_000, &unsure, said("Yes.", "-2.0"), "Yeah.", 2),
+            ("5 s", 80_000, &unsure, nothing.clone(), "", 2),
+            ("over 5 s", 80_001, &unsure, nothing.clone(), "Yeah.", 1),
+            ("sure", 32_000, &sure, nothing.clone(), "Yeah.", 1),
+            ("no scores", 32_000, &"echo '{\"text\": \"Yeah.\"}'".to_owned(), nothing.clone(), "Yeah.", 1),
+            ("no words", 32_000, &nothing, nothing.clone(), "", 1),
+            ("it fails amid quiet", 32_000, &unsure, "exit 3".to_owned(), "Yeah.", 2),
+            ("it says nothing readable", 32_000, &unsure, "echo".to_owned(), "Yeah.", 2),
+        ] {
+            own_sherpa(&data, &format!("#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nwc -c < \"$last\" >> '{}'\ncase \"$last\" in */quiet.wav) {again};; *) {first};; esac\n", data.join("runs").display()));
+            let audio = data.join("speech.wav");
+            std::fs::write(&audio, wav_of(16_000, &vec![0.1; samples])).unwrap();
+            let job = LocalJob { model: &model, dir: &data, audio: &audio, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &AtomicU64::new(0), audio_bytes: None, stt_backend: &OnceLock::new() };
+            assert_eq!(RunnerBackend::new(None, Some(data.clone()), |_| None).transcribe(job).await.as_deref(), Ok(words), "{case}");
+            let given: Vec<usize> = std::fs::read_to_string(data.join("runs")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
+            let bytes = 44 + samples * 2;
+            assert_eq!(given, [bytes, bytes + 48_000][..runs], "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The hub's own runner run once is told to search as the worker does
+    /// by how long the WAV it is given is: 30 s or more, never a hair less.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_run_once_searches_by_how_long_the_recording_is() {
+        let data = std::env::temp_dir().join(format!("pill-run-once-search-{}", std::process::id()));
+        // Its words are the flags it was given.
+        own_sherpa(&data, "#!/bin/sh\necho \"$*\"\n");
         let backend = RunnerBackend::new(None, Some(data.clone()), |_| None);
         let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
         // At 16 kHz a WAV goes as it came; at 8 kHz one is made of it.
