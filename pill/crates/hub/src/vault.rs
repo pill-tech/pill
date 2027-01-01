@@ -605,7 +605,7 @@ pub(crate) const KEPT_UNREAD: &str = "the kept secret could not be read";
 
 /// `sealed`, made of what was given and what is kept: refused where the two
 /// do not fit in one secret, which is never cut.
-fn fits_with_kept(sealed: &str) -> Result<(), String> {
+pub(crate) fn fits_with_kept(sealed: &str) -> Result<(), String> {
     if sealed.len() > SECRET_VALUE_MOST {
         return Err(format!("a secret is at most {} KiB, and with what is kept already this one is more", SECRET_VALUE_MOST / 1024));
     }
@@ -618,15 +618,19 @@ fn fits_with_kept(sealed: &str) -> Result<(), String> {
 /// shown either, so the one given goes first and the kept ones stay after
 /// it. A TOTP key's seed, digits, period and algorithm are one key's, the
 /// answer's alone. Sealed again with its metadata; None where the kind has no
-/// such fields. Refused where what is kept does not read as its kind, or the
-/// two do not fit in one (which the app tells by "at most", and by "kept
-/// already"): nothing kept is ever left out unsaid.
+/// such fields. Refused where what is kept does not read as its kind (a login
+/// with no password and a card with no number are none), or the two do not fit
+/// in one (which the app tells by "at most", and by "kept already"): nothing
+/// kept is ever left out unsaid.
 fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Zeroizing<String>, Value)>, String> {
     let unread = |_| "the answer is no secret of its kind".to_owned();
     let kept_unread = |_| KEPT_UNREAD.to_owned();
     let (sealed, meta) = match kind {
         SecretKind::Password => {
             let kept: PasswordIn = serde_json::from_str(kept).map_err(kept_unread)?;
+            if kept.password.is_empty() {
+                return Err(KEPT_UNREAD.to_owned());
+            }
             let mut login: PasswordIn = serde_json::from_str(given).map_err(unread)?;
             or_kept(&mut login.username, &kept.username);
             or_kept(&mut login.totp_uri, &kept.totp_uri);
@@ -647,6 +651,9 @@ fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Ze
         }
         SecretKind::Card => {
             let kept: CardIn = serde_json::from_str(kept).map_err(kept_unread)?;
+            if kept.number.is_empty() {
+                return Err(KEPT_UNREAD.to_owned());
+            }
             let mut card: CardIn = serde_json::from_str(given).map_err(unread)?;
             or_kept(&mut card.billing_name, &kept.billing_name);
             or_kept(&mut card.billing_address, &kept.billing_address);
@@ -3833,16 +3840,47 @@ mod tests {
         assert_eq!(answered_over(SecretKind::Totp, &most, &opened).expect_err("past it, opened"), locked);
     }
 
+    /// A login written over from Settings is held, with the notes kept of it,
+    /// to what one secret holds, as an ask's answer over it is.
+    #[test]
+    fn a_login_with_its_kept_notes_is_held_to_a_secrets_size() {
+        let sealed = |long: usize, notes: &str| password(&json!({ "password": "p".repeat(long), "notes": notes }).to_string()).unwrap().0;
+        let filling = |notes: &str| SECRET_VALUE_MOST - (sealed(16, notes).len() - 16);
+        let (bare, kept) = (sealed(16, ""), sealed(16, "PIN hint"));
+        let over = crate::vault_sync::login_with_unshown_kept;
+        let most = sealed(filling(""), "");
+        assert_eq!(most.len(), SECRET_VALUE_MOST, "the premise: one that just fits");
+        assert!(over(&most, &bare).unwrap().is_none(), "nothing is kept of it");
+        let (both, _) = over(&sealed(filling("PIN hint"), ""), &kept).unwrap().expect("its notes are kept");
+        assert_eq!(both.len(), SECRET_VALUE_MOST, "as large as one may be");
+        let refused = over(&most, &kept).expect_err("past it");
+        assert!(refused.contains("at most 64 KiB") && refused.contains("kept already"), "{refused}");
+        assert_eq!(answered_over(SecretKind::Password, &most, &kept).expect_err("past it, by an ask"), refused);
+    }
+
     /// A kept login that does not read is refused by the two ways it is
     /// written over, alike: never taken for one with nothing to carry over.
     #[test]
     fn a_kept_login_that_does_not_read_is_refused_by_settings_and_an_ask_alike() {
         let given = parse(SecretKind::Password, r#"{"username":"me","password":"new-0123"}"#, None, &[]).unwrap().value;
-        for kept in ["", "not json", r#"{"v":2,"kind":"password","notes":"cut sho"#, r#"{"password":7}"#] {
+        for kept in ["", "not json", r#"{"v":2,"kind":"password","notes":"cut sho"#, r#"{"password":7}"#, "{}", r#"{"v":2,"kind":"jit"}"#] {
             assert_eq!(crate::vault_sync::login_with_unshown_kept(&given, kept).expect_err(kept), KEPT_UNREAD);
             assert_eq!(answered_over(SecretKind::Password, &given, kept).expect_err(kept), KEPT_UNREAD);
         }
         assert!(crate::vault_sync::login_with_unshown_kept(&given, r#"{"username":"me","password":"old-0123"}"#).unwrap().is_none(), "one with nothing unshown");
+    }
+
+    /// A kept card that does not read is refused, by Settings and an ask
+    /// alike: both write over one through [`answered_over`].
+    #[test]
+    fn a_kept_card_that_does_not_read_is_refused() {
+        let card = |billing: &str| json!({ "cardholder": "A Member", "number": "4242424242424242", "exp_month": 12, "exp_year": 2030, "cvv": "123", "billing_name": billing }).to_string();
+        let given = parse(SecretKind::Card, &card(""), None, &[]).unwrap().value;
+        for kept in ["", "not json", r#"{"v":1,"kind":"card","notes":"cut sho"#, r#"{"number":7}"#, "{}"] {
+            assert_eq!(answered_over(SecretKind::Card, &given, kept).expect_err(kept), KEPT_UNREAD);
+        }
+        let (kept, _) = answered_over(SecretKind::Card, &given, &card("Northwind")).unwrap().expect("one that reads");
+        assert!(kept.contains("Northwind"), "its billing details stay");
     }
 
     #[test]
