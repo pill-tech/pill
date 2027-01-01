@@ -666,7 +666,7 @@ impl MicroVmDriver for LinuxDriver {
         }
         // Given up on the way, by an error or by whoever waited for it, a boot leaves no
         // file server, nor what one started.
-        let mut servers = Servers { daemons: Vec::new(), record };
+        let mut servers = Servers { daemons: Vec::new(), record, killed: false };
         let up: anyhow::Result<(Child, bool)> = async {
             let mut fs_args = match servers.start(&fsd, spec, can_save).await {
                 // No VMM ran: the state is as good as it was.
@@ -911,16 +911,26 @@ struct Servers {
     /// Those the node started, each the one of its two that only waits ([`super::pids`]).
     daemons: Vec<Child>,
     record: Record,
+    /// Each was sent its kill already, with what it started.
+    killed: bool,
 }
+
+/// How long those a [`Servers`] is dropped with are given to stop: less than
+/// [`pids::STOPS_WITHIN`], for it holds up a thread of the runtime, or the node's own end,
+/// and a node that stops may drop several, one after another.
+#[cfg(unix)]
+const STOPS_AS_DROPPED: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(unix)]
 impl Drop for Servers {
     fn drop(&mut self) {
         // Before the `Child`ren are, which kills each alone: what one started would not be
         // found again once it has ended. Whether all end is for whoever boots the VM or
-        // removes it next, who finds them named. (Not `aside`: this may be a runtime's end.)
-        if !self.daemons.is_empty() {
-            self.record.kill_servers();
+        // removes it next, who finds them named: so where they were killed, and a stop was
+        // given up as it waited for them to end, there is nothing more to do. (Not `aside`:
+        // this may be a runtime's end.)
+        if !self.daemons.is_empty() && !self.killed {
+            self.record.kill_servers(STOPS_AS_DROPPED);
         }
     }
 }
@@ -961,6 +971,7 @@ impl Servers {
             let daemon = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
             let kept = self.record.server(&daemon);
             self.daemons.push(daemon);
+            self.killed = false;
             kept.context("which process a file server of the VM's is could not be kept")?;
             wait_for(&sock).await?;
             fs_args.push(format!("tag={},socket={}", share.tag, sock.display()));
@@ -972,7 +983,8 @@ impl Servers {
     /// their sockets: whether every one was seen to. One that was not stays in the record,
     /// where the next boot looks for it. (So does the VMM, if it has not ended.)
     async fn stop(&mut self) -> bool {
-        super::driver::aside(|| self.record.kill_servers());
+        super::driver::aside(|| self.record.kill_servers(pids::STOPS_WITHIN));
+        self.killed = true;
         for daemon in &mut self.daemons {
             // It is reaped here; whether it has ended is asked below, of all of them.
             crate::tasks::kill_within(daemon, crate::tasks::REAP).await;
@@ -2128,7 +2140,7 @@ exec sleep 3600
 
     #[cfg(target_os = "linux")]
     fn servers_of(spec: &BootSpec) -> Servers {
-        Servers { daemons: Vec::new(), record: Record::begin(&spec.pids).unwrap() }
+        Servers { daemons: Vec::new(), record: Record::begin(&spec.pids).unwrap(), killed: false }
     }
 
     #[cfg(target_os = "linux")]
@@ -2760,6 +2772,44 @@ exec sleep 3600
         driver.boot(&spec).await.unwrap().stop().await.unwrap();
         assert!(vm(vec![other(), other()]).end().await);
         assert_eq!(named(), (vec![], vec![]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File servers dropped before they were stopped hold up whoever drops them for less
+    /// long than a stop does, and not at all once they were killed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_servers_that_are_dropped_hold_nobody_up_for_long() {
+        use super::super::pids::tests::LATE;
+        const NEVER: std::time::Duration = std::time::Duration::from_secs(60);
+        let Some((dir, _, spec)) = fake_world() else { return };
+        let of = |daemon: Child| {
+            let mut servers = servers_of(&spec);
+            servers.record.server(&daemon).unwrap();
+            servers.daemons.push(daemon);
+            servers
+        };
+        // (Any of some: a busy machine may hold up each.)
+        let in_time = (0..5).any(|_| {
+            let servers = of(Command::new("sleep").arg("60").spawn().unwrap());
+            let named = servers.record.named().1;
+            LATE.set(Some(NEVER));
+            let began = std::time::Instant::now();
+            drop(servers);
+            let took = began.elapsed();
+            assert!(LATE.take().is_none(), "the premise: it was to stop");
+            assert_eq!(pids::wait(named, std::time::Duration::from_secs(10)), [], "it was killed");
+            took < pids::STOPS_WITHIN
+        });
+        assert!(in_time);
+        let Some((held, mut tracer)) = one_that_will_not_end().await else { return };
+        let mut servers = of(held);
+        let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), servers.stop()).await;
+        assert!(given_up.is_err() && !servers.daemons.is_empty(), "the premise: a stop given up as it waits");
+        LATE.set(Some(NEVER));
+        drop(servers);
+        assert!(LATE.take().is_some(), "it was killed already: it is not stopped again");
+        tracer.kill().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

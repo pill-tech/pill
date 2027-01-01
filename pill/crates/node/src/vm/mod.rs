@@ -4172,10 +4172,23 @@ impl VmManager {
     /// Puts every running VM to sleep: the node is stopping.
     pub async fn sleep_all(&self) {
         let vms: Vec<Arc<Vm>> = self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
+        let Some(me) = self.me.upgrade() else { return };
         // All at once (DUR-1): each waits out its own sync grace and save,
         // and one after another a node with several VMs held its stop for
-        // each of them in turn.
-        futures::future::join_all(vms.iter().map(|vm| self.sleep(vm))).await;
+        // each of them in turn. Each in a task of its own: what one does on its
+        // thread ([`driver::aside`]) would hold up the others, and the bound on
+        // this. Given up at that bound, each ends where it next waits, and what
+        // it has of its VM goes with it.
+        let mut sleeping = tokio::task::JoinSet::new();
+        for vm in vms {
+            let me = me.clone();
+            sleeping.spawn(async move { me.sleep(&vm).await });
+        }
+        while let Some(slept) = sleeping.join_next().await {
+            if let Err(err) = slept {
+                tracing::warn!(error = %err, "a VM could not be put to sleep");
+            }
+        }
     }
 
     /// Where the node fetches its guest image from by itself, when its
@@ -9026,6 +9039,78 @@ mod tests {
         assert_eq!(boots(&driver, &other), [false]);
     }
 
+    /// `running` is VM `id` of the manager's, its folder at `dir`.
+    async fn up_in(w: &World, id: &str, dir: PathBuf, running: Box<dyn Running>) {
+        let meta = Meta { id: id.into(), key: format!("thr-{id}"), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
+        let vm = VmManager::vm(meta, dir, 0);
+        vm.set(VmState::Running);
+        *vm.slot.lock().await = Some(running);
+        w.vm.vms.lock().unwrap().insert(id.into(), Arc::new(vm));
+    }
+
+    /// A VM that holds the thread it is stopped on until it is let go, as one whose
+    /// processes do not stop.
+    #[derive(Clone, Default)]
+    struct HoldsItsThread {
+        /// How many are being stopped, and whether they are let go.
+        now: Arc<(std::sync::Mutex<(usize, bool)>, std::sync::Condvar)>,
+    }
+
+    #[async_trait::async_trait]
+    impl Running for HoldsItsThread {
+        fn restored(&self) -> bool {
+            false
+        }
+        fn can_save(&self) -> bool {
+            false
+        }
+        async fn connect(&self) -> anyhow::Result<Box<dyn driver::GuestStream>> {
+            anyhow::bail!("nothing connects to it here")
+        }
+        async fn balloon(&self, _: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn save(self: Box<Self>) -> anyhow::Result<()> {
+            anyhow::bail!("it is never saved here")
+        }
+        async fn stop(self: Box<Self>) -> anyhow::Result<()> {
+            driver::aside(|| {
+                let (now, told) = &*self.now;
+                let mut now = now.lock().unwrap();
+                now.0 += 1;
+                // (Not without end, so that the test fails where it holds up the others.)
+                drop(told.wait_timeout_while(now, std::time::Duration::from_secs(20), |now| !now.1).unwrap());
+            });
+            Ok(())
+        }
+        fn gone(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// One that holds its thread as it is put to sleep holds up neither the others nor
+    /// whoever gives up waiting for them all, as the bound on a node's stop does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_that_holds_its_thread_holds_up_no_other_as_the_node_stops() {
+        const VMS: [&str; 3] = ["vm-held-a", "vm-held-b", "vm-held-c"];
+        let (w, held) = (world(MockDriver::new(), None), HoldsItsThread::default());
+        for id in VMS {
+            up_in(&w, id, w.at.join(id), Box::new(held.clone())).await;
+        }
+        let all_held = async {
+            while held.now.0.lock().unwrap().0 < VMS.len() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = w.vm.sleep_all() => panic!("each held up the next, and who waited for them"),
+            () = all_held => {}
+        }
+        held.now.0.lock().unwrap().1 = true;
+        held.now.1.notify_all();
+    }
+
     /// DUR-1 (Review 2 Minor 2): a stopping node puts its VMs to sleep all
     /// at once. Each VM's save waits until every other one's has begun (a
     /// barrier as wide as the VMs): put to sleep one after another, the
@@ -9056,12 +9141,7 @@ mod tests {
                 console_log: dir.join("console.log"),
                 network: None,
             };
-            let running = driver.boot(&spec).await.unwrap();
-            let meta = Meta { id: id.into(), key: format!("thr-{id}"), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
-            let vm = VmManager::vm(meta, dir, 0);
-            vm.set(VmState::Running);
-            *vm.slot.lock().await = Some(running);
-            w.vm.vms.lock().unwrap().insert(id.into(), Arc::new(vm));
+            up_in(&w, id, dir, driver.boot(&spec).await.unwrap()).await;
         }
         tokio::time::timeout(std::time::Duration::from_secs(10), w.vm.sleep_all()).await.expect("the VMs were put to sleep one after another: the first save waited for ever on the others");
         let did = driver.did();
