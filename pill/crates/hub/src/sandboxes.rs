@@ -21319,6 +21319,40 @@ esac
         assert_eq!((tars(), sandboxes.bulk_uploads().available()), (1, 1), "whole but once");
     }
 
+    /// Of jobs that start together as a hung provider's pause ends, one alone
+    /// asks whether it takes a folder whole again: the others' go in pieces,
+    /// waiting out no upload's time.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_job_alone_asks_a_hung_provider_again() {
+        let (dir, _, mut sandboxes, provider) = lab(true, true).await;
+        let quick = crate::sandbox_daemon::Times { tar_least: Duration::ZERO, tar_pass_over: Duration::from_millis(500), ..Default::default() };
+        sandboxes.daemons = Arc::new(crate::sandbox_daemon::DaemonPool::with_times(quick).with_bulk_uploads(Arc::clone(&sandboxes.bulk_uploads)));
+        std::fs::write(dir.0.join("tar-slow"), "").unwrap();
+        let mut runs = Vec::new();
+        for _ in 0..4 {
+            let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
+            run.folder = Some(small_archive(&dir.0));
+            runs.push((run, Seen::default()));
+        }
+        let (first, together) = runs.split_first().unwrap();
+        UPLOAD_WITHIN_FOR.lock().unwrap().push((first.0.job.clone(), Duration::from_secs(4)));
+        let takes = || crate::sandbox_daemon::takes(&first.0.provider_id, &first.0.program, &first.0.env).upload_tar;
+        let hung = run_into(&first.0, no_stop(), None, &first.1).await;
+        assert_eq!((hung.state, takes()), (JobState::Failed, false), "{hung:?}");
+        until("the pause is over", takes).await;
+
+        let ended = || together.iter().filter(|(_, seen)| seen.text(Stdout) == "hello\n").count();
+        let others = async {
+            until("the others are done", || ended() == together.len() - 1).await;
+            assert_eq!(lines(&dir.0.join("tars")).len(), 2, "asked again by one alone");
+            std::fs::remove_file(dir.0.join("tar-slow")).unwrap();
+        };
+        let (ends, ()) = tokio::join!(futures_util::future::join_all(together.iter().map(|(run, seen)| run_into(run, no_stop(), None, seen))), others);
+        assert!(ends.iter().all(|end| end.state == JobState::Done), "{ends:?}");
+        assert_eq!((ended(), lines(&dir.0.join("tars")).len(), takes()), (together.len(), 2, true));
+    }
+
     /// A folder of one piece never waits behind the hub's bulk uploads, sent
     /// whole or as that piece.
     #[cfg(target_os = "linux")]
