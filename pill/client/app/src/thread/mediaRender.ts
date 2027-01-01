@@ -7,6 +7,7 @@
 
 import type { TrayItem } from "./blocks";
 import { plainWords, toolFailureWords } from "../shell/refusals";
+import { bareToolId } from "./toolId";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
 import "../i18n/catalogs/en/shell";
@@ -318,6 +319,11 @@ export function ledger(j: Pick<MediaRenderJob, "provider" | "cost_estimate" | "o
 /** A raw id (`rnd_…`, `del_…`, `dlv_…`, any record id) is never said on a screen. */
 const RAW_ID = /\b[a-z]{2,5}_[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
+/**
+ * A web address, said as `a link` on a screen: a provider's output link is long and may be signed. Its code marks go
+ * with it; a bracket, quote or full stop after it is the sentence's.
+ */
+const LINKISH = /(`?)https?:\/\/\S*[^\s)\].,;:!?"'`}>]\1/gi;
 /** A path on a machine (`/Users/…`, `~/…`, `./…`, `C:\\…`), said as `a file` on a screen. */
 const PATHISH = /(^|[\s("'`=])((?:~|\.{1,2})?\/[^\s,;)"'`]+|[A-Za-z]:\\[^\s,;)"'`]+)/g;
 /** A provider's version hash (Replicate's 64 hex, a git sha): never said. */
@@ -325,16 +331,17 @@ const HASHISH = /:?\b[0-9a-f]{32,64}\b/gi;
 /** A command, read or field name of Pill's (`media_render.approve`, `output_file_path`) in code marks or bare. */
 const NAMEISH = /`[^`]*`|\b(?:media_renders?|deliverables?|integrations?)[._][a-z_.]+\b/g;
 
-/** Text with its paths said as `a file` and its version hashes taken out. */
+/** Text with its web addresses said as `a link`, its paths as `a file`, and its version hashes taken out. */
 export function scrubPaths(text: string | null | undefined): string {
   return String(text ?? "")
+    .replace(LINKISH, "a link")
     .replace(PATHISH, "$1a file")
     .replace(HASHISH, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/** Text with paths, hashes and Pill's own command and field names taken out (a hub token's tail). */
+/** Text with links, paths, hashes and Pill's own command and field names taken out (a hub token's tail). */
 export function scrub(text: string | null | undefined): string {
   return scrubPaths(String(text ?? "").replace(NAMEISH, ""))
     .replace(/\(\s*\)/g, "")
@@ -359,10 +366,10 @@ export function cleanText(text: string | null | undefined, most = 80): string {
 export const warningsOf = (j: Pick<MediaRenderJob, "cost_estimate">): string[] => (j.cost_estimate?.warnings ?? []).map((w) => cleanText(w, 64)).filter(Boolean);
 
 /**
- * A machine's own timeout, whole (`ba timed out after 300s`; its program's path reads `a file`), as the hub reads it
- * (`node_timed_out`). A provider's own words of a timeout (`invalid --timeout value`) are its error, never this.
+ * A machine's own timeout, whole (`ba timed out after 300s`; its program's path reads `a file`, an address `a link`), as the
+ * hub reads it (`node_timed_out`). A provider's own words of a timeout (`invalid --timeout value`) are its error, never this.
  */
-const TIMED_OUT = /^(?:a file|\S+) timed out after \d+s$/i;
+const TIMED_OUT = /^(?:a file|a link|\S+) timed out after \d+s$/i;
 /** Words `plainWords` reads as the hub being out of reach: in a render's error they are the provider's. */
 const SAYS_TIMEOUT = /timed? ?out/i;
 /** What a render whose time ran out says. */
@@ -387,7 +394,7 @@ function threadSaid(text: string): string {
 /**
  * A render's error, as one short token: the hub's own token as it is (`Tracking stopped · provider run may finish`,
  * `Output not registered · …`, `Interrupted · not retried`), a provider's reason when it is plain words, else
- * `Provider error`. A thread's own error before the hub's token is said before it when it is plain words. Never a raw id, a path, a version hash or one of Pill's command or field names.
+ * `Provider error`. A thread's own error before the hub's token is said before it when it is plain words. Never a raw id, a web address, a path, a version hash or one of Pill's command or field names.
  */
 export function errorToken(j: Pick<MediaRenderJob, "error"> & Partial<Pick<MediaRenderJob, "state">>): string {
   const at = j.state === "timed_out" ? -1 : (j.error ?? "").indexOf(NOT_REGISTERED_AFTER);
@@ -525,4 +532,16 @@ export function moved(was: readonly MediaRenderJob[], next: readonly MediaRender
 const RENDER_TOOL = /(^|[\s:_.])(media_render_(start|update|cancel)|deliverable_promote)$/;
 export function touchesRender(item: { kind: string; toolId?: string; text?: string }): boolean {
   return item.kind === "action" && !!item.toolId && RENDER_TOOL.test(item.toolId);
+}
+
+/**
+ * How many of an action's render calls have settled: its own once it returned, and a Code Mode script's inner ones as
+ * each returns (`settledWrites`, for renders), so a render's card turns while the script, or its turn, still runs.
+ */
+export function settledRenders(item: { kind: string; state?: string; toolId?: string; innerTools?: readonly string[]; innerCalls?: ReadonlyArray<{ toolId: string; ok?: boolean }> }): number {
+  if (item.kind !== "action") return 0;
+  const isRender = (id: string) => RENDER_TOOL.test(bareToolId(id));
+  const calls = item.innerCalls?.filter((c) => isRender(c.toolId)) ?? [];
+  if (!touchesRender(item) && !calls.length && !item.innerTools?.some(isRender)) return 0;
+  return calls.filter((c) => c.ok !== undefined).length + (item.state !== "running" ? 1 : 0);
 }

@@ -9469,6 +9469,12 @@ impl Tools {
                 return (String::new(), Some(why.to_owned()), ArgsWrong::None);
             }
         }
+        // Renders where the hub offers none (each tool refuses itself there
+        // too): said before who may change one, as that refusal names the
+        // render tools a thread that only reads still has.
+        if crate::integrations::media_render::TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(crate::integrations::media_render::FEATURE) {
+            return (String::new(), Some(crate::integrations::media_render::NOT_OFFERED.to_owned()), ArgsWrong::None);
+        }
         // A thread that only reads makes none of the changes held from it,
         // however it calls (by name, or through `tool_run`): held from its
         // list, and refused here, since its kind of caller is allowed them.

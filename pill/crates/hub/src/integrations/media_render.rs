@@ -75,7 +75,8 @@ pub const FEATURE: &str = "media_renders";
 pub const NOT_OFFERED: &str = "metered renders are not offered on this hub: run the provider itself instead, with `integration_exec` or, where it is an MCP server, its own MCP tools (`integration_catalog` says which)";
 /// Why a thread's working asset is refused on a hub that does not offer
 /// [`FEATURE`], committed or registered: nobody would ever see it there.
-pub const WORKING_ASSET_NOT_OFFERED: &str = "`working_asset` deliverables require the `media_renders` feature, which is not enabled on this hub";
+/// Says what to do instead, as `deliverable_commit`'s schema lists the role.
+pub const WORKING_ASSET_NOT_OFFERED: &str = "`working_asset` deliverables require the `media_renders` feature, which is not enabled on this hub: leave `role` out to keep it as a Deliverable";
 /// The file the hub keeps renders in.
 pub const FILE: &str = "media_renders.sqlite";
 

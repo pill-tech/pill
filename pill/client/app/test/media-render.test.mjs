@@ -112,6 +112,19 @@ describe("errors and refusals, said plainly", () => {
       ["timed out waiting for a GPU", "Provider timed out waiting for a GPU"],
       ["Request timeout at `media_render.start`", "Provider error"],
     ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
+    // A provider's link, signed or not, is `a link`, and one of Pill's commands that reads as a host (`thread.link`) is
+    // never said (#58709 M1); a provider's own host still is.
+    for (const [error, said] of [
+      ["timeout fetching https://replicate.delivery/xezq/abc/out.png?sig=s3cr3t&exp=1", "Timeout fetching a link"],
+      ["timeout fetching (HTTPS://replicate.delivery/out.png?sig=s3cr3t), then stopped", "Timeout fetching (a link), then stopped"],
+      ["timeout fetching `https://replicate.delivery/out.png?sig=s3cr3t`.", "Timeout fetching a link"],
+      ["failed to fetch https://replicate.delivery/out.png?sig=s3cr3t", "Failed to fetch a link"],
+      ["https://replicate.delivery/out.png timed out after 30s", "Timed out · not retried"],
+      ["Output not registered · https://replicate.delivery/out.png?sig=s3cr3t timed out", "Output not registered · a link timed out"],
+      ["clip 3 is at https://replicate.delivery/3.mp4?sig=s3cr3t · Output not registered · no such file", "Clip 3 is at a link · Output not registered · no such file"],
+      ["thread.link timed out", "Provider error"],
+      ["api.replicate.com timed out", "api.replicate.com timed out"],
+    ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
     assert.equal(M.stateChip({ state: "failed" }).word, "Failed");
     // Pill's names taken out leave no doubled spaces, empty brackets or a dangling mid-dot.
     assert.equal(M.scrub("Output not registered · `file_path` ( `x` ) failed ·"), "Output not registered · failed");
@@ -245,6 +258,23 @@ describe("the background group and the reads", () => {
     for (const toolId of ["deliverable_promote", "mcp__pill__deliverable_promote", "pill.deliverable_promote"]) assert.equal(M.touchesRender({ kind: "action", toolId }), true, toolId);
     for (const toolId of ["deliverable_commit", "mcp__pill__deliverable_register", "deliverable_promoted", "undeliverable_promote", "deliverable_promote_all"]) assert.equal(M.touchesRender({ kind: "action", toolId }), false, toolId);
     assert.equal(M.touchesRender({ kind: "thought", toolId: "deliverable_promote" }), false);
+  });
+
+  test("a script's render calls count as each returns, its own once it returned (#58709 M4)", () => {
+    for (const toolId of ["deliverable_promote", "mcp__pill__deliverable_promote", "media_render_start", "media_render_update", "media_render_cancel"]) {
+      const running = { kind: "action", state: "running", toolId: "codemode", innerTools: [toolId], innerCalls: [{ toolId: "read", ok: true }, { toolId }] };
+      assert.equal(M.settledRenders(running), 0, toolId);
+      assert.equal(M.settledRenders({ ...running, innerCalls: [{ toolId, ok: true }] }), 1, toolId);
+      assert.equal(M.settledRenders({ ...running, innerCalls: [{ toolId, ok: true }, { toolId, ok: false }] }), 2, `${toolId}: one that failed returned too`);
+      assert.equal(M.settledRenders({ ...running, state: "done", innerCalls: [{ toolId, ok: true }] }), 2, toolId);
+      // A script whose trace its node never told: once, as it returns.
+      assert.equal(M.settledRenders({ kind: "action", state: "done", toolId: "codemode", innerTools: [toolId] }), 1, toolId);
+      // A direct call, as before.
+      assert.equal(M.settledRenders({ kind: "action", state: "running", toolId }), 0, toolId);
+      assert.equal(M.settledRenders({ kind: "action", state: "done", toolId }), 1, toolId);
+    }
+    assert.equal(M.settledRenders({ kind: "action", state: "done", toolId: "codemode", innerTools: ["media_render_status"], innerCalls: [{ toolId: "media_render_status", ok: true }] }), 0, "a read moves nothing");
+    assert.equal(M.settledRenders({ kind: "thought", state: "done", innerTools: ["deliverable_promote"] }), 0);
   });
 });
 

@@ -139,6 +139,9 @@ const QUOTED_WORD = /`([A-Za-z0-9._:@/=+-]+|https?:\/\/[^\s`]+)`/g;
 // A command or read name (`role.update`); an address or a package's host (`registry.npmjs.org`) is set aside first.
 const DOTTED = /\b[a-z]+\.[a-z_]+\b/i;
 const ADDRESS = /\bhttps?:\/\/\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|app|co|sh|ai|me|link|cloud|xyz|tech|so)\b/gi;
+// Pill's own commands that read as an address (`.link` is a host's ending too), whole: never part of a host or a URL.
+// refusals.test.mjs reads the hub's command table for any other.
+const COMMAND_AS_ADDRESS = /(?<![\w./@-])(?:pr|thing|thread)\.link(?![\w/@-]|\.\w)/i;
 // A package at its version (`exa-mcp-server@3.5.2`, `@scope/pkg@1.0.0`).
 const PACKAGE = /(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*@\d[\w.+-]*/gi;
 const TOOL_WORDS_MOST = 220;
@@ -177,12 +180,13 @@ export function toolFailureWords(reason: unknown, fallback: string): string {
     .trim();
   const whole = lead ? (said ? `${lead}: ${said}` : lead) : said;
   if (!whole) return fallback;
+  if (COMMAND_AS_ADDRESS.test(whole)) return fallback;
   // Read with its addresses, packages and paths set aside: what is left is what has to be plain.
   const rest = whole.replace(ADDRESS, "host").replace(PACKAGE, "pkg").replace(PATH, "$1/p");
   if (TOOL_INTERNAL.test(rest) || SNAKE.test(rest) || DOTTED.test(rest)) return fallback;
   let out = whole.length > TOOL_WORDS_MOST ? `${whole.slice(0, TOOL_WORDS_MOST - 1).replace(/\s+\S*$/, "")}…` : whole;
-  // A sentence starts with a capital; a package or a path it starts with is left as written.
-  if (/^[a-z]+(?=[\s:,;.!?']|$)(?!:\/\/)/.test(out)) out = out[0]!.toUpperCase() + out.slice(1);
+  // A sentence starts with a capital; a package, a path or a host (`api.example.com`) it starts with is left as written.
+  if (/^[a-z]+(?=[\s:,;.!?']|$)(?!:\/\/|\.\w)/.test(out)) out = out[0]!.toUpperCase() + out.slice(1);
   return endStop(out);
 }
 

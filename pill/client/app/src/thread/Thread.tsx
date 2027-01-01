@@ -128,7 +128,7 @@ import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { LooseDeliverables, TurnDeliverables, deliverableRefreshKey, openDeliverable, releaseCardWord, useThreadDeliverables } from "./DeliverableCard";
 // Metered media and 3D renders (NI-W7): their cards at the end of the flow, their rows in the background group.
 import { MediaRenderCards, useThreadRenders } from "./MediaRenderCard";
-import { RENDER_BLOCK_PREFIX, renderTrayItems, touchesRender } from "./mediaRender";
+import { RENDER_BLOCK_PREFIX, renderTrayItems, settledRenders } from "./mediaRender";
 import { QUICK_MOST, keepPlacement, placeDeliverables, quickMeta, settledWrites, threadRevisionSeq, threadTimes } from "./deliverablePlacement";
 import type { DeliverablePlacement as FilesPlaced, PlacedDeliverable } from "./deliverablePlacement";
 import { LineageScreen } from "./LineageScreen";
@@ -3273,7 +3273,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     undefined,
     parked,
   );
-  // The thread's renders (NI-W7), read again as a turn settles and as a call that starts, moves or stops one returns.
+  // The thread's renders (NI-W7), read again as a turn settles and as a call that starts, moves or stops one returns,
+  // in a script too.
   const renderCalls = createMemo(() => {
     const ts = turns();
     let n = 0;
@@ -3281,7 +3282,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       const t = ts[i]!;
       if (t.kind !== "ag") continue;
       seen++;
-      for (const b of t.blocks) if (b.kind === "work") for (const it of b.items) if (touchesRender(it) && it.state !== "running") n++;
+      for (const b of t.blocks) if (b.kind === "work") for (const it of b.items) n += settledRenders(it);
     }
     return n;
   });

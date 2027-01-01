@@ -616,8 +616,15 @@ async fn refused_whole(w: &mut World, what: &str) {
         assert_eq!(refused, pill_hub::integrations::media_render::NOT_OFFERED, "{what}: {tool}");
         assert!(refused.contains("integration_exec") && refused.contains("MCP tools") && !refused.contains("PILL_HUB_FEATURES"), "{what}: {tool}: {refused}");
     }
+    // A thread that only reads is told the same, never sent to the render
+    // tools that read, which are not offered either.
+    let reader = w.reader.clone();
+    for tool in pill_hub::integrations::media_render::TOOLS {
+        let refused = w.call(&reader, tool, json!({ "render": "rnd_01JD0000000000000000000001" })).await.unwrap_err();
+        assert_eq!(refused, pill_hub::integrations::media_render::NOT_OFFERED, "{what}: {tool} by a reader");
+    }
     let refused = w.call(&writer, "deliverable_commit", commit_of("Stem.txt", Some("working_asset"))).await.unwrap_err();
-    assert!(refused.contains("feature_disabled") && refused.contains("media_renders"), "{what}: {refused}");
+    assert!(refused.contains("feature_disabled") && refused.contains("media_renders") && refused.contains("leave `role` out"), "{what}: {refused}");
     // Registered: by its tool (whose schema leaves `role` out, and still
     // reads it) and by the command as the thread.
     let refused = w.call(&writer, "deliverable_register", register_of("Take.txt", '1', Some("working_asset"))).await.unwrap_err();

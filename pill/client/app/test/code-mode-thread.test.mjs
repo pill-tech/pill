@@ -213,6 +213,8 @@ test("Thread reads its files again as a script's writes settle", () => {
   const T = source("thread/Thread.tsx");
   assert.match(T, /for \(const it of b\.items\) n \+= settledWrites\(it\);/);
   assert.doesNotMatch(T, /writesDeliverable\(it\) && it\.state !== "running"/);
+  // Its renders the same way (#58709 M4).
+  assert.match(T, /for \(const it of b\.items\) n \+= settledRenders\(it\);/);
 });
 
 // ---- integration cards --------------------------------------------------------------------------------------------

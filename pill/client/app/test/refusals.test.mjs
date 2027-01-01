@@ -179,6 +179,22 @@ test("a tool's own timeout keeps its words; only the hub's own reads as not reac
   assert.equal(plainWords("timed out: nothing went for 5000 ms", "Not added"), "Couldn't reach your hub. Try again.");
 });
 
+test("one of Pill's commands that reads as an address is never said; a host or a link with it in is (#58709 M1)", () => {
+  const fallback = "Exa could not be added to MacBook.";
+  // Every command of the hub's that ends as a host may: one added later fails here until refusals.ts knows it.
+  const table = readFileSync(new URL("../../../crates/proto/src/command.rs", import.meta.url), "utf8");
+  const commands = [...table.matchAll(/^ {4}"([a-z_]+(?:\.[a-z_]+)+)" => /gm)].map((m) => m[1]);
+  assert.ok(commands.length > 100, `${commands.length} commands read`);
+  const asHosts = commands.filter((name) => /\.(?:com|org|net|io|dev|app|co|sh|ai|me|link|cloud|xyz|tech|so)$/.test(name));
+  assert.ok(asHosts.includes("thread.link"), asHosts.join());
+  for (const name of asHosts) {
+    for (const reason of [`${name} timed out`, `the install failed: \`${name}\` timed out`, `request timed out at ${name}.`]) assert.equal(toolFailureWords(reason, fallback), fallback, reason);
+  }
+  for (const host of ["thread.link.example.com", "my-thread.link", "https://pr.link/x", "api.replicate.com"]) {
+    assert.equal(toolFailureWords(`request to ${host} timed out`, fallback), `Request to ${host} timed out`, host);
+  }
+});
+
 test("a tool's upper-case code or variable is said; a lower-case internal name is not (#31489 M1)", () => {
   const fallback = "Exa could not be added to MacBook.";
   assert.equal(
