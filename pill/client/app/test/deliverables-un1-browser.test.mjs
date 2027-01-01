@@ -1112,6 +1112,7 @@ export const useRow = (kind: string, key: any) => () => rowOf(kind, key());
 export const useRows = () => () => [];
 export const useRowsOf = () => () => [];
 export const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });
+export const useRowsIn = () => ({ rows: () => [], loaded: () => true });
 export const useList = () => () => [];
 export const useListLoaded = () => () => [];
 export const usePicks = () => () => ({ keys: [], picked: {} });
