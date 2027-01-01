@@ -3219,7 +3219,8 @@ print('accepted', flush=True)";
                     assert!(pill.env.keys().all(|key| !key.starts_with("ZERON_")), "{:?}", pill.env);
                 }
                 let plugin = request.extra_mcp.iter().find(|s| s.name == "plugin").unwrap();
-                assert!(!plugin.waits_on_background() && plugin.env.is_empty(), "only the node's own server is marked");
+                assert!(!plugin.waits_on_background(), "only the node's own server is marked as waiting");
+                assert_eq!(plugin.env, BTreeMap::from([(crate::process::TOOL_SERVER.to_owned(), "1".to_owned())]), "and nothing else is said to another");
             }
         }
         // The engine asked for no server of its own: nothing waits.

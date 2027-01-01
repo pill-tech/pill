@@ -3770,7 +3770,7 @@ mod tests {
         let file = |mode: RunAuth| paths.harness_home("opencode").unwrap().join(".modes").join(mode.as_str()).join("xdg/config/opencode/opencode.json");
         let read_mode = |mode: RunAuth| -> Value { serde_json::from_str(&std::fs::read_to_string(file(mode)).unwrap()).unwrap() };
         let servers = json!({
-            "github": { "type": "local", "command": ["gh-mcp", "--stdio"], "enabled": true },
+            "github": { "type": "local", "command": ["gh-mcp", "--stdio"], "enabled": true, "environment": { "PILL_TOOL_SERVER": "1" } },
             "docs": { "type": "remote", "url": "https://docs.example/mcp", "enabled": true },
         });
         let gateway = |config: &Value, env: &BTreeMap<String, String>| {
