@@ -548,7 +548,8 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
     assert.deepEqual([h.asks - asks, h.ends], [0, []]);
     back(h);
     assert.equal(h.asks - asks, 1);
-    seconds(h.clock, 4);
+    // 14 s of its silence gone (the first of the 15 only asks): 6 left.
+    seconds(h.clock, 5);
     assert.deepEqual(h.ends, []);
     seconds(h.clock, 1);
     assert.deepEqual([h.ends, h.clock.pending], [[G.SILENT], 0]);
