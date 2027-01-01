@@ -7894,7 +7894,8 @@ fn asked_again(ctx: &mut Ctx, thread: ThreadId, command: &Command) -> R<()> {
 /// holds when it is done. A job that touches a machine is weighed again
 /// whole (`job::checked`): it fails closed on walls moved since (an
 /// Isolated VM, a reader, reach, a machine off, paused or revoked) and on
-/// a sandbox, provider or pull that no longer holds.
+/// a sandbox, provider or pull that no longer holds. So is a device's
+/// link to its machine (`pairing::device_linkable`).
 fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     machines_seen(ctx, row, command)?;
     let mine = super::reach::reaching(ctx, row)?;
@@ -7948,6 +7949,14 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
         super::job::approved_kept_seen(ctx, row, a)?;
     }
     super::folder_access::seen(ctx, row, command)?;
+    // A device signed out since, or a machine the thread is told of that no
+    // device runs on (its project's Agent-Managed server): refused here, so
+    // the ask closes, never by the change itself, which would leave it open
+    // on a yes that cannot be done. A machine revoked, or found to be a cloud
+    // sandbox, is not there to the thread (`machines_seen`, above).
+    if let Command::DeviceSetNode(a) = command {
+        super::pairing::device_linkable(ctx, a)?;
+    }
     // A job that touches a machine, weighed again as the thread that asked
     // (`job::checked`, as `by_thread` weighed it before it asked): the
     // hub starts it as the member, whose start weighs no caller, so a

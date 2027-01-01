@@ -1248,3 +1248,26 @@ fn a_server_is_never_the_hubs_own_machine() {
     w.hub(Command::HubLocalNode(HubLocalNode { node: studio.clone() })).unwrap();
     assert_eq!(workspace(&w).local_node, Some(studio));
 }
+
+/// A device never runs on a project's server, though the project's threads
+/// are told of it: the member's yes to one's ask to link a device to it is
+/// taken and spent, nothing is linked, and the ask is withdrawn and the
+/// thread told why, never left open on a yes that cannot be done.
+#[test]
+fn a_yes_to_link_a_device_to_a_server_closes_the_ask() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let desk: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Desk".into(), public_key: digest(0x91), node: None })));
+    let asked = w.ok(World::agent(&ops), Command::DeviceSetNode(DeviceSetNode { device: desk.clone(), node: Some(id) }));
+    let Output::Raised { ask } = asked.output else { panic!("asked of the member: {:?}", asked.output) };
+    let yes = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None };
+    w.ok(w.member(), Command::AskAnswer(yes));
+    let closed = w.ask(&ask.id);
+    assert_eq!(closed.state, AskState::Withdrawn);
+    assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent");
+    assert_eq!(w.store.find::<Device>(desk.as_str()).unwrap().unwrap().node, None, "nothing is linked");
+    let told: Vec<String> = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+    assert!(told.iter().any(|text| text.starts_with("Your change (`device.set_node`) was not made: ") && text.contains("is a server an agent manages")), "{told:?}");
+}

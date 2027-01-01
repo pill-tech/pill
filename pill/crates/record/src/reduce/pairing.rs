@@ -306,6 +306,20 @@ fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
     Ok(())
 }
 
+/// Whether a device can still be linked as `a` says, whoever says it: it is
+/// there and signed in, and the machine is one a device runs on
+/// ([`a_devices_machine`]). Weighed on the member's yes to a thread's ask
+/// (`setting::asked_rows_seen`), where the thread is told why not: so the
+/// device is never named. Whose device it is, is left to
+/// [`device_set_node`], which knows who answers.
+pub(crate) fn device_linkable(ctx: &Ctx, a: &DeviceSetNode) -> R<()> {
+    let device: Device = ctx.need(a.device.as_str())?;
+    if device.revoked {
+        return invalid("the device is signed out");
+    }
+    a_devices_machine(ctx, a.node.as_ref())
+}
+
 /// Every device with its access that is linked to `node`, written with
 /// `change`: its row moves, so every screen is sent it again as the hub lays
 /// how it stands over it. Its own time is never touched here.

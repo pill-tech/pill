@@ -1180,6 +1180,60 @@ fn only_its_own_member_or_the_owner_says_which_machine_a_device_runs_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A thread's ask to link a device is done on the member's yes only while
+/// the device is signed in and the machine is one a device runs on. Since
+/// signed out, or the machine revoked or found to be a cloud sandbox, the
+/// yes is taken and spent, nothing is linked, and the ask is withdrawn
+/// saying so, never left open on a yes that cannot be done.
+#[test]
+fn a_yes_links_a_device_only_while_it_is_signed_in_and_its_machine_serves() {
+    for (since, reason) in [(None, ""), (Some("signed out"), "the device is signed out"), (Some("revoked"), "does not exist"), (Some("a sandbox"), "does not exist")] {
+        let mut w = World::new();
+        let mac = pair(&mut w, "Mac", 1);
+        let desk: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Desk".into(), public_key: digest(0x91), node: None })));
+        let launch = w.project("Spring launch");
+        let talk = w.discussion(&launch, "The press kit");
+        let asked = w.ok(World::agent(&talk), Command::DeviceSetNode(DeviceSetNode { device: desk.clone(), node: Some(mac.clone()) }));
+        let Output::Raised { ask } = asked.output else { panic!("{since:?}: asked of the member: {:?}", asked.output) };
+        match since {
+            None => {}
+            Some("signed out") => drop(w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: desk.clone() }))),
+            Some("revoked") => drop(w.ok(w.member(), Command::NodeRevoke(OnNode { node: mac.clone() }))),
+            Some(_) => says_it_is_a_sandbox(&mut w, &mac),
+        }
+        let was = device(&w, &desk).rev;
+        let yes = AskAnswer {
+            retention_sources: Default::default(),
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
+            ask: ask.id.clone(),
+            part: ask.parts[0].id.clone(),
+            value: AnswerValue::Yes,
+            through: "the app".into(),
+            note: String::new(),
+            expect_rev: None,
+        };
+        let said = w.ok(w.member(), Command::AskAnswer(yes));
+        let (closed, row) = (w.ask(&ask.id), device(&w, &desk));
+        assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "{since:?}: the yes is spent");
+        let told: Vec<String> = w.store.find::<Thread>(talk.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+        let not_made = told.iter().find(|text| text.starts_with("Your change (`device.set_node`) was not made: "));
+        if since.is_none() {
+            assert_eq!((closed.state, row.node), (AskState::Answered, Some(mac)));
+            assert!(not_made.is_none(), "{told:?}");
+            continue;
+        }
+        assert_eq!(closed.state, AskState::Withdrawn, "{since:?}");
+        let note = closed.withdrawn.map(|w| w.note).unwrap_or_default();
+        assert!(note.contains("can no longer be done as it was asked, so it was not done"), "{since:?}: {note}");
+        assert!(not_made.is_some_and(|text| text.contains(reason)), "{since:?}: {told:?}");
+        assert_eq!((row.node, row.rev), (None, was), "{since:?}: nothing is linked");
+        assert!(events_of(&said.events, EventKind::DeviceNodeSet).is_empty() && events_of(&said.events, EventKind::SettingChanged).is_empty(), "{since:?}: nothing changed");
+    }
+}
+
 /// When a machine was last seen moves on, never back. As it connects or
 /// leaves (`force`) the row of every device linked to it moves with it, the
 /// device's own time as it was; in between, its own alone. Its access gone,
