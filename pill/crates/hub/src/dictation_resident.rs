@@ -23,10 +23,10 @@
 //! never starts a second. One idle for [`RESIDENT_IDLE_TTL`] is reaped,
 //! and after a long recording, whose memory Parakeet's worker never gives
 //! back, one idle for [`RESIDENT_LONG_TTL`]; a warm swaps that one for a
-//! fresh one. One that fails to start, crashes or takes too long is reaped
-//! and the recording is written down by the runner run once
-//! ([`crate::dictation::RunnerBackend`]), and the resident runner is not
-//! tried again for that model for [`RESIDENT_RETRY_AFTER`].
+//! fresh one, once no recording has it. One that fails to start, crashes or
+//! takes too long is reaped and the recording is written down by the runner
+//! run once ([`crate::dictation::RunnerBackend`]), and the resident runner is
+//! not tried again for that model for [`RESIDENT_RETRY_AFTER`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,6 +62,11 @@ pub const RESIDENT_LONG_SECS: f64 = 60.0;
 /// [`RESIDENT_LONG_SECS`]: past the gaps between one recording's segments,
 /// and not much more. The next one loads as the member starts to speak.
 pub const RESIDENT_LONG_TTL: Duration = Duration::from_secs(10);
+
+/// How long a worker a mic press is to swap for a fresh one sits unused
+/// first: past the moment between one recording's segments, so the next is
+/// not kept waiting for a load, nor the fresh one swollen by it.
+pub const RESIDENT_SWAP_AFTER: Duration = Duration::from_millis(500);
 
 /// How long a resident runner may take to load its model and say so.
 pub const RESIDENT_START_WITHIN: Duration = Duration::from_secs(20);
@@ -657,7 +662,8 @@ enum Phase {
     Empty,
     Loading(Done),
     /// `swollen`: it wrote down a recording that [`Input::swells`] it.
-    Ready { worker: Loaded, last_used: Instant, swollen: bool },
+    /// `pressed`: a warm came while a recording had it, not answered yet.
+    Ready { worker: Loaded, last_used: Instant, swollen: bool, pressed: bool },
 }
 
 /// Whether a recording has this runner, or is about to: each takes its own
@@ -754,8 +760,9 @@ impl ResidentPool {
     /// Readies `spec`'s model: one loaded already is kept (its idle time
     /// begun again), one loading is that same load, anything else is
     /// reaped and the model loaded in the background. One a long recording
-    /// left swollen is loaded afresh too, unless a recording has it: else it
-    /// would be reaped as the member speaks. Never waits for the load.
+    /// left swollen is loaded afresh too, else it would be reaped as the
+    /// member speaks: at once, or, where a recording has it, once that one is
+    /// written down ([`RESIDENT_SWAP_AFTER`]). Never waits for the load.
     /// Whether it is loaded or loading now.
     pub fn warm(&self, spec: ResidentSpec) -> bool {
         if self.failed_recently(&spec.key) {
@@ -765,8 +772,9 @@ impl ResidentPool {
         if slot.key.as_ref() == Some(&spec.key) {
             match &mut slot.phase {
                 Phase::Ready { worker, swollen: true, .. } if !in_use(worker) => {}
-                Phase::Ready { last_used, .. } => {
+                Phase::Ready { worker, last_used, pressed, .. } => {
                     *last_used = Instant::now();
+                    *pressed = in_use(worker);
                     return true;
                 }
                 Phase::Loading(_) => return true,
@@ -805,7 +813,7 @@ impl ResidentPool {
                 } else {
                     match started {
                         Ok(worker) => {
-                            slot.phase = Phase::Ready { worker: Arc::new(tokio::sync::Mutex::new(Some(worker))), last_used: Instant::now(), swollen: false };
+                            slot.phase = Phase::Ready { worker: Arc::new(tokio::sync::Mutex::new(Some(worker))), last_used: Instant::now(), swollen: false, pressed: false };
                             LoadOutcome::Loaded
                         }
                         Err(why) => {
@@ -894,12 +902,21 @@ impl ResidentPool {
             Ok(text) => {
                 drop(held);
                 let mut slot = self.inner.slot();
+                // This recording's own hold of it, let go of with the slot
+                // locked: a warm sees it in use, or sees what it left.
+                drop(worker);
                 if slot.generation == generation {
-                    if let Phase::Ready { last_used, swollen, .. } = &mut slot.phase {
+                    if let Phase::Ready { worker, last_used, swollen, pressed } = &mut slot.phase {
                         *last_used = Instant::now();
                         if input.swells() && !std::mem::replace(swollen, true) {
                             // The one waiting out the longer time sleeps past this one.
                             reap_when_idle(Arc::downgrade(&self.inner), generation);
+                        }
+                        if !in_use(worker) {
+                            *pressed &= *swollen;
+                            if *pressed {
+                                swap_when_idle(Arc::downgrade(&self.inner), generation, spec.clone());
+                            }
                         }
                     }
                 }
@@ -1000,6 +1017,26 @@ fn reap_phase(phase: Phase) {
     }
 }
 
+/// Swaps generation `generation`, swollen and [`Phase::Ready`]'s `pressed`,
+/// for a fresh one if it goes unused for [`RESIDENT_SWAP_AFTER`] from now: the
+/// member is speaking already, and it is loaded by the time they stop. Taken
+/// by another recording first, it is swapped after that one.
+fn swap_when_idle(inner: Weak<Inner>, generation: u64, spec: ResidentSpec) {
+    tokio::spawn(async move {
+        tokio::time::sleep(RESIDENT_SWAP_AFTER).await;
+        let Some(inner) = inner.upgrade() else { return };
+        let pool = ResidentPool { inner };
+        let mut slot = pool.inner.slot();
+        let idle = match &slot.phase {
+            Phase::Ready { worker, last_used, .. } => !in_use(worker) && last_used.elapsed() >= RESIDENT_SWAP_AFTER,
+            _ => false,
+        };
+        if slot.generation == generation && idle {
+            pool.start_locked(&mut slot, spec);
+        }
+    });
+}
+
 /// Reaps generation `generation` once it has gone unused for as long as it
 /// may: [`RESIDENT_IDLE_TTL`], or [`RESIDENT_LONG_TTL`] where it is swollen.
 fn reap_when_idle(inner: Weak<Inner>, generation: u64) {
@@ -1011,7 +1048,7 @@ fn reap_when_idle(inner: Weak<Inner>, generation: u64) {
                 if slot.generation != generation {
                     return;
                 }
-                let Phase::Ready { worker, last_used, swollen } = &slot.phase else { return };
+                let Phase::Ready { worker, last_used, swollen, .. } = &slot.phase else { return };
                 let ttl = if *swollen { inner.long_ttl.min(inner.idle_ttl) } else { inner.idle_ttl };
                 let idle = last_used.elapsed();
                 if idle >= ttl && !in_use(worker) {

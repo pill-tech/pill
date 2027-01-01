@@ -3504,7 +3504,7 @@ void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {
   const Stream *st = s; (void)r;
   printf("more stdout pollution\n"); fflush(stdout);
   if (st->n == 1234) abort();
-  if (st->n == 4321) sleep(5);
+  if (st->n == 4321 || st->n == 976001) sleep(5);
   note(st->rewarded ? "decode-rewarded" : "decode");
 }
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
@@ -4024,7 +4024,7 @@ async fn the_resident_runner_is_reaped_when_its_model_is_removed_or_another_is_c
 // ------------------------------------------- resident runners: fix round
 
 #[cfg(unix)]
-use pill_hub::dictation_resident::{Input, Launch, ResidentKey, ResidentSpec};
+use pill_hub::dictation_resident::{Input, Launch, ResidentKey, ResidentSpec, RESIDENT_SWAP_AFTER};
 
 /// A Parakeet model's four files in a folder of its own.
 #[cfg(unix)]
@@ -4111,7 +4111,8 @@ async fn a_recording_given_up_on_part_way_reaps_the_worker_and_never_leaks_its_w
 /// Parakeet's worker holds what its longest recording took until it ends:
 /// after one over a minute it is kept for the next segment, then reaped soon,
 /// not in five minutes. A mic press meanwhile loads a fresh one, kept as
-/// long as any, but never takes the worker from a recording that has it.
+/// long as any: never taking the worker from a recording that has it, nor
+/// between two of its segments, but once it is written down.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_recordings_worker_is_reaped_soon_or_swapped_for_a_fresh_one_as_the_mic_is_pressed() {
@@ -4156,14 +4157,40 @@ async fn a_long_recordings_worker_is_reaped_soon_or_swapped_for_a_fresh_one_as_t
     assert!(pool.warm(spec.clone()));
     assert_eq!(pid(), Some(fresh), "and a mic press keeps it");
 
-    // Never from under a recording: this one takes 5 s, past the short time.
+    // One pressed while a short recording has a worker not swollen: kept.
+    let press_during = |n: usize| {
+        let (pool, spec, of) = (&pool, &spec, &of);
+        async move {
+            let (said, ()) = tokio::join!(of(n), async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert!(pool.warm(spec.clone()));
+            });
+            assert_eq!(said, (format!("heard {n} samples at 16000"), true));
+        }
+    };
+    press_during(4321).await;
+    assert_eq!(pid(), Some(fresh), "nothing to swap");
+
+    // Never from under a long recording, which takes 5 s, past the short
+    // time, nor from its next segment. Once all of it is written down, a fresh
+    // one is loaded with no other press, and kept past the short time as the
+    // member speaks: whether the worker was swollen before or is by it.
     of(long).await;
-    let (said, ()) = tokio::join!(of(4321), async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(pool.warm(spec.clone()));
-    });
-    assert_eq!(said, ("heard 4321 samples at 16000".to_owned(), true));
-    until(Duration::from_secs(10), || pool.view().is_none().then_some(())).await.expect("reaped soon after it");
+    assert_eq!(pid(), Some(fresh), "the press in the short one is spent");
+    tokio::time::sleep(RESIDENT_SWAP_AFTER * 2).await;
+    assert_eq!(pid(), Some(fresh), "and swaps nothing");
+    let mut had = fresh;
+    for _ in 0..2 {
+        press_during(long + 1).await;
+        assert_eq!(of(long).await, (format!("heard {long} samples at 16000"), true), "its next segment waits for no load");
+        assert_eq!(pid(), Some(had), "and has the same worker");
+        let next = until(Duration::from_secs(20), || pid().filter(|pid| *pid != had)).await.expect("loaded afresh");
+        until(Duration::from_secs(10), || (!process_alive(had)).then_some(())).await.expect("the swollen one gone");
+        tokio::time::sleep(long_ttl * 2).await;
+        assert_eq!(pid(), Some(next), "still there when they stop");
+        had = next;
+    }
+    assert_eq!(of(8_000).await, ("heard 8000 samples at 16000".to_owned(), true), "so the next recording waits for no load");
 }
 
 /// A load reaped, or another model asked for, while it runs is dropped

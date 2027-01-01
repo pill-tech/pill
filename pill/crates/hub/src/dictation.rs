@@ -123,10 +123,15 @@ const LOCAL_WITHIN: Duration = Duration::from_secs(120);
 /// How long a segment is that a local model or a cloud transcription is
 /// given, in seconds: well under what a provider takes in one call (OpenAI:
 /// 25 MB and 1,400 s; 5 minutes are 9.6 MB). One this long or shorter goes
-/// whole. Shorter ones would hold Parakeet's memory down. Searched as it is
-/// ([`crate::dictation_worker::SEARCH`]) the int8 model loses no words to
-/// them: of LibriSpeech's 52,333 it gets 2.0% wrong at 60 s and at 120 s. The
-/// full one still loses some now and then.
+/// whole. Shorter ones hold Parakeet's memory down, but one can come back
+/// empty. Searched as it is ([`crate::dictation_worker::SEARCH`]), over 40
+/// speakers of LibriSpeech at 8 minutes each (52,590 words), the int8 model
+/// gets this much wrong and its worker takes at most this much:
+///
+/// - 30 s: 1.75%, 1.7 GiB; 24 s of clear speech came back empty
+/// - 45 s: 1.74%, 2.4 GiB; 41 s of it did
+/// - 60 s: 1.61%, 2.5 GiB; none did, of 331 segments
+/// - 300 s: 1.61%, 6.9 GiB; none did, of 80
 pub const SEGMENT_SECS: u64 = 300;
 /// The same for chat audio, whose WAV goes as base64 in JSON: 4 minutes are
 /// about 10 MB of it.
