@@ -762,12 +762,14 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
     const byHand = attachedByHand(entry(), pluginRow());
     const others = ctx.d.channels().filter((r) => str(r.name) !== name());
     const lastOnIt = !!pid && !others.some((r) => pluginIdOf(r, props.catalog()) === pid);
+    const here = ctx.stay();
     setRemoveBusy(true);
     setRemoveWhy("");
     const out = await act("channel.remove", { channel: name() });
     setRemoveBusy(false);
     setRemoving(null);
     if (!out.ok) return setRemoveWhy(out.reason);
+    if (!here()) return;
     // The last channel on a plugin attached by hand: its page, where "Remove plugin" now shows (P1-1). With no channel
     // left at all the first visit takes the screen, so the list it is.
     if (byHand && lastOnIt && others.length > 0) ctx.pick("lines", LINES_SEL.plugin(pid), { replace: true });
@@ -1068,12 +1070,13 @@ function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> 
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
   const remove = async () => {
+    const here = ctx.stay();
     setBusy(true);
     const out = await act("plugin.remove", { plugin: props.id });
     setBusy(false);
     setAsking(false);
-    if (out.ok) ctx.pick("lines", null, { replace: true });
-    else setWhy(out.reason);
+    if (!out.ok) setWhy(out.reason);
+    else if (here()) ctx.pick("lines", null, { replace: true });
   };
   return (
     <Show when={entry() || row()} fallback={<p class="aempty">{ctx.stack() ? t("assistant.lines.nothingHere") : t("assistant.lines.nothingPicked")}</p>}>

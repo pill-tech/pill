@@ -1077,6 +1077,8 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
     await app.until(`${FLAG}.length === 2 && ${FLAG}.every((b) => b.disabled)`, 1_400);
     assert.equal(await press(app, ".asx .adp .aflag", "Not them"), false, "never against a Yes on its way");
+    // This Yes's own answer: an earlier step's toast says the same words, and stays 10 seconds with its Undo.
+    await app.until(`!document.querySelector('.asx .alp [data-id="${asId("arq", 4)}"]')`);
     await app.until(`document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim() === 'Sara approved as Trusted'`);
     assert.equal((await lastSent(app)).name, "assistant.contact.approve");
 
@@ -1103,7 +1105,9 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     for (const [n, kind] of [[4, "username"], [5, "account ID"]]) {
       await fresh(app, { opts: { claim: "handle" }, tab: "requests", sel: asId("arq", n) });
       // This sender's own: the one before may still be on the page, with a banner alike.
-      await app.until(`document.querySelector('.asx .adp .aflag dl>div')?.textContent.includes(${J(`From ${kind}`)})`).catch(() => {});
+      await app
+        .until(`document.querySelector('.asx .adp .aflag dl>div')?.textContent.includes(${J(`From ${kind}`)})`)
+        .catch(async () => assert.fail(`${kind}: the page is at ${await app.run("location.hash")} and says ${J(await factsSaid())}`));
       assert.ok((await claimSays()).includes("Could be Sara. Yes gives them Trusted access."), await claimSays());
       assert.deepEqual(await factsSaid(), [[`From ${kind}`, "100002"], ["You pre-approved", "100002, kind not given"], runsOn]);
       // Said in the list too, where both read "Could be Sara", and never bare in the page's head as well.
@@ -1658,6 +1662,53 @@ test("changes on the hub: a refusal snaps back in plain words, arrow keys only m
     assert.ok(await press(app, ".asx .adp .aacts", "Revoke"));
     assert.equal(await app.run(`!!document.querySelector('.asx .adp .aconf')`), false, "Revoke asked first");
     await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.contact.revoke_preapproval'`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("an answer that lands once something else is open says what was done, and leaves the page and the focus where they are", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const TOLD = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim()`;
+  const yes = () => press(app, ".asx .adp .aflag", "Yes, it's Sara");
+  const revoke = () => press(app, ".asx .adp .aacts", "Revoke");
+  const block = () => press(app, ".asx .adp [data-sec=block]", "Block");
+  const remove = async () => {
+    await app.run(`document.querySelector('.asx .adp button[aria-label="Remove Sam"]').click()`);
+    await app.until(`!!document.querySelector('.asx .adp .arm')`);
+    return press(app, ".asx .adp .arm", "Remove contact");
+  };
+  const ASKS = [
+    ["requests", asId("arq", 4), "Yes, it's Sara", yes, "assistant.contact.approve", /^Sara approved as Trusted$/, ["requests", asId("arq", 1)]],
+    ["requests", asId("arq", 4), "Yes, it's Sara", yes, "assistant.contact.approve", /^Sara approved as Trusted$/, null],
+    ["requests", asId("apv", 2), "Revoke", revoke, "assistant.contact.revoke_preapproval", /Haddad Dental/, ["requests", asId("arq", 1)]],
+    ["approved", asId("ctc", 2), "Block", block, "assistant.contact.block", /^Blocked Sam$/, ["approved", asId("ctc", 3)]],
+    ["approved", asId("ctc", 2), "Remove contact", remove, "contact.remove", /Sam/, ["approved", asId("ctc", 3)]],
+  ];
+  try {
+    for (const [width, height] of [[1440, 900], [834, 1112], [390, 844]]) {
+      for (const [tab, sel, words, ask, sends, told, to] of ASKS) {
+        const at = `${words} at ${width}, then ${to ? to.join("/") : "Home"}`;
+        step(at);
+        await fresh(app, { width, height, opts: { claim: true, slow: 700 }, tab, sel });
+        await app.run(`__pill.toasts.dismissAll()`);
+        await app.until(`!(${TOLD})`);
+        const left = await app.run(`document.querySelector('.asx .adp .adh h2').textContent`);
+        assert.ok(await ask(), at);
+        await app.until(`__pill.assistant.sent().at(-1)?.name === ${J(sends)}`, 500);
+        const hash = to ? `#/assistant/${to[0]}/${to[1]}` : "#/";
+        await app.run(`(location.hash = ${J(hash)}, true)`);
+        await app.until(`location.hash === ${J(hash)} && ${to ? `(document.querySelector('.asx .adp .adh h2')?.textContent ?? ${J(left)}) !== ${J(left)}` : `!document.querySelector('.asx')`}`);
+        if (to) assert.equal(await app.run(`(() => { const h = document.querySelector('.asx .adp .adh h2'); h.focus(); window.__kept = h; return document.activeElement === h; })()`), true, at);
+        assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+        await app.until(`!!(${TOLD})`);
+        assert.match(await app.run(TOLD), told, at);
+        // The focus would move two frames after the answer.
+        await sleep(250);
+        assert.equal(await app.run("location.hash"), hash, `${at}: pulled away`);
+        if (to) assert.equal(await app.run(`document.activeElement === window.__kept && window.__kept.isConnected`), true, `${at}: focus is on ${await app.run(FOCUSED)}`);
+      }
+    }
   } finally {
     await app.close();
   }

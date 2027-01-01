@@ -11,12 +11,12 @@
 // walkthrough instead: what the assistant (Pill-E, until named) is, and the way
 // to its first channel.
 
-import { Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import type { Row } from "@pill/sync";
-import { ASSISTANT_TABS, go, goBack, phone } from "../route";
+import { ASSISTANT_TABS, go, goBack, phone, place } from "../route";
 import { shownScreen } from "../shell/shownPlace";
 import type { AssistantTab } from "../route";
 import { climb, isCrumbOf, type Crumb } from "../shell/breadcrumbs";
@@ -58,6 +58,11 @@ export interface Ctx {
   detail: Accessor<boolean>;
   /** `replace`: the address is written over, not added to (a tab change; a page whose thing was removed). */
   pick: (tab: AssistantTab, sel: string | null, opts?: { replace?: boolean }) => void;
+  /**
+   * Taken as a command is sent: whether what was open then is still open, asked once the hub has answered. An answer
+   * closes only what it was for: whoever has opened something else meanwhile is left there, and their focus with them.
+   */
+  stay: () => () => boolean;
   line: (name: string) => Row | undefined;
   /** A line's name as every row, choice and toast here says it: never two lines alike (`lineLabelAmong`). */
   label: (line: string) => string;
@@ -147,6 +152,12 @@ export function Assistant(): JSX.Element {
   let pendingFocus: { kind: "back"; row: string | null } | { kind: "detail" } | null = null;
   /** The open one is being closed from inside (`pick` with nothing to open, the bar's Back): it says where focus goes. */
   let ownClose = false;
+  /** What the address has open, the live one (a move under way counts as made); null off the Assistant. */
+  const openNow = () =>
+    untrack(() => {
+      const s = place().screen;
+      return s.kind === "assistant" ? `${s.tab ?? "approved"}:${s.sel ?? ""}` : null;
+    });
   const ctx: Ctx = {
     d,
     groups,
@@ -166,6 +177,10 @@ export function Assistant(): JSX.Element {
       pendingFocus = fromList ? { kind: "detail" } : null;
       ownClose = !s && !!screen().sel;
       openAssistant(t, s, sibling ? { ...opts, replace: true } : opts);
+    },
+    stay: () => {
+      const was = openNow();
+      return () => openNow() === was;
     },
     line: (name) => d.channels().find((c) => str(c.name) === name),
     label: (line) => lineLabelAmong(line, channelNames()),

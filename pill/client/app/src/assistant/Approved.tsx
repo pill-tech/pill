@@ -309,15 +309,18 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     say(on ? t("assistant.approved.smsIn", { name }) : t("assistant.approved.smsWaits", { name }), auditOf(out));
   };
   const block = async () => {
+    // Read before the change, as `setTier` does; and the focus moves only while this one is still open.
+    const [name, here] = [nameOf(props.c), ctx.stay()];
     const out = await act("assistant.contact.block", { contact: id() });
-    say(out.ok ? t("assistant.approved.blocked", { name: nameOf(props.c) }) : out.reason, auditOf(out));
-    if (out.ok) refocus();
+    say(out.ok ? t("assistant.approved.blocked", { name }) : out.reason, auditOf(out));
+    if (out.ok && here()) refocus();
   };
   const unblock = async () => {
+    const [name, here] = [nameOf(props.c), ctx.stay()];
     const out = await act("assistant.contact.set_tier", { contact: id(), access: accessArg("read_only", null) });
-    say(out.ok ? t("assistant.approved.setReadOnly", { name: nameOf(props.c) }) : out.reason);
+    say(out.ok ? t("assistant.approved.setReadOnly", { name }) : out.reason);
     // As Block does: the blocked section folds away, so focus goes on rather than to the page's body (m6).
-    if (out.ok) refocus();
+    if (out.ok && here()) refocus();
   };
   // Remove asks once more, in place: a slip beside Block never removes anyone by itself.
   const [removing, setRemoving] = createSignal(false, { ownedWrite: true });
@@ -338,9 +341,10 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     queueMicrotask(() => sure?.querySelector<HTMLButtonElement>("button")?.focus());
   };
   const remove = async () => {
+    const [name, here] = [nameOf(props.c), ctx.stay()];
     const out = await act("contact.remove", { contact: id() });
-    say(out.ok ? t("assistant.approved.removed", { name: nameOf(props.c) }) : out.reason);
-    if (out.ok) (ctx.pick("approved", null), refocus());
+    say(out.ok ? t("assistant.approved.removed", { name }) : out.reason);
+    if (out.ok && here()) (ctx.pick("approved", null), refocus());
   };
   const openAgent = () => {
     setSrc("agent");
