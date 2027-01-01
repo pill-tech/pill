@@ -121,6 +121,25 @@ const VAST = {
   "a place with a part of it said again, by a variable": `<style>:root{--n:1000000}p{display:grid}b{grid-area:var(--n);grid-column:1/2}</style>${own(60)}`,
   "a place with a part of it said again, in a style": `<style>p{display:grid}</style>${'<p><b style="grid-area:var(--n,1000000);grid-column-end:2"></b></p>'.repeat(60)}`,
   "both ways, each with a part of it said again": `<style>p{display:grid}b{grid-row:env(nope,40000);grid-column:env(nope,40000);grid-row-end:1;grid-column-end:1}</style><p><b></b></p>`,
+  // A sheet that is seen has a `style` of its own.
+  "a line with a part of it said again, in a sheet's own style": `<style>p{display:grid}</style>${'<p><style style="display:block;grid-row:env(nope,1000000);grid-row-end:1"></style></p>'.repeat(60)}`,
+  "both ways, each with a part of it said again, in a sheet's own style": `<style>p{display:grid}</style><p><style style="display:block;grid-row:env(nope,40000);grid-column:env(nope,40000);grid-row-end:1;grid-column-end:1"></style></p>`,
+  // What a scope starts from is no page's root, and is never less than all it may be.
+  ...Object.fromEntries(
+    Object.entries({
+      "by its name": "@scope (p){:scope > b{grid-row:1000000}}",
+      "by &": "@scope (p){& > b{grid-row:1000000}}",
+      "by neither": "@scope (p){> b{grid-row:1000000}}",
+      "of the sheet's parent": "@scope{:scope b{grid-row:1000000}}",
+      "itself, in one": "@scope (p){@media all{@scope (:scope > b){:scope{grid-row:1000000}}}}",
+      "in a rule": "p{@scope (& > b){&{grid-row:1000000}}}",
+      "and a rule in its rule": "@scope (p){:scope{& > b{grid-row:1000000}}}",
+      "by what is not in it": "@scope (b){:scope:not(:scope :scope){grid-row:1000000}}",
+      "beside a name with & in it": '@scope (p){:scope > b:not([title="& :scope"],.\\&){grid-row:1000000}}',
+    }).map(([name, css]) => [`a line in a scope, ${name}`, `<style>p{display:grid}${css}</style>${own(60)}`]),
+  ),
+  "both ways, in a scope": `<style>p{display:grid}@scope (p){:scope > b{grid-area:1/1/40000/40000}}</style>${own(1)}`,
+  "a line in a rule in a rule, beside a name with & in it": `<style>p{display:grid;b:not([title="&"]){grid-row:1000000}}</style>${own(60)}`,
   "tracks with a part of them said again": `<style>p{display:grid;grid-template:env(nope,repeat(100000,1px) / repeat(100000,1px));grid-template-areas:none}</style>${own(60)}`,
 };
 /** Thousands of layers in what a variable, or `env`, falls back on, or that two variables make of each other: never drawn there either. */
@@ -133,6 +152,8 @@ const LAYERED = {
   "gradients, with their ground said again": `<style>${SHADED}background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});background-color:red}</style>${"<b></b>".repeat(5)}`,
   "masks, with their size said again": `<style>${SHADED}background:red;mask:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});mask-size:9px}</style>${"<b></b>".repeat(5)}`,
   gradients: `<style>${SHADED}background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")})}</style>${"<b></b>".repeat(5)}`,
+  "text shadows, in a scope": `<style>@scope (div){:scope > p{text-shadow:${layers(8_000)}}}</style><div>${WORDS.repeat(5)}</div>`,
+  "gradients, with their ground said again, in a sheet's own style": `<style style="display:block;width:700px;height:400px;margin-top:-399px;background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});background-color:red"></style>`.repeat(5),
   "variables that double each other on their way in": `<style>html{--a:0 0 9em}.o{--b:var(--a),var(--a)}.e{--a:var(--b),var(--b)}p{text-shadow:var(--a)}</style>${'<div class="o"><div class="e">'.repeat(6)}${WORDS.repeat(5)}`,
 };
 const htmlOf = (inside) => `<!doctype html><title>Made to harm</title><p>Some words on it</p>${inside}`;
@@ -170,6 +191,8 @@ const COUNTED = {
   ...Object.fromEntries(
     ["\u1680", "\ufeff"].flatMap((c) => [["rules twenty thousand deep", "a{".repeat(20_000)], ["brackets sixty thousand deep", `u{--x:${deep(30_000, "[(", ")]")}}`]].map(([what, css]) => [`${what}, in a sheet of a drawing named by U+${c.charCodeAt(0).toString(16)}`, ["svg", drawing(`<${c}:style xmlns:${c}="http://www.w3.org/2000/svg">${css}</${c}:style>`)]])),
   ),
+  "words tried for ever by a pattern": ["html", htmlOf(`<input pattern="(a+)+b" value="${"a".repeat(44)}">${WORDS}`)],
+  "words tried for ever by a pattern, and a rule for them": ["html", htmlOf(`<style>input:invalid{color:red}</style><input\nPATTERN\n=(a+)+b value=${"a".repeat(44)}>${WORDS}`)],
   // Read by a browser as it reads the file, before anything here has seen them: each once ended one, or held it up for seconds.
   "rules in rules, twenty thousand deep": ["html", htmlOf(`<style>${"a{".repeat(20_000)}</style>`)],
   "rules in rules, twenty thousand deep, in a drawing": ["svg", drawing(`<style>${"a{".repeat(20_000)}</style>`)],
@@ -226,6 +249,10 @@ const ORDINARY = {
   "a variable that asks for itself": `<style>p{--c:var(--c);display:grid;grid-template-columns:repeat(var(--c),1fr)}</style>${WORDS.repeat(20)}`,
   "a rule for one old browser": `<style>@-moz-document url-prefix(){p{color:#123;display:grid;grid-template-columns:1fr 2fr}}</style>${WORDS.repeat(20)}`,
   "variables named in other letters": `<style>:root{--宽度:200px;--größe:2}main{display:grid;grid-template-columns:var(--宽度) repeat(var(--größe),1fr)}</style><main><p>One</p><p>Two</p></main>${WORDS}`,
+  "cards in a scope of their own": `<style>@scope (.card) to (.body){:scope{display:grid;grid-template-columns:auto 1fr;gap:9px;box-shadow:0 1px 3px #0002;border-radius:9px}:scope > h2{grid-column:1 / -1}&:first-child{background:linear-gradient(#fff,#eee)}b:not(:scope p b){color:#38c}img{width:40px}}</style>${"<div>".repeat(10)}${'<div class="card"><h2>A card</h2><b>One</b><p>Some words on it</p><div class="body"><p>More of <b>them</b></p></div></div>'.repeat(60)}${"</div>".repeat(10)}`,
+  "a part of a page with its own sheet in it": `<section><style>@scope{:scope{display:grid;grid-template-columns:auto 1fr;padding:9px;background:#def}h2{grid-column:1 / -1}> p{color:#123}}</style><h2>A part</h2>${WORDS.repeat(40)}</section>`,
+  "a scope in a rule, and rules in it": `<style>main{@scope (& > article){:scope{display:grid;grid-template-columns:1fr 2fr;& > p{color:#123;&:hover{color:red}}}}}</style><main>${"<article><b>One</b><p>Some words on it</p></article>".repeat(60)}</main>`,
+  "a field that says what may be in it": `<form><input pattern="[a-z ]+" value="some words"><input type="email" placeholder="you@example.com"></form>${WORDS}`,
   "a sheet for a screen, and pictures by its width": `<style media="screen and (min-width:100px)">p{color:#123}</style><picture><source media="(min-width:9px)" srcset="a.png"><img sizes="(max-width:9px) 1px, 2px" alt=""></picture>${WORDS.repeat(5)}`,
   "a sheet of two thousand plain rules": `<style>${times(2000, (i) => `.card-${i}{color:var(--ink-${i % 9},#123);padding:${i % 20}px 12px;margin:0 auto;border-radius:8px;font-size:14px;line-height:1.5;letter-spacing:.01em;text-align:start}`)}</style><p class="card-1">Some words on a card</p>`,
 };
@@ -422,6 +449,11 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
     assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
     assert.ok(got.held < 500, `${name}: ${got.held} ms`);
   }
+  // The same in a drawing, whose page is in it.
+  for (const name of Object.keys(VAST).filter((n) => /sheet's own style|in a scope/.test(n))) {
+    const got = await soon(name, 20_000, draw(old, "svg", name, svgOf(VAST[name])));
+    assert.deepEqual([got.k, got.src, got.held < 500], ["refused", "", true], `${name}, in a drawing: ${got.held} ms`);
+  }
 });
 
 test("thousands of layers are never drawn on the app's thread, however they are listed", async () => {
@@ -441,6 +473,9 @@ test("what a page says of itself is read though it was put by, and a rule for on
   assert.match(shown, /width="calc\(1px \+ 9px\)"/);
   assert.match(shown, /height="7"/);
   assert.doesNotMatch(shown, /\({33}|[\u0298\u01c0-\u01c2]/);
+  const field = await old.evaluate((html) => window.still(html), htmlOf(`<input pattern="a+" value="aa"><svg width="9" height="9"><pattern id="p" width="9" height="9"><path d="M0 0h1"/></pattern></svg><p>A pattern = a+</p>`));
+  assert.match(field, /<pattern id="p"[^]*A pattern = a\+/);
+  assert.doesNotMatch(field, /<input[^>]*pattern|[\u0298\u01c0-\u01c2]/);
   const vast = await draw(old, "html", "Old", htmlOf(`<style>@-moz-document url-prefix(){p{display:grid}b{grid-row:calc(1000 * 1000)}}</style>${own(60)}`));
   assert.equal(!!vast.src, BROWSER !== "firefox", "only the one that reads it has anything to refuse");
 });

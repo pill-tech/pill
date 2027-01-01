@@ -30,7 +30,7 @@ const GONE = "script,noscript,template,iframe,frame,frameset,object,embed,applet
 /** The addresses that may stay, where they are the page's own (`ownAddress`). */
 const DRAWS = /^(?:src|href|xlink:href|background)$/i;
 /** What else asks for a file, sends to one or says where the page is: never kept, whatever it says. */
-const ASKS = /^(?:on.*|srcset|imagesrcset|srcdoc|poster|data|action|formaction|ping|manifest|archive|codebase|classid|longdesc|cite|lowsrc|dynsrc|sizes|autofocus|xmlns)$/i;
+const ASKS = /^(?:on.*|srcset|imagesrcset|srcdoc|poster|data|action|formaction|ping|manifest|archive|codebase|classid|longdesc|cite|lowsrc|dynsrc|sizes|pattern|autofocus|xmlns)$/i;
 const LINKS = /^(?:a|area)$/;
 const XHTML = "http://www.w3.org/1999/xhtml";
 
@@ -214,6 +214,10 @@ const wholesOf = (part: string): string[] => {
 const PLACED = /::|:(?:before|after|first|last|only|nth|empty|root|has|not)/i;
 /** What is made in an element and is none itself: told by the element. */
 const MADE_IN = /(^|[\s>+~,(])?(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter)\b)/gi;
+/** In no other brackets of a selector does more that matches what is in them mean that it matches more. */
+const WIDENS = /^(?:is|where|has|matches|-(?:webkit|moz)-any)$/i;
+/** Every element there is, and one that goes by where it stands (`PLACED`), as what it is written for may. */
+const ANY = ":not(:not(*))";
 
 /** What can't be told how often it is drawn, is drawn within itself, or is nothing a page made with care has: taken as too much. */
 class Untold extends Error {}
@@ -231,6 +235,34 @@ const SAID = String.raw`[^"\\]*(?:\\[^][^"\\]*)*`;
 const STRINGS = new RegExp(`"${SAID}"`, "g");
 const PARTED = new RegExp(`"${SAID}"|[()[\\]{};]`, "g");
 const CLOSED: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+/** What in a selector stands for others (`&`, `:scope`, and what one that starts with `>` starts from), and what only looks like it: a string, an escape. */
+const STOOD = new RegExp(`"${SAID}"|\\\\[^]|:([-\\w]+)\\(|[()]|&|:scope(?![-\\w\\x80-\\uffff])|(?:^|,)[ \\t\\n\\r\\f]*(?=[>+~])`, "gi");
+/**
+ * A rule's selector as the page is asked for it: `&` as the rule it is in (`under`), `:scope` as what its `@scope` starts
+ * from (`scope`), which the page itself would take for its root. What it matches, or more: never less. `start`: it is
+ * where a scope starts, which is in no rule unless it says so.
+ */
+const reached = (said: string, under: string, scope: string, start = false): string => {
+  const its = under || scope;
+  if (!its) return said;
+  // Told before it is put together: putting it together is what would stop the app.
+  const times = said.match(/&|:scope|(?:^|,)\s*[>+~]/gi)?.length || (under && !start ? 1 : 0);
+  if (times && said.length + times * (Math.max(under.length, scope.length) + 5) > SELECTOR_MOST) throw new Untold();
+  let [stands, told] = [false, true];
+  const open: boolean[] = [];
+  const out = said.replace(STOOD, (c, fn?: string) => {
+    if (c === ")") open.pop();
+    else if (c === "(" || fn) open.push(!fn || WIDENS.test(fn));
+    else if (c === "&" || (scope && c[0] === ":")) {
+      stands ||= c === "&";
+      // All that may be meant is more than what is: less of it is matched by what it is not.
+      if (scope && open.includes(false)) told = false;
+      return `:is(${c === "&" ? its : scope})`;
+    } else if (!open.length && /^,?\s*$/.test(c)) return (stands = true), `${c}:is(${its}) `;
+    return c;
+  });
+  return !told ? ANY : under && !stands && !start ? `:is(${under}) ${out}` : out;
+};
 /** Declarations, `evened`, one by one: a `;` in a string, or in brackets, ends none. */
 const declared = (css: string): string[] => {
   const got: string[] = [];
@@ -608,13 +640,16 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
     if (!wholes) {
       wholes = new Map();
       for (const el of all) {
-        const said = evened((el.localName === "style" ? el.textContent : el.getAttribute("style")) ?? "");
-        for (const { 0: { length }, 1: what, index } of said.matchAll(WHOLE)) {
-          inTime();
-          const value = valueAt(said, index + length);
-          if (!STANDS.test(value)) continue;
-          const plain = what!.toLowerCase().replace(/^-(?:webkit|moz)-/, "");
-          wholes.set(plain, (wholes.get(plain) ?? new Set()).add(value));
+        // A sheet may be seen itself, and have a `style` of its own.
+        for (const css of [el.getAttribute("style"), el.localName === "style" && el.textContent]) {
+          const said = evened(css || "");
+          for (const { 0: { length }, 1: what, index } of said.matchAll(WHOLE)) {
+            inTime();
+            const value = valueAt(said, index + length);
+            if (!STANDS.test(value)) continue;
+            const plain = what!.toLowerCase().replace(/^-(?:webkit|moz)-/, "");
+            wholes.set(plain, (wholes.get(plain) ?? new Set()).add(value));
+          }
         }
       }
     }
@@ -774,15 +809,13 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
   let matched = 0;
   let tried = 0;
   const elements = doc.getElementsByTagName("*").length;
-  /** Gives each rule of the page's own sheets to the elements it is drawn for. `under`: the selector of the rule it is in. */
-  const place = (rules: CSSRuleList, under = ""): void => {
+  /** Gives each rule of the page's own sheets to the elements it is drawn for. `under`: the selector of the rule it is in; `scope`: of what the `@scope` it is in starts from. */
+  const place = (rules: CSSRuleList, under = "", scope = ""): void => {
     for (const r of rules) {
       inTime();
       const kind = r.constructor.name;
       const { cssRules, style, selectorText = "" } = r as CSSStyleRule;
-      // Told before it is put together: putting it together is what would stop the app.
-      if (under && selectorText.length + (selectorText.split("&").length - 1 || 1) * (under.length + 5) > SELECTOR_MOST) throw new Untold();
-      const own = !under || kind === "CSSNestedDeclarations" ? selectorText || under : selectorText.includes("&") ? selectorText.replaceAll("&", `:is(${under})`) : `:is(${under}) ${selectorText}`;
+      const own = kind === "CSSNestedDeclarations" ? under || scope : reached(selectorText, under, scope);
       if (kind === "CSSStyleRule" || kind === "CSSNestedDeclarations") {
         const share = elements * (1 + own.length / LONG);
         if ((tried += share) > TRIED_MOST) throw new Untold();
@@ -801,8 +834,10 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
         if (!/^CSS(?:Keyframes|Property)Rule$/.test(kind) && /url\("#/i.test(cssInert(r.cssText, (u) => u))) throw new Untold();
         continue;
       }
-      // Whether it holds or not here: counted as if it did.
-      if (cssRules?.length) place(cssRules, kind === "CSSStyleRule" ? own : under);
+      // Whether it holds or not here: counted as if it did. In a scope `&` is what that starts from, not the rule it is
+      // in; one that says no start has its sheet's parent's: any.
+      if (kind === "CSSScopeRule") place(cssRules, "", reached((r as CSSScopeRule).start || "*", under, scope, true));
+      else if (cssRules?.length) place(cssRules, kind === "CSSStyleRule" ? own : under, scope);
     }
   };
   /** Takes note of the variables that declarations give. */
@@ -1151,7 +1186,7 @@ const written = (el: Element): string => new XMLSerializer().serializeToString(e
 /** Letters that may stand in a name, in HTML and XML alike, and that next to no file has: one it has not is what its styles are put by with. */
 const MARKS = ["\u01c2", "\u01c1", "\u01c0", "\u0298"];
 /** What a browser reads as CSS as it reads the file, whatever else it is: put by always, or only where it has brackets (a drawing has thousands of sizes). */
-const PUT = "style|sizes|media|content";
+const PUT = "style|sizes|media|content|pattern";
 const SIZED = "value|x|y|width|height|r|[rcf][xy]|fr|[xy][12]|ref[XY]|marker(?:Width|Height)|textLength|startOffset|d[xy]";
 const PUTS = new RegExp(`([\\t\\n\\f\\r "'/](?:(?:${PUT})(?=[\\t\\n\\f\\r ]*=)|(?:${SIZED})(?=[\\t\\n\\f\\r ]*=[\\t\\n\\f\\r ]*(?:"[^"]*[&([{]|'[^']*[&([{]|[^\\t\\n\\f\\r "'>]{0,16}[&([{]|[^\\t\\n\\f\\r "'>]{17}))))`, "gi");
 const PUT_BACK = new RegExp(`^(?:${SIZED})$`, "i");
@@ -1161,7 +1196,7 @@ const GIVEN = new RegExp(`[\\t\\n\\r ](?:${PUT}|${SIZED})[\\t\\n\\r ]+[A-Z(]`);
  * browser reads a sheet, an element's `style`, what a picture (`sizes`) or a sheet (`media`) is for, a page's colour (a
  * `meta`'s `content`), one to be picked (an `input`'s `value`) and a shape's size as it reads the file, for a page nobody
  * sees too: a few thousand brackets in each other, forty kilobytes of them, hold one up for seconds and end another, before
- * a thing here is asked.
+ * a thing here is asked. It tries an `input`'s words by its `pattern` then too, which may have no end.
  * Null for a file that has every such letter, or more sheets than a page has elements, or that says in its own grammar
  * what `style` is where there is none.
  */
