@@ -9,6 +9,7 @@ import "virtual:mrl-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
 import { MediaRenderCards, useThreadRenders } from "../../../src/thread/MediaRenderCard";
 import { Tray } from "../../../src/thread/Tray";
+import { createFootRoom } from "../../../src/thread/footRoom";
 import { renderTrayItems } from "../../../src/thread/mediaRender";
 import { WorkingAssetBanner, WorkingAssetsStrip, useDeliverableName, useWorkingAssets } from "../../../src/deliverables/WorkingAssets";
 import { Ic } from "../../../src/ui";
@@ -54,8 +55,11 @@ const ThreadFlow = () => {
   const list = renders.list;
   const refresh = renders.refresh;
   const [focused, setFocused] = createSignal("", { ownedWrite: true });
+  // Where the group's list opens, measured in this pane as the thread's own is.
+  let pane: HTMLElement | undefined;
+  const room = createFootRoom({ pane: () => pane, has: (line) => line === "tray" && renderTrayItems(list()).length > 0 });
   return (
-    <section class="th pane" style={{ "min-height": "100dvh", height: "auto", overflow: "visible", display: "flex", "flex-direction": "column" }}>
+    <section ref={(el: HTMLElement) => (pane = el)} class="th pane" style={{ "min-height": "100dvh", height: "auto", overflow: "visible", display: "flex", "flex-direction": "column" }}>
       <div class="msgs" style={{ height: "auto", overflow: "visible", flex: "1 1 auto" }}>
         <div class="tl" style={{ "max-width": "768px", "margin-inline": "auto", padding: phone ? "12px 16px" : "16px 24px", display: "grid", gap: "16px" }}>
           <div class="me">
@@ -86,6 +90,8 @@ const ThreadFlow = () => {
             setFocused(id);
           }}
           onGone={() => undefined}
+          room={room}
+          field={() => null}
         />
         <span data-focused={focused()} hidden />
       </div>
