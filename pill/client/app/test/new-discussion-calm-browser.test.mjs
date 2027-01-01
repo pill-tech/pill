@@ -143,10 +143,10 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
   });
 }
 
-// A short window (or an iPad's, its keyboard up) stands the title at the pane's foot: the sync's words and the sessions'
+// A short window (or an Android tablet's, which its keyboard makes short) stands the title at the pane's foot: the sync's words and the sessions'
 // pill keep the pane's top corner, found by the pane and not by that title, as the window is made short and tall again.
 // A phone has no pill on this screen, and keeps its words.
-for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, false], ["short and narrow", 700, 900, 400, false], ["iPad, keys up", 1194, 834, 420, true], ["phone", 390, 844, 420, true]]) {
+for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, false], ["short and narrow", 700, 900, 400, false], ["tablet, keys up", 1194, 834, 420, true], ["phone", 390, 844, 420, true]]) {
   test(`${name}: New discussion keeps the sync's words and the sessions' pill in the pane's top corner`, { timeout: 180_000 }, async (t) => {
     const phone = name === "phone";
     const app = await openApp({ width, height: tall, hover: !finger, signal: t.signal });
@@ -173,8 +173,9 @@ for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, fal
         await app.run(`window.__pill.showSync(${words ? J({ phase: "history", initial: false, rows: 6512, totalRows: 10175 }) : "null"}).then(() => true)`);
         await app.run(pill ? `__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)` : `__pill.sessions.clear().then(() => true)`);
         for (const high of [tall, height, tall]) {
-          await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, deviceScaleFactor: 0, mobile: phone });
-          await app.until(`innerHeight === ${high}`, 5_000);
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, screenWidth: width, screenHeight: tall, deviceScaleFactor: 0, mobile: phone });
+          // The screen stays as tall as it was: it, and not the window, says whether a finger's is a phone (route.ts).
+          await app.until(`innerHeight === ${high} && screen.height === ${tall}`, 5_000);
           await new Promise((r) => setTimeout(r, 1000));
           const m = await at();
           if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-${high}-${what.replace(" ", "-")}.png`));
