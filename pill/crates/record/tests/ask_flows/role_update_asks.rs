@@ -1396,11 +1396,197 @@ fn an_edited_later_change_keeps_the_source_of_one_before_it() {
         let ask = raised(&w.ok(World::agent(&hive), bundle(&parts, true)));
         w.ok(w.member(), answer_part(&ask, 0, if first { AnswerValue::Yes } else { AnswerValue::No }));
         let ask = pick_in_part(&mut w, &ask, 1, pick, "pi");
-        assert_eq!(part_command(&ask, 1).source.as_deref(), kept, "{later} edited to {pick}");
-        assert_eq!(source_row(&ask, 1).as_deref(), kept.map(|_| "Moon"), "{later} edited to {pick}");
+        // Where it does not, the card says the source goes.
+        assert_eq!(source_row(&ask, 1).as_deref() == Some("Moon"), kept.is_some(), "{later} edited to {pick}");
         w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
         let row = role_row(&w, &reviewer);
         assert_eq!((row.model.as_deref(), row.harness.as_deref(), row.source.as_deref()), (Some(pick), Some("pi"), kept), "{later} edited to {pick}");
+    }
+}
+
+/// What a role runs on: its model, its harness and its source.
+fn runs_on(w: &World, role: &RoleId) -> (Option<String>, Option<String>, Option<String>) {
+    let row = role_row(w, role);
+    (row.model, row.harness, row.source)
+}
+
+fn on(model: &str, harness: &str, source: Option<&str>) -> (Option<String>, Option<String>, Option<String>) {
+    (Some(model.to_owned()), Some(harness.to_owned()), source.map(str::to_owned))
+}
+
+/// Changes to the reviewer as one ask whose parts go together, the role
+/// first put on `from`: a model and a harness.
+fn bundled_from(from: (&str, &str), changes: &[serde_json::Value]) -> (World, RoleId, Ask) {
+    let Setup { mut w, launch, reviewer } = setup_harnesses();
+    if from != ("glm-5.3", "opencode") {
+        w.ok(w.member(), role_update(json!({ "role": reviewer, "model": from.0, "harness": from.1 })));
+    }
+    let hive = w.hive(&launch);
+    let parts = changes.iter().map(|args| bundled(&reviewer, args.clone())).collect::<Vec<_>>();
+    let ask = raised(&w.ok(World::agent(&hive), bundle(&parts, true)));
+    (w, reviewer, ask)
+}
+
+/// Changes to one role that hold only in order are asked, each weighed on
+/// what those before it leave, and the yeses make them.
+#[test]
+fn a_bundled_change_is_weighed_on_the_ones_before_it() {
+    let moon = Some("api:Moon");
+    let cases = [
+        // Alone, the second names a model the role's own harness never runs.
+        (("careful", "the first harness"), [json!({ "harness": "opencode", "model": "glm-5.3", "source": "api:Moon" }), json!({ "model": "kimi-k3" })], on("kimi-k3", "opencode", moon)),
+        // Alone, the second leaves the role on a model Moon does not serve.
+        (("qwen-4", "opencode"), [json!({ "model": "kimi-k3", "source": "api:Moon" }), json!({ "harness": "pi" })], on("kimi-k3", "pi", moon)),
+        (("qwen-4", "opencode"), [json!({ "model": "kimi-k3" }), json!({ "source": "api:Moon" })], on("kimi-k3", "opencode", moon)),
+    ];
+    for (from, changes, then) in cases {
+        let (mut w, reviewer, ask) = bundled_from(from, &changes);
+        assert_eq!(source_row(&ask, 1).as_deref(), Some("Moon"), "{changes:?}: {:?}", ask.parts[1].blocks);
+        w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        assert_eq!(runs_on(&w, &reviewer), then, "{changes:?}");
+    }
+}
+
+/// A later change back to what the role has now changes what one before it
+/// makes: it is kept in the ask, and the yeses end on it.
+#[test]
+fn a_bundled_change_back_to_what_the_role_has_is_kept() {
+    let cases = [
+        (json!({ "model": "kimi-k3" }), json!({ "model": "glm-5.3" })),
+        (json!({ "harness": "pi" }), json!({ "harness": "opencode" })),
+        (json!({ "source": "api:Moon" }), json!({ "clear": ["source"] })),
+    ];
+    for (first, back) in cases {
+        let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &[first.clone(), back.clone()]);
+        let kept = part_command(&ask, 1);
+        let named = |field: &str| back[field].as_str().map(str::to_owned);
+        assert_eq!((kept.model, kept.harness), (named("model"), named("harness")), "{first}, {back}");
+        assert_eq!(kept.clear.contains(&RoleField::Source), back.get("clear").is_some(), "{first}, {back}: {:?}", kept.clear);
+        w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+        assert_eq!(runs_on(&w, &reviewer), on("glm-5.3", "opencode", None), "made together, not one by one");
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        assert_eq!(runs_on(&w, &reviewer), on("glm-5.3", "opencode", None), "{first}, {back}");
+        assert_eq!(w.ask(&ask.id).state, AskState::Answered, "{first}, {back}");
+    }
+}
+
+/// What a later change names that one before it names too stays in it: a no
+/// to the one before takes nothing out of it.
+#[test]
+fn a_no_to_one_bundled_change_takes_nothing_out_of_the_next() {
+    let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &[json!({ "model": "kimi-k3" }), json!({ "model": "kimi-k3", "source": "api:Moon" })]);
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::No));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    assert_eq!(runs_on(&w, &reviewer), on("kimi-k3", "opencode", Some("api:Moon")));
+}
+
+/// A change that empties the model or the harness a source before it was
+/// chosen for is refused as it is proposed, unless it says what becomes of
+/// the source: never put on it unsaid, nor taken off it unsaid.
+#[test]
+fn a_bundled_source_is_not_carried_onto_an_emptied_model() {
+    for field in ["model", "harness"] {
+        let Setup { mut w, launch, reviewer } = setup_sources();
+        let hive = w.hive(&launch);
+        let source = bundled(&reviewer, json!({ "source": "api:Moon" }));
+        let said = w.refused(World::agent(&hive), bundle(&[source.clone(), bundled(&reviewer, json!({ "clear": [field] }))], true)).to_string();
+        assert!(said.contains("change 2: a change before it puts this role on `api:Moon`") && said.contains(&format!("empties the {field}")) && said.contains("or clear it here"), "{said}");
+        assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing is asked");
+
+        let ask = raised(&w.ok(World::agent(&hive), bundle(&[source, bundled(&reviewer, json!({ "clear": [field, "source"] }))], true)));
+        w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        let (model, harness, source) = runs_on(&w, &reviewer);
+        assert_eq!((if field == "model" { model } else { harness }, source), (None, None), "{field}");
+    }
+}
+
+/// A later change wrong in itself is refused for that, never for a source
+/// one before it puts the role on.
+#[test]
+fn a_bundled_change_wrong_in_itself_is_not_blamed_on_the_source_before_it() {
+    let Setup { mut w, launch, reviewer } = setup_harnesses();
+    let hive = w.hive(&launch);
+    for wrong in [json!({ "model": "kimi-k3", "effort": "turbo" }), json!({ "model": "careful", "harness": "the first harness", "effort": "turbo" })] {
+        let parts = [bundled(&reviewer, json!({ "source": "api:Moon" })), bundled(&reviewer, wrong.clone())];
+        let said = w.refused(World::agent(&hive), bundle(&parts, true)).to_string();
+        assert!(said.contains("turbo") && !said.contains("api:Moon") && !said.contains("change before it"), "{wrong}: {said}");
+    }
+}
+
+/// A source is the change's that names it: a no to that one, before or
+/// after the yes to the next, leaves the role off it, and the next one's
+/// card stops showing it. The no taken back, it shows it again.
+#[test]
+fn a_source_said_no_to_is_not_kept_by_the_change_after_it() {
+    let changes = [json!({ "source": "api:Moon" }), json!({ "model": "kimi-k3" })];
+    for no_first in [true, false] {
+        let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &changes);
+        assert_eq!(part_command(&ask, 1).source, None, "the next one's own words name none");
+        let mut answers = vec![(0, AnswerValue::No), (1, AnswerValue::Yes)];
+        if !no_first {
+            answers.reverse();
+        }
+        for (at, value) in answers {
+            w.ok(w.member(), answer_part(&ask, at, value));
+        }
+        assert_eq!(source_row(&w.ask(&ask.id), 1), None);
+        assert_eq!(runs_on(&w, &reviewer), on("kimi-k3", "opencode", None), "no first: {no_first}");
+    }
+
+    let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &changes);
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::No));
+    assert_eq!(source_row(&w.ask(&ask.id), 1), None);
+    w.ok(w.member(), command("ask.take_back", json!({ "ask": ask.id, "part": ask.parts[0].id })));
+    assert_eq!(source_row(&w.ask(&ask.id), 1).as_deref(), Some("Moon"));
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    assert_eq!(runs_on(&w, &reviewer), on("kimi-k3", "opencode", Some("api:Moon")));
+}
+
+/// The member's edit of an earlier change to a model its source does not
+/// serve takes the source off the later ones too.
+#[test]
+fn an_edit_that_drops_a_source_drops_it_from_the_changes_after_it() {
+    let (mut w, reviewer, ask) = bundled_from(("glm-5.3", "opencode"), &[json!({ "model": "kimi-k3", "source": "api:Moon" }), json!({ "harness": "pi" })]);
+    assert_eq!(source_row(&ask, 1).as_deref(), Some("Moon"));
+    let ask = pick_in_part(&mut w, &ask, 0, "qwen-4", "opencode");
+    assert_eq!((source_row(&ask, 0), source_row(&ask, 1)), (None, None));
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    assert_eq!(runs_on(&w, &reviewer), on("qwen-4", "pi", None));
+}
+
+/// A model picked with no harness in a later change runs in the one a change
+/// before it puts the role in, so a source that serves it there stays.
+#[test]
+fn a_pick_with_no_harness_runs_in_the_one_a_change_before_it_names() {
+    let first = json!({ "harness": "opencode", "model": "glm-5.3", "source": "api:Moon" });
+    let (mut w, reviewer, ask) = bundled_from(("careful", "the first harness"), &[first, json!({ "at_once": 2 })]);
+    let patch = json!({ "kind": "change", "proposal": { "kind": "role", "model": { "model": "kimi-k3" } } });
+    w.ok(w.member(), command("ask.edit", json!({ "ask": ask.id, "part": ask.parts[1].id, "patch": patch })));
+    let ask = w.ask(&ask.id);
+    assert_eq!(source_row(&ask, 1).as_deref(), Some("Moon"), "{:?}", ask.parts[1].blocks);
+    w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+    w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+    assert_eq!(runs_on(&w, &reviewer), on("kimi-k3", "opencode", Some("api:Moon")));
+    assert_eq!(role_row(&w, &reviewer).at_once, Some(2));
+}
+
+/// Edited again, a later change has the source of the one before it
+/// whenever his last pick is one it serves, whatever he picked between.
+#[test]
+fn a_later_change_edited_again_has_the_source_before_it_again() {
+    for (picks, kept) in [(["kimi-k3", "glm-5.3"], Some("api:Moon")), (["qwen-4", "kimi-k3"], Some("api:Moon")), (["kimi-k3", "qwen-4"], None)] {
+        let (mut w, reviewer, mut ask) = bundled_from(("glm-5.3", "opencode"), &[json!({ "source": "api:Moon" }), json!({ "at_once": 2 })]);
+        for pick in picks {
+            ask = pick_in_part(&mut w, &ask, 1, pick, "pi");
+        }
+        assert_eq!(source_row(&ask, 1).as_deref() == Some("Moon"), kept.is_some(), "{picks:?}: {:?}", ask.parts[1].blocks);
+        w.ok(w.member(), answer_part(&ask, 0, AnswerValue::Yes));
+        w.ok(w.member(), answer_part(&ask, 1, AnswerValue::Yes));
+        assert_eq!(runs_on(&w, &reviewer), on(picks[1], "pi", kept), "{picks:?}");
     }
 }
 

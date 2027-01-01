@@ -1772,6 +1772,43 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
     }
 }
 
+/// What a change to a role says once those before it in its ask are made:
+/// what it changes of them ([`role_update_between`] `so_far` and `will`),
+/// and what it named itself (`named`) that the role as it is (`was`) is
+/// not, though one before it does that too. So a no to that one never
+/// takes out of this one what it asked.
+pub(crate) fn role_update_after(was: &Role, so_far: &Role, will: &Role, named: &RoleUpdate) -> RoleUpdate {
+    let mut only = role_update_between(so_far, will);
+    let alone = role_update_between(was, will);
+    macro_rules! keep {
+        ($($field:ident),+ $(,)?) => {
+            $(if only.$field.is_none() && named.$field.is_some() {
+                only.$field = alone.$field;
+            })+
+        };
+    }
+    keep!(
+        name, model, harness, source, effort, speed, fallbacks, picks_up, may_decide, may_use, drafts_outward, auto_dispatch, reads_only, asks_first, at_once, compact, text, stuck_if_silent, target,
+        context_window, auto_compact_cold_over, auto_rotate_over, prompt_cache_ttl,
+    );
+    // Set to nothing reads as emptied.
+    let emptied = |field: &RoleField| match field {
+        RoleField::Source => named.source.is_some(),
+        RoleField::Fallbacks => named.fallbacks.is_some(),
+        RoleField::PicksUp => named.picks_up.is_some(),
+        RoleField::MayDecide => named.may_decide.is_some(),
+        RoleField::MayUse => named.may_use.is_some(),
+        RoleField::Text => named.text.is_some(),
+        _ => false,
+    };
+    for field in alone.clear {
+        if !only.clear.contains(&field) && (named.clear.contains(&field) || emptied(&field)) {
+            only.clear.push(field);
+        }
+    }
+    only
+}
+
 /// `row` as `a` would leave it, every field checked as `role.update`
 /// checks it. Writes nothing: [`role_update`] keeps it, and a thread's
 /// change is checked by it before it is asked ([`role_update_checked`]),
