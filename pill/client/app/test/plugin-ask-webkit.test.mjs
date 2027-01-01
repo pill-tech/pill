@@ -150,8 +150,11 @@ for (const view of VIEWS)
           const at = `${name}, ${view.name} ${dir}`;
           const picture = async (part, of) => {
             if (!shots) return;
-            await page.evaluate(`((${el}).querySelector(${J(of)}).scrollIntoView({ block: ${J(part ? "start" : "center")} }), true)`);
-            await sleep(300);
+            // A thread just opened goes to its end as its last rows come in: brought back until it stays in the picture.
+            for (let held = 0, i = 0; held < 2 && i < 20; i++) {
+              held = (await page.evaluate(`(() => { const e = (${el}).querySelector(${J(of)}), b = e.getBoundingClientRect(); if (b.top > -1 && b.top < innerHeight / 2) return true; e.scrollIntoView({ block: ${J(part ? "start" : "center")} }); return false; })()`)) ? held + 1 : 0;
+              await sleep(300);
+            }
             await page.screenshot({ path: join(shots, `${name}${part}-${view.name}-${mode === "ink" ? "dark" : "light"}-${dir}.png`), timeout: OPENS_MS });
           };
           const read = async (open) => {
