@@ -1615,9 +1615,17 @@ mod ceilings {
     // 240_580 B, writer 247_429 B, Hive 564_426 B, home 557_355 B, owner
     // 632_618 B. Only the worker's is over, so to the next 500 B:
     // 240_500 -> 241_000.
+    // `message` and `text_offset` on `thread_queued_list`, to read the rest
+    // of a queued message too long for a page
+    // (itm_01MB10ZKVD5TWVT05NN0EQW0TQ): 331 B, deferred, never core. Measured
+    // over main `2b4e9d874a` (`job_01MB9D1S72X732H3XDGR015VVZ`): worker
+    // 240_911 B, within its ceiling, writer 247_760 B, Hive 564_781 B, home
+    // 557_764 B, owner 633_027 B, each of those four to the next 500 B:
+    // 247_500 -> 248_000, 564_500 -> 565_000, 557_500 -> 558_000,
+    // 633_000 -> 633_500.
     pub const WORKER_BYTES: usize = 241_000;
     pub const WRITER_TOOLS: usize = 244;
-    pub const WRITER_BYTES: usize = 247_500;
+    pub const WRITER_BYTES: usize = 248_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1709,7 +1717,8 @@ mod ceilings {
     // Hub-Served TTS-1 (+3, see home's note): Hive 544.
     // Hub-Served TTS-2 (`tts_status`, +1, see home's note): Hive 545.
     pub const HIVE_TOOLS: usize = 545;
-    pub const HIVE_BYTES: usize = 564_500;
+    // `thread_queued_list`'s `message` and `text_offset`: see the worker's note.
+    pub const HIVE_BYTES: usize = 565_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1914,9 +1923,10 @@ mod ceilings {
     // 564,308 B, home 557,237 B, owner 632,503 B, so each ceiling is the next
     // 500 B.
     pub const HOME_TOOLS: usize = 542;
-    pub const HOME_BYTES: usize = 557_500;
+    // `thread_queued_list`'s `message` and `text_offset`: see the worker's note.
+    pub const HOME_BYTES: usize = 558_000;
     pub const OWNER_TOOLS: usize = 623;
-    pub const OWNER_BYTES: usize = 633_000;
+    pub const OWNER_BYTES: usize = 633_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

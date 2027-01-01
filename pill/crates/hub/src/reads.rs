@@ -2392,38 +2392,52 @@ fn queued_by_word(message: pill_proto::QueuedMessage) -> pill_proto::QueuedMessa
 /// oldest first), as [`answer_thread_queued_list`] answers it. A thread's
 /// page is held near [`AGENT_READ_BYTE_CAP`](crate::projection::AGENT_READ_BYTE_CAP):
 /// it stops before the message that would pass it (`next_offset` reads on),
-/// and a first one too long by itself is cut to fit (`truncated`), so
-/// reading on always ends.
+/// and a first one too long by itself is cut to the most of it that fits
+/// (`truncated`; `message` and `next_text_offset` read the rest), so reading
+/// on always ends.
 fn queued_page(thread: &ThreadId, queued: &[Value], asked: &pill_proto::reads::ThreadQueuedListArgs, agent: bool) -> Value {
     use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     use pill_proto::reads::{QUEUED_LIST_DEFAULT, QUEUED_LIST_MOST, QUEUED_PREVIEW_DEFAULT, QUEUED_PREVIEW_MOST};
     let limit = asked.limit.unwrap_or(QUEUED_LIST_DEFAULT).clamp(1, QUEUED_LIST_MOST) as usize;
     let offset = asked.offset.unwrap_or(0) as usize;
-    let chars = match asked.preview_chars.unwrap_or(QUEUED_PREVIEW_DEFAULT) {
+    let text_offset = asked.text_offset.unwrap_or(0) as usize;
+    // One message, or the rest of one, is read for its words: all that fits.
+    let unasked = if asked.message.is_some() || text_offset > 0 { 0 } else { QUEUED_PREVIEW_DEFAULT };
+    let chars = match asked.preview_chars.unwrap_or(unasked) {
         0 => usize::MAX,
         chars => chars.min(QUEUED_PREVIEW_MOST) as usize,
     };
     let at_of = |m: &Value| m["at"].as_i64().unwrap_or(0);
-    let matched: Vec<&Value> = queued.iter().filter(|m| asked.since_at.is_none_or(|since| at_of(m) >= since) && asked.before_at.is_none_or(|before| at_of(m) <= before)).collect();
+    let wanted = |m: &Value| asked.message.as_deref().is_none_or(|id| m["id"].as_str() == Some(id));
+    let matched: Vec<&Value> = queued.iter().filter(|m| wanted(m) && asked.since_at.is_none_or(|since| at_of(m) >= since) && asked.before_at.is_none_or(|before| at_of(m) <= before)).collect();
     let told = |m: &Value, chars: usize| {
         let text = m["text"].as_str().unwrap_or_default();
-        let cut = text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+        let text_len = text.chars().count();
+        let start = text_offset.min(text_len);
+        let shown = chars.min(text_len - start);
+        let end = start + shown;
         let some = |key: &str| m[key].as_array().is_some_and(|list| !list.is_empty());
         let mut entry = json!({
             "id": m["id"],
             "at": at_of(m),
             "sent_utc": pill_record::utc_second(at_of(m)),
             "by": m["by"],
-            "text_preview": &text[..cut],
-            "text_len": text.chars().count(),
-            "truncated": cut < text.len(),
+            "text_preview": text.chars().skip(start).take(shown).collect::<String>(),
+            "text_len": text_len,
+            "truncated": end < text_len,
             "has_attachments": some("attachments"),
             "has_target": m.get("execution_target").is_some_and(|target| !target.is_null()),
             "coalesced_count": m["coalesced_ids"].as_array().map_or(0, Vec::len),
         });
-        // Said only of the few that are.
+        // Each said only of the few it is true of.
         if m["opened_file"] == true {
             entry["opened_file"] = json!(true);
+        }
+        if text_offset > 0 {
+            entry["text_offset"] = json!(start);
+        }
+        if end < text_len && shown > 0 {
+            entry["next_text_offset"] = json!(end);
         }
         entry
     };
@@ -2437,13 +2451,19 @@ fn queued_page(thread: &ThreadId, queued: &[Value], asked: &pill_proto::reads::T
             if !messages.is_empty() {
                 break;
             }
-            // Halved until it fits: an escape is never cut in two.
-            let mut fits = chars.min(room);
-            while size > room && fits > 0 {
-                fits /= 2;
-                entry = told(m, fits);
-                size = json_bytes(&entry) + 1;
+            // The most characters that fit, by halves: `over` never does (a
+            // character is a byte at least), and up to it each one more only
+            // adds to the entry. An escape is never cut in two.
+            let (mut fits, mut over) = (0, chars.min(room));
+            while over - fits > 1 {
+                let half = fits + (over - fits) / 2;
+                match json_bytes(&told(m, half)) < room {
+                    true => fits = half,
+                    false => over = half,
+                }
             }
+            entry = told(m, fits);
+            size = json_bytes(&entry) + 1;
         }
         used += size;
         messages.push(entry);
@@ -13387,6 +13407,101 @@ mod thread_refs {
         // Past the end: nothing, and nothing more.
         let past = queued_page(&thread, &queue, &Asked { offset: Some(500), ..Asked::default() }, true);
         assert_eq!((&past["returned"], &past["has_more"]), (&json!(0), &json!(false)));
+    }
+
+    /// A queued message's words read on from `text_offset` to their end as a
+    /// thread reads them, each page within the cap and further on than the
+    /// last: what each page showed, and all of it put together.
+    fn queued_text_read_on(thread: &ThreadId, queue: &[Value], id: &str, mut page: Value) -> (Vec<usize>, String) {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        let (mut shown, mut whole) = (Vec::new(), String::new());
+        loop {
+            assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} bytes", json_bytes(&page));
+            let one = &page["messages"][0];
+            assert_eq!(one["id"], id, "{page}");
+            let text = one["text_preview"].as_str().unwrap();
+            shown.push(text.chars().count());
+            whole.push_str(text);
+            let Some(next) = one.get("next_text_offset").cloned() else {
+                assert_eq!(one["truncated"], json!(false), "{page}");
+                return (shown, whole);
+            };
+            assert_eq!((&one["truncated"], &next), (&json!(true), &json!(whole.chars().count())), "{page}");
+            assert!(!text.is_empty(), "moves on: {page}");
+            let asked = pill_proto::reads::ThreadQueuedListArgs { message: Some(id.into()), text_offset: Some(next.as_u64().unwrap() as u32), ..Default::default() };
+            page = queued_page(thread, queue, &asked, true);
+            assert_eq!(page["messages"][0]["text_offset"], next, "{page}");
+        }
+    }
+
+    /// A message too long for a thread's page is cut to the most of it that
+    /// fits, not to half of what nearly did, and the rest is read by its id.
+    #[test]
+    fn a_queued_message_too_long_for_a_page_fills_it_and_is_read_on() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
+        use pill_proto::reads::ThreadQueuedListArgs as Asked;
+        let thread = ThreadId::parse(PEER).unwrap();
+        let brief: String = "## Item\n- **Do** the `next` thing, then say \"done\" with its receipt and the files it changed.\n".chars().cycle().take(3_775).collect();
+        let queue = [
+            json!({ "id": "m1", "text": brief, "by": { "kind": "thread", "thread": PEER }, "at": 1_798_298_325_000_i64 }),
+            json!({ "id": "m2", "text": "After it", "by": { "kind": "hub" }, "at": 1_798_298_326_000_i64 }),
+        ];
+        for chars in [4_000, 0] {
+            let page = queued_page(&thread, &queue, &Asked { preview_chars: Some(chars), ..Asked::default() }, true);
+            assert_eq!((&page["returned"], &page["next_offset"]), (&json!(1), &json!(1)), "{page}");
+            let one = &page["messages"][0];
+            assert!(one.get("text_offset").is_none(), "said only when asked from one: {page}");
+            // One more character, at most two bytes here, would not have fit.
+            let size = json_bytes(one) + 1;
+            assert!((AGENT_READ_BYTE_CAP - NOTE_RESERVE - 1..=AGENT_READ_BYTE_CAP - NOTE_RESERVE).contains(&size), "{size} bytes");
+            let (shown, whole) = queued_text_read_on(&thread, &queue, "m1", page);
+            assert!(shown.len() == 2 && shown[0] > 3_200, "{shown:?}");
+            assert_eq!(whole, brief);
+        }
+        // So many asked for is so many shown, the rest still to be read.
+        let some = queued_page(&thread, &queue, &Asked { message: Some("m1".into()), text_offset: Some(5), preview_chars: Some(10), ..Asked::default() }, true);
+        let one = &some["messages"][0];
+        assert_eq!((one["text_preview"].as_str(), &one["text_offset"], &one["next_text_offset"]), (Some(&brief[5..15]), &json!(5), &json!(15)), "{some}");
+        // The member's page has no cap: the whole of the message named.
+        let whole = queued_page(&thread, &queue, &Asked { message: Some("m1".into()), ..Asked::default() }, false);
+        assert_eq!((&whole["messages"][0]["text_preview"], &whole["messages"][0]["truncated"]), (&json!(brief), &json!(false)));
+    }
+
+    /// Characters of several bytes, and those JSON escapes, are never cut
+    /// in two, and come back as they were sent.
+    #[test]
+    fn a_queued_message_of_wide_and_escaped_characters_is_read_on_whole() {
+        use pill_proto::reads::ThreadQueuedListArgs as Asked;
+        let thread = ThreadId::parse(PEER).unwrap();
+        for mix in ["\u{e9}\u{6f22}\u{5b57}\u{1f9ea}\"\n\u{0}a", "\u{0}", "\u{1f9ea}"] {
+            let text: String = mix.chars().cycle().take(12_000).collect();
+            let queue = [json!({ "id": "m1", "text": text, "by": { "kind": "thread", "thread": PEER }, "at": 1_798_298_325_000_i64 })];
+            let (shown, whole) = queued_text_read_on(&thread, &queue, "m1", queued_page(&thread, &queue, &Asked { preview_chars: Some(0), ..Asked::default() }, true));
+            assert!(shown.len() > 2, "{shown:?}");
+            assert!(whole == text, "{mix:?} came back changed");
+        }
+    }
+
+    /// `message` reads one of several, or none once it is no longer queued,
+    /// and past the end of its words there is nothing more to read.
+    #[test]
+    fn a_queued_message_is_read_alone_by_its_id() {
+        use pill_proto::reads::ThreadQueuedListArgs as Asked;
+        let thread = ThreadId::parse(PEER).unwrap();
+        let text = "caf\u{e9} ".repeat(100);
+        let queue: Vec<Value> = (0..5).map(|n| json!({ "id": format!("m{n}"), "text": text, "by": { "kind": "hub" }, "at": n })).collect();
+        let of = |id: &str, text_offset: Option<u32>| queued_page(&thread, &queue, &Asked { message: Some(id.into()), text_offset, ..Asked::default() }, true);
+
+        let one = of("m3", None);
+        assert_eq!((&one["total"], &one["matched"], &one["returned"], &one["has_more"]), (&json!(5), &json!(1), &json!(1), &json!(false)), "{one}");
+        assert_eq!((&one["messages"][0]["id"], &one["messages"][0]["text_preview"], &one["messages"][0]["truncated"]), (&json!("m3"), &json!(text), &json!(false)), "whole, unasked: {one}");
+        let gone = of("m9", None);
+        assert_eq!((&gone["total"], &gone["matched"], &gone["messages"]), (&json!(5), &json!(0), &json!([])), "{gone}");
+        for past in [500, 501, u32::MAX] {
+            let page = of("m3", Some(past));
+            let end = &page["messages"][0];
+            assert_eq!((&end["text_preview"], &end["truncated"], &end["text_offset"], end.get("next_text_offset")), (&json!(""), &json!(false), &json!(500), None), "{page}");
+        }
     }
 
     /// The word that a file of the member's was opened is listed as the

@@ -3229,7 +3229,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "thread.queued_list",
-            description: "Read the messages waiting in a thread's queue, oldest first, a page at a time: each one's id, sender, time sent (UTC) and a preview of its words. `since_at` and `before_at` narrow by when it was queued; `next_offset` reads on. A thread reads its own when it names none, or those it may see. Cancel several with `thread_queued_clear`.",
+            description: "Read the messages waiting in a thread's queue, oldest first, a page (a thread's: 4 KiB) at a time: each one's id, sender, time sent (UTC) and a preview of its words. `next_offset` reads on; for the rest of one `truncated`, pass its id as `message` and its `next_text_offset` as `text_offset`. A thread reads its own when it names none, or those it may see. Cancel several with `thread_queued_clear`.",
             args: schema_of::<ThreadQueuedListArgs>(),
         },
     ]
@@ -3240,10 +3240,10 @@ pub const QUEUED_LIST_DEFAULT: u32 = 20;
 /// The most messages one `thread.queued_list` page gives.
 pub const QUEUED_LIST_MOST: u32 = 100;
 /// The characters of each message's words shown when no `preview_chars` is
-/// named.
+/// named, nor a `message` or a `text_offset` to read on from.
 pub const QUEUED_PREVIEW_DEFAULT: u32 = 240;
 /// The most characters of each message's words `preview_chars` shows; 0
-/// shows them whole.
+/// shows them whole, or as much as a thread's page holds.
 pub const QUEUED_PREVIEW_MOST: u32 = 4_000;
 
 /// `thread.queued_list`: a page of what waits in a thread's queue.
@@ -3264,9 +3264,15 @@ pub struct ThreadQueuedListArgs {
     /// How many matches to pass over (`next_offset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
-    /// Characters of each message shown: default 240, at most 4000; 0 for all of it.
+    /// Characters of each message shown, at most 4000; 0: all the page holds. Default 240, or 0 with `message` or `text_offset`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_chars: Option<u32>,
+    /// Only the message with this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Characters of its text to pass over (`next_text_offset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_offset: Option<u32>,
 }
 
 /// `job.find_verified`: receipts by job, or by tree and command.
