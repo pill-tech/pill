@@ -17038,6 +17038,8 @@ mod tests {
             "[fifo_format=tee]a.wav",
             "[f= 't'ee ]a.wav",
             "a.wav|[use_fifo=1:f=tee]b.wav",
+            // An option read from a file, a blank before its `/`.
+            "metadata=mode=print: /file=p.txt",
         ] {
             for o in every() {
                 let refused = o.block_coder_paths && o.block_ffmpeg_paths;
@@ -17129,13 +17131,13 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // A filter's option named with a `/` is read from a file on 9.1
         // (`movie=/filename=p.txt`). Every `=`, `:` and quote before a host path
-        // is read already, so it is refused wherever coder paths are blocked.
+        // is read already, so it is refused wherever coder paths are blocked. Only
+        // a blank after the `:` leaves it to FFmpeg's own switch (above).
         for bad in [
             "movie=/filename=p.txt",
             "scale=2:2,movie=/filename=p.txt",
             "[0:v]null[a];movie=/filename=p.txt[b]",
             "metadata=mode=print:/file=p.txt",
-            "metadata=mode=print: /file=p.txt",
             "sendcmd=/c=c.txt",
             "sendcmd=/f=c.txt",
             "sendcmd=\\f\\=c.txt",
