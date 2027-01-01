@@ -717,6 +717,32 @@ pub(super) fn still_quiet(view: &ThreadView) -> bool {
     view.nudged_seq != 0 && view.nudged_seq == view.started_seq && view.nudge_at != 0 && !view.moved
 }
 
+/// What a running turn's row was last brought up to ([`Runner::progress`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progressed {
+    /// Its last piece.
+    pub(super) last_seq: u64,
+    /// Its context in use and its window, as last told. One left out, while
+    /// it may be that of a session already left, is not told.
+    pub(super) context: Option<(u64, u64)>,
+}
+
+impl Progressed {
+    /// Whether `view` holds more than was told: a newer piece, or, with
+    /// none, another context (its node says one apart from any piece).
+    pub(super) fn moved_by(self, view: &ThreadView) -> bool {
+        let context = view.context_used.zip(view.context_limit);
+        view.last_seq > self.last_seq || (view.last_seq == self.last_seq && context.is_some() && context != self.context)
+    }
+}
+
+/// The context in use a running turn's row is told from `view`: none while a
+/// fresh session is pending or not confirmed (`fresh_unconfirmed`), when what
+/// the hub holds may be the old session's.
+pub(super) fn context_told(view: &ThreadView, fresh_unconfirmed: bool) -> Option<ContextUse> {
+    view.context_used.zip(view.context_limit).filter(|_| !fresh_unconfirmed).map(|(used, limit)| ContextUse { used, limit, compacts_at: None })
+}
+
 /// How many quiet times in a row a turn's nudge may wait on its node, never
 /// given, behind the action in progress, with nothing new in the turn, before
 /// that action is taken as hung and the turn is stopped (B79). The node says

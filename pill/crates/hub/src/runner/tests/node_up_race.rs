@@ -3087,3 +3087,285 @@ async fn a_helper_asked_for_as_its_sandboxs_helpers_are_let_go_is_never_started(
         world.end().await;
     }
 }
+
+/// The size its role marks a thread's rotation due at (`auto_rotate_over`).
+const OVER: u64 = 150_000;
+const ROTATES: &[&str] = &["durable_steer", PROJECT_MENTIONS_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, THREAD_ENTRY_FEATURE, SESSION_ROTATION_FEATURE];
+const FIVE_MINUTES: Millis = 5 * 60 * 1000;
+
+/// A thread of a role that rotates it over a mark, with neither the sweep
+/// (once a minute) nor the runner's own look at how far turns came in it:
+/// each is asked for where a test wants it.
+impl World {
+    /// Its thread, of the project, has a role that sets `auto_rotate_over` to
+    /// [`OVER`], and `role` besides; its node is up and reads `features`.
+    async fn over_a_mark(name: &str, features: &[&str], role: serde_json::Value) -> (World, Dialled) {
+        let world = World::start_as(name, "claude-code", Some("m-1"), |config| config.progress_ms = 3_600_000).await;
+        // Off while no account serves it: its turns would wait for it.
+        world.in_record("UPDATE r_model SET body = json_patch(body, ?1) WHERE json_extract(body, '$.name') = ?2", json!({ "state": { "state": "up" } }), "m-1");
+        let mut args = json!({ "scope": { "kind": "project", "project": world.project }, "name": "Worker", "harness": "claude-code", "model": "m-1", "auto_rotate_over": OVER });
+        args.as_object_mut().unwrap().extend(role.as_object().unwrap().clone());
+        let role = world.made("role", world.owner.clone(), "role.create", args).await;
+        world.patched(json!({ "role": role, "project": world.project }));
+        let (line, go) = world.dial_into_the_window(features).await;
+        world.up(&go).await;
+        (world, line)
+    }
+
+    /// The thread's row in the record, with `with` put over it.
+    fn patched(&self, with: serde_json::Value) {
+        self.in_record("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", with, self.thread.as_str());
+    }
+
+    /// Puts `with` over the one row `of` names, as `sql` does.
+    fn in_record(&self, sql: &str, with: serde_json::Value, of: &str) {
+        let record = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+        record.busy_timeout(SOON).unwrap();
+        assert_eq!(record.execute(sql, [with.to_string().as_str(), of]).unwrap(), 1, "{of}");
+    }
+
+    /// Its node says `used` of its context is in use, and the hub holds it.
+    async fn in_use(&self, line: &mut Dialled, used: u64) {
+        line.say(NodeFrame::Context(pill_proto::wire::ContextFrame { thread: self.thread.clone(), used: Some(used), limit: Some(1_000_000), at: 1 })).await;
+        let until = tokio::time::Instant::now() + SOON;
+        while self.hub.transcripts.view(&self.thread).and_then(|view| view.context_used) != Some(used) {
+            assert!(tokio::time::Instant::now() < until, "its context is held: {used}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.hub.settle().await;
+    }
+
+    /// The hub holds its pieces up to `seq`.
+    async fn holds_up_to(&self, seq: u64) {
+        let until = tokio::time::Instant::now() + SOON;
+        while self.hub.transcripts.view(&self.thread).is_none_or(|view| view.last_seq < seq) {
+            assert!(tokio::time::Instant::now() < until, "its piece {seq} is held");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.hub.settle().await;
+    }
+
+    /// Its first turn, run to its end at piece 3 with `used` of its context
+    /// in use, said before its end.
+    async fn ran_with(&self, line: &mut Dialled, used: u64) {
+        self.running(line).await;
+        self.in_use(line, used).await;
+        line.piece(2, Some(EntryBody::Text { text: "Asked them.".into() }), None).await;
+        line.piece(3, None, Some(end_of(None))).await;
+        self.row_is("its first turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
+        self.hub.settle().await;
+    }
+
+    /// Its next turn, as its node is handed it.
+    async fn next_turn(&self, line: &mut Dialled) -> StartTurn {
+        self.command("next", "thread.send", self.tagged("And now?")).await;
+        line.made_and_handed().await
+    }
+
+    /// The context in use on its row, as the record keeps it.
+    async fn recorded(&self) -> Option<u64> {
+        self.row().await.context.map(|context| context.used)
+    }
+
+    /// The threads the sweep would look at for their size.
+    async fn over_their_mark(&self) -> Vec<ThreadId> {
+        self.hub.record.read(|store| store.threads_over_rotation_mark()).await.unwrap().into_iter().map(|(row, _)| row.id).collect()
+    }
+
+    /// How many times the record was told how far its turns came.
+    async fn times_progressed(&self) -> usize {
+        use pill_record::RecordStore as _;
+        let row = pill_proto::RowRef::new(RowKind::Thread, self.thread.as_str());
+        self.hub.record.read(move |store| store.events_of(&row, EventKind::ThreadProgress)).await.unwrap().len()
+    }
+}
+
+/// The node's word that `turn` started afresh.
+async fn rotated(line: &mut Dialled, turn: &StartTurn) {
+    line.say(NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: true })).await;
+}
+
+/// A thread over its role's mark, woken before the sweep looks at it again,
+/// starts that very turn afresh, its rotation marked as the turn is handed:
+/// quiet for five minutes, or far enough over that it need not be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_woken_over_its_mark_starts_that_turn_afresh() {
+    for (name, used, idle) in [("over-quiet", OVER, FIVE_MINUTES + 5_000), ("over-bloated", OVER + OVER / 2, 1_000)] {
+        let (world, mut line) = World::over_a_mark(name, ROTATES, json!({})).await;
+        world.ran_with(&mut line, used).await;
+        assert!(!world.row().await.rotation.is_pending(), "{name}: the premise: no sweep marked it");
+        world.clock.advance(idle);
+        let turn = world.next_turn(&mut line).await;
+        assert!(turn.fresh_session && turn.rotation_brief.is_some(), "{name}: {turn:?}");
+        let pending = world.row().await.rotation.rotation_pending.expect("marked in the record");
+        assert_eq!(pending.by, pill_proto::RotationBy::Policy, "{name}");
+
+        rotated(&mut line, &turn).await;
+        world.row_is("its fresh session noted", |row| row.rotation.session_generation == 1 && !row.rotation.is_pending()).await;
+        assert_eq!(world.recorded().await, None, "{name}: the old session's context is gone with it");
+        world.end().await;
+    }
+}
+
+/// Woken under its mark, over it but not yet quiet, or while its harness
+/// still holds work, it goes on in its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_woken_with_its_session_still_wanted_goes_on_in_it() {
+    for (name, used, idle, holds_work) in [("over-under", OVER - 1, FIVE_MINUTES + 5_000, false), ("over-not-quiet", OVER, 1_000, false), ("over-holds-work", 2 * OVER, FIVE_MINUTES + 5_000, true)] {
+        let (world, mut line) = World::over_a_mark(name, ROTATES, json!({})).await;
+        world.ran_with(&mut line, used).await;
+        world.patched(json!({ "holds_work": holds_work }));
+        world.clock.advance(idle);
+        let turn = world.next_turn(&mut line).await;
+        assert!(!turn.fresh_session && turn.rotation_brief.is_none(), "{name}: {turn:?}");
+        let row = world.row().await;
+        assert_eq!((row.holds_work, row.rotation.is_pending()), (holds_work, false), "{name}");
+        world.end().await;
+    }
+}
+
+/// A turn handed before, and handed again once its node is back, is the same
+/// frame: never made a fresh session's since, though its thread would be due
+/// by now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_handed_again_is_not_made_afresh_over_its_mark() {
+    let (world, mut old) = World::over_a_mark("over-again", ROTATES, json!({})).await;
+    world.ran_with(&mut old, OVER).await;
+    world.clock.advance(1_000);
+    let first = world.next_turn(&mut old).await;
+    assert!(!first.fresh_session, "the premise: not quiet yet");
+    let (mut line, go) = world.dial_into_the_window(ROTATES).await;
+    world.clock.advance(FIVE_MINUTES + 5_000);
+    world.up(&go).await;
+    let again = line.made_and_handed().await;
+    assert_eq!(again.id, first.id, "the same frame");
+    assert!(!again.fresh_session && !world.row().await.rotation.is_pending(), "{again:?}");
+    world.end().await;
+}
+
+/// Over both its role's marks, its cache cold, it starts afresh and is not
+/// compacted first: that would be paid for a session about to be left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_rotated_as_it_is_woken_is_not_compacted_first() {
+    let features: Vec<&str> = ROTATES.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
+    for (name, used, afresh) in [("over-cold-under", OVER - 1, false), ("over-cold", OVER, true)] {
+        let (world, mut line) = World::over_a_mark(name, &features, json!({ "auto_compact_cold_over": 50_000 })).await;
+        world.ran_with(&mut line, used).await;
+        world.clock.advance(FIVE_MINUTES + 5_000);
+        let turn = world.next_turn(&mut line).await;
+        assert_eq!((turn.fresh_session, turn.compact.is_some()), (afresh, !afresh), "{name}: {turn:?}");
+        world.end().await;
+    }
+}
+
+/// What a turn's context came to is on its row once it is over, though
+/// nothing looked while it ran: the sweep finds it by its size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turns_last_context_is_recorded_as_it_ends() {
+    let (world, mut line) = World::over_a_mark("end-context", ROTATES, json!({})).await;
+    world.ran_with(&mut line, OVER + 1).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context.map(|context| context.used)), (3, Some(OVER + 1)));
+    assert_eq!(world.over_their_mark().await, vec![world.thread.clone()]);
+    world.end().await;
+}
+
+/// The same for a turn that ends with no piece since its row was last
+/// brought up to date, only its context moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_context_said_with_no_new_piece_is_recorded_as_its_turn_ends() {
+    let (world, mut line) = World::over_a_mark("end-context-alone", ROTATES, json!({})).await;
+    world.ran_with(&mut line, OVER - 1).await;
+    assert!(world.over_their_mark().await.is_empty(), "the premise: under its mark");
+    let turn = world.next_turn(&mut line).await;
+    let before = world.row().await.last_seq;
+    world.in_use(&mut line, OVER + 1).await;
+    assert_eq!(world.recorded().await, Some(OVER - 1), "the premise: not told yet");
+    line.say(NodeFrame::Applied(Applied { id: turn.id, ok: false, error: Some("its harness would not start".into()), stopped: false, rotated: false })).await;
+    world.row_is("its turn refused", |row| row.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Failed)).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context.map(|context| context.used)), (before, Some(OVER + 1)));
+    world.end().await;
+}
+
+/// A turn sent to start afresh, over with its node never saying that it did:
+/// how far it came is recorded, and its context, which may be the old
+/// session's, is not. Once one is confirmed, that session's own is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_context_that_may_be_the_old_sessions_is_not_recorded_as_its_turn_ends() {
+    let (world, mut line) = World::over_a_mark("end-context-fresh", ROTATES, json!({})).await;
+    world.ran_with(&mut line, 2 * OVER).await;
+    world.clock.advance(1_000);
+    let turn = world.next_turn(&mut line).await;
+    assert!(turn.fresh_session, "the premise: sent to start afresh");
+    line.piece(4, None, Some(start_of(None))).await;
+    world.in_use(&mut line, 2 * OVER + 1).await;
+    line.piece(5, None, Some(end_of(None))).await;
+    world.row_is("its turn over", |row| row.turn.is_none() && row.last_seq == 5).await;
+    assert_eq!(world.recorded().await, Some(2 * OVER), "left as it was");
+    assert!(world.row().await.rotation.is_pending(), "never confirmed: still owed");
+
+    world.command("last", "thread.send", world.tagged("And then?")).await;
+    let turn = line.made_and_handed().await;
+    assert!(turn.fresh_session, "sent to start afresh again");
+    rotated(&mut line, &turn).await;
+    world.row_is("its fresh session noted", |row| row.rotation.session_generation == 1).await;
+    line.piece(6, None, Some(start_of(None))).await;
+    world.in_use(&mut line, 12_000).await;
+    line.piece(7, None, Some(end_of(None))).await;
+    world.row_is("its turn over", |row| row.turn.is_none() && row.last_seq == 7).await;
+    assert_eq!(world.recorded().await, Some(12_000));
+    assert!(world.over_their_mark().await.is_empty());
+    world.end().await;
+}
+
+/// A running turn's context that moved with no new piece is recorded, each
+/// time it does, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_turns_context_is_recorded_with_no_new_piece() {
+    let (world, mut line) = World::over_a_mark("progress-context", ROTATES, json!({})).await;
+    world.running(&mut line).await;
+    line.piece(2, Some(EntryBody::Text { text: "Asking them.".into() }), None).await;
+    world.holds_up_to(2).await;
+    world.tell(Msg::Progress).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context), (2, None), "the premise: its piece told, with no context yet");
+    let before = world.times_progressed().await;
+    for (times, used) in [(1, 100_000), (2, 120_000)] {
+        world.in_use(&mut line, used).await;
+        // Looked at twice, told once.
+        world.tell(Msg::Progress).await;
+        world.tell(Msg::Progress).await;
+        let row = world.row().await;
+        assert_eq!((row.last_seq, row.context.map(|context| context.used)), (2, Some(used)));
+        assert_eq!(world.times_progressed().await, before + times, "{used}");
+    }
+    world.end().await;
+}
+
+/// A context left out while a fresh session is not confirmed is not taken as
+/// told: the same one, said by the session that then started, is recorded,
+/// with no new piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_context_left_out_is_recorded_once_its_fresh_session_is_confirmed() {
+    let (world, mut line) = World::over_a_mark("progress-context-fresh", ROTATES, json!({})).await;
+    world.ran_with(&mut line, 2 * OVER).await;
+    world.clock.advance(1_000);
+    let turn = world.next_turn(&mut line).await;
+    assert!(turn.fresh_session, "the premise: sent to start afresh");
+    line.piece(4, None, Some(start_of(None))).await;
+    world.shows_open(true).await;
+    world.in_use(&mut line, 20_000).await;
+    world.tell(Msg::Progress).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context.map(|context| context.used)), (4, Some(2 * OVER)), "its piece told, its context left out");
+
+    rotated(&mut line, &turn).await;
+    world.row_is("its fresh session noted", |row| row.rotation.session_generation == 1).await;
+    world.hub.settle().await;
+    world.in_use(&mut line, 20_000).await;
+    world.tell(Msg::Progress).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context.map(|context| context.used)), (4, Some(20_000)));
+    world.end().await;
+}

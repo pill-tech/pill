@@ -21,7 +21,9 @@
 //!   marked due once it is idle and quiet, as above ([`over_mark_due`]). Half
 //!   as much again over it, or [`OVER_MARK_SUSTAINED_AGE_MS`] into its
 //!   session, idle is enough: a coordinator woken every few minutes is never
-//!   quiet. Never nudged, and never while it works.
+//!   quiet. Never nudged, and never while it works. Looked at by the sweep,
+//!   and again as its next turn is handed ([`over_mark_due_for_dispatch`]): a
+//!   thread woken between two sweeps still starts that turn afresh.
 //! - **Rotated**: on a node that rotates sessions (`session_rotation`), the
 //!   runner hands its next turn `fresh_session` with a continuity brief
 //!   ([`brief`]) apart from the message's context. Only once the node says
@@ -46,8 +48,9 @@
 //! it said.
 //!
 //! What the record keeps is in `pill_proto::rotation` and the record's
-//! `rotation` reducer; the runner only calls [`fresh_or_resent`],
-//! [`subsumed_for`], [`brief_for`] and [`started`].
+//! `rotation` reducer; the runner only calls [`over_mark_due_for_dispatch`],
+//! [`mark_due`], [`fresh_or_resent`], [`subsumed_for`], [`brief_for`] and
+//! [`started`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -187,16 +190,35 @@ pub fn decide(row: &Thread, policy: EffectiveRotation, busy: Option<&str>, now: 
 /// its channel's policy never is. A busy one is left alone: it is looked at
 /// again, never told to wrap up.
 pub fn over_mark_due(row: &Thread, workspace: &Workspace, over: u64, now: Millis) -> bool {
+    let idle = matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && busy_reason(row).is_none();
+    idle && over_mark_condition(row, workspace, over, row.context.as_ref().map(|context| context.used), now)
+}
+
+/// [`over_mark_due`] for a thread whose next turn is about to be handed, its
+/// node told nothing of it yet: what the sweep would have found a moment
+/// before, had it looked between the two turns. The turn that waits to be
+/// handed, and what is queued behind it, are no work of the session's, so
+/// neither keeps it: only background work its harness holds and helpers it
+/// waits on do. `used`: the context in use as the caller knows it, which may
+/// be newer than the row's.
+pub fn over_mark_due_for_dispatch(row: &Thread, workspace: &Workspace, over: u64, used: Option<u64>, now: Millis) -> bool {
+    !matches!(row.state, ThreadState::Archived | ThreadState::Parked)
+        && !row.holds_work
+        && row.waits_on_helpers.is_empty()
+        && over_mark_condition(row, workspace, over, used, now)
+}
+
+/// What [`over_mark_due`] and [`over_mark_due_for_dispatch`] share: a
+/// project's thread, no channel's, its last turn completed and no rotation
+/// asked for, with `used` at `over` or past it, and quiet, far over or old.
+/// Quiet since its last piece or its last turn's end, neither of which the
+/// start of a turn moves.
+fn over_mark_condition(row: &Thread, workspace: &Workspace, over: u64, used: Option<u64>, now: Millis) -> bool {
     let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Completed) else { return false };
-    let idle = row.project.is_some()
-        && channel_of(row, workspace).is_none()
-        && matches!(row.state, ThreadState::Warm | ThreadState::Asleep)
-        && !row.rotation.is_pending()
-        && busy_reason(row).is_none();
-    if !idle {
+    if row.project.is_none() || channel_of(row, workspace).is_some() || row.rotation.is_pending() {
         return false;
     }
-    let Some(used) = row.context.as_ref().map(|context| context.used).filter(|used| *used >= over) else { return false };
+    let Some(used) = used.filter(|used| *used >= over) else { return false };
     let quiet = now.saturating_sub(row.last_at.unwrap_or(last.at).max(last.at)) >= QUIET_BEFORE_DUE_MS;
     let severe_bloat = used >= over.saturating_add(over / 2);
     let aged_session = session_start(row).is_some_and(|started| now.saturating_sub(started) >= OVER_MARK_SUSTAINED_AGE_MS);
@@ -809,8 +831,10 @@ pub async fn sweep(record: &Record, now: Millis) -> Swept {
     swept
 }
 
-/// Marks a thread's rotation due: its next turn starts a fresh session.
-async fn mark_due(record: &Record, row: &Thread) -> bool {
+/// Marks a thread's rotation due: its next turn starts a fresh session. Said
+/// once a session, whether by the sweep or as a turn is handed: whichever
+/// comes second finds it marked. Whether the record took it.
+pub async fn mark_due(record: &Record, row: &Thread) -> bool {
     let (thread, generation) = (&row.id, row.rotation.session_generation);
     let step = SessionRotationStep { thread: thread.clone(), step: RotationStep::Due };
     record.hub(format!("rotation:{thread}:{generation}:due"), Command::HubSessionRotation(step)).await.is_ok()
@@ -1782,6 +1806,70 @@ mod tests {
         let mut unknown = row.clone();
         unknown.rotation.session_started_at = None;
         assert!(!over_mark_due(&unknown, &ws, 150_000, quiet - 1), "no session start known: its age says nothing");
+    }
+
+    /// As its next turn is handed, the thread queued or running for it, what
+    /// the sweep would have found in between the two turns makes it due:
+    /// quiet, far over its mark, or its session old.
+    #[test]
+    fn a_thread_over_its_mark_is_due_as_its_next_turn_is_handed() {
+        let ws = workspace();
+        let handed = |used: u64, started: Millis| {
+            let mut row = project_thread(used, started);
+            row.state = ThreadState::Running;
+            row.turn = Some("trn_01ARZ3NDEKTSV4RRFFQ69G5FA6".parse().unwrap());
+            row.queued = vec![serde_json::from_value(serde_json::json!({ "id": "m1", "text": "Next", "by": member(), "at": T0 })).unwrap()];
+            row
+        };
+        let due = |row: &Thread, used: Option<u64>, now: Millis| over_mark_due_for_dispatch(row, &ws, 150_000, used, now);
+        let (quiet, at_once) = (T0 + QUIET_BEFORE_DUE_MS, T0 + 1_000);
+
+        let young = handed(150_000, T0 - HOUR);
+        assert!(!over_mark_due(&young, &ws, 150_000, quiet), "the premise: the sweep passes a running thread by");
+        assert!(due(&young, Some(150_000), quiet));
+        assert!(!due(&young, Some(150_000), quiet - 1), "not quiet yet");
+        let mut spoke = young.clone();
+        spoke.last_at = Some(T0 + 1);
+        assert!(!due(&spoke, Some(150_000), quiet), "quiet since its last piece, not only its last turn's end");
+
+        assert!(due(&young, Some(225_000), at_once), "one and a half times its mark");
+        assert!(!due(&young, Some(224_999), at_once), "under that");
+
+        let old = handed(150_000, at_once - OVER_MARK_SUSTAINED_AGE_MS);
+        assert!(due(&old, Some(150_000), at_once), "twelve hours into its session");
+        assert!(!due(&handed(150_000, at_once - OVER_MARK_SUSTAINED_AGE_MS + 1), Some(150_000), at_once), "under that");
+    }
+
+    /// What keeps a thread's rotation from being marked as its turn is
+    /// handed, however far over its mark, quiet and old its session is; and
+    /// its context is the one the caller knows, not the row's.
+    #[test]
+    fn a_thread_is_not_due_as_its_turn_is_handed_while_its_session_is_needed() {
+        let ws = workspace();
+        let now = T0 + HOUR;
+        let mut row = project_thread(400_000, T0 - 48 * HOUR);
+        row.state = ThreadState::Running;
+        let due = |row: &Thread, used: Option<u64>| over_mark_due_for_dispatch(row, &ws, 150_000, used, now);
+        assert!(due(&row, Some(400_000)), "the premise");
+        assert!(!due(&row, Some(149_999)), "under its mark, whatever its row says");
+        assert!(!due(&row, None), "no context known");
+        let not = |why: &str, change: &dyn Fn(&mut Thread)| {
+            let mut row = row.clone();
+            change(&mut row);
+            assert!(!due(&row, Some(400_000)), "{why}");
+        };
+        not("holding work", &|t| t.holds_work = true);
+        not("waiting on helpers", &|t| t.waits_on_helpers = vec!["thr_01ARZ3NDEKTSV4RRFFQ69G5FA9".parse().unwrap()]);
+        not("a channel's", &|t| t.origin = thread().origin);
+        not("its last turn failed", &|t| t.last_turn.as_mut().unwrap().how = HowEnded::Failed);
+        not("its last turn stopped", &|t| t.last_turn.as_mut().unwrap().how = HowEnded::Interrupted);
+        not("never ran", &|t| t.last_turn = None);
+        not("due already", &|t| t.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0)));
+        not("outside a project", &|t| t.project = None);
+        not("archived", &|t| t.state = ThreadState::Archived);
+        let mut ws = workspace();
+        ws.assistant_thread = Some(row.id.clone());
+        assert!(!over_mark_due_for_dispatch(&row, &ws, 150_000, Some(400_000), now), "the member's assistant thread");
     }
 
     /// Through the sweep: with no mark on its role a project's thread over

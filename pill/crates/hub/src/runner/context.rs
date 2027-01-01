@@ -112,6 +112,9 @@ pub(super) struct ContextPolicy {
     pub(super) window: Option<pill_proto::ContextWindow>,
     pub(super) compact: pill_proto::Compact,
     pub(super) cold_over: Option<u64>,
+    /// Its role's `auto_rotate_over`, looked at as a turn is handed
+    /// ([`crate::session_rotation::over_mark_due_for_dispatch`]).
+    pub(super) auto_rotate_over: Option<u64>,
     /// Its role's prompt cache lifetime on Claude Code (a thread's own is
     /// over it: [`ContextPolicy::cache_ttl_for`]).
     pub(super) prompt_cache_ttl: Option<pill_proto::PromptCacheTtl>,
@@ -119,7 +122,7 @@ pub(super) struct ContextPolicy {
 
 impl ContextPolicy {
     pub(super) fn of(role: Option<&Role>) -> ContextPolicy {
-        role.map_or_else(ContextPolicy::default, |role| ContextPolicy { window: role.context_window, compact: role.compact, cold_over: role.auto_compact_cold_over, prompt_cache_ttl: role.prompt_cache_ttl })
+        role.map_or_else(ContextPolicy::default, |role| ContextPolicy { window: role.context_window, compact: role.compact, cold_over: role.auto_compact_cold_over, auto_rotate_over: role.auto_rotate_over, prompt_cache_ttl: role.prompt_cache_ttl })
     }
 
     /// The prompt cache lifetime `row` runs with: its own, else its role's,

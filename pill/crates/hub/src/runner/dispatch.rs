@@ -1769,6 +1769,11 @@ impl Runner {
             }
         }
         self.handoff_turn_ended(thread, ended.as_ref(), how).await;
+        // Before a fresh session not yet confirmed is let go of below: it
+        // says whose the context held is.
+        if let Some(row) = row.as_ref().filter(|row| row.turn == ended) {
+            self.progress_at_end(thread, row).await;
+        }
         // What was sent for the turn has nothing left to reach.
         self.orders_turn_ended(thread);
         self.turn_tags.remove(thread);
@@ -1896,16 +1901,66 @@ impl Runner {
         }
     }
 
+    /// Marks the thread's rotation due as its turn is about to be handed for
+    /// the first time, where its session is at its role's mark (`over`) or
+    /// past it ([`crate::session_rotation::over_mark_due_for_dispatch`]), and
+    /// takes what the record then holds into `row`, so this very turn starts
+    /// the fresh session: the sweep looks only once a minute, and a thread
+    /// woken in between would go on in the old one. Not in the turn it was
+    /// compacted for ([`Runner::compacted_in`]): that made its room. `held`:
+    /// the context in use as the hub holds it, newer than the row's unless
+    /// it may be a session's already left.
+    async fn rotate_over_mark(&self, thread: &ThreadId, row: &mut Thread, over: Option<u64>, workspace: Option<&Workspace>, held: Option<u64>) {
+        let (Some(over), Some(workspace)) = (over, workspace) else { return };
+        if row.rotation.is_pending() || self.compacted_in.get(thread).is_some_and(|turn| *turn == row.turn) {
+            return;
+        }
+        let fresh_unconfirmed = self.fresh_sent.contains_key(thread) || self.purge_fresh.contains_key(thread);
+        let used = held.filter(|_| !fresh_unconfirmed).or_else(|| row.context.as_ref().map(|context| context.used));
+        if !crate::session_rotation::over_mark_due_for_dispatch(row, workspace, over, used, self.clock.now()) {
+            return;
+        }
+        if crate::session_rotation::mark_due(&self.record, row).await {
+            if let Some(marked) = self.thread(thread).await {
+                row.rotation = marked.rotation;
+            }
+        }
+    }
+
+    /// Says to the record what `row`'s turn, about to be told over, came to
+    /// since [`Runner::progress`] last looked: its last piece and its context
+    /// in use, which nothing reads once it is no longer open. A turn over
+    /// within one look, or whose context came last, would otherwise leave its
+    /// row on the turn before's. Waited on, so it is there before the end.
+    /// Nothing where the row has it already; the context is left out while a
+    /// fresh session is not confirmed, as [`Runner::progress`] does.
+    async fn progress_at_end(&self, thread: &ThreadId, row: &Thread) {
+        let Some(turn) = row.turn.clone().filter(|_| row.state == ThreadState::Running) else { return };
+        let Some(view) = self.transcripts.view(thread).filter(|view| view.last_seq >= row.last_seq && !still_quiet(view)) else { return };
+        let fresh_unconfirmed = row.rotation.is_pending() || self.fresh_sent.contains_key(thread) || self.purge_fresh.contains_key(thread);
+        let context = context_told(&view, fresh_unconfirmed);
+        let moved = view.last_seq > row.last_seq || context.as_ref().is_some_and(|now| row.context.as_ref().map(|was| (was.used, was.limit)) != Some((now.used, now.limit)));
+        if !moved {
+            return;
+        }
+        let id = format!("progress:{thread}:{turn}:end:{}:{}", view.last_seq, context.as_ref().map_or(0, |context| context.used));
+        let command = Command::HubProgress(TurnProgress { thread: thread.clone(), turn, last_seq: view.last_seq, last_line: Some(view.last_line), last_at: view.last_at, context });
+        if let Err(err) = self.record.hub(id, command).await {
+            eprintln!("pill-hub: thread {thread}: how far its turn came was not noted as it ended: {err}");
+        }
+    }
+
     /// Brings the row of each running turn up to its last piece safely
-    /// written: its last line, its time, its context in use. The commands
-    /// go together, so the record writes them under one commit.
+    /// written: its last line, its time, its context in use. A context said
+    /// with no new piece (`NodeFrame::Context` is none) moves it too. The
+    /// commands go together, so the record writes them under one commit.
     pub(super) async fn progress(&mut self) {
         let open = self.transcripts.open_turns();
         self.progressed.retain(|thread, _| open.contains(thread));
         let moved: Vec<(ThreadId, ThreadView)> = open
             .into_iter()
             .filter_map(|thread| self.transcripts.view(&thread).map(|view| (thread, view)))
-            .filter(|(thread, view)| view.last_seq > self.progressed.get(thread).copied().unwrap_or(0))
+            .filter(|(thread, view)| self.progressed.get(thread).copied().unwrap_or_default().moved_by(view))
             // A nudged turn that has only replied to its nudge is still
             // quiet: its row moves when it does something more.
             .filter(|(_, view)| !still_quiet(view))
@@ -1935,7 +1990,6 @@ impl Runner {
             .unwrap_or_default();
         for (thread, view) in moved {
             let Some((turn, rotation_pending)) = turns.get(&thread).cloned() else { continue };
-            self.progressed.insert(thread.clone(), view.last_seq);
             // While a fresh session is pending or not yet confirmed (the
             // record's rotation, or a fresh start sent and not yet answered),
             // the context the hub holds may be the old session's: said now,
@@ -1943,11 +1997,22 @@ impl Runner {
             // the rotation starts. Left out, the row keeps what it has; the
             // fresh session says its own once it has any.
             let fresh_unconfirmed = rotation_pending || self.fresh_sent.contains_key(&thread) || self.purge_fresh.contains_key(&thread);
-            let context = match (view.context_used, view.context_limit) {
-                (Some(used), Some(limit)) if !fresh_unconfirmed => Some(ContextUse { used, limit, compacts_at: None }),
-                _ => None,
+            let context = context_told(&view, fresh_unconfirmed);
+            // A context left out is not taken as told: looked at again until
+            // the fresh session is confirmed. With no new piece either, there
+            // is nothing to say yet.
+            let was = self.progressed.get(&thread).copied().unwrap_or_default();
+            if context.is_none() && view.last_seq <= was.last_seq {
+                continue;
+            }
+            let told = context.as_ref().map(|context| (context.used, context.limit));
+            self.progressed.insert(thread.clone(), Progressed { last_seq: view.last_seq, context: told.or(was.context) });
+            // Named by its context too: one that moved with no new piece is
+            // another command, never the last one said again.
+            let id = match told {
+                Some((used, limit)) => format!("progress:{thread}:{turn}:{}:{used}:{limit}", view.last_seq),
+                None => format!("progress:{thread}:{turn}:{}", view.last_seq),
             };
-            let id = format!("progress:{thread}:{turn}:{}", view.last_seq);
             let command = Command::HubProgress(TurnProgress {
                 thread,
                 turn,
@@ -3495,7 +3560,7 @@ impl Runner {
     /// ([`prep_access`]). Where that moved as it was placed, no turn is sent,
     /// nor its opening noted, and it is given back too.
     async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
-        let Due { row, mut view, message, handed } = due;
+        let Due { mut row, mut view, message, handed } = due;
         let judged = Judged::of(&view);
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
@@ -4451,6 +4516,9 @@ impl Runner {
         let never_left = handed && self.transcripts.start_never_left(thread, &frame);
         let kept = kept.filter(|sent| !(sent.reclaimed && never_left));
         let first_sent = kept.is_none() && (!handed || never_left);
+        if !starts_fresh && speaks.session_rotation && first_sent {
+            self.rotate_over_mark(thread, &mut row, policy.auto_rotate_over, workspace.as_ref(), view_now.context_used).await;
+        }
         let rotated = if !starts_fresh && speaks.session_rotation {
             crate::session_rotation::fresh_or_resent(&row, &frame, &message.by, kept.as_ref(), first_sent)
         } else {

@@ -1191,8 +1191,8 @@ pub(crate) struct Runner {
     /// that turn's message: put back when that message is put back
     /// unanswered (its harness wrote nothing), so it is told again.
     pub project_pulse_before: HashMap<ThreadId, (String, Option<ProjectPulseSent>)>,
-    /// The last piece each running turn's row was brought up to.
-    pub progressed: HashMap<ThreadId, u64>,
+    /// What each running turn's row was last brought up to.
+    pub progressed: HashMap<ThreadId, Progressed>,
     /// The threads whose harness held background work as the record was last
     /// told (`hub.thread_holds_work`), each with whether that work drains
     /// (NH-3): told again only when either changes. A thread not here is
