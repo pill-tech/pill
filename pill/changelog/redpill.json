@@ -3,6 +3,105 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.7",
+      "released_at": "2027-01-01",
+      "title": "New Device Sign-In Notices, 14 Upgraded Built-In Views, and Durable Steers",
+      "summary": "Alerts you in Inbox with a live device card and one-tap Sign out control whenever a new device signs in to your workspace; upgrades 14 more built-in Views across Recruiting, Legal, Design, and Video; and persists turn steers and stop orders across Hub restarts while letting cloud sandboxes seed repositories from cached clones while your machine is asleep. Also adds reliable iOS text-selection edit menus in the companion mobile build, broader Spreadsheet formula recalculation, seamless pill.link PDF ticket refreshes, stateless hosted MCP compatibility (including Google Workspace invites), fair sandbox upload throttling and new InstaBox GPUs, stronger Memory password redaction, read-and-write Git confinement, accurate macOS Pill Node prompts, and bounded Hub log rotation.",
+      "highlights": [
+        {
+          "id": "new-device-signin-inbox-notices",
+          "title": "New device sign-in notices in Inbox with one-tap sign-out",
+          "description": "Whenever a new device signs in to your workspace, Pill now posts a dedicated Inbox notice displaying a live device card — its name (plus original name if later renamed), system, app, live status, who signed it in, when it first connected, and a direct link to Settings > Devices beside a Sign out device action. To prevent an unauthorized device from hiding its own alert, only a device paired earlier by the same member can dismiss the notice, Clear all leaves it untouched on the new device, and the notice remains visible even if the new device signs itself out."
+        },
+        {
+          "id": "fourteen-upgraded-built-in-views",
+          "title": "14 more built-in Views upgraded across Recruiting, Legal, Design, and Video",
+          "description": "Fourteen additional built-in Views now ship on the refreshed workbench layout: Hiring Pipeline, Interview Debrief, Onboarding, and Open Roles in Recruiting & HR; Contract Register, Redline Decisions, and Review Grid in Legal; Assembly Variants, Asset Licences, Asset Shelf, and Component States in Design & Creative; and Caption Timing, Delivery Matrix, and Selects Board in Video Production. Keyboard focus follows pane-splitter drags cleanly, Enter opens the focused row, Back returns to the exact row or pack you opened, Export stays available on tablets while hiding on phones, and contrast holds cleanly across Light and Dark themes."
+        },
+        {
+          "id": "durable-steers-and-offline-cached-sandbox-seeding",
+          "title": "Durable turn steers across restarts and offline-cached cloud sandbox seeding",
+          "description": "Steers and stop orders sent right before a Hub restart or node reconnect are now recorded and replayed cleanly in order so running-turn steers are never lost, duplicated, or confirmed early, words folded into an unread carry-on return safely to the next run, and Antigravity recovers from stray cancel echoes without leaking error text as a reply. Cloud sandboxes can also seed repositories from the Hub's cached clone for up to a day while the machine holding your Git or forge sign-in is asleep or away — still refusing revoked machines or changed credentials — so new cloud threads keep starting even when your laptop is closed."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-mobile-and-documents",
+          "title": "Interface, Mobile & Documents",
+          "items": [
+            {
+              "id": "ios-quick-selection-menu-and-phone-back-swipes",
+              "title": "Reliable iOS text-selection menu and steadier phone Back swipes",
+              "description": "In the companion iOS and iPadOS app build, quick long-press word selections now open the system Copy and Cite menu reliably even when you lift your finger right away, while staying strictly limited to touch selections so iPad trackpad and mouse selections never show a duplicate toolbar. On mobile web browsers off iOS, sideways Back swipes at a phone root screen or over open sheets and menus are held cleanly without interfering with sliders, horizontal strips, or text fields."
+            },
+            {
+              "id": "spreadsheets-pdf-utf16-and-office-editing",
+              "title": "Broader Spreadsheet recalculation, seamless pill.link PDF refreshes, and large UTF-16 files",
+              "description": "Spreadsheets now recalculate workbooks whose stylesheets omit optional Excel sections without disabling formula recalculation, and run overlapping calculations in strict order. PDFs opened over pill.link reopen smoothly on the same page when their download ticket expires, and PDF form fields preserve maximum character limits during accented or CJK text composition and drag-and-drop edits. UTF-16 text files larger than 4 MB now open cleanly window by window, refused Office document patches quote the exact mismatched text accurately, and CAD drawings attached to asks stay recognized as drawings rather than plain images."
+            },
+            {
+              "id": "app-lock-startup-terminals-and-inbox-polish",
+              "title": "Tighter App Lock privacy, leaner startup, steadier Terminals, and Inbox & Settings polish",
+              "description": "Engaging App Lock now hides outcome-shipped celebration cards alongside toasts so nothing remains focusable or readable behind the lock screen. First-screen loading trims Settings-only account code, failed language catalog loads no longer force full page reloads, and outcome count refreshes spare slow connections. Clicking the Composer, chips, or controls while a file transitions to Expanded or Compare no longer drops the click, Find and focus stay cleanly inside split-pane files, Inbox expands the group holding an open ask automatically, mini-app cards no longer cover their bottom controls with a duplicate Expand button, open Terminals redraw cleanly across split panes when custom arrow fonts finish loading (and refresh live busy state right after reconnecting), and Settings plugin checks, Memory refused-file panels, breadcrumbs, and folded message send summaries all read more clearly."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-vault",
+          "title": "Integrations & Vault",
+          "items": [
+            {
+              "id": "stateless-hosted-mcp-stripe-link-and-vault-sheets",
+              "title": "Stateless hosted MCP compatibility, Stripe Link cancellation clarity, and cleaner Vault sheets",
+              "description": "Hosted MCP integrations that do not keep server sessions — including Google Workspace calendar invites — now negotiate modern protocol support cleanly without dropping approved sends or re-probing repeatedly, while held payments, signatures, and sends refused ambiguously stay marked unconfirmed instead of falsely reporting failure. Denied Stripe Link spend asks now distinguish waiting requests from payments Link already approved, checking waiting ones in place while flagging approved ones with a clear Inbox notice. Vault integration sheets for Bitwarden, OpenBao, Forgejo, and Nextcloud now use plain Each time in Inbox unlock wording, evenly aligned rows, and single server-address fields."
+            },
+            {
+              "id": "upgraded-integrations-and-command-safety",
+              "title": "Upgraded Blender, Pandoc, zizmor, and GovInfo integrations plus tighter command safety",
+              "description": "Updated the built-in Blender, Pandoc 3.15, zizmor 1.34.0, and GovInfo integrations to newer verified releases. Across built-in integrations, Pill closes quote- and backslash-split parent-directory traversal, response-file, and FFmpeg input bypasses, blocks runtime flag overrides, keeps Hugging Face tokens out of job, Space, endpoint, and sandbox environment variables, handles URLs accurately inside query and template filters, retries transient Windows driver and ImageMagick policy file locks, hardens Agent Browser's bundled guides, keeps remote and sandbox Jupyter runs isolated from your machine's local Jupyter profile (sweeping stale profile files on startup), and reports unqueued calls to away machines honestly as not sent."
+            }
+          ]
+        },
+        {
+          "id": "sandboxes-harnesses-and-agents",
+          "title": "Cloud Sandboxes, Harnesses & Agents",
+          "items": [
+            {
+              "id": "sandbox-upload-fairness-gpu-options-and-live-counts",
+              "title": "Fair bulk upload throttling, InstaBox GPU choices, live sandbox counts, and smoother packing",
+              "description": "Pill Hub now bounds concurrent bulk uploads across sandbox providers while reserving room for every provider so one slow provider never stalls others or triggers false failover, and lets queued uploads proceed as soon as a hung probe ends. InstaBox sandboxes now offer T4 and RTX PRO 6000 GPUs sorted cheapest first and size GPU instances directly from the chosen GPU type without clashing with CPU job-size caps. Default workspace concurrency caps now count only heavy-job providers so lighter providers stay free, system jobs and consults stay off Agent-Managed servers, Settings > Sandboxes updates live provider counts right away, preview revocation accepts readable provider names, background folder packing runs at lowered priority on Linux, and sandbox cleanup avoids double-destroying finished job sandboxes or misclassifying repository path words as billing errors."
+            },
+            {
+              "id": "quota-reporting-harness-discovery-and-checkin-reliability",
+              "title": "Accurate quota reporting, sharper harness discovery, and steadier check-ins & wakes",
+              "description": "Early model quota-exhaustion reports are no longer hidden by temporary rate-limit notices or sent twice at once, and new threads started from Home automatically choose a valid harness when multiple harnesses serve the same model. Pill Node now discovers OpenCode and Pi installations in the same folders the engine uses, reuses skills another turn finished downloading while queued, keeps Muse's per-mode locks and legacy gateway settings tidy, and refuses isolated harnesses up front with clear setup guidance when a VM driver lacks networking. Cancelled queue waits stay paused across Hub restarts, check-ins stay alive while waiting on jobs or wakes and archive cleanly when a stopped project has nothing left to do, long-running jobs keep their task claims visible in check-in digests, peer waits wake immediately on racing replies, retried sends and filed items flag duplicates clearly, and read-only threads fail fast on unnamed folder uploads before raising an unnecessary ask."
+            }
+          ]
+        },
+        {
+          "id": "security-node-and-reliability",
+          "title": "Security, Node & Reliability",
+          "items": [
+            {
+              "id": "memory-password-redaction-and-compartment-boundaries",
+              "title": "Stronger password redaction in Memory and tighter compartment & retention boundaries",
+              "description": "Pill's redactor now catches passwords following labels wrapped in nested emphasis, HTML tags, brackets, or adjacent redacted labels, running a one-time re-redaction pass over existing Memory entries and stored session titles. Sealed compartment walls now keep newly proposed project metadata from leaking once a requester is sealed, screen where threads and contacts run based on caller reach, hide unseen routine names from task and reply views, require authorization checks when moving or unpinning machine-bound threads, and avoid unnecessary retention tainting on harmless startup probes or empty resource lists. Agent-triggered runs also stay strictly inside their chat's assigned folder under the host's verified identity."
+            },
+            {
+              "id": "read-write-git-confinement-and-path-privacy",
+              "title": "Read-and-write Git confinement, Hub key protection, and silent refused paths",
+              "description": "Every confined Git command inside a thread folder is now walled for both reads and writes without exposing parent process environment files, blocking symlinked repository info folders, never locking folders above a thread's own directory, supporting fresh empty Git repositories on newer Git versions, reporting damaged repositories honestly, and deepening shallow handoffs accurately. Machine file searches keep Pill Hub keys out of reach even under whole-machine mounts, and refused file operations never reveal whether folders or mounts exist inside restricted paths."
+            },
+            {
+              "id": "macos-node-prompts-vm-cleanup-and-bounded-logs",
+              "title": "Accurate macOS Pill Node prompts, cleaner VM shutdowns, and bounded Hub logs",
+              "description": "On macOS, a Pill Node started by its Hub now identifies itself directly so macOS permission prompts name Pill Node, and Isolated VM commands that exit with unread input release immediately instead of waiting five seconds. Linux Isolated VMs now reject file-sharing helpers older than version 1.13 that cannot enforce read-only shares, and stopped VM folders stay tracked until every helper process exits while automatically recovering locked folder permissions. Pill Hub and Watchdog now share bounded log rotation so logs never grow without limit on disk, Pill Node moves thread-list store writes off worker threads so slow disks never stall heartbeats, interrupted updates and stopping-node transfers report clear restart status instead of burning retries, kept-file locks and deliverable write-backs clean up failed stages promptly, checkout card masking stays intact through repeated page re-renders, and Windows nodes verify free disk space before starting runs or store rewrites."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.6",
       "released_at": "2026-12-31",
       "title": "Isolated VM Harnesses, Cross-Screen Desktop Update Control, and Safer Vault Recovery",
