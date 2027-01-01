@@ -32,7 +32,8 @@
 @media (hover:hover){.ofl-st:hover{color:var(--u-text)}.ofl :is(.ofl-ib,.ofl-later):hover{background:var(--u-control)}}
 
 /* ---------- the words ---------- */
-.ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;padding-inline-start:var(--ofl-edge);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
+/* (12px past the words' edge, over the room: the press area of a link at the end of a row is in it, never scrolled to) */
+.ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;margin-inline-end:-12px;padding-inline:var(--ofl-edge) 12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
   -webkit-mask-image:linear-gradient(transparent var(--ofl-bar),#000 calc(var(--ofl-bar) + 24px));mask-image:linear-gradient(transparent var(--ofl-bar),#000 calc(var(--ofl-bar) + 24px))}
 .ofl-pane::-webkit-scrollbar{display:none}
 .ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;padding-top:max(112px,23vh)}
@@ -259,7 +260,7 @@
   /* five steps do not fit beside Back and Later: the one it is on, and its count */
   .ofl-steps[data-n="5"]>.ofl-st:not([aria-current=step]){display:none}
   .ofl-steps[data-n="5"]>.ofl-st>.ofl-n{display:inline;color:var(--u-text-2)}
-  .ofl-pane{flex:1 0 auto;height:auto;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
+  .ofl-pane{flex:1 0 auto;height:auto;margin-inline-end:0;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
   .ofl-pane.big{flex:none}
   .ofl-body{min-height:0;padding-top:8px}
   .ofl .ofl-acts{padding:36px 0 calc(40px + var(--u-safe-b,0px))}
