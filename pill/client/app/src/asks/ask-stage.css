@@ -175,6 +175,9 @@ html[data-u-at="phone"] .bd article.ask .anote-o>.anote-ow{position:absolute;wid
 
 /* ---- A decided ask in its thread: one receipt, its tick and its words on the thread's own two lines ---- */
 .arc{box-sizing:border-box;display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;width:calc(100% + 16px);margin-block:0;margin-inline:-8px;padding:10px 8px;border:0;border-radius:var(--u-r-window);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+/* A line of the thread, not a card on it: it has the column's whole width, so its time stands under the turns' own, past the
+   640 a card stops at (`.mc`, thread-unified.css). */
+.th .mc.mc-ask:has(>.mc-b>.arc){max-width:none}
 .arc-i{align-self:center;width:16px;height:16px;color:var(--u-text-2)}
 .arc[data-failed]>.arc-i{color:var(--u-fault)}
 .arc-t{min-width:0;overflow:hidden;color:var(--u-text-2);text-overflow:ellipsis;white-space:nowrap}

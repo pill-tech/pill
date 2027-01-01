@@ -1,12 +1,13 @@
 // The outward draft's edges on an ask's page and in its thread, in the real app against a real hub
 // (itm_01MAGZ1AK9GFKZ9W0PRZV3YT8R):
 //
-// - Edits not sent yet are the page's alone. Escape, J and K, Close and the stepper ask before they leave with them
-//   (the kit's Confirm: Keep editing first, Discard), on the card of a hub that sends drafts itself and on the one
-//   before it. Nothing edited, nothing is asked.
+// - Edits not sent yet are the page's alone. Escape, J and K, Close, the stepper and the breadcrumb ask before they leave
+//   with them (the kit's Confirm: Keep editing first, Discard), on the card of a hub that sends drafts itself and on the
+//   one before it. Nothing edited, nothing is asked.
 // - The line a decided ask leaves in its thread (`AskReceipt`) says how the send went: Not sent and Not confirmed in the
 //   fault's tone, Sent with its tick. The receipt is read as the answer is given, before the hub has sent anything, so
-//   it is the send settling afterwards that is checked, on the page as it stands and on one opened later.
+//   it is the send settling afterwards that is checked, on the page as it stands and on one opened later. It runs the
+//   column's whole width, its time under the turns' own, and a screen reader is told what was decided.
 //
 // PILL_SHOTS=<folder> keeps both at every frame, Dark and Light.
 //
@@ -136,7 +137,7 @@ for (const h of [
   { name: "the card of a hub that sends drafts itself", features: "outward_email_cal_drafts", now: true },
   { name: "the card before it", features: "-outward_email_cal_drafts", now: false },
 ]) {
-  test(`unsaved edits are asked about before Escape, J, K, Close or the stepper leaves with them: ${h.name}`, { skip, timeout: 300_000 }, async (t) => {
+  test(`unsaved edits are asked about before Escape, J, K, Close, the stepper or the breadcrumb leaves with them: ${h.name}`, { skip, timeout: 300_000 }, async (t) => {
     const app = await appOn(t, h.features, DESK);
     try {
       const w = world(app.hub, "Leaving a draft");
@@ -172,9 +173,9 @@ for (const h of [
         assert.equal(await value(app, a.id), "Changed by hand", `${key}: the edit is as it was`);
       }
       // The same ways out by mouse.
-      for (const [what, button] of [["the stepper", `button[aria-label^="${on === "j" ? "Next" : "Previous"}"]`], ["Close", ".akv-x"]]) {
+      for (const [what, button] of [["the stepper", `button[aria-label^="${on === "j" ? "Next" : "Previous"}"]`], ["Close", ".akv-x"], ["the breadcrumb", ".u-cr-a"]]) {
         if (!(await app.run(`!!${view(a.id)}.querySelector(${J(button)})`))) {
-          assert.notEqual(what, "the stepper", "the stepper is there");
+          assert.equal(what, "Close", `${what} is there`);
           continue;
         }
         await app.run(`(${view(a.id)}.querySelector(${J(button)}).click(), true)`);
@@ -240,6 +241,14 @@ function settle(hub, ask, went) {
 }
 const ARC = `document.querySelector('.th .arc')`;
 const receipt = (app) => app.run(`(() => { const a = ${ARC}; if (!a) return null; const probe = document.createElement('i'); probe.style.color = 'var(--u-fault)'; a.append(probe); const fault = getComputedStyle(probe).color; probe.remove(); const i = a.querySelector('.arc-i'); return { says: a.querySelector('.arc-s').textContent.trim(), icon: i.querySelector('use').getAttribute('href'), fault: getComputedStyle(i).color === fault, failed: a.hasAttribute('data-failed') }; })()`);
+/** The line in its column: from edge to edge of its turn, its time at the end of it, and what it tells a screen reader. */
+const column = (app) =>
+  app.run(`(() => { const a = ${ARC}, turn = a.closest('.ag').getBoundingClientRect(), card = a.closest('.mc').getBoundingClientRect(), at = a.querySelector('.arc-w').getBoundingClientRect(); return { start: Math.round(card.left - turn.left), end: Math.round(turn.right - card.right), time: Math.round(turn.right - at.right), wide: Math.round(card.width), told: document.getElementById(a.getAttribute('aria-describedby'))?.textContent.trim() ?? null }; })()`);
+const inColumn = async (app, words, what) => {
+  const { wide, ...is } = await column(app);
+  assert.deepEqual(is, { start: 0, end: 0, time: 0, told: words }, what);
+  return wide;
+};
 const says = (app, words) =>
   app.until(`${ARC}?.querySelector('.arc-s')?.textContent.trim() === ${J(words)}`, 15_000).catch(async (e) => {
     // What was there instead: the address, the line, and the thread's own words.
@@ -306,6 +315,8 @@ test("a draft's line in its thread says how the send went, as it settles and whe
       await inThread(app, w, ask);
       await says(app, end.as);
       assert.deepEqual(await receipt(app), { says: end.as, icon: end.icon, fault: end.failed, failed: end.failed }, `${end.as}, opened later`);
+      // Past the 640 a card stops at, where the column has the room.
+      assert.ok((await inColumn(app, end.as, `${end.as}, in its column`)) > 640, "the whole column");
     }
     // A hub that sends nothing itself: the yes stays unused, its record is not read over and over, and Approved holds.
     const quiet = raise(w, "Reply to Dana (unused)");
@@ -362,6 +373,7 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
               await inThread(app, w, ask);
               await readUp(app);
               await says(app, end.as);
+              await inColumn(app, end.as, `${f.name} ${m}: ${end.as}, in its column`);
               await shootLine(app, `${f.name}-${m}-thread-${end.as.toLowerCase().replace(" ", "-")}`);
             }
           } catch (e) {

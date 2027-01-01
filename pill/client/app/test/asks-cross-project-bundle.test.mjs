@@ -129,6 +129,8 @@ test("how a place's changes ended: one that lapsed was not made, words are words
   assert.equal(said([answered(a, "yes"), b]), "", "one still open");
   // The ask's own page and its card say it of the part itself.
   assert.match(source("asks/AskCard.tsx"), /\(kind === "yes" \|\| kind === "always"\) && \(p\.answer as Row \| undefined\)\?\.lapsed\) return \{ line: "Not made"/);
+  // Nor does its line in the thread have a tick.
+  assert.match(source("asks/AskReceipt.tsx"), /=== "no" \|\| !!a\.lapsed/);
 });
 
 test("what is picked: words apart from a yes, and a blank Answer in words is the member's own, never filled", () => {

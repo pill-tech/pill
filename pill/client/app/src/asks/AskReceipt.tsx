@@ -12,6 +12,7 @@ import { asksMember } from "../model";
 import { useNearViewport } from "../deliverables/viewport";
 import { readDictationSignature } from "../dictation/signature";
 import { Ic, str } from "../ui";
+import { fieldId } from "../kit/Field";
 import { receiptRow } from "./askReceipts";
 import { keptAsk, onAnswerTaken } from "./askRow";
 import { currencyCode, minorWords } from "./currency";
@@ -30,6 +31,7 @@ const NEAR = "600px";
  */
 const AGAIN_MS = [500, 1000, 2000, 4000];
 
+/** `no`: said no to, or a yes that came too late to do anything. Neither has a tick. */
 type Said = { n: number; line: string; no: boolean; failed: boolean };
 /** An ask the member decided: never one withdrawn, still open, or somebody else's. */
 const decidedOf = (r: Row | null | undefined): Row | null => (r && str(r.state) === "answered" && asksMember(r) ? r : null);
@@ -123,12 +125,14 @@ export function AskReceipt(props: {
   const said = createMemo((): Said[] =>
     parts().map((p, i) => {
       const s = (p.spec ?? {}) as Row;
-      const v = str(((p.answer as Row).value as Row | undefined)?.kind);
+      const a = p.answer as Row;
       const sum = s.kind === "spend" && typeof s.amount === "number" ? minorWords(s.amount, currencyCode(s.currency)) : "";
-      return { n: i + 1, line: joinFacts([props.decided(p, sentBy(p)), sum].filter(Boolean)), no: v === "no", failed: !!sentBy(p) && props.failed(p, sentBy(p)) };
+      return { n: i + 1, line: joinFacts([props.decided(p, sentBy(p)), sum].filter(Boolean)), no: str((a.value as Row | undefined)?.kind) === "no" || !!a.lapsed, failed: !!sentBy(p) && props.failed(p, sentBy(p)) };
     }),
   );
   const failed = () => said().some((s) => s.failed);
+  /** What was decided, told after the button's name: a name of its own hides the words in it from a screen reader. */
+  const aid = fieldId("arc-");
   const shown = () => !!row() && said().length > 0;
   const last = () => parts().at(-1)?.answer as Row | undefined;
   const by = () => ((a) => joinFacts([a?.by && a.by === status()?.member ? t("asks.w.you") : a?.hive ? t("asks.who.hive") : "", props.at(a?.at)].filter(Boolean)))(last());
@@ -140,11 +144,11 @@ export function AskReceipt(props: {
         <span class="arc-at" aria-hidden="true" ref={(el: HTMLElement) => setPlace(el)} />
       </Show>
       <Show when={shown()}>
-        <button type="button" class="arc" data-failed={failed() ? "" : undefined} ref={(el: HTMLElement) => setPlace(el)} aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} onClick={() => openAsk(props.id)}>
+        <button type="button" class="arc" data-failed={failed() ? "" : undefined} ref={(el: HTMLElement) => setPlace(el)} aria-label={t("asks.openTheAsk", { title: titleOf(row()!) })} aria-describedby={aid} onClick={() => openAsk(props.id)}>
           <Ic i={failed() ? "i-fault" : said().every((s) => s.no) ? "i-minus" : "i-check"} class="ic s arc-i" />
           <span class="arc-t">{titleOf(row()!)}</span>
           <span class="arc-w num">{by()}</span>
-          <span class="arc-a">
+          <span class="arc-a" id={aid}>
             <For each={said()}>
               {(s) => (
                 <span class="arc-s">

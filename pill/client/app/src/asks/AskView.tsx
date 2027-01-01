@@ -598,10 +598,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (onThisAsk()) back();
     });
   /** A crumb pressed. The Inbox an ask was opened from is gone back to as the ask's own ways out do (its row takes the keyboard). */
-  const goUp = (c: Crumb) => {
-    if (queued() && c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
-    climb(c);
-  };
+  const goUp = (c: Crumb) =>
+    leave(() => {
+      if (queued() && c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
+      climb(c);
+    });
   /** The thread that raised it stands right above it: the line under the title need not say it again. */
   const underThread = createMemo(() => !!threadId() && trailThread() === threadId());
 
