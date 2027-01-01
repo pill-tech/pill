@@ -1613,9 +1613,13 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
         };
         // Running, waiting for room, holding background work, at work
         // through a live job, a helper or a peer it waits on, or at rest
-        // until something set to wake it does: moving.
-        if crate::check_in_ops::claim_kept_by(ctx, &item, &thread)?.is_some() {
-            continue;
+        // until something set to wake it does: moving. But one whose item
+        // says itself that it waits is named, as waiting, when nothing but
+        // a wake keeps it.
+        match crate::check_in_ops::claim_kept_by(ctx, &item, &thread)? {
+            Some(crate::check_in_ops::ActiveWork::WakeToCome) if item.open_waits().next().is_some() => {}
+            Some(_) => continue,
+            None => {}
         }
         // Idle by the hub's own sweep clock (`check_in_ops::last_active`):
         // once nudged, from its activity frozen then, whatever turns its
@@ -1837,23 +1841,36 @@ fn claim_lost(item: &Item) -> Option<(&'static str, Millis)> {
 /// What an item's lost claim is weighed against ([`handed_on_since_lost`]).
 const CLAIM_MOVES: [EventKind; 4] = [EventKind::ItemHeld, EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemClaimed];
 
-/// The newest of an item's [`CLAIM_MOVES`], by its row's index
-/// (`events_row`): the row's kind and id, then those kinds.
-const NEWEST_CLAIM_MOVE: &str = "SELECT kind FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) ORDER BY seq DESC LIMIT 1";
+/// The newest of an item's [`CLAIM_MOVES`] since a time, by its row's index
+/// (`events_row`): the row's kind and id, those kinds, then the time. Past
+/// any hold in the check-in's ledger alone
+/// ([`crate::check_in_ops::LEDGER_HOLD`]).
+const NEWEST_CLAIM_MOVE: &str = "SELECT kind FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) AND at >= ? \
+     AND json_extract(detail, '$.ledger_hold') IS NOT 1 ORDER BY seq DESC LIMIT 1";
 
 /// Whether an item was handed on (`item.held`) since it was last claimed
-/// and lost: whoever did has said whose it is now, though its last claim
-/// still reads as lost (an item nobody claims has none to end). Told by the
-/// order of its events, never by their times, which one change shares.
-fn handed_on_since_lost(ctx: &Ctx, item: &ItemId) -> R<bool> {
-    if let Some(event) = ctx.events.iter().rev().find(|e| CLAIM_MOVES.contains(&e.kind) && e.row.kind == RowKind::Item && e.row.id == item.as_str()) {
+/// and lost, at `lost_at`: whoever did has said whose it is now, though its
+/// last claim still reads as lost (an item nobody claims has none to end).
+/// Told by the order of its events, as one change's share a time; none from
+/// before `lost_at` counts, whatever of its history was let go of since. A
+/// hold in the check-in's ledger alone hands nothing on: it runs out, and
+/// the item needs recovery again.
+fn handed_on_since_lost(ctx: &Ctx, item: &ItemId, lost_at: Millis) -> R<bool> {
+    let moves = |e: &Event| {
+        CLAIM_MOVES.contains(&e.kind)
+            && e.row.kind == RowKind::Item
+            && e.row.id == item.as_str()
+            && e.at >= lost_at
+            && e.detail[crate::check_in_ops::LEDGER_HOLD].as_bool() != Some(true)
+    };
+    if let Some(event) = ctx.events.iter().rev().find(|e| moves(e)) {
         return Ok(event.kind == EventKind::ItemHeld);
     }
     let [held, lapsed, reclaimed, claimed] = CLAIM_MOVES.map(|kind| kind.as_str());
     let newest: Option<String> = ctx
         .conn
         .prepare_cached(NEWEST_CLAIM_MOVE)?
-        .query_row(rusqlite::params![RowKind::Item.as_str(), item.as_str(), held, lapsed, reclaimed, claimed], |row| row.get(0))
+        .query_row(rusqlite::params![RowKind::Item.as_str(), item.as_str(), held, lapsed, reclaimed, claimed, lost_at], |row| row.get(0))
         .optional()?;
     Ok(newest.as_deref() == Some(held))
 }
@@ -1904,7 +1921,7 @@ fn needs_recovery(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, seen: 
         if ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0) {
             continue;
         }
-        if handed_on_since_lost(ctx, &item.id)? {
+        if handed_on_since_lost(ctx, &item.id, at)? {
             continue;
         }
         if placers.being_placed(ctx, &item)? {
@@ -7217,7 +7234,7 @@ mod events_index_tests {
     use rusqlite::types::Value as Sql;
     use rusqlite::Connection;
 
-    use super::{item_events_sql, DONE_BY_WHERE, FAILED_TURNS_WHERE};
+    use super::{item_events_sql, CLAIM_MOVES, DONE_BY_WHERE, FAILED_TURNS_WHERE, NEWEST_CLAIM_MOVE};
     use crate::store::{events_since_where_sql, read_events_since, read_events_since_where};
 
     const PROJECT: &str = "prj_01JD0000000000000000000001";
@@ -7319,6 +7336,30 @@ mod events_index_tests {
                 for since in [REVS - 20, REVS - 1, REVS / 2] {
                     the_three_plans(ctx.conn, since);
                 }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An item's newest claim move is read down its own history, newest first
+    /// (`events_row`), before and after ANALYZE: neither the record's whole
+    /// history nor a sort of the item's.
+    #[test]
+    fn an_items_newest_claim_move_is_read_down_its_own_history() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                seed(ctx.conn);
+                let mut values = vec![Sql::Text(RowKind::Item.as_str().to_owned()), Sql::Text(item(1))];
+                values.extend(CLAIM_MOVES.map(|kind| Sql::Text(kind.as_str().to_owned())));
+                values.push(Sql::Integer(1_000));
+                let reads_its_row = || {
+                    let steps = plan(ctx.conn, NEWEST_CLAIM_MOVE, &values);
+                    assert!(matches!(steps.as_slice(), [one] if one.starts_with("SEARCH events USING INDEX events_row (row_kind=? AND row_id=?")), "{steps:?}");
+                };
+                reads_its_row();
+                ctx.conn.execute_batch("ANALYZE").unwrap();
+                reads_its_row();
                 Ok(())
             })
             .unwrap();

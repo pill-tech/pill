@@ -838,11 +838,13 @@ impl Pass {
         if !auto {
             hub::auto_dispatch_off(ctx, &mut item, "held back by `item.batch`")?;
         }
-        ctx.emit(
-            EventKind::ItemHeld,
-            ctx::row_ref(&item),
-            json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff }),
-        );
+        let mut said = json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff });
+        // Held in the ledger alone, until that hold runs out: handed to no
+        // role, nor to the hub to start.
+        if words.is_some() && role.is_none() && !auto {
+            said[LEDGER_HOLD] = json!(true);
+        }
+        ctx.emit(EventKind::ItemHeld, ctx::row_ref(&item), said);
         if same_words {
             self.same_words.push(id.clone());
         }
@@ -1029,6 +1031,11 @@ pub(crate) fn reclaim_claim(ctx: &mut Ctx, mut item: Item, why: &str, auto: bool
 
 // -------------------------------------------------------------- idle claims
 
+/// The mark in an `item.held` event's detail of an `item.batch` hold kept in
+/// the check-in's ledger alone, until it runs out there: it hands the item
+/// on to no one (`check_in::handed_on_since_lost`).
+pub(crate) const LEDGER_HOLD: &str = "ledger_hold";
+
 /// What keeps a claim's thread at work while no turn of its own may run:
 /// the one answer the idle sweep, a reclaim, the digest's stalled claims
 /// and `item.hold` ([`claim_kept_by`]), and a role's room and a revocation
@@ -1147,9 +1154,29 @@ fn active_work_within(ctx: &Ctx, thread: &Thread, seen: &mut std::collections::H
 }
 
 /// A thread's pending wakes, its board watches and its live board
-/// schedules, the thread bound to `?`: each by the index on its column.
-const WAKES_OF_THREAD: [(RowKind, &str); 3] =
-    [(RowKind::Wake, "target_id = ? AND state = 'pending'"), (RowKind::BoardWatch, "thread = ?"), (RowKind::BoardSchedule, "by = ? AND state = 'live'")];
+/// schedules, the thread bound to `?`: each by the index on its column. A
+/// watch or a schedule counts only while its board's project is active: a
+/// paused or stopped one holds its schedules, and nobody works on its board.
+const WAKES_OF_THREAD: [(RowKind, &str); 3] = [
+    (RowKind::Wake, "target_id = ? AND state = 'pending'"),
+    (RowKind::BoardWatch, "thread = ? AND EXISTS (SELECT 1 FROM r_project p WHERE p.id = r_board_watch.project AND p.gone = 0 AND p.state = 'active')"),
+    (RowKind::BoardSchedule, "by = ? AND state = 'live' AND EXISTS (SELECT 1 FROM r_project p WHERE p.id = r_board_schedule.project AND p.gone = 0 AND p.state = 'active')"),
+];
+
+/// Whether a wake is pending on `item` that is told to the thread at work on
+/// it as it fires (`hub::fire_wake_into`): one of its own waits on a time or
+/// an event, a hold until a time, a park, or one set on it by hand. All but
+/// the one for the event it closes on, which comes to close it, never to
+/// wake its worker (as `run::claimed_item_wakes` reads them).
+fn wake_to_come_on(ctx: &Ctx, item: &Item) -> R<bool> {
+    let mut pending = ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(item.id.to_string())])?;
+    if let ClosesOn::Event { pattern } = &item.closes_on {
+        if let Some(at) = pending.iter().position(|wake| wake.due_at.is_none() && wake.event.as_ref() == Some(pattern)) {
+            pending.remove(at);
+        }
+    }
+    Ok(!pending.is_empty())
+}
 
 /// What keeps `thread`'s claim on `item` its own now, if anything: its work
 /// under way ([`thread_active_work`]), or else something set to wake it
@@ -1160,12 +1187,17 @@ const WAKES_OF_THREAD: [(RowKind, &str); 3] =
 ///
 /// Never for a thread whose last turn failed ([`failed_turn`]): a dead
 /// claim is no less dead for a wake, as it is none for the member's answer.
+/// Nor for a claim nudged and not renewed since: only its own word on its
+/// item clears a nudge ([`Claim::touched`]), and its clock, frozen as it was
+/// nudged ([`last_active`]), would have it taken back the moment the wake
+/// fires, before the turn that brings.
 /// The claim still ends with its lease, however long the wait.
 pub(crate) fn claim_kept_by(ctx: &Ctx, item: &Item, thread: &Thread) -> R<Option<ActiveWork>> {
     if let Some(work) = thread_active_work(ctx, thread)? {
         return Ok(Some(work));
     }
-    if !matches!(thread.state, ThreadState::Warm | ThreadState::Asleep) || failed_turn(thread).is_some() {
+    let nudged = item.claim.as_ref().is_some_and(|claim| claim.nudged_at.is_some());
+    if nudged || !matches!(thread.state, ThreadState::Warm | ThreadState::Asleep) || failed_turn(thread).is_some() {
         return Ok(None);
     }
     for (kind, of_thread) in WAKES_OF_THREAD {
@@ -1173,11 +1205,8 @@ pub(crate) fn claim_kept_by(ctx: &Ctx, item: &Item, thread: &Thread) -> R<Option
             return Ok(Some(ActiveWork::WakeToCome));
         }
     }
-    // One set on the item is told to the thread at work on it, if it sees
-    // the item. Not those the item's own waits, hold and close stand for:
-    // an item that waits says so itself ([`waits_on_purpose`]), and the
-    // event it closes on comes to close it, never to wake its worker.
-    if !hub::park_wakes_of(ctx, item)?.is_empty() && Viewer::thread(ctx, thread)?.sees_item(ctx, item)? {
+    // One on the item is told to that thread only if it sees the item.
+    if wake_to_come_on(ctx, item)? && Viewer::thread(ctx, thread)?.sees_item(ctx, item)? {
         return Ok(Some(ActiveWork::WakeToCome));
     }
     Ok(None)
@@ -2140,7 +2169,7 @@ mod tests {
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap()
                 .join("; ");
-            assert!(plan.contains(&format!("SEARCH {table}")) && plan.contains("USING INDEX"), "a search, not a scan: {sql}: {plan}");
+            assert!(plan.contains(&format!("SEARCH {table}")) && plan.contains("USING INDEX") && !plan.contains("SCAN r_"), "a search, not a scan: {sql}: {plan}");
         }
     }
 

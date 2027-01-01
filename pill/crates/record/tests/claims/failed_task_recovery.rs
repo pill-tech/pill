@@ -857,6 +857,106 @@ fn an_item_handed_on_after_its_reclaim_needs_no_recovery() {
     assert!(!needs_recovery(&w, &project, &item), "handed on");
 }
 
+/// Two periodic check-ins Hive sees, each ending well: what the ledger
+/// holds for check-ins runs out.
+fn two_check_ins(w: &mut World, project: &ProjectId) {
+    for _ in 0..2 {
+        drain(w, project);
+        w.pass(5 * HOUR);
+        w.tick();
+        let seen = project_row(w, project).check_in.expect("a periodic check-in");
+        run(w, &seen);
+        end(w, &seen, HowEnded::Completed);
+    }
+}
+
+/// An `item.batch` hold with why and until when is kept in the check-in's
+/// ledger, for two check-ins: it hands the item on to no one, so once it
+/// runs out the item needs recovery again, however many ready items would
+/// hide it. One that hands it to a role, or says no such words, hands it on;
+/// and an earlier hand-on still counts under a ledger hold.
+#[test]
+fn a_batch_hold_in_the_ledger_alone_hands_nothing_on() {
+    for (what, extra, handed_on_first, named) in [
+        ("in the ledger alone", serde_json::json!({ "reason": "Waits for the printer", "recheck_condition": "The printer answers" }), false, true),
+        ("in the ledger, handed on before", serde_json::json!({ "reason": "Waits for the printer", "recheck_condition": "The printer answers" }), true, false),
+        ("in the ledger, for a role", serde_json::json!({ "reason": "Waits for the printer", "recheck_condition": "The printer answers", "role": "workhorse" }), false, false),
+        ("not in the ledger", serde_json::json!({ "note": "Next step is the fix round" }), false, false),
+    ] {
+        let mut w = World::new();
+        let (l, _) = lapsed_for_good(&mut w);
+        // More ready items than a digest names.
+        for n in 0..30 {
+            w.file(w.member(), held_for(&l.outcome, &format!("Fold flyer {n}"), &l.workhorse));
+        }
+        if handed_on_first {
+            w.ok(w.member(), hand_on(&l.item, &l.workhorse));
+        }
+        let mut args = serde_json::json!({ "project": l.project, "action": "hold", "items": [l.item] });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        if args["role"].is_string() {
+            args["role"] = serde_json::json!(l.workhorse);
+        }
+        let hive = w.hive(&l.project);
+        let held = w.ok(World::agent(&hive), serde_json::from_value(serde_json::json!({ "name": "item.batch", "args": args })).unwrap());
+        let said = events_of(&held, EventKind::ItemHeld);
+        assert_eq!(said.len(), 1, "the premise: {what}");
+        assert_eq!(said[0].detail["ledger_hold"].as_bool() == Some(true), what.starts_with("in the ledger") && !what.ends_with("role"), "{what}: {:?}", said[0].detail);
+        assert!(!needs_recovery(&w, &l.project, &l.item), "{what}: held");
+        two_check_ins(&mut w, &l.project);
+        assert!(project_row(&w, &l.project).check_in_ledger.holds.iter().all(|h| h.item != l.item || h.remaining_check_ins == 0), "the premise: run out: {what}");
+        assert_eq!(needs_recovery(&w, &l.project, &l.item), named, "{what}: run out");
+    }
+}
+
+/// A hand-on from before an item was claimed and lost says nothing of it
+/// once the item's long history is compacted: what the hand-on is weighed
+/// against is kept with it, and, in a record compacted before that was so,
+/// one from before the loss counts for nothing.
+#[test]
+fn a_hand_on_before_the_loss_never_comes_back_as_history_is_compacted() {
+    let dir = std::env::temp_dir().join(format!("pill-handed-on-compacted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let (l, _) = lapsed_for_good(&mut w);
+    w.ok(w.member(), hand_on(&l.item, &l.workhorse));
+    let next = w.thread_in(&l.project, &l.workhorse, "Next");
+    w.pass(MINUTE);
+    w.ok(World::agent(&next), Command::ItemClaim(ItemClaim { item: l.item.clone(), thread: None, lease: 5 * MINUTE }));
+    w.pass(6 * MINUTE);
+    w.tick();
+    w.pass(EVENT_COALESCE_MS);
+    assert!(needs_recovery(&w, &l.project, &l.item), "the premise: lapsed since the hand-on");
+    for n in 0..80 {
+        w.pass(MINUTE);
+        w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "item.update", "args": { "item": l.item, "title": format!("Print {n} flyers") } })).unwrap());
+    }
+    w.pass(40 * DAY);
+    let retention = pill_record::Retention { history_for: Some(14 * DAY), history_per_row: 64, ..Default::default() };
+    let mut compacted = 0;
+    loop {
+        let pruned = w.store.prune(&retention, w.now).unwrap();
+        compacted += pruned.compacted;
+        if !pruned.full(retention.at_most) {
+            break;
+        }
+    }
+    assert!(compacted > 0, "the premise: compacted");
+    let row = RowRef::new(RowKind::Item, l.item.as_str());
+    let left = |w: &World, kind: EventKind| w.store.events_of(&row, kind).unwrap().len();
+    assert_eq!((left(&w, EventKind::ItemHeld), left(&w, EventKind::ItemClaimed), left(&w, EventKind::ItemLeaseLapsed)), (1, 2, 2), "kept with the hand-on");
+    assert!(needs_recovery(&w, &l.project, &l.item), "still lost since");
+    // As an older hub left it: the claim and its lapse gone, the hand-on kept.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("DELETE FROM events WHERE row_kind = 'item' AND row_id = ?1 AND kind IN ('item.claimed', 'item.lease_lapsed')", [l.item.as_str()]).unwrap(), 4);
+    drop(raw);
+    assert!(needs_recovery(&w, &l.project, &l.item), "a hand-on from before the loss");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What came last is told by the order of an item's events, not their
 /// times: handed on, claimed and lapsed in one millisecond is a lapse;
 /// handed on again in that same millisecond, it is not.
@@ -870,15 +970,15 @@ fn a_hand_on_and_a_lapse_in_one_millisecond_are_told_apart() {
     let (l, _) = lapsed_for_good(&mut w);
     w.ok(w.member(), hand_on(&l.item, &l.workhorse));
     assert!(!needs_recovery(&w, &l.project, &l.item));
-    let at = w.now;
     let next = w.thread_in(&l.project, &l.workhorse, "Next");
     w.ok(World::agent(&next), Command::ItemClaim(ItemClaim { item: l.item.clone(), thread: None, lease: 5 * MINUTE }));
     w.pass(6 * MINUTE);
     w.tick();
     w.pass(EVENT_COALESCE_MS);
     assert!(w.item(&l.item).claim.is_none(), "the premise: lapsed");
+    let at = w.item(&l.item).past_claims.last().expect("the premise: a claim that lapsed").ended_at;
     assert!(needs_recovery(&w, &l.project, &l.item), "a lapse after the hand-on");
-    // Each moved to the hand-on's own time, their order kept.
+    // Each moved to the lapse's own time, their order kept.
     let one_time = || {
         let raw = rusqlite::Connection::open(&path).unwrap();
         let moved = "UPDATE events SET at = ?1 WHERE row_kind = 'item' AND row_id = ?2 AND kind IN ('item.held', 'item.claimed', 'item.lease_lapsed')";

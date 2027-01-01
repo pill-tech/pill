@@ -12,7 +12,10 @@
 //!    message queued alone. Something set to wake the thread at rest (a
 //!    wake of its own or on its item, a board watch, a live board schedule)
 //!    keeps its claim the same way (`check_in_ops::claim_kept_by`), but for
-//!    a dead one, and the wake that fires starts its idle clock afresh.
+//!    a dead one or one nudged and not renewed, and the wake that fires
+//!    starts its idle clock afresh. So does a wait of the item's own on a
+//!    time or an event; a watch or schedule on the board of a project that
+//!    is not active keeps nothing.
 //!    (`itm_01MAC8QK3DBVMHA63H8S45WNY3`, `waves/active #43802`.)
 //! 2. `item.hold`: the project's Hive never hands on another thread's
 //!    claim while that thread is at work, nor one its check-in does not
@@ -380,11 +383,16 @@ where
     }
 }
 
-/// The worker's claim on `item` is its own: Hive neither hands it on nor
-/// reclaims it, both told what the thread waits on, and no check-in names
-/// it stalled.
+/// The worker's claim on `item` is its own ([`not_hives_to_take`]), and no
+/// check-in names it stalled.
 fn kept_for_its_wake(w: &mut World, project: &ProjectId, hive: &ThreadId, item: &ItemId, worker: &ThreadId, what: &str) {
     assert!(!stalled_named(w, project, item), "{what}: not stalled");
+    not_hives_to_take(w, project, hive, item, worker, what);
+}
+
+/// Hive neither hands the worker's claim on `item` on nor reclaims it, both
+/// told what the thread waits on.
+fn not_hives_to_take(w: &mut World, project: &ProjectId, hive: &ThreadId, item: &ItemId, worker: &ThreadId, what: &str) {
     let refused = w.refused(World::agent(hive), hold(item, Holder::Agent { role: None }, Some("take over")));
     assert!(matches!(refused, Rejected::Conflict { .. }), "{what}: {refused:?}");
     let said = refused.to_string();
@@ -490,6 +498,145 @@ fn a_wake_that_fires_starts_the_idle_clock_afresh() {
         w.pass(24 * HOUR);
         w.tick();
         assert!(w.item(&item).claim.is_none(), "taken back once idle long enough: on the item: {on_item}");
+    }
+}
+
+/// An item that waits on a time or an event, by its worker's own word, keeps
+/// that worker's claim: the wake its wait set is told to it. Hive neither
+/// hands it on nor reclaims it, the check-in names it as waiting, the sweep
+/// leaves it, and the wait's end starts its idle clock afresh.
+#[test]
+fn an_items_own_wait_on_a_time_or_an_event_keeps_its_claim() {
+    for on_time in [true, false] {
+        let mut w = World::new();
+        let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
+        w.ok(w.member(), command("project.set_check_in_policy", json!({ "project": project, "nudge_idle_mins": 30, "reclaim_idle_mins": 120 })));
+        let item = task(&mut w, &outcome, &workhorse, "Swap the build in");
+        let worker = worker_claims(&mut w, &project, &workhorse, &item);
+        let on = if on_time { WaitOn::Time { at: w.now + 5 * HOUR } } else { WaitOn::Event { pattern: "deploy.done".into() } };
+        let what = format!("{on:?}");
+        let wait = |on: Vec<WaitOn>| {
+            let on = on.into_iter().map(|on| NewWait { on, stuck_after: None, when: None, on_skip: Default::default() }).collect();
+            Command::ItemWait(ItemWait { item: item.clone(), on, replace: true })
+        };
+        let named_waiting = |w: &World| {
+            let (digest, _) = w.store.check_in_digest(&project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+            digest.stalled.iter().any(|s| s.item == item && s.waiting && !s.sweep_eligible)
+        };
+        w.ok(World::agent(&worker), wait(vec![on.clone()]));
+        for _ in 0..4 {
+            not_hives_to_take(&mut w, &project, &hive, &item, &worker, &what);
+            assert!(named_waiting(&w), "{what}: named, as waiting");
+            w.pass(HOUR);
+            let ticked = w.tick();
+            assert!(events_of(&ticked, EventKind::ItemClaimNudged).is_empty() && events_of(&ticked, EventKind::ItemClaimReclaimed).is_empty(), "{what}");
+        }
+        if on_time {
+            // Its time comes, on the tick that also sweeps.
+            w.pass(HOUR);
+            let ticked = w.tick();
+            assert_eq!(events_of(&ticked, EventKind::WakeFired).len(), 1, "the premise: it fired");
+            assert!(events_of(&ticked, EventKind::ItemClaimNudged).is_empty() && events_of(&ticked, EventKind::ItemClaimReclaimed).is_empty(), "{what}");
+            assert!(w.item(&item).claim.is_some_and(|c| c.thread == worker), "{what}");
+        } else {
+            w.ok(World::agent(&worker), wait(Vec::new()));
+        }
+        // It waits on nothing now: an idle claim again, Hive's to take.
+        let results = reclaim(&mut w, World::agent(&hive), &project, &[&item]);
+        assert!(result_of(&results, &item).ok, "{what}, over: {results:?}");
+        assert!(w.item(&item).fenced.is_some_and(|f| f.thread == worker), "{what}, over");
+    }
+}
+
+/// A claim nudged and not renewed is kept by no wake set since: it stays
+/// named, Hive's to take, and is swept on time, never held until that wake
+/// only to be taken back as it fires. Renewed, it is kept, and the tick its
+/// wake fires on leaves it to the turn that brings.
+#[test]
+fn a_nudged_claim_is_kept_for_a_wake_only_once_renewed() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Swept,
+        Reclaimed,
+        HandedOn,
+        Renewed,
+    }
+    for on_item in [false, true] {
+        for then in [Then::Swept, Then::Reclaimed, Then::HandedOn, Then::Renewed] {
+            let what = format!("{then:?}, on the item: {on_item}");
+            let mut w = World::new();
+            let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
+            w.ok(w.member(), command("project.set_check_in_policy", json!({ "project": project, "nudge_idle_mins": 30, "reclaim_idle_mins": 120 })));
+            let item = task(&mut w, &outcome, &workhorse, "Swap the build in");
+            let worker = worker_claims(&mut w, &project, &workhorse, &item);
+            w.pass(31 * MINUTE);
+            w.tick();
+            assert!(w.item(&item).claim.is_some_and(|c| c.nudged_at.is_some()), "the premise: nudged");
+            let target = if on_item { WakeTarget::Item { item: item.clone() } } else { WakeTarget::Thread { thread: worker.clone() } };
+            let at = w.now + 5 * HOUR;
+            wake(&mut w, World::agent(&worker), target, at);
+            assert!(stalled_named(&w, &project, &item), "{what}: a wake alone clears no nudge");
+            match then {
+                Then::Swept => {
+                    w.pass(90 * MINUTE);
+                    let ticked = w.tick();
+                    assert!(events_of(&ticked, EventKind::WakeFired).is_empty(), "the premise: long before its wake");
+                    assert_eq!(events_of(&ticked, EventKind::ItemClaimReclaimed).len(), 1, "{what}: on time");
+                }
+                Then::Reclaimed => {
+                    let results = reclaim(&mut w, World::agent(&hive), &project, &[&item]);
+                    assert!(result_of(&results, &item).ok, "{what}: {results:?}");
+                }
+                Then::HandedOn => {
+                    w.ok(World::agent(&hive), hold(&item, Holder::Agent { role: None }, None));
+                }
+                Then::Renewed => {
+                    w.ok(World::agent(&worker), Command::ItemRenew(ItemClaim { item: item.clone(), thread: None, lease: 50 * HOUR }));
+                    kept_for_its_wake(&mut w, &project, &hive, &item, &worker, &what);
+                    w.pass(5 * HOUR);
+                    let ticked = w.tick();
+                    assert_eq!(events_of(&ticked, EventKind::WakeFired).len(), 1, "the premise: it fired");
+                    assert!(events_of(&ticked, EventKind::ItemClaimReclaimed).is_empty(), "{what}");
+                }
+            }
+            let row = w.item(&item);
+            if then == Then::Renewed {
+                assert!(row.claim.is_some_and(|c| c.thread == worker) && row.fenced.is_none(), "{what}");
+            } else {
+                assert!(row.claim.is_none() && row.fenced.is_some_and(|f| f.thread == worker), "{what}");
+            }
+        }
+    }
+}
+
+/// A thread at Home that watches another project's board, or has a schedule
+/// on it, is woken by neither while that project is paused: neither keeps
+/// its claim here until that project resumes.
+#[test]
+fn a_paused_projects_board_keeps_no_claim() {
+    for schedule in [false, true] {
+        let mut w = World::new();
+        let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
+        let (other, ..) = launch(&mut w, "Autumn fair");
+        let item = task(&mut w, &outcome, &workhorse, "Swap the build in");
+        let home: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "At Home"))));
+        claim_for(&mut w, &home, &item, 50 * HOUR);
+        assert!(stalled_named(&w, &project, &item), "the premise: governed, and idle");
+        let set = if schedule {
+            Command::BoardSchedule(BoardScheduleArgs { project: Some(other.clone()), body: "Look at the fair".into(), in_secs: Some(10 * 24 * 3600), wake_only: true, ..BoardScheduleArgs::default() })
+        } else {
+            Command::BoardWatch(BoardWatchArgs { project: Some(other.clone()), scope: Some("*".into()), on: vec![WatchOn::Reply], ..BoardWatchArgs::default() })
+        };
+        w.ok(World::agent(&home), set);
+        let what = format!("a schedule: {schedule}");
+        kept_for_its_wake(&mut w, &project, &hive, &item, &home, &what);
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: other.clone(), reason: "On hold".into(), keep: Keep::default() }));
+        assert!(stalled_named(&w, &project, &item), "{what}: paused");
+        w.ok(w.member(), Command::ProjectResume(OnProject { project: other.clone() }));
+        kept_for_its_wake(&mut w, &project, &hive, &item, &home, &what);
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: other, reason: "On hold".into(), keep: Keep::default() }));
+        w.ok(World::agent(&hive), hold(&item, Holder::Agent { role: None }, None));
+        assert!(w.item(&item).fenced.is_some_and(|f| f.thread == home), "{what}: paused, Hive's to take");
     }
 }
 
