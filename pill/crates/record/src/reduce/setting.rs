@@ -5324,7 +5324,9 @@ fn apply_directed(ctx: &mut Ctx, row: &Thread, thread: &ThreadId, command: &Comm
 /// (`remote::moves_threads`), by `thread`, whose approvals ask everything
 /// first: tried whole in a step of its own, so what the record would refuse
 /// is refused now and never asked; where it puts nothing on another machine
-/// ([`super::remote::crossing`]) it stands. Else it is undone, and the
+/// ([`super::remote::crossing`]), or leaves one moved between projects or
+/// unpinned where it was ([`super::remote::stays`],
+/// [`super::remote::stays_unpinned`]), it stands. Else it is undone, and the
 /// member asked, before anything of it is there: his yes does it as the
 /// thread, every wall weighed again ([`apply_moved`]). The member's direct
 /// word and a standing approval never carry it. A thread moved into another
@@ -5356,8 +5358,9 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         _ => None,
     };
     let onto = match (&before, &after) {
-        // Moved between projects, and going on where it was.
+        // Moved between projects, or unpinned, and going on where it was.
         (Some(before), Some(after)) if matches!(command, Command::ThreadMove(_)) && super::remote::stays(ctx, before, after)? => None,
+        (Some(before), Some(after)) if matches!(command, Command::ThreadPinPlace(a) if a.place.is_none()) && super::remote::stays_unpinned(ctx, before, after)? => None,
         (before, Some(after)) => super::remote::crossing(ctx, &row, before.as_ref(), after)?,
         (_, None) => None,
     };

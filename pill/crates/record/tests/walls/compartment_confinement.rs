@@ -329,6 +329,24 @@ impl Beside {
         Beside { w, mac, studio, here, helper }
     }
 
+    /// A thread under the first that runs a turn on the second machine, and a
+    /// helper of its own, [`Beside::helper`] from here, that last ran on the
+    /// first.
+    fn under_one_on_the_studio(&mut self) -> (ThreadId, ThreadId) {
+        let (here, mac, studio) = (self.here.clone(), self.mac.clone(), self.studio.clone());
+        let mut under = |by: &ThreadId, title: &str, parent_as: ParentAs| -> ThreadId {
+            let mut thread = new_thread(None, title);
+            thread.parent = Some(ThreadParent { thread: by.clone(), parent_as });
+            made(&self.w.ok(World::agent(by), Command::ThreadCreate(thread)))
+        };
+        let over = under(&here, "On the Studio", ParentAs::Handoff);
+        let helper = under(&over, "Under that one", ParentAs::Helper);
+        ran_on(&mut self.w, &over, &studio, false, false);
+        ran_on(&mut self.w, &helper, &mac, false, true);
+        self.helper = helper.clone();
+        (over, helper)
+    }
+
     /// Each way `thread` is set to run on the first machine.
     fn onto_the_mac(&self, thread: &ThreadId) -> [(&'static str, Command); 3] {
         let place = place_of(&self.w, &self.mac);
@@ -460,16 +478,8 @@ fn a_helper_its_parents_harness_runs_elsewhere_is_not_on_the_machine_its_row_nam
             // Set to it already, it is not set to it again.
             for n in 1..3 {
                 let mut b = Beside::new();
-                let (here, mac, studio) = (b.here.clone(), b.mac.clone(), b.studio.clone());
-                let mut under = |by: &ThreadId, title: &str, parent_as: ParentAs| -> ThreadId {
-                    let mut thread = new_thread(None, title);
-                    thread.parent = Some(ThreadParent { thread: by.clone(), parent_as });
-                    made(&b.w.ok(World::agent(by), Command::ThreadCreate(thread)))
-                };
-                let over = under(&here, "On the Studio", ParentAs::Handoff);
-                let helper = under(&over, "Under that one", ParentAs::Helper);
-                ran_on(&mut b.w, &over, &studio, false, false);
-                ran_on(&mut b.w, &helper, &mac, false, true);
+                let mac = b.mac.clone();
+                let (over, helper) = b.under_one_on_the_studio();
                 asked_for(&mut b.w, &over, &helper);
                 if moved_on {
                     b.w.hub(Command::HubTurnEnded(OnThread { thread: over.clone() })).unwrap();
@@ -478,9 +488,74 @@ fn a_helper_its_parents_harness_runs_elsewhere_is_not_on_the_machine_its_row_nam
                 let stood = row(&b.w, &helper);
                 assert_eq!((stood.state, stood.turn_unsaid, stood.node.as_ref(), stood.target), (ThreadState::Running, true, Some(&mac), Some(on(&mac))), "moved on {moved_on}: the premise");
                 assert!(stood.helper_of_turn.is_some(), "moved on {moved_on}: the premise");
-                b.helper = helper.clone();
                 let (way, command) = b.onto_the_mac(&helper)[n].clone();
                 walled(&mut b, wall, command, &format!("{wall:?}, its parent moved on {moved_on}, {way}"));
+            }
+        }
+    }
+}
+
+/// Waited on by name, a helper names no turn of its parent's. With a message
+/// waiting too, a turn let in for none is its parent's as much as the hub's, and
+/// is beside that parent, on another machine. One let in for that message is the
+/// hub's, wherever that parent is.
+#[test]
+fn a_helper_waited_on_by_name_with_a_message_waiting_may_be_beside_its_parent() {
+    for wall in Wall::BOTH {
+        for hubs in [false, true] {
+            // Set to it already, it is not set to it again.
+            for n in 1..3 {
+                let mut b = Beside::new();
+                let mac = b.mac.clone();
+                let (over, helper) = b.under_one_on_the_studio();
+                let text = Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Then the notes".into(), mentions: Vec::new(), execution_target: None, draft: None });
+                if hubs {
+                    b.w.ok(b.w.member(), text);
+                    wanted(&mut b.w, &helper);
+                } else {
+                    asked_for(&mut b.w, &over, &helper);
+                    b.w.ok(b.w.member(), text);
+                    b.w.ok(World::agent(&over), Command::ThreadWaitHelpers(ThreadWaitHelpers { thread: None, mode: None, indefinite: None, helpers: vec![helper.clone()], clear: false, wake_on_blocked: false, timeout_ms: None }));
+                }
+                let stood = row(&b.w, &helper);
+                assert_eq!((stood.state, stood.turn_unsaid, stood.node.as_ref(), stood.target), (ThreadState::Running, true, Some(&mac), Some(on(&mac))), "the hub's {hubs}: the premise");
+                assert_eq!((stood.queued.len(), stood.helper_of_turn, stood.turn_by.is_some()), (1, None, hubs), "the hub's {hubs}: the premise");
+                let (way, command) = b.onto_the_mac(&helper)[n].clone();
+                let what = format!("{wall:?}, the hub's {hubs}, {way}");
+                if hubs {
+                    unwalled(&mut b, wall, command, &what);
+                } else {
+                    walled(&mut b, wall, command, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A helper still at a task from its parent's turn before is held, though both
+/// were on the machine throughout: the record does not say where that turn was.
+#[test]
+fn a_helper_at_a_task_from_its_parents_turn_before_is_held_on_the_same_machine() {
+    for wall in Wall::BOTH {
+        for moved_on in [false, true] {
+            for n in 1..3 {
+                let mut b = Beside::new();
+                let (here, helper, mac) = (b.here.clone(), b.helper.clone(), b.mac.clone());
+                ran_on(&mut b.w, &here, &mac, false, false);
+                asked_for(&mut b.w, &here, &helper);
+                if moved_on {
+                    b.w.hub(Command::HubTurnEnded(OnThread { thread: here.clone() })).unwrap();
+                    ran_on(&mut b.w, &here, &mac, false, false);
+                }
+                let stood = row(&b.w, &helper);
+                assert_eq!((stood.state, stood.turn_unsaid, stood.node.as_ref(), stood.helper_of_turn.is_some()), (ThreadState::Running, true, Some(&mac), true), "moved on {moved_on}: the premise");
+                let (way, command) = b.onto_the_mac(&helper)[n].clone();
+                let what = format!("{wall:?}, its parent moved on {moved_on}, {way}");
+                if moved_on {
+                    walled(&mut b, wall, command, &what);
+                } else {
+                    unwalled(&mut b, wall, command, &what);
+                }
             }
         }
     }
@@ -618,6 +693,59 @@ fn everything_a_thread_unpinned_from_a_machine_is_asked_first() {
         c.w.ok(c.w.member(), answer(&ask, AnswerValue::Yes));
         let unpinned = row(&c.w, &notes);
         assert_eq!((unpinned.pinned_place, unpinned.placed_by), (None, Some(World::agent(&c.cloud))), "reached {reached}");
+    }
+}
+
+/// Where the machine a thread lives on, or its target, says where it runs, its
+/// pin says nothing more: unpinned it stays, and nothing is asked. Nor is it of
+/// one with no pin. Let in at a place alone, a thread is kept there by its pin:
+/// without it the hub may run it at another while that place's machine is away,
+/// so the member is asked.
+#[test]
+fn everything_a_thread_unpinned_where_it_stays_is_not_asked_about() {
+    for held in ["lives there", "set to it", "let in at its place", "nothing"] {
+        for pinned in [true, false] {
+            let what = format!("{held}, pinned {pinned}");
+            let mut b = Beside::new();
+            let (here, studio) = (b.here.clone(), b.studio.clone());
+            let theirs = place_of(&b.w, &studio);
+            let notes: ThreadId = made(&b.w.ok(World::agent(&here), create("Notes", None)));
+            match held {
+                "lives there" => {
+                    ran_on(&mut b.w, &notes, &studio, false, true);
+                    b.w.ok(b.w.member(), set_target(&notes, None));
+                }
+                "set to it" => {
+                    b.w.ok(b.w.member(), set_target(&notes, Some(on(&studio))));
+                }
+                _ => {}
+            }
+            b.w.ok(b.w.member(), pin(&notes, &theirs));
+            if held == "let in at its place" {
+                wanted(&mut b.w, &notes);
+            }
+            let unpin = Command::ThreadPinPlace(ThreadPinPlace { thread: notes.clone(), place: None });
+            if !pinned {
+                b.w.ok(b.w.member(), unpin.clone());
+            }
+            let stood = row(&b.w, &notes);
+            assert_eq!((stood.node.is_some(), stood.target.is_some(), stood.pinned_place.is_some()), (held == "lives there", held == "set to it", pinned), "{what}: the premise");
+            if held == "let in at its place" {
+                assert_eq!(stood.place.as_ref(), Some(&theirs), "{what}: the premise");
+            }
+            asks_first(&mut b.w, AsksFirst::Everything);
+            let before = asks(&b.w);
+            let done = b.w.ok(World::agent(&here), unpin);
+            if pinned && !matches!(held, "lives there" | "set to it") {
+                raised(&done);
+                assert_eq!(row(&b.w, &notes), stood, "{what}: nothing before his yes");
+                continue;
+            }
+            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+            assert_eq!(asks(&b.w), before, "{what}: nothing asked");
+            let after = row(&b.w, &notes);
+            assert_eq!((after.node, after.target, after.place, after.pinned_place), (stood.node, stood.target, stood.place, None), "{what}");
+        }
     }
 }
 

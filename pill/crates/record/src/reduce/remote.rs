@@ -524,6 +524,11 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
 /// Its row must name `machine` itself (`Thread::node`): one with no more than a
 /// place there may have run on a server it was let go of since, so it is read
 /// by where it lands.
+///
+/// A turn its parent's harness ran on another machine leaves nothing on its row
+/// once it is over, which names the machine of the last turn the hub placed: it
+/// is taken to be there. Telling the two apart takes the machine of each turn,
+/// which the record does not keep.
 fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
     use super::containment;
     let home = home_node(ctx, before)?;
@@ -556,7 +561,15 @@ fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
 /// A helper names the turn of its parent's it was asked for in
 /// (`Thread::helper_of_turn`), but for one its parent waits on by name since,
 /// and a message that waits may be what the hub is sending it. Where the two
-/// leave open whose turn it is, it is off where either would be.
+/// leave open whose turn it is, it is off where either would be. With no turn
+/// named and a message waiting, one let in for a message (`Thread::turn_by`
+/// says whose) is the hub's, and one let in with none waiting, which came
+/// since, may be either's.
+///
+/// Waited on by name, it is read as beside its parent where that one is now:
+/// nothing is left to say that the parent has had another turn since, on
+/// another machine. And one its parent asked for while a message waited already
+/// is read as the hub's once it is waited on by name.
 fn unsaid_off(ctx: &Ctx, before: &Thread, machine: &NodeId, lands_off: impl Fn() -> R<bool>) -> R<bool> {
     if !before.turn_unsaid {
         return Ok(false);
@@ -564,7 +577,7 @@ fn unsaid_off(ctx: &Ctx, before: &Thread, machine: &NodeId, lands_off: impl Fn()
     let helps = before.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
     let (asked, waits) = (helps && before.helper_of_turn.is_some(), !before.queued.is_empty());
     let hubs = !asked || waits;
-    let parents = asked || (helps && !waits);
+    let parents = asked || (helps && (!waits || before.turn_by.is_none()));
     Ok((hubs && lands_off()?) || (parents && super::containment::beside_parent_off(ctx, before, machine)?))
 }
 
@@ -575,6 +588,11 @@ fn unsaid_off(ctx: &Ctx, before: &Thread, machine: &NodeId, lands_off: impl Fn()
 /// place it is pinned to) as much as off every one: such a caller puts nothing
 /// on any machine unweighed, and once the thread waits, whoever moves it next
 /// is told nothing of where it was. One that waited already was nowhere.
+///
+/// So two threads on two machines may take one from the first to the second
+/// unweighed, the one letting it go and the other taking it up. Accepted, as a
+/// thread started there is ([`crossing`]): weighing it as it is taken up would
+/// weigh every thread started to wait for a machine too.
 fn let_loose(ctx: &Ctx, before: &Thread, home: Option<&NodeId>) -> R<bool> {
     match home {
         Some(home) => was_off(ctx, before, home),
@@ -680,6 +698,15 @@ impl Stands {
 pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
     let fleet = Fleet::read(ctx)?;
     Ok(Stands::of(ctx, &fleet, before)?.holds(&Stands::of(ctx, &fleet, after)?))
+}
+
+/// Whether a thread unpinned (`before`, and `after` with no pin) goes on where
+/// it was: it had no pin, or the machine it lives on, or its target, says where
+/// it runs all the same ([`stays`]). Not one that only the place it was let in
+/// at is left to say it for: with that place's machine away, the hub runs an
+/// unpinned one at another (`fallback::fallbacks`).
+pub(crate) fn stays_unpinned(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
+    Ok(before.pinned_place.is_none() || stays(ctx, before, &Thread { place: None, ..after.clone() })?)
 }
 
 /// Holds a thread the calling thread moves into another project, where that
@@ -1040,7 +1067,7 @@ pub(crate) fn asks_everything(ctx: &Ctx, thread: &Thread) -> R<bool> {
 /// Whether a command may put a thread on another machine: what a thread
 /// whose approvals ask everything is asked for first, where it would
 /// (`setting::exec_by_thread`). One unpinned too: it goes wherever the hub
-/// sends it from then.
+/// sends it from then, unless it stays where it is ([`stays_unpinned`]).
 pub(crate) fn moves_threads(command: &Command) -> bool {
     match command {
         Command::ThreadCreate(_) | Command::ThreadSetTarget(_) | Command::DiscussionCreate(_) | Command::ThreadMove(_) | Command::ThreadPinPlace(_) => true,
