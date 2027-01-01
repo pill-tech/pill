@@ -4056,9 +4056,16 @@ cg_job="$(sed -n 's/^  job_start(command: "\(.*\)",$/\1/p' "$tmp/out" | grep -F 
 holds "  ... one job for it" test "$(grep -c . <<<"$cg_job")" = 1
 says "  ... sent the staged folder, its gate.json brought back" "$tmp/out" 'sandbox: {folder: "<dir>/gate", size: "xlarge", timeout_s: 14400, pull: {paths: ["connect-gate/out/gate.json"], to: "<dir>"}})'
 holds "  ... given no secret" sh -c "! grep -F 'release-connect-gate.sh run' -A 2 '$tmp/out' | grep -q secrets"
-says "  ... staged from what the first job built" "$tmp/out" "stage --tarball <dir>/.pill-redpill-out/ship/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+says "  ... staged from what the release's own job built" "$tmp/out" "stage --tarball <dir>/.pill-redpill-out/ship/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
 holds "  ... the ship run takes it" sh -c "grep -F -- 'pill-redpill-release --version' '$tmp/out' | grep -qF -- '--connect-gate <dir>/connect-gate/out/gate.json'"
 holds "  ... the release's own build knows nothing of it" sh -c "! grep -F 'build_script all' '$tmp/out' | grep -q connect"
+# Beside the Windows jobs, whose first is their build: the gate waits on the
+# release's own job, by name.
+exits "--print-job --include-windows, the gate due" 0 cg FAKE_GATE_SCOPE=exa -- "${cg_pj[@]}" --include-windows
+tr '\n' ' ' <"$tmp/out" >"$tmp/cg-pjw.flat"
+says "  ... the Windows build's sandbox, ended by ttl_s only where the provider does that" "$tmp/cg-pjw.flat" "The first builds both, keeps its sandbox (ttl_s ends it 6 hours after it is made, where the provider does that)"
+says "  ... the gate run once the release's own job is done" "$tmp/cg-pjw.flat" "Once the release's own job is done, run it on the programs that job built"
+says_not "  ... never \"the first job\", which might be either" "$tmp/cg-pjw.flat" "the first job"
 
 # A --build publish: a clean checkout of its own, so the commit is what is built.
 cg_repo="$tmp/cg-repo"

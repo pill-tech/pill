@@ -1555,7 +1555,7 @@ brings back 384 MiB at most, less than the release and an image together), with 
     dist=.pill-redpill-out/ship/dist
     windows="The Windows files are built in one job of their own, and brought back into the same <dir> by two: one pull brings back
 384 MiB at most, less than the tarball and the installer together. The first builds both, keeps its sandbox
-(ttl_s ends it, 6 hours after it is made), and brings back the tarball and the sums of both:
+(ttl_s ends it 6 hours after it is made, where the provider does that), and brings back the tarball and the sums of both:
 
   job_start(command: \"$(job_cmd "vm_need= vm_keys= rebuild_vm=0 ag_optout=$recipe_optout ag_secret= tg_id= tg_hash=" windows-all)\",
     sandbox: {folder: \"$repo\", size: \"xlarge\", timeout_s: 14400, keep: true, ttl_s: 21600, pull: {paths: [\"$dist/pill-v$version-windows-x86_64.tar.gz\", \"$dist/pill-v$version-windows-x86_64.sums\"], to: \"<dir>\"}},
@@ -1579,8 +1579,8 @@ missing. With all three files in <dir> (or a build that failed), end it: sandbox
     skip) ;;
     *)
       ship="$ship --connect-gate <dir>/connect-gate/out/gate.json"
-      gate="The Connect-Matrix gate is due (the integrations changed since the live release). Once the first job is done, run it
-on the programs that job built, none of them built again, with no secret, on a sandbox of its own:
+      gate="The Connect-Matrix gate is due (the integrations changed since the live release). Once the release's own job is
+done, run it on the programs that job built, none of them built again, with no secret, on a sandbox of its own:
 
 $(connect_gate_job "<dir>/.pill-redpill-out/ship/dist" "<dir>" "$full")
 
