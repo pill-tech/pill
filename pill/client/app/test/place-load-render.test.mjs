@@ -59,7 +59,7 @@ const STUBS = {
   "settings/Devices": `export const PairBox = () => null;`,
   // No integration kept on the machine.
   "settings/integrations/api": `
-    export const useCatalog = () => () => [], usePlugins = () => () => [], useMachines = () => Object.assign(() => [], { loaded: () => true });
+    export const useCatalog = () => () => [], usePlugins = () => () => [], usePluginsAlone = usePlugins, useMachines = () => Object.assign(() => [], { loaded: () => true });
     export const integrationRows = () => ({ connections: () => [], profiles: () => [] });`,
   "settings/LReach": `export const LReachSection = () => null;`,
   "settings/Sandboxes": `export const SandboxesSection = () => null, SandboxesArea = () => null;`,

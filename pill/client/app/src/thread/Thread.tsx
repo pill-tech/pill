@@ -203,7 +203,7 @@ import { routingRead } from "../settings/sourcesOn";
 import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
 import { AccessRequestCard, isOpen as requestOpen, placeRequests } from "../settings/integrations/AccessRequestCard";
 import { SetupHost } from "../settings/integrations/SetupSheet";
-import { integrationRows, usePlugins } from "../settings/integrations/api";
+import { integrationRows, usePluginsAlone } from "../settings/integrations/api";
 import type { PluginRow } from "../settings/integrations/types";
 import { IconGlyph } from "../settings/integrations/parts";
 import { resolveActionIntegrationIcon } from "./integrationIcon";
@@ -1020,12 +1020,12 @@ function CuaStepBody(props: { item: CuaItem; step: CuaItem["cua"]; id: string })
 }
 
 /**
- * The member's own plugins, read from the catalog only once an action line needs one's icon (a custom plugin's, or a
+ * The member's own plugins, read (they alone, never the whole catalog) only once an action line needs one's icon (a custom plugin's, or a
  * tool server a transcript from before named): one read for the app, shared with Settings, never one per line.
  */
 let pluginRows: (() => PluginRow[]) | null = null;
 const pluginIconOf = (matches: (id: string) => boolean): string | undefined => {
-  pluginRows ??= usePlugins();
+  pluginRows ??= usePluginsAlone();
   return pluginRows().find((p) => matches(p.id))?.iconSvg;
 };
 

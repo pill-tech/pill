@@ -810,6 +810,46 @@ export function usePlugins(): () => PluginRow[] {
   return () => c.answer()?.plugins ?? [];
 }
 
+/** What `integration.catalog` is asked for, and says it answered, when it answers the member's own plugins alone. */
+const ONLY_PLUGINS = "plugins";
+
+/**
+ * The member's own plugins read alone, for what draws no built-in (an action line's icon): one read for the app's life,
+ * asked again on a new line until one lands. Nothing once the catalog is shown: it says them too, and newer. A hub from
+ * before answers in full, and its plugins are read from that.
+ */
+const pluginsState = shared(() => {
+  const [alone, setAlone] = createSignal<PluginRow[] | null>(null, { ownedWrite: true });
+  let wanted = false;
+  let inFlight = false;
+  const load = (): void => {
+    wanted = true;
+    if (inFlight || untrack(() => alone() ?? catalogState().answer())) return;
+    inFlight = true;
+    void ask<unknown>("integration.catalog", { only: ONLY_PLUGINS }).then((a) => {
+      inFlight = false;
+      if (a.ok) setAlone(readCatalogAnswer(a.output).plugins);
+    });
+  };
+  let lastLine: number | undefined;
+  createEffect(
+    () => link(),
+    (line) => {
+      const newLine = lastLine !== undefined && line !== lastLine;
+      lastLine = line;
+      if (newLine && wanted) load();
+    },
+  );
+  return { alone, load };
+});
+
+/** `usePlugins` for a screen that reads nothing else of the catalog: the plugins alone are asked for, never every manifest. */
+export function usePluginsAlone(): () => PluginRow[] {
+  const p = pluginsState();
+  p.load();
+  return () => catalogState().answer()?.plugins ?? p.alone() ?? [];
+}
+
 /**
  * Whether a machine holds a call from elsewhere in its own sandbox (Ruling 42), as the catalog says it: any tool's, or
  * that of one that is `offline` (`runtime.offline`), which Windows holds before its administrator setup too.
