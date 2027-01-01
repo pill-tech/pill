@@ -242,7 +242,7 @@ impl Asked {
 /// repository, the worst is what is told of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum NotGiven {
-    /// Away, silent, or no time left to ask it.
+    /// Away, silent, restarting or stopping, or no time left to ask it.
     Away,
     /// It answered, but its forge or network failed it for a while.
     Failing,
@@ -284,7 +284,9 @@ impl NotGiven {
 
     /// Of a forge profile's machine ([`crate::git::Forges::profile_token`]),
     /// named `name`: as [`NotGiven::by_cli`], never away for a reason the
-    /// machine gave.
+    /// machine gave, but for one: that it is restarting or stopping, whole in
+    /// Pill's own words ([`pill_proto::integrations_exec::refused_for_restart`]).
+    /// It never ran the ask then, and is as good as away.
     fn by_profile(why: &str, ask: &ProfileAsk, name: &str) -> NotGiven {
         let unreached = why == crate::files::MACHINE_WENT_AWAY
             || why == crate::files::MACHINE_DID_NOT_ANSWER
@@ -295,6 +297,7 @@ impl NotGiven {
             return NotGiven::Away;
         }
         match why.strip_prefix(&format!("{name} gave no token for {} profile {}: ", ask.integration_id, ask.slug)) {
+            Some(reason) if profile_tool_timed_out(reason, &ask.integration_id) => NotGiven::Failing,
             Some(reason) => NotGiven::by_error(reason),
             // Any other that names the machine is the hub's own refusal.
             None if why.contains(name) => NotGiven::Refused,
@@ -314,6 +317,18 @@ impl NotGiven {
 
 /// What the notes of a CLI account's machine say may be done instead.
 const SIGN_IN_OTHERWISE: &str = "switch this Git account to an app/token sign-in";
+
+/// Whether `reason` is, whole, what a node says of a forge profile's tool
+/// (`gh`, `glab`) that hung past the node's own wait for it, shorter than the
+/// hub's (`GIT_TOKEN_WAIT` in the node's `integrations.rs`): nothing is told
+/// of the key.
+fn profile_tool_timed_out(reason: &str, integration: &str) -> bool {
+    match integration {
+        "github" => reason == "gh did not answer within 10 s",
+        "gitlab" => reason == "glab did not answer within 10 s",
+        _ => false,
+    }
+}
 
 /// The note of a machine never asked, for want of time.
 fn no_time_to_ask(name: &str, host: &str) -> String {
@@ -6835,6 +6850,25 @@ exit $rc
             assert_eq!(f.calls(), ["clone"], "never sent for a machine that is there");
             assert!(f.fetch(&away).await.is_ok(), "kept");
 
+            if profile {
+                // Its tool hung past the node's own wait: the same.
+                f.calls();
+                let hung = a.answered(&mut sent, Err("gh did not answer within 10 s"), || ()).await;
+                assert!(hung.iter().all(|s| s.token.is_none() && s.asked == Asked::Unknown), "{hung:?}");
+                assert!(f.fetch(&hung[0]).await.is_err());
+                assert_eq!(f.calls(), ["clone"], "never sent for a machine that is there");
+                assert!(f.fetch(&away).await.is_ok(), "kept");
+
+                // Restarting or stopping, by its own word: away, and sent.
+                use pill_proto::integrations_exec::{restarting_reason, stopping_reason};
+                for why in [restarting_reason("0.2.0"), stopping_reason("it was asked to")] {
+                    let gone = a.answered(&mut sent, Err(&why), || ()).await;
+                    assert!(gone.iter().all(|s| s.token.is_none() && s.asked == Asked::Away(a.who.clone())), "{gone:?}");
+                    assert!(f.fetch(&gone[0]).await.is_ok(), "{why}");
+                    assert!(f.calls().is_empty(), "nothing asked of the forge");
+                }
+            }
+
             let refused = a.answered(&mut sent, Err("HTTP 401: Bad credentials; connection timed out"), || ()).await;
             assert!(refused.iter().all(|s| s.token.is_none() && s.asked == Asked::Refused(a.who.clone())), "{refused:?}");
             assert!(f.fetch(&refused[0]).await.is_err());
@@ -6949,7 +6983,7 @@ exit $rc
 
     /// Why a machine gave no key, told by what the hub itself says of it:
     /// never by its name, nor by a reason its tool, its forge or a profile's
-    /// machine gave.
+    /// machine gave, but for that machine restarting or stopping.
     #[test]
     fn a_machine_is_away_by_the_hubs_own_word_alone() {
         use NotGiven::*;
@@ -7039,10 +7073,37 @@ exit $rc
                 (no_token("gh is offline"), Refused),
                 (no_token("HTTP 401: Bad credentials; connection timed out"), Refused),
                 (no_token("net/http: TLS handshake timeout"), Failing),
+                // Its tool hung past the node's own wait: that sentence
+                // whole, of that forge's tool, and from that machine alone.
+                (no_token("gh did not answer within 10 s"), Failing),
+                (no_token("glab did not answer within 10 s"), Refused),
+                (no_token("gh did not answer within 10 s: HTTP 401"), Refused),
+                (no_token("HTTP 401: gh did not answer within 10 s"), Refused),
+                ("gh did not answer within 10 s".to_owned(), Refused),
                 (format!("{name} runs a pill.dev from before forge profiles' Git tokens"), Refused),
                 ("something else".to_owned(), Refused),
             ] {
                 assert_eq!(by(&why), is, "{why}");
+            }
+            let gitlab = ProfileAsk { integration_id: "gitlab".into(), ..ask.clone() };
+            for (tool, is) in [("glab", Failing), ("gh", Refused)] {
+                let why = format!("{name} gave no token for gitlab profile personal: {tool} did not answer within 10 s");
+                assert_eq!(NotGiven::by_profile(&why, &gitlab, name), is, "{why}");
+            }
+
+            // Restarting or stopping, in Pill's own words and whole: the one
+            // thing a profile's machine says itself that makes it away.
+            use pill_proto::integrations_exec::{restarting_reason, stopping_reason, RESTARTING_REFUSED, STOPPING_REFUSED};
+            for why in [RESTARTING_REFUSED.to_owned(), restarting_reason("0.2.0"), STOPPING_REFUSED.to_owned(), stopping_reason("it was asked to")] {
+                assert_eq!(by(&why), Away, "{why}");
+                // Within a reason, run on, or of a CLI account: never.
+                for other in [no_token(&why), format!("gh said: {why}")] {
+                    assert_eq!(by(&other), Refused, "{other}");
+                }
+                assert_eq!(NotGiven::by_cli(&why, "gh", name, "github.com"), Refused, "{why}");
+            }
+            for why in [format!("{RESTARTING_REFUSED}, it says"), format!("{STOPPING_REFUSED}, it says"), "The machine is restarting".to_owned(), "The machine is stopping".to_owned()] {
+                assert_eq!(by(&why), Refused, "{why}");
             }
         }
         assert!(Away < Failing && Failing < Refused, "the worst of several is told");

@@ -571,11 +571,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   repository's address, the Git user, and the account or profile with its machine, login, host, tool
   and folder there, so one moved to another machine or login never finds what it reached before. Both
   the note and the mirror must be under 24 hours old. Only the hub's own word that it could not reach
-  the machine counts, never what the machine, its tool or the forge said, and only for a project that
-  may use that account or profile, with every machine asked paired both before it was asked and
-  after. A machine revoked, a sign-in gone or another's, or a key the forge refuses (401, 403) drops
-  the note, and the forge's refusal the mirror it refused; a key given by a machine revoked meanwhile
-  is not used. All of it packed to send
+  the machine counts, never what the machine, its tool or the forge said, with one exception: a forge
+  profile's machine that refuses the ask because it is restarting for an update or stopping, in
+  Pill's own fixed words, counts as away, as it never ran the ask. Either way it is only for a
+  project that may use that account or profile, with every machine asked paired both before it was
+  asked and after. A machine revoked, a sign-in gone or another's, or a key the forge refuses (401,
+  403) drops the note, and the forge's refusal the mirror it refused; a key given by a machine
+  revoked meanwhile is not used. All of it packed to send
   is kept beside it where a sandbox needed that (`0600`): its size and SHA-256
   are checked before it is sent, and one that does not match is dropped. A mirror Git finds broken
   is cloned afresh. None is kept past 7 days
