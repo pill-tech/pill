@@ -181,6 +181,7 @@
     "capability_tags": ["ios", "android", "simulator", "emulator", "mobile-testing", "screenshots", "xcode", "qa"],
     "quick_examples": [
       "start_simulator, then install_app and launch_app with an uploaded appId",
+      "start_simulator with platform \"ios\" and model \"ipad\" for an iPad",
       "create_app_upload with the zipped simulator .app (never an .xcarchive or DerivedData), then PUT the file yourself to the returned signed URL, then finish_app_upload",
       "set_simulator_tags with pill-handoff=<thread id> to hand a simulator to another thread",
       "stop_simulator when the test is done"
@@ -189,6 +190,7 @@
       "Closed-source hosted server: apps, Xcode project source sent for cloud builds, screenshots and anything typed into a simulator leave this workspace for Run Cloud.",
       "Simulators are billed per active minute to the member's organization: stop every one you start with stop_simulator as soon as you are done, and touch it at least every 15 minutes while you still need it. Pill reminds the owning thread of an idle one every 15 minutes.",
       "A simulator belongs to the thread that started it: Pill warns when another thread drives it. To hand it off, the owner calls set_simulator_tags with pill-handoff=<thread id>; it becomes that thread's on its next call.",
+      "For an iPad simulator, pass model: \"ipad\" (lowercase) to start_simulator: it boots a real 820×1180 pt iPad. An Apple model name such as \"iPad Pro 13-inch (M4)\" silently starts an iPhone-sized 390×844 pt simulator that still reports the name you asked for, so check the size with read_screen.",
       "Upload only the zipped simulator .app: Pill refuses an .xcarchive, anything from DerivedData or an upload past its size limit (1024 MiB by default) before it is sent, and warns past 256 MiB.",
       "On a Read-only grant, only list and look at simulators, apps and builds: never start, drive, install on or stop a simulator. A Read-only sign-in also asks for Run Cloud's read scopes alone, and Pill's remote-MCP engine also refuses tools not marked read-only."
     ]
