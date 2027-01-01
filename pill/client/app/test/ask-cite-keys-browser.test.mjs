@@ -32,9 +32,9 @@ test("a comment written over an iPad's keys has no answer bar under it", { timeo
   };
   const openCite = async (of = view) => {
     await app.until(select(`${of}.querySelector('.akv-b')`, IN_ASK, "nearest"), 10_000);
-    await app.until(`!!${offered("Cite")}`, 5_000);
+    await app.until(`!!${offered("Cite")}`, 15_000);
     await app.run(`${offered("Cite")}.click()`);
-    await app.until(`document.activeElement === ${COMMENT}`, 5_000);
+    await app.until(`document.activeElement === ${COMMENT}`, 15_000);
   };
 
   for (const d of IPADS) {
@@ -76,8 +76,11 @@ test("a comment written over an iPad's keys has no answer bar under it", { timeo
       assert.ok(await bar(), "Escape: the bar is back");
       assert.equal(await app.run(CITING), false, "nothing says a comment is being written");
 
+      // The viewport says nothing more, so the keys are taken as gone: waited for, or a slow machine alone would see it.
+      await app.until(`!${KEYS}`, 10_000);
+      assert.equal(await app.run(`document.documentElement.style.getPropertyValue('--app-h')`), "", "the shell is whole again");
       await openCite();
-      await app.until(`!${answerBar(view)}`, 3_000);
+      await app.until(`${KEYS} && !${answerBar(view)}`, 10_000);
       await app.run(`document.querySelector('.slm form.slc').requestSubmit()`);
       await app.until(`!document.querySelector('.slm')`, 5_000);
       assert.ok(await bar(), "cited: the bar is back");

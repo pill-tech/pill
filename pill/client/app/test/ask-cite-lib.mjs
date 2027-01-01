@@ -28,9 +28,13 @@ export function hubOf(app) {
   return { cmd, rows };
 }
 
-/** The page at a device's size, under its pointer. */
+/**
+ * The page at a device's size, held the way it is taller or wider, under its pointer. Unsaid, the screen stays on its side
+ * under an upright window, and the keys once stale are read as a page left too tall (viewport.ts `screenHeight`).
+ */
 export async function device(app, { width, height, finger }) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
+  const screenOrientation = width > height ? { type: "landscapePrimary", angle: 90 } : { type: "portraitPrimary", angle: 0 };
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600, screenOrientation });
   await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   const [hover, pointer] = finger ? ["none", "coarse"] : ["hover", "fine"];
   await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: hover }, { name: "pointer", value: pointer }, { name: "any-hover", value: hover }, { name: "any-pointer", value: pointer }] });
