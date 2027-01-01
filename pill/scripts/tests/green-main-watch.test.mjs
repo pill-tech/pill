@@ -789,6 +789,47 @@ test("revert AI guard: a scan that cannot run holds the revert, said on the inci
   assert.equal(fx.originMain(), before);
 });
 
+test("--revert main: a git rev-parse that does not start holds the revert, said on the incident, main-push free (no duplicate P0)", (t) => {
+  // `when`: which rev-parse fails to start, the culprit's parent (making the revert) or main's tip (after a refused push).
+  for (const [when, reason] of [
+    ["parent", /^the revert could not be made \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
+    ["moved", /^push onto main refused, and where it is now could not be read \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
+  ]) {
+    const { fx, board, state } = setup(t);
+    const base = makeGit(fx.runner);
+    let refused = false;
+    const git = Object.assign((args, o) => base(args, o), base, {
+      try: (args, o = {}) => {
+        const ref = args[0] === "rev-parse" ? args.at(-1) : "";
+        const fails = when === "parent" ? ref.endsWith("^1^{commit}") : refused && ref === "refs/remotes/origin/main^{commit}";
+        const res = base.try(args, fails ? { ...o, cwd: join(fx.root, "gone") } : o);
+        if (args[0] === "push" && res.code !== 0) refused = true;
+        return res;
+      },
+    });
+    const tick = (verify, o = {}) => runTick(opts(fx, o), { git, board, state, verify, log: () => {}, sleep: () => {} });
+    tick(mockVerifier(fx));
+    fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+    let landed = null;
+    const v = mockVerifier(fx, {
+      onCall: ({ tip }) => {
+        // Main moves while the revert is checked, so its push is refused.
+        if (when === "moved" && !landed && spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status !== 0) landed = fx.land({ "other-lane.txt": "o\n" });
+      },
+    });
+    const s = tick(v, { revert: "main" });
+    assert.equal(s.status, "red", when);
+    assert.equal(s.revert.pushed, undefined, when);
+    assert.match(s.revert.reason, reason);
+    assert.equal(board.labels(LOCKS["main-push"]).lock, "free", `${when}: main-push is not left held`);
+    const [inc] = board.posts("ops/deploys", "incident");
+    assert.match(inc.replies.at(-1), /No revert: .*ENOENT/);
+    refused = false;
+    tick(mockVerifier(fx), { revert: "main" });
+    assert.equal(board.posts("ops/deploys", "incident").length, 1, `${when}: filed once`);
+  }
+});
+
 test("revert AI guard: a dry run says what a live run would hold (the runner's identity, or the revert commit)", (t) => {
   for (const [label, makeIt, want] of [
     ["runner", (fx) => makeGit(fx.runner, AI_COMMITTER), /^dry run: the runner's git identity is AI-attributed \(committer: Claude Opus 5\.5 <noreply@anthropic\.com>\): no revert made/],

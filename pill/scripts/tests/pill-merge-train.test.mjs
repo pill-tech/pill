@@ -65,6 +65,7 @@ import {
   STOPPED_OUTCOME,
   stoppedOutcome,
   runnerAiIdentity,
+  revParse,
   sharesHistory,
   INLINE_FILES_MAX,
   backoffMs,
@@ -2184,6 +2185,59 @@ test("sharesHistory: no shared commit is false, but on a shallow checkout or a g
   const shallow = join(fx.dev, "..", "shallow");
   sh(fx.dev, "clone", "--quiet", "--depth", "1", "--no-single-branch", pathToFileURL(fx.origin).href, shallow);
   assert.throws(() => sharesHistory(makeGit(shallow), main, apart), /shallow checkout/);
+});
+
+/** `git`, but each `rev-parse` of a ref `hit` picks does not start: code 1 with an error, as a real failed spawn. */
+function revParseUnstarted(git, hit) {
+  const wrapped = (args, o) => git(args, o);
+  return Object.assign(wrapped, git, {
+    try: (args, o = {}) => git.try(args, args[0] === "rev-parse" && hit(args.at(-1)) ? { ...o, cwd: join(git.repo, "gone") } : o),
+  });
+}
+
+test("revParse: no such commit is null, but a git that does not start throws", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.dev);
+  const main = git(["rev-parse", "HEAD"]).trim();
+  assert.equal(revParse(git, "HEAD"), main);
+  assert.equal(revParse(git, "no-such-ref"), null);
+  assert.equal(revParse(git, "1".repeat(40)), null);
+  const unstarted = revParseUnstarted(git, () => true);
+  const res = unstarted.try(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  assert.deepEqual([res.code, res.stderr, res.error?.code], [1, "", "ENOENT"]);
+  assert.throws(() => revParse(unstarted, "HEAD"), /git rev-parse HEAD failed: .*ENOENT/);
+});
+
+test("runBatch: a git rev-parse that does not start stops the batch, its root back to ready, never ejected as missing", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const before = fx.originMain();
+  const board = new MockBoard([post(101, "fix/a", a)]);
+  const d = deps(fx, board);
+  const git = revParseUnstarted(d.git, (ref) => ref === `${a}^{commit}`);
+  assert.throws(() => runBatch(opts(fx), { ...d, git }), /git rev-parse .* failed: .*ENOENT/);
+  assert.equal(board.labels(101).status, "ready");
+  assert.equal(fx.originMain(), before);
+  // The same root merges once git starts again.
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual([s.status, s.merged.map((m) => m.seq)], ["merged", [101]]);
+});
+
+test("preflightCandidates: a root whose git rev-parse does not start is logged and left to its batch; the rest are checked", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const b = fx.branch("fix/b", { "shared.txt": "one\nTWO-b\nthree\n" });
+  const base = fx.landOnMain({ "shared.txt": "one\nTWO-main\nthree\n" });
+  const posts = [post(101, "fix/a", a, { lane: "C" }), post(102, "fix/b", b, { lane: "C" })];
+  const board = new HoldBoard(posts);
+  const git = makeGit(fx.runner);
+  git(["fetch", "--quiet", "origin"]);
+  const lines = [];
+  const candidates = posts.map((p) => ({ seq: p.seq, labels: { ...p.labels } }));
+  const pf = preflightCandidates({ git: revParseUnstarted(git, (ref) => ref === `${a}^{commit}`), board, base, candidates, log: (l) => lines.push(l) });
+  assert.deepEqual(pf.ejected.map((e) => e.seq), [102]);
+  assert.equal(board.labels(101).status, "ready");
+  assert.ok(lines.some((l) => /^preflight #101: git rev-parse .* failed: .*ENOENT/.test(l)), lines.join("\n"));
 });
 
 test("a root stacked on one ejected for AI attribution waits for it, back to ready", (t) => {

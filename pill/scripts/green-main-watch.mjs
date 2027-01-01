@@ -1633,7 +1633,15 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
     }
     return found.length ? `${dry}${aiSummary(found)} on the revert ${short(commit)} (${found.map((f) => f.text).join("; ")}): not pushed; ${AI_GUARD_STEP}` : null;
   };
-  const made = makeRevert(git, culprit, head, { why });
+  // The incident is filed by now: a git that fails is said on it too, never thrown out of the tick (the next would file it again).
+  const revertOnto = (onto) => {
+    try {
+      return makeRevert(git, culprit, onto, { why });
+    } catch (err) {
+      return { ok: false, conflicts: [], reason: `the revert could not be made (${err.message}): not pushed` };
+    }
+  };
+  const made = revertOnto(head);
   if (!made.ok) return { reason: `${made.reason}${made.conflicts?.length ? ` (${made.conflicts.join(", ")})` : ""}` };
   const out = (fields) => ({ step, ...fields });
   const red = checked(made.commit);
@@ -1675,13 +1683,19 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
       return out({ commit: tip, pushed: "main", onto, attempts: attempt + 1 });
     }
     git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
-    const moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
-    // Let main-push go before anything slow: the other lanes push while the revert is checked again.
-    letGo(lock, null);
+    let moved;
+    try {
+      moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+    } catch (err) {
+      return out({ commit: tip, reason: `push onto ${opts.main} refused, and where it is now could not be read (${err.message}): not pushed` });
+    } finally {
+      // Let main-push go before anything slow: the other lanes push while the revert is checked again.
+      letGo(lock, null);
+    }
     if (!moved || moved === onto || !isAncestor(git, onto, moved)) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
     // The last attempt: a revert made and checked again now could never be pushed.
     if (attempt === ATTEMPTS - 1) break;
-    const again = makeRevert(git, culprit, moved, { why });
+    const again = revertOnto(moved);
     if (!again.ok) return out({ commit: tip, reason: `main moved to ${short(moved)} and ${again.reason}${again.conflicts?.length ? ` (${again.conflicts.join(", ")})` : ""}` });
     log(`main moved to ${short(moved)}; revert made again as ${short(again.commit)} and checked again`);
     summary.notes.push(`main moved to ${short(moved)} under the revert; made again as ${short(again.commit)}`);

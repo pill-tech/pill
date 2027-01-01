@@ -681,7 +681,13 @@ export function preflightCandidates({ git, board, base, candidates, resolved = n
     }
     let sha = resolved.get(cand.seq);
     if (!sha) {
-      const r = find(cand);
+      let r;
+      try {
+        r = find(cand);
+      } catch (err) {
+        log(`preflight #${cand.seq}: ${err.message}`);
+        continue;
+      }
       if (!r?.ok) continue;
       sha = r.sha;
       resolved.set(cand.seq, sha);
@@ -878,8 +884,11 @@ export function mergeTree(git, ours, theirs) {
   return { clean: res.code === 0, tree, conflicts };
 }
 
+/** The commit `ref` names, or null when there is none here. Throws when git never started: that says nothing about `ref`. */
 export function revParse(git, ref) {
   const res = git.try(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  // Code 1 too (see run), git's own answer for no such commit.
+  if (res.error) throw new Error(`git rev-parse ${ref} failed: ${(res.stderr || String(res.error)).trim()}`);
   return res.code === 0 ? res.stdout.trim() : null;
 }
 
