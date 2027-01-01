@@ -109,6 +109,8 @@
 //! 38. an `op_wait` the same (never asked for less than its least), and
 //! 39. a `job_start` through a real kill and start of the hub names the same
 //!     job, and makes no second one.
+//! 40. Why a question's thread could not start on it (14) is said no more,
+//!     nor its state, once a sealed wall is between it and the asker.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -910,6 +912,50 @@ async fn a_wait_on_several_says_nothing_of_a_told_job_that_ended_before_the_wall
     }
     let (said, refused) = t.call("op_wait", json!({ "id": own })).await;
     assert!(refused.is_none() && said.contains("canary"), "its own: {said} {refused:?}");
+    t.close().await;
+}
+
+/// 40. What kept the thread asked from a question is told only while the
+/// asker sees that thread: once its project is sealed, the question is as
+/// open and that turn as failed as before, and an `op_wait` says neither why
+/// nor in what state that thread is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_wait_says_nothing_of_why_a_thread_sealed_off_since_could_not_start() {
+    const WHY: &str = "the harness could not be started here";
+    let mut t = Told::open("ops-walled-question").await;
+    let worker = t.worker.clone();
+    let asked = t.of_asker.cmd("thread.ask_peer", json!({ "thread": worker, "text": "Which port does it use?" })).unwrap_or_else(|why| panic!("{why}"));
+    let question = asked["output"]["question"].as_str().unwrap_or_else(|| panic!("no question: {asked}")).to_owned();
+    let turn = t
+        .node
+        .until("the worker's turn", |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.thread == worker => Some(turn.id.clone()),
+            _ => None,
+        })
+        .await;
+    t.node.send(&NodeFrame::Applied(Applied { id: turn, ok: false, error: Some(WHY.into()), stopped: false, rotated: false })).await;
+    let not_started = |member: &mut Client| {
+        wait("the worker's turn failed, the question still in its queue", QUICK, || {
+            let (row, _) = member.thread(worker.as_str());
+            (row["last_turn"]["how"] == "failed" && row["queued"][0]["id"] == json!(question) && row["peer_questions"][0]["id"] == json!(question)).then_some(())
+        })
+    };
+    not_started(&mut t.member);
+    let arguments = json!({ "id": format!("pa_{question}"), "wait_ms": 5_000 });
+
+    let (said, refused) = t.call("op_wait", arguments.clone()).await;
+    assert_eq!(refused, None);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((said["status"].as_str(), said["peer_state"].as_str()), (Some("still_running"), Some("warm")), "the premise: no wall yet: {said}");
+    assert!(said["why"].as_str().is_some_and(|why| why.contains(WHY)), "{said}");
+
+    t.seal();
+    not_started(&mut t.member);
+    let (said, refused) = t.call("op_wait", arguments).await;
+    assert_eq!(refused, None);
+    assert!(!said.contains(WHY), "{said}");
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((said["status"].as_str(), said.get("why"), said.get("peer_state")), (Some("still_running"), None, None), "{said}");
     t.close().await;
 }
 

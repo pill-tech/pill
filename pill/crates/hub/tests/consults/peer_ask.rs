@@ -42,6 +42,11 @@
 //!     again with `blocking: true` it waits on the same question; a wait
 //!     just under the bound never hangs for the record's margin. A question
 //!     said blocking is never held to that bound.
+//! 14. A blocking question whose thread could not start on it says why as
+//!     its call ends with no answer, held its most (`waiting`) or its own
+//!     time out (`waited`); once that thread takes the question, no longer.
+//! 15. Nothing of it, nor that thread's state, where a sealed wall went up
+//!     between the two while the call was held.
 //!
 //! Run with `cargo test -p pill-hub --test consults peer_ask::`.
 
@@ -52,7 +57,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::transcript::MessageFrom;
-use pill_proto::wire::{CancelToolCall, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, Steer, ToolCallFrame, ToolResult, TurnOutcome};
+use pill_proto::wire::{Applied, CancelToolCall, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, Steer, ToolCallFrame, ToolResult, TurnOutcome};
 use pill_proto::{Millis, ThreadId};
 use serde_json::{json, Value};
 
@@ -245,6 +250,21 @@ impl Peers {
         let call = self.call(&peer, "thread_answer_peer", json!({ "question": question, "text": text })).await;
         let answer = self.answer_of(&call, QUICK).await;
         assert_eq!(answer["output"]["kind"], "done", "{answer}");
+    }
+
+    /// The turn the hub hands the peer is refused by its node, for `why`:
+    /// it fails, what it was for still in the peer's queue.
+    async fn refused(&mut self, why: &str) {
+        let peer = self.peer.clone();
+        let turn = self.node.turn_of(&peer).await;
+        self.node.stand.send(&NodeFrame::Applied(Applied { id: turn.id, ok: false, error: Some(why.into()), stopped: false, rotated: false })).await;
+        wait("the peer's turn, failed", QUICK, || (self.client.thread(peer.as_str()).0["last_turn"]["how"] == "failed").then_some(()));
+    }
+
+    /// Whether `question` is still in the peer's queue.
+    fn queued(&mut self, question: &str) -> bool {
+        let (row, _) = self.client.thread(self.peer.as_str());
+        row["queued"].as_array().is_some_and(|queued| queued.iter().any(|m| m["id"] == json!(question)))
     }
 
     /// The question open on the peer's row, by its text.
@@ -1060,4 +1080,79 @@ async fn a_wait_without_blocking_is_held_no_longer_than_a_read() {
     assert!(held >= Duration::from_millis(1_400), "its whole wait: {held:?}");
     assert_eq!(answer["status"], "waited", "{answer}");
     assert_eq!(answer["why"], "no answer yet", "{answer}");
+}
+
+/// 14. The thread asked is at rest, and the turn its question wakes it for
+/// cannot start (itm_01MAM653CC4KRFP89SA7WR2JBN): the blocking call says why
+/// beside how its wait ended, held its most (3 s here) or its own time out,
+/// and that `op_cancel` withdraws the question. Once a turn of that thread
+/// takes the question, nothing of it is said, and the answer comes as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocking_question_its_thread_could_not_start_on_says_why_as_its_call_ends() {
+    const WHY: &str = "the harness could not be started here";
+    const TEXT: &str = "Which port does it use?";
+    let mut p = Peers::open_with("peer-ask-not-started", &[("PILL_HUB_PEER_CALL_MOST_MS", "3000")]).await;
+    let (asker, peer) = (p.asker.clone(), p.peer.clone());
+    p.run(&asker, "Plan the release").await;
+    let says_why = |answer: &Value| {
+        assert_eq!(answer["peer_state"], "warm", "{answer}");
+        assert!(answer["peer_why"].as_str().is_some_and(|why| why.contains("failed before it took the question") && why.contains(WHY)), "{answer}");
+        assert!(answer["note"].as_str().is_some_and(|note| note.contains("op_cancel")), "{answer}");
+    };
+
+    // Held its most, the turn still waiting.
+    let (call, _) = p.ask(json!({ "text": TEXT, "blocking": true })).await;
+    p.refused(WHY).await;
+    let question = p.open_question(TEXT);
+    let answer = p.answer_of(&call, Duration::from_secs(15)).await;
+    assert_eq!((&answer["status"], &answer["op"]), (&json!("waiting"), &json!(format!("pa_{question}"))), "{answer}");
+    assert!(answer["why"].as_str().is_some_and(|why| why.contains("same again") && !why.contains(WHY)), "how to go on is said as ever: {answer}");
+    says_why(&answer);
+
+    // Asked the same again, its own wait over first.
+    let (call, _) = p.ask(json!({ "text": TEXT, "blocking": true, "wait": 1_500 })).await;
+    let answer = p.answer_of(&call, Duration::from_secs(15)).await;
+    assert_eq!((&answer["status"], &answer["why"], &answer["question"]), (&json!("waited"), &json!("no answer yet"), &json!(question)), "{answer}");
+    says_why(&answer);
+
+    // Its thread runs again and takes the question: nothing is wrong now.
+    p.run(&peer, "Try again").await;
+    wait("the question, taken", QUICK, || (!p.queued(&question)).then_some(()));
+    let (call, _) = p.ask(json!({ "text": TEXT, "blocking": true })).await;
+    let answer = p.answer_of(&call, Duration::from_secs(15)).await;
+    assert_eq!((&answer["status"], &answer["peer_state"]), (&json!("waiting"), &json!("running")), "{answer}");
+    assert_eq!((answer.get("peer_why"), answer.get("note")), (None, None), "{answer}");
+    p.answer(&question, "8443").await;
+    assert!(p.node.steer_of(&asker, "8443").await.message.text.contains(&question));
+}
+
+/// 15. A wall goes up between the two threads while the call is held (the
+/// peer's project is sealed): the question is as open and its turn as failed
+/// as before, and the call says neither why nor the peer's state, held its
+/// most or its own time out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocking_question_says_nothing_of_a_thread_sealed_off_while_it_waits() {
+    const WHY: &str = "the harness could not be started here";
+    for (name, wait_ms, status) in [("peer-ask-sealed-most", None, "waiting"), ("peer-ask-sealed-wait", Some(3_500), "waited")] {
+        let mut p = Peers::open_with(name, &[("PILL_HUB_PEER_CALL_MOST_MS", "4000")]).await;
+        let web = p.client.created("project.create", json!({ "name": "Web" }));
+        let clients = p.client.created("project.create", json!({ "name": "Client A" }));
+        p.asker = thread_id(&p.client.created("thread.create", json!({ "project": web, "title": "Asker in Web", "harness": "a-harness" })));
+        p.peer = thread_id(&p.client.created("thread.create", json!({ "project": clients, "title": "Peer of Client A", "harness": "a-harness" })));
+        let asker = p.asker.clone();
+        p.run(&asker, "Plan the release").await;
+
+        let (call, _) = p.ask(json!({ "text": "Which port does it use?", "blocking": true, "wait": wait_ms })).await;
+        p.refused(WHY).await;
+        let question = p.open_question("Which port does it use?");
+        let sealed = p.client.created("compartment.create", json!({ "name": "Clients", "sealed": true }));
+        p.client.done("project.set_compartment", json!({ "project": clients, "compartment": sealed }));
+
+        let answer = p.answer_of(&call, Duration::from_secs(15)).await;
+        assert_eq!((answer["status"].as_str(), answer["question"].as_str()), (Some(status), Some(question.as_str())), "{answer}");
+        assert!(answer["peer_state"].is_null() && !answer.to_string().contains(WHY), "{answer}");
+        assert_eq!((answer.get("peer_why"), answer.get("note")), (None, None), "{answer}");
+        assert!(p.queued(&question), "the premise: still waiting, its turn failed");
+        assert_eq!(p.client.thread(p.peer.as_str()).0["last_turn"]["how"], "failed");
+    }
 }

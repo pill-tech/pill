@@ -9932,7 +9932,8 @@ impl Tools {
                     };
                     let over = self.wait_for_peer(&frame.thread, watch, &question, frame.at, most, cap_margin).await;
                     self.peer_entries.wait_over(&question, &over);
-                    (peer_wait_answer(command_answer(&applied), &question, over).to_string(), None, ArgsWrong::None)
+                    let trouble = if no_answer_yet(&over) { self.ops.peer_trouble(&frame.thread, &question).await } else { None };
+                    (peer_wait_answer(command_answer(&applied), &question, over, trouble).to_string(), None, ArgsWrong::None)
                 }
                 (_, output) => {
                     // The asked thread's own entry says it answered, whether
@@ -10245,7 +10246,7 @@ impl Tools {
                         Some(row) if row.state == pill_proto::ThreadState::Running && row.turn.as_ref().is_some_and(|now| now.to_string() == turn) => {
                             match row.waiting_on.filter(|wait| wait.question == question) {
                                 Some(wait) => {
-                                    let peer = self.thread_row(&wait.thread).await.map(|peer| peer.state.as_str().to_owned());
+                                    let peer = self.ops.peer_state(thread, &wait.thread).await.map(str::to_owned);
                                     let left_ms = wait.ends().map(|until| until.saturating_sub(self.way.clock.now()).max(0));
                                     WaitOver::StillWaits { until: wait.ends(), left_ms, peer }
                                 }
@@ -10289,15 +10290,27 @@ fn peer_call_slice(now: pill_proto::Millis, call_at: pill_proto::Millis, most: p
     most - elapsed
 }
 
+/// Whether a blocking peer question's wait ended with the question still
+/// open and its asker's turn going on with no answer: what may keep the
+/// thread asked from it is worth saying
+/// ([`crate::ops::HubOps::peer_trouble`]).
+fn no_answer_yet(over: &crate::peer_waits::WaitOver) -> bool {
+    use crate::peer_waits::{PeerOutcome, WaitOver};
+    matches!(over, WaitOver::StillWaits { .. } | WaitOver::TimedOut | WaitOver::Settled(PeerOutcome::Waited { .. }))
+}
+
 /// A blocking `thread_ask_peer` call's answer: what the record said of the
 /// question (`output`, `revision`), and how the wait ended: `answered`
 /// with the peer's `answer` and who gave it (`by`), `unanswered` with
 /// `why`, `waited` with `why` (no answer yet, or the asking turn ended), or
 /// `waiting` once the call held its most while the turn still waits, with
 /// the wait's `until` and `left_ms` (`null`: no end of its own) and the
-/// asked thread's `peer_state`; a later answer to a question still open
-/// still reaches the asker.
-fn peer_wait_answer(mut answer: Value, question: &str, over: crate::peer_waits::WaitOver) -> Value {
+/// asked thread's `peer_state` (`null`: not read, or not the asker's to
+/// see); a later answer to a question still open still reaches the asker.
+/// Where the asked thread could not start on it (`trouble`), its
+/// `peer_state`, the reason (`peer_why`: `why` is how the wait ended) and a
+/// `note` of what to do are said too.
+fn peer_wait_answer(mut answer: Value, question: &str, over: crate::peer_waits::WaitOver, trouble: Option<crate::ops::PeerTrouble>) -> Value {
     use crate::peer_waits::{PeerOutcome, WaitOver};
     answer["question"] = json!(question);
     answer["op"] = json!(crate::ops::peer_handle(question));
@@ -10321,6 +10334,11 @@ fn peer_wait_answer(mut answer: Value, question: &str, over: crate::peer_waits::
     answer["status"] = json!(status);
     if let (Some(answer), Value::Object(more)) = (answer.as_object_mut(), more) {
         answer.extend(more);
+    }
+    if let Some(trouble) = trouble {
+        answer["peer_state"] = json!(trouble.state);
+        answer["peer_why"] = json!(trouble.why);
+        answer["note"] = json!(crate::ops::PEER_NOT_STARTED_ASKING);
     }
     answer
 }
@@ -12384,16 +12402,43 @@ pub(crate) mod tests {
     fn a_peer_call_still_waiting_says_whats_left_and_how_to_go_on_or_stop() {
         let base = || json!({ "output": { "peer_asked": { "question": "q1" } }, "revision": 7 });
         let over = crate::peer_waits::WaitOver::StillWaits { until: Some(1_000_000), left_ms: Some(400_000), peer: Some("running".into()) };
-        let answer = peer_wait_answer(base(), "q1", over);
+        let answer = peer_wait_answer(base(), "q1", over, None);
         assert_eq!((&answer["status"], &answer["question"], &answer["until"], &answer["left_ms"], &answer["peer_state"]), (&json!("waiting"), &json!("q1"), &json!(1_000_000), &json!(400_000), &json!("running")));
         assert_eq!(answer["revision"], json!(7), "what the record said is kept");
         let why = answer["why"].as_str().unwrap();
         for said in ["`blocking: true`", "`blocking: false`", "`left_ms`", "`wait`"] {
             assert!(why.contains(said), "{why}");
         }
-        let answer = peer_wait_answer(base(), "q1", crate::peer_waits::WaitOver::StillWaits { until: None, left_ms: None, peer: None });
+        let answer = peer_wait_answer(base(), "q1", crate::peer_waits::WaitOver::StillWaits { until: None, left_ms: None, peer: None }, None);
         assert_eq!((&answer["until"], &answer["left_ms"], &answer["peer_state"]), (&Value::Null, &Value::Null, &Value::Null));
         assert!(answer.as_object().unwrap().contains_key("left_ms"), "said, as null");
+    }
+
+    /// itm_01MAM653CC4KRFP89SA7WR2JBN: a blocking question that ends with no
+    /// answer, its thread not able to start on it, says why beside how the
+    /// wait ended, never in its place, and that `op_cancel` withdraws it;
+    /// with nothing wrong, none of it. An answer, or a wait its turn or node
+    /// ended, asks nothing of it.
+    #[test]
+    fn a_peer_call_with_no_answer_says_what_kept_the_thread_asked_from_it() {
+        use crate::peer_waits::{PeerOutcome, WaitOver};
+        let base = || json!({ "output": { "peer_asked": { "question": "q1" } }, "revision": 7 });
+        let trouble = || Some(crate::ops::PeerTrouble { state: "warm", why: "the asked thread's last turn failed before it took the question: no room".into() });
+        let waits = WaitOver::StillWaits { until: None, left_ms: None, peer: Some("running".into()) };
+        for over in [waits, WaitOver::TimedOut, WaitOver::Settled(PeerOutcome::Waited { why: "no answer yet".into() })] {
+            assert!(no_answer_yet(&over), "{over:?}");
+            let plain = peer_wait_answer(base(), "q1", over.clone(), None);
+            assert_eq!((plain.get("peer_why"), plain.get("note")), (None, None), "{plain}");
+            let said = peer_wait_answer(base(), "q1", over, trouble());
+            assert_eq!((&said["status"], &said["why"], &said["op"]), (&plain["status"], &plain["why"], &json!("pa_q1")), "how the wait ended is said all the same: {said}");
+            assert_eq!(said["peer_state"], "warm", "as read with the reason: {said}");
+            assert_eq!(said["peer_why"], "the asked thread's last turn failed before it took the question: no room", "{said}");
+            assert!(said["note"].as_str().is_some_and(|note| note.contains("`peer_why`") && note.contains("op_cancel")), "{said}");
+        }
+        let (by, text) = (String::from("thr_x"), String::from("8443"));
+        for over in [WaitOver::Settled(PeerOutcome::Answered { by: by.clone(), text: text.clone() }), WaitOver::Settled(PeerOutcome::Unanswered { by, text }), WaitOver::TurnEnded, WaitOver::GivenUp] {
+            assert!(!no_answer_yet(&over), "{over:?}");
+        }
     }
 
     /// A busy hub says so in JSON, with a retry time from 250 ms at its

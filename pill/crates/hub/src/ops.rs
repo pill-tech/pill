@@ -370,6 +370,10 @@ const PEER_WAITS_ITS_TURN: &str = "It has come back, but cannot be read in this 
 /// ended without taking it ([`PeerTrouble`]): nothing promises that thread
 /// runs again.
 const PEER_NOT_STARTED: &str = "Not answered yet, and the thread asked has not started on it: see `why`. The question stays open and an answer will auto-deliver if it does; call op_wait to wait longer, or op_cancel to withdraw the question and go on another way.";
+/// What a blocking `thread_ask_peer` call that ends with no answer says of
+/// the same ([`PeerTrouble`]): its `why` is how the wait ended, so what kept
+/// the thread asked from the question is in `peer_why`.
+pub(crate) const PEER_NOT_STARTED_ASKING: &str = "The thread asked has not started on it: see `peer_why`. The question stays open and an answer still arrives if it does; call op_cancel with `op` to withdraw the question and go on another way.";
 /// The most characters of a turn's reason said to the asker.
 const PEER_WHY_MOST: usize = 400;
 /// Why a question no longer open, with nothing kept of how it came back
@@ -453,12 +457,17 @@ struct SaidPeer {
 /// Why a question still open has not been started on: the asked thread's
 /// last turn was interrupted or failed since it was asked (its sandbox not
 /// reached, its node refusing the turn), the question still waiting in its
-/// queue.
+/// queue. That turn, and one it runs now, need not be the question's own:
+/// where the question waits behind other messages, either may be for one of
+/// them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PeerTrouble {
-    /// The asked thread's state now: `running` while it is tried again.
-    state: &'static str,
-    why: String,
+pub(crate) struct PeerTrouble {
+    /// The asked thread's state now. `running`: it runs a turn that has not
+    /// taken the question, either a new try at it or one for a message it
+    /// waits behind.
+    pub(crate) state: &'static str,
+    /// How its last turn ended, whichever message that was for, and why.
+    pub(crate) why: String,
 }
 
 impl PeerTrouble {
@@ -479,6 +488,12 @@ impl PeerTrouble {
         }
         Some(PeerTrouble { state: peer.state.as_str(), why })
     }
+}
+
+/// Whether `asker` sees the thread it asked, `asked`, now: one that cannot
+/// be weighed it does not.
+fn sees_asked(store: &pill_record::SqliteStore, asker: &ThreadId, asked: &ThreadId) -> bool {
+    store.sees_thread_ids(&Actor::Thread { thread: asker.clone() }, std::slice::from_ref(asked)).is_ok_and(|seen| seen.contains(asked))
 }
 
 /// One operation waited on.
@@ -1134,7 +1149,7 @@ impl HubOps {
         let job = match handle {
             Handle::Job(job) => job,
             Handle::Peer(peer) if now && !peer.watch.settled() => {
-                peer.trouble = self.peer_trouble(thread, peer).await;
+                peer.trouble = self.peer_trouble(thread, &peer.question).await;
                 return Ok(());
             }
             _ => return Ok(()),
@@ -1377,19 +1392,43 @@ impl HubOps {
         }
     }
 
-    /// What keeps the thread asked from `peer`'s question now
-    /// ([`PeerTrouble`]). None where the record could not be read, or
-    /// `thread` no longer sees the thread it asked (sealed off since): a
-    /// turn's reason is told only to one that may read it, and as a read of
-    /// that thread's row tells it ([`crate::reads::last_turn_told`]).
-    async fn peer_trouble(&self, thread: &ThreadId, peer: &PeerOp) -> Option<PeerTrouble> {
-        let (way, asked) = (self.way.as_ref()?, peer.peer.clone()?);
-        let (asker, actor, question) = (thread.clone(), Actor::Thread { thread: thread.clone() }, peer.question.clone());
-        way.record
+    /// What keeps the thread asked from `question`, which `thread` asked and
+    /// is still open, now ([`PeerTrouble`]): for `op_wait`, and for a
+    /// blocking `thread_ask_peer` that ends with no answer. None where the
+    /// record could not be read, or `thread` no longer sees the thread it
+    /// asked (sealed off since): a turn's reason is told only to one that may
+    /// read it, and as a read of that thread's row tells it
+    /// ([`crate::reads::last_turn_told`]).
+    pub(crate) async fn peer_trouble(&self, thread: &ThreadId, question: &str) -> Option<PeerTrouble> {
+        let (asker, question) = (thread.clone(), question.to_owned());
+        self.way
+            .as_ref()?
+            .record
             .read(move |store| {
-                let Some(trouble) = store.find::<Thread>(asked.as_str())?.and_then(|row| PeerTrouble::of(&row, &question, |peer| crate::reads::last_turn_told(store, &asker, peer))) else { return Ok(None) };
-                let sees = store.sees_thread_ids(&actor, std::slice::from_ref(&asked)).is_ok_and(|seen| seen.contains(&asked));
-                Ok(sees.then_some(trouble))
+                let Some((asked, _)) = store.open_peer_question(&question, &asker)? else { return Ok(None) };
+                if !sees_asked(store, &asker, &asked) {
+                    return Ok(None);
+                }
+                Ok(store.find::<Thread>(asked.as_str())?.and_then(|row| PeerTrouble::of(&row, &question, |peer| crate::reads::last_turn_told(store, &asker, peer))))
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The state of `asked`, which `thread` asked a question, now. None
+    /// where it could not be read, or `thread` no longer sees it, as for
+    /// [`HubOps::peer_trouble`].
+    pub(crate) async fn peer_state(&self, thread: &ThreadId, asked: &ThreadId) -> Option<&'static str> {
+        let (asker, asked) = (thread.clone(), asked.clone());
+        self.way
+            .as_ref()?
+            .record
+            .read_fast(move |store| {
+                if !sees_asked(store, &asker, &asked) {
+                    return Ok(None);
+                }
+                Ok(store.find::<Thread>(asked.as_str())?.map(|row| row.state.as_str()))
             })
             .await
             .ok()
@@ -2560,8 +2599,13 @@ mod tests {
         assert_eq!(again.state, "running");
         let failed = PeerTrouble::of(&peer("warm", true, over("failed", 1_000, None)), "q1", whole).expect("failed");
         assert_eq!(failed.why, "the asked thread's last turn failed before it took the question");
-        let long = PeerTrouble::of(&peer("warm", true, over("failed", 2_000, Some(&"x ".repeat(5_000)))), "q1", whole).unwrap();
-        assert!(long.why.chars().count() <= PEER_WHY_MOST + 100, "cut short: {}", long.why.len());
+        // Cut by characters, never bytes: one over the bound is cut to it,
+        // its ellipsis counted; one at it is whole.
+        let why = |reason: String| PeerTrouble::of(&peer("warm", true, over("failed", 2_000, Some(&reason))), "q1", whole).unwrap().why;
+        let said = |reason: String| format!("the asked thread's last turn failed before it took the question: {reason}");
+        assert_eq!(PEER_WHY_MOST, 400);
+        assert_eq!(why("é".repeat(400)), said("é".repeat(400)), "whole at the bound");
+        assert_eq!(why("é".repeat(401)), said(format!("{}\u{2026}", "é".repeat(399))), "400 characters, the ellipsis one of them");
 
         for (what, row, question) in [
             ("its node took it", peer("running", false, over("interrupted", 2_000, Some(UNREACHED))), "q1"),
