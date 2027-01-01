@@ -18,6 +18,9 @@ pub struct MemoryVault {
     pub items: BTreeMap<String, ExternalItem>,
     pub next_id: u64,
     pub pulls: u32,
+    /// How many of `pulls` were each source's, by its id: what a test counts
+    /// where others pull from the same manager beside it.
+    pub pulls_by: BTreeMap<String, u32>,
     pub pushes: u32,
     /// Refuse every call with this, as a locked manager would.
     pub fail_with: Option<SyncError>,
@@ -220,6 +223,7 @@ impl VaultSyncAdapter for MemoryAdapter {
             return Err(err.clone());
         }
         vault.pulls += 1;
+        *vault.pulls_by.entry(req.source_id.clone()).or_default() += 1;
         let items = vault.items.values().filter(|item| scope_takes(&req.scope, item)).cloned().collect();
         Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: file_reads_alone(&req.settings).then_some(false), vaults_listed: None, vaults_open: None })
     }

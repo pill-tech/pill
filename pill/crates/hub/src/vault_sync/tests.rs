@@ -203,8 +203,8 @@ impl vs::VaultSyncAdapter for StandIn {
 }
 
 /// Held by each test on a hub that drives the Proton Pass or the Dashlane
-/// stand-in: one locks its manager for every other, and one counts its pulls
-/// and probes.
+/// stand-in, or has the Keeper one refuse every call: one locks its manager
+/// for every other, and one counts its pulls and probes.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The bound on the hub's adapter calls is every test's here: read by each
@@ -964,6 +964,7 @@ async fn a_move_landing_as_a_misplaced_source_is_halted_stands() {
 /// VS-1R R2-4: a manual source that fails is never retried unattended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failing_manual_source_is_never_retried_on_its_own() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let keeper = adapters().keeper.clone();
     let h = Hub::start("manual-no-retry").await;
     let added = h.owner("vault.source_add", json!({ "provider": "keeper", "label": "Keeper", "locality": "hub", "schedule": { "every": "manual" }, "credential": "ksm-0123456789" })).await.unwrap();
@@ -975,6 +976,7 @@ async fn a_failing_manual_source_is_never_retried_on_its_own() {
     assert!(!pull_due(&status, h.hub.way.clock.now() + 365 * 24 * 60 * 60 * 1000), "never due on its own");
     h.hub.way.vault_sync_tick().await;
     assert_eq!(h.workspace().await.vault_sources[0].status, status, "the tick leaves it alone");
+    keeper.vault.lock().unwrap().fail_with = None;
 }
 
 /// VS-1R R2-2: a write-back that times out is counted and backed off, its
@@ -7442,12 +7444,18 @@ async fn a_source_changed_to_live_fetch_keeps_no_value_from_then_on() {
         let items = kept_live(keys, &id, None);
         assert_eq!((items.len(), items.iter().filter(|(_, live)| *live).count()), (4, 0), "{provider}: the premise");
         let told = || items.iter().map(|(name, _)| keys.secret_typed(name).unwrap()).map(|typed| (typed.kind, typed.label, typed.meta)).collect::<Vec<_>>();
-        let (before, pulls) = (told(), manager.vault.lock().unwrap().pulls);
+        // Its own pulls alone: other tests pull from the same stand-in beside
+        // this one. Read before they are compared: a failure that held the
+        // stand-in would fail every other test on it.
+        let pulls = || manager.vault.lock().unwrap().pulls_by.get(&id).copied();
+        let (before, pulled) = (told(), pulls());
 
         h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
         assert!(kept_live(keys, &id, None).iter().all(|(_, live)| *live), "{provider}: gone with the change");
         assert_eq!(told(), before, "{provider}");
-        assert_eq!(manager.vault.lock().unwrap().pulls, pulls, "{provider}: with no pull");
+        let since = pulls();
+        assert!(pulled.is_some(), "{provider}: the premise");
+        assert_eq!(since, pulled, "{provider}: with no pull");
 
         for _ in 0..2 {
             let ran = sync(&h, &id, "pull").await;
