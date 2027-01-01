@@ -537,6 +537,11 @@ async fn an_approved_draft_that_cannot_be_read_is_tried_again_never_asked_again(
 async fn an_attachment_that_cannot_be_checked_is_tried_again_never_asked_again() {
     let h = start_hub("ni-w5-attachment-unread").await;
     let assistant = h.assistant().await;
+    // A thread with no parent straddles no wall, so nothing is read to say so:
+    // one that helps another is checked.
+    let helps = created(h.send(h.member(), "role.create", json!({ "scope": { "kind": "project", "project": h.project }, "name": "Helps", "harness": "a-harness" })).await.expect("made"));
+    let helper = json!({ "project": h.project, "title": "Helps", "role": helps, "harness": "a-harness", "target": h.target, "parent": { "thread": h.thread, "as": "helper" } });
+    let helper = ThreadId::parse(&created(h.send(Actor::Thread { thread: h.thread.clone() }, "thread.create", helper).await.expect("started"))).unwrap();
     let uploads = Stores::under(&h.hub.config.data).uploads;
     let (deliverable, _) = h.deliverable(b"%PDF-1.7 terms").await;
     let carried = h.kept(b"%PDF-1.7 quote", "quote.pdf");
@@ -550,7 +555,7 @@ async fn an_attachment_that_cannot_be_checked_is_tried_again_never_asked_again()
     let cases = [
         ("the Deliverable", &h.thread, &deliverable_part, ("r_deliverable", "$.name", deliverable.as_str())),
         ("who sends", &h.thread, &carried_part, ("r_workspace", "$.name", WORKSPACE_KEY)),
-        ("whether the thread straddles a wall", &h.thread, &carried_part, project),
+        ("whether the thread straddles a wall", &helper, &carried_part, project),
         ("the project it was carried into", &assistant, &carried_part, project),
         ("the thread it was made in", &assistant, &made_part, ("r_thread", "$.title", h.other.as_str())),
     ];
