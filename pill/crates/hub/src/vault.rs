@@ -1933,7 +1933,12 @@ impl WayIn {
                 Command::AskRaise(raise) => {
                     self.check_spend_cards(&envelope.actor, &raise.parts).await?;
                     self.check_vault_unlock_parts(&envelope.actor, &mut raise.parts).await?;
-                    crate::integrations::vault_lease::check_targets(self, &raise.parts)
+                    // Left out, the calling thread, as the record reads it.
+                    let thread = raise.thread.as_ref().or(match &envelope.actor {
+                        Actor::Thread { thread } => Some(thread),
+                        _ => None,
+                    });
+                    crate::integrations::vault_lease::check_targets(self, thread, &raise.parts).await
                 }
                 Command::AskUpdate(update) => {
                     for parts in [&mut update.add_parts, &mut update.replace_parts] {

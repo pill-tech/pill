@@ -5671,6 +5671,111 @@ async fn a_read_only_run_only_its_sign_in_holds_takes_no_secret_lease() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// `#88066` N3, `#88087` Minor 1: a read-only run refused a secret lease
+/// costs the member's yes nothing. The one real lease here, its item read
+/// from OpenBao on the studio, is refused to a read-only profile, and to an
+/// integration that offers read-only alone, under a `standard` grant from
+/// before it did and with no profile of its own to hold it down; then the
+/// same lease is given to a run that may write, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_refused_to_a_read_only_run_is_still_the_next_runs_to_use() {
+    // OpenBao's sign-in is kept in a home of its own: a vault's machine
+    // gives one.
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE];
+    let mut w = World::open_with("integrations-proxy-lease-unspent", &features, Runs::Laptop, |hub, plugins, _studio| {
+        levelled(plugins, "narrowed", &["read_only"], None);
+        levelled(plugins, "unlisted", &["read_only", "standard"], None);
+        // OpenBao, whose vault the studio keeps.
+        every_bundled(plugins);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "narrowed", "default_node": studio }));
+    w.grant("narrowed", "read_only");
+    // No command gives a level past those offered, and a start holds one
+    // given before to them: put in the record as it was until then, its
+    // connection from before the record kept the levels offered.
+    let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(db.execute("UPDATE r_integration_access SET body = json_set(body, '$.max_capability_tier', 'standard') WHERE integration_id = 'narrowed' AND gone = 0", []).unwrap(), 1);
+    assert_eq!(db.execute("UPDATE r_integration_connection SET body = json_remove(body, '$.capability_tiers') WHERE integration_id = 'narrowed' AND gone = 0", []).unwrap(), 1);
+    drop(db);
+    let policies = w.client.get("rows", json!({ "kind": "integration_access" }));
+    let legacy = policies.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == "narrowed").cloned().unwrap();
+    assert_eq!(legacy["row"]["max_capability_tier"], "standard", "the premise, a grant past the one level offered: {legacy}");
+    let connections = w.client.get("rows", json!({ "kind": "integration_connection" }));
+    let legacy = connections.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == "narrowed").cloned().unwrap();
+    assert!(legacy["row"]["capability_tiers"].is_null(), "the premise, a connection that does not hold the grant down itself: {legacy}");
+    w.client.done("integration.connect", json!({ "integration_id": "openbao", "default_node": studio }));
+    w.client.done("integration.connect", json!({ "integration_id": "unlisted", "default_node": studio }));
+    for (name, slug, own) in [("Viewer", "viewer", "read_only"), ("Work", "work", "standard")] {
+        let made = w.client.created("integration.profile_add", json!({ "integration_id": "unlisted", "name": name, "slug": slug, "account_label": "octo", "capability_tier": own }));
+        w.hub.signed_in(&made);
+    }
+    w.grant("unlisted", "standard");
+
+    // Lent: the vault opened and its one item read on the studio, which
+    // answers while the member's own screen waits.
+    let asked = json!({
+        "title": "Lend the key?",
+        "context": "Rotating the key needs it for a minute; approving lends it to this thread alone, for one run.",
+        "blocking": false,
+        "parts": [{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/app#api_key", "target_host": "api.github.com", "ttl_secs": 600, "why": "Rotate the key", "env": "OTHER_TOKEN" }],
+    });
+    let call = w.call("ask_raise", asked).await;
+    let raised = w.result(&call).await;
+    assert!(raised.error.is_none(), "{raised:?}");
+    let ask = raised.content.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| w.starts_with("ask_") && w.len() == 30).expect("the ask's id in its answer").to_owned();
+    let unlock = {
+        let (mut client, args) = (w.hub.client(), json!({ "ask": ask, "part": "p1", "credential": "s.bao-token-value" }));
+        tokio::task::spawn_blocking(move || client.cmd("integration.secret_lease_unlock", args))
+    };
+    let order = w.studio_answers(IntegrationResult::VaultUnlocked { expires_in_secs: 60 }).await;
+    assert!(matches!(order.op, IntegrationOp::VaultUnlock { .. }), "{:?}", order.op);
+    unlock.await.unwrap().expect("unlocked");
+    w.client.done("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" } }));
+    let order = w.studio_answers(IntegrationResult::VaultItem { value: pill_proto::integrations_exec::SecretString::new("bao-leased-value-0123") }).await;
+    assert!(matches!(order.op, IntegrationOp::VaultFetchItem { .. }), "{:?}", order.op);
+    let part = |w: &mut World| w.client.get("row", json!({ "kind": "ask", "id": ask }))["row"]["parts"][0]["spec"].clone();
+    let lent = part(&mut w);
+    assert!(lent["lease_id"].is_string() && lent["lease_status"] == "active", "lent: {lent}");
+    let lease = json!({ "ask": ask, "lease_id": lent["lease_id"] });
+
+    let write = ["pr", "merge", "7"];
+    // Each would be sent its write with no lease: its own sign-in, or its
+    // program, is all that holds it.
+    for (integration, profile) in [("unlisted", Some("viewer")), ("narrowed", None)] {
+        let mut args = json!({ "integration": integration, "args": write });
+        if let Some(profile) = profile {
+            args["profile"] = json!(profile);
+        }
+        let call = w.call(EXEC_TOOL, args.clone()).await;
+        let order = w.studio_runs_for(&call, "").await;
+        assert!(matches!(&order.op, IntegrationOp::Exec { ephemeral_secrets, .. } if ephemeral_secrets.is_empty()), "{integration}: {:?}", order.op);
+        assert_eq!(w.result(&call).await.error, None, "{integration}");
+        args["secret_lease"] = lease.clone();
+        let why = w.refused(EXEC_TOOL, args).await;
+        assert!(why.contains("a secret lease is never given to a read-only run of it") && why.contains("`job_start`"), "{integration}: {why}");
+        assert_eq!(why.contains("run it above read-only"), integration == "unlisted", "only where there is such a level: {why}");
+        assert_eq!(part(&mut w)["lease_status"], "active", "{integration}: nothing spent");
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "refused before the studio is asked");
+
+    // The very same lease, its value still sealed: given to a run that may
+    // write, and to no second one.
+    let args = json!({ "integration": "unlisted", "profile": "work", "args": write, "secret_lease": lease });
+    let call = w.call(EXEC_TOOL, args.clone()).await;
+    let order = w.studio_runs_for(&call, "").await;
+    let IntegrationOp::Exec { ephemeral_secrets, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert_eq!(ephemeral_secrets.iter().map(|(env, value)| (env.as_str(), value.expose())).collect::<Vec<_>>(), vec![("OTHER_TOKEN", "bao-leased-value-0123")]);
+    assert_eq!(w.result(&call).await.error, None);
+    assert_eq!(part(&mut w)["lease_status"], "used");
+    let why = w.refused(EXEC_TOOL, args).await;
+    assert!(why.contains("the secret lease was not given"), "{why}");
+}
+
 /// itm_01MA4GA4HYNECNNGM1250FCF4P: a hosted MCP server (`remote_mcp`) is
 /// called by the hub itself, never by the machine its connection names,
 /// so the catalog offers it to a thread on another machine as its MCP

@@ -950,10 +950,19 @@ pub(super) fn vault_takes_none(name: &str) -> String {
 }
 
 /// Why a read-only run of an integration that lists no read-only commands is
-/// never given a lease ([`read_only_unlisted`]): its sign-in alone keeps it
-/// to reads, and a leased value could stand in for that sign-in.
-pub(super) fn read_only_takes_none(name: &str) -> String {
-    format!("{name} lists no read-only commands, so only its own sign-in keeps a read-only run to reads, and a leased value could take that sign-in's place: a secret lease is never given to a read-only run of it")
+/// never given a lease ([`read_only_unlisted`]): its sign-in alone, or its
+/// program where it has none, keeps it to reads, and a leased value could
+/// write past either. Said with what to do instead: a run above read-only
+/// only where `entry` offers one.
+pub(super) fn read_only_takes_none(entry: &Entry) -> String {
+    let name = entry.name();
+    let above = if runs_above_read_only(entry) { "run it above read-only, on a profile and with a grant above it (`integration_request_access` asks for more), or " } else { "" };
+    format!("{name} lists no read-only commands, so only its sign-in or the program itself keeps a read-only run to reads, and a leased value could write past that: a secret lease is never given to a read-only run of it. Instead, {above}ask for the lease with `target_integration` left out and use it in a `job_start`")
+}
+
+/// Whether `entry` offers any level above read-only.
+fn runs_above_read_only(entry: &Entry) -> bool {
+    super::effective_tier(entry, CapabilityTier::Admin) != Some(CapabilityTier::ReadOnly)
 }
 
 /// Why no run of `entry` could ever be given a leased value, or none in
@@ -979,10 +988,8 @@ fn never_takes(entry: &Entry, env: Option<&str>) -> Option<String> {
     if super::is_mcp(entry) {
         return Some(format!("{name} is an MCP server, used through its MCP tools: a secret lease is given to a program's run or a job, never to it"));
     }
-    // The most any run of it is at.
-    let most = super::effective_tier(entry, CapabilityTier::Admin).unwrap_or(CapabilityTier::Admin);
-    if read_only_unlisted(&entry.tier_rules(), most, CapabilityTier::Admin) {
-        return Some(read_only_takes_none(name));
+    if !runs_above_read_only(entry) && read_only_unlisted(&entry.tier_rules(), CapabilityTier::ReadOnly, CapabilityTier::Admin) {
+        return Some(read_only_takes_none(entry));
     }
     let env = env.filter(|env| env.len() <= SECRET_ENV_MOST && env_name_ok(env) && !lease_env_never_taken(Some(&entry.id), env))?;
     let run = IntegrationRunSpec {
@@ -1037,13 +1044,16 @@ fn never_reaches(entry: &Entry, target_host: &str) -> Option<String> {
 /// Refuses a `secret_lease` part lent to one integration no run of which
 /// could take it, as an ask is raised: one not in the catalog, one that
 /// takes no lease or not in that variable ([`never_takes`]), or one that
-/// never reaches its host ([`never_reaches`]). The record, which reads no
+/// never reaches its host ([`never_reaches`]). Nor one to an integration the
+/// ask's `thread` may use only at a level whose runs take none
+/// ([`super::tools::held_to_reads_alone`]); a thread given no use of it yet
+/// may still ask for both. The record, which reads no
 /// manifest, would raise it, and the member would approve it in vain. (An
 /// ask's change is given no lease at all: the record refuses it.) An id that
 /// is no integration's as it is given (a space around it is enough) is the
 /// record's to refuse. Nothing is said on a hub that offers no leases
 /// ([`FEATURE`]): a run or a job there is told that first ([`NOT_OFFERED`]).
-pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Rejected> {
+pub(crate) async fn check_targets(way: &WayIn, thread: Option<&ThreadId>, parts: &[NewPart]) -> Result<(), Rejected> {
     if !way.offers_feature(FEATURE) {
         return Ok(());
     }
@@ -1064,19 +1074,23 @@ pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Reject
         if let Some(why) = never_takes(entry, env.as_deref()).or_else(|| never_reaches(entry, target_host)) {
             return Err(Rejected::invalid(why));
         }
+        let Some(thread) = thread.filter(|_| entry.tier_rules().read_only.is_none()) else { continue };
+        let (id, of, now) = (thread.clone(), entry.clone(), way.clock.now());
+        if way.record.read(move |store| super::tools::held_to_reads_alone(store, &id, &target, &of, now)).await.map_err(|err| Rejected::Failed { error: err.to_string() })? {
+            return Err(Rejected::invalid(read_only_takes_none(entry)));
+        }
     }
     Ok(())
 }
 
-/// `integration_exec`'s `secret_lease`, checked and taken: the variable and
-/// value the run is given. Never for a program that may keep it after its
-/// run ([`LEAVES_A_PROCESS`]). Checked before it is taken (the lease is used
-/// once): its binding is this thread's, its integration (when the part
-/// names one) is this call's, its host is one this run may reach (its
-/// `allowed_hosts`), its variable is one the machine takes a leased value in
-/// ([`ephemeral_env_reserved`], the machine's own check), and the machine
-/// gives a run a leased value and is there to be sent it.
-pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, integration: &str, run: &IntegrationRunSpec, node: &NodeId) -> Result<(String, SecretString), String> {
+/// One `integration_exec` lease checked, neither read nor taken yet: its
+/// binding and the variable it is given as. Never for a program that may keep
+/// it after its run ([`LEAVES_A_PROCESS`]). Its binding is this thread's and
+/// live, its integration (when the part names one) is this call's, its host
+/// is one this run may reach (its `allowed_hosts`), and its variable is one
+/// the machine takes a leased value in ([`ephemeral_env_reserved`], the
+/// machine's own check). Nothing of the machine it runs on is asked.
+pub(super) async fn check_exec_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, integration: &str, run: &IntegrationRunSpec) -> Result<(LeaseBinding, String), String> {
     if let Some(why) = leaves_a_process(integration) {
         return Err(why);
     }
@@ -1093,15 +1107,35 @@ pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, in
     if !pill_proto::integrations_exec::env_name_ok(&env) || ephemeral_env_reserved(run, &env) {
         return Err(format!("{env} is not a variable a leased value may be given as here: it is set already, or its name does not say it holds a credential. Ask for a lease as one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or as `LEASED_VALUE`"));
     }
+    Ok((binding, env))
+}
+
+/// `integration_exec`'s `secret_lease`, checked ([`check_exec_lease`]) and
+/// taken: the variable and value the run is given. The lease is used once, so
+/// it is taken last: once the machine gives a run a leased value and is there
+/// to be sent it, its item is read, which may take a while, and the run is
+/// `still` one its thread may make.
+pub async fn lease_for_exec(
+    way: &WayIn,
+    thread: &ThreadId,
+    asked: &LeaseAsk,
+    integration: &str,
+    run: &IntegrationRunSpec,
+    node: &NodeId,
+    still: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(String, SecretString), String> {
+    let (binding, env) = check_exec_lease(way, thread, asked, integration, run).await?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     match check_feature_or_away(|| way.outbox.connected(node), || files.opens_vault_leases(node)) {
         FeatureGate::Supported => {}
         FeatureGate::Away => return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node))),
         FeatureGate::Unsupported => return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(node))),
     }
-    // Its item read only now, which may take a while; then whether the
-    // machine is still there, last of all before the lease is spent.
+    // Its item read only now, which may take a while; then whether the run
+    // may still be made and the machine is still there, last of all before
+    // the lease is spent.
     could_take(way, thread, asked, &binding.target_host).await?;
+    still.await?;
     if !way.outbox.connected(node) {
         return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node)));
     }
@@ -1288,7 +1322,16 @@ pub(crate) mod lent {
 
         /// [`Lent::new`], on a hub that offers leases ([`FEATURE`]) or not.
         pub(crate) async fn on(name: &str, thread: &ThreadId, items: &[&str], offered: bool) -> Lent {
-            let lent = Lent::made(name, thread, &Lent::numbered(items.len()), offered).await;
+            let lent = Lent::made(name, thread, &Lent::numbered(items.len()), offered, "api.example.com").await;
+            for (lease, item) in lent.leases.iter().zip(items) {
+                lent.read(lease, item);
+            }
+            lent
+        }
+
+        /// As [`Lent::new`], its leases for `host`.
+        pub(crate) async fn to(name: &str, thread: &ThreadId, host: &str, items: &[&str]) -> Lent {
+            let lent = Lent::made(name, thread, &Lent::numbered(items.len()), true, host).await;
             for (lease, item) in lent.leases.iter().zip(items) {
                 lent.read(lease, item);
             }
@@ -1302,13 +1345,13 @@ pub(crate) mod lent {
 
         /// As [`Lent::new`], `items` leases with nothing read for them yet.
         pub(crate) async fn unread(name: &str, thread: &ThreadId, items: usize) -> Lent {
-            Lent::made(name, thread, &Lent::numbered(items), true).await
+            Lent::made(name, thread, &Lent::numbered(items), true, "api.example.com").await
         }
 
         /// As [`Lent::new`], one lease given as each of `envs` (empty: its
         /// card names no variable).
         pub(crate) async fn given_as(name: &str, thread: &ThreadId, envs: &[&str]) -> Lent {
-            let lent = Lent::made(name, thread, &envs.iter().map(|env| (*env).to_owned()).collect::<Vec<_>>(), true).await;
+            let lent = Lent::made(name, thread, &envs.iter().map(|env| (*env).to_owned()).collect::<Vec<_>>(), true, "api.example.com").await;
             for lease in &lent.leases {
                 lent.read(lease, "app-key-value");
             }
@@ -1319,7 +1362,7 @@ pub(crate) mod lent {
             (0..items).map(|n| format!("API{n}_KEY")).collect()
         }
 
-        async fn made(name: &str, thread: &ThreadId, envs: &[String], offered: bool) -> Lent {
+        async fn made(name: &str, thread: &ThreadId, envs: &[String], offered: bool, host: &str) -> Lent {
             let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-lent-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1341,7 +1384,7 @@ pub(crate) mod lent {
             let parts: Vec<Value> = envs
                 .iter()
                 .enumerate()
-                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": named(env) }))
+                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": host, "ttl_secs": 600, "why": "Rotate the key", "env": named(env) }))
                 .collect();
             let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app keys?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
             let Output::Raised { ask } = raised.output else { panic!() };
@@ -1354,7 +1397,7 @@ pub(crate) mod lent {
                 secret_leases::admit_answered(&way, &ask).await;
                 let row = secret_leases::ask_of(&way, &ask).await.unwrap();
                 let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
-                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: named(env), target_host: Some("api.example.com".into()) });
+                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: named(env), target_host: Some(host.to_owned()) });
             }
             Lent { hub, way, member, thread: thread.clone(), leases, clock, dir }
         }
@@ -1466,12 +1509,16 @@ mod tests {
         ops: Vec<&'static str>,
         credentials: Vec<String>,
         ephemeral: Vec<(String, String)>,
+        /// Whether it was ever asked to read an item while it held back.
+        waited_on: bool,
         /// The words of each owner's step it ran, and the server its `bw`
         /// says it is set to.
         steps: Vec<Vec<String>>,
         server: String,
         /// Whether its vault is open: one read spends it, as a node's does.
         open: bool,
+        /// Whether it holds back what it reads, until this is off again.
+        slow: bool,
     }
 
     /// The machine that keeps the vault, answering each vault order the hub
@@ -1507,6 +1554,13 @@ mod tests {
                         files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::VaultUnlocked { expires_in_secs: 60 } }));
                     });
                     continue;
+                }
+                if matches!(&order.op, IntegrationOp::VaultFetchItem { .. }) {
+                    let held = kept.lock().unwrap().slow;
+                    kept.lock().unwrap().waited_on |= held;
+                    while kept.lock().unwrap().slow {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
                 }
                 let result = {
                     let mut seen = kept.lock().unwrap();
@@ -2671,7 +2725,7 @@ mod tests {
             assert!(catalog().get(id).is_some(), "{id} is a built-in");
             for said in [(*id).to_owned(), format!(" {}", id.to_ascii_uppercase())] {
                 let run = IntegrationRunSpec { integration_id: said.clone(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
-                let why = lease_for_exec(&w.way, &thread, &w.leases[0], &said, &run, &node).await.unwrap_err();
+                let why = lease_for_exec(&w.way, &thread, &w.leases[0], &said, &run, &node, std::future::ready(Ok(()))).await.unwrap_err();
                 assert!(why.contains("never given to it"), "{said}: {why}");
             }
         }
@@ -2711,12 +2765,18 @@ mod tests {
                 assert!(of(id, env).is_some_and(|why| why.contains("by the hub alone")), "{id}");
             }
             // Read-only alone, with no list of reads: no run may take one.
-            for id in ["google-places", "lighthouse"] {
-                assert!(of(id, env).is_some_and(|why| why.contains("lists no read-only commands")), "{id}");
+            // Signed in or with no sign-in at all, it is told what to do
+            // instead, and never to run it at a level it does not offer.
+            for id in ["beancount", "diff-pdf", "google-places", "lighthouse", "scancode-toolkit", "tailscale"] {
+                let why = of(id, env).unwrap_or_else(|| panic!("{id}"));
+                assert!(why.contains("lists no read-only commands") && why.contains("its sign-in or the program itself"), "{why}");
+                assert!(why.contains("`target_integration` left out") && why.contains("`job_start`") && !why.contains("above read-only"), "{why}");
             }
             // One that offers more is left to its run, whose level decides.
             for id in ["digitalocean", "hetzner-cloud", "linode"] {
                 assert_eq!(of(id, env), None, "{id}");
+                let why = read_only_takes_none(catalog().get(id).unwrap());
+                assert!(why.contains("run it above read-only") && why.contains("`job_start`"), "{why}");
             }
         }
         let (mut servers, mut own, mut planned) = (0, 0, 0);
@@ -2960,6 +3020,199 @@ mod tests {
         }
     }
 
+    /// `#88066` M2: a lease for an integration its thread may use only where
+    /// its sign-in alone keeps it to reads is refused as it is asked for, not
+    /// once the member has opened his vault for it. One use that could take
+    /// it, signed in now or not, is enough to ask; so is none at all yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_no_use_its_thread_has_could_take_is_refused_as_it_is_asked_for() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("use-asked", &thread, &["app-key-value-0"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-use-asked") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = row.id;
+        let owner = async |name: &str, args: Value| w.way.send(w.member.clone(), None, name, args, vec![]).await.unwrap();
+        let give = async |id: &str, tier: &str| owner("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": id, "all_profiles": true, "max_capability_tier": tier })).await;
+        let add = async |id: &str, slug: &str, tier: &str| owner("integration.profile_add", json!({ "integration_id": id, "name": slug, "slug": slug, "account_label": "octo", "capability_tier": tier })).await;
+        // The ask's thread left out is the one that asks.
+        let raise = async |target: Value, host: &str, named: bool| {
+            let part = json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": "The key", "target_host": host, "ttl_secs": 600, "why": "Rotate the key", "target_integration": target, "env": "LEASED_VALUE" });
+            let mut args = json!({ "title": "Lend the key?", "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": [part] });
+            if named {
+                args["thread"] = json!(thread);
+            }
+            w.way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", args, vec![]).await.map_err(|why| why.to_string())
+        };
+        let hetzner = async |named: bool| raise(json!("hetzner-cloud"), "api.hetzner.cloud", named).await;
+        let asks = async || w.way.record.read(|store| store.all::<Ask>()).await.unwrap().len();
+        let refused = async |when: &str| {
+            let before = asks().await;
+            for named in [true, false] {
+                let why = hetzner(named).await.expect_err(when);
+                assert!(why.contains("lists no read-only commands") && why.contains("run it above read-only") && why.contains("`job_start`"), "{when}: {why}");
+            }
+            assert_eq!(asks().await, before, "{when}: none was raised");
+        };
+
+        assert!(hetzner(true).await.is_ok(), "not connected: it may ask for both");
+        owner("thread.set_target", json!({ "thread": thread, "target": format!("node:{node}") })).await;
+        for id in ["hetzner-cloud", "github"] {
+            owner("integration.connect", json!({ "integration_id": id, "default_node": node })).await;
+            add(id, "viewer", "read_only").await;
+        }
+        assert!(hetzner(true).await.is_ok(), "given no use of it: it may ask for both");
+        for id in ["hetzner-cloud", "github"] {
+            give(id, "admin").await;
+        }
+        refused("its one profile is read-only").await;
+        // A list of reads holds such a run whatever it is given; and a job
+        // takes a lease lent to no integration.
+        assert!(raise(json!("github"), "api.github.com", true).await.is_ok(), "its list holds it");
+        assert!(raise(Value::Null, "api.hetzner.cloud", true).await.is_ok(), "lent to none");
+
+        add("hetzner-cloud", "work", "standard").await;
+        assert!(hetzner(true).await.is_ok(), "one profile may take it");
+        give("hetzner-cloud", "read_only").await;
+        refused("its grant is read-only").await;
+        give("hetzner-cloud", "standard").await;
+        assert!(hetzner(false).await.is_ok(), "given back");
+        w.end();
+    }
+
+    /// `#90631` Minor 2: every lease of a job is checked before any vault is
+    /// read, its machine there: one that is over costs the live one before it
+    /// neither its read nor its life.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_lease_of_a_job_is_checked_before_any_is_read() {
+        let w = Opened::with("checked-first", "bao-leased-value-0123", true).await;
+        w.answer("yes").await;
+        w.until_sealed("p1").await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        w.answer_part("p2", "yes").await.unwrap();
+        w.until_sealed("p2").await;
+        let of = async |part: &str| LeaseAsk { ask: w.ask.clone(), lease_id: w.lease_of(part).await, env: None, target_host: Some("api.example.com".into()) };
+        let (live, over) = (of("p1").await, of("p2").await);
+        // The second used, on the record alone; the hub started again, its
+        // vault open, so a read of the first would be given its item.
+        let status = AskSecretLeaseStatus { ask: w.ask.clone(), part: "p2".into(), vault_state: None, vault_unlocked_until: None, lease_id: Some(over.lease_id.clone()), lease_expires_at: None, lease_status: Some(SecretLeaseStatus::Used), verified_via: None };
+        secret_leases::send_status(&w.way, status).await.unwrap();
+        w.way.secret_leases.forget_all();
+        w.seen.lock().unwrap().open = true;
+        let fetched = || w.ops().iter().filter(|op| **op == "fetch").count();
+        let before = fetched();
+        let start = async |leases: &[LeaseAsk]| stage_job_leases(&w.way, &w.thread, "call-1", leases, &mut json!({ "command": "env", "node": w.node })).await;
+
+        let why = start(&[live.clone(), over.clone()]).await.unwrap_err();
+        assert!(why.starts_with("the secret lease was not given: "), "{why}");
+        assert_eq!(fetched(), before, "no vault was read: {:?}", w.ops());
+        assert!(!w.way.secret_leases.is_sealed(&live.lease_id));
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active), "the live one is as it was");
+        let jobs = w.way.files().unwrap().jobs().cloned().unwrap();
+        assert!(!jobs.holds_lease(&live.lease_id) && !jobs.holds_lease(&over.lease_id), "neither held");
+
+        // Alone, it is read.
+        start(std::slice::from_ref(&live)).await.unwrap();
+        assert_eq!(fetched(), before + 1);
+        assert!(w.way.secret_leases.is_sealed(&live.lease_id));
+        w.end();
+    }
+
+    /// `#88066` N1: a grant lowered, or taken back, while a run waits for its
+    /// lease's item to be read from a slow vault sends nothing and spends
+    /// nothing; given back, the same lease runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_grant_lowered_while_a_lease_is_read_runs_nothing_and_spends_nothing() {
+        let mut w = Opened::new("lowered-meanwhile", "bao-leased-value-0123").await;
+        let owner = async |way: &WayIn, member: &Actor, name: &str, args: Value| way.send(member.clone(), None, name, args, vec![]).await.unwrap();
+        owner(&w.way, &w.member, "thread.set_target", json!({ "thread": w.thread, "target": format!("node:{}", w.node) })).await;
+        owner(&w.way, &w.member, "integration.connect", json!({ "integration_id": "github", "default_node": w.node })).await;
+        let part = json!({ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/app#api_key", "target_host": "api.github.com", "ttl_secs": 600, "why": "Rotate the key", "env": "LEASED_VALUE" });
+        let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Lend the key to GitHub?", "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": [part] }), vec![]).await.unwrap();
+        let Output::Raised { ask } = raised.output else { panic!() };
+        w.ask = ask.id;
+        w.unlock_part("p1", "s.bao-token-value").await.unwrap();
+        w.answer("yes").await;
+        w.until_sealed("p1").await;
+        let lease = w.lease_of("p1").await;
+        let give = async |tier: &str| owner(&w.way, &w.member, "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": tier })).await;
+        let call = json!({ "integration": "github", "args": ["pr", "merge", "7"], "secret_lease": { "ask": w.ask, "lease_id": lease } });
+        let run = || {
+            let (way, thread, call) = (w.way.clone(), w.thread.clone(), call.clone());
+            tokio::spawn(async move { super::super::exec(&way, &thread, &call).await })
+        };
+
+        for taken_back in [false, true] {
+            give("standard").await;
+            // The hub started again: its item is read anew, and slowly.
+            w.way.secret_leases.forget_all();
+            {
+                let mut seen = w.seen.lock().unwrap();
+                (seen.open, seen.slow, seen.waited_on) = (true, true, false);
+            }
+            let ran = run();
+            for _ in 0..400 {
+                if w.seen.lock().unwrap().waited_on {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(w.seen.lock().unwrap().waited_on && !ran.is_finished(), "the run waits for the read");
+            if taken_back {
+                owner(&w.way, &w.member, "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github" })).await;
+            } else {
+                give("read_only").await;
+            }
+            w.seen.lock().unwrap().slow = false;
+            let why = ran.await.unwrap().unwrap_err();
+            assert!(why.ends_with("(the secret lease was not used)"), "{why}");
+            assert_eq!(why.contains("changed while the secret lease was readied"), !taken_back, "{why}");
+            assert!(!w.ops().contains(&"exec"), "nothing was sent: {:?}", w.ops());
+            assert!(w.way.secret_leases.is_sealed(&lease), "its item read, and kept");
+            assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
+        }
+
+        give("standard").await;
+        let answer = run().await.unwrap().unwrap();
+        assert_eq!(answer["secret_lease_env"], "LEASED_VALUE", "{answer}");
+        assert_eq!(w.seen.lock().unwrap().ephemeral, vec![("LEASED_VALUE".to_owned(), "bao-leased-value-0123".to_owned())]);
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Used));
+        w.end();
+    }
+
+    /// `#90631` Minor 1: `integration_exec` given a lease that is over, or
+    /// for a host it does not reach, says so though its machine is away:
+    /// only one it could still use is kept for when that is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_run_with_a_lease_it_cannot_use_is_never_told_it_is_kept() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::to("exec-over-away", &thread, "api.github.com", &["app-key-value-0", "app-key-value-1", "app-key-value-2"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-exec-over-away") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        for (name, args) in [
+            ("thread.set_target", json!({ "thread": thread, "target": format!("node:{}", row.id) })),
+            ("integration.connect", json!({ "integration_id": "github", "default_node": row.id })),
+            ("integration.connect", json!({ "integration_id": "cloudflare", "default_node": row.id })),
+            ("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" })),
+            ("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "cloudflare", "all_profiles": true, "max_capability_tier": "standard" })),
+        ] {
+            w.way.send(w.member.clone(), None, name, args, vec![]).await.unwrap();
+        }
+        let run = async |integration: &str, args: &[&str], lease: &LeaseAsk| super::super::exec(&w.way, &thread, &json!({ "integration": integration, "args": args, "secret_lease": { "ask": lease.ask, "lease_id": lease.lease_id } })).await.unwrap_err();
+        for lease in &w.leases {
+            let why = run("github", &["pr", "list"], lease).await;
+            assert!(why.ends_with(" is away: the secret lease is kept for when it is back"), "live: {why}");
+        }
+        let why = run("cloudflare", &["zones", "list"], &w.leases[0]).await;
+        assert!(why.contains("the secret lease is for api.github.com, which cloudflare does not reach"), "{why}");
+        for (lease, ended) in [(&w.leases[0], SecretLeaseStatus::Revoked), (&w.leases[1], SecretLeaseStatus::Used)] {
+            w.way.secret_leases.settle(w.way.secret_leases.binding(&lease.lease_id).unwrap(), ended);
+            assert_eq!(run("github", &["pr", "list"], lease).await, refused(LeaseRefusal::of(ended)));
+        }
+        w.clock.advance(601_000);
+        assert_eq!(run("github", &["pr", "list"], &w.leases[2]).await, refused(LeaseRefusal::Expired));
+        w.end();
+    }
+
     /// `#59115` Minor 2: a hub that does not offer leases says nothing of
     /// them to its agents and takes none; one that does says both.
     #[cfg(unix)]
@@ -3039,23 +3292,23 @@ mod tests {
             ..IntegrationRunSpec::default()
         };
         for held in [run(&[("API0_KEY", "x")], &[]), run(&[], &[("API0_KEY", "x")])] {
-            let why = lease_for_exec(&w.way, &thread, &asked, "example", &held, &node).await.unwrap_err();
+            let why = lease_for_exec(&w.way, &thread, &asked, "example", &held, &node, std::future::ready(Ok(()))).await.unwrap_err();
             assert!(why.contains("not a variable"), "{why}");
         }
         // `#62999`: never as another variable than the member's card showed, in a run
         // or a job.
         let renamed = LeaseAsk { env: Some("OTHER_KEY".into()), ..asked.clone() };
-        let why = lease_for_exec(&w.way, &thread, &renamed, "example", &run(&[], &[]), &node).await.unwrap_err();
+        let why = lease_for_exec(&w.way, &thread, &renamed, "example", &run(&[], &[]), &node, std::future::ready(Ok(()))).await.unwrap_err();
         assert!(why.contains("approved as API0_KEY, not OTHER_KEY"), "{why}");
         let why = stage_job_leases(&w.way, &thread, "call-1", std::slice::from_ref(&renamed), &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
         assert!(why.contains("approved as API0_KEY, not OTHER_KEY"), "{why}");
         assert!(w.way.outbox.take(&node, 1), "its machine goes away");
-        let why = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node).await.unwrap_err();
+        let why = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node, std::future::ready(Ok(()))).await.unwrap_err();
         assert!(why.contains("is away"), "{why}");
         assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "nothing spent");
         let (line, _sent) = w.way.outbox.line();
         w.way.outbox.put(&node, 2, line);
-        let (env, value) = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node).await.unwrap();
+        let (env, value) = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node, std::future::ready(Ok(()))).await.unwrap();
         assert_eq!((env.as_str(), value.expose()), ("API0_KEY", "app-key-value-0"));
         assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Used)]);
         w.end();
@@ -3074,7 +3327,7 @@ mod tests {
         let files = w.way.files().unwrap().clone();
         let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
         let refused = async || {
-            let ran = lease_for_exec(&w.way, &thread, &w.leases[0], "example", &run, &node).await.unwrap_err();
+            let ran = lease_for_exec(&w.way, &thread, &w.leases[0], "example", &run, &node, std::future::ready(Ok(()))).await.unwrap_err();
             let mut args = json!({ "command": "env", "node": node });
             let started = stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap_err();
             assert!(args["secrets"].as_object().is_none_or(|named| named.is_empty()), "no lease named: {args}");
@@ -3147,7 +3400,7 @@ mod tests {
         let files = w.way.files().unwrap().clone();
         let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
         let start = async |node: &NodeId| stage_job_leases(&w.way, &w.thread, "call-1", std::slice::from_ref(&lease), &mut json!({ "command": "env", "node": node })).await;
-        let exec = async || lease_for_exec(&w.way, &w.thread, &lease, "example", &run, &w.node).await;
+        let exec = async || lease_for_exec(&w.way, &w.thread, &lease, "example", &run, &w.node, std::future::ready(Ok(()))).await;
         let kept = async |when: &str| {
             assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active), "{when}: on the record");
             assert_eq!(w.way.secret_leases.status(&lease.lease_id), Some(SecretLeaseStatus::Active), "{when}: in the registry");
@@ -3210,7 +3463,7 @@ mod tests {
         let run = IntegrationRunSpec { integration_id: "example".into(), allowed_hosts: vec!["api.example.com".into()], ..IntegrationRunSpec::default() };
         let refusals = async |lease: &LeaseAsk| {
             let started = stage_job_leases(&w.way, &thread, "call-1", std::slice::from_ref(lease), &mut json!({ "command": "env", "node": node })).await.unwrap_err();
-            [started, lease_for_exec(&w.way, &thread, lease, "example", &run, &node).await.unwrap_err()]
+            [started, lease_for_exec(&w.way, &thread, lease, "example", &run, &node, std::future::ready(Ok(()))).await.unwrap_err()]
         };
         for (lease, part, ended) in [(&w.leases[0], "p1", SecretLeaseStatus::Revoked), (&w.leases[1], "p2", SecretLeaseStatus::Used)] {
             for why in refusals(lease).await {
@@ -3348,7 +3601,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_agents_run_with_a_lease_on_a_machine_away_keeps_the_lease() {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-        let w = Lent::new("exec-away", &thread, &["app-key-value-0"]).await;
+        let w = Lent::to("exec-away", &thread, "api.github.com", &["app-key-value-0"]).await;
         let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-exec-away") }), vec![]).await.unwrap();
         let Output::Created { row } = paired.output else { panic!() };
         let node = NodeId::parse(&row.id).unwrap();

@@ -1281,6 +1281,22 @@ fn timeout_cut_note(asked_ms: u64, given_ms: u64) -> String {
     format!("its time was cut from {} s to {} s: this thread's harness gives up on a tool call soon after that, and its output would be lost. Split longer work into shorter calls", asked_ms / 1_000, given_ms / 1_000)
 }
 
+/// Whether every use `thread` is given of the integration `key` runs, from
+/// where it is, at read-only with no list of reads ([`read_only_unlisted`]):
+/// no run of its own could be given a leased value as things stand. One whose
+/// sign-in is not good now counts as it would once put right, and one its
+/// owner turned off from elsewhere as it would turned back on. False where it
+/// is given none (it may ask for one yet), or where it runs is not known.
+pub(super) fn held_to_reads_alone(store: &SqliteStore, thread: &ThreadId, key: &str, entry: &Entry, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(false) };
+    let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(false) };
+    let profiles = store.integration_profiles_of(key)?;
+    let Granted { usable, unavailable } = granted(store, thread, key, &profiles, Some(&runtime), now)?;
+    let uses = usable.into_iter().chain(unavailable.into_iter().map(|(profile, access, _)| (profile, access))).collect();
+    let (rules, levels) = (entry.tier_rules(), described_tiers(entry, true, uses, Some(&runtime)));
+    Ok(!levels.is_empty() && levels.iter().all(|(profile, tier)| read_only_unlisted(&rules, *tier, profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier))))
+}
+
 /// The profile a run of `integration` by `thread` naming `named` would use
 /// now ([`run_as`]); none where it has no profiles. A record that could not
 /// be read is said to be tried again.
@@ -1424,7 +1440,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // A secret lease could write where only the profile's own sign-in keeps
     // the run to reads: refused before anything is read, sent or spent.
     if secret_lease.is_some() && read_only_unlisted(&entry.tier_rules(), tier, own_tier) {
-        return Err(vault_lease::read_only_takes_none(entry.name()));
+        return Err(proxy_clamp_said(&entry, access.capability_tier, granted, vault_lease::read_only_takes_none(&entry)));
     }
     // A metered render is tracked, estimated and carded, never run from
     // here: said only to a thread that may run it (one not connected or
@@ -1474,6 +1490,21 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         way.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.filter(|row| !row.revoked))).await.map_err(|err| err.to_string())
     };
     let unpaired = || format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name());
+    // After a wait (`while_`): the thread's use of the integration still what
+    // the run was planned on, so every check made on it above still holds,
+    // and its machine's access not taken away meanwhile; else it is not sent.
+    let unchanged = async |while_: &'static str| -> Result<(), String> {
+        let now = decide().await?;
+        let same = now.runtime == runtime
+            && now.profile.as_ref().map(|p| (&p.id, p.capability_tier)) == profile.as_ref().map(|p| (&p.id, p.capability_tier))
+            && now.access.capability_tier == access.capability_tier
+            && now.access.node_id == access.node_id
+            && now.connection == (connection_id.clone(), owner_proxy);
+        if !same {
+            return Err(format!("this thread's use of {} changed while {while_}, and nothing was run: call it again", entry.name()));
+        }
+        paired().await?.map(|_| ()).ok_or_else(unpaired)
+    };
     let hosting = paired().await?;
     // Refused here, before the call leaves the hub, and again on the node:
     // a drive-relative path or a bare `%NAME%` where it is Windows.
@@ -1590,9 +1621,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op).map_err(confined_said), || format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)))?;
     }
     // Never a vault's own run: a vault is read for a lease by the hub alone.
-    if secret_lease.is_some() {
+    if let Some(asked) = &secret_lease {
         if pill_proto::integrations_exec::VaultKind::of_integration(&integration).is_some() {
             return Err(vault_lease::vault_takes_none(entry.name()));
+        }
+        // The lease itself first: one that is over, or never this run's, is
+        // said to be, never kept for when its machine is back.
+        if let IntegrationOp::Exec { run, .. } = &op {
+            vault_lease::check_exec_lease(way, thread, asked, &integration, run).await?;
         }
         integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op).map_err(confined_said), || format!("{} is away: the secret lease is kept for when it is back", files.name_of(&host)))?;
     }
@@ -1620,21 +1656,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         None => None,
     };
     if !inputs.is_empty() {
-        // Reading them may have taken minutes: the thread's use of the
-        // integration still what the run was planned on, or it is not sent.
-        let now = decide().await?;
-        let same = now.runtime == runtime
-            && now.profile.as_ref().map(|p| (&p.id, p.capability_tier)) == profile.as_ref().map(|p| (&p.id, p.capability_tier))
-            && now.access.capability_tier == access.capability_tier
-            && now.access.node_id == access.node_id
-            && now.connection == (connection_id.clone(), owner_proxy);
-        if !same {
-            return Err(format!("this thread's use of {} changed while `input_files` were read, and nothing was run: call it again", entry.name()));
-        }
-        // Nor on a machine whose access was taken away meanwhile.
-        if paired().await?.is_none() {
-            return Err(unpaired());
-        }
+        // Reading them may have taken minutes.
+        Box::pin(unchanged("`input_files` were read")).await?;
         if let IntegrationOp::Exec { input_files, input_spool, .. } = &mut op {
             *input_files = std::mem::take(&mut staged.inline);
             *input_spool = staged.spool.as_ref().and_then(|spool| spool.token.clone());
@@ -1642,11 +1665,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // The lease, last: its thread, integration, host, variable and machine
     // checked before the one-shot lease is taken, its value given to this
-    // run's environment alone.
+    // run's environment alone. Its item may be read only now, from a vault
+    // slow to answer: a grant lowered or taken back meanwhile spends nothing.
     let mut leased_env: Option<String> = None;
     if let Some(asked) = &secret_lease {
         if let IntegrationOp::Exec { run, ephemeral_secrets, .. } = &mut op {
-            let (env, value) = vault_lease::lease_for_exec(way, thread, asked, &integration, run, &host).await?;
+            let still = async { unchanged("the secret lease was readied").await.map_err(|why| format!("{why} (the secret lease was not used)")) };
+            let (env, value) = vault_lease::lease_for_exec(way, thread, asked, &integration, run, &host, Box::pin(still)).await?;
             leased_env = Some(env.clone());
             ephemeral_secrets.insert(env, value);
         }
