@@ -6628,6 +6628,12 @@ fn unwrapped(mut frame: ToolCallFrame, known: &dyn Fn(&str) -> bool, reads: &dyn
     (frame, Via::ToolRun)
 }
 
+/// When the call this task is doing came in
+/// ([`crate::record::CALL_TIMING`]); now, for one that is not timed.
+fn call_came_in() -> tokio::time::Instant {
+    crate::record::CALL_TIMING.try_with(|timing| tokio::time::Instant::from_std(timing.started())).unwrap_or_else(|_| tokio::time::Instant::now())
+}
+
 /// How many calls the hub does at once, and how long one waits for its
 /// turn before it is told the hub is busy ([`busy_error`]). Short calls
 /// (most reads and commands) and long polls (a `board_read` or
@@ -8836,8 +8842,7 @@ impl Tools {
     async fn recall_budget(&self, thread: &ThreadId) -> Option<crate::recall_budget::RecallBudget> {
         let of = vec![thread.clone()];
         let harness = self.way.record.read(move |store| store.thread_harnesses(&of)).await.ok()?.remove(thread);
-        let started = crate::record::CALL_TIMING.try_with(|timing| tokio::time::Instant::from_std(timing.started())).unwrap_or_else(|_| tokio::time::Instant::now());
-        crate::recall_budget::RecallBudget::for_harness(harness.as_deref(), started)
+        crate::recall_budget::RecallBudget::for_harness(harness.as_deref(), call_came_in())
     }
 
     /// How long a call of `thread`'s that came in at `started` may be held,
@@ -9165,11 +9170,12 @@ impl Tools {
     /// and is checked and done exactly as a direct call of it, once it is
     /// one `tool_run` may run.
     async fn run_call(&self, frame: &ToolCallFrame, via: &Via, start: &CallStart) -> (String, Option<String>) {
-        // When the hub took the call, on its own monotonic clock: a wait
+        // When the call came in, on the hub's own monotonic clock: a wait
         // the call asks for (`job_start`'s `wait_ms`, `op_wait`'s) is
-        // counted from here, so time spent before it begins is never
-        // waited again past what the node waits on the call.
-        let received = tokio::time::Instant::now();
+        // counted from here, so time spent before it begins (its turn
+        // waited for, its thread's harness read) is never waited again past
+        // what the node waits on the call.
+        let received = call_came_in();
         // Who the thread is, and whether it may call anything now, read
         // together from the record as it is at the call: on the short
         // readers, by key ([`caller_if_it_may_call`]), so no call waits

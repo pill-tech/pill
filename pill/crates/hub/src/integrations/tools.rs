@@ -1267,6 +1267,13 @@ pub(super) fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: O
     Ok(picked.map(|(profile, access)| RunAs { runtime, profile: profile.clone(), access: access.clone(), connection: (connection.id, connection.proxy_allowed) }))
 }
 
+/// What is said of a run given `given_ms` of the `asked_ms` it asked for, so
+/// that its answer comes before its thread's harness gives up on the call
+/// ([`crate::call_hold::run_within`]).
+fn timeout_cut_note(asked_ms: u64, given_ms: u64) -> String {
+    format!("its time was cut from {} s to {} s: this thread's harness gives up on a tool call soon after that, and its output would be lost. Split longer work into shorter calls", asked_ms / 1_000, given_ms / 1_000)
+}
+
 /// The profile a run of `integration` by `thread` naming `named` would use
 /// now ([`run_as`]); none where it has no profiles.
 pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
@@ -1650,12 +1657,19 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     if let Some(claim) = claim {
         spend_when_ready(files.integration_ready(&host, &op).map_err(confined_said), claim, &mut preflight).await?;
     }
+    // Under its harness's ceiling, last: what came before (its files staged,
+    // a lease taken) spent some of the call's hold already.
+    let given_ms = crate::call_hold::run_within(timeout_ms, grace);
+    let cut = (given_ms < timeout_ms).then(|| timeout_cut_note(timeout_ms, given_ms));
+    if let IntegrationOp::Exec { timeout_ms, .. } = &mut op {
+        *timeout_ms = given_ms;
+    }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown. Refused here, as what it was planned
     // for is gone, what a removed profile left there could not be wiped
     // first, or its machine went before it was queued: it was never sent.
     let planned = profile.as_ref().map_or_else(|| Planned::Connection(connection_id.clone()), |row| Planned::Profile(row.id.clone()));
-    let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + grace).await {
+    let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(given_ms) + grace).await {
         Ok(result) => result,
         Err(why) if why.not_sent() => {
             let why = preflight::refused_unsent(&mut preflight, why.into_message());
@@ -1762,6 +1776,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             if out.truncated {
                 answer["note"] = json!(exec_cut_note(max_output_bytes, streams));
             }
+            if let Some(cut) = &cut {
+                answer["timeout_note"] = json!(cut);
+            }
             // One that spawned `git` only at run time (`gh repo sync` with
             // no repo, `gh repo fork --clone`): its output as it was, and
             // the way that works from elsewhere beside it.
@@ -1831,7 +1848,11 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         // A refusal of the hub's own send is told from a lost answer
         // (`outward_email_cal::send_via`).
         IntegrationResult::Refused { reason } if claimed => Ok(json!({ "refused": reason })),
-        IntegrationResult::Refused { reason } => Err(reason),
+        // Out of a time it did not ask for: why it was given less.
+        IntegrationResult::Refused { reason } => Err(match cut {
+            Some(cut) if reason.contains(" timed out after ") => format!("{reason}. {cut}"),
+            _ => reason,
+        }),
         other => Err(format!("the machine answered something else: {}", kind(&other))),
     }
 }

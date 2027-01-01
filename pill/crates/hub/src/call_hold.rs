@@ -14,6 +14,9 @@
 //! ceiling and answers first, what it waited on going on in the background.
 //! The hold is scoped to the call ([`CALL_HOLD`]) and only for one a harness
 //! made: a thread's own call on the hub's socket has no such ceiling.
+//!
+//! An `integration_exec` leaves nothing going on behind it: its program is
+//! given less time instead ([`run_within`]), so how it ended is the answer.
 
 use std::time::Duration;
 
@@ -71,6 +74,17 @@ pub fn until(deadline: Instant) -> Instant {
     CallHold::current().map_or(deadline, |hold| deadline.min(hold.by))
 }
 
+/// The time a run asked for `asked_ms` is given, for its answer to land in
+/// what is left of the hold of the call this task is doing: `grace` is how
+/// long past the run's own time its machine may take to answer. Cut to whole
+/// seconds and to no less than 1 s; `asked_ms` where it fits, or where the
+/// call has no hold.
+pub fn run_within(asked_ms: u64, grace: Duration) -> u64 {
+    let Some(hold) = CallHold::current() else { return asked_ms };
+    let fits = hold.left(Duration::ZERO).saturating_sub(grace);
+    if Duration::from_millis(asked_ms) <= fits { asked_ms } else { asked_ms.min(fits.as_secs().max(1) * 1_000) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +114,23 @@ mod tests {
                 assert_eq!(hold.left(secs(500)), Duration::ZERO);
                 tokio::time::advance(secs(400)).await;
                 assert_eq!(hold.left(Duration::ZERO), Duration::ZERO);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_is_cut_to_answer_inside_the_hold() {
+        let secs = Duration::from_secs;
+        assert_eq!(run_within(600_000, secs(15)), 600_000, "no hold: as asked");
+        CALL_HOLD
+            .scope(CallHold::within(Instant::now(), secs(165)), async {
+                assert_eq!(run_within(600_000, secs(15)), 150_000);
+                assert_eq!(run_within(600_000, secs(23)), 142_000, "a longer grace leaves the run less");
+                assert_eq!((run_within(150_000, secs(15)), run_within(20_000, secs(15))), (150_000, 20_000), "one that fits stays");
+                tokio::time::advance(Duration::from_millis(40_500)).await;
+                assert_eq!(run_within(120_000, secs(15)), 109_000, "what was spent before it, and whole seconds");
+                tokio::time::advance(secs(200)).await;
+                assert_eq!(run_within(120_000, secs(15)), 1_000, "never less than 1 s");
             })
             .await;
     }

@@ -291,16 +291,21 @@ impl World {
     }
 
     async fn open_full(name: &str, studio_features: &[&str], runs: Runs, before: impl FnOnce(&mut HubProcess, &Path, &str), in_project: Option<bool>) -> World {
+        World::open_on("claude-code", name, studio_features, runs, before, in_project).await
+    }
+
+    /// As [`World::open_full`], its thread on `harness`.
+    async fn open_on(harness: &str, name: &str, studio_features: &[&str], runs: Runs, before: impl FnOnce(&mut HubProcess, &Path, &str), in_project: Option<bool>) -> World {
         let scratch = Scratch::new(name);
         let plugins = opted_in(&scratch.dir);
         // The hub's demo seat stages a profile signed in (`HubProcess::signed_in`).
         let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_DEMO_SEATS", "1")]);
         let mut client = hub.client();
-        client.harness("claude-code");
+        client.harness(harness);
         let (laptop_id, laptop_key) = hub.pair("the laptop");
         let (studio_id, studio_key) = hub.pair("the studio");
         before(&mut hub, &plugins, &studio_id);
-        let installed = HarnessState { name: "claude-code".into(), installed: true, version: None };
+        let installed = HarnessState { name: harness.into(), installed: true, version: None };
         let carries = Carries { harnesses: vec![installed], ..Carries::default() };
         let laptop_features: &[&str] = match runs {
             Runs::VmOnLaptop => &["microvm"],
@@ -342,7 +347,7 @@ impl World {
             }
             (project, hive)
         });
-        let mut create = json!({ "title": "Runner", "harness": "claude-code", "target": target });
+        let mut create = json!({ "title": "Runner", "harness": harness, "target": target });
         if let Some((project, _)) = &project {
             create["project"] = json!(project);
         }
@@ -457,6 +462,59 @@ impl World {
         let ran = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
         self.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
         order
+    }
+}
+
+/// Where the calling thread's harness gives up on a tool call after a while
+/// (Antigravity), a run that asks for longer is given what still answers
+/// inside the hub's hold, and the answer (or the timeout) says so; one that
+/// fits, and any on a harness that waits, is given what it asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_longer_than_its_harness_waits_is_cut_to_answer_first_and_says_so() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let given = |order: &IntegrationOrder| match &order.op {
+        IntegrationOp::Exec { timeout_ms, .. } => *timeout_ms,
+        op => panic!("{op:?}"),
+    };
+    let list = |timeout_s: Value| json!({ "integration": "github", "args": ["pr", "list"], "timeout_s": timeout_s });
+    for (harness, ceiling) in [("antigravity", true), ("claude-code", false)] {
+        let mut w = World::open_on(harness, &format!("integrations-hold-{harness}"), &features, Runs::Laptop, |_, _, _| {}, None).await;
+        let studio = w.studio_id.clone();
+        w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+
+        // 165 s held, 15 s of them for the machine to answer.
+        let call = w.call(EXEC_TOOL, list(json!(600))).await;
+        let ms = given(&w.studio_runs_for(&call, "#7\n").await);
+        let result = w.result(&call).await;
+        assert_eq!(result.error, None, "{harness}");
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(answer["stdout"], "#7\n", "{harness}: {answer}");
+        if ceiling {
+            assert!((120_000..=150_000).contains(&ms) && ms % 1_000 == 0, "{harness}: {ms}");
+            let note = answer["timeout_note"].as_str().unwrap_or_else(|| panic!("{harness}: {answer}"));
+            assert!(note.contains(&format!("cut from 600 s to {} s", ms / 1_000)), "{note}");
+        } else {
+            assert_eq!((ms, answer.get("timeout_note")), (600_000, None), "{harness}: {answer}");
+        }
+
+        // One that fits, asked for or not: as it is, with nothing said.
+        for (asked, want) in [(json!(20), 20_000), (Value::Null, 120_000)] {
+            let call = w.call(EXEC_TOOL, list(asked)).await;
+            let ms = given(&w.studio_runs_for(&call, "#7\n").await);
+            let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+            assert_eq!((ms, answer.get("timeout_note")), (want, None), "{harness}: {answer}");
+        }
+
+        // Out of the time it was given: how long that was, and why.
+        let call = w.call(EXEC_TOOL, list(json!(600))).await;
+        w.studio_answers(IntegrationResult::Refused { reason: "gh timed out after 149s".into() }).await;
+        let why = w.result(&call).await.error.expect("it timed out");
+        assert!(why.starts_with("gh timed out after 149s"), "{harness}: {why}");
+        assert_eq!(why.contains("its time was cut from 600 s to "), ceiling, "{harness}: {why}");
+        // Any other refusal is said as it came.
+        let call = w.call(EXEC_TOOL, list(json!(600))).await;
+        w.studio_answers(IntegrationResult::Refused { reason: "gh is not installed".into() }).await;
+        assert_eq!(w.result(&call).await.error.as_deref(), Some("gh is not installed"), "{harness}");
     }
 }
 

@@ -99,6 +99,9 @@
 //!     answered under it, on a line with nothing wrong, by each call that
 //!     waits on purpose, as when its wait runs out; one on any other
 //!     harness waits as long as it asks.
+//! 35. So is its `job_start` with a longer `wait_ms`, the job going on.
+//! 36. A wait is counted from when the call came in: one that waited for
+//!     its turn at the hub first never waits that time again.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -2076,4 +2079,55 @@ async fn a_harness_with_a_ceiling_is_answered_under_it_and_what_it_waited_on_goe
     let said = o.answer_of(&wait, QUICK).await;
     assert!(asked.elapsed() >= Duration::from_millis(5_800), "its whole wait: {:?}", asked.elapsed());
     assert_eq!(said["status"], "still_running", "{said}");
+}
+
+/// 35. Review 2 Minor 1 (#55309): a `job_start` that waits for its job's
+/// end longer than the calling thread's harness waits on a tool (held 3 s
+/// here) is answered under it with the job's handle, and the job goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_start_that_waits_is_answered_under_its_harnesss_ceiling_and_its_job_goes_on() {
+    let mut o = Ops::open_as("ops-harness-job-start", &["durable_steer"], "antigravity", &[("PILL_HUB_HARNESS_HOLD_MOST_MS", "3000")]).await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Run the suite").await;
+
+    let asked = Instant::now();
+    let call = o.call(&asker, "job_start", json!({ "command": "cargo test", "wait_ms": 120_000 })).await;
+    let said = o.answer_of(&call, Duration::from_secs(12)).await;
+    assert!(asked.elapsed() >= Duration::from_millis(2_800), "held its most: {:?}", asked.elapsed());
+    assert_eq!((said["status"].as_str(), said.get("wait_error")), (Some("still_running"), None), "{said}");
+    let job = JobId::parse(said["op"].as_str().unwrap_or_else(|| panic!("the job's handle: {said}"))).unwrap();
+
+    // Never stopped: its end is there to wait on.
+    o.says(&job, vec![JobOutKind::Started, JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+    let wait = o.call(&asker, "op_wait", json!({ "id": job })).await;
+    let said = o.answer_of(&wait, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["exit_code"].as_i64()), (Some("done"), Some(0)), "{said}");
+}
+
+/// 36. #101130: `op_wait`'s and `job_start`'s wait is counted from when the
+/// call came in, not from when the hub began it: one that waited for its
+/// turn longer than it asks to wait answers as soon as it has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_counts_the_time_its_call_waited_for_its_turn() {
+    use pill_hub::tools::ToolLimits;
+    let mut o = Ops::open_in_process("ops-wait-turn").await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it").await;
+    let job = o.job(&asker, "cargo build").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    // One call that waits at a time, the next held until it is over.
+    o.hub().tools.set_limits(ToolLimits { max_long_poll_in_flight: 1, acquire_timeout: QUICK, ..ToolLimits::default() });
+    for (tool, arguments) in [("op_wait", json!({ "id": job, "wait_ms": 5_000 })), ("job_start", json!({ "command": "cargo test", "wait_ms": 5_000 }))] {
+        let first = o.call(&asker, "op_wait", json!({ "id": job, "wait_ms": 6_000 })).await;
+        wait("the first wait, begun", QUICK, || (o.hub().tools.started_for_tests(&asker, &first) == Some(true)).then_some(()));
+        let asked = Instant::now();
+        let second = o.call(&asker, tool, arguments).await;
+        o.answer_of(&first, QUICK).await;
+        let said = o.answer_of(&second, QUICK).await;
+        let took = asked.elapsed();
+        assert_eq!((said["status"].as_str(), said.get("wait_error")), (Some("still_running"), None), "{tool}: {said}");
+        assert!(took >= Duration::from_secs(5), "{tool}: it waited for its turn: {took:?}");
+        assert!(took < Duration::from_secs(9), "{tool}: its wait was spent by then, never begun afresh: {took:?}");
+    }
+    o.stop().await;
 }
