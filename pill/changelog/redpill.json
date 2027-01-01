@@ -3,6 +3,115 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.9",
+      "released_at": "2027-01-01",
+      "title": "Computer Use Takeover, Instant Inbox Triage, and Faster Sandboxes & Lower Memory",
+      "summary": "Lets you take over an agent's Computer Use desktop from any device and hand it back seamlessly, makes Inbox triage instant with pre-rendered asks and non-blocking bottom toasts, and delivers faster cloud sandbox startups alongside lower Hub and Node memory usage. Also adds chart baselines and in-progress periods in Views, nine npm CLI integrations on Windows, automatic macOS PillNode.app updates, parallel Codex tools in Isolated VMs, thorough Vault backup scrubbing, and smoother touch gestures across mobile and desktop.",
+      "highlights": [
+        {
+          "id": "computer-use-takeover",
+          "title": "Take over an agent's Computer Use desktop from any device",
+          "description": "As the workspace owner, you can now click Take over in a thread's Computer Use preview or mini activity pill from any device to drive the agent's desktop directly. Mouse clicks, keyboard input, touch gestures, and paced multi-chunk pastes (up to 32 KB) go straight to the agent's running app or browser while the agent pauses cleanly without losing its session or window. Only the owner can take over (never agents), typed text is wiped from memory and never logged or stored, the front window stays pinned so unseen window switches cannot steal input, and control hands back automatically when you click Hand back, close the preview, go idle for five minutes, or disconnect for 15 seconds — refreshing the agent's view right away."
+        },
+        {
+          "id": "instant-inbox-and-ask-triage",
+          "title": "Instant Inbox triage with pre-rendered asks and bottom-docked answer toasts",
+          "description": "Opening an Inbox on wide desktop screens now automatically opens the first waiting ask or integration access request beside the list so you can start answering immediately while respecting Escape and manual navigation for the rest of that visit. Pill pre-fetches and pre-renders up to the next three waiting asks (including pinned Deliverables and Pages) off-screen, stepping directly into the next ask on the same frame even while pinned-file revision checks finish in the background. Answer and Undo toasts now sit cleanly as a single line inside the top of the answer bar or as a clear bottom pill instead of covering the next ask's title and controls, Undo appears only when an answer can genuinely be recalled, and integration access requests advance cleanly through the queue with serialized grants and Undos."
+        },
+        {
+          "id": "faster-sandbox-starts-and-lower-memory",
+          "title": "Faster cloud sandbox startups, lower Hub & Node memory, and smoother scrolling",
+          "description": "Cloud sandboxes start noticeably faster: sandbox nodes now answer Pill Hub right away while finishing startup, skip redundant startup probes and harness update checks, and reuse the sandbox image's installed harness commands without re-comparing copies. Both Pill Hub and Linux Pill Nodes use measurably less memory at rest by releasing startup loader tables, returning idle worker memory, compacting VM layer digests, using a more efficient allocator on static Linux nodes, and loading the built-in integrations catalog on demand instead of keeping it resident in memory. In the app, the sidebar now reads Wiki docs and routine runs as lightweight snapshots and stops touch listeners from holding back initial scrolls."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-views-and-voice",
+          "title": "Interface, Views & Voice",
+          "items": [
+            {
+              "id": "view-chart-baselines-in-progress-and-diagnostics",
+              "title": "Chart baselines and in-progress periods in Views, plus approval diagnostics",
+              "description": "View charts can now anchor their value axis to an explicit baseline (such as zero) and style periods still in progress distinctly — dashed lines ending in open rings and tinted dashed-edge bars across both SVG and canvas charts. View reads and diagnostics now report which actions are waiting for approval and mark affected datasets clearly. Keyboard and menu View reorders follow a View back smoothly when the Hub refuses a move without stealing focus if you navigated elsewhere, View close and return tracking settles cleanly on iOS Safari and home-screen apps without ending healthy Views, and Hub and app View checks agree on escaped emoji, emojis in comments, CSS math font sizes, and feed limits."
+            },
+            {
+              "id": "touch-gestures-steady-resize-and-preserved-drafts",
+              "title": "Reliable touch gestures after toasts, steady resize scrolling, and preserved unsent drafts",
+              "description": "Toast overlays no longer intercept touch tracking underneath, keeping row swipes, Inbox multi-select sweeps, sheet drags, full-screen file pull-to-close, Kanban card drags, chat cards, and phone back-edge guards responsive even after a toast has appeared. Routines now wait for run history before displaying status instead of flashing Not run yet on failing routines, windowed lists keep your exact reading position when resizing the window, unsent drafts stay preserved across storage rollbacks, full local storage, and clock resets, and quick taps in Terminal no longer double-send keys when the page briefly pauses."
+            },
+            {
+              "id": "parakeet-split-recovery-and-ui-polish",
+              "title": "Parakeet long-clip recovery and cross-screen layout & focus polish",
+              "description": "Local Parakeet voice dictation now automatically splits 15 to 42 second recordings that initially transcribe as empty at their quietest midpoint and retries each half (still filtering out non-speech sounds) so longer clips rarely come back blank. Light-mode In-app chat renders a crisp white Send arrow, setup-guide flat capsules keep their colors in High Contrast, phone thread-title rename fields stay cleanly inside the screen gutter, short windows keep the sessions pill and sync banner visible on New discussion, reloading a contact Wiki doc returns to the right contact page, keyboard focus stays on Previous or Next while a file finishes loading, queued messages cite an entity's name once instead of twice, and unowned sealed asks never mislabel themselves as workspace-wide."
+            }
+          ]
+        },
+        {
+          "id": "integrations-vault-and-windows",
+          "title": "Integrations, Vault & Windows",
+          "items": [
+            {
+              "id": "nine-windows-npm-cli-integrations",
+              "title": "Nine npm CLI integrations now run natively on Windows",
+              "description": "On Windows, Pill now installs and runs nine npm-based CLI integrations — Bruno, Cloudflare, Firebase, Heroku, Lighthouse, Netlify, Playwright, Sanity, and Vercel — directly through Node inside Windows sandbox isolation without invoking a command shell, resolving package entrypoints strictly inside Pill's install directory."
+            },
+            {
+              "id": "interpreter-autoload-protection-and-integration-polish",
+              "title": "Interpreter autoload guards, WordPress cleanup, and steadier integration pages",
+              "description": "CLI integration runs now opt out of user-site Python packages, global Node search paths, and shell startup scripts, and refuse profiles containing planted Python, Node, Bun, RubyGems, or shell autoload files while naming each path clearly without deleting anything. Removed the broken WordPress password sign-in method (isolating WP-CLI in per-run folders and refusing site-host Vault leases) and aligned Bitwarden and OpenBao hints to single-approved-item leases. Double-clicking an integration setup sheet's primary button no longer triggers Cancel when buttons shift, integration and Your Browser pages hold their health status smoothly across hub switches and restores without blinking blank, renaming a profile or moving a Git forge to another server wipes stale credentials and drops in-flight checks from the old slug or server, custom plugins moved back to test mode are refused cleanly on approval, and removed or empty per-run folders clean up reliably even when a run leaves read-only folders behind."
+            },
+            {
+              "id": "vault-backup-scrubbing-and-stripe-link-states",
+              "title": "Deleted Vault secret scrubbing in backups and clearer Stripe Link spend states",
+              "description": "Deleted, purged, or live-fetch-cleared Vault secrets are now scrubbed both from the live Vault key store and from pre-existing upgrade rollback backups on disk, backed by crash-safe commit markers during Watchdog recovery. Stripe Link spend approvals now show quiet Payment submitted and Settled chips (removing Deny once a payment is sent), persist unconfirmed cancellations across restarts so ambiguous cancels are never treated as finished, ignore harmless CLI help or version probes, and keep action buttons settled cleanly after manual status checks."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-sandboxes-and-agents",
+          "title": "Harnesses, Sandboxes & Agents",
+          "items": [
+            {
+              "id": "parallel-vm-codex-safer-opencode-and-turn-lifecycle",
+              "title": "Parallel Codex tools in Isolated VMs, safer OpenCode startup, and stricter turn lifecycles",
+              "description": "Codex inside an Isolated VM can now invoke Pill's own tools side by side instead of blocking on a single long call. OpenCode now chooses its own ephemeral port and waits for it to bind before accepting credentials — both locally and in Isolated VMs — ensuring an exited server's password is never sent to another program. Muse refuses runs whose config folder does not match its active mode, long-thread session replays always preserve the newest full role and rules opening, stopped turns close cleanly under their own ID without swallowing the next message, Antigravity turn-only steers report their turn start immediately, stopping a turn preserves standalone MCP servers behind macOS shells and launchers like tsx, go run, op run, pipx, and Yarn, finished background work is no longer reported as cut short and is purged under retention, and idle compaction seats close promptly at their deadline, on park, or on disconnect."
+            },
+            {
+              "id": "inplace-folder-threads-handoff-budgets-and-sandbox-failover",
+              "title": "In-place folder editing, separate Git handoff budgets, and smarter sandbox failover",
+              "description": "Threads pointed at a dedicated folder can now work in place without creating an extra Git worktree, while enforcing member approval and keeping shared starter folders and Isolated VMs protected. Published Git branch handoffs (8 GB) and sandbox checkpoints (4 GB) now use separate storage budgets so checkpoints no longer evict live handoffs, shallow checkouts can fetch distant base commits with clear unshallow guidance, and interrupted pushes or branch deletions warn honestly when a change may have landed. Cloud sandboxes now retry transient boat.dev busy responses, ignore late failures from abandoned sandboxes after a turn moved on, coordinate hung-provider archive retries under one lock, report the real failover provider when a preferred one is busy or paused, filter job and sandbox lists cleanly by thread, and clear grants atomically when a sandbox link drops."
+            },
+            {
+              "id": "home-tool-room-wiki-tracking-and-coordination",
+              "title": "More Home tool room, sharper wiki change tracking, and steadier coordination",
+              "description": "Home threads now keep rarely used setup tools lazy so Personal Assistant relay and CLI integration tools are immediately available. Shell-command file tracking resolves simple variable assignments (across quotes, subshells, functions, and cases) so edits through shell variables flag watched Wiki pages accurately, and splitting Wiki docs assigns focused watched paths per part without spuriously marking unwatched pages for review. Check-in scoring bounds lookbacks to 24 hours and counts only active dispatches, no-op thread unpins skip unnecessary asks while preserving placement ownership, invalid or removed-harness source asks close cleanly instead of lingering, failed record reads and Git CLI refusals return accurate retryable or refusal statuses, and image inspection and save tools stay within strict memory caps and suggest only actions a thread is allowed to take."
+            }
+          ]
+        },
+        {
+          "id": "security-macos-and-node",
+          "title": "Security, macOS & Node",
+          "items": [
+            {
+              "id": "macos-pillnode-app-updates-and-pairing-cleanup",
+              "title": "Automatic macOS PillNode.app updates and automatic cleanup of abandoned pairings",
+              "description": "On macOS, updating Pill Hub now also unpacks, signature-verifies, and atomically swaps PillNode.app (rolling it back cleanly if an update fails and leaving it untouched on hub-only updates) so macOS Pill Node stays in sync automatically. Closing a pairing screen mid-approval no longer leaves orphaned devices in Settings or waiting requests hanging for minutes — unclaimed devices are revoked automatically without ever affecting already-paired legacy devices or the workspace's last device."
+            },
+            {
+              "id": "stronger-password-redaction-desktop-and-mount-walls",
+              "title": "Stronger password redaction, non-blocking retention sweeps, and stricter desktop & mount walls",
+              "description": "Password redaction now catches passwords following bracketed or quoted usernames, passwords starting with or containing label words, and passwords beside multiple usernames — while fixing a slowdown on long bracketed text and keeping ordinary structured object names intact — and automatically re-redacts stored sessions and Memory entries. Retention redaction now runs in bounded chunks off the transcript writer so large sweeps never stall active threads. Agent-Managed servers are blocked from driving another machine's desktop or typing vaulted logins on it, thread forking enforces the same lineage depth limit as thread creation so sealed compartment walls cannot be bypassed, machine file searches keep Pill Hub keys out of reach across nested or overlaid mounts, and Git exclusion rules refuse symlink hops above the repository folder while keeping internal session copies excluded."
+            },
+            {
+              "id": "clean-vm-shutdowns-ordered-transcripts-and-process-guards",
+              "title": "Clean Isolated VM shutdowns, ordered transcript writes, and verified process guards",
+              "description": "Shutting down Pill Node now puts each Isolated VM to sleep independently and recursively stops slow file-server helper processes within bounded timeouts so no stray VM processes remain. Process-group cleanup guards verify the leader process's start time on both Linux and macOS so a reused process ID can never signal an unrelated process. Hub transcript writes now sequence incoming pieces atomically across node reconnects and failed writes so out-of-order frames never drop later turns or duplicate turn starts, and gateway health probes verify the exact server address they queried so stale probes from a moved account never clear a live outage."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.8",
       "released_at": "2027-01-01",
       "title": "Trigger Routines in Integrations, High Contrast Controls, and Streamed Boat Uploads",
