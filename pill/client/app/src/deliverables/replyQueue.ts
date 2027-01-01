@@ -63,12 +63,17 @@ export function queuedReplies(deliverable: string): QueuedReplies {
 }
 
 /**
- * How many waiting replies a send that carries `drafts` (the member's own on the file) takes, for its label or brief; read
- * reactively. One on a note still a draft waits until the note has gone: on one of `drafts`, or on one just added that
- * the hub has not named yet (`opt:dnt:…`).
+ * The notes whose waiting reply a send that carries `drafts` (the member's own on the file) takes, as far as is known
+ * here; read reactively. One on a note still a draft waits until the note has gone: on one of `drafts`, or on one just
+ * added that the hub has not named yet (`opt:dnt:…`).
  */
+export function repliesGoing(deliverable: string, drafts: readonly string[]): string[] {
+  return [...queuedReplies(deliverable).keys()].filter((note) => !isOptimisticNote(note) && !drafts.includes(note));
+}
+
+/** How many those are (`repliesGoing`), for a send's label or brief; read reactively. */
 export function repliesToSend(deliverable: string, drafts: readonly string[]): number {
-  return [...queuedReplies(deliverable).keys()].filter((note) => !isOptimisticNote(note) && !drafts.includes(note)).length;
+  return repliesGoing(deliverable, drafts).length;
 }
 
 /** The notes whose waiting reply was spoken; read reactively. */

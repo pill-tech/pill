@@ -25,7 +25,7 @@ import { phone } from "../route";
 import { toast } from "../kit/Toast";
 import { listAllNotes, onDeliverableChanged, readPins, sendDeliverableCommand } from "../deliverables/hubBridge";
 import { DeliverableView, type DeliverableLoaded } from "../deliverables/DeliverableView";
-import { queuedReplies, repliesNamedSince, repliesToSend, takeBatchReplies } from "../deliverables/replyQueue";
+import { queuedReplies, repliesGoing, repliesNamedSince, repliesToSend, takeBatchReplies } from "../deliverables/replyQueue";
 import { dropGoneReplies } from "../deliverables/goneReplies";
 import { readStartFacts } from "../deliverables/readStartFacts";
 import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
@@ -619,7 +619,44 @@ export function AskPin(props: {
     const list = [...document.querySelectorAll<HTMLButtonElement>(".akp-answers [data-req]")].filter(inView);
     (list.find((b) => section?.contains(b)) ?? list[0])?.focus({ preventScroll: true });
   };
+  /**
+   * The replies counted (`notesOn`), by file and note. One may be on a draft its file's view has not told yet: counted,
+   * and kept back by the send. So while What changes? is open, one is an arrival only once the hub says it can go.
+   */
+  const countedReplies = () => pins().flatMap((p) => repliesGoing(p.deliverable, draftsOn(p)).map((note) => ({ deliverable: p.deliverable, note, key: `${p.deliverable}\0${note}` })));
+  /** Those the hub was asked about for the prompt open now, or that the send it opened after kept back. */
+  let repliesAsked = new Set<string>();
+  /** Those of them that can go: not on a draft, or the hub could not say. */
+  const [repliesCleared, setRepliesCleared] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  /** What is known to go with the answer: the drafts, the ask's own notes, and the replies cleared. */
+  const sendableNotes = createMemo(() => totalNotes() - countedReplies().filter((r) => !repliesCleared().has(r.key)).length);
+  createEffect(
+    () => (requesting() ? countedReplies() : null),
+    (counted) => {
+      if (!counted) return;
+      // One no longer counted (sent, removed, its draft told) is asked about again if it comes back.
+      const keys = new Set(counted.map((r) => r.key));
+      for (const key of [...repliesAsked]) if (!keys.has(key)) repliesAsked.delete(key);
+      setRepliesCleared((was) => ([...was].every((key) => keys.has(key)) ? was : new Set([...was].filter((key) => keys.has(key)))));
+      const asked = repliesAsked;
+      const fresh = counted.filter((r) => !asked.has(r.key));
+      for (const r of fresh) asked.add(r.key);
+      for (const id of new Set(fresh.map((r) => r.deliverable))) {
+        const mine = fresh.filter((r) => r.deliverable === id);
+        const here = new Set([...untrack(() => queuedReplies(id)).keys()].filter((note) => !mine.some((r) => r.note === note)));
+        void dropGoneReplies(id, here).then((drafts) => {
+          // Opened again since: what that send kept back stands.
+          if (asked !== repliesAsked) return;
+          const go = mine.filter((r) => !drafts.has(r.note) && asked.has(r.key));
+          if (go.length) setRepliesCleared((was) => new Set([...was, ...go.map((r) => r.key)]));
+        });
+      }
+    },
+  );
   const openRequest = () => {
+    // Every reply still counted was just kept back by the send (`carry`); opened at the press, there is none.
+    repliesAsked = new Set(countedReplies().map((r) => r.key));
+    setRepliesCleared(new Set<string>());
     setRequesting(true);
     flush();
     focusReq();
@@ -653,13 +690,14 @@ export function AskPin(props: {
   // the caret in it. Only a change request sent from here brings it back (`recallRequest`), never a comment written
   // elsewhere (a thread's card). Another ask (or part) starts closed. Notes arriving take over (Send notes, one tap)
   // only while it holds nothing; with words in it, it stays, and its send carries the words and the notes.
-  // Arriving is more than were counted, never the same ones told again by a sync: the prompt may have been opened over a
-  // reply counted that its send keeps back (on a note still a draft), and then it stays for the words until another comes.
+  // Arriving is more that can go (`sendableNotes`), never the same ones told again by a sync, nor a reply counted that
+  // the send keeps back (on a note still a draft): the prompt then stays for the words. Once the file's view tells that
+  // draft, the draft itself can go, and it takes over though the count is the same.
   let reqFor = "";
-  let wasNotes = 0;
+  let wasSendable = 0;
   createEffect(
-    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes()] as const,
-    ([ask, part, can, notes]) => {
+    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes(), sendableNotes()] as const,
+    ([ask, part, can, notes, sendable]) => {
       const k = `${ask}\0${part}`;
       if (k !== reqFor) {
         reqFor = k;
@@ -669,8 +707,8 @@ export function AskPin(props: {
         setReqDictated(false);
       }
       const noted = notes > 0;
-      const arrived = notes > wasNotes;
-      wasNotes = notes;
+      const arrived = sendable > wasSendable;
+      wasSendable = sendable;
       if (!part) return;
       // The part's own words win over the copy (edited on a thread's card since the Undo); a request too old to open
       // again takes its words, still held as sent, with it (`recallRequest`).

@@ -668,7 +668,7 @@ function mount(o: any) {
     ),
     el,
   );
-  return { el, log, sync: () => void setRow(++rev), extra: (n: number) => void setExtra(n), dispose: () => (dispose(), el.remove()) };
+  return { el, log, sync: () => void setRow(++rev), reply: (file: string, note: string, words: string | null) => queueReply(file, note, words), extra: (n: number) => void setExtra(n), dispose: () => (dispose(), el.remove()) };
 }
 
 /** The replies a send could take now: none left on its way by an answer that stopped. */
@@ -764,6 +764,11 @@ export function DeliverableView(props: any) {
   props.saveCheck?.(check);
   onCleanup(() => props.saveCheck?.(null));
   if (!f.away) queueMicrotask(() => tell(rev1, [rev1]));
+  // The view reads its notes again and tells these drafts.
+  (w.__tellDrafts ??= {})[id] = (draftIds: string[]) => {
+    f.draftIds = draftIds;
+    tell(rev1, [rev1]);
+  };
   return <div class="t-file" data-id={id}>{id}</div>;
 }
 `,
@@ -1014,6 +1019,67 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     await settle();
     assert.equal(await open(), false, "a note arrived: Send notes, one tap");
     assert.deepEqual(await buttons(), ["Send notes", "Approve"]);
+  });
+
+  // waves/active #105678 M1: what arrives is what can go, never the count alone.
+  const OVER_HELD = { pins: [pin("del_a")], files: { del_a: { why: null } }, part: "part_1", replies: [["del_a", "dnt_d", "Waits"]], drafts: ["dnt_d", "dnt_e"] };
+  const promptOpen = () => page.run(`!!document.querySelector(".akp-answers .t-changes")`);
+  const answersShown = () => page.run(`[...document.querySelectorAll(".akp-answers .btn")].map((b) => b.textContent.trim())`);
+  /** Runs it in the page, and lets the hub's word on any reply come back. */
+  const then = async (code) => {
+    await page.run(`(${code}, true)`);
+    await page.run(`new Promise((r) => setTimeout(r, 60))`);
+  };
+
+  test("a reply that arrives on a draft too leaves the empty What changes? open; one that can go closes it", async () => {
+    const r = await answer(OVER_HELD);
+    assert.deepEqual(r.carried.map((c) => c.ok), ["prompted"]);
+    await then(`window.__asked = []`);
+    await then(`__m.reply("del_a", "dnt_e", "Waits too")`);
+    assert.equal(await promptOpen(), true, "1 -> 2 counted, and neither can go");
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_e"], "the one that arrived is asked about, once");
+    await then(`__m.sync()`);
+    await then(`__m.reply("del_a", "dnt_e", "Waits too, edited")`);
+    assert.equal(await promptOpen(), true, "nor as it syncs, or is edited");
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_e"]);
+    // One on a note discarded elsewhere leaves the queue, and the prompt stays.
+    await then(`(window.__goneNotes = ["dnt_gone"], __m.reply("del_a", "dnt_gone", "Lost"))`);
+    assert.equal(await promptOpen(), true);
+    assert.deepEqual(await page.run(`__t.queued("del_a").map(([note]) => note)`), ["dnt_d", "dnt_e"]);
+    await then(`__m.reply("del_a", "dnt_1", "Yes")`);
+    assert.equal(await promptOpen(), false, "one that can go: Send notes, one tap");
+    assert.deepEqual(await answersShown(), ["Send notes (3)", "Approve"]);
+
+    // Opened at the press with nothing counted: the same.
+    await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, replies: [] })}), true)`);
+    await page.until(`!!document.querySelector(".akp-answers [data-req]")`);
+    await then(`document.querySelector(".akp-answers [data-req]").click()`);
+    await then(`__m.reply("del_a", "dnt_e", "Waits")`);
+    assert.equal(await promptOpen(), true, "0 -> 1 counted, and it cannot go");
+
+    // The hub cannot say: it takes over, as what is counted would be sent.
+    await then(`(window.__mute = true, __m.reply("del_a", "dnt_1", "Yes"))`);
+    assert.equal(await promptOpen(), false);
+  });
+
+  test("a reply that can go never closes a What changes? with words in it", async () => {
+    await answer(OVER_HELD);
+    await then(`((f) => { f.value = "Shorter"; f.dispatchEvent(new InputEvent("input", { bubbles: true })); })(document.querySelector(".akp-answers .t-changes"))`);
+    await then(`__m.reply("del_a", "dnt_1", "Yes")`);
+    assert.equal(await page.run(`document.querySelector(".akp-answers .t-changes")?.value ?? null`), "Shorter");
+  });
+
+  test("the file's view tells that the reply counted is on a draft: the draft can go, so the empty What changes? closes", async () => {
+    const r = await answer(OVER_HELD);
+    assert.deepEqual(r.carried.map((c) => c.ok), ["prompted"]);
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.equal(await promptOpen(), true, "told again with no draft: nothing can go");
+    await then(`window.__tellDrafts.del_a(["dnt_d"])`);
+    assert.equal(await promptOpen(), false, "1 counted before and after, and now it can go");
+    assert.deepEqual(await answersShown(), ["Send notes", "Approve"]);
+    await then(`document.querySelector(".akp-answers .btn.pri").click()`);
+    await page.until(`__m.log.carried.length === 2`);
+    assert.deepEqual(await page.run(`window.__calls.map((c) => c.args)`), [{ ask: "ask_1", attached_note_ids: ["dnt_d"] }], "the draft goes, its reply waits");
   });
 
   test("a reply the send skips for its stand-in is never counted: Request changes asks what to change at the press", async () => {
