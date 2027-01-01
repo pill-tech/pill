@@ -1565,7 +1565,9 @@ const RESTORED_ON_DEMAND: &str = "Nothing needs it now: loopback access is resto
 /// `pill-node` it would run (the one put in, else the first on its `PATH`)
 /// must be of it: one of another release exits 2, saying which
 /// ([`NOT_RELEASE`]), before any server is started or restarted, and the
-/// hub puts that release's in and runs this again.
+/// hub puts that release's in and runs this again. One killed (137) as it
+/// says its release exits 137 instead ([`killed_at_start`]): which it is of
+/// is not known, and another put in would be killed the same.
 /// A sandbox server already running is ended by a pattern held to the start
 /// of a command line (`pill-node`, or a path to it): this script's own shell
 /// (`sh -c`, the script's text in its command line) never matches it, so it
@@ -1594,7 +1596,7 @@ chmod 600 "$d/sandbox-secret"
 if [ -n "${2:-}" ]; then
   if [ -x "$d/bin/pill-node" ]; then n="$d/bin/pill-node"; else n="$(command -v pill-node 2>/dev/null || true)"; fi
   if [ -n "$n" ]; then
-    v="$("$n" --version 2>/dev/null || true)"
+    v="$("$n" --version 2>/dev/null)" || if [ "$?" = 137 ]; then exit 137; fi
     case " $v " in
       *" $2 "*|*" $2+"*) ;;
       *) echo "this sandbox's pill-node is \"$v\", not release $2" >&2; exit 2 ;;
@@ -2086,14 +2088,16 @@ fn bootstrap_failed(code: Option<i32>, out: &str, err: &str, secret: &str) -> St
 /// Whether a bootstrap that ended with `code`, `out` and `err` says the
 /// sandbox's server was killed (`SIGKILL`, as the kernel kills when memory
 /// runs out) as it started, or the bootstrap itself was. Never another way
-/// the server stopped, nor the plugin's own error.
+/// the server stopped, nor the plugin's own error. The script says how the
+/// server stopped after all its log: only the last line that says so counts,
+/// whatever the log held, and what a plugin adds after it is passed over.
 fn killed_at_start(code: Option<i32>, out: &str, err: &str) -> bool {
     if crate::sandbox_bin::plugin_error(out).is_some() {
         return false;
     }
     match code {
         Some(137) => true,
-        Some(3) => err.lines().any(|line| line.trim_end().ends_with(&format!("{SERVER_STOPPED} (exit 137)"))),
+        Some(3) => err.lines().rev().find(|line| line.contains(SERVER_STOPPED)).is_some_and(|line| line.trim_end().ends_with(&format!("{SERVER_STOPPED} (exit 137)"))),
         _ => false,
     }
 }
@@ -4907,9 +4911,15 @@ impl SandboxLinks {
     /// Stops `b`'s running sandbox, whose server was killed as it started
     /// (`why`), for its caller to wake: processes a dead server left behind
     /// may hold all its memory, and a server started beside them is killed
-    /// again each time. Its files are kept, as in any sleep; whether those
-    /// processes end with it is its provider's (one that keeps memory over a
-    /// `stop` brings them back, and its server is then killed again).
+    /// again each time. Its files are kept, as in any sleep.
+    ///
+    /// Known limit: whether those processes end with it is its provider's,
+    /// and no plugin says which. Where a `stop` keeps memory (Sprites, Boxd,
+    /// E2B, Morph, Blaxel's free tier) they come back, and where a `resume`
+    /// sent while a `stop` still goes on ends that stop (boat.dev) they may
+    /// never have ended: its server is then killed again, and that is said,
+    /// as without this. Never a `kill` in its place: that may lose what its
+    /// disk was not yet given.
     ///
     /// Not done where its provider cannot stop and wake one, where it was
     /// done within [`KILLED_CYCLE_BACKOFF`], nor where its provider failed
@@ -10139,6 +10149,27 @@ pub(crate) mod tests {
         assert!(!std::fs::read_to_string(dir.join("systemctl-log")).unwrap_or_default().contains("restart"), "the unit is not restarted on another release");
     }
 
+    /// A `pill-node` killed as it says its release (no memory left for it)
+    /// is never taken for one of another release, which the hub would put
+    /// its own in place of: 137, as a server killed at its start, and none
+    /// started. One that fails to say it any other way still says 2.
+    #[cfg(unix)]
+    #[test]
+    fn a_pill_node_killed_as_it_says_its_release_reads_as_killed_not_as_another_release() {
+        let dir = BootstrapDir::new("version-killed");
+        let tools = tools_only(&dir, &["sh", "mkdir", "cat", "chmod", "grep", "setsid", "nohup", "sleep"]);
+        let home = dir.join("home");
+        let ran = dir.join("ran");
+        for (ends, want) in [("kill -9 $$", 137), ("kill -15 $$", 2), ("exit 1", 2)] {
+            program(&home.join("bin/pill-node"), &format!("#!{sh}\ncase \"$1\" in --version) {ends} ;; esac\n{pid}echo \"$*\" >> \"{ran}\"\n", sh = tools.join("sh").display(), pid = dir.pid_line(), ran = ran.display()));
+            let (code, said) = bootstrap_for(&dir, &tools.display().to_string(), &home, &dir.join("sysd"), &[], "0.1.1-redpill.13");
+            assert_eq!((code, said.contains(NOT_RELEASE)), (Some(want), want == 2), "{ends}: {said}");
+            assert_eq!(killed_at_start(code, "", &said), want == 137, "{ends}: {said}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!ran.exists(), "no server is started");
+    }
+
     /// R4: an upgrade of an older `pill-node` that failed without naming
     /// `PILL_HUB_SANDBOX_NODE_BIN` (here, `ensure_in_sandbox`'s own word for
     /// a probe that failed) is told where a dev hub is given one, once, at
@@ -10212,13 +10243,20 @@ pub(crate) mod tests {
     #[test]
     fn only_a_server_or_bootstrap_killed_at_start_reads_as_killed() {
         let stopped = |exit: i32| format!("starting\n{SERVER_STOPPED} (exit {exit})\n");
-        for (code, err) in [(Some(3), stopped(137)), (Some(137), String::new()), (Some(137), "Killed".to_owned())] {
+        for (code, err) in [
+            (Some(3), stopped(137)),
+            (Some(3), format!("{}{}", stopped(1), stopped(137))),
+            (Some(3), format!("{}a notice of the provider's own\n", stopped(137))),
+            (Some(137), String::new()),
+            (Some(137), "Killed".to_owned()),
+        ] {
             assert!(killed_at_start(code, "", &err), "{code:?} {err}");
         }
         for (code, err) in [
             (Some(3), stopped(1)),
             (Some(3), stopped(143)),
             (Some(3), format!("a job ended (exit 137)\n{}", stopped(1))),
+            (Some(3), format!("{}{}", stopped(137), stopped(1))),
             (Some(0), stopped(137)),
             (Some(1), stopped(137)),
             (Some(124), String::new()),
@@ -10848,7 +10886,9 @@ pub(crate) mod tests {
         /// the first address after its next `resume`); with
         /// `asleep-unaddressed` one stopped is given none. With `hogged`, a
         /// server started is killed (137) until the sandbox's next `resume`
-        /// after a `stop`, or `always`, as that file says; with `unstartable`
+        /// after a `stop`, or `always`, as that file says (and with
+        /// `hogs-version`, its `pill-node` as it says its release, before
+        /// any server is started); with `unstartable`
         /// it stops with the exit that file says; with `stop-fails` `stop`
         /// does, and it waits while `stop-held` is there, noted in
         /// `stops-asked` before.
@@ -10903,6 +10943,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs";
     echo "$id" >> "$here/bootstraps"; while [ -f "$here/bootstrap-held" ]; do sleep 0.02; done
     if [ -f "$here/bootstrap-late" ]; then cat "$here/bootstrap-late" >&2; exit 124; fi
     if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi
+    if [ -f "$here/hogged" ] && [ -f "$here/hogs-version" ]; then exit 137; fi
     if [ -f "$here/in-place" ] && [ "$7" = "$(cat "$here/in-place")" ]; then rm -f "$here/version"; fi
     if [ -f "$here/version" ] && [ -n "$7" ] && [ "$7" != "$(cat "$here/version")" ]; then echo "this sandbox's pill-node is \"pill-node $(cat "$here/version")\", not release $7" >&2; exit 2; fi
     x="$(cat "$here/unstartable" 2>/dev/null)"; if [ -f "$here/hogged" ]; then x=137; fi
@@ -14136,16 +14177,22 @@ esac
         /// A running sandbox whose server is killed as it starts (the
         /// processes of one before it hold all its memory) is stopped and
         /// woken, once, in the same reach, and its server started then: the
-        /// same sandbox, nothing let go.
+        /// same sandbox, nothing let go. So is one whose `pill-node` is
+        /// killed before that, as it says its release: none is put in.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_running_sandbox_whose_server_is_killed_at_start_is_stopped_and_woken_once() {
-            let (w, thread, link) = hogged("killed-once", "").await;
-            let (sandbox, boots) = (w.links().binding(&thread).unwrap().sandbox_id, w.noted("bootstraps").len());
-            assert_eq!(at_once(w.ready(&thread, std::slice::from_ref(&w.provider))).await, Ok(link));
-            assert_eq!((w.noted("stops"), w.noted("resumes")), (vec![sandbox.clone()], vec![sandbox.clone()]));
-            assert_eq!(w.noted("bootstraps").len(), boots + 2, "killed, then started");
-            assert_eq!((w.state(&thread), w.links().binding(&thread).unwrap().sandbox_id, w.made_so_far()), (BindingState::Running, sandbox, 1));
-            assert!(w.noted("destroyed").is_empty());
+            for at_version in [false, true] {
+                let (w, thread, link) = hogged(&format!("killed-once-{at_version}"), "").await;
+                if at_version {
+                    w.tell("hogs-version", "");
+                }
+                let (sandbox, boots, pushes) = (w.links().binding(&thread).unwrap().sandbox_id, w.noted("bootstraps").len(), w.noted("pushes").len());
+                assert_eq!(at_once(w.ready(&thread, std::slice::from_ref(&w.provider))).await, Ok(link));
+                assert_eq!((w.noted("stops"), w.noted("resumes")), (vec![sandbox.clone()], vec![sandbox.clone()]));
+                assert_eq!((w.noted("bootstraps").len(), w.noted("pushes").len()), (boots + 2, pushes), "killed, then started, and no pill-node put in");
+                assert_eq!((w.state(&thread), w.links().binding(&thread).unwrap().sandbox_id, w.made_so_far()), (BindingState::Running, sandbox, 1));
+                assert!(w.noted("destroyed").is_empty());
+            }
         }
 
         /// One whose server is killed once woken too is said to have failed,
