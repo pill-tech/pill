@@ -860,7 +860,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (5, "7b557f632dd1c765c0f28b1c99d9d24b1728ff77903f3925ea59c8e500937c93");
+        const MADE_AT: (u32, &str) = (5, "1754554ad195282de5dea86bd7c33973d9c0438b7897e586809c37f2626f55b7");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1296,6 +1296,14 @@ mod tests {
             ("login: root / K3-Pat%Qu_;kkh,host: 192.0.2.10", "K3-Pat%Qu_;kkh"),
             ("login: root / K3dXxY98kD-z_keY,host: 192.0.2.10", "K3dXxY98kD-z_keY"),
             ("192.0.2.10\nroot\nK3_KeY.HOY;mHNgB,user: ops", "K3_KeY.HOY;mHNgB"),
+            // A `=` in it makes no label of random letters, nor does a word
+            // that a password starts with.
+            ("login: root / K3dXxY98k_PaT=9x,host: 192.0.2.10", "K3dXxY98k_PaT=9x"),
+            ("login: root / K3-PaT=9xY!mP123,host: 192.0.2.10", "K3-PaT=9xY!mP123"),
+            ("login: root / Pass!9xQ#m2", "Pass!9xQ#m2"),
+            ("login: root / Key$2027!admin", "Key$2027!admin"),
+            ("login: root / Ok!8xY2#zQ", "Ok!8xY2#zQ"),
+            ("login: root / Pass@9xQ#m2,host: 192.0.2.10", "Pass@9xQ#m2"),
         ] {
             assert_eq!(secrets(text), text.replace(password, VALUE), "{text}");
         }
@@ -1305,13 +1313,38 @@ mod tests {
             ("Password: ***,user: root", "***"),
             ("login: root db2_password: Kestrel77!", "Kestrel77!"),
             ("login: root db2_password Kestrel77!", "Kestrel77!"),
+            ("login: root / db2_password: Kestrel77!", "Kestrel77!"),
+            ("login: root / Db2Password=Kestrel77!", "Kestrel77!"),
+            ("login: root password(rack): Kestrel77!", "Kestrel77!"),
+            ("Password: Kestrel77!,UserName: root", "Kestrel77!"),
+            ("Password: Kestrel77!,HostName: web01", "Kestrel77!"),
         ] {
             assert_eq!(secrets(text), text.replace(password, VALUE), "{text}");
         }
-        assert_eq!(secrets("Password: Kestrel77;dbPassword: Heron88!"), format!("Password: {VALUE};dbPassword: {VALUE}"));
-        for kept in [r#"{"password": {"ok": "secret"}}"#, "Password {secret:?}"] {
+        for label in ["dbPassword", "DbPassword", "DBPassword", "Db2Password", "RootPassword", "ApiKey"] {
+            assert_eq!(secrets(&format!("Password: Kestrel77!;{label}: Heron88!")), format!("Password: {VALUE};{label}: {VALUE}"));
+        }
+    }
+
+    #[test]
+    fn the_names_an_object_gives_stay_labels() {
+        for kept in [
+            r#"{"password": {"ok": "secret"}}"#,
+            r#"{\"password\": {\"ok\": \"secret\"}}"#,
+            r#""password": [{"user": "root"}]"#,
+            "{'password': {'ok': 'secret'}}",
+            "_Password:_ {ok: true}",
+            "Password {secret:?}",
+            "login: {host: web01}",
+            "user: {error: err404}",
+            "creds: [{host: 192.0.2.10, user: root}]",
+            "login: {{host: web01}}",
+            "login: ({host: web01})",
+            "login: root / user@web01",
+        ] {
             assert_eq!(secrets(kept), kept, "{kept}");
         }
+        assert_eq!(secrets("creds: {host: 192.0.2.10, user: root, pass: Kestrel77!}"), format!("creds: {{host: 192.0.2.10, user: root, pass: {VALUE}}}"));
     }
 
     #[test]

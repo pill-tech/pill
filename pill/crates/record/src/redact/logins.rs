@@ -930,8 +930,8 @@ impl<'a> Scan<'a> {
     /// `Login/password =`. Only what a label is wrapped in and joined by may
     /// be around it, and nothing but what closes it after its mark: with any
     /// other, its word is a password's own (`$(!![!!:OK:[!!`, `&%^no:`). A
-    /// name in code is as a label: an object's (`{"ok": …`), and one a format
-    /// gives (`{secret:?}`); and so it is after the mark of a list
+    /// name in code is as a label: an object's ([`opens_object`]), and one a
+    /// format gives (`{secret:?}`); and so it is after the mark of a list
     /// (`***,user:`, the mask read as emphasis).
     fn next_label(&self, value: &Value) -> bool {
         let Some(end) = self.label_alone(value) else { return false };
@@ -940,7 +940,7 @@ impl<'a> Scan<'a> {
             return true;
         }
         let from = self.past_tags(value);
-        let from = from + usize::from(["{\"", "{'", ",", ";"].iter().any(|open| self.text[from..].starts_with(open)));
+        let from = from + opens_object(&self.text[from..]).unwrap_or_else(|| usize::from(self.text[from..].starts_with([',', ';'])));
         let around = self.text[from..end].chars().all(|c| !c.is_ascii_punctuation() || "*_~`[(<>/&+|-#\"'".contains(c));
         if !around {
             return false;
@@ -1225,16 +1225,26 @@ impl<'a> Scan<'a> {
     /// Whether the word after a user name is the next label, not a password:
     /// `password`; or one with a mark before it that a `:` or `=` follows, or
     /// only its emphasis closes (`**Password:**`, `#password =`,
-    /// `**password** is`). One with a digit that goes on with no mark of a
-    /// label's, or in random letters, is a password (`K3-Pat%Qu_;kkh`).
+    /// `**password** is`). One with a digit is a password where it is in
+    /// random letters, a mark of a label's after it or not
+    /// (`K3dXxY98k_PaT=9x`), or goes on with no such mark (`K3-Pat%Qu_;kkh`);
+    /// so is one that goes on past a [`symbol`] and has a digit there
+    /// (`Pass!9xQ#m2`).
     fn labelled(&self, value: &Value) -> bool {
         let said = self.of(value);
         let first = said.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(0);
         let Some(end) = self.label(value.from + first) else { return false };
         let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'_' | b'~' | b'`'));
+        let digit = |text: &str| text.contains(|c: char| c.is_ascii_digit());
+        let name = &self.text[value.from + first..end];
+        if digit(name) && !written(name) {
+            return false;
+        }
         if first == 0 {
-            let name = &self.text[value.from..end];
-            let own = name.contains(|c: char| c.is_ascii_digit()) && (end < value.to || !written(name));
+            let rest = &self.text[end.min(value.to)..value.to];
+            // `user@web01` is an account.
+            let on = rest.starts_with(['!', '#', '$', '%', '^', '?']) || (rest.starts_with('@') && names_password(&self.lower[value.from..end]).is_some());
+            let own = (digit(name) && !rest.is_empty()) || (on && digit(rest));
             return !own || self.marked(end);
         }
         self.marked(end) || (end <= value.to && emphasis(&said[..first]) && emphasis(&self.text[end..value.to]))
@@ -1452,19 +1462,34 @@ fn before_tags(run: &str) -> &str {
     }
 }
 
+/// How long what opens an object in code is where its first name follows, in
+/// quotes, escaped or not, or in none: `{"ok": …`, `{\"ok\": …`, `{ok: …`,
+/// also in a list, a call or a template (`[{"ok": …`, `({ok: …`, `{{ok: …`).
+/// Never a `{` before any other mark (`{{&){?~[}:or=!`).
+fn opens_object(text: &str) -> Option<usize> {
+    let inside = text.trim_start_matches(['[', '(', '&', '{']);
+    let name = ["\\\"", "\\'", "\"", "'"].iter().find_map(|quote| inside.strip_prefix(quote)).unwrap_or(inside);
+    let opened = text[..text.len() - inside.len()].ends_with('{');
+    (opened && name.starts_with(|c: char| c.is_ascii_alphabetic())).then(|| text.len() - name.len())
+}
+
 /// Whether a label's word is written as names are: each part in one case or
-/// with a capital first (`DB_PASS`, `Root-Password`), or the whole of it in
-/// camel case (`dbPassword`). Never one of random letters (`xIW-paT`,
-/// `nOne`).
+/// with a capital first (`DB_PASS`, `Root-Password`), or in camel case
+/// (`dbPassword`, `DbPassword`, `DBPassword`). Never one of random letters
+/// (`xIW-paT`, `nOne`).
 fn written(word: &str) -> bool {
-    let parts = || word.split(['_', '-']).filter(|part| !part.is_empty());
     let plain = |part: &str| part.bytes().skip(1).all(|b| !b.is_ascii_uppercase()) || part.bytes().all(|b| !b.is_ascii_lowercase());
-    // Two letters, then three or more from each capital on.
-    let camel = |part: &str| {
-        let mut words = part.split(|c: char| c.is_ascii_uppercase());
-        words.next().is_some_and(|first| first.len() >= 2) && words.all(|rest| rest.len() >= 2)
-    };
-    parts().all(plain) || (parts().count() == 1 && parts().all(camel))
+    word.split(['_', '-']).all(|part| plain(part) || camel(part))
+}
+
+/// Whether a word is in camel case: two letters or more, then three or more
+/// from each capital on. Its first may be all capitals (`APIKey`).
+fn camel(part: &str) -> bool {
+    let capitals = part.bytes().take_while(u8::is_ascii_uppercase).count();
+    // The last of them starts the word after.
+    let first = if capitals > 1 { capitals - 1 } else { part.bytes().skip(1).take_while(|b| !b.is_ascii_uppercase()).count() + 1 };
+    let Some(rest) = part.get(first..) else { return false };
+    first >= 2 && rest.split(|c: char| c.is_ascii_uppercase()).skip(1).all(|word| word.len() >= 2)
 }
 
 /// A value without the marks that end a sentence, a list or a quote after
