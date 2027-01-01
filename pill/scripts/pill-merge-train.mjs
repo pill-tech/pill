@@ -107,7 +107,8 @@
 //      push it with its own key (`branch_push`, a fast-forward alone; the
 //      holder must be an uncapped Hive); git is a plain `git push`. auto (the
 //      default) is hub over the thread's tool server, which alone has those
-//      tools (a cloud sandbox holds no GitHub key), and git over `pill-hub`.
+//      tools (a cloud sandbox holds no GitHub key), and git over `pill-hub`
+//      or to a --remote other than origin, the only one the hub pushes to.
 //      If main's move plans checks this batch also runs (always with
 //      `--reverify-on-move`, never with `--no-reverify-on-move`; default
 //      auto), main-push is let go, the batch verified again, and main-push
@@ -471,6 +472,7 @@ export function parseArgs(argv) {
   if (!["local", "boat-warm"].includes(opts.verifyMode)) throw new UsageError("--verify-mode must be local or boat-warm");
   if (!TRANSPORTS.includes(opts.transport)) throw new UsageError("--transport must be auto, cli or mcp");
   if (!PUSH_MODES.includes(opts.pushMode)) throw new UsageError("--push-mode must be auto, hub or git");
+  if (opts.pushMode === "hub" && opts.remote !== "origin") throw new UsageError(HUB_PUSHES_ORIGIN);
   opts.sandboxTtl = clampTtl(opts.sandboxTtl);
   if (opts.preflightLookahead === null) opts.preflightLookahead = DYNAMIC_LANES.includes(opts.lane) ? DEFAULT_PREFLIGHT_LOOKAHEAD : 0;
   if (opts.preflightLookahead < 0) throw new UsageError("--preflight-lookahead is 0 or more");
@@ -667,6 +669,7 @@ export function preflightCandidates({ git, board, base, candidates, resolved = n
   const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote: opts.remote || "origin", fetch: true, timeoutMs: opts.gitTimeoutMs ?? 120_000, lane: opts.lane, hub: board }));
   for (const cand of candidates) {
     if (HOLD_LABELS.some((k) => cand.labels[k])) continue;
+    if (unreadableDependsOn(cand.labels)) continue;
     // Stacked on a root not merged yet: it carries that root's commits, and its batch defers it (not at fault).
     const on = stacksOn(cand.labels);
     if (on !== null) {
@@ -915,8 +918,11 @@ const DOC_READING_DERIVE = /\bderive\s*\([^)]*\b(?:JsonSchema|ToSchema|Parser|Ar
 export function rustWithoutComments(text) {
   let out = "";
   let i = 0;
+  // Whether `out` ends in white space, kept here: asking the growing string itself copies all of it, each time.
+  let spaced = true;
   const gap = () => {
-    if (out && !out.endsWith(" ")) out += " ";
+    if (!spaced) out += " ";
+    spaced = true;
   };
   while (i < text.length) {
     const two = text.slice(i, i + 2);
@@ -954,6 +960,7 @@ export function rustWithoutComments(text) {
         end = at + (char ? char[0].length : 1);
       }
       out += text.slice(i, end);
+      spaced = false;
       i = end;
     }
   }
@@ -1113,7 +1120,7 @@ function handoffRef(lane, seq) {
  * A hub-only root's commit, fetched with `hub.fetchHandoff` onto candidateRef:
  * { ok: true, sha, from } or { ok: false, reason, mismatch?, retry? }.
  * `mismatch`: the handoff is not at the reviewed `commit`. `retry`: the hub
- * did not say the handoff is gone, so the branch is not at fault.
+ * did not say it never will (HANDOFF_GONE), so the branch is not at fault.
  */
 function fetchHandoff(git, cand, { hub, lane }) {
   const { branch, commit, handoff } = cand.labels;
@@ -1141,8 +1148,8 @@ function fetchHandoff(git, cand, { hub, lane }) {
  * a branch that moved past it is merged at the reviewed commit, and a
  * reviewed commit that cannot be found is never replaced by an unreviewed
  * head. A hub-only root (isHubHandoff) comes from `hub` (CliBoard's
- * fetchHandoff) unless its reviewed commit is here already; one the hub does
- * not have is looked for as any other. Returns { ok: true, sha, from, notes }
+ * fetchHandoff) unless its reviewed commit is here already; that commit, when
+ * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
  * or { ok: false, reason, retry? }; `retry` says the hub, not the branch, is
  * why, so the root is put back to ready and never ejected.
  */
@@ -1157,6 +1164,8 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     const got = fetchHandoff(git, cand, { hub, lane });
     if (got.ok) return { ok: true, sha: got.sha, from: got.from, notes };
     if (got.mismatch) return { ok: false, reason: got.reason };
+    // With no reviewed commit to hold it to, another head of that name (an older local one) would merge in its place.
+    if (!labels.commit) return { ok: false, reason: got.reason, ...(got.retry ? { retry: true } : {}) };
     unfetched = got;
   }
   const missing = (reason) => (unfetched ? { ok: false, reason: `${reason}; ${unfetched.reason}`, ...(unfetched.retry ? { retry: true } : {}) } : { ok: false, reason });
@@ -2090,9 +2099,10 @@ export function planVerification(files, fs, plan = {}) {
     add({ name: `rust: clippy ${sorted.join(",")}`, cwd: ".", cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo clippy --locked ${pkgs} --all-targets -- -D warnings`, keys: [`rust:${ws}`] });
     const whole = [];
     const scoped = [];
-    // Comments alone: no test's outcome rests on them, so its tests (most of a batch's compile) are left out. Clippy
-    // above stays, as its doc lints are the ones such a change can fail. Broken links stay warnings: main has dozens
-    // (Jan 2027), so denying them would stop every such batch as base-red.
+    // Comments alone: its tests (most of a batch's compile) are left out. Few can turn on a comment, but those that read
+    // their crate's own source as text can (pill-hub's board.rs, keys.rs and local_key.rs): green-main-watch runs them
+    // once it is on main. Clippy above stays, as its doc lints are the ones such a change can fail. Broken links stay
+    // warnings: main has dozens (Jan 2027), so denying them would stop every such batch as base-red.
     const docs = sorted.filter((n) => !codeTouched.has(n));
     if (docs.length > 0) {
       add({ name: `rust: docs ${docs.join(",")}`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo doc --no-deps --locked ${docs.map((n) => `-p ${sh(n)}`).join(" ")}` });
@@ -3883,16 +3893,44 @@ function tail(text, lines = LOG_TAIL_LINES) {
 /** `--push-mode`: how main is pushed. */
 export const PUSH_MODES = Object.freeze(["auto", "hub", "git"]);
 
-/** Whether main is pushed by the hub: `--push-mode hub`, or `auto` on a board that reaches the hub's branch tools. */
-export function pushesThroughHub(mode, board) {
+/** The hub pushes to the checkout's `origin` and nowhere else. */
+const HUB_PUSHES_ORIGIN = "--push-mode hub pushes to origin alone: leave out --remote, or use --push-mode git";
+
+/**
+ * Whether main is pushed by the hub: `--push-mode hub`, or `auto` on a board
+ * that reaches the hub's branch tools, when `remote` is `origin`.
+ */
+export function pushesThroughHub(mode, board, remote = "origin") {
   if (mode === "git") return false;
-  return mode === "hub" || !!board?.hubGit;
+  return mode === "hub" || (!!board?.hubGit && remote === "origin");
 }
 
 /** How long a branch tool may take: past the 630 s the node waits for the hub (`GIT_HANDOFF_WAIT` and its grace). */
 const HUB_GIT_TIMEOUT_MS = 12 * 60_000;
-/** The hub's words (`git_handoff.rs`) for a handoff that will not come back: anything else may pass. */
-const HANDOFF_GONE = /\bno handoff (?:gho_|of |at )|bundle is gone from the hub|bundle on the hub no longer matches|names more than one handoff/;
+/**
+ * The hub's words for a fetch it will refuse again until the author publishes
+ * or labels the root anew: no such handoff, labels that name none, or a base
+ * neither on origin (just fetched) nor in a live handoff, or stacked past
+ * what the hub joins. Anything else may pass, a search for that base that
+ * only ran out of time too.
+ */
+const HANDOFF_GONE = new RegExp(
+  [
+    // git_handoff.rs: resolve, fetch_with
+    "\\bno handoff (?:gho_|of |at )",
+    "bundle is gone from the hub",
+    "bundle on the hub no longer matches",
+    "names more than one handoff",
+    "name a handoff: `handoff`",
+    // proto's wire.rs: check_commit_prefix, check_git_ref_name
+    "is not a commit id: give 7 to 40 hex",
+    "is not a branch name Pill hands to Git",
+    // git_handoff.rs: unstacked; the git-handoff crate: build_bridge_for
+    "the handoff's (?:base|prerequisite) [0-9a-f]+ is not on origin",
+    // git_handoff.rs: past_stack
+    "the handoff's base is not on origin, and (?!.*took longer than)",
+  ].join("|"),
+);
 /** The hub's words for a push this thread may never make (`PUSH_REFUSED`, `WIP_ONLY`, a capped Hive): trying again is no use. */
 const PUSH_NOT_ALLOWED = /may push no branch|pushes wip\/<slug>|capped (?:to wip|as a worker)|only the Hive|in an isolated VM/;
 
@@ -4180,7 +4218,7 @@ export class CliBoard {
   /**
    * Fetches a published handoff (by its id, else by `branch` and `commit`)
    * onto `ref` of the repository at `folder`: { ok: true, commit } or
-   * { ok: false, error, gone }, `gone` when the hub says it has none.
+   * { ok: false, error, gone }, `gone` when asking again is no use (HANDOFF_GONE).
    */
   fetchHandoff({ handoff = null, branch = null, commit = null, folder, ref }) {
     const named = handoff ? { handoff } : { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
@@ -4600,7 +4638,8 @@ export function runBatch(opts, deps) {
   const lookahead = opts.preflightLookahead ?? (DYNAMIC_LANES.includes(lane) ? DEFAULT_PREFLIGHT_LOOKAHEAD : 0);
   const leafCache = deps.leafCache || new Map();
   const extraRefs = new Set(); // refs/merge-train/<lane>/<seq> made for roots outside the batch (pre-flight)
-  const hubPush = !opts.dryRun && pushesThroughHub(opts.pushMode, board);
+  const hubPush = !opts.dryRun && pushesThroughHub(opts.pushMode, board, opts.remote);
+  if (hubPush && opts.remote !== "origin") throw new Error(HUB_PUSHES_ORIGIN);
   if (hubPush && typeof board.pushThroughHub !== "function") throw new Error("--push-mode hub needs the thread's tool server (--transport mcp): this board cannot push");
   // Main as origin has it: with git, else (a checkout that holds no key) with the hub's.
   const fetchMain = () => {
@@ -4762,7 +4801,14 @@ export function runBatch(opts, deps) {
 
     // `depends_on` says what `stacks_on` does: written again under the name every reader of the queue knows.
     for (const cand of ready) {
-      if (cand.labels.stacks_on || !cand.labels.depends_on) continue;
+      if (!cand.labels.depends_on) continue;
+      if (cand.labels.stacks_on) {
+        if (stacksOn(cand.labels) === stacksOn({ depends_on: cand.labels.depends_on })) continue;
+        const both = `stacks_on=${cand.labels.stacks_on} counts; depends_on=${cand.labels.depends_on} is ignored`;
+        log(`#${cand.seq}: ${both}`);
+        summary.notes.push(`#${cand.seq}: ${both}`);
+        continue;
+      }
       const on = unreadableDependsOn(cand.labels) ? null : stacksOn(cand.labels);
       const note = on === null ? `depends_on=${cand.labels.depends_on} is no #seq, so it waits: set stacks_on=<seq>` : `depends_on=${cand.labels.depends_on} is read as stacks_on=${on}`;
       log(`#${cand.seq}: ${note}`);
@@ -5300,8 +5346,9 @@ function main(argv) {
     process.stderr.write("pill-merge-train: --push-mode hub needs the thread's tool server (--transport mcp): pill-hub has no branch_push\n");
     return 2;
   }
-  if (!opts.dryRun) log(`main is pushed ${pushesThroughHub(opts.pushMode, board) ? "through the hub (branch_publish, branch_push)" : "with git"}`);
+  if (!opts.dryRun) log(`main is pushed ${pushesThroughHub(opts.pushMode, board, opts.remote) ? "through the hub (branch_publish, branch_push)" : "with git"}`);
   if (board instanceof CliBoard) log(`board: ${board.transport === "mcp" ? `the thread's tool server (PILL_TOOLS_AT ${board.env.PILL_TOOLS_AT})` : `pill-hub (${board.bin})`}`);
+  if (board instanceof CliBoard && !board.hubGit) log("pill-hub fetches no handoff: a root published on the hub alone waits, unless its commit is here or on the remote (--transport mcp fetches it)");
   // The same failure again and again (red main, a dead registry, a broken generator) backs off instead of churning.
   // Lane C-leaf's answers on which lane C roots are leaf-only, kept between polls (keyed by reviewed commit and main).
   const leafCache = new Map();

@@ -3995,6 +3995,8 @@ test("#32119 preflightCandidates: a hard conflict with main is ejected before an
     const c = cands.map((x) => (x.seq === 202 ? { ...x, labels: { ...x.labels, stacks_on: "#199" } } : x));
     return preflightCandidates({ git, board: b, base, candidates: c, opts: { dryRun: true }, log: () => {} }).ejected.map((e) => e.seq);
   };
+  const unreadable = cands.map((x) => (x.seq === 202 ? { ...x, labels: { ...x.labels, depends_on: "itm_01ABC" } } : x));
+  assert.deepEqual(preflightCandidates({ git, board: new HoldBoard(posts), base, candidates: unreadable, opts: { dryRun: true }, log: () => {} }).ejected, [], "waits, as its batch has it");
   assert.deepEqual(stacked("ready"), []);
   assert.deepEqual(stacked("merging"), []);
   assert.deepEqual(stacked("merged"), [202]);
@@ -7113,6 +7115,44 @@ test("hub-only handoffs: one not at the reviewed commit, or that the hub no long
   assert.match(s.deferred.find((x) => x.seq === 201).reason, /the hub is restarting/);
 });
 
+test("hub-only handoffs: roots the hub will refuse every time are ejected with its words, so they stop holding the batch's slots", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { push: false });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" }, { push: false });
+  const c = fx.branch("fix/c", { "c.txt": "c\n" });
+  const board = new HubGitBoard(fx, [post(101, "fix/a", a, { handoff: "gho_A" }), post(102, "fix/b", b, { pushed: "no" }), post(103, "fix/c", c)]);
+  const why = "the handoff's base 0123456789ab is not on origin, and no live handoff of this project carries it, so the hub cannot bridge it";
+  // The refusal as CliBoard itself reads it.
+  const spawn = () => ({ code: 0, stdout: `${JSON.stringify({ ok: true, isError: true, text: why })}\n`, stderr: "" });
+  const cli = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" }, spawn });
+  board.fetchHandoff = (args) => cli.fetchHandoff(args);
+
+  const first = runBatch(opts(fx, { maxBatch: 2 }), deps(fx, board));
+  assert.deepEqual(first.ejected.map((e) => e.seq), [101, 102]);
+  assert.deepEqual([board.labels(101).status, board.labels(102).status], ["needs-rebase", "needs-rebase"]);
+  assert.ok(board.replies.find((r) => r.seq === 101).body.includes(why), "its author is told why");
+  const second = runBatch(opts(fx, { maxBatch: 2 }), deps(fx, board));
+  assert.deepEqual(second.merged.map((m) => m.seq), [103]);
+});
+
+test("hub-only handoffs: with no reviewed commit, what the hub does not give is never replaced by a local or remote head of that name", (t) => {
+  const fx = fixture(t);
+  fx.branch("fix/a", { "a.txt": "older\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin", "fix/a:fix/a");
+  const git = makeGit(fx.runner);
+  const ask = (fetchError) => {
+    const board = new HubGitBoard(fx, []);
+    board.fetchError = fetchError;
+    return resolveCandidate(git, { seq: 101, labels: { branch: "fix/a", handoff: "gho_A" } }, { remote: "origin", lane: "C", hub: board });
+  };
+  const down = ask("the hub is restarting");
+  assert.deepEqual([down.ok, down.retry], [false, true]);
+  assert.match(down.reason, /the hub is restarting/);
+  const gone = ask(null);
+  assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
+  assert.match(gone.reason, /no handoff gho_A/);
+});
+
 test("isHubHandoff / adoptLeafCandidates: what is on the hub alone, and a hub that did not answer is asked again", () => {
   assert.equal(isHubHandoff({ handoff: "gho_01MB7BPMWRQGFF3MKHZ5AQV4Z0" }), true);
   assert.equal(isHubHandoff({ pushed: "no" }), true);
@@ -7145,6 +7185,30 @@ test("--push-mode: auto is the hub on the thread's tool server, git elsewhere; h
   const hub = new HubGitBoard(fx, [post(101, "fix/a", a)]);
   assert.equal(runBatch(opts(fx, { pushMode: "git" }), deps(fx, hub)).status, "merged");
   assert.equal(hub.pushes.length, 0);
+});
+
+test("--push-mode with another --remote: auto pushes there with git and leaves origin alone; hub is refused, as the hub pushes to origin alone", (t) => {
+  const mcp = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" } });
+  assert.deepEqual([pushesThroughHub("auto", mcp, "origin"), pushesThroughHub("auto", mcp, "scratch"), pushesThroughHub("git", mcp, "scratch")], [true, false, false]);
+  const args = ["--lane", "C", "--holder", "h", "--remote", "scratch"];
+  assert.equal(parseArgs(args).pushMode, "auto");
+  assert.throws(() => parseArgs([...args, "--push-mode", "hub"]), (err) => err instanceof UsageError && /pushes to origin alone/.test(err.message));
+  assert.throws(() => parseArgs(["--push-mode", "hub", ...args]), UsageError);
+
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const scratch = join(fx.root, "scratch.git");
+  execFileSync("git", ["clone", "--quiet", "--bare", fx.origin, scratch]);
+  sh(fx.runner, "remote", "add", "scratch", scratch);
+  const before = fx.originMain();
+  const board = new HubGitBoard(fx, [post(101, "fix/a", a)]);
+  assert.throws(() => runBatch(opts(fx, { remote: "scratch", pushMode: "hub" }), deps(fx, board)), /pushes to origin alone/);
+  assert.equal(board.labelCalls.length, 0, "refused before anything is claimed");
+  const s = runBatch(opts(fx, { remote: "scratch" }), deps(fx, board));
+  assert.equal(s.status, "merged");
+  assert.equal(board.pushes.length, 0);
+  assert.equal(sh(scratch, "rev-parse", "main").trim(), s.head);
+  assert.equal(fx.originMain(), before);
 });
 
 test("hub push: a move of main is stacked on and pushed again; a lost answer is read from main; a refusal for good is not retried", (t) => {
@@ -7220,6 +7284,18 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
   assert.equal(gone("no handoff gho_A in this project (or it was kept past its 14 days)"), true);
   assert.equal(gone("branch_fetch (not known by its name; through tool_run): no handoff of `fix/a` in this project: publish it first (branch_publish)"), true);
   assert.equal(gone("handoff gho_A's bundle is gone from the hub: publish it again"), true);
+  // git_handoff.rs unstacked and past_stack, the git-handoff crate's build_bridge_for, wire.rs: refused again every time.
+  assert.equal(gone("the handoff's base 0123456789ab is not on origin, and no live handoff of this project carries it, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's prerequisite 0123456789ab is not on origin, and the live handoff that carries it needs ba9876543210, which is neither on origin nor in a live handoff of this project, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's base 0123456789ab is not on origin, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's base is not on origin, and it is stacked on more than 64 handoffs never pushed, the most the hub joins: push one of those under it (branch_push), or publish it again from a base on origin"), true);
+  assert.equal(gone("`98d3320…` is not a commit id: give 7 to 40 hex"), true);
+  assert.equal(gone("`fix/a b` is not a branch name Pill hands to Git: it holds a space, a control character or one of `~^:?*[\\`"), true);
+  assert.equal(gone("name a handoff: `handoff`, or `branch` (and `commit`)"), true);
+  // These may pass, or are this checkout's: asked again.
+  assert.equal(gone("the handoff's base is not on origin, and finding the handoffs never pushed it is stacked on took longer than the 20 s the hub gives it: push one of those under it (branch_push), or publish it again from a base on origin"), false);
+  assert.equal(gone("the receiver is 900 commits from the handoff's base, past the 500 the hub bridges: run git_fetch with unshallow: true, or start from a newer checkout"), false);
+  assert.equal(gone("could not resolve host: github.com (this checkout lacks the base commit 0123456789ab it is built on, which the hub bridges from that repository: a checkout that already holds it fetches this as it is)"), false);
   assert.equal(gone("the machine is offline"), false);
   answers.push({ ok: false, error: "the tool server closed the line" });
   assert.equal(board.fetchHandoff({ handoff: "gho_A", folder: "/r", ref: "r" }).gone, false);
@@ -7251,9 +7327,26 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
     assert.ok(src.includes(words), `the hub no longer says: ${words}`);
     assert.deepEqual(refusal(`\`main\` is a protected branch: ${words}`), [false, true]);
   }
-  for (const words of ["no handoff {id} in this project", "no handoff of `{b}`", "no handoff at {c}", "bundle is gone from the hub", "bundle on the hub no longer matches", "names more than one handoff"]) {
-    assert.ok(src.includes(words), `the hub no longer says: ${words}`);
-  }
+  const stillSays = (file, all) => {
+    const text = readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8");
+    for (const words of all) assert.ok(text.includes(words), `${file} no longer says: ${words}`);
+  };
+  stillSays("hub/src/git_handoff.rs", [
+    "no handoff {id} in this project",
+    "no handoff of `{b}`",
+    "no handoff at {c}",
+    "bundle is gone from the hub",
+    "bundle on the hub no longer matches",
+    "names more than one handoff",
+    "name a handoff: `handoff`, or",
+    "the handoff's {what} {commit} is not on origin, and no live handoff of this project carries it",
+    "the handoff's {what} {commit} is not on origin, and the live handoff that carries it needs",
+    'if lost.commit == base { "base" } else { "prerequisite" }',
+    "the handoff's base is not on origin, and {why}",
+    "it is stacked on took longer than the",
+  ]);
+  stillSays("git-handoff/src/lib.rs", ["the handoff's base {} is not on origin, so the hub cannot bridge it", "the handoff's prerequisite {} is not on origin, so the hub cannot bridge it"]);
+  stillSays("proto/src/wire.rs", ["is not a commit id: give 7 to 40 hex", "is not a branch name Pill hands to Git: it {why}"]);
 });
 
 test("depends_on is stacks_on by another name: it waits alike, is written again as stacks_on, and one that is no #seq waits", (t) => {
@@ -7272,6 +7365,10 @@ test("depends_on is stacks_on by another name: it waits alike, is written again 
   const dry = runBatch(opts(fx, { dryRun: true, verify: false }), deps(fx, board));
   assert.ok(dry.notes.some((n) => n === "#102: depends_on=#101 is read as stacks_on=101"));
   assert.equal(board.labelCalls.length, 0, "a dry run writes nothing");
+
+  // Both labels: stacks_on counts, and a depends_on that says otherwise is noted.
+  const both = (on) => runBatch(opts(fx, { dryRun: true, verify: false }), deps(fx, new MockBoard([{ seq: 50, labels: { status: "merged" } }, post(105, "fix/c", c, { stacks_on: "50", depends_on: on })]))).notes;
+  assert.deepEqual([both("#50"), both("51")], [[], ["#105: stacks_on=50 counts; depends_on=51 is ignored"]]);
 
   const s = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual(s.merged.map((m) => m.seq), [101, 102]);
@@ -7301,6 +7398,20 @@ test("rustWithoutComments: comments and layout go, and a comment's look-alike in
   same("fn f<'a>(x: &'a str) {} // one", "fn f<'a>(x: &'a str) {} // two");
   same("let r#type = 1; // one", "let r#type = 1; // two");
   differ("#[doc = \"one\"] fn a() {}", "#[doc = \"two\"] fn a() {}");
+});
+
+test("rustWithoutComments: a file of 1 MB takes time in line with its size (not its square, tens of seconds)", () => {
+  const item = (n) => `/// Item ${n}.\npub fn f${n}(a: u8) -> &'static str {\n    // one\n    "a // b"\n}\n\n`;
+  let text = "";
+  let want = "";
+  for (let n = 0; text.length < 1 << 20; n++) {
+    text += item(n);
+    want += `pub fn f${n}(a: u8) -> &'static str { "a // b" } `;
+  }
+  const at = performance.now();
+  assert.ok(rustWithoutComments(text) === want.trim());
+  const ms = performance.now() - at;
+  assert.ok(ms < 8_000, `took ${Math.round(ms)} ms`);
 });
 
 test("docOnlyRust: changed .rs files whose change is comments; never one added, deleted, with code, or whose derive reads its docs", (t) => {
