@@ -1974,8 +1974,8 @@ mod imp {
         /// The SID its ACEs name, as text: what `try-confined` says, for the
         /// test to tell this VM's ACEs from another's. None once ended.
         pub fn ace_sid(&self) -> Option<String> {
-            let sid = self.restricted.as_ref().or(self.profile.as_ref().map(|profile| &profile.sid))?;
-            sid_string(sid.sid).ok()
+            let profile = self.profile.as_ref()?;
+            sid_string(self.restricted.as_ref().unwrap_or(&profile.sid).sid).ok()
         }
 
         /// Waits for the worker to end: its exit code.
