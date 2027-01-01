@@ -1928,6 +1928,20 @@ test("#54367: the address shown picked again while a second Back is asked takes 
   }
 });
 
+test("#101156: a revision, then the file's own address, both picked on the file while a second Back is asked, take back a Compare that waits", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const raw = P("prj_1", { kind: "deliverable", id: "del_a", rev: "2" });
+  const R = await routeAt("#/");
+  for (const kind of ENGINES) for (const wait of [30, 190, 210, 900]) {
+    let made = 0;
+    for (let seed = 1; seed <= 12; seed++) made += await pickedWhileAskedAgain(R, kind, seed, { first: () => R.replacePlace(compare), pick: (D) => (R.replacePlace(raw), D), wait, home: true }, ({ D, urls, said }) => {
+      assert.deepEqual(R.place(), D, `${said}: the file's own address, the latest pick`);
+      agrees(R, urls, said);
+    });
+    assert.ok(made > 0, `${kind}, ${wait} ms: came to the picks`);
+  }
+});
+
 test("#54367: a pick made by a guard that says yes at once is not kept for a later no", async () => {
   const R = await routeAt("#/", { asyncGo: true });
   for (const p of [C, B, A]) R.go(p);

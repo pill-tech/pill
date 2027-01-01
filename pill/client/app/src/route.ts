@@ -1446,7 +1446,7 @@ interface Return {
   then: Array<() => void>;
   /**
    * The address the latest `replacePlace` in `then` was asked over, and those before it on the same screen: each is
-   * dropped once a `go` left it, and all of them once the address shown was picked again (null).
+   * dropped once a `go` left it, and all of them once a later pick was made at once or said the address shown (null).
    */
   over?: { at: string | null };
   /**
@@ -2165,6 +2165,8 @@ export function replacePlace(to: Place): void {
   }
   if (asking && norm(location.hash) !== shown) return void (picked = to);
   if (returning()) return replaceAfter(restoring!, to);
+  // Made now, it is the latest: none still waiting on the way back is made, even with the address they were asked over shown again.
+  if (restoring?.over) restoring.over.at = null;
   show(next);
   const at = write(next);
   if (restoring && cursor !== restoring.home) {
