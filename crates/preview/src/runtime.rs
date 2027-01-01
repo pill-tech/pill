@@ -13,7 +13,9 @@
 //! server and local address, and hands on no candidate, not even a host one,
 //! until the last lookup ends. With a slow DNS server that outlasts the wait
 //! for a description, which then has no address to offer. So one connection's
-//! lookups share `LOOKUP_BUDGET`; a server not found by then is skipped.
+//! lookups share `LOOKUP_BUDGET`; a server not found by then is skipped. Nor
+//! does a lookup start after it: a system one holds a blocking thread until DNS
+//! answers, and can't be cancelled.
 use std::{
     fmt,
     future::Future,
@@ -98,18 +100,24 @@ impl Runtime for DirectLink {
         host: &'a str,
     ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send + 'a>> {
         Box::pin(async move {
-            let end = *self
-                .lookups_end
-                .get_or_init(|| tokio::time::Instant::now() + LOOKUP_BUDGET);
-            // Past the end, an answer that needs no waiting (an IP address) still counts.
+            // An IP address needs no lookup, so it counts even past the end.
+            if let Ok(address) = host.parse() {
+                return Ok(vec![address]);
+            }
+            let now = tokio::time::Instant::now();
+            let end = *self.lookups_end.get_or_init(|| now + LOOKUP_BUDGET);
+            let too_long = || {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("looking up {host} took too long"),
+                )
+            };
+            if now >= end {
+                return Err(too_long());
+            }
             tokio::time::timeout_at(end, (self.lookup)(host.to_owned()))
                 .await
-                .unwrap_or_else(|_| {
-                    Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!("looking up {host} took too long"),
-                    ))
-                })
+                .unwrap_or_else(|_| Err(too_long()))
         })
     }
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
@@ -195,6 +203,7 @@ fn allow_fragmentation(socket: &std::net::UdpSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Whether the kernel would refuse to fragment this socket's datagrams.
     #[cfg(unix)]
@@ -235,10 +244,13 @@ mod tests {
         assert!(!wrap(runtime(system_lookup()).as_ref()));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_connections_lookups_share_a_budget() {
         let found: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let begun = Arc::new(AtomicUsize::new(0));
+        let counter = begun.clone();
         let runtime = runtime(Arc::new(move |host| {
+            counter.fetch_add(1, Ordering::Relaxed);
             Box::pin(async move {
                 if host.starts_with("slow") {
                     std::future::pending::<()>().await;
@@ -246,16 +258,23 @@ mod tests {
                 Ok(vec![found])
             })
         }));
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         assert_eq!(runtime.resolve_host("quick:3478").await.unwrap(), [found]);
-        for _ in 0..4 {
-            let error = runtime.resolve_host("slow:3478").await.unwrap_err();
+        // The first slow name spends the budget; no lookup begins after it.
+        for host in ["slow:3478", "slow:3478", "quick:3478"] {
+            let error = runtime.resolve_host(host).await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         }
+        assert_eq!(begun.load(Ordering::Relaxed), 2, "lookups begun");
         assert!(
             start.elapsed() < LOOKUP_BUDGET * 2,
             "one budget, not one each"
         );
-        assert_eq!(runtime.resolve_host("quick:3478").await.unwrap(), [found]);
+        // An IP address needs none.
+        for address in ["192.0.2.2:3478", "[2001:db8::1]:3478"] {
+            let parsed: SocketAddr = address.parse().unwrap();
+            assert_eq!(runtime.resolve_host(address).await.unwrap(), [parsed]);
+        }
+        assert_eq!(begun.load(Ordering::Relaxed), 2, "lookups begun");
     }
 }
