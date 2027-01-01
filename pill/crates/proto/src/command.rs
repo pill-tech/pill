@@ -3907,12 +3907,16 @@ pub struct ThreadCreate {
     ///
     /// For a folder set apart for the thread already (a worktree made for
     /// it), or one it was sent only to look at. Needs `folder`, and one
-    /// other than its starter's own: a folder inherited is shared, and a
-    /// thread that edits there gets its own worktree always. It goes to no
-    /// fork of the thread and no thread it starts. Read as the thread is
-    /// made on a machine: one made in an Isolated VM gets its own worktree
-    /// whatever this says, and one in a cloud sandbox works in the
-    /// sandbox's workspace. Left out, or `true`: as `folder` says.
+    /// other than where its starter works (the folder it was given, by any
+    /// name, one that holds it, or its own in Pill's state, its worktree
+    /// there too): a folder inherited is shared, and a thread that edits
+    /// there gets its own worktree always. A folder inside its starter's is
+    /// taken at the starter's word, as a worktree may be nested there. It
+    /// goes to no fork of the thread and no thread it starts. Such a thread
+    /// never runs in an Isolated VM, and is refused one; in a cloud sandbox
+    /// it works in the sandbox's workspace. Leave to run a command or change
+    /// a file there is the member's to give, never the Hive's. Left out, or
+    /// `true`: as `folder` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
     /// Claims it, or refuses the create; its task: `first_message`.

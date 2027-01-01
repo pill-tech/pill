@@ -134,6 +134,13 @@ impl ExecTarget {
 pub const VM_CONFINED: &str =
     "a thread inside an Isolated VM cannot move out or start tasks outside an Isolated VM: ask your project's Hive (or the member) to create a task outside the Isolated VM";
 
+/// What a thread that edits the folder it was given itself
+/// (`Thread::shares_folder`) is told where it would run in an Isolated VM: its
+/// node would share that folder into the VM to be written in, and what is
+/// written there (a checkout's Git hooks) the machine's own programs would run.
+pub const SHARED_FOLDER_NO_VM: &str =
+    "this thread edits its folder itself, with no worktree of its own (`worktree: false`), so it never runs in an Isolated VM: what it wrote there, Git hooks too, could then run on the machine; run it on the machine, or start a thread without `worktree: false`";
+
 /// The most characters a `thread.set_target`'s `continue_with` carries:
 /// the message its thread is sent to go on with once it moves.
 pub const CONTINUE_WITH_MOST: usize = 16 * 1024;

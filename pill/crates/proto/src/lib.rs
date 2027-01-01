@@ -167,6 +167,7 @@ pub use dictation::{Dictation, DictationCleanup, DictationMode, DictationTranscr
 pub use tts::{Tts, TtsConfig, TtsMode, TtsWireFormat, TTS_KEY};
 pub use command::{registry, Caller, Command, CommandSpec, Core, Envelope, Expect, ReadArgs, Shown, COMMAND_NAMES};
 pub use event::*;
+pub use node_files::is_or_holds_folder;
 pub use home_folder::{home_ok, same_folder};
 pub use ids::*;
 pub use session_format::{ImportFile, ImportedFile, MemoryDetectArgs, MemoryImportArgs, OPEN_SESSION_EXAMPLE, OPEN_SESSION_SCHEMA, OPEN_SESSION_SUFFIX, OPEN_SESSION_VERSION};

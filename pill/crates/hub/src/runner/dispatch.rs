@@ -3635,6 +3635,14 @@ impl Runner {
         if refused.is_none() && node.is_some() {
             refused = gate.refused(in_sandbox).map(str::to_owned);
         }
+        // One that edits its folder itself is never sent to an Isolated VM,
+        // wherever the target that puts it there is set (its own, its role's,
+        // its project's, the workspace's): `thread.set_target` refuses its
+        // own alone. Lasting: only where it runs changing lets it run.
+        if refused.is_none() && node.is_some() && never_in_vm(isolated.is_some(), &row, reads_only) {
+            refused = Some(pill_proto::targets::SHARED_FOLDER_NO_VM.to_owned());
+            lasting = true;
+        }
         // What it was last refused for where it runs is looked at afresh.
         self.placement_refused.remove(thread);
         if let Some(why) = refused {
@@ -8182,14 +8190,21 @@ pub(super) fn made_in(in_sandbox: bool, moved: bool, folder: Option<&String>, wo
 
 /// Whether a thread made in a `folder` on a machine gets a git worktree of
 /// its own there: one that edits does, unless it was started to work in the
-/// folder itself ([`Thread::shares_folder`]). Not heeded for one made in an
-/// Isolated VM (`in_vm`): its node shares the folder a thread works in into
-/// the VM, and the person's own git would run what was written from in
-/// there (a checkout's hooks). Asked once, as the thread is made: one moved
-/// into a VM later keeps the folder it has, as a reader's does. None in a
-/// cloud sandbox, which has its own workspace.
+/// folder itself ([`Thread::shares_folder`]). Never heeded in an Isolated VM
+/// (`in_vm`), where no such thread's turn is sent ([`never_in_vm`]). None in
+/// a cloud sandbox, which has its own workspace.
 pub(super) fn gets_worktree(in_sandbox: bool, in_vm: bool, folder: bool, reads_only: bool, shares_folder: bool) -> bool {
     !in_sandbox && folder && !reads_only && (in_vm || !shares_folder)
+}
+
+/// Whether `row`'s turn, placed in an Isolated VM (`in_vm`), is never sent
+/// there: it edits the folder it was given itself
+/// ([`Thread::shares_folder`]), which its node would share into the VM to be
+/// written in, and the person's own git would run what was written from in
+/// there (a checkout's hooks). Asked at each turn, as where it runs and
+/// whether its role only reads may have changed since it was made.
+pub(super) fn never_in_vm(in_vm: bool, row: &Thread, reads_only: bool) -> bool {
+    in_vm && row.shares_folder && row.folder.is_some() && !reads_only
 }
 
 /// The threads whose own folders in a node's state (`<data>/threads/<id>`)
@@ -8813,7 +8828,7 @@ impl Runner {
             None if in_sandbox || view.node.as_ref() != Some(&node) => return false,
             None => {}
         }
-        if gate.refused(in_sandbox).is_some() {
+        if gate.refused(in_sandbox).is_some() || never_in_vm(isolated.is_some(), &row, reads_only) {
             return false;
         }
         let sandbox_provider = if in_sandbox { self.sandbox_links.as_ref().and_then(|links| links.provider_of_link(&node)) } else { None };

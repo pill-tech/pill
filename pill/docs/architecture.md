@@ -597,8 +597,15 @@ is made again on that branch.
 A thread that edits, started in a folder, gets a worktree of its own there; one whose role only
 reads shares the folder. `thread.create` with `worktree: false` has one that edits work in the
 folder itself. It is for a folder already set apart for that thread, so it must be named and is
-never its starter's. Forks and the threads it starts do not take it, and a thread made in an
-Isolated VM gets its own worktree all the same.
+never where its starter works: the folder the starter was given (by any name, or one that holds
+it), or the starter's own folder in Pill's state, where its worktree is. Forks and the threads it
+starts do not take it. Such a thread never runs in an Isolated VM, which would share the folder in
+to be written: the record, the hub and the node each refuse it. Leave to run a command or change a
+file there is the member's to give, as it is for a reader, never the Hive's.
+
+The record tells folders apart by their paths alone. A folder inside the starter's is allowed,
+because a worktree may be nested there, so a plain subfolder of the starter's checkout is allowed
+too; a link that leads to the starter's folder is not seen either. Name neither.
 
 Each place has a limit (`at once`) and a choice when full: queue (the work is held until the
 place has room), go to the next place, or queue for a set time and then go. A provider that queues on its own side reports its position through

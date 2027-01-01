@@ -726,6 +726,70 @@ pub fn anothers_thread_folder(path: &str, thread: &str, threads_dir: Option<&str
         && !given.iter().any(|root| in_threads_dir(root, threads_dir) && path_within(path, std::slice::from_ref(root)))
 }
 
+/// The parts of an absolute path behind the names macOS gives the same
+/// folder (`/System/Volumes/Data/x` and `/private/x` are `/x`, and so is
+/// `/Volumes/Macintosh HD/x`), taken off while something follows them. Unlike
+/// [`one_name`], another disk's folder stays that disk's: `/Volumes/A/site`
+/// is not `/Volumes/B/site`.
+fn same_disk_name<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
+    let mut on = parts;
+    while let ["system", "volumes", "data", rest @ ..] | ["volumes", "macintosh hd", rest @ ..] | ["private", rest @ ..] = on {
+        if rest.is_empty() {
+            break;
+        }
+        on = rest;
+    }
+    on
+}
+
+/// Whether `folder` is `other`, or a folder that holds it, by whatever name
+/// either goes on their machine: without regard to case, as a drive that
+/// folds letters reads them ([`host_form`]), with `\` as `/`, behind macOS's
+/// other names for one folder ([`same_disk_name`]), a `..` followed by the
+/// path's words, and `~` written out with the machine's `home` where it said
+/// one (else told by what follows any home, [`under_home`]). Told to keep a
+/// thread out of a folder, never to let one in: two a drive tells apart by
+/// case alone count as one. By the words alone: a link is the node's to
+/// follow.
+pub fn is_or_holds_folder(folder: &str, other: &str, home: Option<&str>) -> bool {
+    /// The parts of a path, and whether they are from the top of a disk.
+    fn read(path: &str, home: Option<&str>) -> Option<(bool, Vec<String>)> {
+        let form = host_form(path);
+        let form = form.trim();
+        if form.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        for part in host_parts(form) {
+            if part == ".." {
+                parts.pop();
+            } else {
+                parts.push(part);
+            }
+        }
+        let whole = form.starts_with('/') || form.as_bytes().get(1) == Some(&b':');
+        match (whole, parts.split_first(), home) {
+            (false, Some((&"~", rest)), Some(home)) => {
+                let (from_top, mut at) = read(home, None)?;
+                at.extend(rest.iter().map(|part| (*part).to_owned()));
+                Some((from_top, at))
+            }
+            (true, ..) => Some((true, same_disk_name(&parts).iter().map(|part| (*part).to_owned()).collect())),
+            _ => Some((false, parts.into_iter().map(str::to_owned).collect())),
+        }
+    }
+    let (Some((folder_whole, folder)), Some((other_whole, other))) = (read(folder, home), read(other, home)) else { return false };
+    if folder_whole == other_whole {
+        return other.starts_with(&folder);
+    }
+    // One from `~` on a machine that said no home: by what follows a home.
+    let after_home = |whole: bool, parts: &[String]| -> Option<Vec<String>> {
+        let parts: Vec<&str> = parts.iter().map(String::as_str).skip_while(|part| whole && part.ends_with(':')).collect();
+        under_home(&parts, whole).map(|rest| rest.iter().map(|part| (*part).to_owned()).collect())
+    };
+    matches!((after_home(folder_whole, &folder), after_home(other_whole, &other)), (Some(folder), Some(other)) if other.starts_with(&folder))
+}
+
 /// The paths a task names, put right: each in one form ([`normal_path`]),
 /// absolute (`/srv/data/project`) or under the home folder
 /// (`~/work/notes`), never climbing out with `..`, at most
@@ -2125,6 +2189,50 @@ mod tests {
     /// volume's data names for them are too broad; a folder in them is not.
     /// A home's own `Library` is too, as named and once `~` is expanded,
     /// on the data volume and on another disk alike.
+    /// One folder by every name it goes by, and the folders that hold it; never
+    /// one beside it, inside it or on another disk.
+    #[test]
+    fn a_folder_is_known_by_any_name_and_so_is_one_that_holds_it() {
+        let home = Some("/Users/ana");
+        let site = "/Users/ana/code/site";
+        for folder in [
+            site,
+            "/Users/ana/code/site/",
+            "/users/Ana/code/SITE",
+            "/Users/ana/code/si\u{200B}te",
+            "/Users/ana/code/\u{17F}ite",
+            "/System/Volumes/Data/Users/ana/code/site",
+            "/Volumes/Macintosh HD/Users/ana/code/site",
+            "/Users/ana/code/x/../site",
+            "\\Users\\ana\\code\\site",
+            "~/code/site",
+            "~/code",
+            "/Users/ana/code",
+            "/Users/ana",
+            "~",
+            "/",
+        ] {
+            assert!(is_or_holds_folder(folder, site, home), "{folder:?}");
+            assert!(is_or_holds_folder(folder, "~/code/site", home), "{folder:?}, from home");
+        }
+        assert!(is_or_holds_folder("/tmp/a", "/private/tmp/a", home));
+        assert!(is_or_holds_folder("/Volumes/External", "/Volumes/External/pill", home));
+        for folder in ["/Users/ana/code/site/sub", "/Users/ana/code/site-wt", "/Users/ana/code/other", "/Users/sam/code/site", "~/site", "", " "] {
+            assert!(!is_or_holds_folder(folder, site, home), "{folder:?}");
+        }
+        assert!(!is_or_holds_folder("/Volumes/A/site", "/Volumes/B/site", home), "another disk's");
+        // No home said: by what follows any.
+        assert!(is_or_holds_folder("~/code/site", site, None) && is_or_holds_folder(site, "~/code/site", None) && is_or_holds_folder("~/code", site, None));
+        assert!(!is_or_holds_folder("~/code/other", site, None) && !is_or_holds_folder("~/code/site", "/srv/code/site", None));
+        // Windows, either slash and any case.
+        let home = Some("C:\\Users\\Ana");
+        for folder in ["C:\\Users\\Ana\\Site", "c:/users/ana/site", "~/site", "\\\\?\\C:\\Users\\Ana\\Site", "C:\\Users"] {
+            assert!(is_or_holds_folder(folder, "C:\\Users\\Ana\\site", home), "{folder:?}");
+        }
+        assert!(is_or_holds_folder("~/site", "C:\\Users\\Ana\\site", None));
+        assert!(!is_or_holds_folder("D:\\Users\\Ana\\site", "C:\\Users\\Ana\\site", home));
+    }
+
     #[test]
     fn too_broad_names_machines_homes_and_system_folders_alone() {
         for broad in [

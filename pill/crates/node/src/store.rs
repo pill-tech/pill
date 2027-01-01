@@ -527,6 +527,10 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (thread, id)
 );
 CREATE TABLE IF NOT EXISTS reads_only (thread TEXT PRIMARY KEY);
+-- The threads made to edit the folder they were given itself, with no
+-- worktree of their own: never run in an Isolated VM, which would share that
+-- folder in to be written. Only added to: a binary from before never reads it.
+CREATE TABLE IF NOT EXISTS edits_given_folder (thread TEXT PRIMARY KEY);
 -- The threads whose own folders under this node's `threads/` a thread may
 -- work in, as the hub last said (`CreateThread`'s `folder_threads` when it
 -- made it, `StartTurn`'s `folder_threads` with each turn since; a helper
@@ -3041,7 +3045,7 @@ impl Store {
     pub fn forget_thread(&self, thread: &ThreadId) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        for table in ["threads", "messages", "spool", "seen", "reads_only", "thread_allowed_folders", "tools_listed", "thread_bases", "thread_gaps", "run_sessions", "thread_worktrees", "lazy_notes", "untaken_steers"] {
+        for table in ["threads", "messages", "spool", "seen", "reads_only", "edits_given_folder", "thread_allowed_folders", "tools_listed", "thread_bases", "thread_gaps", "run_sessions", "thread_worktrees", "lazy_notes", "untaken_steers"] {
             tx.execute(&format!("DELETE FROM {table} WHERE thread = ?1"), [thread.as_str()])?;
         }
         tx.execute("DELETE FROM thread_harness_sessions WHERE thread_id = ?1", [thread.as_str()])?;
@@ -3556,6 +3560,23 @@ impl Store {
             self.db().execute("DELETE FROM reads_only WHERE thread = ?1", [thread.as_str()])?
         };
         Ok(changed > 0)
+    }
+
+    /// Note that the thread was made to edit the folder it was given itself,
+    /// with no worktree of its own. Kept as long as the thread is.
+    pub fn set_edits_given_folder(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.db().execute("INSERT OR IGNORE INTO edits_given_folder (thread) VALUES (?1)", [thread.as_str()])?;
+        Ok(())
+    }
+
+    /// Whether the thread was made to edit the folder it was given itself
+    /// ([`Store::set_edits_given_folder`]), or is a helper, at any depth, of
+    /// one that was: a helper works in its parent's folder.
+    pub fn edits_given_folder(&self, thread: &ThreadId) -> anyhow::Result<bool> {
+        // `UNION` takes each thread once, so a loop of parents ends.
+        let sql = "WITH RECURSIVE up(thread) AS (SELECT ?1 UNION SELECT threads.parent FROM threads JOIN up ON threads.thread = up.thread WHERE threads.parent IS NOT NULL) \
+                   SELECT 1 FROM edits_given_folder WHERE thread IN (SELECT thread FROM up) LIMIT 1";
+        Ok(self.db().query_row(sql, [thread.as_str()], |_| Ok(())).optional()?.is_some())
     }
 
     /// The threads whose own folders under this node's `threads/` the
@@ -6126,6 +6147,31 @@ mod tests {
         assert!(store.reads_only(&other).unwrap(), "another thread's flag is its own");
         assert!(store.set_reads_only(&thread, true).unwrap(), "false -> true sets it again");
         assert!(store.reads_only(&thread).unwrap());
+    }
+
+    /// A thread made to edit the folder it was given is known by it, and so is
+    /// every helper under it, until it is removed; no other thread is.
+    #[test]
+    fn a_thread_that_edits_its_given_folder_is_known_and_so_are_its_helpers() {
+        let (store, _dir) = store();
+        let mut ids = IdGen::new();
+        let parent = row(&mut ids);
+        let helper = ThreadRow { parent: Some(parent.thread.clone()), ..row(&mut ids) };
+        let under = ThreadRow { parent: Some(helper.thread.clone()), ..row(&mut ids) };
+        let other = row(&mut ids);
+        for row in [&parent, &helper, &under, &other] {
+            store.add_thread(row).unwrap();
+            assert!(!store.edits_given_folder(&row.thread).unwrap(), "nothing noted");
+        }
+        for _ in 0..2 {
+            store.set_edits_given_folder(&parent.thread).unwrap();
+        }
+        for row in [&parent, &helper, &under] {
+            assert!(store.edits_given_folder(&row.thread).unwrap());
+        }
+        assert!(!store.edits_given_folder(&other.thread).unwrap(), "another thread's is its own");
+        store.forget_thread(&parent.thread).unwrap();
+        assert!(!store.edits_given_folder(&parent.thread).unwrap(), "gone with it");
     }
 
     /// The helpers under a thread are found at every depth, each once, and

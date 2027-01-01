@@ -1349,6 +1349,11 @@ pub(crate) fn thread_set_target(ctx: &mut Ctx, a: &ThreadSetTarget) -> R<Output>
     if let Some(target) = &a.target {
         check_for_thread(ctx, target, &thread)?;
     }
+    // One that edits its folder itself never goes into an Isolated VM, by its
+    // own target or by clearing it, whoever asks.
+    if then.as_ref().is_some_and(is_vm_target) && edits_folder_itself(ctx, &thread)? {
+        return not_allowed(pill_proto::targets::SHARED_FOLDER_NO_VM);
+    }
     // What it goes on with once it moves, checked before anything is
     // written: never queued for a move that is refused.
     let continue_with = continue_with_of(ctx, &thread, a.continue_with.as_deref())?;
@@ -1379,6 +1384,14 @@ pub(crate) fn thread_set_target(ctx: &mut Ctx, a: &ThreadSetTarget) -> R<Output>
         go_on_with(ctx, &id, text)?;
     }
     Ok(Output::Done)
+}
+
+/// Whether a thread edits the folder it was given itself, with no worktree of
+/// its own ([`Thread::shares_folder`]): never one that only reads. The hub
+/// refuses its turn in an Isolated VM too (`runner::dispatch`), wherever the
+/// target that sends it there is set.
+pub(crate) fn edits_folder_itself(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    Ok(thread.shares_folder && thread.folder.is_some() && !super::ask::reads_only(ctx, &thread.id)?)
 }
 
 /// A `thread.set_target`'s `continue_with`, trimmed: none when it says

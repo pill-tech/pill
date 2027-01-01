@@ -169,6 +169,39 @@ fn own_folder_named(ctx: &Ctx, by: Option<&Thread>, folder: &str) -> R<String> {
     }
 }
 
+/// Whether `folder` is where `by`, starting a thread there, works itself, or
+/// holds it: the folder it was given, by any name and any folder above it
+/// ([`pill_proto::is_or_holds_folder`]), and its own in Pill's state with all
+/// that is in it (`~/.pill/node/threads/<by>`, or where its machine keeps
+/// them), where its worktree is. A harness's helper, which has no folder on
+/// its row, works in that of the thread it helps, so that one's count too.
+///
+/// Not a folder inside the one it was given: a worktree may be nested there
+/// (`<repo>/.worktrees/fix`), and the record cannot tell one from a plain
+/// folder of the same checkout. Nor one a link leads to.
+fn starter_works_in(ctx: &Ctx, by: &Thread, folder: &str) -> R<bool> {
+    let mut at = by.clone();
+    for _ in 0..pill_proto::rows::HELPER_WALK_LIMIT {
+        let id = at.id.as_str();
+        let own = pill_proto::thread_workspace_named(folder).is_some_and(|named| named.eq_ignore_ascii_case(id));
+        if own || pill_proto::own_thread_workspace_path_under(folder, id, super::item::threads_dir_of(ctx, &at)?.as_deref()) {
+            return Ok(true);
+        }
+        if let Some(theirs) = &at.folder {
+            let home = match super::item::runs_on(ctx, &at)? {
+                Some(node) => ctx.get::<Node>(node.as_str())?.and_then(|node| node.home),
+                None => None,
+            };
+            return Ok(pill_proto::is_or_holds_folder(folder, theirs, home.as_deref()));
+        }
+        let Some(helps) = pill_proto::rows::helper_parent(at.parent.as_ref()) else { return Ok(false) };
+        let Some(row) = ctx.get::<Thread>(helps.as_str())? else { return Ok(false) };
+        at = row;
+    }
+    // Deeper than it looks: taken for one it works in.
+    Ok(true)
+}
+
 /// Whether a folder on the machine its starter runs on (`from`, where it
 /// runs `theirs`) is not where a thread that runs `ours`, sent to the
 /// machine `to` (its target's, else its place's), works: a cloud sandbox
@@ -464,10 +497,10 @@ fn create_thread_minted(
         if a.folder.is_none() {
             return invalid("`worktree: false` needs `folder`: the one the thread works in itself, already its own");
         }
-        // By the same path however it is written (`/code/site/`).
-        let starters = caller.as_ref().and_then(Option::as_ref).and_then(|by| by.folder.as_deref());
-        if folder.as_deref().zip(starters).is_some_and(|(ours, theirs)| pill_proto::normal_path(ours) == pill_proto::normal_path(theirs)) {
-            return invalid("`worktree: false` is for a folder set apart for the new thread, and this one is its starter's own: name another, or leave `worktree` out and it gets a worktree of its own");
+        if let (Some(ours), Some(Some(by))) = (&folder, &caller) {
+            if starter_works_in(ctx, by, ours)? {
+                return invalid("`worktree: false` is for a folder set apart for the new thread, and this one is its starter's own, or holds it: name another, or leave `worktree` out and it gets a worktree of its own");
+            }
         }
     }
     for outcome in &a.outcomes {
@@ -1212,6 +1245,11 @@ fn create_thread_minted(
                 }
             }
         }
+    }
+    // One to edit its folder itself is never made in an Isolated VM, where
+    // the hub would refuse its every turn.
+    if super::targets::edits_folder_itself(ctx, &row)? && super::targets::effective_target(ctx, &row)?.as_ref().is_some_and(pill_proto::targets::is_vm_target) {
+        return not_allowed(pill_proto::targets::SHARED_FOLDER_NO_VM);
     }
     // Where it runs, now all of that is settled (named, inherited, its
     // place's or its item's), held to the one gate of work on another

@@ -6811,8 +6811,9 @@ pub struct Thread {
     /// named that folder as one already its own (`thread.create`'s
     /// `worktree: false`), so its node makes it no worktree. Set as it is
     /// created and never after; no fork of it nor thread it starts takes it.
-    /// Read as its node makes it; not heeded for one made in an Isolated VM
-    /// or a cloud sandbox.
+    /// While its role edits it never runs in an Isolated VM
+    /// ([`crate::targets::SHARED_FOLDER_NO_VM`]); in a cloud sandbox it works
+    /// in the sandbox's workspace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shares_folder: bool,
     /// Its cloud sandbox is being made (`starting`), woken (`waking`) or

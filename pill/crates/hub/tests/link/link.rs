@@ -2855,6 +2855,72 @@ async fn a_thread_told_its_folder_is_its_own_is_made_with_no_worktree() {
     node.close().await;
 }
 
+/// One that edits the folder named for it itself, made on the machine, is
+/// never sent a turn in that machine's Isolated VM: not by its own target,
+/// nor once where new runs start is the VM. That turn fails, saying why, and
+/// the thread runs on once it is on the machine again. One with a worktree
+/// of its own goes to the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_that_edits_its_folder_itself_is_sent_no_turn_in_an_isolated_vm() {
+    use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
+    let scratch = Scratch::new("own-folder-vm");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (mut node, _) = StandIn::welcomed_with_vm(&hub.address(), &id, &key).await;
+    node.send(&NodeFrame::Vm(VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: vec![] })).await;
+    wait("the VM in places", Duration::from_secs(20), || {
+        let places = client.get("read", json!({ "name": "places.list" }));
+        let machine = places["machines"].as_array()?.iter().find(|m| m["id"] == id.as_str())?.clone();
+        (machine["microvm"]["available"] == true).then_some(())
+    });
+    let vm = format!("vm:{id}");
+    let turn_of = |frame: &HubFrame, tid: &ThreadId| match frame {
+        HubFrame::StartTurn(turn) if &turn.thread == tid => Some(turn.clone()),
+        _ => None,
+    };
+
+    let thread = new_thread(&mut client, "Edits in place", json!({ "folder": "/work/site-wt-fix", "worktree": false }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Fix it" }));
+    let first = node.until("its first turn", |frame| turn_of(frame, &tid)).await;
+    assert!(first.isolated.is_none(), "the premise: on the machine");
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 2, ended(TurnOutcome::Completed)))).await;
+    wait("its first turn's end", Duration::from_secs(20), || (client.thread(&thread).0["last_turn"]["how"] == "completed").then_some(()));
+
+    // Where new runs start is the VM now: nothing of its own was changed.
+    client.done("workspace.set_target", json!({ "target": vm }));
+    client.done("thread.send", json!({ "thread": thread, "text": "And the rest" }));
+    let refused = wait("the turn, refused", Duration::from_secs(20), || {
+        let (row, _) = client.thread(&thread);
+        (row["last_turn"]["how"] == "failed").then_some(row)
+    });
+    assert!(refused.to_string().contains("never runs in an Isolated VM"), "it says why: {refused}");
+
+    // One with a worktree of its own runs there, and is the next turn the
+    // node is sent: none of the other's came before it.
+    let beside = new_thread(&mut client, "Beside it", json!({ "folder": "/work/site-wt-fix" }));
+    let beside_tid = thread_id(&beside);
+    client.done("thread.send", json!({ "thread": beside, "text": "Fix it too" }));
+    let next = node
+        .until("the next turn", |frame| match frame {
+            HubFrame::StartTurn(turn) => Some(turn.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((&next.thread, next.isolated.is_some()), (&beside_tid, true));
+    node.applied(&next.id).await;
+
+    // Back on the machine, by its own target, what it was sent runs.
+    client.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{id}") }));
+    let again = node.until("its turn, on the machine", |frame| turn_of(frame, &tid)).await;
+    assert!(again.isolated.is_none() && again.message.text.contains("And the rest"), "{again:?}");
+    node.close().await;
+}
+
 /// A role that only reads: the node is told so when the thread is made, so
 /// it runs the thread's harness read-only, and the thread gets no worktree.
 /// Each turn says it too, so the role switched off read-only and back

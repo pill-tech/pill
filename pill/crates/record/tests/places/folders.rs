@@ -123,6 +123,139 @@ fn a_thread_never_works_in_its_starters_folder_itself() {
     assert_eq!(w.store.all::<Thread>().unwrap().len(), before, "a refused thread was made");
 }
 
+fn refused_itself(w: &mut World, by: &ThreadId, folder: &str) {
+    let before = w.store.all::<Thread>().unwrap().len();
+    let refused = w.refused(World::agent(by), itself("In it", Some(folder)));
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("`worktree: false`")), "{folder:?}: {refused:?}");
+    assert_eq!(w.store.all::<Thread>().unwrap().len(), before, "{folder:?}: a refused thread was made");
+}
+
+/// Where a starter works is not only the folder on its row: one that edits
+/// works in a worktree in its own folder in Pill's state, and one given no
+/// folder in that folder itself. Neither is the new thread's own, wherever
+/// the machine keeps them.
+#[test]
+fn a_thread_never_works_in_its_starters_own_worktree_or_workspace() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let site: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(in_folder("The site", Some("/Users/owner/code/site")))));
+    let loose = w.thread(None, "No folder");
+    for starter in [&site, &loose] {
+        for inside in ["", "/tree", "/tree/src", "/out"] {
+            refused_itself(&mut w, starter, &format!("~/.pill/node/threads/{starter}{inside}"));
+            refused_itself(&mut w, starter, &format!("/Users/owner/.pill/hub/local-node/data/threads/{starter}{inside}"));
+        }
+        // With a worktree of its own made from it, as before.
+        let tree = format!("~/.pill/node/threads/{starter}/tree");
+        let helper: ThreadId = made(&w.ok(World::agent(starter), Command::ThreadCreate(in_folder("A helper", Some(&tree)))));
+        assert_eq!((folder_of(&w, &helper).as_deref(), shares(&w, &helper)), (Some(tree.as_str()), false));
+    }
+    // On a machine that keeps its threads' folders elsewhere.
+    let threads = "/var/lib/pill-hub/local-node/data/threads";
+    w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None })).unwrap();
+    let there = on_machine(&mut w, None, &mac, MAC_REPO);
+    for inside in ["", "/tree", "/tree/src"] {
+        refused_itself(&mut w, &there, &format!("{threads}/{there}{inside}"));
+    }
+}
+
+/// The starter's folder by any name its machine has for it, and a folder
+/// that holds it; a worktree nested in it, or beside it, is another.
+#[test]
+fn a_starters_folder_is_known_by_any_name_and_so_is_one_above_it() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let site = on_machine(&mut w, None, &mac, "/Users/owner/code/site");
+    let from_home = on_machine(&mut w, None, &mac, "~/code/site");
+    for home in [None, Some("/Users/owner".to_owned())] {
+        w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "macOS".into(), sandbox: None, capacity: None, threads_dir: None, home: home.clone() })).unwrap();
+        for starter in [&site, &from_home] {
+            for folder in [
+                "~/code/site",
+                "/Users/owner/code/site",
+                "/Users/owner/code/SITE",
+                "/Users/owner/code/site\u{200B}/.",
+                "/Users/owner/code/\u{17F}ite",
+                "/System/Volumes/Data/Users/owner/code/site",
+                "/Users/owner/code",
+                "~/code",
+            ] {
+                refused_itself(&mut w, starter, folder);
+            }
+            for folder in ["/Users/owner/code/site/.worktrees/fix", "~/code/site/.worktrees/fix", "/Users/owner/code/site-wt-fix", "~/code/other"] {
+                let own: ThreadId = made(&w.ok(World::agent(starter), itself("In its worktree", Some(folder))));
+                assert!(shares(&w, &own), "{folder}, {home:?}");
+            }
+        }
+    }
+    let temp = on_machine(&mut w, None, &mac, "/private/tmp/site");
+    refused_itself(&mut w, &temp, "/tmp/site");
+}
+
+/// A helper its thread's harness started has no folder on its row: it works
+/// in that thread's, which is no more the own of one it starts.
+#[test]
+fn a_helper_gives_away_the_folder_of_the_thread_it_helps_no_more_than_that_thread() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let site = on_machine(&mut w, None, &mac, MAC_REPO);
+    let asked = HelperWanted { id: None, parent: site.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
+    let helper: ThreadId = made(&w.hub(Command::HubHelperWanted(asked)).unwrap());
+    assert_eq!(folder_of(&w, &helper), None, "the premise");
+    refused_itself(&mut w, &helper, MAC_REPO);
+    w.ok(World::agent(&helper), itself("In its worktree", Some("/Volumes/External/pill-wt-fix")));
+}
+
+// ------------------------------------------- never into an Isolated VM
+
+/// One that edits the folder named for it never runs in an Isolated VM: what
+/// it wrote there (a checkout's hooks) would be run on the machine. Not by
+/// its own target, nor by clearing it where new runs start in one, whoever
+/// asks; nor is it made there. One that only reads may, as may one with a
+/// worktree of its own, and it goes to a machine or a cloud sandbox.
+#[test]
+fn a_thread_that_edits_a_folder_itself_never_goes_into_an_isolated_vm() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    vm_on(&mut w, &mac);
+    add_sandboxes(&mut w);
+    let vm: ExecTarget = format!("vm:{mac}").parse().unwrap();
+    let node: ExecTarget = format!("node:{mac}").parse().unwrap();
+    const WT: &str = "/Volumes/External/pill-wt-fix";
+    let to = |thread: &ThreadId, target: Option<&ExecTarget>| Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: target.cloned(), continue_with: None });
+    let no_vm = |refused: Rejected| assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason == pill_proto::targets::SHARED_FOLDER_NO_VM), "{refused:?}");
+
+    let starter = on_machine(&mut w, None, &mac, MAC_REPO);
+    let own: ThreadId = made(&w.ok(World::agent(&starter), itself("In its worktree", Some(WT))));
+    w.ok(w.member(), to(&own, Some(&node)));
+    for by in [w.member(), World::agent(&own), Actor::Hub] {
+        no_vm(w.refused(by, to(&own, Some(&vm))));
+    }
+    assert_eq!(w.store.find::<Thread>(own.as_str()).unwrap().unwrap().target.as_ref(), Some(&node));
+    w.ok(w.member(), to(&own, Some(&ExecTarget::SandboxAuto)));
+    w.ok(w.member(), to(&own, Some(&node)));
+    // One beside it, with a worktree of its own.
+    let beside: ThreadId = made(&w.ok(World::agent(&starter), Command::ThreadCreate(in_folder("Beside it", Some(WT)))));
+    w.ok(w.member(), to(&beside, Some(&vm)));
+
+    // Never made there, by its target or by where new runs start.
+    let before = w.store.all::<Thread>().unwrap().len();
+    let made_in_vm = Command::ThreadCreate(ThreadCreate { worktree: Some(false), target: Some(vm.clone()), ..in_folder("In the VM", Some(WT)) });
+    no_vm(w.refused(w.member(), made_in_vm));
+    w.ok(w.member(), Command::WorkspaceSetTarget(SetTarget { target: Some(vm.clone()) }));
+    no_vm(w.refused(w.member(), itself("In the VM", Some(WT))));
+    assert_eq!(w.store.all::<Thread>().unwrap().len(), before, "a refused thread was made");
+    // Nor by clearing what kept it on the machine.
+    no_vm(w.refused(w.member(), to(&own, None)));
+
+    // One that only reads shares a folder there as any reader does.
+    let reads = w.role("Reader", |role| role.reads_only = true);
+    let mut create = in_folder("Reads it", Some(WT));
+    (create.worktree, create.role, create.target) = (Some(false), Some(reads), Some(node));
+    let reader: ThreadId = made(&w.ok(World::agent(&starter), Command::ThreadCreate(create)));
+    w.ok(w.member(), to(&reader, Some(&vm)));
+}
+
 // ------------------------------------- a starter's folder and where it runs
 
 const MAC_REPO: &str = "/Volumes/External/pill";

@@ -1664,6 +1664,18 @@ pub(crate) fn reconcile_reads_only(store: &crate::store::Store, row: &ThreadRow,
     }
 }
 
+/// Why a thread's turn never runs in an Isolated VM for the folder it works
+/// in, if it does not: it edits a folder it was given itself
+/// ([`crate::store::Store::edits_given_folder`]), which the VM would be given
+/// to write in, and what is written there (a checkout's hooks) the person's
+/// own git would run on the machine. Never for one that only reads: as its
+/// turn says (`said`), or as it is held, since one that works in a folder it
+/// was given stays read-only once it is ([`reconcile_reads_only`]).
+pub(crate) fn vm_refused_for_folder(store: &crate::store::Store, thread: &ThreadId, said: Option<bool>) -> anyhow::Result<Option<&'static str>> {
+    let reads_only = said == Some(true) || store.reads_only(thread)?;
+    Ok((!reads_only && store.edits_given_folder(thread)?).then_some(pill_proto::targets::SHARED_FOLDER_NO_VM))
+}
+
 /// A thread came to only read: every helper under it on this node, at any
 /// depth, only reads from now on too. Its chat goes under read-only and a
 /// process still up is ended, so a task its parent's agent gives it next
@@ -1892,6 +1904,12 @@ async fn create(node: &Arc<Node>, order: CreateThread) -> anyhow::Result<()> {
     // every look at its folder from now on ([`folder_still_given`]) holds
     // it to them. Never kept for a thread refused.
     node.store().set_allowed_threads(&row.thread, &order.folder_threads)?;
+    // Made to edit the folder named for it itself, with no worktree: it never
+    // runs in an Isolated VM ([`vm_refused_for_folder`]). Noted before its
+    // row, so the row is never there without it.
+    if !order.worktree && !order.reads_only && !works_in_own_folder(&row.folder, &own) {
+        node.store().set_edits_given_folder(&row.thread)?;
+    }
     // The node's own row first: the engine may lose what it is about to be told.
     node.store().add_thread(&row)?;
     // (One that moved here may have run here before.)
@@ -3849,6 +3867,11 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     let key = row.thread.as_str();
     match &order.isolated {
         Some(isolation) => {
+            // Before anything it runs is ended for it. The hub sends no such
+            // turn: held here too, where the folder would be shared.
+            if let Some(why) = vm_refused_for_folder(node.store(), &row.thread, order.reads_only)? {
+                anyhow::bail!("{why}");
+            }
             vm_stopped(&node.shared.vm, key, &mut stopped).await?;
             let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
@@ -9350,6 +9373,34 @@ mod tests {
             _ => panic!("not a note in the thread"),
         }
         assert!(KEPT_READ_ONLY_TEXT.contains("Start a new thread"));
+    }
+
+    /// A thread that edits a folder it was given itself is refused an Isolated
+    /// VM, and so is its helper; one that only reads, by its turn or as it is
+    /// held, and one with a folder or worktree of its own are not.
+    #[test]
+    fn a_thread_that_edits_its_given_folder_is_refused_an_isolated_vm() {
+        let dir = std::env::temp_dir().join(format!("pill-node-folder-vm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("node.sqlite3")).unwrap();
+        let named = |id: &str, parent: Option<&ThreadRow>| ThreadRow { thread: ThreadId::parse(id).unwrap(), chat: id.into(), parent: parent.map(|row| row.thread.clone()), ..thread_on("claude-code", None, None) };
+        let edits = named("thr_01JD0000000000000000000021", None);
+        let helper = named("thr_01JD0000000000000000000022", Some(&edits));
+        let other = named("thr_01JD0000000000000000000023", None);
+        for row in [&edits, &helper, &other] {
+            store.add_thread(row).unwrap();
+        }
+        store.set_edits_given_folder(&edits.thread).unwrap();
+        for row in [&edits, &helper] {
+            for said in [None, Some(false)] {
+                assert_eq!(vm_refused_for_folder(&store, &row.thread, said).unwrap(), Some(pill_proto::targets::SHARED_FOLDER_NO_VM), "{said:?}");
+            }
+            assert_eq!(vm_refused_for_folder(&store, &row.thread, Some(true)).unwrap(), None, "its turn says it only reads");
+        }
+        assert_eq!(vm_refused_for_folder(&store, &other.thread, Some(false)).unwrap(), None);
+        store.set_reads_only(&edits.thread, true).unwrap();
+        assert_eq!(vm_refused_for_folder(&store, &edits.thread, Some(false)).unwrap(), None, "held read-only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A role switched to only read, or back off it, on a thread already
