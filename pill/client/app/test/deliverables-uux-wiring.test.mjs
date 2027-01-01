@@ -1225,7 +1225,7 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
     assert.match(docs, /const boxStage = idleStage\(\{/);
     assert.match(docs, /const words = draftNow;\s*if \(!paragraphTextOps\(b\.block_index, b\.text, words\)\.length\) return null;/);
     // Step 4b P1-B: the box is never drawn again under its own stage, so a blur is always the person's own.
-    assert.match(docs, /onBlur=\{\(\) => void commitEdit\(\)\}/);
+    assert.match(docs, /onBlur=\{\(\) => \{\s*if \(editNow && whereNow\(editNow\)\?\.block === b\.block_index\) void commitEdit\(\);\s*\}\}/);
     assert.doesNotMatch(docs + read("deliverables/office/PresentationEditor.tsx") + read("deliverables/office/SpreadsheetEditor.tsx"), /restaging/);
     assert.match(docs, /const cellStage = idleStage\(\{/);
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
@@ -1243,8 +1243,8 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
 describe("Step 4b (#43660 Review 2): commits after a pause's stage, boxes never drawn again, the hand let go in the app's order", () => {
   test("P1-A: a box's own commit waits for any stage still applying, then reads the session's view", () => {
     const docs = code(read("deliverables/office/DocumentEditor.tsx"));
-    assert.match(docs, /pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const b = blockAt\(e\.block\);/, "a paragraph's commit");
-    assert.match(docs, /pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const before = editableCellText\(liveTable\(e\.block\), e\.row, e\.col\);/, "a cell's commit");
+    assert.match(docs, /pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const at = whereNow\(e\);\s*const b = at && blockAt\(at\.block\);/, "a paragraph's commit");
+    assert.match(docs, /pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const at = whereNow\(e\);\s*const before = at && editableCellText\(liveTable\(at\.block\), at\.row, at\.col\);/, "a cell's commit");
     assert.match(docs, /const blockAt = \(index: number\) => \(liveDoc\(\)\?\.blocks \?\? \[\]\)\.find/, "edits read the session's own view");
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
     assert.match(deck, /commitRun = commits\.after<void>\(commitRun, \(\) => \{\s*const s = freshSlide\(slideId\);\s*const shape = s \? resolveRef\(s, ref\) : null;/, "a text box's commit");
@@ -1260,7 +1260,7 @@ describe("Step 4b (#43660 Review 2): commits after a pause's stage, boxes never 
     assert.match(docs, /if \(!v \|\| v\.block !== editNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /if \(!v \|\| v\.block !== cellNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /return holdWhile\(props\.api\.stage\("Edit text", ops, entered\)\);/);
-    assert.match(docs, /const staged = before === null \? undefined : stageCell\(e, before, words, entered\);\s*if \(staged\) return holdWhile\(staged\);/);
+    assert.match(docs, /const staged = before === null \? undefined : stageCell\(at!, before, words, entered\);\s*if \(staged\) return holdWhile\(staged\);/);
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
     assert.match(deck, /const editHit = createMemo<CanvasShape \| null>\(\(prev\) => selHit\(\) \?\? \(editing\(\) \? \(prev \?\? null\) : null\)\);/);
     assert.match(deck, /<Show when=\{editing\(\) && editHit\(\)\}>/);

@@ -28,6 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { Portal, type JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import type { DeliverableSurfaceNote } from "../adapterContract";
+import { boxFollowed, type BoxPlace, type PlacedDoc } from "./boxPlace";
 import { commitChain, idleStage } from "./idleStage";
 import { IconTool, StripHome, ToolGroup, ToolSep, watchScrollEnds } from "../ChromeTools";
 import { useDeliverableHost } from "../hostContext";
@@ -85,6 +86,7 @@ import {
   paragraphBidi,
   paragraphCss,
   paragraphEditStyle,
+  paragraphHeld,
   editBoxStyleSizePt,
   replaceOps,
   sameParagraph,
@@ -530,6 +532,12 @@ const pickMoved = (s: PickedAt, now: PickedAt | null): boolean => {
   return at === null || (!!at && at === now);
 };
 
+/** An open box: its place, and the document that place was read in (`whereNow`). */
+type ParagraphBox = { block: number; caret: number; end?: number; doc?: PlacedDoc | null };
+type CellBox = { block: number; row: number; col: number; doc?: PlacedDoc | null };
+const samePlaced = (a: BoxPlace, b: BoxPlace) => a.block === b.block && a.row === b.row && a.col === b.col;
+const sameBox = <T extends BoxPlace & { caret?: number; end?: number }>(a: T | null | undefined, b: T | null | undefined) => a === b || (!!a && !!b && samePlaced(a, b) && a.caret === b.caret && a.end === b.end);
+
 export default function DocumentEditor(props: OfficeEditorProps) {
   const projection = createEngineProjection();
   /** The drawing engine's last finished drawing, kept while the next is made (`draw`); the first one as it comes. */
@@ -538,9 +546,19 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const [redrawing, setRedrawing] = createSignal(false, { ownedWrite: true });
   /** The bytes the last drawing was made from. */
   const [drawnBytes, setDrawnBytes] = createSignal<Uint8Array | null>(null, { ownedWrite: true });
-  const [editing, setEditing] = createSignal<{ block: number; caret: number; end?: number } | null>(null, { ownedWrite: true });
+  const [editingAt, setEditing] = createSignal<ParagraphBox | null>(null, { ownedWrite: true });
+  /** The paragraph whose box is drawn: found again in the document as it is drawn, so it never shows over another (`whereNow`). */
+  const editing = createMemo(() => {
+    const at = editingAt();
+    return at && whereNow(at, doc());
+  }, { equals: sameBox });
   const [draft, setDraft] = createSignal("", { ownedWrite: true });
-  const [cellEdit, setCellEdit] = createSignal<{ block: number; row: number; col: number } | null>(null, { ownedWrite: true });
+  const [cellEditAt, setCellEdit] = createSignal<CellBox | null>(null, { ownedWrite: true });
+  /** The same for a cell's. */
+  const cellEdit = createMemo(() => {
+    const at = cellEditAt();
+    return at && whereNow(at, doc());
+  }, { equals: sameBox });
   const [cellDraft, setCellDraft] = createSignal("", { ownedWrite: true });
   const [current, setCurrent] = createSignal<number | null>(null, { ownedWrite: true });
   const [sel, setSel] = createSignal<Range16 | null>(null, { ownedWrite: true });
@@ -618,26 +636,48 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    * The edit in progress as plain values: Solid batches signal writes, so the logic reads these, never a signal it has
    * just set. The signals only draw.
    */
-  let editNow: { block: number; caret: number; end?: number } | null = null;
+  let editNow: ParagraphBox | null = null;
   let draftNow = "";
-  let cellNow: { block: number; row: number; col: number } | null = null;
+  let cellNow: CellBox | null = null;
   let cellDraftNow = "";
-  /** The block an open box's own stage holds as drawn (`blocks`), until the box closes. */
-  const [heldBlock, setHeldBlock] = createSignal<number | null>(null, { ownedWrite: true });
-  const edit = (v: { block: number; caret: number; end?: number } | null, text = "") => {
+  /**
+   * The words a refusal last put back in the open box, and the document that refused them. Left again unchanged, by
+   * Escape, a press elsewhere or a key that moves on, they go: the engine will not take them, so committing them again
+   * would only bring the box back, a trap. Once the document has changed they are words like any other: it may take them.
+   */
+  let refusedDraft: { text: string; doc: PlacedDoc | null | undefined } | null = null;
+  /** The refused words a press now under way leaves for the second time (`onDocMouseDown`). */
+  let leaving: { text: string; doc: PlacedDoc | null | undefined } | null = null;
+  /** The block an open box's own stage holds as drawn (`blocks`), until the box closes or its place moves. */
+  const [heldAt, setHeldBlock] = createSignal<number | null>(null, { ownedWrite: true });
+  const heldBlock = createMemo(() => {
+    const at = heldAt();
+    if (at === null) return null;
+    const [was, now] = [editingAt() ?? cellEditAt(), editing() ?? cellEdit()];
+    return was && now && samePlaced(was, now) ? at : null;
+  });
+  /** Where a box opened at `e` stands in the document now (`boxFollowed`): null where it is gone, or there is no telling. */
+  function whereNow<T extends BoxPlace & { doc?: PlacedDoc | null }>(e: T, now: PlacedDoc | null | undefined = liveDoc()): T | null {
+    if (!now || !e.doc || e.doc === now) return e;
+    const at = boxFollowed(e.doc, now, e);
+    return at && { ...e, ...at, doc: now };
+  }
+  const edit = (v: ParagraphBox | null, text = "") => {
     // The box closed (or moved): its block is drawn from the view again.
     if (!v || v.block !== editNow?.block) setHeldBlock(null);
-    editNow = v;
+    editNow = v && { ...v, doc: liveDoc() };
     draftNow = text;
+    refusedDraft = null;
     setDraft(text);
-    setEditing(v);
+    setEditing(editNow);
   };
-  const editCell = (v: { block: number; row: number; col: number } | null, text = "") => {
+  const editCell = (v: CellBox | null, text = "") => {
     if (!v || v.block !== cellNow?.block) setHeldBlock(null);
-    cellNow = v;
+    cellNow = v && { ...v, doc: liveDoc() };
     cellDraftNow = text;
+    refusedDraft = null;
     setCellDraft(text);
-    setCellEdit(v);
+    setCellEdit(cellNow);
     if (!v) setCellSel(null);
   };
   /** A cell box's selection, kept as it moves (the Link tool reads it). */
@@ -948,7 +988,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       return;
     }
     const b = blockAt(index);
-    if (!b || b.kind !== "paragraph" || !untrack(editable) || untrack(() => lockedAt(index))) return;
+    if (!b || b.kind !== "paragraph" || !untrack(editable) || untrack(() => lockedAt(index)) || staysWithWords()) return;
     pendingSel = null;
     setSel(null);
     setTableAt(null);
@@ -968,16 +1008,98 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /**
    * Puts a refused edit's words back in their box: the person's typing is never lost to a refusal (the notice says why).
    */
-  const keepDraft = (block: number, text: string) => {
-    if (editNow || cellNow) return;
-    refusedDraft = { block, text };
-    edit({ block, caret: text.length }, text);
+  const keepDraft = (e: BoxPlace & { doc?: PlacedDoc | null }, text: string) => {
+    const at = whereNow(e);
+    if (!at) return props.api.say(REDLINE_WORDS.wordsMoved);
+    if (!givesWay()) return;
+    edit({ block: at.block, caret: text.length }, text);
+    refusedDraft = { text, doc: liveDoc() };
+    setCurrent(at.block);
   };
+  /** The same for a cell's: back in its box, the table's tools on it again. */
+  const keepCellDraft = (e: CellBox, text: string) => {
+    const at = whereNow(e);
+    if (!at) return props.api.say(REDLINE_WORDS.wordsMoved);
+    if (!givesWay()) return;
+    cellPlace = "end";
+    editCell(at, text);
+    refusedDraft = { text, doc: liveDoc() };
+    setTableAt({ block: at.block, row: at.row, col: at.col });
+    setCurrent(at.block);
+  };
+  /** A box opened meanwhile gives way to words refused, its own staged first; one that holds refused words itself never does. */
+  function givesWay(): boolean {
+    if ((editNow || cellNow) && refusedDraft) return false;
+    if (cellNow) commitCell();
+    void commitEdit();
+    return true;
+  }
+  /** Whether the open box holds words the document as it is refused, nothing typed in them since. */
+  const wordsBack = () => !!refusedDraft && (editNow ? draftNow : cellNow ? cellDraftNow : null) === refusedDraft.text && refusedDraft.doc === liveDoc();
+  /** Lets go of refused words left for the second time. True where it did. */
+  function letGo(): boolean {
+    const on = leaving;
+    leaving = null;
+    if (!on || on !== refusedDraft || !wordsBack()) return false;
+    boxStage.cancel();
+    cellStage.cancel();
+    edit(null);
+    editCell(null);
+    // The box is gone with its words: the view is told so, never left asking about a draft no box holds (`#52765` m4).
+    syncDraft();
+    return true;
+  }
   /**
-   * The words a refusal last put back in their box: Escape on them unchanged lets them go (the engine will not take
-   * them, so committing again would only bring the box back: a keyboard trap). Any other Escape keeps what was typed.
+   * Whether refused words keep their box, and the keys, from a press that came while they were on their way back: it was
+   * made before the person could know. The next press elsewhere lets them go (a finger has no Escape).
    */
-  let refusedDraft: { block: number; text: string } | null = null;
+  function staysWithWords(): boolean {
+    const at = editNow ?? cellNow;
+    if (!at || !refusedDraft || letGo()) return false;
+    if (cellNow) setTableAt({ block: cellNow.block, row: cellNow.row, col: cellNow.col });
+    setCurrent(at.block);
+    (cellNow ? article?.querySelector<HTMLElement>(".dlv-office-cell-edit") : editor)?.focus({ preventScroll: true });
+    return true;
+  }
+  /**
+   * The open box goes with its paragraph or its cell as the document changes round it: a change accepted above it, an
+   * Undo, a row put in. Where that is gone, or cannot be told, the box closes and says so, its words written nowhere.
+   */
+  createEffect(viewNow, () => {
+    const was = editNow ?? cellNow;
+    const at = was && whereNow(was);
+    if (!was || at === was) return;
+    if (!at) {
+      const t = cellNow && (was.doc?.tables.find((x) => x.block_index === was.block) as DocTableWithCells | undefined);
+      const typed = cellNow ? editableCellText(t ?? undefined, cellNow.row, cellNow.col) !== cellDraftNow : was.doc?.blocks.find((b) => b.block_index === was.block)?.text !== draftNow;
+      boxStage.cancel();
+      cellStage.cancel();
+      edit(null);
+      editCell(null);
+      syncDraft();
+      if (typed) props.api.say(REDLINE_WORDS.wordsMoved);
+      return;
+    }
+    const moved = !samePlaced(was, at);
+    if (moved) {
+      // Drawn anew where it stands now: the caret where it was.
+      setHeldBlock(null);
+      setCurrent(at.block);
+    }
+    if (editNow) {
+      editNow = at as ParagraphBox;
+      setEditing((v) => v && { ...v, block: at.block, doc: at.doc });
+      if (moved) syncDraft();
+      return;
+    }
+    cellNow = at as CellBox;
+    setCellEdit(cellNow);
+    if (!moved) return;
+    const place = (cellPlace = untrack(cellSel) ?? "end");
+    requestAnimationFrame(() => cellPlace === place && (cellPlace = null));
+    setTableAt({ block: cellNow.block, row: cellNow.row, col: cellNow.col });
+    syncDraft();
+  });
 
   /**
    * Stages what the edit box holds (the changed span only); `split` also moves the text after the caret to a new paragraph.
@@ -986,7 +1108,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    */
   function commitEdit(split?: { caret: number }): Promise<unknown> {
     const e = editNow;
-    if (!e) return pendingCommit;
+    if (!e || (!split && letGo())) return pendingCommit;
     boxStage.cancel();
     const after = draftNow;
     const entered = props.api.asked?.();
@@ -994,10 +1116,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // Behind any stage still being applied (the box's own auto-save): the ops are made against the view it leaves, so
     // the words are never written twice and a cell's `expect_text` never meets text that moved on (Step 4b P1-A).
     pendingCommit = commits.after(pendingCommit, () => {
-      const b = blockAt(e.block);
+      const at = whereNow(e);
+      const b = at && blockAt(at.block);
       // Its paragraph gone meanwhile: the words are refused, not staged.
       if (!b) {
         props.api.refused?.(entered);
+        if (!at) props.api.say(REDLINE_WORDS.wordsMoved);
         return;
       }
       if (split) {
@@ -1005,13 +1129,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         const ops = [...paragraphTextOps(b.block_index, b.text, head), ...insertParagraphOps(b.block_index, tail, nextParagraphStyle(b.style_id), bidiAfter(b.block_index))];
         return props.api.stage("New paragraph", ops, entered).then((ok) => {
           if (ok) startEdit(b.block_index + 1, 0, true);
-          else keepDraft(b.block_index, after);
+          else keepDraft(at, after);
         });
       }
-      const ops = paragraphTextOps(b.block_index, b.text, after, ownFormat(b)?.links);
+      const ops = paragraphTextOps(b.block_index, b.text, after, paragraphHeld(b, liveDoc()?.comments));
       if (!ops.length) return;
       return props.api.stage("Edit text", ops, entered).then((ok) => {
-        if (!ok) keepDraft(b.block_index, after);
+        if (!ok) keepDraft(at, after);
       });
     });
     syncDraft();
@@ -1086,13 +1210,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       // Leaves the box keeping what was typed (as a cell's Escape does, and Docs): Tab indents here, so Escape is the
       // keyboard's way out, never a way to lose the words. Undo takes them back.
       e.preventDefault();
-      const refused = refusedDraft;
-      refusedDraft = null;
-      if (refused && refused.block === at.block && refused.text === draftNow) {
-        edit(null);
-        // The box is gone with its words: the view is told so, never left asking about a draft no box holds (`#52765` m4).
-        syncDraft();
-      } else void commitEdit();
+      leaving = refusedDraft;
+      void commitEdit();
       return;
     }
     if (e.key === "Enter") {
@@ -1182,7 +1301,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // Where a key put the caret is for this box only: a cell that opens none leaves no caret place for the next.
     const place = cellPlace;
     cellPlace = null;
-    if (!untrack(editable) || untrack(() => lockedAt(index))) return;
+    if (!untrack(editable) || untrack(() => lockedAt(index)) || staysWithWords()) return;
     setTableAt({ block: index, row, col });
     setCurrent(index);
     if (text === null || untrack(props.api.busy)) return;
@@ -1230,7 +1349,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const cellUnsaved = (at: { block: number; row: number; col: number }, before: string, after: string) => cellEdited(before, after, () => writeCell(at, before, after));
   function commitCell(): void {
     const e = cellNow;
-    if (!e) return;
+    if (!e || letGo()) return;
     cellStage.cancel();
     const after = cellDraftNow;
     const entered = props.api.asked?.();
@@ -1239,21 +1358,26 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     pendingCommit = commits.after(pendingCommit, () => {
       // The cell's whole text as the engine now gives it, checked as `expect_text`: a cell it cut or left out is never
       // written (its text would come back short), and no `expected_hash` is ever sent for it (Iter 3E).
-      const before = editableCellText(liveTable(e.block), e.row, e.col);
+      const at = whereNow(e);
+      const before = at && editableCellText(liveTable(at.block), at.row, at.col);
       if (before === null) {
         props.api.refused?.(entered);
+        if (!at) props.api.say(REDLINE_WORDS.wordsMoved);
         return;
       }
-      return stageCell(e, before, after, entered);
+      return stageCell(at!, before, after, entered)?.then((ok) => {
+        if (!ok) keepCellDraft(at!, after);
+      });
     });
     syncDraft();
   }
-  /** Stages `after` over the cell that reads `before`, where that writes anything. */
-  function stageCell(e: { block: number; row: number; col: number }, before: string, after: string, entered: number | undefined): Promise<unknown> | undefined {
+  /** Stages `after` over the cell that reads `before`, where that writes anything; whether it was taken. */
+  function stageCell(e: CellBox, before: string, after: string, entered: number | undefined): Promise<boolean> | undefined {
     const { ops, inPlace, left } = writeCell(e, before, after);
     if (!ops.length) return;
     return props.api.stage("Edit cell", ops, entered, inPlace).then((ok) => {
       if (ok) cellLeftAs = left && { block: e.block, row: e.row, col: e.col, spans: left };
+      return ok;
     });
   }
 
@@ -1275,8 +1399,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       if (!paragraphTextOps(b.block_index, b.text, words).length) return null;
       const entered = props.api.asked?.();
       pendingCommit = commits.after(pendingCommit, () => {
-        const now = blockAt(e.block);
-        const ops = now ? paragraphTextOps(now.block_index, now.text, words, ownFormat(now)?.links) : [];
+        const at = whereNow(e);
+        const now = at && blockAt(at.block);
+        const ops = now ? paragraphTextOps(now.block_index, now.text, words, paragraphHeld(now, liveDoc()?.comments)) : [];
         if (ops.length) return holdWhile(props.api.stage("Edit text", ops, entered));
       });
       syncDraft();
@@ -1290,13 +1415,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const e = cellNow;
       if (!e) return null;
       const words = cellDraftNow;
-      const cellReads = () => editableCellText(liveTable(e.block), e.row, e.col);
-      const was = cellReads();
+      const was = editableCellText(liveTable(e.block), e.row, e.col);
       if (was === null || !cellUnsaved(e, was, words)) return null;
       const entered = props.api.asked?.();
       pendingCommit = commits.after(pendingCommit, () => {
-        const before = cellReads();
-        const staged = before === null ? undefined : stageCell(e, before, words, entered);
+        const at = whereNow(e);
+        const before = at && editableCellText(liveTable(at.block), at.row, at.col);
+        const staged = before === null ? undefined : stageCell(at!, before, words, entered);
         if (staged) return holdWhile(staged);
       });
       syncDraft();
@@ -1341,9 +1466,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   async function moveCell(to: { row: number; col: number } | "append", place: "all" | "end" = "all"): Promise<void> {
     const at = cellNow;
     if (!at) return;
+    // Words refused, and nothing typed in them since: a second Tab or arrow lets them go.
+    leaving = refusedDraft;
     commitCell();
     const entered = to === "append" ? props.api.asked?.() : undefined;
     await pendingCommit;
+    // Refused, they are back in their box: the caret stays with them.
+    if (cellNow || editNow) return;
     // Nowhere to go after all (a row refused, a new row past what the engine inspects, a cell now kept): the caret back
     // in the cell it left, at its end, never lost to the page.
     const stay = () => {
@@ -1420,6 +1549,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     pressOn = redlineOn() && ev.button === 0 && ev.target instanceof Element ? { x: ev.clientX, y: ev.clientY, el: ev.target } : null;
     pressInSel = null;
     cellPressed = null;
+    // Before the press takes the keys from the box: whether its refused words were there to be seen, and are now left.
+    leaving = ev.button === 0 && wordsBack() && !(ev.target as Element).closest?.(".dlv-office-edit, td.is-editing, button") ? refusedDraft : null;
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || s.isCollapsed) return;
@@ -1574,7 +1705,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (!at || editor !== ta) return;
     setBoxSel({ block: at.block, from: ta.selectionStart, to: ta.selectionEnd });
     // Where the caret is now: the box drawn again by its own auto-save opens it there (`mountEditor`).
-    editNow = { block: at.block, caret: ta.selectionStart, end: ta.selectionEnd };
+    editNow = { ...at, caret: ta.selectionStart, end: ta.selectionEnd };
   };
 
   const capture = () => {
@@ -1904,6 +2035,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (cellNow) commitCell();
     const entered = props.api.asked?.();
     await pendingCommit;
+    // The cell's words refused and back in their box: no row moves under them.
+    if (cellNow) return false;
     const t = (liveDoc()?.tables ?? []).find((x) => x.block_index === at.block);
     if (!t || lockedAt(at.block)) return false;
     const { rows, cols } = tableShape(t);
@@ -4087,7 +4220,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             onKeyUp={(e) => trackBox(e.currentTarget)}
             onMouseUp={(e) => trackBox(e.currentTarget)}
             onKeyDown={onEditKey}
-            onBlur={() => void commitEdit()}
+            onBlur={() => {
+              // Only the box left commits: one taken away as its paragraph moved on is drawn again where that stands.
+              if (editNow && whereNow(editNow)?.block === b.block_index) void commitEdit();
+            }}
           />
         </Show>
         <Show when={here().length > 0 && !isEditing()}>{markerButton(here())}</Show>
@@ -4211,6 +4347,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                                 if (e.key === "Enter" || e.key === "Escape") {
                                   // Enter and Escape both keep what was typed and leave the cell (Iter 3B), as Docs does.
                                   e.preventDefault();
+                                  // Refused words left as they are: Escape lets them go (`refusedDraft`).
+                                  leaving = e.key === "Escape" ? refusedDraft : null;
                                   commitCell();
                                 } else if (e.key === "Tab" && plain) {
                                   // Tab to the next cell that may be written (Shift+Tab back), past cut ones; from the
@@ -4222,7 +4360,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                                   // A cell's box is one line, so its caret is always on its first and last: up and down go
                                   // to the cell above or below, its words selected by a Tab or not (as Word does); Shift
                                   // still extends a selection, and where there is no cell the caret moves as it always did.
-                                  const to = cellTarget(e.key === "ArrowUp" ? "up" : "down");
+                                  // Held down, it never runs on over words just refused.
+                                  const to = e.repeat && wordsBack() ? null : cellTarget(e.key === "ArrowUp" ? "up" : "down");
                                   if (to) {
                                     e.preventDefault();
                                     void moveCell(to, "end");
@@ -4231,7 +4370,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                               }}
                               onBlur={() => {
                                 // Only the cell still being typed in commits on leaving: a move has committed it already.
-                                const now = cellNow;
+                                const now = cellNow && whereNow(cellNow);
                                 if (now && now.block === b.block_index && now.row === r && now.col === c) commitCell();
                               }}
                             />

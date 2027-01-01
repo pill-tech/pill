@@ -6,7 +6,7 @@
 
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
-import { boxLine, cellLeft, cellSpanOps, cellWrite, codePointOffset, isRtlText, respan, restretch, spansText, tableCellOps, tableCellRangeOps, type CellSpan, type CellWrite } from "./officeOps";
+import { boxLine, cellLeft, cellSpanOps, cellWrite, codePointOffset, isRtlText, respan, restretch, spansText, tableCellOps, tableCellRangeOps, type CellSpan, type CellWrite, type HeldWords } from "./officeOps";
 import type { DocBlock, DocComment, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
@@ -2128,6 +2128,26 @@ export function paragraphLinks(b: DocBlock | null | undefined, safe: (url: strin
     .map((l) => ({ from: utf16Offset(text, l.start), to: utf16Offset(text, l.end), url: l.url ?? null, anchor: l.anchor ?? null, safe: safe(l.url) }))
     .filter((l) => l.to > l.from)
     .sort((a, b) => a.from - b.from);
+}
+
+/**
+ * The words of a paragraph that stand apart from those round them (`HeldWords`, by code point): its links', and the ones
+ * a comment is on, to its end or from its start where the comment goes on in another paragraph. A comment on no words
+ * holds none.
+ */
+export function paragraphHeld(b: DocBlock | null | undefined, comments: readonly DocComment[] | null | undefined): HeldWords[] {
+  if (!b) return [];
+  const links = (ownFormat(b)?.links ?? []).map(({ start, end }): HeldWords => ({ start, end }));
+  const length = [...b.text].length;
+  const noted = (comments ?? []).flatMap(({ anchor: a }): HeldWords[] => {
+    if (!a || a.row !== undefined) return [];
+    const last = a.end_block_index ?? a.block_index;
+    if (b.block_index < a.block_index || last < b.block_index) return [];
+    const start = b.block_index === a.block_index ? a.start : 0;
+    const end = b.block_index === last ? a.end : length;
+    return start < end ? [{ start, end, comment: true }] : [];
+  });
+  return [...links, ...noted];
 }
 
 /**

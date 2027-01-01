@@ -607,14 +607,17 @@ describe("Iter 3B · the view, read as source", () => {
 
   test("a paragraph box's Escape keeps what was typed (Tab indents there): staged as an edit, never dropped", () => {
     const box = src.slice(src.indexOf("const onEditKey = (e: KeyboardEvent) => {"));
-    assert.match(box, /if \(e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*const refused = refusedDraft;\s*refusedDraft = null;\s*if \(refused && refused\.block === at\.block && refused\.text === draftNow\) \{\s*edit\(null\);\s*syncDraft\(\);\s*\} else void commitEdit\(\);\s*return;/);
+    assert.match(box, /if \(e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*leaving = refusedDraft;\s*void commitEdit\(\);\s*return;/);
     assert.ok(box.indexOf("if (e.isComposing || e.keyCode === 229) return;") < box.indexOf('if (e.key === "Escape")'), "an input method's Escape first");
   });
 
   test("a refused edit put back in its box: Escape on it unchanged lets it go (no keyboard trap); typed on, Escape commits again", () => {
-    // keepDraft remembers what it put back; Escape compares the box's words with it, once.
-    assert.match(src, /const keepDraft = \(block: number, text: string\) => \{\s*if \(editNow \|\| cellNow\) return;\s*refusedDraft = \{ block, text \};\s*edit\(\{ block, caret: text\.length \}, text\);/);
-    assert.equal((src.match(/refusedDraft = \{/g) ?? []).length, 1, "set only where a refusal puts words back");
+    // What was put back is remembered, with the document that refused it: once that has changed, the words are tried again.
+    assert.match(src, /edit\(\{ block: at\.block, caret: text\.length \}, text\);\s*refusedDraft = \{ text, doc: liveDoc\(\) \};/);
+    assert.match(src, /editCell\(at, text\);\s*refusedDraft = \{ text, doc: liveDoc\(\) \};/, "a cell's the same");
+    assert.equal((src.match(/refusedDraft = \{/g) ?? []).length, 2, "set only where a refusal puts words back");
+    assert.match(src, /=== refusedDraft\.text && refusedDraft\.doc === liveDoc\(\);/);
+    assert.match(src, /if \(!on \|\| on !== refusedDraft \|\| !wordsBack\(\)\) return false;/);
   });
 
   test("Replace and Replace all run one at a time: a second press while one waits (the drawing, the stage) writes nothing; held Enter is one", () => {
@@ -654,9 +657,9 @@ describe("Iter 3B · the view, read as source", () => {
     const at = src.indexOf('class="dlv-office-cell-edit"');
     const body = src.slice(src.indexOf("onKeyDown={(e) => {", at), src.indexOf("onBlur=", at));
     assert.ok(body.indexOf("if (e.isComposing || e.keyCode === 229) return;") < body.indexOf("e.preventDefault()"));
-    assert.match(body, /if \(e\.key === "Enter" \|\| e\.key === "Escape"\) \{[\s\S]{0,140}e\.preventDefault\(\);\s*commitCell\(\);/);
+    assert.match(body, /if \(e\.key === "Enter" \|\| e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*leaving = e\.key === "Escape" \? refusedDraft : null;\s*commitCell\(\);/);
     assert.match(body, /const to = e\.repeat \? null : cellTarget\(e\.shiftKey \? "prev" : "next"\);\s*if \(to\) void moveCell\(to\);/);
-    assert.match(body, /const to = cellTarget\(e\.key === "ArrowUp" \? "up" : "down"\);\s*if \(to\) \{\s*e\.preventDefault\(\);/);
+    assert.match(body, /const to = e\.repeat && wordsBack\(\) \? null : cellTarget\(e\.key === "ArrowUp" \? "up" : "down"\);\s*if \(to\) \{\s*e\.preventDefault\(\);/);
     assert.match(body, /\(e\.key === "ArrowUp" \|\| e\.key === "ArrowDown"\) && plain && !e\.shiftKey\) \{/, "a Tab's selection never stops the arrows");
     assert.match(src, /if \(now && now\.block === b\.block_index && now\.row === r && now\.col === c\) commitCell\(\);/);
     assert.match(src, /const ops = tableRowOps\("insert", at\.block, rows, rows\);/, "a row appended at the end");

@@ -9,6 +9,8 @@
 //     under the drawer or the sheet, every target is a finger's 44px, nothing runs past the screen's side.
 //   - A table's cell that holds a symbol, of one line or two, typed over and put right after a pause: kept, and the
 //     symbol with it. The same of the words of a cell's link, which stay its own.
+//   - Words the engine refuses are back in their box whatever is pressed next, and go with it where the changes round them
+//     are accepted: never written over what has come to stand in its place.
 //   - Compare and a hub that does not offer it: marks alone, and nothing at all.
 //
 //   CHROME=… node --test test/docs-redline-browser.test.mjs
@@ -659,6 +661,105 @@ test("while changes are tracked, a cell that is a link keeps what is typed over 
     await w.app.close();
   }
 });
+
+/** Someone else's changes, Track off: words the engine will not take a plain edit over (`9,500`), under what goes as they are accepted. */
+const overTheirs = () => {
+  let n = 100;
+  const by = () => `w:id="${n++}" w:author="Maya" w:date="2026-12-01T00:00:00Z"`;
+  const ins = (x) => `<w:ins ${by()}>${said(x)}</w:ins>`;
+  const del = (x) => `<w:del ${by()}><w:r><w:delText xml:space="preserve">${x}</w:delText></w:r></w:del>`;
+  const row = (cells, cut) => `<w:tr>${cut ? `<w:trPr><w:del ${by()}/></w:trPr>` : ""}${cells.map((c) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${para(c)}</w:tc>`).join("")}</w:tr>`;
+  const table = (cut) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${cut ? row([del("Old"), del("1")], true) : ""}${row([said("Fee"), ins("9,500")])}${row([said("Cap"), said("40,000")])}</w:tbl>`;
+  const gone = para(del("Gone"), `<w:rPr><w:del ${by()}/></w:rPr>`);
+  const file = (body) => Buffer.from(docxOf(`${body}${Array.from({ length: 12 }, (_, k) => para(said(`Line ${k + 1}`))).join("")}${section(11906, 16838)}`, Buffer.alloc(0)));
+  return { row: file(table(true)), paragraph: file(gone + table(false)), lines: file(gone + para(said("Fee ") + ins("9,500")) + para(said("Cap 40,000"))) };
+};
+const held = (at, value) => `(() => { const e = document.activeElement; return e?.matches(${J(`${at} :is(input, textarea)`)}) && e.value === ${J(value)}; })()`;
+
+for (const leave of ["a press elsewhere", "Escape"])
+  test(`words refused in a box, then the changes accepted: the box goes with its words, which are kept by ${leave}, and nothing else is written over`, { skip, timeout: 300_000 }, async (t) => {
+    const w = await start(t, DESKTOP, FEATURE);
+    const { run, until, press, key, type } = w;
+    const td = (at) => `${MAIN} td[data-cell="${at}"]`;
+    const block = (k) => `${MAIN} .dlv-office-doc [data-block="${k}"]`;
+    const files = overTheirs();
+    const cells = (d) => d.tables[0]?.cells;
+    try {
+      for (const [name, bytes, from, to, next, typed, reads, want] of [
+        ["a struck row above", files.row, td("1:1"), td("0:1"), td("1:1"), "9,800", cells, [["Fee", "9,800"], ["Cap", "40,000"]]],
+        ["a struck paragraph above", files.paragraph, td("0:1"), td("0:1"), td("1:1"), "9,800", cells, [["Fee", "9,800"], ["Cap", "40,000"]]],
+        ["a struck paragraph above a paragraph", files.lines, block(1), block(0), block(1), "Fee 9,800", (d) => d.blocks.slice(0, 2).map((b) => b.text), ["Fee 9,800", "Cap 40,000"]],
+      ]) {
+        const id = w.file(`Fees, ${name}, ${leave}.docx`, bytes);
+        await w.open(id);
+        await until(`!!document.querySelector(".dlv-rl-bulk button")`);
+        await press(from);
+        await until(`document.activeElement?.matches(${J(`${from} :is(input, textarea)`)})`);
+        await run(`(document.activeElement.select(), true)`);
+        await type(typed);
+        await key("Escape", "Escape", 27);
+        await sleep(600);
+        await until(held(from, typed)).catch(() => assert.fail(`${name}: the words refused are not back in their box`));
+        await press(".dlv-rl-bulk button", "Accept all");
+        await until(`!document.querySelector(".dlv-rl-card")`);
+        await until(held(to, typed)).catch(() => assert.fail(`${name}: the box did not go with its words`));
+        if (leave === "Escape") await key("Escape", "Escape", 27);
+        else await press(next);
+        const doc = await w.kept(id, (d) => J(reads(d)) === J(want));
+        assert.equal(doc.tracked_changes?.revisions?.length ?? 0, 0, name);
+        // Never stuck: the next box opens, on its own words.
+        if (leave === "Escape") await press(next);
+        await until(`document.activeElement?.matches(${J(`${next} :is(input, textarea)`)}) && document.activeElement.value.endsWith("40,000")`).catch(() => assert.fail(`${name}: the next box did not open`));
+        await key("Escape", "Escape", 27);
+      }
+    } finally {
+      await w.app.close();
+    }
+  });
+
+for (const [by, device] of [["mouse", DESKTOP], ["finger", TABLET]])
+  test(`words refused are back in their box whatever is pressed next; left again as they are, they go (${by})`, { skip, timeout: 300_000 }, async (t) => {
+    const w = await start(t, device, FEATURE);
+    const { run, until, press, key, type } = w;
+    const [fee, cap] = ["1:1", "2:1"].map((at) => `${MAIN} td[data-cell="${at}"]`);
+    const line = `${MAIN} .dlv-office-doc [data-block="3"]`;
+    const box = (at) => `document.activeElement?.matches(${J(`${at} :is(input, textarea)`)})`;
+    try {
+      const id = w.file(`Refused, ${by}.docx`, overTheirs().row);
+      await w.open(id);
+      for (const next of [cap, line]) {
+        await press(fee);
+        await until(box(fee));
+        await run(`(document.activeElement.select(), true)`);
+        await type("9,800");
+        await press(next);
+        await sleep(800);
+        await until(held(fee, "9,800")).catch(() => assert.fail("the words refused are not back in their box, with the keys"));
+        // The same again, left a second time: the box pressed opens.
+        await press(next);
+        await until(box(next)).catch(() => assert.fail("the next box did not open"));
+        await key("Escape", "Escape", 27);
+        await until(`!document.querySelector(${J(`${MAIN} .dlv-office-doc :is(.dlv-office-cell-edit, textarea)`)})`);
+      }
+      // Typed on since, they are tried again, never let go.
+      await press(fee);
+      await until(box(fee));
+      await run(`(document.activeElement.select(), true)`);
+      await type("9,800");
+      await key("Enter", "Enter", 13);
+      await until(held(fee, "9,800"));
+      await sleep(400);
+      await type("!");
+      await key("Escape", "Escape", 27);
+      await sleep(800);
+      await until(held(fee, "9,800!")).catch(() => assert.fail("words typed on were let go"));
+      await key("Escape", "Escape", 27);
+      await until(`!document.querySelector(${J(`${MAIN} .dlv-office-doc .dlv-office-cell-edit`)})`);
+      await w.kept(id, (d) => J(d.tables[0].cells.slice(1)) === J([["Fee", "9,500"], ["Cap", "40,000"]]));
+    } finally {
+      await w.app.close();
+    }
+  });
 
 test("under a finger: a drawer on a tablet, a sheet on a phone", { skip, timeout: 300_000 }, async (t) => {
   const w = await start(t, TABLET, FEATURE);

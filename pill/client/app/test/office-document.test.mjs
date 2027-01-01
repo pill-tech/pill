@@ -157,7 +157,7 @@ test("open drafts are flushed before a save or close; a refused edit keeps its w
   assert.match(src, /props\.api\.onFlush\(async \(\) => \{\s*if \(cellNow\) commitCell\(\);\s*await commitEdit\(\);\s*await pendingCommit;/);
   assert.match(src, /onCleanup\(\s*props\.api\.onFlush\(/);
   // M5: a refused edit puts the typed text back in its box.
-  assert.match(src, /\.then\(\(ok\) => \{\s*if \(!ok\) keepDraft\(b\.block_index, after\);/);
+  assert.match(src, /\.then\(\(ok\) => \{\s*if \(!ok\) keepDraft\(at, after\);/);
   // M6 (and #21955 residual 1): the composition check comes first in the paragraph box, before Escape or Enter is read.
   const box = src.slice(src.indexOf("const onEditKey = (e: KeyboardEvent) => {"));
   const guard = box.indexOf("if (e.isComposing || e.keyCode === 229) return;");
@@ -797,8 +797,8 @@ test("the real engines: words typed in a cell that holds a link, a picture, a no
 test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
   const src = code("DocumentEditor.tsx");
   assert.match(src, /const \{ ops, inPlace, left \} = writeCell\(e, before, after\);\s*if \(!ops\.length\) return;\s*return props\.api\.stage\("Edit cell", ops, entered, inPlace\)/);
-  assert.match(src, /return stageCell\(e, before, after, entered\);/);
-  assert.match(src, /before === null \? undefined : stageCell\(e, before, words, entered\);/);
+  assert.match(src, /return stageCell\(at!, before, after, entered\)\?\.then\(\(ok\) => \{\s*if \(!ok\) keepCellDraft\(at!, after\);/);
+  assert.match(src, /before === null \? undefined : stageCell\(at!, before, words, entered\);/);
   assert.match(src, /if \(was === null \|\| !cellUnsaved\(e, was, words\)\) return null;/);
   assert.match(src, /before !== null && cellUnsaved\(c, before, cellDraftNow\)/);
   assert.match(src, /held === null \|\| !cellUnsaved\(c, held, cellDraftNow\)/);
@@ -1365,9 +1365,9 @@ test("m-a: the editor counts a closed box's commit until it lands, in both commi
   const src = code("DocumentEditor.tsx");
   assert.match(src, /const commits = commitChain\(\(\) => syncDraft\(\)\);/);
   assert.match(src, /props\.api\.draft\?\.\(commits\.active\(\) \|\| para \|\|/);
-  assert.match(src, /edit\(null\);\s*pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const b = blockAt\(e\.block\);/);
+  assert.match(src, /edit\(null\);\s*pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const at = whereNow\(e\);\s*const b = at && blockAt\(at\.block\);/);
   assert.match(src, /\}\);\s*syncDraft\(\);\s*return pendingCommit;\s*\}/, "told after the commit is counted");
-  assert.match(src, /editCell\(null\);\s*pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const before = editableCellText/);
+  assert.match(src, /editCell\(null\);\s*pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const at = whereNow\(e\);\s*const before = at && editableCellText/);
   assert.doesNotMatch(src, /edit(Cell)?\(null\);\s*syncDraft\(\);\s*pendingCommit/, "never told no draft before the commit is counted");
   assert.doesNotMatch(src, /pendingCommit = pendingCommit\s*\.catch/);
 });
@@ -1490,5 +1490,5 @@ test("m4: the editor's Backspace delete is chained behind the pause-save, and Es
     /if \(e\.key === "Backspace" && ta\.value === "" && ta\.selectionStart === 0\) \{\s*e\.preventDefault\(\);\s*boxStage\.cancel\(\);\s*const entered = props\.api\.asked\?\.\(\);\s*edit\(null\);\s*pendingCommit = commits\.after\(pendingCommit, \(\) => \{\s*const b = blockAt\(at\.block\);\s*if \(b\) return props\.api\.stage\("Delete paragraph", deleteParagraphOps\(b\.block_index, b\.text\), entered\);\s*props\.api\.refused\?\.\(entered\);\s*\}\);\s*syncDraft\(\);\s*\}/,
   );
   assert.doesNotMatch(src, /if \(b\) pendingCommit = props\.api\.stage\("Delete paragraph"/, "never read before the pause-save lands");
-  assert.match(src, /if \(refused && refused\.block === at\.block && refused\.text === draftNow\) \{\s*edit\(null\);\s*syncDraft\(\);\s*\} else void commitEdit\(\);/);
+  assert.match(src, /edit\(null\);\s*editCell\(null\);\s*syncDraft\(\);\s*return true;/, "words let go: the view is told");
 });

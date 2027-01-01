@@ -874,7 +874,7 @@ test("1E in the view: every tool through the session as one step; the table tool
   // A press in the cell already open keeps its box and what is typed there, never opens it again on its own words.
   assert.match(src, /async function pressCell\(block: number, row: number, col: number\): Promise<void> \{\s*if \(cellNow && cellNow\.block === block && cellNow\.row === row && cellNow\.col === col\) return;/);
   assert.match(src, /if \(on\(\) && !\(e\.target as Element\)\.closest\("\.dlv-office-cell-edit"\)\) e\.preventDefault\(\);/);
-  assert.match(src, /const before = editableCellText\(/);
+  assert.match(src, /const before = at && editableCellText\(/);
   assert.doesNotMatch(src, /expected_hash/, "the editor never sends a hash precondition");
   // The table tools outlive the cell's box (a press blurs it) and go when a paragraph is picked.
   assert.match(src, /setTableAt\(\{ block: index, row, col \}\);\s*setCurrent\(index\);\s*if \(text === null \|\| untrack\(props\.api\.busy\)\) return;/);

@@ -268,7 +268,10 @@ const cellXml = async (bytes, c) => {
     .join("")
     .slice(0, -1);
 };
-const retyped = (bytes, k, after) => step(bytes, O.paragraphTextOps(k, docOf(bytes).blocks[k].text, after, D.ownFormat(docOf(bytes).blocks[k])?.links));
+const retyped = (bytes, k, after) => {
+  const { blocks, comments } = docOf(bytes);
+  return step(bytes, O.paragraphTextOps(k, blocks[k].text, after, D.paragraphHeld(blocks[k], comments)));
+};
 
 describe("words of your own put right after they were saved", () => {
   const read1 = (b, k = AT.plain) => docOf(b).blocks[k].text;
@@ -460,10 +463,67 @@ describe("words of your own put right after they were saved", () => {
     const [cut] = R.planRedline(O.paragraphTextOps(4, "terms terms", "terms"), doc, ME).ops;
     assert.deepEqual([cut.start, cut.end, cut.expect_text], [5, 11, " terms"]);
 
-    // The editor hands a paragraph's links on.
+    // The editor hands a paragraph's links on, and the words its comments are on.
     const editor = code("deliverables/office/DocumentEditor.tsx");
-    assert.match(editor, /paragraphTextOps\(b\.block_index, b\.text, after, ownFormat\(b\)\?\.links\)/);
-    assert.match(editor, /paragraphTextOps\(now\.block_index, now\.text, words, ownFormat\(now\)\?\.links\)/);
+    assert.match(editor, /paragraphTextOps\(b\.block_index, b\.text, after, paragraphHeld\(b, liveDoc\(\)\?\.comments\)\)/);
+    assert.match(editor, /paragraphTextOps\(now\.block_index, now\.text, words, paragraphHeld\(now, liveDoc\(\)\?\.comments\)\)/);
+  });
+
+  test("words typed right before a comment, or a link taken out whole where it may be told from the letters beside it, as the paragraph and a cell have them", async () => {
+    const reads = async (bytes, c, inCell) => {
+      const xml = await D.documentXml(bytes);
+      const part = inCell ? xml.split("<w:tc>")[c + 1].split("</w:tc>")[0] : xml.split("</w:p>")[c];
+      const as = { hyperlink: "[", "/hyperlink": "]", ins: "{+", del: "{-", "/ins": "}", "/del": "}", commentRangeStart: "(", commentRangeEnd: ")" };
+      return [...part.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)<|<(\/?)w:(hyperlink|ins|del|commentRangeStart|commentRangeEnd)\b[^>]*>/g)].map((m) => m[1] ?? as[m[2] + m[3]]).join("");
+    };
+    const lines = [said("Ask ") + commented(said("Ana")) + said(" soon"), said("看") + link("条款") + said("条")];
+    const tc = (x) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${para(x)}</w:tc>`;
+    for (const inCell of [false, true])
+      for (const tracked of [false, true])
+        for (const [c, typed, off, on] of [
+          [0, ["Ask Al and Ana soon"], "Ask Al and (Ana) soon", "Ask {+Al and }(Ana) soon"],
+          // The box saving itself as it is typed: one insertion still, and still before the comment.
+          [0, ["Ask Al Ana soon", "Ask Al and Ana soon"], "Ask Al and (Ana) soon", "Ask {+Al and }(Ana) soon"],
+          [0, ["Ask Anna soon"], "Ask (Anna) soon", "Ask (An{+n}a) soon"],
+          [1, ["看条"], "看条", "看[{-条款}]条"],
+        ]) {
+          const how = `${inCell ? "cell" : "paragraph"}, ${tracked ? "tracked" : "not tracked"}: ${J(typed)}`;
+          const plain = docxOf(`${inCell ? `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>${lines.map(tc).join("")}</w:tr></w:tbl>` : lines.map((x) => para(x)).join("")}${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0), true);
+          let b = tracked ? apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]) : plain;
+          for (const after of typed) {
+            let r;
+            if (inCell) {
+              const doc = docOf(b);
+              const { ops, inPlace } = D.planCellEdit({ block: 0, row: 0, col: c }, await drawnOf(b), lines.length, doc.tables[0].cells[0][c], after, tracked, null, doc.comments);
+              r = await step(b, ops, ME, inPlace);
+            } else r = await retyped(b, c, after);
+            assert.equal(r.kept, true, `${how}, ${J(after)}`);
+            b = r.bytes;
+          }
+          // An emptied link leaves its wrapper or not: no words are in it.
+          assert.equal((await reads(b, c, inCell)).replace("[]", ""), tracked ? on : off, how);
+        }
+  });
+
+  test("your own words typed on right before a comment, where they are of two looks: left as they are, the new ones beside them", () => {
+    const look = (t, p, n) => `<w:ins w:id="${n}" w:author="${ME.author}" w:date="2026-12-01T00:00:00Z"><w:r><w:rPr>${p}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:ins>`;
+    const plain = docxOf(`${para(said("Ask ") + look("Al ", "<w:b/>", 91) + look("or", "<w:i/>", 92) + commented(said(" Ana")) + said(" soon"))}${section(11906, 16838)}`, Buffer.alloc(0), true);
+    const doc = docOf(apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]));
+    const ops = O.paragraphTextOps(0, doc.blocks[0].text, "Ask Al or and Ana soon", D.paragraphHeld(doc.blocks[0], doc.comments));
+    const plan = R.planRedline(ops, doc, ME);
+    assert.equal(plan.mayPart, true);
+    const apart = R.planRedline(ops, doc, ME, null, true);
+    assert.deepEqual([apart.withdrawn, apart.rewrites, apart.mayPart], [[], [], false]);
+  });
+
+  test("an edit that touches a link or a comment wherever it was made: all in one link, else a comment alone, else the first", () => {
+    const at = (text, start, end, insert = "") => ({ start, end, expect: [...text].slice(start, end).join(""), insert });
+    const text = [..."abcabcabc"];
+    const places = [at("abcabcabc", 1, 4), at("abcabcabc", 2, 5), at("abcabcabc", 3, 6)];
+    const link = { start: 3, end: 6 };
+    assert.equal(O.placeBeside(text, [link], places), places[2], "the whole link, never part of it and a letter beside it");
+    assert.equal(O.placeBeside(text, [{ start: 3, end: 4 }, { start: 5, end: 6, comment: true }], [places[0], at("abcabcabc", 4, 7)]).start, 4, "a comment before a link");
+    assert.equal(O.placeBeside(text, [{ start: 2, end: 4 }], places.slice(0, 2)), places[0], "the first");
   });
 
   test("in a cell of more than one line that holds a symbol, your own words put right after a pause: kept, in their own line and on their own side", async () => {
@@ -514,7 +574,7 @@ describe("words of your own put right after they were saved", () => {
     assert.equal(await cellXml(r.bytes, 0), "{-Yes }{+Maybe}{+*}{- No}");
     // The view stages it so: the cell whole first, and in place only where that is refused.
     const view = code("deliverables/office/OfficeView.tsx");
-    assert.match(view, /if \(!r\.ok && whole && cell\) \{\s*const spans = cellSpanOps\(cell\);\s*const again = planned\(spans, cell\);\s*const placed = await put\(again\?\.ops \?\? spans, again\);\s*if \(placed\.ok\) r = placed;\s*\}/);
+    assert.match(view, /if \(!r\.ok && whole && cell\) \{\s*const spans = cellSpanOps\(cell\);\s*const again = planned\(spans, cell\);\s*const placed = await put\(again\?\.ops \?\? spans, again, spans\);\s*if \(placed\.ok\) r = placed;\s*\}/);
   });
 
   const run = (text, rpr = "") => `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -904,8 +964,9 @@ describe("only where the hub offers it", () => {
     const view = code("deliverables/office/OfficeView.tsx");
     assert.match(view, /const redline = createMemo\(\(\) => hasFeature\("docx_track_changes_ui"\) && inspection\(\)\?\.kind === "docx"\);/);
     assert.match(view, /disclosureItems\(inspection\(\)\?\.capabilities, redline\(\)\)/);
-    assert.match(view, /const who = untrack\(redline\) \? stamp\(\) : null;[^;]*;\s*const planned = \(list: OfficePatch\[\], write\?: CellWrite \| null\) => who && planRedline\(list, s\.view\.inspection\.document, who, write\);\s*const plan = planned\(ops, cell\);/);
-    assert.match(view, /s\.stage\(\{ label, ops: list \}, p && \(p\.rewrites\.length \|\| p\.withdrawn\.length\) \? kept\(p\) : undefined\);\s*let r = await put\(plan\?\.ops \?\? ops, plan\);/);
+    assert.match(view, /const who = untrack\(redline\) \? stamp\(\) : null;[^;]*;\s*const planned = \(list: OfficePatch\[\], write\?: CellWrite \| null, apart\?: boolean\) => who && planRedline\(list, s\.view\.inspection\.document, who, write, apart\);\s*const plan = planned\(ops, cell\);/);
+    assert.match(view, /s\.stage\(\{ label, ops: list \}, p && \(p\.rewrites\.length \|\| p\.withdrawn\.length\) \? kept\(p\) : undefined\);/);
+    assert.match(view, /return again\?\.ok \? again : done;\s*\};\s*let r = await put\(plan\?\.ops \?\? ops, plan\);/, "parted from a comment where that may be, else as it was");
     assert.match(view, /if \(!r\.ok && plan\?\.withdrawn\.length && !plan\.rewrites\.length && [^\n]*s\.stage\(\{ label, ops: plan\.struck \}\);/);
     assert.equal((view.match(/s\.stage\(/g) ?? []).length, 2, "the one way in, and the same step struck instead");
     const editor = code("deliverables/office/DocumentEditor.tsx");

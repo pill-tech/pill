@@ -393,20 +393,27 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       // Every edit of a Word file goes by here, so none goes round Track (`redlineModel.ts` `planRedline`).
       const who = untrack(redline) ? stamp() : null;
       const whole = ops[0]?.op === "docx_set_table_cell_text";
-      const planned = (list: OfficePatch[], write?: CellWrite | null) => who && planRedline(list, s.view.inspection.document, who, write);
+      const planned = (list: OfficePatch[], write?: CellWrite | null, apart?: boolean) => who && planRedline(list, s.view.inspection.document, who, write, apart);
       const plan = planned(ops, cell);
       // Words of the member's own withdrawn and typed again: looked at before they stand, so nothing else goes with them.
       const kept = (p: RedlinePlan) => async (was: SessionView, now: SessionView) => {
         const [a, b] = await Promise.all([documentXml(was.bytes), documentXml(now.bytes)]);
         return rewritesKept(p, { doc: was.inspection.document, xml: a }, { doc: now.inspection.document, xml: b }, who!.author) ? null : REDLINE_WORDS.holdsMore;
       };
-      const put = (list: OfficePatch[], p: RedlinePlan | null) => s.stage({ label, ops: list }, p && (p.rewrites.length || p.withdrawn.length) ? kept(p) : undefined);
+      const once = (list: OfficePatch[], p: RedlinePlan | null) => s.stage({ label, ops: list }, p && (p.rewrites.length || p.withdrawn.length) ? kept(p) : undefined);
+      const put = async (list: OfficePatch[], p: RedlinePlan | null, of = ops, write = cell) => {
+        const done = await once(list, p);
+        // Words of their own, typed again only to keep the new ones out of a comment, that may not be: left as they are.
+        const parted = !done.ok && p?.mayPart && done.message === REDLINE_WORDS.holdsMore ? planned(of, write, true) : null;
+        const again = parted && (await once(parted.ops, parted));
+        return again?.ok ? again : done;
+      };
       let r = await put(plan?.ops ?? ops, plan);
       // A cell with a symbol that is not to be written whole: in place, round the symbol. Refused too, the first is said.
       if (!r.ok && whole && cell) {
         const spans = cellSpanOps(cell);
         const again = planned(spans, cell);
-        const placed = await put(again?.ops ?? spans, again);
+        const placed = await put(again?.ops ?? spans, again, spans);
         if (placed.ok) r = placed;
       }
       // A paragraph of their own that holds more than its words: struck, as anyone's is.

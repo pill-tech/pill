@@ -74,19 +74,36 @@ export function placesOf(text: readonly string[], d: TextEdit): TextEdit[] {
 export interface HeldWords {
   start: number;
   end: number;
+  /** A comment is on them, and no link: what is typed in them keeps their own look. */
+  comment?: true;
 }
 
 /** Whether an edit of `text` is made in any of `held`, or reaches into it. One at its edge is beside it, but for letters that carry on its last word. */
 export const reachesInto = (text: readonly string[], held: readonly HeldWords[], d: TextEdit): boolean =>
   held.some((h) => (d.start < d.end ? d.start < h.end && h.start < d.end : h.start < d.start && (d.start < h.end || (d.start === h.end && carried(text[h.end - 1]!, cps(d.insert)) > 0))));
 
+/** The words `held` that tell one of the `places` from another: not a comment's with every one of them inside it. */
+export const tellingApart = (held: readonly HeldWords[], places: readonly TextEdit[]): HeldWords[] =>
+  held.filter((h) => !h.comment || !places.every((p) => (p.start < p.end ? h.start <= p.start && p.end <= h.end : h.start < p.start && p.start < h.end)));
+
 /**
  * Which of the `places` an edit of `text` may have been made in (`placesOf`) it is taken to be: beside the words `held`
  * where one is, else at their edge, else the first. "the " typed before the link "terms" reads as "he t" typed after its
  * first letter, and "planning " before "plan" as "ning plan" typed after its last: neither is any part of the link.
+ * Where each of them reaches into held words: what is taken out is all in one link (the whole of it, never part of it and
+ * a letter beside it), else in words a comment alone is on, as what is put in is, else the first.
  */
-export const placeBeside = (text: readonly string[], held: readonly HeldWords[], places: readonly TextEdit[]): TextEdit =>
-  places.find((p) => !reachesInto(text, held, p)) ?? places.find((p) => p.start === p.end && !held.some((h) => h.start < p.start && p.start < h.end)) ?? places[0]!;
+export const placeBeside = (text: readonly string[], held: readonly HeldWords[], places: readonly TextEdit[]): TextEdit => {
+  const near = tellingApart(held, places);
+  const links = near.filter((h) => !h.comment);
+  return (
+    places.find((p) => !reachesInto(text, near, p)) ??
+    places.find((p) => p.start === p.end && !near.some((h) => h.start < p.start && p.start < h.end)) ??
+    places.find((p) => p.start < p.end && links.some((h) => h.start <= p.start && p.end <= h.end)) ??
+    places.find((p) => !reachesInto(text, links, p)) ??
+    places[0]!
+  );
+};
 
 /** `textDiff`, beside the words `held` where it may have been made there (`placeBeside`). */
 export function diffBeside(before: string, after: string, held: readonly HeldWords[]): TextEdit | null {
@@ -165,11 +182,11 @@ export function renameSheetOps(from: string, to: string): OfficePatch[] {
 // ------------------------------------------------------------------------------------------------- documents
 
 /**
- * Editing a paragraph's text in place: only the changed span is replaced, the runs around it kept. `links`: its own, which
- * words typed or deleted beside them are no part of (`diffBeside`).
+ * Editing a paragraph's text in place: only the changed span is replaced, the runs around it kept. `held`: its links and
+ * the words its comments are on (`paragraphHeld`), which words typed or deleted beside them are no part of (`diffBeside`).
  */
-export function paragraphTextOps(blockIndex: number, before: string, after: string, links: readonly HeldWords[] = []): OfficePatch[] {
-  const d = diffBeside(before, after, links);
+export function paragraphTextOps(blockIndex: number, before: string, after: string, held: readonly HeldWords[] = []): OfficePatch[] {
+  const d = diffBeside(before, after, held);
   if (!d) return [];
   return [{ op: "docx_replace_text_range", block_index: blockIndex, start: d.start, end: d.end, expect_text: d.expect, new_text: d.insert }];
 }
@@ -265,15 +282,15 @@ function carried(last: string, put: readonly string[]): number {
   return to < 0 ? put.length : to;
 }
 
-/** The words held in the text `spans` read one after another: held stretches side by side are of one link. */
-export function heldWords(spans: readonly Pick<CellSpan, "text" | "held">[]): HeldWords[] {
+/** The words held in the text `spans` read one after another: held stretches side by side are of one link, or one comment's. */
+export function heldWords(spans: readonly Pick<CellSpan, "text" | "held" | "link">[]): HeldWords[] {
   const out: HeldWords[] = [];
   let at = 0;
   let on = false;
   for (const s of spans) {
     const end = at + cps(s.text).length;
     if (s.held && on) out[out.length - 1]!.end = end;
-    else if (s.held) out.push({ start: at, end });
+    else if (s.held) out.push({ start: at, end, ...(s.link ? {} : { comment: true }) });
     on = !!s.held;
     at = end;
   }
@@ -289,7 +306,7 @@ export function heldWords(spans: readonly Pick<CellSpan, "text" | "held">[]): He
  * stays on its own side, but where that end stood between two spaces, or the stretch is held and its last letters stay.
  * One that may have been made beside held words was made there (`diffBeside`).
  */
-export function restretch(spans: readonly Pick<CellSpan, "text" | "held">[], next: string): string[] {
+export function restretch(spans: readonly Pick<CellSpan, "text" | "held" | "link">[], next: string): string[] {
   const texts = spans.map((s) => s.text);
   const d = diffBeside(texts.join(""), next, heldWords(spans));
   if (!d) return [...texts];
