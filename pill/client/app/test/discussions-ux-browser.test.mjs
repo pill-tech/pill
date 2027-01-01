@@ -41,13 +41,13 @@ async function appOn(t, env, opts = {}) {
   }
 }
 
-/** Another device of the same member's, paired on its own token, with nothing kept: its page at `hash`. */
-async function secondDevice(app, hash = "", size = {}) {
+/** Another device of the same member's, paired on its own token, with nothing kept: its page at `hash`, `opts` as `app.page`'s (`heard`, a size). */
+async function secondDevice(app, hash = "", opts = {}) {
   const made = JSON.parse(execFileSync(HUB, ["device", "Second screen", "--data", app.hub], { timeout: 20_000 }).toString());
   assert.ok(made.token, `a second device: ${Object.keys(made)}`);
   // `__pill` is there only for a page that says it is a test's.
   const script = `globalThis.__PILL_TEST__ = true; { const real = window.fetch; window.fetch = (u, o) => (String(u?.url ?? u).split("?")[0].endsWith("/pill.json") ? Promise.resolve(new Response(${J(J({ url: "/feed", token: made.token }))}, { headers: { "content-type": "application/json" } })) : real.call(window, u, o)); }`;
-  const page = await app.page(`http://127.0.0.1:${app.port}/${hash}`, { script, ...size });
+  const page = await app.page(`http://127.0.0.1:${app.port}/${hash}`, { script, ...opts });
   await page.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .th') && __pill.the().status.caughtUp === true`, 30_000);
   return page;
 }
@@ -262,6 +262,7 @@ test("a reply said the moment before a thread is gone back to stands under New, 
 test("more unread than a thread opens with: the head counts none of it, and reading back finds New over the first", { timeout: 300_000 }, async (t) => {
   const app = await appOn(t, {}, { quiet: true });
   try {
+    await app.listen();
     const { id: D } = await ownThread(app, "A long absence");
     await say(app, D, "The finding they had read.");
     await app.until(drawn("The finding they had read"), 15_000);
@@ -343,6 +344,7 @@ const cutShort = (page, n, press, held) =>
 test("a jump to a question still on its way is let go of by Find's next match and by both ways back to the latest", { timeout: 300_000 }, async (t) => {
   const app = await appOn(t, {}, { quiet: true });
   try {
+    await app.listen();
     const { id: D } = await ownThread(app, "Eight questions");
     const member = await app.run(`__pill.the().status.member`);
     const tell = async (...entries) => {
@@ -400,7 +402,7 @@ test("a jump to a question still on its way is let go of by Find's next match an
     for (const held of [false, true]) {
       const when = held ? "landed and held" : "just pressed";
       // A new one each time: only pieces far from any a device holds are jumped to in a window of their own (engine.ts, `JUMP_NEAR`).
-      const other = await secondDevice(app, `#/t/${D}`);
+      const other = await secondDevice(app, `#/t/${D}`, { heard: true });
       try {
         await other.until(drawn("Reply 30, part 45."), 20_000);
         await openFind(other);
