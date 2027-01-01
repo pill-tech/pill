@@ -1,7 +1,7 @@
 // Pictures of the inline rename for the visual gate and the owner's sign-off (itm_01MAFFM3XT0XNXJ65JYE1NR9M9), on the real
-// app, each at rest and renaming: a two-line sidebar row, a two-line thread title, a contact's own name and a long one. On
-// a phone the long one is taken with the Assistant's model set, and so are the contact's own name (at rest) and a request
-// from a sender with no name.
+// app, each at rest and renaming: a two-line sidebar row, a two-line thread title (by touch, right to left too) and a short
+// one, a contact's own name and a long one. On a phone the long one is taken with the Assistant's model set, and so are the
+// contact's own name (at rest) and a request from a sender with no name.
 // Desktop 1440x900, tablet 834x1194, 1194x834 and 1366x1024 and phone 390x844 (touch, coarse pointer), Ink (dark) and Paper (light).
 // Measurements go to notes.txt. Not a test: a step the build lacks is noted and its picture taken as the screen stands.
 // CHROME=… node test/inline-rename-settled-shots.mjs <folder> [device …]
@@ -35,6 +35,8 @@ const CIN = `document.querySelector('.asx .adp .adh input.arn-in')`;
 const CHIP = `document.querySelector('.asx .amh .amm .u-mp-chip')`;
 /** The phone's bar: its height, the room its name has and needs, and how far Pre-approve is under the model (0: beside it). */
 const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'); return 'bar ' + Math.round(b.getBoundingClientRect().height) + 'px, ' + JSON.stringify(t.textContent) + ' ' + t.clientWidth + ' of ' + t.scrollWidth + 'px, plus ' + Math.round(b.querySelector('.ib.apreb').getBoundingClientRect().top - b.querySelector('.amm').getBoundingClientRect().top) + 'px under the model, page ' + document.documentElement.scrollWidth + ' of ' + innerWidth + 'px'; })()`;
+/** How far a box stands from its pane's left and right sides. */
+const CLEAR = (el) => `(() => { const r = ${el}.getBoundingClientRect(), p = ${el}.closest('.th').getBoundingClientRect(); return (r.left - p.left).toFixed(1) + 'px left, ' + (p.right - r.right).toFixed(1) + 'px right'; })()`;
 const H = (el) => `Math.round(${el}.getBoundingClientRect().height)`;
 const X = (el) => `(() => { const e = ${el}, s = getComputedStyle(e); if (e instanceof HTMLInputElement) return Math.round(e.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft)); const r = document.createRange(); r.selectNodeContents(e); return Math.round(r.getBoundingClientRect().left); })()`;
 const F2 = { key: "F2", code: "F2", windowsVirtualKeyCode: 113, nativeVirtualKeyCode: 113 };
@@ -68,7 +70,7 @@ for (const [device, width, height] of [
   try {
     if (device === "phone") await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
     if (touch) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    made(cmd(app.hub, "thread.create", { title: "Venue deposit", harness: "claude-code" }));
+    const short = made(cmd(app.hub, "thread.create", { title: "Venue deposit", harness: "claude-code" }));
     const titled = device === "desktop" ? made(cmd(app.hub, "thread.create", { title: TITLE_NAME, harness: "claude-code" })) : null;
     const id = made(cmd(app.hub, "thread.create", { title: ROW_NAME, harness: "claude-code" }));
     if (device === "phone") cmd(app.hub, "model.add", { name: "Opus 5.6", names: { harnesses: [{ harness: "claude-code", name: "claude-opus-5-6" }] }, efforts: ["Low", "Medium", "High", "Max"] });
@@ -108,7 +110,40 @@ for (const [device, width, height] of [
         await app.run(`${BTN}.click()`);
         await app.until(`!!${IN} && document.activeElement === ${IN}`);
         notes.push(`${device} ${theme}: two-line title ${th}px (header ${hh}px, words at ${x}) at rest; renamed ${await app.run(H(TITLE))}px (header ${await app.run(H(`${TITLE}.closest('.thh')`))}px, words at ${await app.run(X(IN))})`);
+        notes.push(`${device} ${theme}: title field ${await app.run(CLEAR(IN))}`);
         await shot("2b-thread-title-renamed");
+        await key(ESC);
+        await app.until(`!${IN}`);
+      });
+
+      // The same title right to left.
+      if (touch)
+        await tryStep(`${theme} title, right to left`, async () => {
+          await app.run(`(document.documentElement.dir = 'rtl', true)`);
+          try {
+            await app.until(`!!${BTN}`);
+            await shot("2c-thread-title-rtl-rest");
+            await app.run(`${BTN}.click()`);
+            await app.until(`!!${IN} && document.activeElement === ${IN}`);
+            notes.push(`${device} ${theme}: title field, right to left, ${await app.run(CLEAR(IN))}`);
+            await shot("2d-thread-title-rtl-renamed");
+            await key(ESC);
+            await app.until(`!${IN}`);
+          } finally {
+            await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
+          }
+        });
+
+      // A short one: its field as wide as its words, which stay where they were.
+      await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(short)} } })`);
+      await tryStep(`${theme} short title`, async () => {
+        await app.until(`!!${BTN} && ${TITLE}.textContent === "Venue deposit"`, 15_000);
+        const x = await app.run(X(`${BTN}.querySelector('.th-title-tx')`));
+        await shot("2e-short-title-rest");
+        await app.run(`${BTN}.click()`);
+        await app.until(`!!${IN} && document.activeElement === ${IN}`);
+        notes.push(`${device} ${theme}: short title words at ${x}, renamed ${await app.run(X(IN))}; field ${await app.run(CLEAR(IN))}`);
+        await shot("2f-short-title-renamed");
         await key(ESC);
         await app.until(`!${IN}`);
       });

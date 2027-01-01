@@ -1175,6 +1175,50 @@ test("a long title wraps with no grip beside it; a keyboard's focus with no ring
   }
 });
 
+/**
+ * How far a title and its field stand from the pane's sides, each from the side the page reads from (`start`) and the one it
+ * reads to (`end`): the title's row, the field while there is one, and the first words' start (a field's text edge).
+ */
+const SIDES = `(() => { const r2 = (n) => Math.round(n * 10) / 10, rtl = getComputedStyle(document.documentElement).direction === 'rtl', p = ${TITLE}.closest('.th').getBoundingClientRect(); const of = (r) => (rtl ? [p.right - r.right, r.left - p.left] : [r.left - p.left, p.right - r.right]).map(r2); const f = ${IN}, row = ${TITLE}.getBoundingClientRect(); let words; if (f) words = of(f.getBoundingClientRect())[0] + parseFloat(getComputedStyle(f).paddingInlineStart); else { const g = document.createRange(); g.selectNodeContents(${BTN}.querySelector('.th-title-tx')); words = of(g.getBoundingClientRect())[0]; } return { rtl, row: of(row), field: f && of(f.getBoundingClientRect()), words: r2(words), head: ${TITLE}.closest('.thh').getBoundingClientRect().height }; })()`;
+
+test("a finger's title field stands as clear of one side of the pane as of the other, a short name's where its words were: two phones and an iPad, left to right and right to left", { skip: !live && "CHROME is not set" }, async (t) => {
+  const FULL = "Compare the autumn pricing pages with last quarter's, agree the tiers for every region and write the announcement before the rollout starts";
+  const SHORT = "Venue deposit";
+  for (const [width, height, phone] of [[390, 844, true], [360, 780, true], [834, 1194, false]]) {
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      if (phone) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await touchScreen(app);
+      const ids = [FULL, SHORT].map((title) => cmd(app.hub, "thread.create", { title, harness: "claude-code" }).result.output.row.id);
+      for (const rtl of [false, true]) {
+        await app.run(`(${rtl ? "document.documentElement.dir = 'rtl'" : "document.documentElement.removeAttribute('dir')"}, true)`);
+        for (const [i, title] of [FULL, SHORT].entries()) {
+          const at = `${width}px, ${rtl ? "right to left" : "left to right"}, ${i ? "a short title" : "a title past its line"}`;
+          await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(ids[i])} } })`);
+          await app.until(`!!${BTN} && ${TITLE}.textContent === ${J(title)}`, 15_000);
+          const press = await app.run(settledCentre(BTN));
+          const rest = await app.run(SIDES);
+          await tap(app, press);
+          await app.until(fieldReady(IN, title));
+          const now = await app.run(SIDES);
+          const said = `${at}: ${J({ rest, now })}`;
+          assert.equal(now.rtl, rtl, said);
+          assert.ok(Math.abs(rest.row[0] - 16) <= 1 && Math.abs(rest.row[1] - 16) <= 1, `the title's row ends on the 16px gutters, ${said}`);
+          assert.ok(Math.abs(now.field[0] - 8) <= 1, `the field starts 8px from its side, ${said}`);
+          if (i) assert.ok(now.field[1] > 40, `a short name's field is as wide as its words, ${said}`);
+          else assert.ok(Math.abs(now.field[1] - now.field[0]) <= 1, `and ends as far from the other, ${said}`);
+          assert.ok(Math.abs(now.words - rest.words) <= 1, `the words stay where they were, ${said}`);
+          assert.deepEqual([now.row, now.head], [rest.row, rest.head], `and so do the row and the header, ${said}`);
+          await key(app, "Escape");
+          await app.until(`!${IN}`);
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 // ------------------------------------------------------------------------------------------------ a finger's type
 
 // An iPad matches a coarse pointer even with a trackpad. No sheet sets a field's type there, so a rename keeps the type of

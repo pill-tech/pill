@@ -70,6 +70,13 @@ html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-run-title {
     margin-bottom: calc(1lh - 40px);
   }
 }
+/* On a phone the title's row is its own, its tools up on the trail's: it ends on the page's 16px gutter, not 6px from the
+   screen where the head's last control does. So its words, and the field that renames them (8px past each end of the row:
+   inline-rename.css), stand as far from one side of the screen as from the other. */
+html[data-u-at="phone"] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] > .u-trail-who {
+  flex: 1 0 calc(100% - 10px);
+  margin-inline-end: 10px;
+}
 /* A phone on its side with the keys up has 190px or so: the row over the title gives its room to the conversation, and is
    back as the keys go. */
 @media (max-height: 500px) and (min-width: 600px) {
@@ -83,6 +90,7 @@ html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-run-title {
   html[data-u-at="phone"][data-u-kb] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] > .u-trail-who {
     order: 0;
     flex: 1 1 1px;
+    margin-inline-end: 0;
   }
 }
 

@@ -62,8 +62,6 @@
 @media (pointer:coarse){
   .app:not(.phn)>.th[data-pw~="le479.98"] .thh .th-q:has(>.exw>.exl-am)>.th-el{display:none}
 }
-/* On a phone under a trail the line's end is the head's, 6px from the screen: the chip ends on the page's 16px gutter. */
-.phn .th .thh[data-trail=stacked] .th-q:has(>.exw>.exl-am){max-width:min(100%,calc(100vw - 32px))}
 @media (max-width:600px){
   .exl-chip .exl-i{max-width:10ch}
   /* A phone's header says the server and the chip only (its name and title still say the integration, as does the
