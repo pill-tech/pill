@@ -756,8 +756,17 @@ async fn a_held_answer_outlives_a_hub_restart(delivered: bool) {
     assert!(answered, "the steer was sent again");
     assert!(turns > 0, "the cut turn was carried on");
     assert_eq!(told, due, "handed back: told once; delivered: never again");
-    let waiting = queued_texts(&mut client, &thread);
-    assert!(!waiting.iter().any(|(_, text)| text.contains("Cobalt")), "nor left to be told later: {waiting:?}");
+    // Nor is it left to be told later. Told from the queue, its entry leaves
+    // once the hub has noted that the node took its turn, which under load
+    // may come after the quiet that ended the wait. Nothing is taken from
+    // the node here, so a second copy would stay queued and be seen.
+    let left = |client: &mut Client| queued_texts(client, &thread).into_iter().filter(|(_, text)| text.contains("Cobalt")).collect::<Vec<_>>();
+    if delivered {
+        let waiting = left(&mut client);
+        assert!(waiting.is_empty(), "delivered, yet queued: {waiting:?}");
+    } else {
+        wait("the told answer, out of the queue", SOON, || left(&mut client).is_empty().then_some(()));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
