@@ -260,6 +260,8 @@ for name, part in (("package-macos-universal", "part-macos-"), ("repackage-macos
     assert sorted(w for w, _ in jobs[name].down) == sorted(["app-dist", part + "arm64", part + "x86_64"]), jobs[name].down
 # The macOS leg tests the parts under macOS's own bash.
 assert "        if: runner.os == 'macOS'\n        run: /bin/bash pill/scripts/tests/build-release-macos-parts.sh\n" in jobs["desktop"].text
+# The entitlements check too, beside them.
+assert "        if: runner.os == 'macOS'\n        run: /bin/bash pill/scripts/tests/check-macos-entitlements.sh\n" in jobs["desktop"].text
 # And the Redpill release's script, which runs on a Mac.
 assert "        if: runner.os == 'macOS'\n        run: /bin/bash pill/scripts/tests/pill-redpill-release.sh\n" in jobs["desktop"].text
 # The joins compile nothing and are given no secret.

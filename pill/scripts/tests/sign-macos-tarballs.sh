@@ -757,7 +757,11 @@ custom_is "<dict><key><![CDATA[${anylib%-*}]]>-${anylib##*-}</key><true/></dict>
 custom_refused "that key, part of it CDATA" "$alone"
 custom_is "<dict><key>$anylib</key><false/></dict>"
 custom_refused "that key, false" "$alone"
-python3 -I -c 'import plistlib, sys; plistlib.dump({sys.argv[2]: True}, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' "$custom" "$anylib"
+python3 -I -c '
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({sys.argv[2]: True}, f, fmt=plistlib.FMT_BINARY)
+' "$custom" "$anylib"
 custom_refused "that key, in a binary plist" "$alone"
 custom_is "<array><string>$anylib</string></array>"
 custom_refused "an array" "it is no plist of keys"
@@ -769,7 +773,7 @@ exits "macos-sign.sh: pill-hub with that key in a comment alone is signed" 0 by_
 has "  ... with the plist" "$log" "--entitlements $custom"
 macho aarch64 "$tmp/m/pill-hub" pill-hub
 nodes="$here/../crates/node/pill-node.entitlements" events=com.apple.security.automation.apple-events
-exits "  ... with its own it is not" 0 node_app "$nodes"
+exits "macos-sign.sh: PillNode.app with its own plist is signed" 0 node_app "$nodes"
 # What the signature holds is read as a plist, not looked through for a key:
 # a program's and PillNode.app's alike.
 read_back() { # <what is wrong> <what is said>
@@ -807,6 +811,14 @@ done
 # Told to have no entitlements, the app has none; they keep theirs, read back.
 exits "macos-sign.sh: PillNode.app told to have no entitlements" 0 node_app none
 exits "  ... its pill-vm-krun without its own is refused" 1 env FAKE_BAD=PillNode.app/Contents/MacOS/pill-vm-krun FAKE_HOW=none PILL_MACOS_SIGN_ENTITLEMENTS=none PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+# `none`, said or by default, is no file of that name where it is run.
+mkdir -p "$tmp/has-none"
+printf 'no plist' >"$tmp/has-none/none"
+by_none() (cd "$tmp/has-none" && env -u PILL_MACOS_SIGN_ENTITLEMENTS PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$@" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app")
+exits "macos-sign.sh: PillNode.app, a file called none beside it, is signed" 0 by_none
+has "  ... with its own entitlements" "$tmp/out" "signed $tmp/m/PillNode.app as dev.pill.node ($identity, entitlements from pill-node.entitlements)"
+exits "  ... and told to have no entitlements" 0 by_none PILL_MACOS_SIGN_ENTITLEMENTS=none
+has "  ... with none" "$tmp/out" "signed $tmp/m/PillNode.app as dev.pill.node ($identity)"
 # Ad hoc: one that came signed is left alone; one that did not is signed, and read back.
 adhoc_app() { env PATH="$fake:$PATH" FAKE_BAD=PillNode.app/Contents/MacOS/pill-vm-krun FAKE_HOW=none PILL_MACOS_SIGN_IDENTITY=- "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"; }
 : >"$log"
@@ -849,6 +861,7 @@ has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
 lacks "  ... and nothing in it is signed" "$log" "--sign"
 rm -f "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-krun" "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-darwin"
 exits "macos-sign.sh: nor does PillNode.app without them, told to have no entitlements" 0 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+exits "  ... with a file called none beside it" 0 by_none PATH="$tmp/no-python:$fake:$PATH" PILL_MACOS_SIGN_ENTITLEMENTS=none
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

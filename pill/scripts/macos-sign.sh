@@ -187,9 +187,10 @@ if [ "$1" = --node-app ]; then
     if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then reads_back=1; fi
   done
   [ "$reads_back" = 0 ] || can_read_back || exit 1
-  # Before anything in it is signed.
+  # Before anything in it is signed. `none` is no plist's path, whatever file
+  # the working directory has by that name.
   ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
-  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
+  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ "$ents" != none ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do

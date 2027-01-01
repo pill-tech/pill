@@ -1046,7 +1046,7 @@ test("planVerification: pill-dictation-worker's entitlements, or macos-sign.sh, 
     "pill/crates/dictation-worker/Cargo.toml": '[package]\nname = "pill-dictation-worker"\n',
   };
   const fs = fakeFs(tree);
-  assert.deepEqual([...SIGN_MACOS_SURFACE], [plist, "pill/scripts/macos-sign.sh", ...ENTITLEMENTS_SURFACE]);
+  for (const file of [plist, "pill/scripts/macos-sign.sh"]) assert.ok(SIGN_MACOS_SURFACE.includes(file), file);
   for (const files of [[plist], ["pill/scripts/macos-sign.sh"], [plist, "pill/scripts/macos-sign.sh", "pill/scripts/sign-macos-tarballs.sh"]]) {
     const steps = planVerification(files, fs);
     assert.deepEqual(steps.map((s) => [s.name, s.cmd, s.cwd]), [["pill/scripts: sign-macos-tarballs.sh", "bash pill/scripts/tests/sign-macos-tarballs.sh", "."]], files.join(" "));
@@ -1058,33 +1058,42 @@ test("planVerification: pill-dictation-worker's entitlements, or macos-sign.sh, 
   for (const file of [SIGN_MACOS_TEST, ...SIGN_MACOS_SURFACE]) assert.ok(existsSync(resolve(root, file)), file);
 });
 
-test("planVerification: check-macos-signatures.sh, or the VM programs' or Cua Driver's entitlements, run the entitlements check's test and the signing scripts', once each, and no crate's", () => {
-  const surface = [
+test("planVerification: check-macos-signatures.sh, or a plist the entitlements check's test holds to its keys, runs that test, and the signing scripts' for what they sign, once each, and no crate's", () => {
+  const signed = [
     "pill/scripts/check-macos-signatures.sh",
     "pill/crates/node/vm/krun/pill-vm-krun.entitlements",
     "pill/crates/node/vm/darwin/pill-vm-darwin.entitlements",
     "pill/packaging/cua-driver.entitlements",
+    "pill/crates/node/pill-node.entitlements",
+    "pill/crates/dictation-worker/pill-dictation-worker.entitlements",
   ];
+  const apps = ["pill/desktop/Pill.entitlements", "pill/mobile/ios/App/App/App.entitlements"];
+  const surface = [...signed, ...apps];
   assert.deepEqual([...ENTITLEMENTS_SURFACE], surface);
+  assert.deepEqual([...SIGN_MACOS_SURFACE], ["pill/scripts/macos-sign.sh", ...signed]);
   const tree = {
     [ENTITLEMENTS_TEST]: "",
     [SIGN_MACOS_TEST]: "",
     "pill/scripts/check-macos-entitlements.sh": "",
     "pill/Cargo.toml": "[workspace]\n",
     "pill/crates/node/Cargo.toml": '[workspace]\n\n[package]\nname = "pill-node"\n',
+    "pill/crates/dictation-worker/Cargo.toml": '[package]\nname = "pill-dictation-worker"\n',
     ...Object.fromEntries(surface.map((file) => [file, ""])),
   };
   const fs = fakeFs(tree);
   const signing = ["pill/scripts: sign-macos-tarballs.sh", "bash pill/scripts/tests/sign-macos-tarballs.sh", ".", ["scripts:sign-macos-tarballs"]];
   const entitlements = ["pill/scripts: check-macos-entitlements.sh", "bash pill/scripts/tests/check-macos-entitlements.sh", ".", ["scripts:check-macos-entitlements"]];
   const plan = (files, at = fs) => planVerification(files, at).map((s) => [s.name, s.cmd, s.cwd, s.keys]);
-  for (const files of [...surface.map((file) => [file]), surface]) assert.deepEqual(plan(files), [signing, entitlements], files.join(" "));
+  for (const files of [...signed.map((file) => [file]), signed, surface]) assert.deepEqual(plan(files), [signing, entitlements], files.join(" "));
+  for (const files of [...apps.map((file) => [file]), apps]) assert.deepEqual(plan(files), [entitlements], files.join(" "));
   assert.deepEqual(plan(["pill/scripts/check-macos-entitlements.sh"]), [entitlements], "the script itself, by its name");
   assert.deepEqual(plan(["pill/scripts/check-macos-entitlements.sh", ...surface]), [entitlements, signing], "planned once beside it");
   const { [ENTITLEMENTS_TEST]: _t, ...noTest } = tree;
   assert.deepEqual(plan(surface, fakeFs(noTest)), [signing], "a tree without the test plans nothing for it");
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   for (const file of [ENTITLEMENTS_TEST, ...surface]) assert.ok(existsSync(resolve(root, file)), file);
+  const held = /^for n in (.+); do$/m.exec(readFileSync(resolve(root, ENTITLEMENTS_TEST), "utf8"))[1].split(" ").map((n) => `${n.split(":")[0]}.entitlements`);
+  assert.deepEqual(surface.filter((file) => file.endsWith(".entitlements")).map((file) => file.split("/").pop()).sort(), held.sort(), "every plist the test holds to its keys");
 });
 
 test("planVerification: the desktop's Chinese alone runs the phones' check of it, and never beside all of theirs", () => {

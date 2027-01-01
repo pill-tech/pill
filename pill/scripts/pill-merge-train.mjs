@@ -267,9 +267,8 @@ export const PILL_DEPLOY_SURFACE = Object.freeze([
   "pill/e2e/lib/install.mjs",
 ]);
 /**
- * check-macos-entitlements.sh's offline test, and what runs it beside that script: the entitlements of Cua Driver and
- * the Isolated VM's programs, which it holds to the keys each has, and check-macos-signatures.sh, which reads them back
- * from a release.
+ * check-macos-entitlements.sh's offline test, and what runs it beside that script: each entitlements plist it holds to a
+ * number of keys, and check-macos-signatures.sh, which reads them back from a release.
  */
 export const ENTITLEMENTS_TEST = "pill/scripts/tests/check-macos-entitlements.sh";
 export const ENTITLEMENTS_SURFACE = Object.freeze([
@@ -277,14 +276,22 @@ export const ENTITLEMENTS_SURFACE = Object.freeze([
   "pill/crates/node/vm/krun/pill-vm-krun.entitlements",
   "pill/crates/node/vm/darwin/pill-vm-darwin.entitlements",
   "pill/packaging/cua-driver.entitlements",
+  "pill/crates/node/pill-node.entitlements",
+  "pill/crates/dictation-worker/pill-dictation-worker.entitlements",
+  "pill/desktop/Pill.entitlements",
+  "pill/mobile/ios/App/App/App.entitlements",
 ]);
 /**
  * The macOS signing scripts' offline test, and what it checks that is no script of its own name: pill-dictation-worker's
  * entitlements (that one key, given to no other program), macos-sign.sh, which refuses them to any other and signs with
- * the rest, and check-macos-signatures.sh, whose entitlements_wrong must be sign-macos-tarballs.sh's own.
+ * the rest, and check-macos-signatures.sh, whose entitlements_wrong must be sign-macos-tarballs.sh's own. Not the
+ * desktop and iOS apps' entitlements, which it does not read.
  */
 export const SIGN_MACOS_TEST = "pill/scripts/tests/sign-macos-tarballs.sh";
-export const SIGN_MACOS_SURFACE = Object.freeze(["pill/crates/dictation-worker/pill-dictation-worker.entitlements", "pill/scripts/macos-sign.sh", ...ENTITLEMENTS_SURFACE]);
+export const SIGN_MACOS_SURFACE = Object.freeze([
+  "pill/scripts/macos-sign.sh",
+  ...ENTITLEMENTS_SURFACE.filter((file) => !/^pill\/(?:desktop|mobile)\//.test(file)),
+]);
 /**
  * The prebuilt Office WASM's light check (SHA256SUMS + the SOURCES fingerprint,
  * no build) and its own test. Run from pill/.
