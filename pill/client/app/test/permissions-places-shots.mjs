@@ -116,8 +116,12 @@ for (const [view, width, height, finger] of VIEWS) {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await standIn(app, { node, row: STATES[0][1] });
     for (const theme of ["dark", "light"]) {
-      await reload(app, { query: theme === "light" ? "?mode=paper" : "?mode=ink" });
-      await app.run(`(() => { const P = __pill.the(), read = P.read.bind(P); P.read = async (name, args) => (name === "files.volumes" ? { node: args.node, os: "macos", home: "/Users/sam", volumes: ${J(DRIVES)}, volumes_rev: 1 } : read(name, args)); return true; })()`);
+      // The page from its start, the drives stood in.
+      const fresh = async () => {
+        await reload(app, { query: theme === "light" ? "?mode=paper" : "?mode=ink" });
+        await app.run(`(() => { const P = __pill.the(), read = P.read.bind(P); P.read = async (name, args) => (name === "files.volumes" ? { node: args.node, os: "macos", home: "/Users/sam", volumes: ${J(DRIVES)}, volumes_rev: 1 } : read(name, args)); return true; })()`);
+      };
+      await fresh();
       const PLACES = ["places", { kind: "settings-page", area: "places", path: [node, "computer-use"] }, ".pcu .u-perm-list > li", ".pcu .u-perms"];
       const pictures = STATES.flatMap(([state, row]) => [[state, row, ...PLACES], [state, row, "ask", { kind: "needs", ask }, ".cua-ap", ".cua-ap"]]);
       // Files' rows are a desktop's and a tablet's, and a narrow window's; a phone has the same drives in Settings alone.
@@ -128,6 +132,8 @@ for (const [view, width, height, finger] of VIEWS) {
       pictures.push(["drive-needs-access", STATES[0][1], ...drives], ["drive-needs-access-27-3", STATES[2][1], ...drives]);
       if (view !== "narrow") pictures.push(["27-3-first", STATES[2][1], "places-top", PLACES[1], ".pcu .us-row-v", ".us-lead"]);
       for (const [state, row, name, screen, there, el] of pictures) {
+        // Files on a page of its own each time: opened a second time on one page, it is drawn without the drives stood in.
+        if (name === "files") await fresh();
         if (RTL) await app.run(`(document.documentElement.dir = "rtl", true)`);
         await app.run(`window.__mac.set({ row: ${J(row)} })`);
         // away first: what was opened on it is folded again

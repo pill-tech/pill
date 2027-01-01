@@ -729,7 +729,7 @@ test("CUA 6B polish M2: this computer's own Places page says the access panel's 
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx", "settings/Places.tsx"]) assert.doesNotMatch(code(f), /\bisThisComputer\b/, `${f} reads the rule through the hook`);
   // Both of a machine's pages that draw a System Settings line pass it: computer use, and Files access.
   assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: str\(props\.n\.os\), here: here\(\), \.\.\.macOf\(props\.n\) \}\);/);
-  assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: os\(\) \|\| str\(props\.n\.os\), here: here\(\) \}\);/);
+  assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: os\(\) \|\| str\(props\.n\.os\), here: here\(\), macos: macOf\(props\.n\)\.macos \}\);/);
   assert.doesNotMatch(s, /const machine = \(\): Machine => \(\{ (?![^}]*\bhere:)[^}]*\}\);/, "no machine page left without here");
   // The rule itself, as the page reads it.
   const cua = await load("thread/cua");
