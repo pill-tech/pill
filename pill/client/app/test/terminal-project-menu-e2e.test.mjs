@@ -581,19 +581,20 @@ test("a phone's Home Screen app: clear of the device's edges, no leap as the dec
 
 /**
  * The line to the hub gone for good while `then` runs, and back: the hub's process paused, so its socket hears nothing and
- * none opens in its place. The device's own word on its network has the page look at once, and say Offline without the
- * wait it gives a line that may be back in a moment.
+ * none opens in its place. The page is on the hub's own computer (`hubIsThisComputer`, src/shell/link.ts), where the
+ * device's word on its network counts for nothing: Offline is said once the line has been down 20 s (`LONG_DOWN_MS`,
+ * src/shell/hub.ts), and not before.
  */
 async function lineGone(app, then) {
   const says = (event) => app.run(`(window.dispatchEvent(new Event(${J(event)})), true)`);
   const pid = hubPid(app.hub);
   process.kill(pid, "SIGSTOP");
   try {
-    // One that spoke a moment ago is not asked.
+    // A network back has the page ask the line whether it still answers; one that spoke a moment ago is not asked.
     await sleep(1_800);
     await says("online");
-    await says("offline");
-    await app.until("__pill.the().status.line !== 'open' && [...document.querySelectorAll('.sy-off')].some((b) => b.getClientRects().length)", 20_000);
+    // Its answer waited for (4 s, at most 15 s on a slow line), then the 20 s.
+    await app.until("__pill.the().status.line !== 'open' && [...document.querySelectorAll('.sy-off')].some((b) => b.getClientRects().length)", 45_000);
     await sleep(500);
     await then();
   } finally {
