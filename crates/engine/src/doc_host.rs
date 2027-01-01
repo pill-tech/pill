@@ -11972,6 +11972,20 @@ mod sent_message_tests {
             }));
         }
 
+        /// For a seam, which can't await: back once the harness is told `words`.
+        /// It is never steered, so a send that comes before then takes the
+        /// place of their run, and they are not told at all.
+        fn once_told(&self, words: &'static str) -> impl Fn() + Send + Sync + 'static {
+            let told = self.told.clone();
+            move || {
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !lock(&told).iter().any(|prompt| prompt.contains(words)) {
+                    assert!(std::time::Instant::now() < by, "not told in time: {words}");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+
         /// How `id` was resolved, once it is.
         async fn resolved(&self, id: &str) -> (SessionCommandStatus, Option<String>) {
             let of = || self.handle.doc.read_commands().unwrap().into_iter().find(|c| c.id == id);
@@ -12139,11 +12153,11 @@ mod sent_message_tests {
         rig.host().ingest_relayed_command(CHAT, plain(Rig::steer("c-11", "m-1", "unseen"))).await.unwrap();
 
         // Its own, again: the words are the ones shown.
-        for id in ["c-5", "c-6"] {
+        for (id, times) in [("c-5", 1), ("c-6", 2)] {
             rig.send(&Rig::run(id, "m-2", &said("mine")));
             assert_eq!(rig.resolved(id).await.0, SessionCommandStatus::Applied, "{id}");
+            rig.until("both run", || rig.was_told("mine") == times).await;
         }
-        rig.until("both run", || rig.was_told("mine") == 2).await;
 
         // One waiting for the turn's end is in the queue alone.
         rig.send(&Rig::run("c-7", "m-3", "hold: busy"));
@@ -13049,10 +13063,11 @@ mod sent_message_tests {
     async fn an_agent_says_its_own_again_as_the_first_ends() {
         let rig = Rig::new();
         let again = Arc::new(Mutex::new(None));
-        let told = again.clone();
+        let (answer, once_told) = (again.clone(), rig.once_told("mine"));
         rig.as_the_next_executes(move |host| {
             let sent = host.queue_agent_command(CHAT, Rig::run("c-2", "m-1", "mine").payload);
-            *lock(&told) = Some(sent.map_err(|err| err.to_string()));
+            *lock(&answer) = Some(sent.map_err(|err| err.to_string()));
+            once_told();
         });
         rig.send(&SessionCommandEntry { by_agent: true, ..Rig::run("c-1", "m-1", "mine") });
         rig.until("said again", || lock(&again).is_some()).await;
@@ -13074,6 +13089,8 @@ mod sent_message_tests {
         let again = |words| rig.host().queue_agent_command(CHAT, Rig::run("c-2", "m-1", words).payload);
         assert!(matches!(again("other"), Err(EngineError::Other(why)) if why == ID_TAKEN));
         again("mine").unwrap();
+        let once_told = rig.once_told("mine");
+        rig.as_the_next_executes(move |_| once_told());
         drop(no_drain);
         rig.until("both run", || rig.was_told("mine") == 2).await;
         assert_eq!((rig.shown("mine"), rig.was_told("other")), (vec!["m-1".to_owned()], 0));
