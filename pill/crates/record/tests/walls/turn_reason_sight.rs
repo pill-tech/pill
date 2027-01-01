@@ -1402,8 +1402,10 @@ fn a_helper_left_to_its_parents_vm_is_told_by_that_machine_too() {
         assert_eq!((&runs.turn, runs.node.as_ref(), &runs.turn_vm_host, &runs.turn_placed_in_vm), (&asked.turn, Some(&shared), &None, &None), "the premise: its row says that VM no more");
         assert_eq!(runs.turn_tried, [on_box.clone(), in_vm.clone()], "told {told}: as it is placed");
         if !told {
+            // For its parent alone, which runs there yet, not its project's Hive.
             let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&mac)).expect("its place").id;
-            w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": for_project(&launch), "force": true })));
+            let reach = json!({ "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "only", "threads": [parent] } });
+            w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach, "force": true })));
         }
         assert!(row(&w, &parent).turn_in_vm, "the premise: its parent is in there yet");
         let failed = w.hub(Command::HubTurnEnd(TurnEnd { thread: helper.clone(), turn: runs.turn, how: HowEnded::Failed, reason: Some(FULL.into()) })).unwrap();
