@@ -2878,6 +2878,15 @@ async fn a_locked_login_past_the_asks_reach_is_refused_before_the_password() {
             assert_eq!(refused, format!("`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"));
         }
         assert_eq!(h.client().ask_row(&ask)["state"], "open");
+        // Whose it is not read, it is not taken for the ask's own either, nor
+        // is the password looked at.
+        let read_again = not_read(&h, "secret_meta", "owner", ("name", name));
+        for given in ["a wrong password", PASSWORD] {
+            let refused = h.refused("vault.replace_secret_for_ask", replaced(&ask, &form_login("me", "never-0123"), ("password", given))).await;
+            assert!(refused.contains("keys.db"), "{name}: {refused}");
+        }
+        read_again();
+        assert_eq!(h.client().ask_row(&ask)["state"], "open");
     }
     assert_eq!(h.hub.keys.secret_names(), names, "nothing was written");
     h.output("vault.settings_unlock", json!({ "password": PASSWORD })).await;

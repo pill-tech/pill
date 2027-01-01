@@ -97,6 +97,10 @@ async fn asking_tells_of_no_card_its_thread_may_not_know_of() {
     let mac = vm_machine(&h).await;
     let (project, thread) = h.project_and_thread();
     h.stocked(&project).await;
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    h.send("secret.save", json!({ "name": "THEIR_CARD", "kind": "card", "value": CARD, "owner": format!("project:{elsewhere}") })).await.expect("kept");
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
     let in_vm = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
     let (mut agent, mut boxed, mut mine) = (h.thread(&thread), h.thread(&in_vm), h.thread(&assistant));
     let named = |card: &str| over(save(), json!({ "card": card }));
@@ -126,6 +130,12 @@ async fn asking_tells_of_no_card_its_thread_may_not_know_of() {
         } else {
             assert!(unread.contains("keys.db") && !unread.contains("no card is kept"), "{unread}");
         }
+        // The store itself not read says so of every name alike: of one kept
+        // from it, one of other work, one that is no card and one not kept.
+        db.execute_batch("ALTER TABLE secret_meta RENAME COLUMN kind TO kind_away").unwrap();
+        let refused = ["TRAVEL_CARD", "THEIR_CARD", "GH_LOGIN", "NO_SUCH"].map(|card| refusal(&mut agent, card));
+        db.execute_batch("ALTER TABLE secret_meta RENAME COLUMN kind_away TO kind").unwrap();
+        assert!(refused[0].contains("not read just now") && refused.iter().all(|why| *why == refused[0]), "hidden {hidden}: {refused:?}");
         raise(&mut mine, save()).expect("the owner's assistant is shown it");
     }
     mac.close().await;
