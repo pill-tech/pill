@@ -1073,6 +1073,34 @@ async fn a_preempted_turn_ending_unanswered_shows_the_cut_spawn_call_before_the_
     }
 }
 
+/// A stop's cancel too: the agent fails the spawn call, then asks to be
+/// signed in, which ends the turn before the stop's own deadline does.
+#[tokio::test]
+async fn a_stopped_turn_ending_on_a_sign_in_shows_the_cut_spawn_call_before_the_done() {
+    for on_disk in [false, true] {
+        let brain = tempfile::tempdir().unwrap();
+        let mut live = holding_a_spawn(&brain, "agy-cancel-hold-spawning-signin", |h| {
+            h.with_stop_timeout(Duration::from_secs(60))
+        })
+        .await;
+        if on_disk {
+            spawned(brain.path());
+        }
+        live.turn.stop_turn();
+        let ended = live.turn_events().await;
+        let case = format!("on disk {on_disk}: {ended:?}");
+        let Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. }) = ended.last() else {
+            panic!("{case}");
+        };
+        assert!(error.contains("signed in"), "the sign-in's end: {case}");
+        assert_eq!(ended.iter().any(child_interrupted), on_disk, "{case}");
+        assert_eq!(ended.iter().filter(|e| child_done(e)).count(), usize::from(on_disk), "{case}");
+        assert_eq!(ended.iter().any(spawn_call_failed), !on_disk, "{case}");
+        let late = live.quiet_for(Duration::from_secs(2)).await;
+        assert!(late.is_empty(), "nothing after the Done: {late:?}");
+    }
+}
+
 /// What a cut spawn call came to goes out after its turn's message closed,
 /// ahead of the next prompt: never an act of that prompt's. Met by agy's
 /// harness lost, the message fails its turn, unconfirmed and with none of

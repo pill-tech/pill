@@ -1052,7 +1052,8 @@ struct Wrapper {
     /// then settled them. Its late end, failed or not, is retired unsaid
     /// (never a failed call beside the children's `Interrupted` chips). One
     /// adopted with no cancel since still shows a late failure: never
-    /// swallowed.
+    /// swallowed. Or, not consumed, one let go whose failed `completion` is
+    /// the cancel's doing: its children on disk still get their chips.
     by_cancel: bool,
     /// The failed end it reported between a `session/cancel` of ours going
     /// out and the prompt settling ([`AntigravityTracker::on_cancel_sent`]):
@@ -1076,6 +1077,17 @@ impl Wrapper {
     fn pending(&self) -> bool {
         !self.consumed && !self.stale
     }
+
+    /// It completed, not failed: it did spawn.
+    fn completed(&self) -> bool {
+        self.completion.as_ref().is_some_and(|end| !reports_failure(end))
+    }
+
+    /// Let go, then failed with no cancel of ours to blame: it spawned
+    /// nothing, so no child is its own and its failure is shown.
+    fn failed_itself(&self) -> bool {
+        !self.by_cancel && self.late_failure.is_none() && self.completion.as_ref().is_some_and(reports_failure)
+    }
 }
 
 /// What a held wrapper takes of its owner's children with no chip yet
@@ -1086,6 +1098,18 @@ struct Claim {
     spawns: Vec<SpawnMeta>,
     /// One of them is its own: the call did spawn, so it never renders.
     own: bool,
+}
+
+/// The oldest step of `spawns` a wrapper can have run: not one that spawned
+/// only children its owner had `before` it, nor one already `taken`. (The
+/// inner `None` is a step with no index.)
+fn oldest_step(spawns: &[SpawnMeta], before: &HashSet<String>, taken: &HashSet<i64>) -> Option<Option<i64>> {
+    spawns
+        .iter()
+        .filter(|m| !before.contains(&m.conversation_id))
+        .map(|m| m.step)
+        .filter(|step| step.is_none_or(|step| !taken.contains(&step)))
+        .min_by_key(|step| step.unwrap_or(i64::MAX))
 }
 
 pub(crate) struct AntigravityTracker {
@@ -1330,11 +1354,14 @@ impl AntigravityTracker {
         {
             // Let go unseen: said now, with the parent parked, it would read
             // as the parent's own output. Its end is kept for teardown, or,
-            // its children adopted since, it is retired.
+            // its children adopted since, it is retired. Failed with a
+            // cancel of ours out, whose doing it was is known later.
             if is_terminal(update) {
                 if wrapper.consumed {
                     self.drop_wrapper(id);
                     self.retired.insert(id.to_owned());
+                } else if self.cancel_sent && reports_failure(update) {
+                    wrapper.late_failure = Some(update.clone());
                 } else {
                     wrapper.completion = Some(update.clone());
                 }
@@ -1402,12 +1429,19 @@ impl AntigravityTracker {
     /// wrapper whose children never sent a frame (one let go unseen too)
     /// gets their chips now (bare when their spec never landed); one with
     /// none on disk renders as the call it was, a failed one as failed:
-    /// never swallowed. One whose failed end is held under a cancel
+    /// never swallowed. One that failed of itself ([`Wrapper::failed_itself`])
+    /// spawned nothing, so it takes no child: one on disk is another's.
+    /// One whose failed end is held under a cancel
     /// ([`Self::on_cancel_sent`]) is the cancel's: its children on disk get
     /// their chips, and one already adopted is left unsaid. Several held at
     /// once take the children of one call each ([`Self::claim_spawns`]).
     pub(crate) fn finish_open(&mut self, status: DoneStatus) -> Vec<AgentEvent> {
         let mut events = Vec::new();
+        for id in self.claim_order(|_, w| !w.consumed && w.failed_itself()) {
+            if let Some(wrapper) = self.drop_wrapper(&id) {
+                events.extend(self.render_wrapper(&wrapper, wrapper.completion.as_ref(), true));
+            }
+        }
         let (ended, open): (Vec<String>, Vec<String>) = self
             .claim_order(|_, w| !w.consumed)
             .into_iter()
@@ -1456,14 +1490,22 @@ impl AntigravityTracker {
 
     /// The cancel sent ([`Self::on_cancel_sent`]) ended nothing: the turn
     /// ended of itself first. Each failed end held since was the wrapper's
-    /// own, so it renders now (never swallowed). The events to send.
+    /// own, so it renders now (never swallowed); one let go before
+    /// ([`Wrapper::stale`]) keeps it for teardown. The events to send.
     pub(crate) fn on_cancel_missed(&mut self) -> Vec<AgentEvent> {
         self.cancel_sent = false;
         let mut events = Vec::new();
         for id in self.wrapper_order.clone() {
-            let Some(failure) = self.wrappers.get_mut(&id).and_then(|w| w.late_failure.take()) else {
+            let Some(wrapper) = self.wrappers.get_mut(&id) else {
                 continue;
             };
+            let Some(failure) = wrapper.late_failure.take() else {
+                continue;
+            };
+            if wrapper.stale {
+                wrapper.completion = Some(failure);
+                continue;
+            }
             if let Some(wrapper) = self.drop_wrapper(&id) {
                 events.extend(self.render_wrapper(&wrapper, Some(&failure), true));
             }
@@ -1518,6 +1560,14 @@ impl AntigravityTracker {
         for id in ended {
             self.drop_wrapper(&id);
             self.retired.insert(id);
+        }
+        // One let go before the cancel failed it: unsaid until teardown, as
+        // any let go, and the cancel's doing there too.
+        for wrapper in self.wrappers.values_mut().filter(|w| w.stale) {
+            if let Some(failure) = wrapper.late_failure.take() {
+                wrapper.completion = Some(failure);
+                wrapper.by_cancel = true;
+            }
         }
         let held = self.claim_order(|_, w| w.pending() || w.late_failure.is_some());
         for (at, id) in held.iter().enumerate() {
@@ -1799,7 +1849,7 @@ impl AntigravityTracker {
 
     /// The wrappers `held` takes, in the order they claim their children
     /// ([`Self::claim_spawns`]): as they opened, those that completed first
-    /// (they did spawn; one a cancel cut may not have) and those let go last
+    /// (they did spawn; one that failed may not have) and those let go last
     /// ([`Wrapper::stale`]: never a waiting one's children).
     fn claim_order(&self, held: impl Fn(&str, &Wrapper) -> bool) -> Vec<String> {
         let mut held: Vec<(&String, &Wrapper)> = self
@@ -1808,7 +1858,7 @@ impl AntigravityTracker {
             .filter_map(|id| Some((id, self.wrappers.get(id)?)))
             .filter(|(id, w)| held(id, w))
             .collect();
-        held.sort_by_key(|(_, w)| (w.stale, w.completion.is_none()));
+        held.sort_by_key(|(_, w)| (w.stale, !w.completed()));
         held.into_iter().map(|(id, _)| id.clone()).collect()
     }
 
@@ -1828,11 +1878,7 @@ impl AntigravityTracker {
         spawns.retain(|m| !before.contains(&m.conversation_id) && !self.nodes.contains_key(&m.conversation_id));
         // A step with a chip already is another wrapper's: its other
         // children are no sign that this one spawned.
-        let own = spawns
-            .iter()
-            .map(|m| m.step)
-            .filter(|step| step.is_none_or(|step| !chipped.contains(&step)))
-            .min_by_key(|step| step.unwrap_or(i64::MAX));
+        let own = oldest_step(&spawns, &before, &chipped);
         let rivals: Vec<&Wrapper> = rivals
             .iter()
             .filter_map(|rival| self.wrappers.get(rival))
@@ -1843,6 +1889,35 @@ impl AntigravityTracker {
             spawns,
             own: own.is_some(),
         }
+    }
+
+    /// The held wrapper of `owner` whose call spawned a child just heard of,
+    /// `step` being its `INVOKE_SUBAGENT` step (`None` until it is on disk).
+    /// The steps with no chip yet are dealt out as [`Self::claim_spawns`]
+    /// will deal them, so a child speaking never uses up the wrapper a silent
+    /// one of another call is left to. Its step dealt to none, it takes the
+    /// first wrapper left without one, else the first of all: one that
+    /// completed, then the oldest, one let go only after those still waiting.
+    /// One that failed of itself spawned nothing and is never taken.
+    fn spawning_wrapper(&mut self, owner: &str, step: Option<i64>) -> Option<String> {
+        let mut dealt = self.chipped_steps(owner);
+        let mut spawns = self.spawns_of(owner);
+        spawns.retain(|m| !self.nodes.contains_key(&m.conversation_id));
+        let held = self.claim_order(|_, w| w.owner == owner && !w.consumed && !w.failed_itself());
+        let mut spare = None;
+        for id in &held {
+            let Some(wrapper) = self.wrappers.get(id) else {
+                continue;
+            };
+            match oldest_step(&spawns, &wrapper.before, &dealt) {
+                Some(own) if step.is_some() && own == step => return Some(id.clone()),
+                Some(Some(own)) => {
+                    dealt.insert(own);
+                }
+                _ => spare = spare.or(Some(id)),
+            }
+        }
+        spare.or(held.first()).cloned()
     }
 
     /// The session or known child whose transcript lists `conversation` as
@@ -1910,27 +1985,17 @@ impl AntigravityTracker {
             .unwrap_or_else(|| SpawnMeta::bare(conversation));
         // A sibling of the same call spoke first: that took its wrapper, and
         // another still held is not this child's.
-        if meta.step.is_none_or(|step| !self.chipped_steps(&owner).contains(&step)) {
-            self.consume_wrapper(&owner);
+        if meta.step.is_none_or(|step| !self.chipped_steps(&owner).contains(&step))
+            && let Some(wrapper) = self.spawning_wrapper(&owner, meta.step)
+        {
+            self.consume_wrapper(wrapper);
         }
         self.open_child(&owner, meta, true)
     }
 
-    /// The owner's oldest unconsumed wrapper still waiting (else its oldest
-    /// let go, [`Wrapper::stale`]) spawned the children now getting chips:
-    /// it never renders. A stale one never takes a pending one's children,
-    /// so the pending one is never left waiting for them.
-    fn consume_wrapper(&mut self, owner: &str) {
-        let unconsumed = |stale: bool| {
-            self.wrapper_order.iter().find(|id| {
-                self.wrappers
-                    .get(*id)
-                    .is_some_and(|w| w.owner == owner && !w.consumed && w.stale == stale)
-            })
-        };
-        let Some(id) = unconsumed(false).or_else(|| unconsumed(true)).cloned() else {
-            return;
-        };
+    /// Wrapper `id` spawned the children now getting chips: it never
+    /// renders.
+    fn consume_wrapper(&mut self, id: String) {
         let completed = match self.wrappers.get_mut(&id) {
             Some(w) => {
                 w.consumed = true;
@@ -5397,6 +5462,13 @@ mod tests {
         }
     }
 
+    /// Every wrapper still held is let go, the parent parked past
+    /// [`KILL_WATCH`].
+    fn let_go(t: &mut AntigravityTracker) {
+        assert!(t.prune_stale(tokio::time::Instant::now() + KILL_WATCH).is_empty());
+        assert!(t.wrappers.values().all(|w| w.stale));
+    }
+
     /// Two spawn calls cut side by side, each with a child on disk not heard
     /// yet: each call takes its own, so neither renders failed beside its
     /// child's `Interrupted` chip. With one child on disk one call spawned
@@ -5504,6 +5576,120 @@ mod tests {
             assert_eq!(failed_calls(&events), [cut.as_str()], "speaks {speaks}: {events:?}");
             assert_eq!(cancelled.len(), 2, "speaks {speaks}: both children told of");
         }
+    }
+
+    /// A spawn call let go, then failing with no cancel of ours, spawned
+    /// nothing: a child on disk, heard or not, is never taken for its own,
+    /// so its failure shows at teardown. Beside another call, the one that
+    /// did spawn has its chip, never a plain call.
+    #[test]
+    fn a_let_go_spawn_calls_own_failure_is_never_hidden_by_a_child_on_disk() {
+        for beside in [false, true] {
+            for speaks in [false, true] {
+                let case = format!("beside {beside}, speaks {speaks}");
+                let brain = tempfile::tempdir().unwrap();
+                let (mut t, _rx) = tracker(Some(brain.path()));
+                let failed = format!("{PARENT}:42");
+                assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+                if beside {
+                    assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+                }
+                let_go(&mut t);
+                assert!(t.map(&cancelled_update(&failed, "failed")).is_empty(), "{case}: kept unsaid");
+                if beside {
+                    assert!(t.map(&wrapper_done(PARENT, 43)).is_empty(), "{case}: kept unsaid");
+                }
+                append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+                let mut events = Vec::new();
+                if speaks {
+                    events.extend(t.map(&child_call(CHILDREN[0], 1)));
+                }
+                events.extend(t.finish_open(DoneStatus::Interrupted));
+                assert_eq!(failed_calls(&events), [failed.as_str()], "{case}: {events:?}");
+                let chips = usize::from(beside || speaks);
+                assert_eq!(spawn_names(&events).len(), chips, "{case}: {events:?}");
+                let plain = format!("{PARENT}:43");
+                assert!(top_level_calls(&events).iter().all(|(id, _)| *id != plain), "{case}: {events:?}");
+            }
+        }
+    }
+
+    /// The same call failed by a cancel of ours is the cancel's doing, its
+    /// child on disk its own, whether the prompt settled before the teardown
+    /// or not. Where the cancel missed the turn the failure was its own. All
+    /// of it waits for the teardown, as a let-go call's end does.
+    #[test]
+    fn a_let_go_spawn_call_a_cancel_failed_still_gives_its_child_a_chip() {
+        for (ending, own) in [("torn down", false), ("settled", false), ("missed", true)] {
+            let brain = tempfile::tempdir().unwrap();
+            let (mut t, _rx) = tracker(Some(brain.path()));
+            let id = format!("{PARENT}:42");
+            assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+            let_go(&mut t);
+            append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+            t.on_cancel_sent();
+            assert!(t.map(&cancelled_update(&id, "failed")).is_empty(), "{ending}: kept unsaid");
+            match ending {
+                "settled" => assert!(t.on_session_cancel().0.is_empty(), "{ending}: kept unsaid"),
+                "missed" => assert!(t.on_cancel_missed().is_empty(), "{ending}: kept unsaid"),
+                _ => {}
+            }
+            let events = t.finish_open(DoneStatus::Interrupted);
+            assert_eq!(failed_calls(&events).len(), usize::from(own), "{ending}: {events:?}");
+            assert_eq!(spawn_names(&events).len(), usize::from(!own), "{ending}: {events:?}");
+        }
+    }
+
+    /// Of two calls cut side by side, the newer one's child speaks: that
+    /// takes the newer call, by its step, and the older keeps its own silent
+    /// child. So it is with the newer's step not on disk yet: the older's is.
+    #[test]
+    fn a_child_speaking_takes_its_own_spawn_call_not_an_older_one() {
+        for teardown in [false, true] {
+            for landed in [true, false] {
+                let case = format!("teardown {teardown}, landed {landed}");
+                let brain = tempfile::tempdir().unwrap();
+                let (mut t, _rx) = tracker(Some(brain.path()));
+                let (older, newer) = (format!("{PARENT}:42"), format!("{PARENT}:43"));
+                assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+                append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+                assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+                t.on_cancel_sent();
+                for id in [&older, &newer] {
+                    assert!(t.map(&cancelled_update(id, "failed")).is_empty(), "{case}: held");
+                }
+                if landed {
+                    append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(60, 1..2));
+                }
+                let mut events = t.map(&child_call(CHILDREN[1], 1));
+                assert!(t.wrappers[&newer].consumed && !t.wrappers[&older].consumed, "{case}");
+                events.extend(resolve(&mut t, teardown));
+                assert_eq!(spawn_names(&events).len(), 2, "{case}: {events:?}");
+                assert_eq!(dones(&events).len(), 2, "{case}: {events:?}");
+                assert!(failed_calls(&events).is_empty(), "{case}: {events:?}");
+                assert!(t.finish_open(DoneStatus::Interrupted).is_empty(), "{case}: said once");
+            }
+        }
+    }
+
+    /// With neither call's step on disk, a child speaking is the completed
+    /// call's, though an older one is still open: cut after, that one
+    /// spawned nothing and shows its failure.
+    #[test]
+    fn a_child_speaking_before_its_step_lands_takes_the_completed_spawn_call() {
+        let brain = tempfile::tempdir().unwrap();
+        let (mut t, _rx) = tracker(Some(brain.path()));
+        let (open, completed) = (format!("{PARENT}:42"), format!("{PARENT}:43"));
+        assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+        assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+        assert!(t.map(&wrapper_done(PARENT, 43)).is_empty(), "not on disk yet: held");
+        assert_eq!(spawn_names(&t.map(&child_call(CHILDREN[0], 1))).len(), 1);
+        assert!(t.retired.contains(&completed) && t.wrappers[&open].pending());
+        t.on_cancel_sent();
+        assert!(t.map(&cancelled_update(&open, "failed")).is_empty());
+        let (events, cancelled) = t.on_session_cancel();
+        assert_eq!(failed_calls(&events), [open.as_str()], "{events:?}");
+        assert_eq!(cancelled.len(), 1);
     }
 
     /// The turn ended of itself before the cancel reached it: a wrapper's
