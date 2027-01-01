@@ -20,7 +20,7 @@ import { Show, createEffect, createMemo, onCleanup, onSettled, untrack } from "s
 import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/solid/alert-dialog";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
-import { focusLost, focusNow, holdUndo, raisesKeyboard } from "../shell/focusBack";
+import { focusLost, focusNow, focusQuietly, holdUndo, raisesKeyboard } from "../shell/focusBack";
 import { refocus } from "../shell/refocus";
 import { Ic } from "../ui";
 import { t } from "../i18n/t";
@@ -97,7 +97,7 @@ function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90):
     if (document.activeElement === to) held++;
     else {
       held = 0;
-      if (!to.closest("[inert]")) to.focus({ preventScroll: true });
+      if (!to.closest("[inert]")) focusQuietly(to, () => to.focus({ preventScroll: true }));
     }
     // Once, the first frame it holds the focus: handed it here, or holding it already.
     if (!shown && document.activeElement === to) {

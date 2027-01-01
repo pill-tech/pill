@@ -7,7 +7,7 @@ import { createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { givesWay } from "../kit/sheetAway";
-import { focusNow } from "../shell/focusBack";
+import { focusNow, focusQuietly } from "../shell/focusBack";
 
 export function FootSheet(props: {
   open: boolean;
@@ -28,7 +28,7 @@ export function FootSheet(props: {
     props.onClose();
     await released(to);
     leaving = false;
-    if (to && focusNow(to, false)) to.focus({ preventScroll: true });
+    if (to && focusNow(to, false)) focusQuietly(to, () => to.focus({ preventScroll: true }));
   };
   createEffect(
     () => props.open,

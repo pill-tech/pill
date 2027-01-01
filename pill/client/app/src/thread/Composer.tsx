@@ -103,7 +103,7 @@ import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/whatsNewState";
 import { holdReload } from "../shell/unsaved";
-import { focusLost, openedByKey, pressRaisesKeyboard } from "../shell/focusBack";
+import { focusLost, focusQuietly, holdUndo, openedByKey, pressRaisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
 import { openSystem } from "../settings/state";
 import { useAuthOf } from "../settings/accountsRead";
@@ -1822,6 +1822,11 @@ export function Composer(props: {
     pickerFromWords = false;
     return false;
   };
+  /** The words given the focus back, their caret where it was, with no software keyboard raised for it. */
+  const wordsBack = () => {
+    const el = field?.element();
+    if (el) focusQuietly(el, () => field?.focus(true));
+  };
   /**
    * The words take the focus back from a picker that closes, their caret where it was: never from what has it meanwhile.
    * `away`: its chip had stepped out, so ui-sdk gave the focus to what is drawn nearest it, the microphone: nobody went there.
@@ -1829,7 +1834,8 @@ export function Composer(props: {
   const wordsFromPicker = (away: boolean) => {
     const el = field?.element(), at = document.activeElement;
     if (!el?.getClientRects().length || el.closest("[inert]") || untrack(parked) || inWords(at)) return;
-    if (away || focusLost() || at?.closest(".u-mp, .pkp")) field?.focus(true);
+    // A finger's own screen gets here only where the keyboard is wanted up again (`backFromPicker`).
+    if (away || focusLost() || at?.closest(".u-mp, .pkp")) touchOnly() ? field?.focus(true) : wordsBack();
   };
   /** The open picker closed (`Picker` `onClose`). */
   const backFromPicker = (away: boolean, left?: boolean, to?: Element | null) => {
@@ -1964,11 +1970,11 @@ export function Composer(props: {
     setPasteOpen(null);
     // As soon as the sheet has let the page go, the caret with it: before any key can come. The sheet hands it the focus
     // too (`returnTo`), and goes on trying where the page was not let go yet. A frame on where a press closed it on a
-    // phone or a tablet: a focus given within the press is what raises the software keyboard.
+    // phone or a tablet: a focus given within the press is what raises Safari's software keyboard.
     const back = pasteBack();
     if (!back) return;
-    if (pressRaisesKeyboard(back)) requestAnimationFrame(() => field?.focus(true));
-    else queueMicrotask(() => field?.focus(true));
+    if (pressRaisesKeyboard(back)) requestAnimationFrame(wordsBack);
+    else queueMicrotask(wordsBack);
   };
   /**
    * A paste's change taken back from its toast. The button pressed goes with the toast, so the words take the focus in
@@ -1980,11 +1986,15 @@ export function Composer(props: {
     else toast(t("composer.paste.noUndo"));
     if (touchOnly() && !openedByKey()) return;
     const back = () => {
-      if (focusLost() || document.activeElement?.closest(TOAST_HOST)) field?.focus(true);
+      if (focusLost() || document.activeElement?.closest(TOAST_HOST)) wordsBack();
     };
     const to = field?.element();
-    if (to && pressRaisesKeyboard(to)) requestAnimationFrame(back);
-    else back();
+    if (!to || !pressRaisesKeyboard(to)) return back();
+    const letGo = holdUndo(() => to);
+    requestAnimationFrame(() => {
+      letGo();
+      back();
+    });
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
   const sync = () => {

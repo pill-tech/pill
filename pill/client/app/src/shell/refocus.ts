@@ -2,7 +2,7 @@
 // (settings/Overlay.tsx) and the kit's sheets (kit/Sheet.tsx) both hand it back here. A file of its own: the first screen
 // has the kit's sheet, and Settings' own came with it for this alone.
 
-import { focusNow, holdUndo } from "./focusBack";
+import { focusNow, focusQuietly, holdUndo } from "./focusBack";
 
 /** Settings' drawer and its confirmation: a control in one is never what opened it. */
 export const OVER = ".pdr, .pcf";
@@ -64,7 +64,7 @@ export function refocus(opener: HTMLElement | null, frames = 90): void {
     // Done, or the person has moved on to something else.
     if (at === to) return letGo(), void requestAnimationFrame(() => keep(120));
     if (at instanceof HTMLElement && at !== document.body && !at.closest(OVER)) return letGo();
-    if (!to.closest("[inert]")) to.focus();
+    if (!to.closest("[inert]")) focusQuietly(to, () => to.focus());
     if (document.activeElement !== to && left > 0) return void requestAnimationFrame(() => tryIt(left - 1));
     letGo();
     if (document.activeElement === to) requestAnimationFrame(() => keep(120));

@@ -49,6 +49,7 @@ import { openKeptFile, openLocalFile, openThreadFile, stopOpening } from "../fil
 import { chipOpenKeys, goneOpenKeys } from "./chipOpens";
 import { carriedFiles } from "./turnInput";
 import type { CarriedFile } from "./turnInput";
+import { focusQuietly } from "../shell/focusBack";
 import { holdReload } from "../shell/unsaved";
 import { asJump, go, phone, place, settingsAt } from "../route";
 import { appendedWords, consumeSharedFiles, onShareHandoff, takeSharedWordsHere } from "../platform/shareHandoff";
@@ -705,7 +706,7 @@ export function RichEditor(props: {
     if (!open || !id || disposed) return;
     if (change === "remove") void ctl.removeToken(id);
     else if (change) setComment(id, change.comment);
-    if (how === "user" && el?.isConnected && ((open.hadFocus && !props.touchOnly) || open.openedBy === "keyboard")) api.focus(!!lastSel);
+    if (how === "user" && el?.isConnected && ((open.hadFocus && !props.touchOnly) || open.openedBy === "keyboard")) focusQuietly(el, () => api.focus(!!lastSel));
   };
   // Where the caret last stood while the field had it: a pick, an upload or dictation made from a button (which takes
   // the focus) lands there, not at the end. Forgotten when the words are put in from outside.
@@ -1144,7 +1145,7 @@ export function RichEditor(props: {
     }
     if (lastSel) lastSel = { start: lastSel.start > at ? lastSel.start - 1 : lastSel.start, end: lastSel.end > at ? lastSel.end - 1 : lastSel.end };
     // Once the editor has taken the chip out: before any key can come.
-    queueMicrotask(() => !disposed && el?.isConnected && !el.contains(document.activeElement) && api.focus(true));
+    queueMicrotask(() => !disposed && el?.isConnected && !el.contains(document.activeElement) && focusQuietly(el, () => api.focus(true)));
   };
   /** The words and chips as they are, for an undo (each chip fresh: the editor gives it an id of its own). */
   const snapshot = (): Value => value().map((seg) => (isChip(seg) ? ((({ id: _id, ...rest }) => rest)(seg) as Chip) : seg));

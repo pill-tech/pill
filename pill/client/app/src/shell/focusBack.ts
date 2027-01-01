@@ -30,16 +30,51 @@ export const openedByKey = (): boolean => keyLast;
 const TYPED = "textarea, input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=reset], [type=color], [type=file])";
 const isField = (el: HTMLElement): boolean => el.isContentEditable === true || (typeof el.matches === "function" && el.matches(TYPED));
 
+// The field a software keyboard would be up for: the last one focused, but for one given the focus with none.
+let lastTyped: EventTarget | null = null;
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("focusin", (e) => void (isField(e.target as HTMLElement) && (e.target as HTMLElement).inputMode !== "none" && (lastTyped = e.target)), true);
+}
+
 /** Whether focusing `el` would raise the software keyboard: a field, on a screen whose only pointer is a finger. */
 export const raisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !byKey && isField(el) && isTouchOnlyPointer();
 
 /**
  * Whether focusing `el` within the press under way could raise the software keyboard. A tablet with a mouse or a
  * trackpad hovers, so `raisesKeyboard` lets its fields have the focus back; but nothing tells a page whether a keyboard
- * came with it, and with none iPadOS raises its own for a focus given within a press. Given a frame later it raises none
- * (seen in an iPad simulator, by tap; one already up stays up), and by WebKit's source an attached keyboard still types.
+ * came with it, and with none iPadOS raises its own for a focus given within a press. Given a frame later Safari raises
+ * none, but the iOS app does all the same (Capacitor tells WebKit every focus is a person's), so such a field is given
+ * it with `focusQuietly`, whenever that is.
  */
 export const pressRaisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !byKey && isField(el) && isTouchFirstPointer();
+
+/**
+ * Runs `focus`, which gives `el` the focus back, with no software keyboard raised for it where one could be
+ * (`pressRaisesKeyboard`): `inputmode="none"`, under which an attached keyboard types as ever. Its own again at the next
+ * press in it, which raises the keyboard as any does (but for a press on a chip, which opens it), or as it loses the
+ * focus. A keyboard already up is left up where it is up for `el` itself (a chip's x pressed while typing), not where
+ * it came up for what was over it (a paste's editor).
+ */
+export function focusQuietly(el: HTMLElement, focus: () => void): void {
+  const up = lastTyped === el && document.documentElement.hasAttribute("data-u-kb");
+  if (up || !pressRaisesKeyboard(el) || document.activeElement === el) return focus();
+  const own = el.getAttribute("inputmode");
+  const restore = () => {
+    el.removeEventListener("pointerup", pressed, true);
+    el.removeEventListener("blur", restore);
+    if (own === null) el.removeAttribute("inputmode");
+    else el.setAttribute("inputmode", own);
+  };
+  const pressed = (e: Event) => {
+    const chip = (e.target as Element).closest('[contenteditable="false"]');
+    if (!chip || !el.contains(chip)) restore();
+  };
+  el.setAttribute("inputmode", "none");
+  el.addEventListener("pointerup", pressed, true);
+  el.addEventListener("blur", restore);
+  focus();
+  if (document.activeElement !== el) restore();
+}
 
 /** Whether nothing has the focus: the page's body, where it falls as what held it is taken off the page. */
 export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
@@ -104,7 +139,7 @@ export function giveFocusBack(spot: FocusSpot | null): void {
 
 function putBack({ el, caret }: FocusSpot): void {
   if (!el.isConnected || el.closest("[inert]")) return;
-  el.focus({ preventScroll: true });
+  focusQuietly(el, () => el.focus({ preventScroll: true }));
   if (!caret || !el.contains(caret.range.commonAncestorContainer)) return;
   const { startContainer, startOffset, endContainer, endOffset } = caret.range;
   const sel = el.ownerDocument.getSelection();

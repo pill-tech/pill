@@ -8,7 +8,8 @@
 //   - opened from a keyboard, or on a screen with a mouse or a trackpad, the words take the focus back, the caret (or
 //     the selection, whichever way it was made) where it was;
 //   - on a tablet with a mouse or a trackpad, they take it a frame after the press and never within it: with no keyboard
-//     attached, which no page can tell, iPadOS raises its own for a focus given within a press (#78414).
+//     attached, which no page can tell, iPadOS raises its own for a focus given within a press (#78414); and with
+//     `inputmode="none"`, as the iOS app raises it for a focus given at any time, until the words are pressed.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -293,9 +294,11 @@ const watchPress = `(() => {
   const over = new MessageChannel();
   over.port1.onmessage = () => (inPress = false);
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) window.addEventListener(type, () => { inPress = true; over.port2.postMessage(0); requestAnimationFrame(() => (inPress = false)); }, true);
-  document.addEventListener('focusin', (e) => { if (e.target === ${FIELD}) window.__took.push(inPress ? 'in the press' : 'after it'); }, true);
+  document.addEventListener('focusin', (e) => { if (e.target === ${FIELD}) window.__took.push((inPress ? 'in the press' : 'after it') + (e.target.inputMode === 'none' ? ', quietly' : '')); }, true);
   return true;
 })()`;
+
+const MODE = `${FIELD}.inputMode`;
 
 test("on an iPad with a mouse: what closes gives the words the focus back after the press, never within it", { timeout: 180_000 }, async (t) => {
   const app = await drafted(t, { width: 1180, height: 820, chrome: TRACKPAD_FLAGS });
@@ -306,7 +309,8 @@ test("on an iPad with a mouse: what closes gives the words the focus back after 
     await app.until(`document.activeElement === ${FIELD}`, 5_000);
     await sleep(300);
     const took = await app.run(`window.__took`);
-    assert.ok(took.length > 0 && took.every((w) => w === "after it"), `${what}: ${J(took)}`);
+    assert.ok(took.length > 0 && took.every((w) => w === "after it, quietly"), `${what}: ${J(took)}`);
+    assert.equal(await app.run(MODE), "none", `${what}: no keyboard until the words are pressed`);
   };
   try {
     assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches && matchMedia('(any-hover: hover)').matches`), true, "a tablet with a mouse");
@@ -328,6 +332,21 @@ test("on an iPad with a mouse: what closes gives the words the focus back after 
     await app.run(watchPress);
     await click(app, UNDO);
     await back("the toast's Undo", `${chips} === 2`);
+    // A press on a chip opens it and asks for no keyboard; one on the words does, as ever.
+    const up = (sel) => `(document.querySelector(${J(sel)}).dispatchEvent(new PointerEvent('pointerup', { bubbles: true })), ${MODE})`;
+    assert.equal(await app.run(up(PASTE)), "none", "a press on a chip");
+    assert.equal(await app.run(up(".th #msg")), "", "a press in the words");
+    // A chip's own x: the words keep the focus, or take it back within the press, but quietly.
+    await app.run(`(document.activeElement.blur(), window.__took = [], true)`);
+    await click(app, `${PASTE} .icx`);
+    await app.until(`${chips} === 1 && document.activeElement === ${FIELD}`, 5_000);
+    await sleep(300);
+    const took = await app.run(`window.__took`);
+    assert.ok(took.every((w) => w.endsWith(", quietly")), `a chip's x: ${J(took)}`);
+    await app.run(`(document.activeElement.blur(), window.__took = [], true)`);
+    assert.equal(await app.run(MODE), "", "the focus gone: its own again");
+    await click(app, UNDO);
+    await back("the x's Undo", `${chips} === 2`);
     // What is typed next goes into the words.
     await app.run(select(7));
     await app.send("Input.insertText", { text: "HERE" });
@@ -350,6 +369,7 @@ for (const [name, opts] of [
         const { before, after } = await openAndClose(app, click, PICTURE, OVERLAY, ".dlo .dlo-done");
         assert.deepEqual({ ...after, focuses: 0 }, before, `${from}-${to}: focused again, the draft and its scroll as they were`);
         assert.deepEqual(await app.run(SELECTION), { from, to, words: "Chips" }, `${from}-${to}: the selection as it was`);
+        assert.equal(await app.run(MODE), name === "a mouse" ? "" : "none", `${from}-${to}: a keyboard is kept away on a touch screen alone`);
       }
     } finally {
       await app.close();
