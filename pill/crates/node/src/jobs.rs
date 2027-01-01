@@ -38,9 +38,9 @@
 //! everything the command started, at once, as Windows has no gentler ask.
 //! PowerShell is given the command between a prelude and an epilogue of the
 //! node's (`powershell_script`; Windows PowerShell 5.1, as a function of its
-//! own between them: `windows_powershell_script`), so in PowerShell 7 a
-//! command cannot open with what only a script's first lines may hold
-//! (`param()`, `using`), and in both one whose last
+//! own between them, but for the few it says: `windows_powershell_script`),
+//! so a command cannot open with what only a script's first lines may hold
+//! (`param()`, `using`), except as that function, and one whose last
 //! line is left dangling (`$x =`, a trailing `|`) is refused whole:
 //! PowerShell says where on stderr, runs none of it, and the job ends
 //! with 1.
@@ -1414,6 +1414,12 @@ const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITC
 /// - lines are counted from the command's own first;
 /// - it may open with `param()` or `using`.
 ///
+/// The epilogue always ends the script, so what follows `. pill-job` is
+/// reached only when an error ended the function before it: a `param()` that
+/// could not be bound (nothing of the command ran), or a
+/// `$PSCmdlet.ThrowTerminatingError`. PowerShell says so and goes on, `$?`
+/// false: the job ends as the epilogue would end it, never with 0.
+///
 /// Set as a variable (`${function:...}`), as Constrained Language Mode
 /// refuses `[ScriptBlock]::Create`; it refuses `[Console]` too, and there a
 /// `throw` says why a command does not parse (a `Write-Error` outside the
@@ -1421,14 +1427,17 @@ const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITC
 ///
 /// Not for PowerShell 7, whose `Write-Error` quotes nothing, and which shows
 /// the line an error is on only for a script's own, not a function's made so.
-/// Nor for a command that may leave `pill-job` past the epilogue
-/// ([`may_leave_its_function`]): `$?` would be lost, and a program that
-/// failed right before would end the job with 0. Nor for one this makes too
-/// long for a command line ([`fits_a_command_line`]), its quotes written
-/// twice and more of the node's lines around it: it may fit as it was.
+/// Nor for a command that may leave `pill-job` past the epilogue, where
+/// `$?` would be lost and a program that failed right before would end the
+/// job with 0, or that asks how it was called
+/// ([`tells_it_is_in_a_function`]). Nor for one this makes too long for a
+/// command line ([`fits_a_command_line`]), its quotes written twice and more
+/// of the node's lines around it: it may fit as it was. Each of these is
+/// given as [`powershell_script`] says, and so has none of the above: it
+/// cannot open with `param()` or `using` either.
 #[cfg(any(windows, test))]
 fn windows_powershell_script(command: &str) -> String {
-    if may_leave_its_function(command) {
+    if tells_it_is_in_a_function(command) {
         return powershell_script(command);
     }
     let mut quoted = String::with_capacity(command.len() + EPILOGUE.len());
@@ -1444,7 +1453,7 @@ fn windows_powershell_script(command: &str) -> String {
         "{PRELUDE}try {{ ${{function:pill-job}} = '{quoted}' }} catch {{ \
          $e = $_.Exception; while ($e.InnerException) {{ $e = $e.InnerException }}; \
          try {{ [Console]::Error.WriteLine($e.Message) }} catch {{ throw $e.Message }}; exit 1 }}\n\
-         . pill-job\nexit 0\n"
+         . pill-job\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}\nexit 0\n"
     );
     if fits_a_command_line(&script) { script } else { powershell_script(command) }
 }
@@ -1458,13 +1467,21 @@ fn fits_a_command_line(script: &str) -> bool {
     script.chars().map(|c| if matches!(c, '"' | '\\') { 2 } else { c.len_utf16() }).sum::<usize>() <= 32_000
 }
 
-/// Whether a PowerShell command has a `return`, `break` or `continue` in it,
-/// as a word of its own (`SilentlyContinue` is none): outside a function or a
-/// loop of the command's, each leaves the one the command is made. Where it
-/// stands is not looked at, so one in a loop, a text or a comment counts too.
+/// Whether a PowerShell command may run otherwise as a function than as a
+/// script's own lines: it has in it, as a word of its own
+/// (`SilentlyContinue` is none),
+///
+/// - `return`, `break` or `continue`: outside a function or a loop of the
+///   command's, each leaves the one the command is made;
+/// - `MyInvocation`: its `InvocationName` is `.` in a function run with `.`,
+///   so a command that runs its main part only where it is not dot-sourced
+///   (`if ($MyInvocation.InvocationName -ne '.') { ... }`) would run nothing.
+///
+/// Where it stands is not looked at, so one in a loop, a text or a comment
+/// counts too.
 #[cfg(any(windows, test))]
-fn may_leave_its_function(command: &str) -> bool {
-    command.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| ["return", "break", "continue"].iter().any(|leaves| word.eq_ignore_ascii_case(leaves)))
+fn tells_it_is_in_a_function(command: &str) -> bool {
+    command.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| ["return", "break", "continue", "MyInvocation"].iter().any(|tells| word.eq_ignore_ascii_case(tells)))
 }
 
 /// [`end_job_with`] for a shell's exit status.
@@ -4062,19 +4079,22 @@ mod tests {
         let made = script.strip_prefix(PRELUDE).expect("the prelude first");
         let quoted = "Write-Error ''it''''s'' # \u{2018}\u{2018}a\u{2019}\u{2019} \u{201a}\u{201a}b\u{201b}\u{201b} \"c\" \u{4e2d}";
         let rest = made.strip_prefix(&format!("try {{ ${{function:pill-job}} = '{quoted}{EPILOGUE}' }} catch {{ ")).expect("the command from the text's first line, the epilogue after it");
-        assert!(rest.ends_with("; exit 1 }\n. pill-job\nexit 0\n"), "{rest:?}");
+        // `. pill-job` on a line of its own, as a `Write-Error` shows that
+        // line; then how a function that never met its epilogue ended.
+        assert!(rest.ends_with("; exit 1 }\n. pill-job\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\nexit 0\n"), "{rest:?}");
         assert!(!EPILOGUE.contains('\''), "nothing in it to write twice");
     }
 
     /// A `return`, `break` or `continue` would leave the function past the
-    /// epilogue, and with it how the job ended: such a command is given as
+    /// epilogue, and with it how the job ended, and `$MyInvocation` would
+    /// say the command was dot-sourced: such a command is given as
     /// PowerShell 7 is given it. A word that only holds one is none.
     #[test]
-    fn a_windows_powershell_job_that_may_leave_its_function_is_none() {
-        for command in ["cmd /c exit 7; return", "if ($x) { RETURN 5 }", "cmd /c exit 7;break", "cmd /c exit 7\nContinue", "return$x", "foreach ($i in 1..3) { break }"] {
+    fn a_windows_powershell_job_that_tells_it_is_in_a_function_is_none() {
+        for command in ["if ($MyInvocation.InvocationName -ne '.') { Write-Output main; exit 7 }", "${myinvocation}", "$script:MYINVOCATION.Line", "cmd /c exit 7; return", "if ($x) { RETURN 5 }", "cmd /c exit 7;break", "cmd /c exit 7\nContinue", "return$x", "foreach ($i in 1..3) { break }"] {
             assert_eq!(windows_powershell_script(command), powershell_script(command), "{command:?}");
         }
-        for command in ["Get-Item x -ErrorAction SilentlyContinue", "$returned = 1", "Write-Output line_break", "breaks"] {
+        for command in ["Get-Item x -ErrorAction SilentlyContinue", "$returned = 1", "$MyInvocations", "$PSCmdlet", "Write-Output line_break", "breaks"] {
             assert_ne!(windows_powershell_script(command), powershell_script(command), "{command:?}");
         }
     }
@@ -4359,17 +4379,63 @@ mod tests {
             let got = ran(n, &format!("cmd /c exit 7; {leaves}")).await;
             assert_eq!(exit_code(&got), Some(1), "{leaves}: {got:?}");
         }
-        // Where `[Console]` is refused, why a command does not parse is
-        // still said without the node's lines.
-        let script = format!("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{}", windows_powershell_script("Write-Output one\nWrite-Output two |"));
-        let (program, mut args) = windows_shell_for("", |name| std::env::var_os(name), |path| path.is_file());
-        *args.last_mut().unwrap() = script.into();
-        let got = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().unwrap();
-        let said = String::from_utf8_lossy(&got.stderr);
-        assert_eq!((got.status.code(), got.stdout.as_slice()), (Some(1), &b""[..]), "{said}");
+        // Where `[Console]` is refused, a command runs and ends as it would,
+        // and why one does not parse is still said without the node's lines.
+        let constrained = |command: &str| {
+            let script = format!("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{}", windows_powershell_script(command));
+            let (program, mut args) = windows_shell_for("", |name| std::env::var_os(name), |path| path.is_file());
+            *args.last_mut().unwrap() = script.into();
+            let got = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+            (got.status.code(), String::from_utf8_lossy(&got.stdout).into_owned(), String::from_utf8_lossy(&got.stderr).into_owned())
+        };
+        let mode = "Write-Output \"it's $($ExecutionContext.SessionState.LanguageMode)\"";
+        for (command, want) in [(mode.to_owned(), 0), (format!("{mode}\ncmd /c exit 7"), 7), (format!("{mode}\nexit 5"), 5), (format!("{mode}\nGet-Item pill-none"), 1)] {
+            let (code, out, said) = constrained(&command);
+            assert_eq!((code, out.as_str()), (Some(want), "it's ConstrainedLanguage\r\n"), "{command:?}: {said}");
+            assert_eq!(said.is_empty(), want != 1, "{command:?}: {said}");
+        }
+        let (code, out, said) = constrained("Write-Output one\nWrite-Output two |");
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{said}");
         assert!(said.contains(":2 ") && said.contains("+ Write-Output two |"), "{said}");
         for ours in ["OutputEncoding", "LASTEXITCODE", "exit 0"] {
             assert!(!said.contains(ours), "{ours:?} is the node's: {said}");
+        }
+    }
+
+    /// A Windows PowerShell 5.1 job whose function an error ends before its
+    /// epilogue fails, with why on stderr: a `param()` that cannot be bound,
+    /// with nothing of the command run, or a `ThrowTerminatingError`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_powershell_job_ended_before_its_epilogue_fails() {
+        if !in_windows_powershell() {
+            return;
+        }
+        let throws = "$PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([Exception]::new('boom'), 'e', 'NotSpecified', $null))";
+        let cases: [(u8, String, i32, &str, &str); 5] = [
+            (64, "param([Parameter(Mandatory=$true)][string]$Name)\nWrite-Output ran\ncmd /c exit 7".into(), 1, "", "Name"),
+            (65, "[CmdletBinding()]param([Parameter(Mandatory)]$Name)\nWrite-Output ran".into(), 1, "", "Name"),
+            (66, "param([int]$n = 'abc')\nWrite-Output \"ran $n\"".into(), 1, "", "abc"),
+            (67, format!("[CmdletBinding()]param()\nWrite-Output ran\n{throws}\nWrite-Output never"), 1, "ran\r\n", "boom"),
+            (68, format!("[CmdletBinding()]param()\ncmd /c exit 7\n{throws}"), 7, "", "boom"),
+        ];
+        for (n, command, want, out, why) in cases {
+            let got = ran(n, &command).await;
+            let said = text(&got, JobStream::Stderr);
+            assert_eq!((exit_code(&got), text(&got, JobStream::Stdout).as_str()), (Some(want), out), "{command:?}: {got:?}");
+            assert!(said.contains(why), "{command:?}: {said}");
+            assert!(!said.contains("LASTEXITCODE"), "the node's: {said}");
+        }
+    }
+
+    /// A Windows job's command is not dot-sourced, as far as it can tell: one
+    /// that runs its main part only then runs it, and ends as it does.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_job_that_asks_whether_it_is_dot_sourced_runs() {
+        for (n, last, want) in [(69, "exit 7", 7), (70, "cmd /c exit 7", 7), (71, "$x = 1", 0)] {
+            let got = ran(n, &format!("if ($MyInvocation.InvocationName -ne '.') {{ Write-Output main; {last} }}")).await;
+            assert_eq!((exit_code(&got), text(&got, JobStream::Stdout).as_str()), (Some(want), "main\r\n"), "{last}: {got:?}");
         }
     }
 
