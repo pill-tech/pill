@@ -123,6 +123,11 @@ zeroize = "1"                                                                   
 [target.'cfg(unix)'.dependencies]
 pill-coalition = { path = "../coalition" }
 pill-vm-guest = { path = "vm/guest" }                                            # the Isolated VM's guest agent (Unix only): the mock driver's guest
+# A folder packed for a sandbox job (`sandbox-pack`, Unix only), where the hub asks for
+# zstd: libzstd, built from the C source the crate carries. ruzstd's encoder
+# makes a larger archive than gzip, and takes longer over it (the numbers are
+# in the hub's Cargo.toml).
+zstd = { version = "0.13.3", default-features = false }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 # The shipped Linux node's own allocator (`src/main.rs`), the hub's with the

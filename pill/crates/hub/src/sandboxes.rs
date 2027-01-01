@@ -34,6 +34,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -43,7 +44,9 @@ use pill_proto::reads::{SandboxList, SandboxesList};
 use pill_proto::{SandboxCapabilities, SandboxFields, SandboxKind, SandboxProvider, SandboxProviderId, SandboxResources};
 use serde_json::{json, Value};
 
+use crate::job_folder_cache::{CachedArchive, FolderCache, Packing};
 use crate::keys::Keys;
+use crate::sandbox_daemon::Stamp;
 
 /// How long `describe` may take, as the spec says; a little more at work,
 /// where a cold start counts.
@@ -4485,8 +4488,12 @@ pub struct JobRun {
     pub create: Vec<String>,
     pub command: String,
     pub asked: pill_proto::JobSandbox,
-    /// The folder's archive (gzipped tar), to send first.
+    /// The folder's archive, to send first: a tar, gzipped or as zstd, as
+    /// its first bytes say, whatever it is named.
     pub folder: Option<PathBuf>,
+    /// `folder` gzipped again, for a sandbox that takes no zstd: made once
+    /// for every provider the job goes to. None: made as one needs it.
+    pub gzip: Option<Arc<GzipTwin>>,
     /// Remove `folder` once the command's start is confirmed
     /// (`started: true`), before it is looked at: past that nothing fails
     /// over, so the archive is never sent again. Never removed on a failure
@@ -4681,6 +4688,18 @@ impl JobRun {
             return pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT;
         }
         self.default_image.as_deref().filter(|_| self.asked.takes_default_image()).unwrap_or_else(|| self.asked.image())
+    }
+
+    /// Whether its folder goes to its sandbox as zstd, should it be packed so
+    /// ([`takes_zstd`]).
+    pub(crate) fn takes_zstd(&self) -> bool {
+        takes_zstd(&self.provider_id, &self.program, &self.env, self.zstd_base())
+    }
+
+    /// What its sandbox is one of, where that one has no zstd: those of its
+    /// image, or the one it names.
+    fn zstd_base(&self) -> &str {
+        self.asked.sandbox.as_deref().unwrap_or_else(|| self.effective_image())
     }
 
     /// `create`'s arguments: its base and thread; its project where the
@@ -7685,6 +7704,14 @@ impl<'a> UploadPace<'a> {
         self.ends = (self.ends + waited).min(until);
     }
 
+    /// Begins its time over, as the folder goes as another archive of `size`
+    /// bytes ([`FolderArchive::gzip_instead`]): what was sent stays counted.
+    fn restart(&mut self, budget: Duration, until: tokio::time::Instant, size: u64) {
+        self.budget = budget;
+        self.ends = (tokio::time::Instant::now() + budget).min(until);
+        self.now().size = Some(size);
+    }
+
     fn now(&self) -> std::sync::MutexGuard<'_, PaceNow> {
         self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -8377,12 +8404,11 @@ fn archive_path(raw: &[u8]) -> Option<String> {
 }
 
 /// Every file (anything but a folder: a link too) a folder's archive (a
-/// gzipped tar) holds, by its path relative to the work folder; none when
+/// tar, gzipped or as zstd) holds, by its path relative to the work folder; none when
 /// the archive cannot be read whole, so a folder that cannot be unpacked
 /// changes nothing noted.
 fn archive_files(archive: &Path) -> Option<std::collections::BTreeSet<String>> {
-    let file = std::fs::File::open(archive).ok()?;
-    let mut tar = tar::Archive::new(flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file)));
+    let mut tar = tar::Archive::new(crate::job_folder_cache::unpacker(archive).ok()?);
     let mut files = std::collections::BTreeSet::new();
     for entry in tar.entries().ok()? {
         let entry = entry.ok()?;
@@ -9852,6 +9878,228 @@ async fn send_upload(run: &JobRun, id: &str, folder: &Path, sent: &str, prune: O
     Ok(())
 }
 
+/// How long the sandboxes of a base that were said to unpack no zstd are sent
+/// gzip, before one is asked again: the base may be updated, and nothing here
+/// shows it.
+const NO_ZSTD_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// Who said it unpacks no zstd: a provider's plugin, for every sandbox of
+/// it, or for those of one base alone (its `tar` has none).
+type NoZstd = (String, PathBuf, Option<String>);
+
+/// When it was said, and the plugin's own file then.
+struct ZstdLack {
+    at: Instant,
+    plugin: Stamp,
+}
+
+impl ZstdLack {
+    /// Whether what `who` said still holds: of a plugin, as long as its file
+    /// is the one that said it, for the same program says the same; of a base,
+    /// for [`NO_ZSTD_FOR`].
+    fn holds(&self, who: &NoZstd, now: Instant) -> bool {
+        match &who.2 {
+            None => self.plugin == Stamp::of(&who.1),
+            Some(_) => now.saturating_duration_since(self.at) < NO_ZSTD_FOR,
+        }
+    }
+}
+
+/// Who said so, as far as it still holds.
+fn no_zstd() -> std::sync::MutexGuard<'static, HashMap<NoZstd, ZstdLack>> {
+    static ALL: std::sync::LazyLock<Mutex<HashMap<NoZstd, ZstdLack>>> = std::sync::LazyLock::new(Mutex::default);
+    let mut all = ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    all.retain(|who, said| said.holds(who, now));
+    all
+}
+
+/// Whether a provider is sent a job's folder as zstd, into a sandbox of
+/// `base` (its name, where the job names one): its plugin takes an archive
+/// whole (v1.7 `upload_tar`, whose archives may be zstd), and neither it, as
+/// it is now, nor such a sandbox lately said that it unpacks none.
+pub(crate) fn takes_zstd(provider_id: &str, program: &Path, env: &[(String, String)], base: &str) -> bool {
+    let said = no_zstd();
+    let lacks = |base: Option<&str>| said.contains_key(&(provider_id.to_owned(), program.to_path_buf(), base.map(str::to_owned)));
+    !lacks(None) && !lacks(Some(base)) && crate::sandbox_daemon::takes(provider_id, program, env).upload_tar
+}
+
+/// Why an archive sent as zstd was not unpacked, where gzip may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZstdRefused {
+    /// The plugin takes no such archive, in any sandbox.
+    ByPlugin,
+    /// The sandbox has nothing that unpacks it.
+    BySandbox,
+    /// It did not say why: tried as gzip once, and zstd is not given up.
+    Unsaid,
+}
+
+/// What an `upload_tar` of zstd that failed says of zstd (`called`, its
+/// answer): none where gzip would fare no better, as no such sandbox is
+/// there, its key is refused, or it only did not answer; nor where the plugin
+/// printed its key, which is to be said and never tried past.
+fn zstd_refused(called: &Called) -> Option<ZstdRefused> {
+    if called.leaked {
+        return None;
+    }
+    let code = plugin_error_code(called).unwrap_or_default();
+    if matches!(code.as_str(), "unsupported" | "unknown_command") {
+        return Some(ZstdRefused::ByPlugin);
+    }
+    let said = format!("{}\n{}", plugin_said(called).unwrap_or_default(), called.stderr).to_ascii_lowercase();
+    let lacking = ["not found", "no such", "not installed", "not support", "unsupported", "unknown", "cannot exec", "can't exec", "cannot run"];
+    if said.contains("no zstd") || said.lines().any(|line| line.contains("zstd") && lacking.iter().any(|w| line.contains(w))) {
+        return Some(ZstdRefused::BySandbox);
+    }
+    let gzip_as_well = ["unsafe_archive", "not_found", "unauthorized", "forbidden", "quota", "no_credential", "sandbox_paused", "action_uncertain"].contains(&code.as_str());
+    (!gzip_as_well && !Trouble::of_called(called).transient()).then_some(ZstdRefused::Unsaid)
+}
+
+/// A job's folder's archive gzipped again ([`JobRun::gzip`]), where it is
+/// zstd and a sandbox takes none: made beside it, by the first that needs
+/// it, and removed with the last that holds this, or before
+/// ([`GzipTwin::remove`]).
+#[derive(Debug)]
+pub struct GzipTwin {
+    from: PathBuf,
+    to: PathBuf,
+    twin: Mutex<Twin>,
+    /// Nobody needs it any more: what is made of it now is removed as soon as
+    /// it is, and none is made after.
+    discarded: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct Twin {
+    /// Whether it is there, whole.
+    made: bool,
+    /// The archive kept that `from` is, by whom: gzipped once for every job
+    /// sent it. Let go of with the twin, never held through a long run.
+    kept: Option<(Arc<FolderCache>, Arc<CachedArchive>)>,
+}
+
+impl GzipTwin {
+    /// That of the archive at `from`, not made yet.
+    pub(crate) fn of(from: &Path) -> Arc<GzipTwin> {
+        GzipTwin::of_kept(from, None)
+    }
+
+    /// As [`GzipTwin::of`]; `kept`: where `from` is an archive kept, that one,
+    /// which is then kept gzipped too ([`FolderCache::gzipped`]).
+    pub(crate) fn of_kept(from: &Path, kept: Option<(Arc<FolderCache>, Arc<CachedArchive>)>) -> Arc<GzipTwin> {
+        let mut to = from.as_os_str().to_owned();
+        to.push(".gz");
+        Arc::new(GzipTwin { from: from.to_path_buf(), to: to.into(), twin: Mutex::new(Twin { made: false, kept }), discarded: AtomicBool::new(false) })
+    }
+
+    /// Makes it now, beside whatever else the job does, for a provider that
+    /// takes no zstd. Nothing, of a folder that is gzipped already.
+    pub(crate) fn prepare(self: &Arc<Self>) {
+        let twin = self.clone();
+        // One that fails is made, and says why, as it is sent.
+        drop(tokio::task::spawn_blocking(move || {
+            if matches!(Packing::of(&twin.from), Ok(Packing::Zstd)) {
+                let _ = twin.make();
+            }
+        }));
+    }
+
+    /// Where it is, made now if it is not.
+    async fn path(self: &Arc<Self>) -> Result<PathBuf, String> {
+        let twin = self.clone();
+        // Let go of meanwhile, it ends on its own and removes what it made.
+        tokio::task::spawn_blocking(move || twin.make()).await.unwrap_or_else(|err| Err(format!("the folder could not be packed again as gzip: {err}")))
+    }
+
+    fn make(&self) -> Result<PathBuf, String> {
+        let discarded = || self.discarded.load(Ordering::SeqCst);
+        let gone = || Err("the folder's archive was let go of already".to_owned());
+        let mut twin = self.twin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if discarded() {
+            return gone();
+        }
+        if !twin.made {
+            match &twin.kept {
+                Some((cache, archive)) => cache.gzipped(archive, &self.from, &self.to)?,
+                None => crate::job_folder_cache::gzipped(&self.from, &self.to)?,
+            }
+            if discarded() {
+                let _ = std::fs::remove_file(&self.to);
+                twin.kept = None;
+                return gone();
+            }
+            twin.made = true;
+        }
+        drop(twin);
+        // Let go of since it was last looked at, by one that found it held.
+        if discarded() {
+            self.remove();
+            return gone();
+        }
+        Ok(self.to.clone())
+    }
+
+    /// Removed before its last holder lets go: its job started. One still
+    /// being made is removed by whoever makes it, as soon as it is.
+    fn remove(&self) {
+        self.discarded.store(true, Ordering::SeqCst);
+        let mut twin = match self.twin.try_lock() {
+            Ok(twin) => twin,
+            Err(std::sync::TryLockError::Poisoned(twin)) => twin.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        twin.kept = None;
+        if std::mem::take(&mut twin.made) {
+            let _ = std::fs::remove_file(&self.to);
+        }
+    }
+}
+
+impl Drop for GzipTwin {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// A job's folder's archive as its sandbox is sent it ([`drive`]).
+struct FolderArchive {
+    path: PathBuf,
+    /// None where it cannot be read.
+    size: Option<u64>,
+    packing: Packing,
+    twin: Arc<GzipTwin>,
+    /// The bytes sent after it, in the same time: its prune script's.
+    beside: u64,
+}
+
+impl FolderArchive {
+    async fn of(run: &JobRun, folder: &Path, beside: u64) -> FolderArchive {
+        let size = tokio::fs::metadata(folder).await.ok().map(|m| m.len());
+        // One that cannot be read says so as it is sent.
+        let packing = Packing::of(folder).unwrap_or_default();
+        FolderArchive { path: folder.to_path_buf(), size, packing, twin: run.gzip.clone().unwrap_or_else(|| GzipTwin::of(folder)), beside }
+    }
+
+    /// How long the sending of it has.
+    fn within(&self, run: &JobRun) -> Duration {
+        run.upload_within(self.size.unwrap_or(0) + self.beside)
+    }
+
+    /// Sends it gzipped from here on, its time begun over. Nothing, of one
+    /// that is already.
+    async fn gzip_instead(&mut self, run: &JobRun, what: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<(), Came> {
+        if self.packing == Packing::Gzip {
+            return Ok(());
+        }
+        let path = paced(self.twin.path(), what, stop, until, pace).await?.map_err(Came::Unsent)?;
+        let size = tokio::fs::metadata(&path).await.map_err(|err| Came::Unsent(format!("the folder's archive could not be read: {err}")))?.len();
+        (self.path, self.size, self.packing) = (path, Some(size), Packing::Gzip);
+        pace.restart(self.within(run), until, size);
+        Ok(())
+    }
+}
+
 /// What a plugin that takes archives whole says of one it will not unpack,
 /// or of the call itself, that the folder's pieces get past ([`send_tar`]):
 /// `exec` is asked of every plugin, and the sandbox's own `tar` makes what an
@@ -9886,14 +10134,24 @@ async fn paced<T>(step: impl std::future::Future<Output = T>, what: &str, stop: 
 /// next job's asks in its place. Each try is one of the hub's bulk uploads
 /// ([`acquire_bulk_upload`]) only while it is sent, never as it waits to be
 /// tried again.
+///
+/// A folder packed as zstd goes so where it may ([`takes_zstd`]). One it is
+/// not unpacked from ([`zstd_refused`]) goes gzipped instead at once, in a
+/// call of its own, and as today from there: no job fails for its zstd.
+/// Who said it has none is noted, and is sent gzip first from then on.
 #[allow(clippy::too_many_arguments)]
-async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, upload: Option<&Upload<'_>>, noted: &mut bool, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<Option<TarUploaded>, Came> {
+async fn send_tar(run: &JobRun, id: &str, folder: &mut FolderArchive, upload: Option<&Upload<'_>>, noted: &mut bool, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<Option<TarUploaded>, Came> {
     const WHAT: &str = "sending the folder";
     let prune = upload.and_then(|u| u.prune.as_deref());
     let takes = crate::sandbox_daemon::takes(&run.provider_id, &run.program, &run.env).upload_tar;
     // In a sandbox that outlives the job, only what can be noted first.
     let notable = upload.is_some() || run.asked.destroys();
-    let Some(size) = size.filter(|_| takes && notable && prune.is_none_or(|script| script.len() <= UPLOAD_PIECE)) else { return Ok(None) };
+    if folder.size.is_none() || !takes || !notable || prune.is_some_and(|script| script.len() > UPLOAD_PIECE) {
+        return Ok(None);
+    }
+    if !run.takes_zstd() {
+        folder.gzip_instead(run, WHAT, stop, until, pace).await?;
+    }
     let asked = paced(job_exec(run, id, "pwd -P".into(), None, EXEC_WITHIN, Vec::new()), WHAT, stop, until, pace).await?;
     let dest = match &asked {
         Ok(called) if called.code == Some(0) => called.stdout.trim_end_matches('\n').to_owned(),
@@ -9916,18 +10174,40 @@ async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, uplo
             return Ok(None);
         }
     }
-    let tar = TarUpload { archive: folder, dest: &dest, compression: TarCompression::Gzip, sha256: None };
     let mut tries = 1u32;
     loop {
+        let size = folder.size.unwrap_or(0);
+        let compression = match folder.packing {
+            Packing::Gzip => TarCompression::Gzip,
+            Packing::Zstd => TarCompression::Zstd,
+        };
+        let tar = TarUpload { archive: &folder.path, dest: &dest, compression, sha256: None };
         // Before its time is counted: the wait is none of it.
         let bulk = acquire_bulk_upload(run, Some(size), stop, until, pace).await?;
         let seen = pace.now().retries;
         let within = pace.ends.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
+        // As it is before it is asked: one upgraded meanwhile is asked again.
+        let plugin = Stamp::of(&run.program);
         let sent = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
         drop(bulk);
         // Another's may have hung meanwhile: in pieces then, as if it had
         // before this one came.
         let Some(sent) = sent else { return Ok(None) };
+        let refused = sent.called.as_ref().ok().filter(|called| compression == TarCompression::Zstd && called.code != Some(0)).and_then(|called| Some((zstd_refused(called)?, said(WHAT, called, hidden))));
+        if let Some((refused, why)) = refused {
+            let lacks = match refused {
+                ZstdRefused::ByPlugin => Some(None),
+                ZstdRefused::BySandbox => Some(Some(run.zstd_base().to_owned())),
+                ZstdRefused::Unsaid => None,
+            };
+            if let Some(base) = lacks {
+                no_zstd().insert((run.provider_id.clone(), run.program.clone(), base), ZstdLack { at: Instant::now(), plugin });
+            }
+            (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: {}; sending it as gzip instead\n", first_line_told(&why, hidden)));
+            folder.gzip_instead(run, WHAT, stop, until, pace).await?;
+            tries = 1;
+            continue;
+        }
         let (why, transient) = match sent.called {
             Ok(called) if called.code == Some(0) && !called.leaked => match tar_uploaded(called) {
                 Ok(done) if done.bytes == size => {
@@ -10106,10 +10386,9 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     let mut noted = false;
     if let (Some(folder), Some(to)) = (&run.folder, sent.clone()) {
         let began = Instant::now();
-        let size = tokio::fs::metadata(folder).await.ok().map(|m| m.len());
-        let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
-        let mut pace = UploadPace::begin(run, made, budget, until, size, printed);
-        let whole = send_tar(run, id, folder, size, upload, &mut noted, hidden, stop, until, &mut pace).await;
+        let mut folder = FolderArchive::of(run, folder, prune_script.map_or(0, |s| s.len() as u64)).await;
+        let mut pace = UploadPace::begin(run, made, folder.within(run), until, folder.size, printed);
+        let whole = send_tar(run, id, &mut folder, upload, &mut noted, hidden, stop, until, &mut pace).await;
         if let Ok(Some(tar)) = whole {
             let took = began.elapsed();
             // Told apart where the plugin does; never more than all of it.
@@ -10120,7 +10399,12 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
         } else {
             let came = match whole {
                 Err(came) => Err(came),
-                Ok(_) => send_upload(run, id, folder, &to, prune_script.zip(prune.as_ref()), hidden, stop, until, &mut pace).await,
+                // Its pieces are unpacked by the sandbox's own `tar`, which
+                // reads gzip everywhere.
+                Ok(_) => match folder.gzip_instead(run, "sending the folder", stop, until, &mut pace).await {
+                    Err(came) => Err(came),
+                    Ok(()) => send_upload(run, id, &folder.path, &to, prune_script.zip(prune.as_ref()), hidden, stop, until, &mut pace).await,
+                },
             };
             timing.upload = Some(began.elapsed());
             (timing.sent_any, timing.upload_bytes, timing.chunks) = {
@@ -10197,6 +10481,9 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     if run.remove_folder_after_start {
         if let Some(folder) = &run.folder {
             let _ = tokio::fs::remove_file(folder).await;
+        }
+        if let Some(gzip) = &run.gzip {
+            gzip.remove();
         }
     }
     drive_looks(run, id, made, Some(&baseline), printed, stop, until, hidden, &ReadFrom::default(), false, Some(timing)).await
@@ -12080,6 +12367,7 @@ esac
             command: command.into(),
             asked,
             folder: None,
+            gzip: None,
             remove_folder_after_start: false,
             hidden: vec![SECRET.into()],
             secret_env: Vec::new(),
@@ -21324,6 +21612,180 @@ esac
             assert_eq!((lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).is_empty()), if daemon { (1, true) } else { (0, false) });
             assert!(archive.exists() && std::fs::read_dir(&dir.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".staged")));
         }
+    }
+
+    /// [`noisy_archive`]'s folder as zstd, which the stand-in unpacks.
+    #[cfg(target_os = "linux")]
+    fn noisy_zstd(dir: &Path, name: &str, bytes: usize) -> PathBuf {
+        use std::io::Read as _;
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(noisy_archive(dir, name, bytes)).unwrap()).read_to_end(&mut tar).unwrap();
+        let plain = dir.join(format!("{name}.tar"));
+        std::fs::write(&plain, &tar).unwrap();
+        std::fs::write(dir.join("unzstd"), plain.to_string_lossy().as_bytes()).unwrap();
+        // Named as the hub's spool names every archive.
+        let archive = dir.join(format!("{name}-zstd.tgz"));
+        std::fs::write(&archive, zstd::encode_all(tar.as_slice(), 1).unwrap()).unwrap();
+        assert!(matches!(Packing::of(&archive), Ok(Packing::Zstd)));
+        archive
+    }
+
+    /// How each archive a stand-in was asked to unpack was packed.
+    #[cfg(target_os = "linux")]
+    fn packed_as(dir: &Path) -> Vec<String> {
+        lines(&dir.join("tars")).iter().map(|line| serde_json::from_str::<Value>(line).unwrap()["compression"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// A folder packed as zstd goes so where its plugin unpacks it. One that
+    /// does not, as its plugin or its sandbox has none, is sent it gzipped at
+    /// once, and its next job's gzip first; one that did not say why has the
+    /// next asked again. No job fails for it, and nothing it made is left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_of_zstd_goes_so_where_it_is_unpacked_and_gzipped_where_not() {
+        /// What refuses it, and how this job's folder and the next one's go.
+        type Case = (Option<[&'static str; 2]>, &'static [&'static str], &'static [&'static str]);
+        let cases: [Case; 5] = [
+            (None, &["zstd"], &["zstd"]),
+            (Some(["unsupported", "gzip only"]), &["zstd", "gzip"], &["gzip"]),
+            (Some(["provider_error", "exit 96: the sandbox has no zstd"]), &["zstd", "gzip"], &["gzip"]),
+            (Some(["internal", "tar (child): zstd: Cannot exec: No such file or directory"]), &["zstd", "gzip"], &["gzip"]),
+            (Some(["bad_archive", "this does not look like a tar archive"]), &["zstd", "gzip"], &["zstd", "gzip"]),
+        ];
+        for daemon in [true, false] {
+            for (refused, first, next) in &cases {
+                let (dir, _, sandboxes, provider) = lab(daemon, true).await;
+                let archive = noisy_zstd(&dir.0, "big", 2 * UPLOAD_PIECE);
+                if let Some(refused) = refused {
+                    std::fs::write(dir.0.join("no-zstd"), json!(refused).to_string()).unwrap();
+                }
+                let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("big-src/big.bin").to_string_lossy()));
+                for sent in [first, next] {
+                    let _ = std::fs::remove_file(dir.0.join("tars"));
+                    let mut run = lab_job(&sandboxes, &provider, &command, pill_proto::JobSandbox::default()).await;
+                    assert_eq!(run.takes_zstd(), sent[0] == "zstd", "{refused:?}");
+                    run.folder = Some(archive.clone());
+                    let (end, seen) = run_seen(&run, no_stop(), None).await;
+                    assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "same\n"), "{refused:?}: {:?} {}", end.reason, seen.all());
+                    assert_eq!(packed_as(&dir.0), **sent, "daemon {daemon}, {refused:?}: {}", seen.all());
+                    assert_eq!(seen.text(Stderr).matches("sending it as gzip instead").count(), sent.len() - 1, "{}", seen.all());
+                    assert_eq!((seen.text(Stderr).matches("sent the folder").count(), left_of(&run)), (1, Vec::new()), "{}", seen.all());
+                    drop(run);
+                    assert!(archive.exists() && !dir.0.join("big-zstd.tgz.gz").exists());
+                }
+                assert_eq!(lines(&dir.0.join("destroyed")).len(), 2);
+            }
+        }
+    }
+
+    /// The sandbox's own `tar` is asked for no zstd: a folder packed so goes
+    /// in pieces as gzip, where its plugin takes no archive whole, and where
+    /// it takes neither kind of this one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_of_zstd_goes_in_pieces_as_gzip() {
+        for (upload_tar, asked) in [(false, &[] as &[&str]), (true, &["zstd", "gzip"])] {
+            let (dir, _, sandboxes, provider) = lab(true, upload_tar).await;
+            let archive = noisy_zstd(&dir.0, "big", 2 * UPLOAD_PIECE);
+            std::fs::write(dir.0.join("tar-says"), "unsupported").unwrap();
+            let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("big-src/big.bin").to_string_lossy()));
+            let mut run = lab_job(&sandboxes, &provider, &command, pill_proto::JobSandbox::default()).await;
+            assert_eq!(run.takes_zstd(), upload_tar);
+            run.folder = Some(archive.clone());
+            let twin = GzipTwin::of(&archive);
+            run.gzip = Some(twin.clone());
+            twin.prepare();
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "same\n"), "{:?} {}", end.reason, seen.all());
+            assert_eq!((packed_as(&dir.0), left_of(&run)), (asked.iter().map(|s| (*s).to_owned()).collect(), Vec::new()), "{}", seen.all());
+            drop((run, twin));
+            until("the twin is gone", || !dir.0.join("big-zstd.tgz.gz").exists()).await;
+            assert!(archive.exists());
+        }
+    }
+
+    /// What a failed unpack says of zstd: refused for good by its plugin or
+    /// its sandbox, not said, or nothing gzip would mend.
+    #[test]
+    fn a_refusal_of_zstd_is_told_from_any_other() {
+        let of = |code: &str, message: &str| {
+            let out = json!({ "error": { "code": code, "message": message } });
+            zstd_refused(&Called { code: Some(1), stdout: out.to_string(), out, stderr: String::new(), leaked: false })
+        };
+        for (code, message, is) in [
+            ("unsupported", "compression zstd", Some(ZstdRefused::ByPlugin)),
+            ("unknown_command", "upload-tar", Some(ZstdRefused::ByPlugin)),
+            ("provider_error", "exit 96: the sandbox has no zstd", Some(ZstdRefused::BySandbox)),
+            ("provider_error", "sh: zstd: not found", Some(ZstdRefused::BySandbox)),
+            ("bad_archive", "unexpected end of file", Some(ZstdRefused::Unsaid)),
+            ("not_found", "no such sandbox", None),
+            ("unauthorized", "bad key", None),
+            ("unsafe_archive", "a link leads out", None),
+            ("network", "connection reset", None),
+        ] {
+            assert_eq!(of(code, message), is, "{code}: {message}");
+        }
+        // It printed its key: that is what its job says, whatever else it is.
+        for code in ["unsupported", "provider_error"] {
+            let out = json!({ "error": { "code": code, "message": "no zstd" } });
+            assert_eq!(zstd_refused(&Called { code: Some(1), stdout: out.to_string(), out, stderr: String::new(), leaked: true }), None, "{code}");
+        }
+    }
+
+    /// A plugin that said it takes no zstd is taken at its word for as long
+    /// as its file is the same; the sandboxes of a base, for a while.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_refusal_of_zstd_holds_until_it_is_another() {
+        let dir = tempdir::Dir::new("zstd-lack");
+        let program = dir.0.join("plugin");
+        std::fs::write(&program, "one").unwrap();
+        let now = Instant::now();
+        let said = |base: Option<&str>| ((ELSEWHERE.to_owned(), program.clone(), base.map(str::to_owned)), ZstdLack { at: now, plugin: Stamp::of(&program) });
+        let all = [said(None), said(Some("base"))];
+        let hold = |at: Instant| all.iter().map(|(who, said)| said.holds(who, at)).collect::<Vec<_>>();
+        assert_eq!(hold(now), [true, true]);
+        assert_eq!(hold(now + NO_ZSTD_FOR * 24), [true, false]);
+        std::fs::write(&program, "another").unwrap();
+        assert_eq!(hold(now), [false, true], "upgraded in place");
+        std::fs::remove_file(&program).unwrap();
+        assert_eq!(hold(now), [false, true], "gone");
+    }
+
+    /// A twin let go of while it is made leaves no file behind, though others
+    /// hold it still; nor is one made after that.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_twin_let_go_of_as_it_is_made_leaves_nothing() {
+        let dir = tempdir::Dir::new("twin-race");
+        let archive = noisy_zstd(&dir.0, "big", 8 << 20);
+        let gzip = dir.0.join("big-zstd.tgz.gz");
+        // Until one was still being made as it was let go of.
+        let mut caught = false;
+        for _ in 0..20 {
+            let twin = GzipTwin::of(&archive);
+            twin.prepare();
+            until("it is being made", || gzip.exists()).await;
+            caught = twin.twin.try_lock().is_err();
+            twin.remove();
+            until("what was made is gone", || twin.twin.try_lock().is_ok() && !gzip.exists()).await;
+            assert!(twin.path().await.is_err() && !gzip.exists(), "none is made after");
+            if caught {
+                break;
+            }
+        }
+        assert!(caught, "never let go of as it was made");
+
+        // Before it was begun, and once it was made.
+        let twin = GzipTwin::of(&archive);
+        twin.remove();
+        twin.prepare();
+        assert!(twin.path().await.is_err() && !gzip.exists());
+        let twin = GzipTwin::of(&archive);
+        assert!(twin.path().await.is_ok_and(|made| made == gzip && gzip.exists()));
+        twin.remove();
+        assert!(!gzip.exists() && twin.path().await.is_err() && !gzip.exists());
+        assert!(archive.exists());
     }
 
     /// What a job says as it waits for the hub's other bulk uploads.

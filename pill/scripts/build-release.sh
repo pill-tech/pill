@@ -380,9 +380,9 @@ node_target_of() { # target
 node_targets=()
 for t in "${targets[@]}"; do node_targets+=("$(node_target_of "$t")"); done
 
-# The C and C++ the build scripts compile through cc-rs (ring and
-# libsqlite3-sys in pill-hub; luau0-src, libgit2-sys, libz-sys, blake3 in
-# pill-node) take the same three maps: cc-rs does not carry
+# The C and C++ the build scripts compile through cc-rs (ring, libsqlite3-sys
+# and zstd-sys in pill-hub; luau0-src, libgit2-sys, libz-sys, blake3 and
+# zstd-sys in pill-node) take the same three maps: cc-rs does not carry
 # --remap-path-prefix over from RUSTFLAGS, so __FILE__ and the source paths
 # gcc and clang write would name the checkout and the Cargo home.
 # -ffile-prefix-map is -fmacro-prefix-map and -fdebug-prefix-map together

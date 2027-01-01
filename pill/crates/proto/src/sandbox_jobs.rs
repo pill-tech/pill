@@ -99,6 +99,11 @@ pub const PACK_NEXT_ID_VAR: &str = "PILL_PACK_NEXT_ID";
 /// `full <next_id>`, `delta <base_id> <next_id>` or `unchanged <base_id>`. No
 /// file: a whole archive that was not kept.
 pub const PACK_RESULT_FILE_VAR: &str = "PILL_PACK_RESULT_FILE";
+/// The variable a hub that reads zstd too asks the node's program with, set to
+/// `1`, to write its archive so ([`PackSyncHint::zstd`]). A program from before
+/// does not know it and writes gzip, as `tar` does: the hub tells which it was
+/// sent by its first bytes, never by what it asked for.
+pub const PACK_ZSTD_VAR: &str = "PILL_PACK_ZSTD";
 /// How the name of a pack's manifest begins ([`PACK_MANIFEST_DIR_VAR`]):
 /// `pack-manifest-<id>.bin`.
 pub const PACK_MANIFEST_PREFIX: &str = "pack-manifest-";
@@ -1246,6 +1251,9 @@ pub struct PackSyncHint<'a> {
     /// The signatures of the clean Git trees the hub has
     /// ([`PACK_CLEAN_TREE`]); at most [`PACK_CLEAN_TREES_MOST`] are told.
     pub clean_trees: &'a [String],
+    /// Whether the archive may be zstd's ([`PACK_ZSTD_VAR`]): where the
+    /// sandbox it is for unpacks that, it is made in a third of gzip's time.
+    pub zstd: bool,
 }
 
 /// Whether `id` may be named in a synced pack: 1 to [`PACK_SYNC_ID_MOST`]
@@ -1849,6 +1857,7 @@ printf '{PACK_GIT_SAID} %s %s 0\\n{PACK_CLEAN_HIT_SAID} %s %s\\n' \"$gh\" \"$gt\
             let base = base.unwrap_or_default();
             format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='{base}' {PACK_NEXT_ID_VAR}='{next}' {PACK_RESULT_FILE_VAR}=\"$a.mode\" ")
         });
+        let zstd = if sync.zstd { format!("{PACK_ZSTD_VAR}=1 ") } else { String::new() };
         // Anything but what it was asked for is no pack: never an archive
         // that is not whole said as one that is.
         let mut kinds = String::new();
@@ -1863,7 +1872,7 @@ printf '{PACK_GIT_SAID} %s %s 0\\n{PACK_CLEAN_HIT_SAID} %s %s\\n' \"$gh\" \"$gt\
             files: " \"$t.look\" \"$t.tree\" \"$t.sum\" \"$a.mode\"",
             sweep: format!("find \"$o\" -maxdepth 1 -name '{PACK_MANIFEST_PREFIX}*' -mmin +{PACK_MANIFEST_STALE_MINUTES} -exec rm -f {{}} + 2>/dev/null; rm -f \"$a.mode\"; "),
             clean,
-            env: env.unwrap_or_default(),
+            env: zstd + &env.unwrap_or_default(),
             // What packed it said nothing (a file left out, a warning), and
             // it is clean still: all of the tree is in it.
             said: format!(
@@ -3518,18 +3527,25 @@ mod tests {
         let line = |sync: Option<&PackSyncHint<'_>>| pack_line_with_sync(Some("/w"), SELF, "sandbox-job_x.tgz", sync);
         assert_eq!(line(None), pack_line(Some("/w"), SELF, "sandbox-job_x.tgz"));
         assert!(!line(None).contains("PILL_PACK_") && !line(None).contains(PACK_ID_SAID) && !line(None).contains(PACK_MANIFEST_PREFIX));
-        let told = line(Some(&PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] }));
+        let told = line(Some(&PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[], zstd: false }));
         assert!(told.contains(&format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='p1' {PACK_NEXT_ID_VAR}='p2' {PACK_RESULT_FILE_VAR}=\"$a.mode\" $lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}")), "by variables, its arguments as they were");
+        // zstd is asked for by one variable more, kept or not, and never by
+        // the pack of a machine's own `tar`.
+        for (next, rest) in [(Some("p2"), format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" ")), (None, format!("$lp \"${SANDBOX_PACKER_VAR}\" "))] {
+            let asked = line(Some(&PackSyncHint { next_id: next, zstd: true, ..PackSyncHint::default() }));
+            assert!(asked.contains(&format!("tp() {{ {PACK_ZSTD_VAR}=1 {rest}")) && asked.matches(PACK_ZSTD_VAR).count() == 1, "{next:?}");
+            assert_eq!(asked.replace(&format!("{PACK_ZSTD_VAR}=1 "), ""), line(Some(&PackSyncHint { next_id: next, ..PackSyncHint::default() })));
+        }
         // No base without a name of its own for what is packed.
         for (base, next) in [(Some("p1"), None), (Some("p1"), Some("'; id; '")), (None, Some("../p2"))] {
-            let line = line(Some(&PackSyncHint { base_id: base, next_id: next, clean_trees: &[] }));
+            let line = line(Some(&PackSyncHint { base_id: base, next_id: next, clean_trees: &[], zstd: false }));
             assert!(!line.contains("PILL_PACK_") && !line.contains("; id;") && !line.contains("../p2") && !line.contains(PACK_UNCHANGED_SAID), "{base:?} {next:?}");
         }
-        let bad_base = line(Some(&PackSyncHint { base_id: Some("'; id; '"), next_id: Some("p2"), clean_trees: &[] }));
+        let bad_base = line(Some(&PackSyncHint { base_id: Some("'; id; '"), next_id: Some("p2"), clean_trees: &[], zstd: false }));
         assert!(bad_base.contains(&format!("{PACK_BASE_ID_VAR}='' ")) && !bad_base.contains("; id;"));
         let mut trees = vec!["*".to_owned(), "a' b".to_owned()];
         trees.extend((0..PACK_CLEAN_TREES_MOST + 5).map(|n| format!("t{n}")));
-        let all = line(Some(&PackSyncHint { base_id: None, next_id: None, clean_trees: &trees }));
+        let all = line(Some(&PackSyncHint { base_id: None, next_id: None, clean_trees: &trees, zstd: false }));
         let last = PACK_CLEAN_TREES_MOST - 1;
         assert!(all.contains("case ' t0 t1 ") && all.contains(&format!(" t{last} ' in *")), "{all}");
         assert!(all.len() < 100 * 1024, "well under what one argument may be: {}", all.len());
@@ -3583,7 +3599,7 @@ mod tests {
         let work = dir.0.join("work");
         dir.write("work/a.txt", b"a");
         dir.write("work/.npmrc", b"secret");
-        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] };
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[], zstd: false };
         let sum = |bytes: &[u8]| bytes.len() as u64;
         let each = |does: &str, check: &dyn Fn(Option<i32>, &str, &str)| {
             for (code, out, err) in packed_synced(&dir, &work, does, &hint) {
@@ -3658,7 +3674,7 @@ mod tests {
 
         // Had by the hub, among others: nothing is packed, and all is said.
         let had = ["f".repeat(64), signature.clone()];
-        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &had };
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &had, zstd: false };
         let hits = |folder: &std::path::Path| {
             packed_synced(&dir, folder, "exit 9", &hint).into_iter().all(|(code, out, err)| {
                 if pack_clean_hit_said(&out).is_none() {

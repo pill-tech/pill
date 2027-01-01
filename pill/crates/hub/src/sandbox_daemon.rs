@@ -147,13 +147,13 @@ impl Key {
     }
 }
 
-/// A program's file as it was when a daemon was started from it: another is
-/// a plugin upgraded in place.
+/// A program's file as it was when a daemon was started from it, or when it
+/// said what it cannot do: another is a plugin upgraded in place.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp(Option<(u64, Option<SystemTime>)>);
+pub(crate) struct Stamp(Option<(u64, Option<SystemTime>)>);
 
 impl Stamp {
-    fn of(program: &Path) -> Stamp {
+    pub fn of(program: &Path) -> Stamp {
         Stamp(std::fs::metadata(program).ok().map(|meta| (meta.len(), meta.modified().ok())))
     }
 }
@@ -1420,7 +1420,10 @@ pub(crate) mod tests {
     /// at the next `count`, `leaks` has `count` answer with its secret
     /// (`plain`, `escaped` or as an `error`), `no-daemon` has a daemon fail
     /// to start, saying its secret, `tar-slow` has each archive wait until
-    /// that is gone, and `tar-says` refuses each with the code it holds.
+    /// that is gone, and `tar-says` refuses each with the code it holds. One
+    /// of zstd is refused with the code and the words in `no-zstd`, else is
+    /// unpacked from the same tar as `unzstd` names, not compressed: the
+    /// machine may have no `zstd` of its own.
     /// `create-late` has each `create` take until that is gone, cancelled or
     /// not, `destroy-fails` has as many `destroy`s fail as it says, `dies-at`
     /// ends the daemon at the method it names, `slow-start` has it take that
@@ -1494,10 +1497,13 @@ def do(method, p, cancelled):
     if method == "upload_tar":
         note("tars", json.dumps(p, sort_keys=True))
         if there("tar-says"): raise Fail(read("tar-says"), "not this one")
+        source, zstd = p["source_path"], p.get("compression") == "zstd"
+        if zstd and there("no-zstd"): raise Fail(*json.loads(read("no-zstd")))
         while there("tar-slow"): time.sleep(0.01)
         size = os.path.getsize(p["source_path"])
         os.makedirs(p["dest"], exist_ok=True)
-        done = subprocess.run(["tar", "-xof", p["source_path"], "-C", p["dest"]], stderr=subprocess.PIPE)
+        if zstd: source = read("unzstd")
+        done = subprocess.run(["tar", "-xof", source, "-C", p["dest"]], stderr=subprocess.PIPE)
         note("tars-done", size)
         if done.returncode: raise Fail("bad_archive", done.stderr.decode())
         return {"bytes_uploaded": size, "extract_ms": 5}

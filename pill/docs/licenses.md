@@ -7,7 +7,9 @@ image is in `NOTICE`, and for the data the engine crates carry in `THIRD_PARTY_N
 Last audited on 2026-12-07 against the lock files below; the counts and license summaries are that
 audit's. `libheif-js` was added on 2026-12-15 and is described below; nothing else was re-audited
 then. The license texts of libgit2, LibXDiff, LMDB and Inter were added to `THIRD_PARTY_NOTICES.md`
-on 2026-12-21. Re-check this page when a lock file gains a crate or package under a license not listed here.
+on 2026-12-21. `zstd`, with the Zstandard it bundles, was added to `pill-hub` and `pill-node` on
+2027-01-01 and is described below; nothing else was re-audited then, and the counts do not hold its
+crates. Re-check this page when a lock file gains a crate or package under a license not listed here.
 
 ## Lock files
 
@@ -43,6 +45,7 @@ The ones that need a note:
 | `r-efi` 5.3.0, 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | `getrandom` | Used under MIT or Apache-2.0 |
 | `ring` 0.17.14 | Apache-2.0 AND ISC | TLS | Carries ISC and OpenSSL-derived notices |
 | `lmdb-master-sys` 0.2.6 | Apache-2.0 (the bindings) | `heed` (engine, node) | Bundles LMDB, under the OpenLDAP Public License 2.8. LMDB's `COPYRIGHT` and `LICENSE` are in `THIRD_PARTY_NOTICES.md` |
+| `zstd-sys` 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | `zstd` 0.13.6 (`pill-hub`, `pill-node`) | Bundles **Zstandard 1.6.0**, offered under BSD-3-Clause or GPL-2.0-only and used under **BSD-3-Clause**. Its `LICENSE` is in `THIRD_PARTY_NOTICES.md` |
 
 MPL-2.0 applies file by file. Distributing a binary that contains unmodified MPL-2.0 files is
 compatible with pill.dev's MIT License, as long as recipients are told where to get those files'
@@ -204,7 +207,7 @@ The desktop app's files are listed in `pill/desktop/tauri.macos.conf.json` and
 file they name is in the repository or staged by the release workflow. `LICENSES-pill-vm-net.txt`
 reaches the desktop app through `lib/`, where `pill/scripts/build-release.sh` copies it beside
 libkrun's. `THIRD_PARTY_NOTICES.md` holds the full license texts of the C code compiled into the
-engine and `pill-node` (libgit2 with LibXDiff, and LMDB) and of the Inter font in `pill-hub`.
+engine, `pill-hub` and `pill-node` (libgit2 with LibXDiff, LMDB and Zstandard) and of the Inter font in `pill-hub`.
 
 Still to do:
 

@@ -82,13 +82,18 @@ zeroize = { version = "1", features = ["derive"] }
 zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
 [build-dependencies]
+cc = { version = "1", default-features = false, features = ["parallel"] }
+crc32fast = { version = "1" }
+flate2 = { version = "1", features = ["zlib-rs"] }
 memchr = { version = "2" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 serde_core = { version = "1", features = ["alloc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+simd-adler32 = { version = "0.3" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -98,6 +103,9 @@ rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
 
+[target.x86_64-unknown-linux-gnu.build-dependencies]
+libc = { version = "0.2" }
+
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
@@ -105,6 +113,9 @@ mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
+
+[target.aarch64-unknown-linux-gnu.build-dependencies]
+libc = { version = "0.2" }
 
 [target.x86_64-unknown-linux-musl.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -114,6 +125,9 @@ rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
 
+[target.x86_64-unknown-linux-musl.build-dependencies]
+libc = { version = "0.2" }
+
 [target.aarch64-unknown-linux-musl.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
@@ -121,6 +135,9 @@ mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
+
+[target.aarch64-unknown-linux-musl.build-dependencies]
+libc = { version = "0.2" }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -131,6 +148,9 @@ rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
 
+[target.aarch64-apple-darwin.build-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
 [target.x86_64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 errno = { version = "0.3" }
@@ -140,7 +160,13 @@ rustix = { version = "1", features = ["fs", "stdio", "termios"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2" }
 
+[target.x86_64-apple-darwin.build-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
 [target.x86_64-pc-windows-msvc.dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_WindowsFirewall", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com_Urlmon", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Rpc", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_WindowsFirewall", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com_Urlmon", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Rpc", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.x86_64-pc-windows-msvc.build-dependencies]
+getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 
 ### END HAKARI SECTION

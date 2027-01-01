@@ -61,7 +61,7 @@ use pill_proto::{Command, EventKind, Job, JobId, JobSandbox, JobState, Node, Nod
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
-use crate::job_folder_cache::{CachedArchive, CleanKey, FolderCache, FolderKey};
+use crate::job_folder_cache::{CachedArchive, CleanKey, FolderCache, FolderKey, Packing};
 use crate::job_output::{floor_char, JobOutputStore, Loaded, OutputQuery, Snapshot, StoredChunk};
 use crate::keys::Keys;
 use crate::outbox::Outbox;
@@ -850,6 +850,12 @@ const PULL_WAIT_PROGRESS_EVERY: Duration = Duration::from_secs(60);
 /// the heavy-job providers' `max_jobs` together, up to 64. Each provider has
 /// its own cap besides (`crate::placement`).
 pub const SANDBOX_JOBS_AT_ONCE: usize = pill_proto::places::WORKSPACE_JOBS_DEFAULT as usize;
+/// How long a sandbox made while its job's folder is still packed and read
+/// is held for it ([`EarlyCreate`]): past any folder read in the usual time,
+/// and far within the margin its time to live has past the job's own. One
+/// whose folder takes longer lets its provider's room go to another job, and
+/// has a sandbox made once the folder is here.
+const EARLY_CREATE_MOST: Duration = Duration::from_secs(120);
 /// How often a sandbox job waiting for a slot says it still waits.
 const WAIT_PROGRESS_EVERY: Duration = Duration::from_secs(3 * 60);
 /// How long after a sandbox's destroy failed it is first destroyed again
@@ -1893,6 +1899,18 @@ impl SpoolPermit {
         SpoolGate::fetched(&mut line, &node);
         gate.give(&mut line);
     }
+
+    /// Its job has its provider's room already, its folder still on its way
+    /// ([`EarlyCreate`]): the scheduler counts it there from now on, so the
+    /// turn no longer does. The turn itself is held as before.
+    fn mark_placed(&mut self) {
+        let Some(gate) = self.gate.clone() else { return };
+        let mut line = gate.line();
+        SpoolGate::unbind(&mut line, self);
+        (self.waited, self.bound, self.followup_bound) = (false, None, None);
+        self.wait_bound.clear();
+        gate.give(&mut line);
+    }
 }
 
 impl Drop for SpoolPermit {
@@ -2320,6 +2338,11 @@ impl SpoolGate {
         if let Some(node) = &permit.fetching {
             Self::fetched(line, node);
         }
+        Self::unbind(line, permit);
+    }
+
+    /// A turn no longer counted toward the providers its job may go to.
+    fn unbind(line: &mut SpoolLine, permit: &SpoolPermit) {
         if permit.waited {
             line.wait_held = line.wait_held.saturating_sub(1);
         }
@@ -2392,24 +2415,27 @@ struct SyncAsk {
     next: String,
     /// The clean trees of the thread's project.
     clean: Vec<(CleanKey, Arc<CachedArchive>)>,
+    /// How its machine is asked to pack it, and how the hub packs what it
+    /// puts together. What the hub has is sent on as it is.
+    packing: Packing,
 }
 
 impl SyncAsk {
     /// Told of nothing the hub has: the folder is packed whole, though its
     /// machine keeps what it was for the next.
-    fn whole(cache: Arc<FolderCache>, key: FolderKey, next: String) -> SyncAsk {
-        SyncAsk { cache, key, base: None, next, clean: Vec::new() }
+    fn whole(cache: Arc<FolderCache>, key: FolderKey, next: String, packing: Packing) -> SyncAsk {
+        SyncAsk { cache, key, base: None, next, clean: Vec::new(), packing }
     }
 
     /// Told of the clean trees too only where its sandbox is a `new` one: an
     /// archive of the same tree has another checkout's file times, and where
     /// an earlier build is, `make` or `cargo` would take what it was built
     /// from for older than it, and not build it again.
-    fn new(cache: Arc<FolderCache>, key: FolderKey, next: String, new: bool) -> SyncAsk {
+    fn new(cache: Arc<FolderCache>, key: FolderKey, next: String, new: bool, packing: Packing) -> SyncAsk {
         let base = cache.folder(&key).filter(|base| base.sync_id().is_some());
         let mut clean = if new { cache.clean_trees(&key.group) } else { Vec::new() };
         clean.truncate(pill_proto::sandbox_jobs::PACK_CLEAN_TREES_MOST);
-        SyncAsk { cache, key, base, next, clean }
+        SyncAsk { cache, key, base, next, clean, packing }
     }
 
     /// Whether its machine is told of anything a whole pack is not.
@@ -2419,7 +2445,7 @@ impl SyncAsk {
 
     fn pack_line(&self, folder: Option<&str>, thread: &str, archive: &str) -> String {
         let clean: Vec<String> = self.clean.iter().map(|(key, _)| key.signature.clone()).collect();
-        let hint = pill_proto::sandbox_jobs::PackSyncHint { base_id: self.base.as_ref().and_then(|base| base.sync_id()), next_id: Some(&self.next), clean_trees: &clean };
+        let hint = pill_proto::sandbox_jobs::PackSyncHint { base_id: self.base.as_ref().and_then(|base| base.sync_id()), next_id: Some(&self.next), clean_trees: &clean, zstd: self.packing == Packing::Zstd };
         pill_proto::sandbox_jobs::pack_line_with_sync(folder, thread, archive, Some(&hint))
     }
 
@@ -2462,6 +2488,8 @@ struct FolderSync {
     group: String,
     /// The archive it was sent, where the hub kept it.
     kept: Option<Arc<CachedArchive>>,
+    /// What the provider it likely goes to takes best ([`Jobs::packing_for`]).
+    packing: Packing,
 }
 
 /// A file removed once this is dropped, however that comes.
@@ -2622,6 +2650,9 @@ struct SandboxSetup {
     scheduler: Arc<crate::placement::Scheduler>,
     /// How often a job waiting for a provider says it still waits.
     progress_every: Duration,
+    /// How long a sandbox made while its job's folder is still on its way
+    /// is held for it ([`EarlyCreate`]); none is made so where it is zero.
+    early_most: Duration,
     /// The wait before a doomed sandbox is first destroyed again, and the
     /// longest between two tries ([`retry_doomed`]).
     retry_destroys_first: Duration,
@@ -2667,6 +2698,53 @@ impl SandboxSetup {
         Some(known)
     }
 
+    /// Makes a job's sandbox at `provider`, noted before it is asked: a hub
+    /// that stops before the answer looks for it by its job when it starts
+    /// again. Made, it is noted at once, before the record hears of it: a hub
+    /// that stops from here on destroys it when it starts again (and says so
+    /// of a job that keeps it), so it is never left running with nothing
+    /// knowing of it. Never to be dropped part way but as the hub stops.
+    async fn make_sandbox(&self, run: &JobRun, provider: &SandboxProvider) -> Made {
+        let creating = self.creating.note_creating(run);
+        let made = crate::sandboxes::create_sandbox_said(run).await;
+        match &made {
+            Ok((sandbox, _)) => {
+                // This hub's own, first of all: known here even if the disk
+                // can note neither.
+                self.made().insert((provider.id.to_string(), sandbox.clone()));
+                crate::sandboxes::note_made(&self.ledger, run, sandbox);
+                creating.answered();
+                // Made: the provider's lists no longer hold all it has.
+                self.sandboxes.forget_lists(provider);
+            }
+            Err(err) => {
+                // Not refused: one may have been made all the same, and is
+                // looked for ([`Jobs::reconcile_creates`]).
+                if crate::sandboxes::nothing_made(err) {
+                    creating.answered();
+                } else {
+                    creating.unanswered();
+                }
+                if err.transport {
+                    self.sandboxes.forget_lists(provider);
+                }
+            }
+        }
+        made
+    }
+
+    /// Lets go of a sandbox just made ([`SandboxSetup::make_sandbox`]) that
+    /// its job starts nothing in: destroyed, kept or not, or doomed in the
+    /// ledger, which holds it until it is. Whether it was destroyed.
+    async fn unmake_sandbox(&self, run: &JobRun, provider: &SandboxProvider, sandbox: String, printed: &(dyn Fn(JobStream, String) + Send + Sync)) -> bool {
+        let pair = (provider.id.to_string(), sandbox.clone());
+        let (_halt, halted) = watch::channel(true);
+        let end = crate::sandboxes::run_in(run, sandbox, true, crate::sandboxes::job_deadline(&run.asked), printed, halted, Some(&self.ledger)).await;
+        self.made().remove(&pair);
+        self.sandboxes.forget_lists(provider);
+        end.sandbox_destroyed
+    }
+
     /// `f` done with [`SandboxSetup::rollbacks`], a file, off the hub's
     /// async threads, and waited on: what is told after it comes after it.
     /// None: it was cut off.
@@ -2676,13 +2754,234 @@ impl SandboxSetup {
     }
 }
 
+/// What a provider answered a `create`: the sandbox and the base it says it
+/// started from, or why there is none.
+type Made = Result<(String, Option<String>), crate::sandboxes::PluginError>;
+
+/// A job's sandbox being made while its folder is still packed and read, by
+/// a provider that had room for it at once: as the folder is here, so is
+/// its sandbox. Used by the job's first try ([`EarlyCreate::made_for`]), or
+/// let go of ([`EarlyCreate::let_go`]): however the job ends, its maker is
+/// waited for and what it made destroyed, as one dropped here is beside it
+/// all. One its provider does not make is told as soon as that is known
+/// ([`early_fails`]), its room there let go of at once. A hub that stops
+/// meanwhile destroys it as it starts again ([`SandboxSetup::make_sandbox`]).
+struct EarlyCreate {
+    setup: Arc<SandboxSetup>,
+    provider: SandboxProvider,
+    /// Its room there, until the job's first try takes it; given back by one
+    /// that has no use for it after all ([`release_grant`]).
+    grant: Option<crate::placement::Grant>,
+    /// What it asked room for ([`crate::placement::Ask::capacity_key`]).
+    capacity_key: Option<String>,
+    /// What it is made as, and its maker. None: used, or let go of.
+    begun: Option<(Arc<JobRun>, Making)>,
+    printed: Arc<dyn Fn(JobStream, String) + Send + Sync>,
+}
+
+/// A sandbox's maker, and what it gave once it did: looked at as often as
+/// need be before it is taken.
+struct Making {
+    maker: tokio::task::JoinHandle<Made>,
+    /// None in it: its maker broke.
+    made: Option<Option<Made>>,
+}
+
+impl Making {
+    /// What it gave, waited for. Let go of meanwhile, it is asked again.
+    async fn answer(&mut self) -> Option<&Made> {
+        let made = match &mut self.made {
+            Some(made) => made,
+            none => none.insert((&mut self.maker).await.ok()),
+        };
+        made.as_ref()
+    }
+}
+
+/// A `create` that made no sandbox, told to where every job looks
+/// ([`NotMade::noted`]): what is left is what its own job does of it.
+struct NotMade {
+    provider: pill_proto::SandboxProviderId,
+    /// Why, as the job's own end says it ([`crate::sandboxes::could_not_make`]).
+    said: String,
+    /// Its provider's words, the job's secrets hidden.
+    why: String,
+    /// How the job passes its provider over. None: no other could make it
+    /// either, and none is asked.
+    passed: Option<PassedOver>,
+    /// When it was told.
+    at: tokio::time::Instant,
+}
+
+/// Why a job passes over a provider that made it no sandbox.
+#[derive(Clone, Copy, Debug)]
+enum PassedOver {
+    /// Out of capacity until then.
+    Full(tokio::time::Instant),
+    /// Paused by its operator.
+    Paused(crate::sandboxes::PauseSeen),
+    /// It failed, or the job is not of a size it makes.
+    Failed,
+}
+
+impl NotMade {
+    /// Of `err`, which `provider` answered the `create` of `run`: the
+    /// provider cools down, or its failures go up, for every job. `paused`:
+    /// its operator's pause, as it was noted of that answer
+    /// ([`note_create_pause`]). `hide` hides the job's secrets.
+    fn noted(scheduler: &crate::placement::Scheduler, run: &JobRun, provider: &SandboxProvider, err: &crate::sandboxes::PluginError, paused: Option<crate::sandboxes::PauseSeen>, capacity_key: Option<&str>, hide: &dyn Fn(&str) -> String) -> NotMade {
+        let passed = err.failover_eligible().then(|| {
+            if out_of_capacity(err) {
+                // Out of room for its shape: that shape alone cools down.
+                // Backpressure on the provider: all of it.
+                let shape = if provider_wide_backpressure(err) { None } else { capacity_key };
+                PassedOver::Full(scheduler.capacity_exhausted_for(&provider.id, shape))
+            } else if err.code.as_deref() == Some(crate::sandboxes::SIZE_REFUSED) {
+                // Its size, not a fault of the provider: passed over, never
+                // counted against it.
+                PassedOver::Failed
+            } else if let Some(seen) = paused {
+                // Nor is its operator's pause.
+                PassedOver::Paused(seen)
+            } else {
+                scheduler.failed(&provider.id);
+                PassedOver::Failed
+            }
+        });
+        NotMade { provider: provider.id.clone(), said: crate::sandboxes::could_not_make(run, err), why: hide(&err.said()), passed, at: tokio::time::Instant::now() }
+    }
+}
+
+impl EarlyCreate {
+    fn begin(setup: &Arc<SandboxSetup>, provider: &SandboxProvider, grant: crate::placement::Grant, capacity_key: Option<String>, run: JobRun, printed: Arc<dyn Fn(JobStream, String) + Send + Sync>) -> EarlyCreate {
+        let run = Arc::new(run);
+        let maker = {
+            let (setup, run, provider) = (setup.clone(), run.clone(), provider.clone());
+            tokio::spawn(async move { setup.make_sandbox(&run, &provider).await })
+        };
+        EarlyCreate { setup: setup.clone(), provider: provider.clone(), grant: Some(grant), capacity_key, begun: Some((run, Making { maker, made: None })), printed }
+    }
+
+    /// What its provider answered, waited for: the job's own now, where it
+    /// was asked for just what `run` asks. Let go of otherwise, and None.
+    async fn made_for(mut self, run: &JobRun) -> Option<Made> {
+        let same = self.begun.as_ref().is_some_and(|(as_, _)| as_.provider_id == run.provider_id && as_.program == run.program && as_.env == run.env && as_.create_args() == run.create_args());
+        if !same {
+            self.let_go().await;
+            return None;
+        }
+        let (_, making) = self.begun.as_mut()?;
+        let _ = making.answer().await;
+        // Its maker broke: what it may have made is looked for.
+        self.begun.take().and_then(|(_, making)| making.made.flatten())
+    }
+
+    /// Why its provider did not make it, where it answered so already
+    /// ([`early_fails`]): told as any other `create`'s is, and its room there
+    /// let go of now. None, and let go of beside its job, of any other.
+    fn not_made(mut self) -> Option<NotMade> {
+        let (run, making) = self.begun.as_ref()?;
+        let Some(Some(Err(err))) = &making.made else { return None };
+        let not_made = refused_early(&self.setup, &self.provider, self.capacity_key.as_deref(), run, err);
+        self.begun = None;
+        // Once its cooldown or failure is told: the next in line is never
+        // given it just to be turned away too.
+        if let Some(grant) = self.grant.take() {
+            grant.discard_unstarted();
+        }
+        Some(not_made)
+    }
+
+    /// Lets go of it, waiting until what was made is destroyed.
+    async fn let_go(mut self) {
+        if let Some(going) = self.letting_go() {
+            // On its own, so a job cut off here leaves none either.
+            let _ = tokio::spawn(going).await;
+        }
+    }
+
+    /// Lets go of it beside its job, which ends before it and says nothing
+    /// of it.
+    fn let_go_after(mut self) {
+        self.printed = Arc::new(|_, _| {});
+        drop(self);
+    }
+
+    fn letting_go(&mut self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        let (run, mut making) = self.begun.take()?;
+        let (setup, provider, grant, printed) = (self.setup.clone(), self.provider.clone(), self.grant.take(), self.printed.clone());
+        let capacity_key = self.capacity_key.take();
+        Some(Box::pin(async move {
+            // Its room there is let go last, so no other job is given it
+            // while this sandbox still takes it.
+            match making.answer().await {
+                Some(Ok((sandbox, _))) => {
+                    printed(JobStream::Stderr, "sandbox: the sandbox made while its folder was sent is not used\n".into());
+                    setup.unmake_sandbox(&run, &provider, sandbox.clone(), &*printed).await;
+                    drop(grant);
+                    return;
+                }
+                // Not used, and not made either: told all the same.
+                Some(Err(err)) => drop(refused_early(&setup, &provider, capacity_key.as_deref(), &run, err)),
+                None => {}
+            }
+            if let Some(grant) = grant {
+                grant.discard_unstarted();
+            }
+        }))
+    }
+}
+
+/// What a `create` asked for early was refused with (`err`), noted as that of
+/// any other is: its provider's pause, its cooldown, or that it failed.
+fn refused_early(setup: &SandboxSetup, provider: &SandboxProvider, capacity_key: Option<&str>, run: &JobRun, err: &crate::sandboxes::PluginError) -> NotMade {
+    let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+    let hide = |text: &str| crate::sandboxes::redact(text, &hidden);
+    let paused = note_create_pause(&setup.sandboxes, &provider.id, Err(err), &hide);
+    NotMade::noted(&setup.scheduler, run, provider, err, paused, capacity_key, &hide)
+}
+
+/// Waits until the sandbox made early is said not to be made: for good,
+/// where there is none, or it is made.
+async fn early_fails(early: &mut Option<EarlyCreate>) {
+    if let Some((_, making)) = early.as_mut().and_then(|early| early.begun.as_mut()) {
+        if let Some(Err(_)) = making.answer().await {
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
+/// Lets go of a provider's room a job was given and has no use for. Where its
+/// sandbox is being made in it already, not before that is destroyed: no other
+/// job is given room that is still taken.
+async fn release_grant(early: &mut Option<EarlyCreate>, grant: crate::placement::Grant) {
+    match early.take() {
+        Some(mut unused) => {
+            unused.grant = Some(grant);
+            unused.let_go().await;
+        }
+        None => grant.discard_unstarted(),
+    }
+}
+
+impl Drop for EarlyCreate {
+    fn drop(&mut self) {
+        if let (Some(going), Ok(on)) = (self.letting_go(), tokio::runtime::Handle::try_current()) {
+            on.spawn(going);
+        }
+    }
+}
+
 /// How a hub's sandbox jobs are paced: how often a command is looked at,
 /// how long a sandbox has to be running once made or woken, how many run
 /// at once when the workspace sets none (None: as many as its heavy-job
 /// providers run together, 16 to 64), how soon a failed destroy
 /// is first tried again and the longest between two tries, how sandboxes
 /// never answered for are looked for, how often a job waiting for a slot
-/// says so, how many jobs that send a folder may be on their way to their first
+/// says so, how long a sandbox made while its job's folder is on its way is
+/// held for it ([`EARLY_CREATE_MOST`]; zero: none is made so), how many jobs
+/// that send a folder may be on their way to their first
 /// provider at once (at least one; [`PRE_SLOT_SPOOL_PERMITS`]), how many of
 /// those one machine's jobs hold while it packs and reads their folders (at
 /// least one; [`PACKS_PER_NODE`]), and the scheduler's own pace.
@@ -2694,9 +2993,51 @@ struct SandboxPace {
     retry_destroys: Duration,
     creates: CreatesPace,
     progress_every: Duration,
+    early_most: Duration,
     spool_permits: usize,
     spool_per_node: usize,
     placement: crate::placement::Pace,
+}
+
+/// A job's run on `provider` (its `plugin`: its program, environment and what
+/// its `create` takes) with all its sandbox is made by, and nothing yet of
+/// its folder, what it brings back or whom it tells.
+#[allow(clippy::too_many_arguments)]
+fn bare_run(setup: &SandboxSetup, row: &Job, asked: &JobSandbox, placed: &Placed, provider: &SandboxProvider, plugin: (PathBuf, Vec<(String, String)>, Vec<String>), shape: pill_proto::JobShape, hidden: &[String]) -> JobRun {
+    let (program, env, create) = plugin;
+    JobRun {
+        program,
+        env,
+        provider_id: provider.id.to_string(),
+        provider: provider.name.clone(),
+        stop_action: provider.fields.stop_action,
+        job: row.id.to_string(),
+        thread: row.thread.to_string(),
+        project: placed.project.clone(),
+        create,
+        command: row.command.clone(),
+        asked: asked.clone(),
+        folder: None,
+        gzip: None,
+        remove_folder_after_start: false,
+        hidden: hidden.to_vec(),
+        secret_env: placed.secret_env.clone(),
+        plain_env: Vec::new(),
+        start_asked: Some(placed.unlocks.spent_flag()),
+        state_dir: setup.state_dir.clone(),
+        look_every: setup.look_every,
+        running_within: setup.running_within,
+        read_most: crate::sandboxes::READ_MOST,
+        closed_inbound: provider.closed_inbound(),
+        // As it was when the job's receipt was keyed.
+        default_image: provider.default_base().map(str::to_owned),
+        pull_to: None,
+        pull_spool: None,
+        shape,
+        resumes: provider.effective_capabilities().resume,
+        active: None,
+        on_kept: None,
+    }
 }
 
 /// What a sandbox job is told when the base its sandbox started from may
@@ -3728,7 +4069,7 @@ impl Jobs {
     /// places' lists), so what jobs make and destroy is never listed stale.
     pub fn use_shared_sandboxes(&self, sandboxes: Arc<Sandboxes>, keys: Arc<Keys>, data: &Path) {
         let at_once = crate::placement::hub_jobs_at_once_env(std::env::var("PILL_HUB_SANDBOX_JOBS").ok().as_deref());
-        let pace = SandboxPace { look_every: LOOK_EVERY, running_within: crate::sandboxes::RUNNING_WITHIN, at_once, retry_destroys_first: RETRY_DESTROYS_FIRST, retry_destroys: RETRY_DESTROYS, creates: CreatesPace::DEFAULT, progress_every: WAIT_PROGRESS_EVERY, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement: crate::placement::Pace::default() };
+        let pace = SandboxPace { look_every: LOOK_EVERY, running_within: crate::sandboxes::RUNNING_WITHIN, at_once, retry_destroys_first: RETRY_DESTROYS_FIRST, retry_destroys: RETRY_DESTROYS, creates: CreatesPace::DEFAULT, progress_every: WAIT_PROGRESS_EVERY, early_most: EARLY_CREATE_MOST, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement: crate::placement::Pace::default() };
         self.use_sandboxes_with_shared(sandboxes, keys, data, SANDBOX_STATE_DIR, pace, Arc::new(crate::clock::SystemClock));
     }
 
@@ -3739,7 +4080,7 @@ impl Jobs {
 
     fn use_sandboxes_with_shared(&self, sandboxes: Arc<Sandboxes>, keys: Arc<Keys>, data: &Path, state_dir: &str, pace: SandboxPace, clock: Arc<dyn crate::clock::Clock>) {
         self.use_keys(keys.clone());
-        let SandboxPace { look_every, running_within, at_once, retry_destroys_first, retry_destroys, creates, progress_every, spool_permits, spool_per_node, placement } = pace;
+        let SandboxPace { look_every, running_within, at_once, retry_destroys_first, retry_destroys, creates, progress_every, early_most, spool_permits, spool_per_node, placement } = pace;
         let (scheduler, mut notices) = crate::placement::Scheduler::new_with_clock(at_once, placement, Some(data.join("sandbox-minutes.json")), clock.clone());
         let setup = SandboxSetup {
             sandboxes,
@@ -3758,6 +4099,7 @@ impl Jobs {
             running_within,
             scheduler: scheduler.clone(),
             progress_every: progress_every.max(Duration::from_millis(10)),
+            early_most,
             retry_destroys_first: retry_destroys_first.min(retry_destroys),
             retry_destroys,
             spool: SpoolGate::placed(spool_permits, spool_per_node, scheduler.clone()),
@@ -6515,6 +6857,7 @@ impl Jobs {
             command: row.command.clone(),
             asked: asked.clone(),
             folder: None,
+            gzip: None,
             remove_folder_after_start: false,
             hidden,
             secret_env: Vec::new(),
@@ -7496,6 +7839,7 @@ impl Jobs {
         } else {
             None
         };
+        // Named so whether it is gzip or zstd: its first bytes say which.
         let spool = setup.uploads.join(format!("{}.tgz", row.id));
         // The hub's disk turn what it brings back is written under, once it
         // is taken ([`Jobs::pull_spool`]): let go only once that is removed.
@@ -7512,17 +7856,26 @@ impl Jobs {
         // Where in Git its folder was packed from, once packed: a folder
         // outside Git, none sent, or a machine from before says none.
         let mut job_git: Option<pill_proto::sandbox_jobs::PackGit> = None;
-        let mut synced = FolderSync { group: group.clone(), kept: None };
+        let mut synced = FolderSync { group: group.clone(), ..FolderSync::default() };
+        // Its sandbox, made while its folder is on its way where a provider
+        // has room for it at once: taken by its first try, else let go of
+        // below, however it ends.
+        let mut early: Option<EarlyCreate> = None;
+        // The last `create` that made none, the one asked for early too: the
+        // job goes on from it as it next asks for a provider.
+        let mut not_made: Option<NotMade> = None;
         // However it ends from here (its folder failing or stopped part
         // read, stopped or refused while it waits for a provider, failed or
         // done there), what was read of its folder is removed once the
         // block ends.
         let end = 'job: {
             // The folder, packed on the thread's machine and read from it
-            // before the job asks for a provider, once for every provider
+            // before the job waits for a provider, once for every provider
             // tried: a slow pack, or a wait for a pull's turn, holds no
-            // provider's slot. Its own time limit runs from when its sandbox
-            // is made, never through its waits for a provider.
+            // provider's slot, but for one free at once, and then for no
+            // longer than [`EARLY_CREATE_MOST`]. Its own time limit runs
+            // from when it is given its sandbox, never through its waits
+            // for a provider.
             let folder: Option<PathBuf> = match node.as_ref().filter(|_| asked.upload) {
                 Some(node) => {
                     // Its thread's machine there first, before any turn is
@@ -7551,6 +7904,7 @@ impl Jobs {
                     // it would go: one that can never be placed fails now,
                     // packing nothing.
                     let place = SpoolPlace { ask: Ask { group: group.clone(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() }, node: node.clone() };
+                    let asks = place.ask.clone();
                     match self.spool_turn(&setup, row, &group, place, stop).await {
                         Ok(turn) => spooled.permit = Some(turn),
                         Err(NoTurn::Stopped) => break 'job JobEnd::stopped(),
@@ -7560,12 +7914,50 @@ impl Jobs {
                         }
                         Err(NoTurn::Failed(why)) => break 'job JobEnd::failed(format!("The folder could not be sent: {why}")),
                     }
+                    // A provider with room for it makes its sandbox as the
+                    // folder is packed and read, never one after the other.
+                    early = self.create_early(&setup, row, asked, placed, &candidates, Ask { since: tokio::time::Instant::now(), ..asks.clone() }, node, &hidden, stop).await;
+                    if let (Some(_), Some(permit)) = (&early, spooled.permit.as_mut()) {
+                        permit.mark_placed();
+                    }
+                    // Packed as where it likely goes takes it best: another
+                    // it then goes to is sent it gzipped, if need be.
+                    let likely = match &early {
+                        Some(early) => &early.provider,
+                        None => scheduler.elsewhere(&asks).ok().and_then(|id| candidates.iter().find(|p| p.id == id)).unwrap_or(&candidates[first]),
+                    };
+                    synced.packing = self.packing_for(&setup, row, asked, placed, likely).await;
                     // Readied again now its turn came (it may have slept
                     // while it waited), and pinned until its folder is read;
                     // sent again should its link go away meanwhile. It says
                     // it packs once its turn on its machine comes
                     // ([`Jobs::pack_turn`]), never while it waits for one.
-                    match self.fetch_folder(row, node, &route, asked, placed.isolated, &spool, &mut synced, &hide, stop).await {
+                    let mut fetching = Box::pin(self.fetch_folder(row, node, &route, asked, placed.isolated, &spool, &mut synced, &hide, stop));
+                    let fetched = tokio::select! {
+                        biased;
+                        fetched = &mut fetching => fetched,
+                        () = early_fails(&mut early) => {
+                            // Told now, and its room let go of: another job's
+                            // while this one's folder is still on its way,
+                            // which a receipt may yet stand for.
+                            not_made = early.take().and_then(EarlyCreate::not_made);
+                            (&mut fetching).await
+                        }
+                        () = tokio::time::sleep(setup.early_most), if early.is_some() => {
+                            // Held for long enough: its room goes to a job
+                            // that is ready, and this one asks again once
+                            // its folder is here.
+                            let unused = early.take();
+                            let let_go = async {
+                                if let Some(unused) = unused {
+                                    unused.let_go().await;
+                                }
+                            };
+                            tokio::join!(&mut fetching, let_go).0
+                        }
+                    };
+                    drop(fetching);
+                    match fetched {
                         Ok(git) => {
                             // Read: its machine may pack another's under a turn.
                             if let Some(permit) = spooled.permit.as_mut() {
@@ -7588,11 +7980,20 @@ impl Jobs {
             // The tree it sends, fingerprinted; and a fresh green receipt
             // for that tree and its command, where it takes one, ends it
             // here: nothing is asked of any provider, nothing runs.
+            let archive = synced.kept.clone();
             if let Some(path) = &folder {
                 if let Some(end) = self.receipt_check(row, asked, &candidates, &group, path, synced.kept.take(), &hide, stop, verified).await {
+                    // It waits for no sandbox it has no use for.
+                    if let Some(unused) = early.take() {
+                        unused.let_go_after();
+                    }
                     break 'job end;
                 }
             }
+            // Gzipped again for a provider that takes no other, should its
+            // archive not be: once, for every provider tried, and for every
+            // job after it that is sent the same archive, kept.
+            let gzip = folder.as_deref().map(|path| crate::sandboxes::GzipTwin::of_kept(path, archive.map(|archive| (setup.folders.clone(), archive))));
             // Its wait for a provider runs from once its folder is here: the
             // time it took to pack and read never counts as time it waited
             // (for overflow past a busy provider, its place in line, or the
@@ -7679,9 +8080,75 @@ impl Jobs {
                 }
                 Some(backoff)
             };
+            // Passed over for another it may go to as it asks now, saying
+            // why (one passed over as paused and said not to be meanwhile
+            // is one). Err: why each later provider was passed over (it
+            // waits in line or asks again, or fails saying so).
+            let fail_over = |provider: &SandboxProvider, why: &str, out: &mut HashMap<pill_proto::SandboxProviderId, Out>, pauses: &HashMap<pill_proto::SandboxProviderId, HeldPause>| -> Result<(), Vec<String>> {
+                let_go_of_pauses(&setup.sandboxes, out, pauses);
+                let next = match scheduler.elsewhere(&ask_now(out, None)) {
+                    Ok(next) => next,
+                    Err(skipped) => {
+                        if in_line(out) {
+                            let held = if skipped.is_empty() { String::new() } else { format!(" ({})", hide(&skipped.join("; "))) };
+                            printed(JobStream::Stderr, format!("sandbox: {} unavailable ({why}); waiting for another provider{held}\n", hide(&provider.name)));
+                        }
+                        return Err(skipped);
+                    }
+                };
+                let Some(next) = candidates.iter().find(|p| p.id == next) else { return Err(Vec::new()) };
+                // Itself: said not to be paused right after it said it is.
+                let to = if next.id == provider.id { "asking it again".to_owned() } else { format!("failing over to {}", hide(&next.name)) };
+                printed(JobStream::Stderr, format!("sandbox: {} unavailable ({why}); {to}\n", hide(&provider.name)));
+                Ok(())
+            };
             loop {
                 if *stop.borrow() {
                     break JobEnd::stopped();
+                }
+                // The last it asked made it no sandbox, this time round or
+                // while its folder was on its way.
+                if let Some(NotMade { provider, said, why, passed, at }) = not_made.take() {
+                    failed.push(said);
+                    let (Some(passed), Some(provider)) = (passed, candidates.iter().find(|p| p.id == provider)) else {
+                        break JobEnd::failed(all_failed(&once_each(&failed)));
+                    };
+                    let passed = match passed {
+                        PassedOver::Full(until) => {
+                            capacity_why = Some(one_line(&hide(&format!("{}: {why}", provider.name)), CAPACITY_WHY_MOST));
+                            first_full.get_or_insert_with(tokio::time::Instant::now);
+                            Out::Full(until)
+                        }
+                        // For a while, longer each time it says so again, for
+                        // good only once it still does after as long as a job
+                        // keeps asking.
+                        PassedOver::Paused(seen) => pauses.entry(provider.id.clone()).or_insert_with(|| HeldPause::new(seen)).again(seen, true, setup.sandboxes.pause_ttl(), scheduler.pace().requeue_most),
+                        PassedOver::Failed => Out::Failed,
+                    };
+                    out.insert(provider.id.clone(), passed);
+                    let skipped = if pinned {
+                        Vec::new()
+                    } else {
+                        match fail_over(provider, &why, &mut out, &pauses) {
+                            Ok(()) => continue,
+                            Err(why) => hide_all(why),
+                        }
+                    };
+                    // Its thread archived or removed meanwhile: nobody
+                    // waits for it, so it stops rather than asks again.
+                    if may_ask_again(&out, first_full, &pauses) && self.job_owner_gone(row).await {
+                        printed(JobStream::Stderr, OWNER_GONE_LINE.into());
+                        break JobEnd::stopped();
+                    }
+                    match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
+                        // From when it was told: what its folder took since is
+                        // part of it.
+                        Some(backoff) => {
+                            not_before = Some((at + backoff).max(tokio::time::Instant::now()));
+                            continue;
+                        }
+                        None => break JobEnd::failed(all_failed(&said_why(&failed, &skipped))),
+                    }
                 }
                 // One passed over as paused said not to be since (it made a
                 // sandbox, or answered as one not paused), or held for long
@@ -7713,10 +8180,17 @@ impl Jobs {
                 let asked_at = tokio::time::Instant::now();
                 // As it asks: one another job starts later is met in line.
                 let cooling = scheduler.cooling_until(candidates.iter().map(|p| &p.id), capacity_key.as_deref());
-                let given = tokio::select! {
-                    biased;
-                    given = self.wait_for_provider(&setup, row, ask_now(&out, not_before), &mut spooled.permit, stop) => Some(given),
-                    () = unpaused => None,
+                let given = match early.as_mut().and_then(|early| early.grant.take()) {
+                    // Its first try has its room, and its sandbox on its way.
+                    Some(grant) => {
+                        drop(unpaused);
+                        Some(Ok(grant))
+                    }
+                    None => tokio::select! {
+                        biased;
+                        given = self.wait_for_provider(&setup, row, ask_now(&out, not_before), &mut spooled.permit, stop) => Some(given),
+                        () = unpaused => None,
+                    },
                 };
                 // Its time in line behind other jobs is never part of how
                 // long it keeps asking those out of capacity, or a long line
@@ -7747,7 +8221,7 @@ impl Jobs {
                 // Asked again and given one: its next waits are said again.
                 not_before = None;
                 let Some(at) = candidates.iter().position(|p| p.id == grant.provider) else {
-                    grant.discard_unstarted();
+                    release_grant(&mut early, grant).await;
                     break JobEnd::failed("its provider is gone".into());
                 };
                 let provider = &candidates[at];
@@ -7756,9 +8230,10 @@ impl Jobs {
                 // not, or ask one only out of capacity again, so jobs in line
                 // (or turned away by a full one together) do not each ask it.
                 // Released as the last one left (that once), or with every
-                // other paused too: asked.
+                // other paused too: asked. So is one asked already, its
+                // sandbox made early.
                 let released = pauses.get_mut(&provider.id).is_some_and(|held| std::mem::take(&mut held.released));
-                if failover && !released {
+                if failover && !released && early.is_none() {
                     if let Some((reason, seen)) = setup.sandboxes.provider_pause_seen(&provider.id) {
                         // One full whose cooldown is over is one it waits for
                         // as any other, however long it asked already.
@@ -7785,28 +8260,6 @@ impl Jobs {
                 // lasts. Let go with it on a failover or requeue, so a job
                 // waiting for room never keeps a sandbox from making room.
                 let _job_pin = self.pin_sandbox_job(&row.thread);
-                // Passed over for another it may go to as it asks now, saying
-                // why (one passed over as paused and said not to be meanwhile
-                // is one). Err: why each later provider was passed over (it
-                // waits in line or asks again, or fails saying so).
-                let fail_over = |why: &str, out: &mut HashMap<pill_proto::SandboxProviderId, Out>, pauses: &HashMap<pill_proto::SandboxProviderId, HeldPause>| -> Result<(), Vec<String>> {
-                    let_go_of_pauses(&setup.sandboxes, out, pauses);
-                    let next = match scheduler.elsewhere(&ask_now(out, None)) {
-                        Ok(next) => next,
-                        Err(skipped) => {
-                            if in_line(out) {
-                                let held = if skipped.is_empty() { String::new() } else { format!(" ({})", hide(&skipped.join("; "))) };
-                                printed(JobStream::Stderr, format!("sandbox: {} unavailable ({why}); waiting for another provider{held}\n", hide(&provider.name)));
-                            }
-                            return Err(skipped);
-                        }
-                    };
-                    let Some(next) = candidates.iter().find(|p| p.id == next) else { return Err(Vec::new()) };
-                    // Itself: said not to be paused right after it said it is.
-                    let to = if next.id == provider.id { "asking it again".to_owned() } else { format!("failing over to {}", hide(&next.name)) };
-                    printed(JobStream::Stderr, format!("sandbox: {} unavailable ({why}); {to}\n", hide(&provider.name)));
-                    Ok(())
-                };
                 let (program, env, create) = match setup.sandboxes.job_env(provider).await {
                     Ok(got) => got,
                     Err(why) => {
@@ -7814,11 +8267,11 @@ impl Jobs {
                         failed.push(why.clone());
                         scheduler.failed(&provider.id);
                         out.insert(provider.id.clone(), Out::Failed);
-                        grant.discard_unstarted();
+                        release_grant(&mut early, grant).await;
                         let skipped = if pinned {
                             Vec::new()
                         } else {
-                            match fail_over(&why, &mut out, &pauses) {
+                            match fail_over(provider, &why, &mut out, &pauses) {
                                 Ok(()) => continue,
                                 Err(why) => hide_all(why),
                             }
@@ -7842,10 +8295,7 @@ impl Jobs {
                 // when it was placed, and again here against the provider
                 // as the record has it now, so a ceiling lowered while the
                 // job waited holds. Gone from the record: as it was placed.
-                let now: Option<SandboxProvider> = {
-                    let id = provider.id.clone();
-                    self.record.read(move |store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.sandbox_providers.into_iter().find(|p| p.id == id)))).await.ok().flatten()
-                };
+                let now = self.provider_now(&provider.id).await;
                 // Refused now: its size, not the provider (never counted
                 // against it), and another may take the job, as at placement.
                 let shape = match now.as_ref().unwrap_or(provider).check_job_request(asked) {
@@ -7854,11 +8304,11 @@ impl Jobs {
                         let why = hide(&why);
                         failed.push(why.clone());
                         out.insert(provider.id.clone(), Out::Failed);
-                        grant.discard_unstarted();
+                        release_grant(&mut early, grant).await;
                         let skipped = if pinned {
                             Vec::new()
                         } else {
-                            match fail_over(&why, &mut out, &pauses) {
+                            match fail_over(provider, &why, &mut out, &pauses) {
                                 Ok(()) => continue,
                                 Err(why) => hide_all(why),
                             }
@@ -7881,37 +8331,15 @@ impl Jobs {
                 // Set once the record is told which sandbox it keeps.
                 let kept_recorded = Arc::new(AtomicBool::new(false));
                 let mut run = JobRun {
-                    program,
-                    env,
-                    provider_id: provider.id.to_string(),
-                    provider: provider.name.clone(),
-                    stop_action: provider.fields.stop_action,
-                    job: row.id.to_string(),
-                    thread: row.thread.to_string(),
-                    project: placed.project.clone(),
-                    create,
-                    command: row.command.clone(),
-                    asked: asked.clone(),
                     folder: folder.clone(),
+                    gzip: gzip.clone(),
                     // Its archive here, removed once its command started
                     // (nothing fails over past that); kept through any
                     // failure before, for the next provider tried.
                     remove_folder_after_start: folder.as_deref() == Some(spool.as_path()),
-                    hidden: hidden.clone(),
-                    secret_env: placed.secret_env.clone(),
                     plain_env: job_git.as_ref().map(pill_proto::sandbox_jobs::PackGit::env_vars).unwrap_or_default(),
-                    start_asked: Some(placed.unlocks.spent_flag()),
-                    state_dir: setup.state_dir.clone(),
-                    look_every: setup.look_every,
-                    running_within: setup.running_within,
-                    read_most: crate::sandboxes::READ_MOST,
-                    closed_inbound: provider.closed_inbound(),
-                    // As it was when the job's receipt was keyed.
-                    default_image: provider.default_base().map(str::to_owned),
                     pull_to: asked.pull.is_some().then(|| pulled_on_hub(&setup, &row.id)),
                     pull_spool: asked.pull.is_some().then(|| self.pull_spool(&setup, &row.id, &group, &pull_held)),
-                    shape,
-                    resumes: provider.effective_capabilities().resume,
                     // Noted in the hub's journal right before its command's
                     // start is asked: never a secret, nor what it prints.
                     active: Some(crate::sandboxes::ActiveRun {
@@ -7945,20 +8373,26 @@ impl Jobs {
                     // still runs. Never before: one that breaks on its way up
                     // is destroyed, and the job may go on in another.
                     on_kept: (asked.keep && asked.sandbox.is_none()).then(|| self.kept_sink(&row.id, provider, placements, &kept_recorded)),
+                    ..bare_run(&setup, row, asked, placed, provider, (program, env, create), shape, &hidden)
                 };
+                // Gzipped again beside the making of its sandbox, for one
+                // that takes no zstd.
+                if let Some(gzip) = gzip.as_ref().filter(|_| !run.takes_zstd()) {
+                    gzip.prepare();
+                }
                 // The point of no return: nothing is made, nor run in a
                 // sandbox kept, for a job nobody waits for any more (its
                 // thread archived or removed while it waited, packed or
                 // failed over). One read for each sandbox made.
                 if self.job_owner_gone(row).await {
                     printed(JobStream::Stderr, OWNER_GONE_LINE.into());
-                    grant.discard_unstarted();
+                    release_grant(&mut early, grant).await;
                     break JobEnd::stopped();
                 }
                 // Nor for one whose secrets the owner took back, or whose
                 // unlock lapsed, while it waited.
                 if let Err(why) = self.let_out_stands(&row.thread, &placed.unlocks).await {
-                    grant.discard_unstarted();
+                    release_grant(&mut early, grant).await;
                     break JobEnd::not_given(&why);
                 }
                 if let Some(sandbox) = &asked.sandbox {
@@ -8005,33 +8439,28 @@ impl Jobs {
                 // locked): said now, before a sandbox is made for nothing.
                 if leased_env.is_none() {
                     if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased_by, &placed.leased)).await {
-                        grant.discard_unstarted();
+                        release_grant(&mut early, grant).await;
                         break JobEnd::not_given(&why);
                     }
                 }
-                // Noted before it is asked: a hub that stops before the
-                // answer looks for it by its job when it starts again.
-                let creating = setup.creating.note_creating(&run);
-                let made = crate::sandboxes::create_sandbox_said(&run).await;
+                // Made while its folder was on its way, or now.
+                let begun = match early.take() {
+                    Some(early) => early.made_for(&run).await,
+                    None => None,
+                };
+                let made = match begun {
+                    Some(made) => made,
+                    None => setup.make_sandbox(&run, provider).await,
+                };
                 // What it said of its operator's pause, kept where the next
                 // job, a thread's sandbox and `places.targets` look.
                 let paused_now = note_create_pause(&setup.sandboxes, &provider.id, made.as_ref().map(|_| ()), &hide);
                 match made {
                     Ok((sandbox, image)) => {
-                        // Noted at once, before the record hears of it: a hub
-                        // that stops from here on destroys it when it starts
-                        // again (and says so of a job that keeps it), so it
-                        // is never left running with nothing knowing of it.
-                        // The record hears of one it keeps right before its
+                        // Noted by now ([`SandboxSetup::make_sandbox`]). The
+                        // record hears of one it keeps right before its
                         // command starts (`on_kept`).
-                        // This hub's own, first of all: known here even if
-                        // the disk can note neither.
                         let pair = (provider.id.to_string(), sandbox.clone());
-                        setup.made().insert(pair.clone());
-                        crate::sandboxes::note_made(&setup.ledger, &run, &sandbox);
-                        creating.answered();
-                        // Made: the provider's lists no longer hold all it has.
-                        setup.sandboxes.forget_lists(provider);
                         // A base asked for and not the one it started from: said
                         // plainly, never left to a build failing later.
                         if let Some(warning) = image_warning(&provider.name, Some(run.effective_image()), image.as_deref(), grant.reason, hide) {
@@ -8051,14 +8480,9 @@ impl Jobs {
                         // the sandbox made is let go as for a job stopped
                         // before it started.
                         if let Err(end) = Box::pin(self.secrets_given(row, placed, stop, &mut leased_env, &leased_hidden, &mut run)).await {
-                            let (_halt, halted) = watch::channel(true);
-                            let let_go = crate::sandboxes::run_in(&run, sandbox, true, crate::sandboxes::job_deadline(asked), &printed, halted, Some(&setup.ledger)).await;
-                            // Never started: destroyed, or doomed in the
-                            // ledger, which holds it until it is.
-                            setup.made().remove(&pair);
-                            setup.sandboxes.forget_lists(provider);
+                            let sandbox_destroyed = setup.unmake_sandbox(&run, provider, sandbox, &printed).await;
                             drop(grant);
-                            break JobEnd { sandbox_destroyed: let_go.sandbox_destroyed, ..end };
+                            break JobEnd { sandbox_destroyed, ..end };
                         }
                         let until = crate::sandboxes::job_deadline(asked);
                         let granted = grant.at;
@@ -8132,7 +8556,7 @@ impl Jobs {
                         let skipped = if pinned {
                             Vec::new()
                         } else {
-                            match fail_over(&why, &mut out, &pauses) {
+                            match fail_over(provider, &why, &mut out, &pauses) {
                                 Ok(()) => continue,
                                 Err(why) => hide_all(why),
                             }
@@ -8156,78 +8580,24 @@ impl Jobs {
                         }
                     }
                     Err(err) => {
-                        // Not refused: one may have been made all the same,
-                        // and is looked for ([`Jobs::reconcile_creates`]).
-                        if crate::sandboxes::nothing_made(&err) {
-                            creating.answered();
-                        } else {
-                            creating.unanswered();
-                        }
-                        if err.transport {
-                            setup.sandboxes.forget_lists(provider);
-                        }
-                        failed.push(crate::sandboxes::could_not_make(&run, &err));
-                        // Stopped while it was being made: no other is tried.
-                        if *stop.borrow() {
-                            grant.discard_unstarted();
-                            break JobEnd::stopped();
-                        }
-                        if !err.failover_eligible() {
-                            grant.discard_unstarted();
-                            break JobEnd::failed(all_failed(&once_each(&failed)));
-                        }
-                        if out_of_capacity(&err) {
-                            // Out of room for its shape: that shape alone cools
-                            // down. Backpressure on the provider: all of it.
-                            let shape = if provider_wide_backpressure(&err) { None } else { capacity_key.as_deref() };
-                            let until = scheduler.capacity_exhausted_for(&provider.id, shape);
-                            capacity_why = Some(one_line(&hide(&format!("{}: {}", provider.name, err.said())), CAPACITY_WHY_MOST));
-                            first_full.get_or_insert_with(tokio::time::Instant::now);
-                            out.insert(provider.id.clone(), Out::Full(until));
-                        } else if err.code.as_deref() == Some(crate::sandboxes::SIZE_REFUSED) {
-                            // Its size, not a fault of the provider: passed
-                            // over, never counted against it.
-                            out.insert(provider.id.clone(), Out::Failed);
-                        } else if let Some(seen) = paused_now {
-                            // Its operator's pause, no fault of the provider
-                            // either: passed over for a while, longer each
-                            // time it says so again, for good only once it
-                            // still does after as long as a job keeps asking.
-                            let held = pauses.entry(provider.id.clone()).or_insert_with(|| HeldPause::new(seen));
-                            out.insert(provider.id.clone(), held.again(seen, true, setup.sandboxes.pause_ttl(), scheduler.pace().requeue_most));
-                        } else {
-                            scheduler.failed(&provider.id);
-                            out.insert(provider.id.clone(), Out::Failed);
+                        // Stopped while it was being made: no other is tried,
+                        // as is looked at first.
+                        if !*stop.borrow() {
+                            not_made = Some(NotMade::noted(&scheduler, &run, provider, &err, paused_now, capacity_key.as_deref(), &hide));
                         }
                         // Let go once its cooldown or failure is told: the
                         // next in line is never given it just to be turned
                         // away too.
                         grant.discard_unstarted();
-                        let skipped = if pinned {
-                            Vec::new()
-                        } else {
-                            match fail_over(&hide(&err.said()), &mut out, &pauses) {
-                                Ok(()) => continue,
-                                Err(why) => hide_all(why),
-                            }
-                        };
-                        // Its thread archived or removed meanwhile: nobody
-                        // waits for it, so it stops rather than asks again.
-                        if may_ask_again(&out, first_full, &pauses) && self.job_owner_gone(row).await {
-                            printed(JobStream::Stderr, OWNER_GONE_LINE.into());
-                            break JobEnd::stopped();
-                        }
-                        match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
-                            Some(backoff) => {
-                                not_before = Some(tokio::time::Instant::now() + backoff);
-                                continue;
-                            }
-                            None => break JobEnd::failed(all_failed(&said_why(&failed, &skipped))),
-                        }
                     }
                 }
             }
         };
+        // Made early and never used (its folder failed, or it was stopped):
+        // gone before the job is said to have ended.
+        if let Some(unused) = early.take() {
+            unused.let_go().await;
+        }
         spooled.cleanup().await;
         // What it brought back from its sandbox, handed to its thread's
         // machine: the job fails if it cannot be. The hub keeps none of it.
@@ -8241,6 +8611,90 @@ impl Jobs {
         // Removed: its disk turn goes to the next.
         drop(pull_held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
         end
+    }
+
+    /// A provider as the record has it now; None where it has it no more.
+    async fn provider_now(&self, provider: &pill_proto::SandboxProviderId) -> Option<SandboxProvider> {
+        let id = provider.clone();
+        self.record.read(move |store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.sandbox_providers.into_iter().find(|p| p.id == id)))).await.ok().flatten()
+    }
+
+    /// How a job's folder is packed for the provider it likely goes to: as
+    /// zstd where that takes it ([`crate::sandboxes::takes_zstd`]), made and
+    /// unpacked in a fraction of the time; as gzip, which every sandbox
+    /// unpacks, where it does not or is not known to.
+    async fn packing_for(&self, setup: &SandboxSetup, row: &Job, asked: &JobSandbox, placed: &Placed, provider: &SandboxProvider) -> Packing {
+        let Ok(plugin) = setup.sandboxes.job_env(provider).await else {
+            return Packing::Gzip;
+        };
+        if bare_run(setup, row, asked, placed, provider, plugin, pill_proto::JobShape::default(), &[]).takes_zstd() {
+            Packing::Zstd
+        } else {
+            Packing::Gzip
+        }
+    }
+
+    /// Asks a provider for a job's sandbox while its folder is still to be
+    /// packed and read ([`EarlyCreate`]), where one has room for it at once
+    /// (`ask`) and nothing stands in its way: it is checked as the job's
+    /// first try is, which checks it all again once its folder is here, and
+    /// says what stood in its way. None: it asks then, as any other. Nor is
+    /// one made for a job that runs in a sandbox there already, or whose own
+    /// is to live for a time it named (`ttl_s`, which would run meanwhile),
+    /// nor for one whose last run likely stands for it ([`Jobs::likely_reused`]),
+    /// nor for one stopped by now, or whose lease could not be taken: it ends
+    /// as it would have, no provider asked for anything.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_early(self: &Arc<Self>, setup: &Arc<SandboxSetup>, row: &Job, asked: &JobSandbox, placed: &Placed, candidates: &[SandboxProvider], ask: crate::placement::Ask, node: &NodeId, hidden: &[String], stop: &watch::Receiver<bool>) -> Option<EarlyCreate> {
+        if setup.early_most.is_zero() || asked.sandbox.is_some() || asked.ttl_s.is_some() {
+            return None;
+        }
+        if self.likely_reused(setup, row, asked, candidates, &ask.group, node).await {
+            return None;
+        }
+        // Its turn, or its machine, may have taken a while to come.
+        if *stop.borrow() || Box::pin(self.leases_ready(&row.thread, &placed.leased_by, &placed.leased)).await.is_err() || *stop.borrow() {
+            return None;
+        }
+        // Given at once or not at all: it never waits in line without its
+        // folder here.
+        let capacity_key = ask.capacity_key.clone();
+        let grant = setup.scheduler.ask(ask).try_take()?;
+        let ready = async {
+            let provider = candidates.iter().find(|p| p.id == grant.provider)?;
+            if setup.sandboxes.provider_pause_seen(&provider.id).is_some() {
+                return None;
+            }
+            let plugin = setup.sandboxes.job_env(provider).await.ok()?;
+            let shape = self.provider_now(&provider.id).await.as_ref().unwrap_or(provider).check_job_request(asked).ok()?;
+            if self.job_owner_gone(row).await || self.let_out_stands(&row.thread, &placed.unlocks).await.is_err() {
+                return None;
+            }
+            Some((provider, bare_run(setup, row, asked, placed, provider, plugin, shape, hidden)))
+        };
+        // Nor is one begun for a job stopped since.
+        let Some((provider, run)) = ready.await.filter(|_| !*stop.borrow()) else {
+            grant.discard_unstarted();
+            return None;
+        };
+        let (jobs, id) = (self.clone(), row.id.clone());
+        Some(EarlyCreate::begin(setup, provider, grant, capacity_key, run, Arc::new(move |stream, text| jobs.printed(&id, stream, text))))
+    }
+
+    /// Whether a job likely takes a receipt rather than run
+    /// ([`Jobs::receipt_check`]): its folder, as it was last sent, has a
+    /// fresh green one of its command. Known for certain only once its
+    /// folder is here.
+    async fn likely_reused(&self, setup: &SandboxSetup, row: &Job, asked: &JobSandbox, candidates: &[SandboxProvider], scope: &str, node: &NodeId) -> bool {
+        if !asked.reuses(!row.secrets.is_empty()) || row.from_routine.is_some() {
+            return false;
+        }
+        let Some(store) = self.output_store.get().cloned() else { return false };
+        let folder = FolderKey { group: scope.to_owned(), thread: row.thread.clone(), node: node.clone(), folder: asked.folder.clone() };
+        let Some(tree) = setup.folders.folder(&folder).and_then(|had| had.fingerprint.get().cloned()) else { return false };
+        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: pill_proto::sandbox_jobs::normalized_command(&row.command), env: asked.receipt_env_on(candidates) };
+        let since = crate::job_output::now_ms().saturating_sub(pill_proto::sandbox_jobs::RECEIPT_FRESH_MS);
+        tokio::task::spawn_blocking(move || matches!(store.green_receipt(&key, since), Ok(Some(_)))).await.unwrap_or(false)
     }
 
     /// What a sandbox job is given right before its command is started in a
@@ -9213,11 +9667,11 @@ impl Jobs {
                         let key = FolderKey { group: synced.group.clone(), thread: row.thread.clone(), node: at.clone(), folder: asked.folder.clone() };
                         let (cache, next) = (setup.folders.clone(), format!("{}-{attempt}", row.id));
                         if whole {
-                            SyncAsk::whole(cache, key, next)
+                            SyncAsk::whole(cache, key, next, synced.packing)
                         } else {
                             // One running already, or made from another's
                             // disk, may hold a build.
-                            SyncAsk::new(cache, key, next, asked.sandbox.is_none() && asked.from.is_none())
+                            SyncAsk::new(cache, key, next, asked.sandbox.is_none() && asked.from.is_none(), synced.packing)
                         }
                     });
                     let got = self.fetch_folder_once(row, &at, asked, isolated, &archive, turn, to, ask.as_ref(), synced, hide, stop).await;
@@ -9437,8 +9891,8 @@ impl Jobs {
         self.pull_of("delta ", node, &row.thread, &row.id, &delta.path, delta.size, &delta.sha, &part.0, stop).await.map_err(|why| why.map_or(FetchOnceErr::Stopped, FetchOnceErr::NotSynced))?;
         // Waited for even once the job is stopped: what it writes is removed
         // with the job's folder, and nothing may write it after.
-        let at = to.to_owned();
-        let made = tokio::task::spawn_blocking(move || crate::job_folder_cache::apply_delta(base.path(), &delta.base, &part.0, &at, SANDBOX_ARCHIVE_MOST)).await;
+        let (at, packing) = (to.to_owned(), ask.packing);
+        let made = tokio::task::spawn_blocking(move || crate::job_folder_cache::apply_delta(base.path(), &delta.base, &part.0, &at, packing, SANDBOX_ARCHIVE_MOST)).await;
         made.unwrap_or_else(|_| Err("the folder could not be put together".into())).map_err(FetchOnceErr::NotSynced)?;
         if *stop.borrow() {
             return Err(FetchOnceErr::Stopped);
@@ -12525,7 +12979,7 @@ mod tests {
     /// destroy tried again soon.
     fn test_pace(at_once: usize, progress_every: Duration) -> SandboxPace {
         let placement = crate::placement::Pace { cooldown: Duration::from_millis(150), breaker_after: 3, breaker_open: Duration::from_secs(2), requeue_most: Duration::from_millis(900), tick: Duration::from_millis(20), save_every: Duration::from_millis(200), followup_at_once: crate::placement::DEFAULT_FOLLOWUP_AT_ONCE };
-        SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5, ..CreatesPace::DEFAULT }, progress_every, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
+        SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5, ..CreatesPace::DEFAULT }, progress_every, early_most: Duration::ZERO, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
     }
 
     /// A shell line that waits while `gate` is there: a job held open until
@@ -22760,6 +23214,480 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     #[cfg(unix)]
+    /// A provider with room for a job at once makes its sandbox while its
+    /// folder is still packed: the folder is unpacked in that one, the only
+    /// one made, and its turn and its provider's room are let go as ever.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_jobs_sandbox_is_made_while_its_folder_is_packed() {
+        let mut w = World::new("early-create").await;
+        let (jobs, plugin, machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) }, false).await;
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        let made = || lines(&plugin.join("made"));
+        for so_far in [0, 1] {
+            let job = w.sandbox_job("cat hello.txt", json!({ "reuse_verified": false })).await;
+            jobs.start(job.clone()).await;
+            // Its machine was not answered for: nothing is packed yet.
+            comes_true("its sandbox is made", || made().len() == so_far + 1).await;
+            assert!(!all_text(&jobs, &job).contains("sandbox: on "), "{}", all_text(&jobs, &job));
+            assert_eq!(w.row(&job).await.state, JobState::Queued, "it runs once its folder is here");
+            w.answer_until(&jobs, &folder, "it ended", || !jobs.inner().stops.contains_key(&job)).await;
+            let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
+            assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+            assert!(text.contains("hello from the folder\n") && !text.contains("is not used"), "{text}");
+            assert_eq!((text.matches("sandbox: on Mock").count(), made().len()), (1, so_far + 1), "{text}");
+            assert_eq!((lines(&plugin.join("destroyed")), uploads(&w)), (made(), 0));
+        }
+        let setup = jobs.sandboxes.get().unwrap();
+        comes_true("its turn is given back", || setup.spool.counts().0 == 0).await;
+        assert!(setup.creating.unanswered().is_empty());
+    }
+
+    /// Answers every order of `job`'s machine as one that failed, until the
+    /// job ended.
+    #[cfg(target_os = "linux")]
+    async fn fail_orders_until_ended(w: &mut World, jobs: &Arc<Jobs>, job: &JobId) -> Job {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while !w.row(job).await.state.ended() {
+            assert!(std::time::Instant::now() < until, "never ended: {}", all_text(jobs, job));
+            for frame in w.sent() {
+                if let HubFrame::RunJob(order) = frame {
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Started)).await;
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Ended { exit_code: Some(1), stopped: false })).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        w.row(job).await
+    }
+
+    #[cfg(unix)]
+    /// A sandbox made while its job's folder is packed is destroyed before
+    /// the job is said to have ended, whatever ends it: its pack failed, or
+    /// it was stopped, its sandbox made or still being made. Nothing noted
+    /// of it is left, and its room is the next job's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_made_early_is_gone_as_its_jobs_folder_never_comes() {
+        for case in ["pack-fails", "stopped", "stopped-while-made"] {
+            let mut w = World::new(&format!("early-{case}")).await;
+            let (jobs, plugin, machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) }, false).await;
+            std::fs::write(machine.folder.join("hello.txt"), "hello from the folder\n").unwrap();
+            let held = plugin.join("create-held");
+            if case == "stopped-while-made" {
+                std::fs::write(&held, "").unwrap();
+            }
+            let job = w.sandbox_job("cat hello.txt", json!({})).await;
+            jobs.start(job.clone()).await;
+            comes_true("its sandbox is made", || lines(&plugin.join("made")).len() == 1).await;
+            let row = if case == "pack-fails" {
+                fail_orders_until_ended(&mut w, &jobs, &job).await
+            } else {
+                w.member(Command::JobStop(pill_proto::command::OnJob { job: job.clone() })).await;
+                jobs.stop(&job);
+                if case == "stopped-while-made" {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    assert!(jobs.inner().stops.contains_key(&job), "it waits for what is being made");
+                    std::fs::remove_file(&held).unwrap();
+                }
+                let_go_of(&jobs, &job).await;
+                w.ended(&job).await
+            };
+            assert_eq!(row.state, if case == "pack-fails" { JobState::Failed } else { JobState::Stopped }, "{case}: {}", all_text(&jobs, &job));
+            assert_eq!(lines(&plugin.join("destroyed")), lines(&plugin.join("made")), "{case}: {}", all_text(&jobs, &job));
+            let_go_of(&jobs, &job).await;
+            let setup = jobs.sandboxes.get().unwrap();
+            assert!(setup.ledger.try_all().unwrap().is_empty() && setup.made().is_empty() && setup.creating.unanswered().is_empty(), "{case}");
+            assert_eq!((setup.spool.counts().0, uploads(&w)), (0, 0), "{case}");
+            // The only room there is free again.
+            let next = w.sandbox_job("echo next", json!({ "upload": false })).await;
+            jobs.start(next.clone()).await;
+            assert_eq!(w.ended(&next).await.state, JobState::Done, "{case}: {}", all_text(&jobs, &next));
+            assert_eq!(lines(&plugin.join("destroyed")), lines(&plugin.join("made")), "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// A folder that takes longer than a sandbox is held for lets go of it:
+    /// its provider's room goes to a job that is ready meanwhile, and the
+    /// job is given another once its folder is here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_made_early_is_held_for_only_so_long() {
+        let mut w = World::new("early-too-long").await;
+        let (jobs, plugin, machine) = w.sandboxed_at(SandboxPace { early_most: Duration::from_millis(300), ..test_pace(1, WAIT_PROGRESS_EVERY) }, false).await;
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        let job = w.sandbox_job("cat hello.txt", json!({})).await;
+        jobs.start(job.clone()).await;
+        comes_true("it is let go of", || lines(&plugin.join("destroyed")).len() == 1).await;
+        assert_eq!(w.row(&job).await.state, JobState::Queued);
+        let other = w.sandbox_job("echo other", json!({ "upload": false })).await;
+        jobs.start(other.clone()).await;
+        assert_eq!(w.ended(&other).await.state, JobState::Done, "{}", all_text(&jobs, &other));
+        w.answer_until(&jobs, &folder, "it ended", || !jobs.inner().stops.contains_key(&job)).await;
+        let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert!(text.contains("made while its folder was sent is not used\n") && text.contains("hello from the folder\n"), "{text}");
+        assert_eq!((lines(&plugin.join("made")).len(), lines(&plugin.join("destroyed"))), (3, lines(&plugin.join("made"))));
+    }
+
+    /// A machine's own packer that gives what the test says (`gives`, each
+    /// its archive and how it says it packed), at once.
+    #[cfg(target_os = "linux")]
+    struct Packer {
+        program: std::path::PathBuf,
+        answer: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Packer {
+        fn new(dir: &Path) -> Packer {
+            use pill_proto::sandbox_jobs::{PACK_BASE_ID_VAR, PACK_NEXT_ID_VAR, PACK_RESULT_FILE_VAR};
+            let (program, answer) = (dir.join("packer"), dir.join("answer"));
+            std::fs::create_dir_all(&answer).unwrap();
+            let script = format!("#!/bin/sh\ncat '{at}/out'\nsed \"s/BASE/${PACK_BASE_ID_VAR}/;s/NEXT/${PACK_NEXT_ID_VAR}/\" '{at}/mode' > \"${PACK_RESULT_FILE_VAR}\"\n", at = answer.display());
+            // By a process of its own, so it is never found busy.
+            assert!(std::process::Command::new("sh").args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(&program).status().unwrap().success());
+            Packer { program, answer }
+        }
+
+        fn gives(&self, out: &[u8], mode: &str) {
+            std::fs::write(self.answer.join("out"), out).unwrap();
+            std::fs::write(self.answer.join("mode"), format!("{mode}\n")).unwrap();
+        }
+
+        /// A job of `thread` run to its end, its machine packing so: its row,
+        /// what it printed, and what its machine was asked to pack.
+        async fn ran(&self, w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, command: &str) -> (Job, String, Vec<String>) {
+            let job = w.sandbox_job_of(thread, command, json!({})).await;
+            jobs.start(job.clone()).await;
+            let (at, home) = (w.dir.join("thread"), w.dir.clone());
+            let (mut asked, until) = (Vec::new(), std::time::Instant::now() + LONGEST_WAIT);
+            while jobs.inner().stops.contains_key(&job) {
+                assert!(std::time::Instant::now() < until, "never ended: {}", all_text(jobs, &job));
+                for frame in w.sent() {
+                    let HubFrame::RunJob(order) = frame else { continue };
+                    if order.command.contains(pill_proto::sandbox_jobs::PACK_SAID) {
+                        asked.push(order.command.clone());
+                    }
+                    let out = w.machine_command(&order, &at, &home).env(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, &self.program).output().unwrap();
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Started)).await;
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Printed { stream: JobStream::Stdout, text: String::from_utf8_lossy(&out.stdout).into_owned() })).await;
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Ended { exit_code: out.status.code(), stopped: false })).await;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            (w.ended(&job).await, all_text(jobs, &job), asked)
+        }
+    }
+
+    #[cfg(unix)]
+    /// A job whose last run likely stands for it is made no sandbox early:
+    /// its receipt is taken, and nothing was made. One whose receipt no one
+    /// foresaw lets go of the sandbox made for it, without waiting.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_receipt_taken_leaves_no_sandbox_made_early() {
+        let mut w = World::new("early-receipt").await;
+        let (jobs, plugin, _machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY) }, false).await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let project = w.made("project.create", json!({ "name": "Web" })).await;
+        let (thread, other) = (w.thread_in(Some(&project)).await, w.thread_in(Some(&project)).await);
+        let packer = Packer::new(&w.dir);
+        let made = || lines(&plugin.join("made"));
+        let archive = tgz(&[("a.txt", "a")]);
+        packer.gives(&archive, "full NEXT");
+        let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt").await;
+        assert_eq!((row.state, made().len()), (JobState::Done, 1), "{text}");
+
+        // Its folder as it was last sent is green: none is made.
+        packer.gives(b"", "unchanged BASE");
+        let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt").await;
+        assert_eq!((row.state, made().len()), (JobState::Done, 1), "{text}");
+        assert!(text.contains("verified: reused"), "{text}");
+
+        // Nor for a command with a link's key in it, which its receipt is
+        // kept without: one for its first run alone.
+        for reused in [false, true] {
+            let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt # https://h/?_token=first-key-1").await;
+            assert_eq!((row.state, made().len(), text.contains("verified: reused")), (JobState::Done, 2, reused), "{text}");
+        }
+
+        // Another thread's first, of the same files: known once they are here.
+        packer.gives(&archive, "full NEXT");
+        let (row, text, _) = packer.ran(&mut w, &jobs, &other, "cat a.txt").await;
+        assert_eq!(row.state, JobState::Done, "{text}");
+        assert!(text.contains("verified: reused") && !text.contains("is not used"), "{text}");
+        let setup = jobs.sandboxes.get().unwrap();
+        comes_true("the one made for it is gone", || made().len() == 3 && lines(&plugin.join("destroyed")) == made() && setup.made().is_empty()).await;
+        assert!(emptied(|| setup.ledger.try_all().unwrap()).await.is_empty());
+    }
+
+    #[cfg(unix)]
+    /// A folder goes to a provider that unpacks zstd as its machine packed
+    /// it so, and again from what the hub kept of it, packed by nobody
+    /// again; to one that says it has none, its next job asks for gzip.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_folder_is_packed_as_zstd_where_it_is_taken_and_kept_so() {
+        use std::io::Read as _;
+        let mut w = World::new("pack-zstd").await;
+        let (jobs, plugin, _machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY) }, false).await;
+        // Not asked anything yet: the stand-in that takes archives whole.
+        std::fs::write(plugin.join("pill-sandbox-mock"), crate::sandbox_daemon::tests::PLUGIN).unwrap();
+        let thread = w.thread_on_the_node().await;
+        let packer = Packer::new(&w.dir);
+        let gzip = tgz(&[("a.txt", "packed\n")]);
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(gzip.as_slice()).read_to_end(&mut tar).unwrap();
+        let plain = w.dir.join("plain.tar");
+        std::fs::write(&plain, &tar).unwrap();
+        std::fs::write(plugin.join("unzstd"), plain.to_string_lossy().as_bytes()).unwrap();
+        let zstd = zstd::encode_all(tar.as_slice(), 1).unwrap();
+        let sent = || lines(&plugin.join("tars")).iter().map(|line| serde_json::from_str::<Value>(line).unwrap()["compression"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let asks_zstd = |asked: &[String]| asked.iter().map(|line| line.contains(&format!("{}=1 ", pill_proto::sandbox_jobs::PACK_ZSTD_VAR))).collect::<Vec<_>>();
+
+        packer.gives(&zstd, "full NEXT");
+        let (row, text, asked) = packer.ran(&mut w, &jobs, &thread, "cat a.txt").await;
+        assert_eq!((row.state, row.exit_code, asks_zstd(&asked)), (JobState::Done, Some(0), vec![true]), "{text}");
+        assert!(text.contains("packed\n"), "{text}");
+        assert_eq!(sent(), ["zstd"], "{text}");
+
+        // Kept as it came: sent as it is.
+        packer.gives(b"", "unchanged BASE");
+        let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt; true").await;
+        assert_eq!((row.state, sent()), (JobState::Done, vec!["zstd".to_owned(); 2]), "{text}");
+        assert!(text.contains("reused cached archive") && text.contains("packed\n") && !text.contains("as gzip instead"), "{text}");
+
+        // Its sandboxes have none after all: this job goes gzipped, from the
+        // same kept archive, and the next is packed so.
+        std::fs::write(plugin.join("no-zstd"), json!(["provider_error", "exit 96: the sandbox has no zstd"]).to_string()).unwrap();
+        let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt; true; true").await;
+        assert_eq!((row.state, sent()[2..].to_vec()), (JobState::Done, vec!["zstd".to_owned(), "gzip".into()]), "{text}");
+        assert!(text.contains("exit 96: the sandbox has no zstd; sending it as gzip instead\n") && text.contains("packed\n"), "{text}");
+        packer.gives(&gzip, "full NEXT");
+        let (row, text, asked) = packer.ran(&mut w, &jobs, &thread, "echo last; cat a.txt").await;
+        assert_eq!((row.state, asks_zstd(&asked), sent()[4..].to_vec()), (JobState::Done, vec![false], vec!["gzip".to_owned()]), "{text}");
+        assert_eq!((lines(&plugin.join("destroyed")), uploads(&w)), (lines(&plugin.join("made")), 0));
+    }
+
+    #[cfg(unix)]
+    /// To a provider that takes gzip alone, a folder kept as zstd is gzipped
+    /// once: each job after it is sent the same, and the provider is never
+    /// offered zstd again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_folder_kept_as_zstd_is_gzipped_once_for_a_provider_that_takes_gzip_alone() {
+        use std::io::Read as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let mut w = World::new("gzip-only").await;
+        let (jobs, plugin, _machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY) }, false).await;
+        std::fs::write(plugin.join("pill-sandbox-mock"), crate::sandbox_daemon::tests::PLUGIN).unwrap();
+        let thread = w.thread_on_the_node().await;
+        let packer = Packer::new(&w.dir);
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(tgz(&[("a.txt", "packed\n")]).as_slice()).read_to_end(&mut tar).unwrap();
+        std::fs::write(plugin.join("no-zstd"), json!(["unsupported", "gzip only"]).to_string()).unwrap();
+        let sent = || lines(&plugin.join("tars")).iter().map(|line| serde_json::from_str::<Value>(line).unwrap()["compression"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let cache = w.dir.join("data/sandbox-uploads").join(crate::job_folder_cache::DIR);
+        // What is kept: how each file's name ends, and which file it is.
+        let kept = || {
+            let mut kept: Vec<(bool, std::path::PathBuf, u64)> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| (e.path().extension().is_some_and(|ending| ending == "gz"), e.path(), e.metadata().unwrap().ino())).collect();
+            kept.sort();
+            kept
+        };
+
+        packer.gives(&zstd::encode_all(tar.as_slice(), 1).unwrap(), "full NEXT");
+        let (row, text, _) = packer.ran(&mut w, &jobs, &thread, "cat a.txt").await;
+        assert_eq!((row.state, sent()), (JobState::Done, vec!["zstd".to_owned(), "gzip".into()]), "{text}");
+        assert!(text.contains("gzip only; sending it as gzip instead\n") && text.contains("packed\n"), "{text}");
+        let was = kept();
+        assert!(was.len() == 2 && !was[0].0 && was[1].0, "its archive, and that gzipped: {was:?}");
+
+        // Spoilt where it lies, past how it begins: gzipped again, it fails.
+        let mut spoilt = std::fs::read(&was[0].1).unwrap();
+        spoilt[4..].fill(0xff);
+        std::fs::write(&was[0].1, &spoilt).unwrap();
+        packer.gives(b"", "unchanged BASE");
+        for (so_far, command) in [(2, "cat a.txt; true"), (3, "cat a.txt; true; true")] {
+            let (row, text, asked) = packer.ran(&mut w, &jobs, &thread, command).await;
+            assert_eq!((row.state, sent()[so_far..].to_vec()), (JobState::Done, vec!["gzip".to_owned()]), "{text}");
+            assert!(text.contains("reused cached archive") && text.contains("packed\n") && !text.contains("as gzip instead"), "{text}");
+            assert!(asked.iter().all(|line| !line.contains(&format!("{}=1 ", pill_proto::sandbox_jobs::PACK_ZSTD_VAR))), "{asked:?}");
+            assert_eq!(kept(), was, "the same, and no more");
+        }
+        assert_eq!((lines(&plugin.join("destroyed")), uploads(&w)), (lines(&plugin.join("made")), 0));
+    }
+
+    /// How often a mock was asked to `create`.
+    #[cfg(target_os = "linux")]
+    fn creates_asked(dir: &Path) -> usize {
+        lines(&dir.join("calls")).iter().filter(|call| *call == "create").count()
+    }
+
+    #[cfg(unix)]
+    /// A provider that does not make a sandbox asked for early is told of at
+    /// once, its job's folder still on its way: it cools down or its failure
+    /// counts, its room is another job's, and nobody asks it meanwhile. The
+    /// job goes on to the next provider once its folder is here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_early_create_that_fails_is_told_while_its_folder_is_packed() {
+        for code in ["unavailable", "capacity_exhausted"] {
+            let mut w = World::new(&format!("early-fails-{code}")).await;
+            let mut pace = SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) };
+            pace.placement.cooldown = LONGEST_WAIT * 10;
+            pace.placement.breaker_after = 1;
+            pace.placement.breaker_open = LONGEST_WAIT * 10;
+            let (jobs, primary, secondary, machine) = w.two_providers_paced(pace).await;
+            let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": second, "overflow": "when_full" } })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+            let folder = machine.folder.clone();
+            std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+            create_fails(&primary, code, "none today");
+            let job = w.sandbox_job("cat hello.txt", json!({})).await;
+            jobs.start(job.clone()).await;
+            // Its machine was not answered for: nothing is packed yet.
+            let scheduler = &jobs.sandboxes.get().unwrap().scheduler;
+            comes_true("its provider is passed over", || if code == "unavailable" { scheduler.breaker_open(&first) } else { scheduler.cooling_until([&first], None).contains_key(&first) }).await;
+            comes_true("its room is let go of", || scheduler.running().0 == 0).await;
+            let asked = creates_asked(&primary);
+            assert!(asked > 0);
+            let other = w.sandbox_job("echo other", json!({ "upload": false })).await;
+            jobs.start(other.clone()).await;
+            let (row, text) = (w.ended(&other).await, all_text(&jobs, &other));
+            assert_eq!(row.state, JobState::Done, "{code}: {text}");
+            assert!(text.contains("sandbox: on Secondary"), "{code}: {text}");
+            assert_eq!(w.row(&job).await.state, JobState::Queued, "{code}: its folder is still packed");
+            w.answer_until(&jobs, &folder, "it ended", || !jobs.inner().stops.contains_key(&job)).await;
+            let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
+            assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{code}: {text}");
+            assert!(text.contains("sandbox: Primary unavailable (") && text.contains("; failing over to Secondary\n") && text.contains("hello from the folder\n"), "{code}: {text}");
+            assert_eq!((creates_asked(&primary), lines(&primary.join("made")).len(), lines(&secondary.join("made")).len()), (asked, 0, 2), "{code}: {text}");
+            assert_eq!((lines(&secondary.join("destroyed")), uploads(&w)), (lines(&secondary.join("made")), 0), "{code}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// The only provider out of room for a sandbox asked for early: the room
+    /// it held is the next job's as soon as it says so, and its own job asks
+    /// it again once its folder is here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_whose_early_create_found_no_room_asks_again_with_its_folder() {
+        let mut w = World::new("early-full").await;
+        let mut pace = SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) };
+        pace.placement.requeue_most = LONGEST_WAIT;
+        let (jobs, plugin, machine) = w.sandboxed_at(pace, false).await;
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        create_fails(&plugin, "capacity_exhausted", "full");
+        let job = w.sandbox_job("cat hello.txt", json!({})).await;
+        jobs.start(job.clone()).await;
+        let scheduler = &jobs.sandboxes.get().unwrap().scheduler;
+        comes_true("its room is let go of", || creates_asked(&plugin) > 0 && scheduler.running().0 == 0).await;
+        std::fs::remove_file(plugin.join("create-fails")).unwrap();
+        let other = w.sandbox_job("echo other", json!({ "upload": false })).await;
+        jobs.start(other.clone()).await;
+        assert_eq!(w.ended(&other).await.state, JobState::Done, "{}", all_text(&jobs, &other));
+        assert_eq!(w.row(&job).await.state, JobState::Queued, "its folder is still packed");
+        w.answer_until(&jobs, &folder, "it ended", || !jobs.inner().stops.contains_key(&job)).await;
+        let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert!(text.contains("; asking again in ") && text.contains("hello from the folder\n"), "{text}");
+        assert_eq!((lines(&plugin.join("made")).len(), lines(&plugin.join("destroyed"))), (2, lines(&plugin.join("made"))));
+    }
+
+    #[cfg(unix)]
+    /// A job turned away once its folder is here, a sandbox made for it early:
+    /// its provider's room is the next job's only once that sandbox is
+    /// destroyed, never while it is still made or still there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_room_is_let_go_of_only_once_the_sandbox_made_early_in_it_is_gone() {
+        let mut w = World::new("early-room").await;
+        let (jobs, plugin, machine) = w.sandboxed_at(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) }, false).await;
+        let id = w.provider_id("Mock").await;
+        std::fs::write(plugin.join("describe"), r#"{"api":1,"name":"Mock","fields":{},"create":["size"]}"#).unwrap();
+        let resources = json!({ "sizes": [{ "name": "small", "vcpu": 1, "ram_gb": 1 }, { "name": "default", "vcpu": 2, "ram_gb": 2 }, { "name": "big", "vcpu": 4, "ram_gb": 4 }], "default_vcpu": 2, "default_ram_gb": 2 });
+        let said: Command = serde_json::from_value(json!({ "name": "hub.sandbox_described", "args": { "provider": id, "fields": {}, "resources": resources } })).unwrap();
+        w.n += 1;
+        w.record.apply(Envelope::new(format!("test-{}", w.n), pill_proto::Actor::Hub, said)).await.unwrap();
+        let max_size = |size: &str| -> Command { serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": id, "max_size": size } })).unwrap() };
+        assert!(matches!(w.member(max_size("big")).await, pill_proto::Output::Done));
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        let (making, destroying) = (plugin.join("create-held"), plugin.join("destroy-held"));
+        std::fs::write(&making, "").unwrap();
+        let made = || lines(&plugin.join("made"));
+        let job = w.sandbox_job("cat hello.txt", json!({ "size": "big" })).await;
+        jobs.start(job.clone()).await;
+        comes_true("its sandbox is being made", || made().len() == 1).await;
+        // Refused its size now, as it is about to use it.
+        assert!(matches!(w.member(max_size("")).await, pill_proto::Output::Done));
+        let next = w.sandbox_job("echo next", json!({ "upload": false })).await;
+        jobs.start(next.clone()).await;
+        let setup = jobs.sandboxes.get().unwrap();
+        w.answer_until(&jobs, &folder, "its folder is here", || setup.spool.snapshot().packing == 0).await;
+        for held in ["made", "destroyed"] {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!((made().len(), setup.scheduler.running().0), (1, 1), "its sandbox is still {held}: {}", all_text(&jobs, &next));
+            assert!(lines(&plugin.join("destroyed")).is_empty());
+            if held == "made" {
+                std::fs::write(&destroying, "").unwrap();
+                std::fs::remove_file(&making).unwrap();
+            }
+        }
+        std::fs::remove_file(&destroying).unwrap();
+        w.answer_until(&jobs, &folder, "both ended", || [&job, &next].iter().all(|job| !jobs.inner().stops.contains_key(*job))).await;
+        let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
+        assert_eq!(row.state, JobState::Failed, "{text}");
+        assert!(text.contains("made while its folder was sent is not used\n"), "{text}");
+        assert_eq!(w.ended(&next).await.state, JobState::Done, "{}", all_text(&jobs, &next));
+        assert_eq!((made().len(), lines(&plugin.join("destroyed"))), (2, made()));
+    }
+
+    #[cfg(unix)]
+    /// No sandbox is asked for early for a job stopped by now, nor for one
+    /// whose lease could not be taken: no provider is asked for anything, and
+    /// none's room is held.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_sandbox_is_made_early_for_a_job_that_will_not_run() {
+        let mut w = World::new("early-not-begun").await;
+        let (jobs, primary, secondary, _machine) = w.two_providers_paced(SandboxPace { early_most: LONGEST_WAIT, ..test_pace(1, WAIT_PROGRESS_EVERY) }).await;
+        let thread = w.thread_on_the_node().await;
+        let lent = crate::integrations::vault_lease::lent::Lent::new("early-not-begun", &thread, &["leased-0123456789"]).await;
+        let job = w.sandbox_job_of(&thread, "cat hello.txt", json!({})).await;
+        let row = w.row(&job).await;
+        jobs.stage_leases(&lent.way, &thread, "its-start", lent.staged()).unwrap();
+        let providers = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers)).await.unwrap();
+        let placed = Placed { providers: providers.clone(), project: None, isolated: false, workspace: None, secret_env: Vec::new(), hidden: Vec::new(), blind: false, unlocks: LetOut::default(), reaching: pill_proto::Reaching::default(), leased: lent.secrets(), leased_by: "its-start".into() };
+        let setup = jobs.sandboxes.get().unwrap().clone();
+        let asked = row.sandbox.clone().unwrap();
+        for (case, stopped, begun) in [("stopped", true, false), ("as it should be", false, true), ("its lease taken back", false, false)] {
+            if case == "its lease taken back" {
+                lent.way.send(lent.member.clone(), None, "integration.secret_lease_revoke", json!({ "ask": lent.leases[0].ask, "part": "p1", "lease_id": lent.leases[0].lease_id }), vec![]).await.unwrap();
+            }
+            let before = creates_asked(&primary);
+            let (_stop, stop) = watch::channel(stopped);
+            let ask = crate::placement::Ask { group: "g".into(), candidates: providers.iter().map(|p| p.id.clone()).collect(), pinned: false, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+            let early = jobs.create_early(&setup, &row, &asked, &placed, &providers, ask, &w.node, &[], &stop).await;
+            assert_eq!((early.is_some(), setup.scheduler.running().0), (begun, usize::from(begun)), "{case}");
+            if let Some(early) = early {
+                comes_true("its sandbox is made", || lines(&primary.join("made")).len() == 1).await;
+                early.let_go().await;
+            }
+            assert_eq!((creates_asked(&primary) - before, creates_asked(&secondary), setup.scheduler.running().0), (usize::from(begun), 0, 0), "{case}");
+        }
+        assert_eq!(lines(&primary.join("destroyed")), lines(&primary.join("made")));
+        lent.end();
+    }
+
+    #[cfg(unix)]
     /// Jobs packing under an upload turn, and jobs waiting for one, are
     /// counted in the queue's digest and in `places.list`'s `sandbox_jobs`,
     /// back to none once they ran: the digest's line is then as it always
@@ -29282,7 +30210,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let (home, at) = (w.dir.join("home"), w.dir.join("thread"));
         std::fs::create_dir_all(&home).unwrap();
         let going = {
-            let (jobs, to, mut synced) = (jobs.clone(), to.clone(), FolderSync { group: group.to_owned(), kept: None });
+            let (jobs, to, mut synced) = (jobs.clone(), to.clone(), FolderSync { group: group.to_owned(), ..FolderSync::default() });
             tokio::spawn(async move {
                 let asked: JobSandbox = serde_json::from_value(asked).unwrap();
                 let (_stop, mut stop) = watch::channel(false);

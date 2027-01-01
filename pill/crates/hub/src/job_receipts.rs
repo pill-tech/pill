@@ -64,7 +64,7 @@ use rusqlite::{params, Connection, InterruptHandle, OptionalExtension, Row, Tran
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::job_folder_cache::{each_told, Told, NOT_PLAIN};
+use crate::job_folder_cache::{each_told, unzstd, Packing, Told, NOT_PLAIN};
 use crate::job_output::JobOutputStore;
 
 /// The receipts' table, made with the job output store's own.
@@ -489,13 +489,18 @@ pub fn ago(now: i64, then: i64) -> String {
     }
 }
 
-/// The content fingerprint of a gzipped tar at `archive`: see
-/// [`tree_fingerprint_of`]. It is one gzip member and nothing after it:
-/// what follows is there for some readers alone.
+/// The content fingerprint of the compressed tar at `archive`: see
+/// [`tree_fingerprint_of`]. It is one gzip member or one zstd frame, which
+/// of them being no part of it, and nothing after it: what follows is there
+/// for some readers alone.
 pub fn tree_fingerprint(archive: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let (tree, unzipped) = fingerprinted(flate2::bufread::GzDecoder::new(BufReader::new(file)))?;
-    match unzipped.into_inner().fill_buf() {
+    let named = |e: std::io::Error| format!("{}: {e}", archive.display());
+    let file = BufReader::new(std::fs::File::open(archive).map_err(named)?);
+    let (tree, mut rest) = match Packing::of(archive).map_err(named)? {
+        Packing::Gzip => fingerprinted(flate2::bufread::GzDecoder::new(file)).map(|(tree, unzipped)| (tree, unzipped.into_inner()))?,
+        Packing::Zstd => fingerprinted(unzstd(file).map_err(named)?.single_frame()).map(|(tree, unzipped)| (tree, unzipped.finish()))?,
+    };
+    match rest.fill_buf() {
         Ok([]) => Ok(tree),
         Ok(_) => Err("the folder's archive goes on past its end".into()),
         Err(e) => Err(format!("the folder's archive could not be read: {e}")),

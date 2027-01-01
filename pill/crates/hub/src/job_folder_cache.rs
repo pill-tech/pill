@@ -20,6 +20,12 @@
 //! What a machine sends is read within [`LIMITS`] ([`each`]), however little
 //! of it there is to unpack.
 //!
+//! An archive is gzip's or zstd's ([`Packing`]), told by its first bytes and by
+//! nothing said of it. It is kept as its sandbox takes it, one put together
+//! from what changed too, so a job that finds it compresses nothing; where
+//! that job's provider takes gzip alone, it is made so once and kept beside it,
+//! for the next such job ([`FolderCache::gzipped`]).
+//!
 //! Nothing here is ever needed: an archive not there, let go of or not whole
 //! is packed and read again, whole. They are kept for an hour past their last
 //! use, within [`MAX_BYTES`] and [`MAX_ENTRIES`], and none outlives the hub:
@@ -27,7 +33,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,6 +61,145 @@ const LIMITS: Limits = Limits { read: UNPACKED_MOST + 1024 * 1024 * 1024, headin
 const CHECKS_MOST: usize = 4;
 /// How hard an archive put together is compressed, as its machine does.
 const LEVEL: flate2::Compression = flate2::Compression::new(2);
+/// zstd's, and the most threads that compress one: of a 357 MB source tree, one
+/// makes 108.5 MB in 1.0 s and four 108.8 MB in 0.28 s, where gzip's 2 makes
+/// 113.8 MB in 2.6 s.
+const ZSTD_LEVEL: i32 = 1;
+const ZSTD_THREADS_MOST: usize = 4;
+/// The widest window a zstd archive read may ask for, as its power of two: 8
+/// MiB, which every reader is to allow (RFC 8878, 3.1.1.1.2), and wider than
+/// any the levels used here make. A machine can have the hub hold no more.
+const ZSTD_WINDOW_LOG_MOST: u32 = 23;
+/// How a zstd frame begins (RFC 8878, 3.1.1).
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+/// What an archive is compressed with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Packing {
+    /// What every provider, and every sandbox's own `tar`, takes.
+    #[default]
+    Gzip,
+    Zstd,
+}
+
+impl Packing {
+    /// What the archive at `archive` is, by its first bytes: gzip where they
+    /// are not zstd's, for its reader to say what is wrong with it.
+    pub fn of(archive: &Path) -> io::Result<Packing> {
+        let mut start = Vec::with_capacity(ZSTD_MAGIC.len());
+        std::fs::File::open(archive)?.take(ZSTD_MAGIC.len() as u64).read_to_end(&mut start)?;
+        Ok(if start == ZSTD_MAGIC { Packing::Zstd } else { Packing::Gzip })
+    }
+
+    /// How the name of an archive kept ends.
+    fn ending(self) -> &'static str {
+        match self {
+            Packing::Gzip => "tgz",
+            Packing::Zstd => "tar.zst",
+        }
+    }
+}
+
+/// An archive's bytes unpacked: of all its gzip members or zstd frames, as
+/// `gzip` and `zstd` themselves read them, so none after the first is there
+/// for a sandbox alone.
+pub(crate) enum Unpacker<R: BufRead> {
+    Gzip(Box<flate2::bufread::MultiGzDecoder<R>>),
+    Zstd(zstd::stream::read::Decoder<'static, R>),
+}
+
+impl<R: BufRead> Read for Unpacker<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Unpacker::Gzip(gzip) => gzip.read(buf),
+            Unpacker::Zstd(zstd) => zstd.read(buf),
+        }
+    }
+}
+
+/// Opens the archive at `archive` to be unpacked, whichever it is.
+pub(crate) fn unpacker(archive: &Path) -> io::Result<Unpacker<io::BufReader<std::fs::File>>> {
+    let packing = Packing::of(archive)?;
+    let from = io::BufReader::new(std::fs::File::open(archive)?);
+    Ok(match packing {
+        Packing::Gzip => Unpacker::Gzip(Box::new(flate2::bufread::MultiGzDecoder::new(from))),
+        Packing::Zstd => Unpacker::Zstd(unzstd(from)?),
+    })
+}
+
+/// Reads `from` as zstd's, within [`ZSTD_WINDOW_LOG_MOST`].
+pub(crate) fn unzstd<R: BufRead>(from: R) -> io::Result<zstd::stream::read::Decoder<'static, R>> {
+    let mut zstd = zstd::stream::read::Decoder::with_buffer(from)?;
+    zstd.window_log_max(ZSTD_WINDOW_LOG_MOST)?;
+    Ok(zstd)
+}
+
+/// What compresses an archive as it is written.
+enum Compressor<W: Write> {
+    Gzip(flate2::write::GzEncoder<W>),
+    Zstd(zstd::stream::write::Encoder<'static, W>),
+}
+
+impl<W: Write> Compressor<W> {
+    fn new(out: W, packing: Packing) -> io::Result<Compressor<W>> {
+        Ok(match packing {
+            Packing::Gzip => Compressor::Gzip(flate2::write::GzEncoder::new(out, LEVEL)),
+            Packing::Zstd => {
+                let mut zstd = zstd::stream::write::Encoder::new(out, ZSTD_LEVEL)?;
+                // As gzip has one of its own: what comes out torn is told.
+                zstd.include_checksum(true)?;
+                let threads = std::thread::available_parallelism().map_or(1, usize::from).min(ZSTD_THREADS_MOST);
+                if threads > 1 {
+                    zstd.multithread(threads as u32)?;
+                }
+                Compressor::Zstd(zstd)
+            }
+        })
+    }
+
+    fn finish(self) -> io::Result<W> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.finish(),
+            Compressor::Zstd(zstd) => zstd.finish(),
+        }
+    }
+}
+
+impl<W: Write> Write for Compressor<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.write(buf),
+            Compressor::Zstd(zstd) => zstd.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.flush(),
+            Compressor::Zstd(zstd) => zstd.flush(),
+        }
+    }
+}
+
+/// Writes the archive at `from` again at `to`, gzipped, for a sandbox that
+/// takes no other: the same tar, to the byte. Within the bounds one is read
+/// and sent; of one past them, or not whole, nothing is left at `to`.
+pub(crate) fn gzipped(from: &Path, to: &Path) -> Result<(), String> {
+    gzipped_within(from, to, LIMITS.read, SANDBOX_ARCHIVE_MOST)
+}
+
+fn gzipped_within(from: &Path, to: &Path, read: u64, most: u64) -> Result<(), String> {
+    let made = (|| {
+        let mut tar = Metered { from: unpacker(from).map_err(unread)?, left: Rc::new(Cell::new((read, None))) };
+        let mut out = compressed(to, most, Packing::Gzip)?;
+        io::copy(&mut tar, &mut out).map_err(|err| format!("the folder could not be packed again as gzip: {err}"))?;
+        written_whole(out)
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    made
+}
 
 /// Whose folder an archive is of, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,12 +233,30 @@ pub(crate) struct CachedArchive {
     /// The clean tree and signature it was last said to be, and no copy of it
     /// was found to be: said so again, it is not read again.
     not_clean: Mutex<Option<(String, String)>>,
+    /// Held as it is gzipped, so that is done once for all who wait.
+    gzipping: Mutex<()>,
+    /// The size of what it is gzipped ([`CachedArchive::gzip_path`]), once
+    /// that is kept; none, as 0. Written only as the cache's entries are
+    /// held, so what it counts of them does not change as it counts.
+    gzip_size: AtomicU64,
 }
 
 impl CachedArchive {
     /// The one to be at `path`: whatever is there goes with it.
     fn at(path: PathBuf, sync_id: Option<String>) -> CachedArchive {
-        CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new(), not_clean: Mutex::default() }
+        CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new(), not_clean: Mutex::default(), gzipping: Mutex::default(), gzip_size: AtomicU64::new(0) }
+    }
+
+    /// Where it is kept gzipped, beside it.
+    fn gzip_path(path: &Path) -> PathBuf {
+        let mut gzip = path.as_os_str().to_owned();
+        gzip.push(".gz");
+        gzip.into()
+    }
+
+    /// The bytes it takes on the disk, gzipped too where it is kept so.
+    fn bytes(&self) -> u64 {
+        self.size.saturating_add(self.gzip_size.load(Ordering::Relaxed))
     }
 
     pub fn path(&self) -> &Path {
@@ -114,12 +277,16 @@ impl CachedArchive {
 }
 
 impl Drop for CachedArchive {
-    /// Removes its file, never on a thread that runs the hub's tasks: to let
+    /// Removes its files, never on a thread that runs the hub's tasks: to let
     /// go of a large one takes a disk a while.
     fn drop(&mut self) {
         let path = std::mem::take(&mut self.path);
+        let gzip = (*self.gzip_size.get_mut() > 0).then(|| CachedArchive::gzip_path(&path));
         let remove = move || {
             let _ = std::fs::remove_file(path);
+            if let Some(gzip) = gzip {
+                let _ = std::fs::remove_file(gzip);
+            }
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => drop(runtime.spawn_blocking(remove)),
@@ -147,6 +314,7 @@ fn link_or_copy(from: &Path, to: &Path, link: impl Fn(&Path, &Path) -> io::Resul
 }
 
 /// What the cache holds an archive by.
+#[derive(Debug)]
 struct Entry {
     archive: Arc<CachedArchive>,
     used: Instant,
@@ -155,6 +323,7 @@ struct Entry {
 }
 
 /// The archives kept ([the module](self)).
+#[derive(Debug)]
 pub(crate) struct FolderCache {
     dir: PathBuf,
     max_bytes: u64,
@@ -191,9 +360,11 @@ impl CleanCheck {
     /// The hub's own copy of the archive, and what it signs as. One that comes
     /// to nothing is removed as any other archive is.
     fn copied(&self) -> Result<(CachedArchive, String), String> {
-        let mut copy = CachedArchive::at(self.cache.place().map_err(unwritten)?, None);
+        // As the one it is of: that is how sandboxes here are sent theirs.
+        let packing = Packing::of(self.archive.path()).map_err(unread)?;
+        let mut copy = CachedArchive::at(self.cache.place(packing).map_err(unwritten)?, None);
         // One past all that is kept would only have the others let go of.
-        let signature = clean_copy(self.archive.path(), &copy.path, &self.key.tree, self.cache.max_bytes.min(SANDBOX_ARCHIVE_MOST), &LIMITS)?;
+        let signature = clean_copy(self.archive.path(), &copy.path, packing, &self.key.tree, self.cache.max_bytes.min(SANDBOX_ARCHIVE_MOST), &LIMITS)?;
         copy.size = std::fs::metadata(&copy.path).map_err(unwritten)?.len();
         Ok((copy, signature))
     }
@@ -232,7 +403,7 @@ impl FolderCache {
     }
 
     /// Where the next archive goes, in the folder they are kept in.
-    fn place(&self) -> io::Result<PathBuf> {
+    fn place(&self, packing: Packing) -> io::Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut make = std::fs::DirBuilder::new();
         make.recursive(true);
@@ -241,13 +412,13 @@ impl FolderCache {
         make.create(&self.dir)?;
         // Never a name an earlier hub's was: what still held one removes it.
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Ok(self.dir.join(format!("{since:x}-{}-{}.tgz", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+        Ok(self.dir.join(format!("{since:x}-{}-{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed), packing.ending())))
     }
 
     /// Keeps the archive at `from`, which nothing writes to again, beside it.
     /// It is found by nothing yet, and gone with what this gives.
     pub fn add(&self, from: &Path, sync_id: Option<String>) -> io::Result<Arc<CachedArchive>> {
-        let path = self.place()?;
+        let path = self.place(Packing::of(from)?)?;
         link_or_copy(from, &path, |from, to| std::fs::hard_link(from, to))?;
         let mut archive = CachedArchive::at(path, sync_id);
         archive.size = std::fs::metadata(&archive.path)?.len();
@@ -284,10 +455,10 @@ impl FolderCache {
     #[must_use]
     fn let_go(&self, entries: &mut Vec<Entry>, now: Instant) -> Vec<Entry> {
         let mut gone: Vec<Entry> = entries.extract_if(.., |entry| (entry.folder.is_none() && entry.clean.is_none()) || now.saturating_duration_since(entry.used) >= self.ttl).collect();
-        let mut bytes: u64 = entries.iter().map(|entry| entry.archive.size).sum();
+        let mut bytes: u64 = entries.iter().map(|entry| entry.archive.bytes()).sum();
         let mut past = 0;
         while entries.len() - past > self.max_entries || bytes > self.max_bytes {
-            bytes -= entries[past].archive.size;
+            bytes -= entries[past].archive.bytes();
             past += 1;
         }
         gone.extend(entries.drain(..past));
@@ -333,6 +504,30 @@ impl FolderCache {
         if let Some(at) = entries.iter().position(|entry| Arc::ptr_eq(&entry.archive, archive)) {
             used(&mut entries, at, Instant::now());
         }
+    }
+
+    /// Writes `archive`, which `from` is too, gzipped at `to` ([`gzipped`]),
+    /// and keeps that beside it: whoever asks next is given the same, with
+    /// nothing compressed. It counts as the archive's own bytes, and goes with
+    /// it; what would be past all that is kept is only written. Blocks.
+    pub fn gzipped(&self, archive: &CachedArchive, from: &Path, to: &Path) -> Result<(), String> {
+        let _one = locked(&archive.gzipping);
+        let (kept, size) = (CachedArchive::gzip_path(&archive.path), archive.gzip_size.load(Ordering::Relaxed));
+        let whole = size > 0 && std::fs::metadata(&kept).is_ok_and(|there| there.len() == size);
+        if whole && link_or_copy(&kept, to, |from, to| std::fs::hard_link(from, to)).is_ok() {
+            return Ok(());
+        }
+        gzipped(from, to)?;
+        let size = std::fs::metadata(to).map_or(0, |made| made.len());
+        if size == 0 || archive.size.saturating_add(size) > self.max_bytes || link_or_copy(to, &kept, |from, to| std::fs::hard_link(from, to)).is_err() {
+            return Ok(());
+        }
+        let mut entries = self.entries();
+        archive.gzip_size.store(size, Ordering::Relaxed);
+        let gone = self.let_go(&mut entries, Instant::now());
+        drop(entries);
+        drop(gone);
+        Ok(())
     }
 
     /// A folder's archive is found no more: it was no use.
@@ -421,13 +616,12 @@ impl<R: Read> Read for Metered<R> {
     }
 }
 
-/// An archive's bytes: all its gzip members, as `gzip` itself reads them, so
-/// none after the first is there for a sandbox alone.
-type Unzipped = Metered<flate2::read::MultiGzDecoder<io::BufReader<std::fs::File>>>;
+/// An archive's bytes, as they are read.
+type Unzipped = Metered<Unpacker<io::BufReader<std::fs::File>>>;
 
 /// Gives `of` each entry of the archive at `archive`, and reads all of it
-/// within `limits`: to its last byte, as the sum its gzip ends with is checked
-/// only there. Nothing may follow its last entry but zeros: another `tar` than
+/// within `limits`: to its last byte, as the sum it ends with is checked only
+/// there. Nothing may follow its last entry but zeros: another `tar` than
 /// this one might go on to read it.
 fn each(archive: &Path, limits: &Limits, of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
     each_as(archive, limits, false, of)
@@ -436,8 +630,8 @@ fn each(archive: &Path, limits: &Limits, of: impl FnMut(&mut tar::Entry<'_, Unzi
 /// As [`each`]; or, `raw`, each header there is as an entry of its own, those
 /// too that only hold a name too long for the one after them.
 fn each_as(archive: &Path, limits: &Limits, raw: bool, of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
-    let file = std::fs::File::open(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
-    each_in(flate2::read::MultiGzDecoder::new(io::BufReader::new(file)), limits, raw, of).map(drop)
+    let from = unpacker(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
+    each_in(from, limits, raw, of).map(drop)
 }
 
 /// As [`each_as`], of a tar already unzipped, given back read to its end.
@@ -578,18 +772,19 @@ fn is_plain_name(name: &[u8]) -> bool {
 /// those it holds, each with its name, mode, time and target as they are. Of
 /// one that is not a delta of `base_id`, holds anything but files and links
 /// below the folder, or says a file is gone that was not there, nothing is
-/// put at `to`; nor of one past `most` bytes.
-pub(crate) fn apply_delta(base: &Path, base_id: &str, delta: &Path, to: &Path, most: u64) -> Result<(), String> {
-    apply_delta_within(base, base_id, delta, to, most, &LIMITS)
+/// put at `to`; nor of one past `most` bytes. It is written as `packing`,
+/// whatever either of them is.
+pub(crate) fn apply_delta(base: &Path, base_id: &str, delta: &Path, to: &Path, packing: Packing, most: u64) -> Result<(), String> {
+    apply_delta_within(base, base_id, delta, to, packing, most, &LIMITS)
 }
 
-fn apply_delta_within(base: &Path, base_id: &str, delta: &Path, to: &Path, most: u64, limits: &Limits) -> Result<(), String> {
+fn apply_delta_within(base: &Path, base_id: &str, delta: &Path, to: &Path, packing: Packing, most: u64, limits: &Limits) -> Result<(), String> {
     let (gone, held) = delta_names(delta, base_id, *limits)?;
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let made = (|| {
-        write_archive(&part, most, |out| {
+        write_archive(&part, most, packing, |out| {
             let mut left = UNPACKED_MOST;
             // A name may be there more than once (Git lists a file in conflict
             // once a side): each of them is gone.
@@ -620,15 +815,26 @@ fn apply_delta_within(base: &Path, base_id: &str, delta: &Path, to: &Path, most:
 }
 
 /// An archive being written by the hub.
-type Written = tar::Builder<flate2::write::GzEncoder<io::BufWriter<Capped>>>;
+type Written = tar::Builder<Compressor<io::BufWriter<Capped>>>;
 
 /// Writes the archive at `to`, of what `with` puts in it and `most` bytes at
 /// most. One it fails to write whole is for the caller to remove.
-fn write_archive(to: &Path, most: u64, with: impl FnOnce(&mut Written) -> Result<(), String>) -> Result<(), String> {
-    let file = std::fs::File::create(to).map_err(unwritten)?;
-    let mut out = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(Capped { out: file, left: most }), LEVEL));
+fn write_archive(to: &Path, most: u64, packing: Packing, with: impl FnOnce(&mut Written) -> Result<(), String>) -> Result<(), String> {
+    let mut out = tar::Builder::new(compressed(to, most, packing)?);
     with(&mut out)?;
-    out.into_inner().and_then(|out| out.finish()).and_then(|out| out.into_inner().map_err(io::IntoInnerError::into_error)).map(drop).map_err(unwritten)
+    written_whole(out.into_inner().map_err(unwritten)?)
+}
+
+/// A new file at `to`, of `most` bytes at most, for what is written to it
+/// compressed.
+fn compressed(to: &Path, most: u64, packing: Packing) -> Result<Compressor<io::BufWriter<Capped>>, String> {
+    let file = std::fs::File::create(to).map_err(unwritten)?;
+    Compressor::new(io::BufWriter::new(Capped { out: file, left: most }), packing).map_err(unwritten)
+}
+
+/// Writes what is left of it, to its last byte.
+fn written_whole(out: Compressor<io::BufWriter<Capped>>) -> Result<(), String> {
+    out.finish().and_then(|out| out.into_inner().map_err(io::IntoInnerError::into_error)).map(drop).map_err(unwritten)
 }
 
 fn unwritten(err: io::Error) -> String {
@@ -787,13 +993,13 @@ impl Write for Capped {
 /// `tar` can find in it what this one does not. The machine's own is refused
 /// all the same where another `tar` might read it as other files than these:
 /// no machine's packer writes one so.
-fn clean_copy(archive: &Path, to: &Path, tree: &str, most: u64, limits: &Limits) -> Result<String, String> {
+fn clean_copy(archive: &Path, to: &Path, packing: Packing, tree: &str, most: u64, limits: &Limits) -> Result<String, String> {
     use tar::EntryType;
     each_as(archive, limits, true, |entry| match entry.header().entry_type() {
         EntryType::Regular | EntryType::Symlink | EntryType::GNULongName | EntryType::GNULongLink if is_plainly_told(entry.header()) => Ok(()),
         _ => Err(NOT_TOLD.into()),
     })?;
-    write_archive(to, most, |out| {
+    write_archive(to, most, packing, |out| {
         let mut left = UNPACKED_MOST;
         each(archive, limits, |entry| {
             let name = name_of(entry);
@@ -985,6 +1191,19 @@ mod tests {
         out.into_inner().unwrap().finish().unwrap();
     }
 
+    /// The archive at `from` again at `to`, its bytes as `packing`'s.
+    fn again(from: &Path, to: &Path, packing: Packing) {
+        let mut out = compressed(to, 1 << 30, packing).unwrap();
+        io::copy(&mut unpacker(from).unwrap(), &mut out).unwrap();
+        written_whole(out).unwrap();
+    }
+
+    fn unpacked(archive: &Path) -> Vec<u8> {
+        let mut out = Vec::new();
+        unpacker(archive).unwrap().read_to_end(&mut out).unwrap();
+        out
+    }
+
     const INFO: &[u8] = b"v=1\nbase=p1\n";
 
     fn signature_of(archive: &Path, tree: &str) -> Result<String, String> {
@@ -993,7 +1212,7 @@ mod tests {
 
     /// What the hub's own copy of `archive` signs as, written beside it.
     fn copy_signs(archive: &Path, tree: &str) -> Result<String, String> {
-        clean_copy(archive, &archive.with_extension("copy"), tree, 1 << 20, &LIMITS)
+        clean_copy(archive, &archive.with_extension("copy"), Packing::Gzip, tree, 1 << 20, &LIMITS)
     }
 
     /// What was sent before put together with what changed since is what a
@@ -1012,7 +1231,7 @@ mod tests {
         archive(&at("then.tgz"), &[], "", &then);
         archive(&at("now.tgz"), &[], "", &now);
         archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"dir/inner\0gone\0sub/gone\0")], PACK_DELTA_FILES, &new);
-        apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("made.tgz"), 1 << 20).unwrap();
+        apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("made.tgz"), Packing::Gzip, 1 << 20).unwrap();
         assert_eq!(tree_fingerprint(&at("made.tgz")).unwrap(), tree_fingerprint(&at("now.tgz")).unwrap());
         assert_ne!(tree_fingerprint(&at("made.tgz")).unwrap(), tree_fingerprint(&at("then.tgz")).unwrap());
         assert!(!at("made.tgz.part").exists());
@@ -1034,8 +1253,90 @@ mod tests {
         // Any `tar` reads it, and it is a base as any other.
         assert!(std::process::Command::new("tar").arg("-tzf").arg(at("made.tgz")).output().unwrap().status.success());
         archive(&at("none.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[]);
-        apply_delta(&at("made.tgz"), "p1", &at("none.tgz"), &at("again.tgz"), 1 << 20).unwrap();
+        apply_delta(&at("made.tgz"), "p1", &at("none.tgz"), &at("again.tgz"), Packing::Gzip, 1 << 20).unwrap();
         assert_eq!(tree_fingerprint(&at("again.tgz")).unwrap(), tree_fingerprint(&at("now.tgz")).unwrap());
+    }
+
+    /// A folder is put together as its sandbox takes it, whatever its base and
+    /// what changed came as; and is the same folder, to its receipt, as zstd
+    /// and as gzip.
+    #[test]
+    fn a_folder_is_put_together_as_zstd_or_gzip_from_either() {
+        let dir = Dir::new("packings");
+        let at = |name: &str| dir.0.join(name);
+        let noise: Vec<u8> = (0..40_000u32).flat_map(|n| sha2::Sha256::digest(n.to_le_bytes())).collect();
+        archive(&at("then.tgz"), &[], "", &[(b"a", text("old")), (b"gone", text("g")), (b"noise", Is::File(0o644, noise.clone())), (b"l", Is::Link(b"a".to_vec()))]);
+        archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"gone\0")], PACK_DELTA_FILES, &[(b"a", text("new"))]);
+        archive(&at("now.tgz"), &[], "", &[(b"noise", Is::File(0o644, noise)), (b"l", Is::Link(b"a".to_vec())), (b"a", text("new"))]);
+        for name in ["then", "delta"] {
+            again(&at(&format!("{name}.tgz")), &at(&format!("{name}.zst")), Packing::Zstd);
+        }
+        let now = tree_fingerprint(&at("now.tgz")).unwrap();
+        let mut made = Vec::new();
+        for base in ["then.tgz", "then.zst"] {
+            for delta in ["delta.tgz", "delta.zst"] {
+                for packing in [Packing::Gzip, Packing::Zstd] {
+                    apply_delta(&at(base), "p1", &at(delta), &at("made"), packing, 4 << 20).unwrap();
+                    assert_eq!(Packing::of(&at("made")).unwrap(), packing);
+                    assert_eq!(tree_fingerprint(&at("made")).unwrap(), now, "{base} {delta} {packing:?}");
+                    made.push(unpacked(&at("made")));
+                }
+            }
+        }
+        assert!(made.iter().all(|tar| *tar == made[0]), "the same tar each way");
+
+        // Kept as it came, by a name that says so, and given as it is.
+        let cache = FolderCache::new(at("kept"));
+        let kept = cache.add(&at("made"), Some("p2".into())).unwrap();
+        assert!(kept.path().to_string_lossy().ends_with(".tar.zst"));
+        kept.link_to(&at("job.tgz")).unwrap();
+        assert_eq!(std::fs::read(at("job.tgz")).unwrap(), std::fs::read(at("made")).unwrap(), "compressed once");
+        assert!(cache.add(&at("then.tgz"), None).unwrap().path().to_string_lossy().ends_with(".tgz"));
+
+        // So is the hub's own copy of a clean tree.
+        let tree = "a".repeat(40);
+        let signature = signature_of(&at("made"), &tree).unwrap();
+        cache.to_check(&kept, CleanKey { group: "prj_a".into(), tree, signature }).unwrap().run();
+        let clean = cache.clean_trees("prj_a");
+        assert!(clean.len() == 1 && Packing::of(clean[0].1.path()).unwrap() == Packing::Zstd);
+
+        // Cut short anywhere, or with more after it, it is no folder.
+        let whole = std::fs::read(at("made")).unwrap();
+        for len in [4, 5, whole.len() / 2, whole.len() - 4, whole.len() - 1] {
+            std::fs::write(at("cut"), &whole[..len]).unwrap();
+            assert!(apply_delta(&at("cut"), "p1", &at("delta.zst"), &at("to"), Packing::Zstd, 4 << 20).is_err() && !at("to").exists(), "{len}");
+            assert!(tree_fingerprint(&at("cut")).is_err(), "{len}");
+        }
+        for more in [&b"x"[..], &whole[..], &b"\x50\x2a\x4d\x18\x01\0\0\0x"[..]] {
+            std::fs::write(at("more"), [&whole[..], more].concat()).unwrap();
+            assert!(tree_fingerprint(&at("more")).is_err());
+        }
+    }
+
+    /// For a sandbox that takes gzip alone the same tar is written again, or
+    /// nothing is.
+    #[test]
+    fn an_archive_is_gzipped_again_whole_or_not_at_all() {
+        let dir = Dir::new("gzipped");
+        let at = |name: &str| dir.0.join(name);
+        archive(&at("a.tgz"), &[], "", &[(b"a", text(&"the same line\n".repeat(10_000))), (b"l", Is::Link(b"a".to_vec()))]);
+        again(&at("a.tgz"), &at("a.zst"), Packing::Zstd);
+        gzipped(&at("a.zst"), &at("b.tgz")).unwrap();
+        assert_eq!(Packing::of(&at("b.tgz")).unwrap(), Packing::Gzip);
+        assert!(unpacked(&at("b.tgz")) == unpacked(&at("a.tgz")));
+        assert!(std::process::Command::new("tar").arg("-tzf").arg(at("b.tgz")).output().unwrap().status.success());
+        let (tar, size) = (unpacked(&at("a.zst")).len() as u64, std::fs::metadata(at("b.tgz")).unwrap().len());
+        gzipped_within(&at("a.zst"), &at("b.tgz"), tar, size).unwrap();
+        assert!(gzipped_within(&at("a.zst"), &at("b.tgz"), tar - 1, size).unwrap_err().contains("it unpacks to more than a folder may") && !at("b.tgz").exists());
+        assert!(gzipped_within(&at("a.zst"), &at("b.tgz"), tar, size - 1).unwrap_err().contains("past the most a sandbox is sent") && !at("b.tgz").exists());
+        let whole = std::fs::read(at("a.zst")).unwrap();
+        std::fs::write(at("a.zst"), &whole[..whole.len() - 1]).unwrap();
+        assert!(gzipped(&at("a.zst"), &at("b.tgz")).is_err() && !at("b.tgz").exists());
+        assert!(gzipped(&at("none"), &at("b.tgz")).is_err() && !at("b.tgz").exists());
+        // What asks for more memory than any archive here needs is not read: a
+        // frame of a 1 GiB window.
+        std::fs::write(at("wide"), [&ZSTD_MAGIC[..], &[0, 0xa0, 1, 0, 0]].concat()).unwrap();
+        assert!(gzipped(&at("wide"), &at("b.tgz")).is_err());
     }
 
     /// What is not a delta of that very pack, whole, naming files below the
@@ -1052,7 +1353,7 @@ mod tests {
         };
         let tried = |notes: &[(&str, &[u8])], under: &str, files: &[(&[u8], Is)]| {
             archive(&at("delta.tgz"), notes, under, files);
-            let got = apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20);
+            let got = apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20);
             refused("refused");
             got.unwrap_err()
         };
@@ -1083,16 +1384,16 @@ mod tests {
                 std::fs::write(at("delta.tgz"), &good).unwrap();
                 std::fs::write(at("base.tgz"), &then).unwrap();
                 std::fs::write(if which == "delta" { at("delta.tgz") } else { at("base.tgz") }, &whole[..len]).unwrap();
-                assert!(apply_delta(&at("base.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20).is_err(), "{which} at {len}");
+                assert!(apply_delta(&at("base.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20).is_err(), "{which} at {len}");
                 refused(which);
             }
         }
         // Nor one past the most a sandbox is sent, to the byte.
-        apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), 1 << 20).unwrap();
+        apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20).unwrap();
         let size = std::fs::metadata(at("to.tgz")).unwrap().len();
-        apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), size).unwrap();
+        apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), Packing::Gzip, size).unwrap();
         std::fs::remove_file(at("to.tgz")).unwrap();
-        let err = apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), size - 1).unwrap_err();
+        let err = apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), Packing::Gzip, size - 1).unwrap_err();
         assert!(err.contains("past the most a sandbox is sent"), "{err}");
         refused("too large");
     }
@@ -1118,11 +1419,11 @@ mod tests {
                 .unwrap();
                 names
             };
-            apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("made.tgz"), 1 << 20).unwrap();
+            apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("made.tgz"), Packing::Gzip, 1 << 20).unwrap();
             assert_eq!(names("made.tgz"), ["keep"], "{sides}");
             assert_eq!(tree_fingerprint(&at("made.tgz")).unwrap(), tree_fingerprint(&at("now.tgz")).unwrap());
             // Nor is any left beside what it was resolved to.
-            apply_delta(&at("then.tgz"), "p1", &at("edit.tgz"), &at("made.tgz"), 1 << 20).unwrap();
+            apply_delta(&at("then.tgz"), "p1", &at("edit.tgz"), &at("made.tgz"), Packing::Gzip, 1 << 20).unwrap();
             assert_eq!(names("made.tgz"), ["keep", "doomed"], "{sides}");
         }
     }
@@ -1159,7 +1460,7 @@ mod tests {
             out.append(&header(PACK_DELTA_DELETES.as_bytes(), tar::EntryType::Regular, 0), io::empty()).unwrap();
         };
         let tried = |limits: &Limits| {
-            let got = apply_delta_within(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 30, limits);
+            let got = apply_delta_within(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 30, limits);
             assert!(!at("to.tgz.part").exists());
             got
         };
@@ -1191,10 +1492,10 @@ mod tests {
             assert!(tried(&limits).unwrap_err().contains("it unpacks to more than a folder may"));
         }
         assert!(signature_within(&at("delta.tgz"), "t", small).unwrap_err().contains("it unpacks to more"));
-        assert!(clean_copy(&at("delta.tgz"), &at("copy.tgz"), "t", 1 << 20, &small).unwrap_err().contains("it unpacks to more"));
+        assert!(clean_copy(&at("delta.tgz"), &at("copy.tgz"), Packing::Gzip, "t", 1 << 20, &small).unwrap_err().contains("it unpacks to more"));
         std::fs::copy(at("delta.tgz"), at("big.tgz")).unwrap();
         written(&at("delta.tgz"), notes);
-        let err = apply_delta_within(&at("big.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 30, &small).unwrap_err();
+        let err = apply_delta_within(&at("big.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 30, &small).unwrap_err();
         assert!(err.contains("it unpacks to more"), "{err}");
         written(&at("delta.tgz"), |out| {
             notes(out);
@@ -1316,7 +1617,7 @@ mod tests {
             });
             written(&at("base.tgz"), link(b"l", target, bytes));
             archive(&at("same.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[]);
-            let got = [apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20), apply_delta(&at("base.tgz"), "p1", &at("same.tgz"), &at("to.tgz"), 1 << 20), signature_of(&at("base.tgz"), "t").map(|_| ())];
+            let got = [apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20), apply_delta(&at("base.tgz"), "p1", &at("same.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20), signature_of(&at("base.tgz"), "t").map(|_| ())];
             for got in got {
                 assert_eq!(got, if bad { Err(none.to_owned()) } else { Ok(()) }, "{target:?}");
             }
@@ -1326,7 +1627,7 @@ mod tests {
         archive(&at("nul.tgz"), &[], "", &[(b"l", Is::Link(long.clone()))]);
         assert_eq!(signature_of(&at("nul.tgz"), "t").unwrap_err(), none);
         archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[(b"l", Is::Link(long))]);
-        assert_eq!(apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20).unwrap_err(), none);
+        assert_eq!(apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), Packing::Gzip, 1 << 20).unwrap_err(), none);
     }
 
     fn key(group: &str) -> FolderKey {
@@ -1740,6 +2041,46 @@ mod tests {
         assert_eq!((entries.len(), gone.len(), files_in(&dir.0.join("kept"))), (1, 2, 3));
         drop(gone);
         assert_eq!(files_in(&dir.0.join("kept")), 1);
+    }
+
+    /// An archive is gzipped once, for all who ask: what was made of it is
+    /// kept beside it, takes its room among what is kept, and goes with it.
+    /// One past all of that is made, and not kept.
+    #[test]
+    fn an_archive_is_gzipped_once_and_kept_so_within_the_same_bounds() {
+        let dir = Dir::new("gzipped");
+        let at = |name: &str| dir.0.join(name);
+        // Bytes that do not compress, so neither is the smaller by much.
+        let noise: Vec<u8> = (0..200u32).flat_map(|n| sha2::Sha256::digest(n.to_le_bytes())).collect();
+        archive(&at("sent.tgz"), &[], "", &[(b"noise", Is::File(0o644, noise))]);
+        again(&at("sent.tgz"), &at("sent"), Packing::Zstd);
+        std::fs::write(at("spoilt"), "no archive").unwrap();
+        gzipped(&at("sent"), &at("as-made")).unwrap();
+        let (own, twin) = (std::fs::metadata(at("sent")).unwrap().len(), std::fs::metadata(at("as-made")).unwrap().len());
+        for (most, twin_kept, other_kept) in [(own + twin + 10, true, true), (own + twin + 9, true, false), (own + twin - 1, false, true), (own + 10, false, true)] {
+            let kept = at(&format!("kept-{most}"));
+            let cache = FolderCache::with_limits(kept.clone(), most, 3, TTL);
+            cache.keep_folder(&cache.add(&dir.sized("other", 10), None).unwrap(), FolderKey { folder: Some("/other".into()), ..key("prj_a") });
+            let one = cache.add(&at("sent"), None).unwrap();
+            cache.keep_folder(&one, key("prj_a"));
+            cache.gzipped(&one, &at("sent"), &at("to")).unwrap();
+            assert!(matches!(Packing::of(&at("to")), Ok(Packing::Gzip)) && unpacked(&at("to")) == unpacked(&at("sent")), "{most}");
+            // Asked again, nothing is read: what it is made of could not be.
+            assert_eq!(cache.gzipped(&one, &at("spoilt"), &at("again")).is_ok(), twin_kept, "{most}");
+            if twin_kept {
+                assert_eq!(unpacked(&at("again")), unpacked(&at("sent")), "{most}");
+                std::fs::remove_file(at("again")).unwrap();
+            }
+            let other = cache.folder(&FolderKey { folder: Some("/other".into()), ..key("prj_a") }).is_some();
+            assert_eq!(other, other_kept, "{most}");
+            assert_eq!(files_in(&kept), 1 + usize::from(twin_kept) + usize::from(other), "{most}");
+            assert!(cache.folder(&key("prj_a")).is_some(), "{most}");
+            // What a job was given stays as the cache lets go of both.
+            cache.forget(&one);
+            drop(one);
+            assert_eq!(files_in(&kept), usize::from(other), "{most}");
+            std::fs::remove_file(at("to")).unwrap();
+        }
     }
 
     /// On the hub's own threads, a file is removed all the same, beside them.

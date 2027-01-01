@@ -1,7 +1,8 @@
 //! `pill-node sandbox-pack <list>`: the names in `<list>`, from the folder
-//! it runs in, written to standard output as a gzipped tar. The line that
-//! packs a folder for a sandbox ([`pill_proto::sandbox_jobs::pack_line`])
-//! runs it in `tar`'s place, by the path the node gives its jobs
+//! it runs in, written to standard output as a gzipped tar, or as zstd's
+//! where the hub says it reads that ([`Packing`]). The line that packs a folder
+//! for a sandbox ([`pill_proto::sandbox_jobs::pack_line`]) runs it in `tar`'s
+//! place, by the path the node gives its jobs
 //! ([`pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR`]).
 //!
 //! The folder may be one others write as it is packed (an Isolated VM mounts
@@ -24,7 +25,7 @@
 //!
 //! Told by variables that the hub has an earlier pack of the folder
 //! ([`Ask`]), it looks at each name as it would to pack it and sends only
-//! what is not as it was then: nothing, or a gzipped tar of what changed and
+//! what is not as it was then: nothing, or a tar of what changed and
 //! the names that are gone ([`delta`]), or, where most of it changed, the
 //! whole. What it packed it writes down ([`Manifest`]) for the next, never
 //! where a file changed as it was read or a name was left out.
@@ -85,11 +86,12 @@ pub fn main(args: &[OsString]) -> i32 {
         return FAILED;
     };
     let sync = Ask::asked(|name| std::env::var_os(name));
+    let as_ = Packing::asked(|name| std::env::var_os(name));
     let packed = at::open_path(Path::new(".")).and_then(|root| {
         let names = || File::open(list).map(|list| io::BufReader::new(list).split(b'\n'));
         match &sync {
-            Some(sync) => pack_synced(root, names, sync, io::stdout().lock()),
-            None => pack_whole(root, names, io::stdout().lock()),
+            Some(sync) => pack_synced(root, names, sync, as_, io::stdout().lock()),
+            None => pack_whole(root, names, as_, io::stdout().lock()),
         }
     });
     match packed {
@@ -163,6 +165,79 @@ impl LeftOut {
 /// larger than it was (`zlib-rs` writes fixed codes alone there).
 const PACK_LEVEL: flate2::Compression = flate2::Compression::new(2);
 
+/// zstd's: its fastest but the negative ones. Of a 357 MB source tree it makes
+/// 108.5 MB in 1.0 s, where gzip's 2 makes 113.8 MB in 2.6 s; 3 makes 95.8 MB
+/// in 1.7 s. On one thread: packing goes on beside the thread's own work.
+const PACK_ZSTD_LEVEL: i32 = 1;
+
+/// What an archive is compressed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Packing {
+    /// At the level that suits what is packed ([`level_of`]).
+    Gzip,
+    /// At [`PACK_ZSTD_LEVEL`], whatever is packed: what does not compress it
+    /// soon gives up on, and stores.
+    Zstd,
+}
+
+impl Packing {
+    /// What the hub's line asks for by `var`: zstd only by the very word it
+    /// says ([`wire::PACK_ZSTD_VAR`]), for a hub from before reads gzip alone.
+    fn asked(var: impl Fn(&str) -> Option<OsString>) -> Packing {
+        if var(wire::PACK_ZSTD_VAR).is_some_and(|said| said == "1") { Packing::Zstd } else { Packing::Gzip }
+    }
+}
+
+/// How an archive is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
+    Gzip(flate2::Compression),
+    Zstd(i32),
+}
+
+/// What compresses an archive as it is written.
+enum Compressor<W: Write> {
+    Gzip(flate2::write::GzEncoder<W>),
+    Zstd(zstd::stream::write::Encoder<'static, W>),
+}
+
+impl<W: Write> Compressor<W> {
+    fn new(out: W, level: Level) -> io::Result<Compressor<W>> {
+        Ok(match level {
+            Level::Gzip(level) => Compressor::Gzip(flate2::write::GzEncoder::new(out, level)),
+            Level::Zstd(level) => {
+                let mut zstd = zstd::stream::write::Encoder::new(out, level)?;
+                // As gzip has one of its own: what comes out torn is told.
+                zstd.include_checksum(true)?;
+                Compressor::Zstd(zstd)
+            }
+        })
+    }
+
+    fn finish(self) -> io::Result<W> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.finish(),
+            Compressor::Zstd(zstd) => zstd.finish(),
+        }
+    }
+}
+
+impl<W: Write> Write for Compressor<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.write(buf),
+            Compressor::Zstd(zstd) => zstd.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Compressor::Gzip(gzip) => gzip.flush(),
+            Compressor::Zstd(zstd) => zstd.flush(),
+        }
+    }
+}
+
 /// The endings of files that are compressed already: to compress one again
 /// takes a processor as long as any other, and makes it no smaller. (A
 /// `.tar.gz` ends in `.gz`, a `.tar.zst` in `.zst`.)
@@ -219,19 +294,23 @@ fn level_of(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::
     Ok(if store { flate2::Compression::none() } else { PACK_LEVEL })
 }
 
-/// Packs all `names` gives, at the level that suits it ([`level_of`]).
-fn pack_whole<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, out: impl Write) -> io::Result<Packed> {
-    let level = level_of(root.try_clone()?, names()?)?;
+/// Packs all `names` gives `as_` the hub asked, for gzip at the level that suits
+/// it ([`level_of`]).
+fn pack_whole<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, as_: Packing, out: impl Write) -> io::Result<Packed> {
+    let level = match as_ {
+        Packing::Gzip => Level::Gzip(level_of(root.try_clone()?, names()?)?),
+        Packing::Zstd => Level::Zstd(PACK_ZSTD_LEVEL),
+    };
     pack(root, names()?, level, out)
 }
 
-/// Writes the files and links `names` names in `root` to `out`, a gzipped
+/// Writes the files and links `names` names in `root` to `out`, a compressed
 /// tar, each read as its name comes, and once: Git lists a file in conflict
 /// once a side. A name not there, or that cannot be read, fails the pack.
 ///
-/// Compressed at `level` ([`level_of`]), which any `gzip` or `tar -xz` reads.
-fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: flate2::Compression, out: impl Write) -> io::Result<Packed> {
-    let mut archive = Archive::new(root, level, out);
+/// Compressed at `level`: gzip's any `gzip` or `tar -xz` reads.
+fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: Level, out: impl Write) -> io::Result<Packed> {
+    let mut archive = Archive::new(root, level, out)?;
     let mut listed: HashSet<Vec<u8>> = HashSet::new();
     for name in names {
         let name = name?;
@@ -244,14 +323,14 @@ fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: flat
 
 /// An archive being written, and what it says of what it holds.
 struct Archive<W: Write> {
-    tar: tar::Builder<flate2::write::GzEncoder<io::BufWriter<W>>>,
+    tar: tar::Builder<Compressor<io::BufWriter<W>>>,
     folders: Folders,
     packed: Packed,
 }
 
 impl<W: Write> Archive<W> {
-    fn new(root: Dir, level: flate2::Compression, out: W) -> Archive<W> {
-        Archive { tar: tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), level)), folders: Folders::of(root), packed: Packed::default() }
+    fn new(root: Dir, level: Level, out: W) -> io::Result<Archive<W>> {
+        Ok(Archive { tar: tar::Builder::new(Compressor::new(io::BufWriter::new(out), level)?), folders: Folders::of(root), packed: Packed::default() })
     }
 
     /// Sends the file or link `name` names, its name after `under` in the
@@ -572,7 +651,7 @@ fn look(folders: &mut Folders, name: &[u8]) -> io::Result<Option<Seen>> {
 
 /// Packs what `names` gives for a hub that may have an earlier pack of it, and
 /// says what it wrote ([`Ask::say`]).
-fn pack_synced<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, sync: &Ask, out: impl Write) -> io::Result<Packed> {
+fn pack_synced<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, sync: &Ask, as_: Packing, out: impl Write) -> io::Result<Packed> {
     // One that is not there, not whole or of another folder is none.
     let base = sync.base.as_ref().and_then(|id| Some((id, std::fs::read(sync.manifest(id)).ok()?)));
     let base = base.and_then(|(id, bytes)| Some((id, Manifest::from_bytes(&bytes).filter(|then| then.folder == sync.folder)?)));
@@ -584,11 +663,11 @@ fn pack_synced<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl F
                 sync.say(&format!("unchanged {id}"))?;
                 return Ok(Packed::default());
             }
-            Some(found) if found.worth_it() => return delta(root, id, then, found, sync, out),
+            Some(found) if found.worth_it() => return delta(root, id, then, found, sync, as_, out),
             _ => {}
         }
     }
-    let mut packed = pack_whole(root, names, out)?;
+    let mut packed = pack_whole(root, names, as_, out)?;
     if packed.changed.is_empty() && packed.left_out.count == 0 && sync.keep(std::mem::take(&mut packed.sent).into_iter().collect()).is_ok() {
         sync.say(&format!("full {}", sync.next))?;
     }
@@ -598,9 +677,12 @@ fn pack_synced<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl F
 /// Writes what changed since the pack `base` alone: which pack that is and the
 /// names that are gone, in entries no file's name can be taken for
 /// ([`wire::PACK_DELTA_FILES`] begins each file's), then each file.
-fn delta(root: Dir, base: &str, then: Manifest, found: Changes, sync: &Ask, out: impl Write) -> io::Result<Packed> {
-    let level = level_of(root.try_clone()?, found.send.iter().cloned().map(Ok))?;
-    let mut archive = Archive::new(root, level, out);
+fn delta(root: Dir, base: &str, then: Manifest, found: Changes, sync: &Ask, as_: Packing, out: impl Write) -> io::Result<Packed> {
+    let level = match as_ {
+        Packing::Gzip => Level::Gzip(level_of(root.try_clone()?, found.send.iter().cloned().map(Ok))?),
+        Packing::Zstd => Level::Zstd(PACK_ZSTD_LEVEL),
+    };
+    let mut archive = Archive::new(root, level, out)?;
     archive.note(wire::PACK_DELTA_INFO, format!("v=1\nbase={base}\n").as_bytes())?;
     let gone: Vec<u8> = found.gone.iter().flat_map(|name| name.iter().copied().chain([0])).collect();
     archive.note(wire::PACK_DELTA_DELETES, &gone)?;
@@ -815,7 +897,7 @@ mod tests {
 
     /// [`super::pack`], at [`PACK_LEVEL`].
     fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, out: impl Write) -> io::Result<Packed> {
-        super::pack(root, names, PACK_LEVEL, out)
+        super::pack(root, names, Level::Gzip(PACK_LEVEL), out)
     }
 
     /// `len` bytes that do not compress.
@@ -897,8 +979,12 @@ mod tests {
         text: Vec<u8>,
     }
 
+    /// How zstd's frames begin (RFC 8878).
+    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
     fn entries(archive: &[u8]) -> Vec<Entry> {
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        let tar: Box<dyn Read + '_> = if archive.starts_with(&ZSTD_MAGIC) { Box::new(zstd::stream::read::Decoder::new(archive).unwrap()) } else { Box::new(flate2::read::GzDecoder::new(archive)) };
+        let mut tar = tar::Archive::new(tar);
         tar.entries()
             .unwrap()
             .map(|entry| {
@@ -992,7 +1078,7 @@ mod tests {
         assert_eq!(level, flate2::Compression::none());
         let mut out = Vec::new();
         let names = listed.map(|name| Ok(name.as_bytes().to_vec()));
-        let packed = super::pack(at::open_path(&dir.work()).unwrap(), names.into_iter(), level, &mut out).unwrap();
+        let packed = super::pack(at::open_path(&dir.work()).unwrap(), names.into_iter(), Level::Gzip(level), &mut out).unwrap();
         assert!(packed.changed.is_empty() && packed.left_out == LeftOut::default(), "{packed:?}");
         // RFC 1952: a gzip member, deflated; RFC 1951: its first block stored.
         assert_eq!((&out[..3], (out[10] >> 1) & 3), (&[0x1f, 0x8b, 8][..], 0));
@@ -1007,6 +1093,52 @@ mod tests {
         assert!(std::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&to).status().unwrap().success());
         assert!(std::fs::read(to.join("app.tgz")).unwrap() == big && std::fs::read(to.join("sub/hero.WebP")).unwrap() == small);
         assert!(std::fs::read(to.join("notes.txt")).unwrap() == text.as_bytes());
+    }
+
+    /// Asked for zstd, it is one frame any zstd reads, checksum and all,
+    /// smaller than gzip's, and what it holds is the same to the byte.
+    #[test]
+    fn a_pack_asked_for_as_zstd_holds_what_a_gzipped_one_does() {
+        let dir = Scratch::new("zstd");
+        std::fs::write(dir.work().join("text"), "the same line, over and over\n".repeat(40_000)).unwrap();
+        std::fs::write(dir.work().join("noise"), noise(1_500_000)).unwrap();
+        symlink("text", dir.work().join("link")).unwrap();
+        let pack = |as_| {
+            let mut out = Vec::new();
+            let names = || Ok(["./text", "./link", "./sub/f.txt", "./noise"].into_iter().map(|name| Ok(name.as_bytes().to_vec())));
+            let packed = pack_whole(at::open_path(&dir.work()).unwrap(), names, as_, &mut out).unwrap();
+            assert!(packed.changed.is_empty() && packed.left_out == LeftOut::default(), "{packed:?}");
+            out
+        };
+        let (gzip, zstd) = (pack(Packing::Gzip), pack(Packing::Zstd));
+        assert!(gzip.starts_with(&[0x1f, 0x8b, 8]) && zstd.starts_with(&ZSTD_MAGIC));
+        assert!(zstd.len() <= gzip.len(), "{} and {}", zstd.len(), gzip.len());
+        assert!(entries(&zstd) == entries(&gzip));
+        // Its checksum is in it (RFC 8878, 3.1.1.1.1), and so a byte turned in
+        // what was stored as it is is told.
+        assert_eq!(zstd[4] & 4, 4);
+        let mut torn = zstd.clone();
+        torn[zstd.len() / 2] ^= 1;
+        assert!(zstd::stream::read::Decoder::new(&torn[..]).unwrap().read_to_end(&mut Vec::new()).is_err());
+        // By nothing but the word a hub that reads it says.
+        for (said, as_) in [(None, Packing::Gzip), (Some(""), Packing::Gzip), (Some("0"), Packing::Gzip), (Some("yes"), Packing::Gzip), (Some("1"), Packing::Zstd)] {
+            assert_eq!(Packing::asked(|name| (name == wire::PACK_ZSTD_VAR).then(|| said.map(OsString::from)).flatten()), as_, "{said:?}");
+        }
+    }
+
+    /// What changed alone is sent as zstd too, of a pack before it that was
+    /// either.
+    #[test]
+    fn a_delta_is_packed_as_asked_whatever_its_base_was() {
+        let dir = Scratch::new("zstd-delta");
+        let sync = Syncing::new(&dir);
+        settle();
+        let all = ["./a.txt", "./sub/f.txt", "./sub/g.txt"];
+        assert_eq!(sync.pack(&all, None, "p1").said.as_deref(), Some("full p1\n"));
+        std::fs::write(dir.work().join("a.txt"), "changed").unwrap();
+        let second = sync.pack_as(&all, Some("p1"), "p2", Packing::Zstd);
+        assert_eq!(second.said.as_deref(), Some("delta p1 p2\n"));
+        assert!(second.sent.iter().any(|entry| entry.path.ends_with("a.txt") && entry.text == b"changed") && !second.sent.iter().any(|entry| entry.path.ends_with("g.txt")), "{:?}", second.sent);
     }
 
     /// Stored only from [`STORE_LEAST`] on, where three quarters of the bytes
@@ -1383,10 +1515,15 @@ mod tests {
         }
 
         fn pack(&self, names: &[&str], base: Option<&str>, next: &str) -> Synced {
+            self.pack_as(names, base, next, Packing::Gzip)
+        }
+
+        fn pack_as(&self, names: &[&str], base: Option<&str>, next: &str, as_: Packing) -> Synced {
             let mut out = Vec::new();
             let ask = self.ask(base, next);
             let list = || Ok(names.iter().map(|name| Ok(name.as_bytes().to_vec())));
-            let packed = pack_synced(at::open_path(&self.dir.work()).unwrap(), list, &ask, &mut out).unwrap();
+            let packed = pack_synced(at::open_path(&self.dir.work()).unwrap(), list, &ask, as_, &mut out).unwrap();
+            assert!(out.is_empty() || out.starts_with(&ZSTD_MAGIC) == (as_ == Packing::Zstd));
             Synced { packed, sent: if out.is_empty() { Vec::new() } else { entries(&out) }, bytes: out.len(), said: std::fs::read_to_string(&ask.result).ok() }
         }
     }
@@ -1521,7 +1658,7 @@ mod tests {
         assert_eq!((link.sent[2].kind, link.sent[2].link.as_deref(), link.sent[2].text.len()), (tar::EntryType::Symlink, Some(&*dir.0.join("outside")), 0));
         // And one that is not there fails it, as a whole pack.
         let list = || Ok([Ok(b"./no.txt".to_vec())].into_iter());
-        let err = pack_synced(at::open_path(&dir.work()).unwrap(), list, &sync.ask(Some("p1"), "p4"), io::sink()).unwrap_err();
+        let err = pack_synced(at::open_path(&dir.work()).unwrap(), list, &sync.ask(Some("p1"), "p4"), Packing::Gzip, io::sink()).unwrap_err();
         assert!(err.kind() == io::ErrorKind::NotFound && err.to_string().starts_with("./no.txt"), "{err}");
     }
 
@@ -1550,7 +1687,7 @@ mod tests {
             };
             let ask = sync.ask(Some("p1"), "p2");
             let list = || Ok(names.iter().map(|name| Ok(name.as_bytes().to_vec())));
-            let packed = pack_synced(at::open_path(&dir.work()).unwrap(), list, &ask, &mut out).unwrap();
+            let packed = pack_synced(at::open_path(&dir.work()).unwrap(), list, &ask, Packing::Gzip, &mut out).unwrap();
             assert_eq!(packed.changed, [if swapped { b"./sub/f.txt".to_vec() } else { b"./big".to_vec() }]);
             assert!(entries(&out.out).iter().all(|entry| entry.text != b"OUTSIDE"));
             assert!(!sync.has("p2") && !ask.result.exists());

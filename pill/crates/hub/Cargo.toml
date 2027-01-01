@@ -54,6 +54,12 @@ bzip2 = "0.6"
 # links (the tests' small OOXML packages are built with it too).
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# A job's folder on its way to its sandbox: libzstd, built from the C source
+# the crate carries (no system library). The one pure Rust encoder there is
+# (ruzstd) made a larger archive than gzip, and took longer over it: 140 MB in
+# 5.6 s of a 357 MB tree, to gzip's 114 MB in 2.6 s and libzstd's 109 MB in
+# 1.0 s, or 0.3 s with four threads (`zstdmt`).
+zstd = { version = "0.13.3", default-features = false, features = ["zstdmt"] }
 # Releases: the signed manifest, the pinned root, checking a file.
 pill-release = { path = "../release" }
 # The snapshot a swap makes: the hub copies its databases ahead in the
