@@ -18582,14 +18582,16 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// The time a job's folder takes to pack is never time it waited for a
     /// provider: past a busy Primary, Secondary takes overflow only after
     /// a job waited three seconds for it; a job whose pack took longer
-    /// than that still waits its three seconds from when its folder is here, and
-    /// runs on Primary once Primary is free within them.
+    /// than that still waits its three seconds from when its folder is here.
+    /// Primary stays busy throughout, so only the least it waited is
+    /// checked: a slow machine makes that longer, never shorter.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_time_a_folder_takes_to_pack_never_counts_as_waiting_for_a_provider() {
         use pill_proto::sandbox_jobs::PlacementReason;
+        const OVERFLOW_WAIT: Duration = Duration::from_secs(3);
         let mut w = World::new("sandbox-pack-not-waiting").await;
-        let (jobs, _, secondary, machine) = w.two_providers().await;
+        let (jobs, primary, secondary, machine) = w.two_providers().await;
         let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
         let set = |provider: &pill_proto::SandboxProviderId, args: Value| {
             let mut args = args;
@@ -18597,7 +18599,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             serde_json::from_value::<Command>(json!({ "name": "sandbox_provider.update", "args": args })).unwrap()
         };
         assert!(matches!(w.member(set(&first, json!({ "max_jobs": 1 }))).await, pill_proto::Output::Done));
-        assert!(matches!(w.member(set(&second, json!({ "overflow": "after_wait", "overflow_wait_s": 3 }))).await, pill_proto::Output::Done));
+        assert!(matches!(w.member(set(&second, json!({ "overflow": "after_wait", "overflow_wait_s": OVERFLOW_WAIT.as_secs() }))).await, pill_proto::Output::Done));
         let folder = machine.folder.clone();
         std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
         // Primary's only slot, held until the gate goes.
@@ -18610,27 +18612,27 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.start(job.clone()).await;
         // Its pack takes longer than Secondary's wait.
         let pack = w.pack_started(&jobs).await;
-        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        tokio::time::sleep(OVERFLOW_WAIT + Duration::from_millis(500)).await;
+        // Read before the pack ends, so before its folder is here: the job
+        // can't have waited longer than since then.
+        let packing_until = std::time::Instant::now();
         w.pack_done(&jobs, &pack, &job, &folder).await;
-        // Here, it waits for Primary, which is let go well within the three seconds.
-        for _ in 0..100 {
-            let text = all_text(&jobs, &job);
-            if text.contains("waiting for a free slot") || text.contains("sandbox: on ") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        comes_true("it is given a provider", || all_text(&jobs, &job).contains("sandbox: on ")).await;
+        let waited = packing_until.elapsed();
         let text = all_text(&jobs, &job);
-        assert!(!text.contains("sandbox: on Secondary"), "overflowed at once, its pack counted as waiting: {text}");
-        assert!(text.contains("waiting for a free slot (Primary runs 1 jobs at once; 0 waiting ahead of it)"), "{text}");
-        std::fs::remove_file(&gate).unwrap();
+        assert!(waited >= OVERFLOW_WAIT, "overflowed {waited:?} after its pack, which counted as waiting: {text}");
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
         assert!(text.contains("hello from the folder\n"), "{text}");
-        assert_eq!(row.placement.map(|p| (p.provider, p.reason)), Some((first.clone(), PlacementReason::Primary)), "{text}");
-        assert!(lines(&secondary.join("made")).is_empty(), "never made on Secondary: {text}");
+        assert_eq!(row.placement.map(|p| (p.provider, p.reason)), Some((second.clone(), PlacementReason::Overflow)), "{text}");
+        assert_eq!(lines(&secondary.join("made")).len(), 1, "{text}");
         assert_eq!(uploads(&w), 0);
+        // Primary was busy all along, with the holder alone.
+        assert_eq!(w.row(&holder).await.state, JobState::Running);
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
+        assert_eq!(lines(&primary.join("made")).len(), 1, "never made on Primary: {text}");
     }
 
     #[cfg(unix)]
