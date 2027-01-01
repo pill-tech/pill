@@ -985,10 +985,12 @@ fn vm_command() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ctrl-C, or the signal a service manager stops a process with.
 /// Remove the node's folder, cleanly: not while a node runs on it, and only
-/// after every copy the node placed outside it is taken away.
+/// after the copies the node placed outside it are taken away. One that
+/// cannot be is left where it is, kept out of its repository as before, and
+/// said on stderr: it never keeps the node from being uninstalled.
 fn uninstall() -> anyhow::Result<()> {
+    pill_node::stderr_log::warnings("uninstall");
     let data = std::env::var_os("PILL_NODE_DATA").filter(|data| !data.is_empty()).map(std::path::PathBuf::from);
     let data = data.ok_or_else(|| anyhow::anyhow!("PILL_NODE_DATA is not set: the node's folder"))?;
     if !data.exists() {

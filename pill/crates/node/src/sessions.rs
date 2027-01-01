@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS continued (
 CREATE TABLE IF NOT EXISTS excluded (
     file TEXT PRIMARY KEY
 );
+-- The copies still in the `.pill` of a folder when their thread was
+-- forgotten: the line stays while one is there.
+CREATE TABLE IF NOT EXISTS left_behind (
+    placed TEXT PRIMARY KEY,
+    folder TEXT NOT NULL
+);
 -- The folders besides a harness's own that a look offered (whole paths):
 -- as sources they are read by the rules they were counted by ([`Extra`]).
 CREATE TABLE IF NOT EXISTS extra_folders (
@@ -1059,6 +1065,9 @@ impl Sessions {
             if let Some(dir) = continued.copy.parent().filter(|dir| dir.starts_with(self.data.join("sessions"))) {
                 let _ = std::fs::remove_dir_all(dir);
             }
+            if continued.open_format() && may_be_at(&continued.placed) {
+                self.db().execute("INSERT OR REPLACE INTO left_behind (placed, folder) VALUES (?1, ?2)", [&*continued.placed.to_string_lossy(), &*continued.folder])?;
+            }
             self.db().execute("DELETE FROM continued WHERE thread = ?1", [thread])?;
             self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&continued.placed);
         }
@@ -1318,15 +1327,16 @@ fn same_file(copy: &Path, placed: &std::fs::Metadata) -> bool {
 }
 
 /// On a clean uninstall, before the node's folder is removed: take away
-/// every copy placed outside it. Says how many were taken away.
+/// every copy placed outside it. Says how many were taken away. One that
+/// could not be is said, and left with the line that keeps it out of its
+/// repository.
 pub fn unplace_all(data: &Path) -> anyhow::Result<usize> {
     let path = data.join("sessions.sqlite3");
     if !path.exists() {
         return Ok(0);
     }
     let db = Connection::open(&path)?;
-    let has_table: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'continued'")?.exists([])?;
-    if !has_table {
+    if !has_table(&db, "continued")? {
         return Ok(0);
     }
     let mut statement = db.prepare("SELECT copy, placed FROM continued")?;
@@ -1339,8 +1349,11 @@ pub fn unplace_all(data: &Path) -> anyhow::Result<usize> {
         }
     }
     drop(statement);
-    let has_excluded: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'excluded'")?.exists([])?;
-    if has_excluded {
+    let forgotten = left_behind(&db)?;
+    for (_, placed) in forgotten.iter().filter(|(_, placed)| may_be_at(Path::new(placed))) {
+        tracing::warn!(%placed, "the copy a removed thread went on from could not be taken away with it: left there");
+    }
+    if has_table(&db, "excluded")? {
         // Each where its thread's folder says it is; then what is left (a
         // folder that is no more) where it was noted, never through a link.
         let folders: Vec<String> = db.prepare("SELECT DISTINCT folder FROM continued WHERE resume = ''")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
@@ -1348,8 +1361,15 @@ pub fn unplace_all(data: &Path) -> anyhow::Result<usize> {
             release_exclude(|| &db, Path::new(&folder))?;
         }
         let files: Vec<String> = db.prepare("SELECT file FROM excluded")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let mut copies = open_copies(&db)?;
+        copies.extend(forgotten);
         for file in files {
-            if let Some(Err(why)) = git_noted(&file).map(|git| take_line_out(&git)) {
+            let Some(git) = git_noted(&file) else { continue };
+            if let Some((_, placed)) = copies.iter().find(|(folder, placed)| may_be_in(&git, Path::new(folder), Path::new(placed))) {
+                tracing::warn!(%file, %placed, "a copy the node placed may still be there: its line stays in the repository's exclude file");
+                continue;
+            }
+            if let Err(why) = take_line_out(&git) {
                 tracing::warn!(%why, "the node's line was not taken out of a repository's exclude file");
             }
         }
@@ -1396,14 +1416,61 @@ fn add_line(folder: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(git.join("info").join("exclude")))
 }
 
+/// Whether the node's database has this table: an older node's may not.
+fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([name])
+}
+
+/// The folder and the placed copy of each thread that goes on from a session
+/// of the open format.
+fn open_copies(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    db.prepare("SELECT folder, placed FROM continued WHERE resume = ''")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+}
+
+/// As [`open_copies`], of the threads forgotten while their copy was there.
+fn left_behind(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    if !has_table(db, "left_behind")? {
+        return Ok(Vec::new());
+    }
+    db.prepare("SELECT folder, placed FROM left_behind")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+}
+
+/// Whether a lookup that failed says that nothing is there. One refused (a
+/// folder on the way this user may not enter) does not.
+fn says_gone(err: &std::io::Error) -> bool {
+    matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
+/// Whether anything is at `path`, or may be: it could not be looked at.
+fn may_be_at(path: &Path) -> bool {
+    !path.symlink_metadata().is_err_and(|err| says_gone(&err))
+}
+
+/// Whether a copy placed at `placed`, for a thread in `folder`, may still be
+/// in the repository of the git folder `git`. Where `folder` cannot be reached,
+/// its repository is that of the nearest folder above it that can; where that
+/// tells none and `folder` cannot be looked in (a worktree's top, say), it may
+/// be any.
+fn may_be_in(git: &Path, folder: &Path, placed: &Path) -> bool {
+    if !may_be_at(placed) {
+        return false;
+    }
+    let reached = folder.ancestors().find(|at| at.canonicalize().is_ok()).unwrap_or(folder);
+    match exclude_git(reached) {
+        Ok(Some(found)) => found == git,
+        Ok(None) | Err(_) => folder.join(".git").symlink_metadata().is_err_and(|err| !says_gone(&err)),
+    }
+}
+
 /// Take the node's line out of the exclude file of `folder`'s repository
 /// when no copy the node placed is left in that repository. A folder that is
 /// no more (a subfolder since deleted) is looked for from the nearest one
 /// above it that is there: whichever repository that is in, only a line the
-/// node noted is taken out. One that cannot be changed safely is left as it
-/// is, and said, as in [`exclude`].
+/// node noted is taken out. One that cannot be entered is not taken for one
+/// that is no more: its copy may still be there. A line that cannot be
+/// changed safely is left as it is, and said, as in [`exclude`].
 fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &Path) -> anyhow::Result<()> {
-    let Some(folder) = folder.ancestors().find(|at| at.exists()) else { return Ok(()) };
+    let Some(folder) = folder.ancestors().find(|at| !at.metadata().is_err_and(|err| says_gone(&err))) else { return Ok(()) };
     let said = |why: String| tracing::warn!(folder = %folder.display(), %why, "the node's line was not taken out of the repository's exclude file");
     let git = match exclude_git(folder) {
         Ok(Some(git)) => git,
@@ -1413,12 +1480,10 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
             return Ok(());
         }
     };
-    let (files, others) = {
+    let (files, others, forgotten) = {
         let db = db();
         let files: Vec<String> = db.prepare("SELECT file FROM excluded")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        let mut statement = db.prepare("SELECT folder, placed FROM continued WHERE resume = ''")?;
-        let others: Vec<(String, String)> = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
-        (files, others)
+        (files, open_copies(&db)?, left_behind(&db)?)
     };
     if files.is_empty() {
         return Ok(());
@@ -1435,10 +1500,7 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
     if ours.is_empty() {
         return Ok(());
     }
-    let still = others
-        .iter()
-        .any(|(other, placed)| Path::new(placed).symlink_metadata().is_ok() && exclude_git(Path::new(other)).is_ok_and(|other| other.as_ref() == Some(&git)));
-    if still {
+    if others.iter().chain(&forgotten).any(|(other, placed)| may_be_in(&git, Path::new(other), Path::new(placed))) {
         return Ok(());
     }
     if let Err(why) = take_line_out(&git) {
@@ -1447,6 +1509,9 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
     }
     for file in ours {
         db().execute("DELETE FROM excluded WHERE file = ?1", [file])?;
+    }
+    for (_, placed) in forgotten.iter().filter(|(_, placed)| !may_be_at(Path::new(placed))) {
+        db().execute("DELETE FROM left_behind WHERE placed = ?1", [placed])?;
     }
     Ok(())
 }
@@ -4182,6 +4247,87 @@ mod tests {
         assert!(sessions.continued("thr_open").unwrap().is_none(), "and forgotten");
         assert!(done.placed.is_file());
         mode(0o755);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A copy that cannot be taken away keeps the line that hides it: as its
+    /// thread is archived, as it is removed and another thread in the
+    /// repository is archived after it, and as the node is uninstalled. That
+    /// holds whether its `.pill` is read-only or shut, or the thread's folder
+    /// or one above it is shut, in a repository or a worktree of it. Another
+    /// repository's line goes all the same, and this one's does once the copy
+    /// is gone.
+    #[cfg(unix)]
+    #[test]
+    fn the_line_stays_while_a_copy_that_could_not_be_taken_away_is_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("line-stays").canonicalize().unwrap();
+        let mode = |at: &Path, mode: u32| std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        let probe = dir.join("probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        mode(&probe, 0o555);
+        if std::fs::write(probe.join("probe"), "").is_ok() {
+            // Run as root, nothing is refused: there is nothing to see here.
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        // The thread's folder, what is shut below the case's own, and how.
+        let cases = [
+            ("read-only", "repo/shut/sub", "repo/shut/sub/.pill", 0o555),
+            ("pill-shut", "repo/shut/sub", "repo/shut/sub/.pill", 0o000),
+            ("folder-shut", "repo/shut/sub", "repo/shut/sub", 0o000),
+            ("above-shut", "repo/shut/sub", "repo/shut", 0o000),
+            ("worktree-shut", "tree", "tree", 0o000),
+        ];
+        for (case, folder, shut, how) in cases {
+            for forget in [false, true] {
+                let what = format!("{case}, removed: {forget}");
+                let at = dir.join(format!("{case}-{forget}"));
+                let (repo, elsewhere, folder, shut, data) = (at.join("repo"), at.join("elsewhere"), at.join(folder), at.join(shut), at.join("data"));
+                git_folder(&repo.join(".git"));
+                git_folder(&elsewhere.join(".git"));
+                std::fs::create_dir_all(repo.join("shut/sub")).unwrap();
+                worktree(&repo, &at.join("tree"));
+                let (file, theirs) = (repo.join(".git/info/exclude"), elsewhere.join(".git/info/exclude"));
+                std::fs::write(&file, "*.log\n").unwrap();
+                let (sessions, done) = gone_on_in(&data, &folder);
+                sessions.place_again("thr_open").unwrap();
+                let goes_on = |thread: &str, folder: &Path| {
+                    let copy = data.join("sessions").join(thread).join("past.jsonl");
+                    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                    std::fs::write(&copy, "{}\n").unwrap();
+                    let other = Continued { harness: "codex".into(), resume: String::new(), folder: folder.to_string_lossy().into_owned(), copy, placed: folder.join(".pill/past.jsonl") };
+                    sessions.remember(thread, "source", "past", &other).unwrap();
+                    sessions.place_again(thread).unwrap();
+                };
+                goes_on("thr_beside", &repo);
+                mode(&shut, how);
+                let stays = |after: &str| assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log\n.pill/\n", "{what}: {after}");
+                assert!(!sessions.unplace("thr_open", forget).unwrap(), "{what}: left there");
+                assert_eq!(sessions.continued("thr_open").unwrap().is_none(), forget, "{what}");
+                stays("its thread gone");
+                assert!(sessions.unplace("thr_beside", true).unwrap(), "{what}");
+                stays("another thread's copy taken away");
+                // (Where a shut folder's repository can be told, no other's line waits on it.)
+                if case != "worktree-shut" {
+                    goes_on("thr_elsewhere", &elsewhere);
+                    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), ".pill/\n", "{what}");
+                    assert!(sessions.unplace("thr_elsewhere", false).unwrap(), "{what}");
+                    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "", "{what}: another repository's line goes");
+                }
+                assert_eq!(unplace_all(&data).unwrap(), 0, "{what}");
+                stays("uninstalled");
+                mode(&shut, 0o755);
+                assert!(done.placed.is_file(), "{what}: the copy is still there");
+                // Gone by another's hand: the next thread to go takes the line with it.
+                std::fs::remove_dir_all(folder.join(".pill")).unwrap();
+                goes_on("thr_beside", &repo);
+                assert!(sessions.unplace("thr_beside", false).unwrap(), "{what}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log\n", "{what}: the copy gone, the line goes");
+                assert_eq!(noted(&sessions), 0, "{what}");
+                assert!(left_behind(&sessions.db()).unwrap().is_empty(), "{what}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
