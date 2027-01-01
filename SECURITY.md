@@ -574,9 +574,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
 - **Archives for cloud sandboxes.** Only with a sandbox provider you set up. What the hub puts into
   a sandbox (a job's folder, a repository's clone, `pill-node`) goes through the provider's plugin
   alone: over the provider's own `exec`, or whole where the plugin takes archives (`upload-tar`).
-  For boat.dev, one larger than 1 MiB goes to an `https://` address boat.dev signs for that one file,
-  which the sandbox itself serves: your boat.dev key is not sent there, redirects are not followed,
-  and the address is never shown.
+  For boat.dev, one larger than 1 MiB goes in parts of up to 4 MiB through boat.dev's own API, at the
+  address its commands go to and with the same key: no other address is asked for or sent to, and the
+  sandbox needs to be open to nothing.
 - **Sandbox repository seeding.** When a project's thread gets a fresh cloud sandbox, the hub
   clones each of the project's repositories from its forge, over `https` alone with redirects off,
   shallow and bare, into a folder of its own under `<data>/seeding/` that only the hub's user reads

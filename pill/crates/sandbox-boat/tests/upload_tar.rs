@@ -14,19 +14,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const KEY: &str = "boat_upload_test_5e4d3c2b";
-/// What a signed address is known by: never to be printed.
-const SIGNED: &str = "sig_0918273645";
 /// Larger than what goes with its command.
 const LARGE: usize = 3 * 1024 * 1024;
+/// Larger than two parts.
+const PARTS: usize = 9 * 1024 * 1024;
 
 /// What the stand-in answers otherwise than it should, one each.
 #[derive(Default)]
 struct World {
-    addresses: Vec<Reply>,
     puts: Vec<Reply>,
     /// How much of a file put to it, or of a command's stdin, arrives, if not
     /// all.
     keeps: Option<usize>,
+    /// How long a file put to it takes to be written once all of it is here,
+    /// its sender gone or not. Any of `puts` then waits for a second file.
+    lands: Option<Duration>,
+    /// How many files it was put, and how many of them it wrote.
+    came: usize,
+    landed: usize,
 }
 
 struct Lab {
@@ -46,24 +51,40 @@ impl Drop for Lab {
     }
 }
 
+/// The bytes of a part put to it.
+fn part(req: &Seen) -> Vec<u8> {
+    assert_eq!(req.body["encoding"], "base64");
+    base64::engine::general_purpose::STANDARD.decode(req.body["content"].as_str().unwrap()).unwrap()
+}
+
 fn answer(home: &str, world: &Mutex<World>, req: &Seen) -> Reply {
     match (req.method.as_str(), req.path()) {
-        ("POST", "/sandboxes/sbx_1/files/upload-url") => {
-            let mut world = world.lock().unwrap();
-            if !world.addresses.is_empty() {
-                return world.addresses.remove(0);
+        // What a `boat-only` sandbox takes none of.
+        ("POST", "/sandboxes/sbx_1/files/upload-url") => Reply::error(403, "inbound_closed", "inbound is boat-only"),
+        ("PUT", "/sandboxes/sbx_1/files") => {
+            let (said, keeps, lands) = {
+                let mut world = world.lock().unwrap();
+                world.came += 1;
+                let said = (!world.puts.is_empty()).then(|| world.puts.remove(0));
+                (said, world.keeps, world.lands)
+            };
+            if let Some(said) = said {
+                let since = Instant::now();
+                while lands.is_some() && world.lock().unwrap().came < 2 && since.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return said;
             }
+            std::thread::sleep(lands.unwrap_or_default());
             let path = req.body["path"].as_str().unwrap();
             assert!(path.starts_with("/home/user/"), "boat.dev takes files there or in /tmp: {path}");
-            Reply::json(200, json!({ "ok": true, "type": "file.upload_url", "url": format!("http://{}/put{path}?sig={SIGNED}", req.header("host").unwrap()), "method": "PUT", "path": path }))
-        }
-        ("PUT", path) => {
-            let mut world = world.lock().unwrap();
-            if !world.puts.is_empty() {
-                return world.puts.remove(0);
+            let data = part(req);
+            if data.len() > 5 * 1024 * 1024 {
+                return Reply::error(413, "file_too_large", "5 MiB at most");
             }
-            std::fs::write(path.strip_prefix("/put").unwrap().replace("/home/user", home), &req.raw_body[..world.keeps.unwrap_or(req.raw_body.len())]).unwrap();
-            Reply::json(200, json!({ "ok": true }))
+            std::fs::write(path.replace("/home/user", home), &data[..keeps.unwrap_or(data.len()).min(data.len())]).unwrap();
+            world.lock().unwrap().landed += 1;
+            Reply::json(200, json!({ "success": true, "type": "file.written", "path": path, "encoding": "base64", "size": data.len() }))
         }
         ("POST", "/sandboxes/sbx_1/commands") => {
             let line = req.body["command"].as_str().unwrap().replace("/home/user", home);
@@ -94,8 +115,7 @@ impl Lab {
             .env("BOAT_API_URL", &mock.url)
             .env("PILL_SANDBOX_BOAT_POLL_MS", "10")
             .env("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", "1000")
-            .secret("BOAT_API_KEY", KEY)
-            .never_print(SIGNED);
+            .secret("BOAT_API_KEY", KEY);
         Lab { home, here, mock, plugin, world }
     }
 
@@ -118,7 +138,7 @@ impl Lab {
 
     fn asked(&self) -> Vec<String> {
         let seen = self.mock.seen();
-        seen.iter().map(|r| format!("{} {}", r.method, r.path().rsplit('/').next().unwrap_or("").split(".pill-upload").next().unwrap_or(""))).collect()
+        seen.iter().map(|r| format!("{} {}", r.method, r.path().rsplit('/').next().unwrap_or(""))).collect()
     }
 
     /// No archive is left in the sandbox.
@@ -213,15 +233,73 @@ fn a_large_archive_is_put_as_it_is_and_unpacked_once() {
         std::fs::write(lab.work().join("kept"), "kept").unwrap();
         let out = lab.upload(&sent, &["--compression", how, "--sha256", &sha256_hex(&sent)]);
         assert_eq!((out.code, &out.json["bytes_uploaded"]), (0, &json!(sent.len())), "{} {}", out.stdout, out.stderr);
-        assert_eq!(lab.asked(), ["POST upload-url", "PUT ", "POST commands"]);
-        let put = &lab.mock.seen()[1];
-        assert!(put.raw_body == sent && put.header("authorization").is_none());
+        assert_eq!(lab.asked(), ["PUT files", "POST commands"]);
+        assert!(part(&lab.mock.seen()[0]) == sent);
         assert!(std::fs::read(lab.work().join("link")).unwrap() == noise(LARGE));
         assert_eq!((mode(&lab.work().join("run.sh")), mode(&lab.work().join("src/noise"))), (0o755, 0o644));
         assert_eq!(std::fs::read(lab.work().join("run.sh")).unwrap(), b"#!/bin/sh\n");
         assert_eq!(std::fs::read(lab.work().join("kept")).unwrap(), b"kept");
         assert!(lab.clean());
     }
+}
+
+/// The parts come in any order, and some are sent again: what is unpacked is
+/// the archive, and no name is put to twice.
+#[test]
+fn a_larger_one_goes_in_parts_and_is_whole_there() {
+    let lab = Lab::new();
+    lab.world.lock().unwrap().puts = vec![Reply::error(503, "service_unavailable", "later"), Reply::fault(Fault::Close)];
+    let sent = archive(PARTS, |tar| entry(tar, "run.sh", b'0', "", 0o755, b"#!/bin/sh\n"));
+    let out = lab.upload(&sent, &["--sha256", &sha256_hex(&sent)]);
+    assert_eq!((out.code, &out.json["bytes_uploaded"]), (0, &json!(sent.len())), "{} {}", out.stdout, out.stderr);
+    assert_eq!(lab.asked(), ["PUT files", "PUT files", "PUT files", "PUT files", "PUT files", "POST commands"]);
+    let seen = lab.mock.seen();
+    let names: std::collections::BTreeSet<&str> = seen.iter().filter_map(|r| r.body["path"].as_str()).collect();
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert!(std::fs::read(lab.work().join("src/noise")).unwrap() == noise(PARTS));
+    assert_eq!((mode(&lab.work().join("run.sh")), mode(&lab.work().join("src/noise"))), (0o755, 0o644));
+    assert!(lab.clean());
+}
+
+/// Parts on their way are not waited for once one is refused, or the archive
+/// is found unsafe.
+#[test]
+fn a_part_that_is_refused_lets_go_of_the_others() {
+    let hangs = || Reply::fault(Fault::Stall(Duration::from_secs(40)));
+    let refused = Reply::error(403, "api_key_action_forbidden", "needs file.write");
+    type More = fn(&mut Vec<u8>);
+    let cases: [(Reply, More, &str); 2] = [(refused, |_| {}, "unsupported"), (hangs(), |tar| entry(tar, "../out", b'0', "", 0o644, b"x"), "unsafe_archive")];
+    for (first, more, says) in cases {
+        let lab = Lab::new();
+        lab.world.lock().unwrap().puts = vec![first, hangs(), hangs()];
+        let since = Instant::now();
+        let out = lab.upload(&archive(PARTS, more), &[]);
+        assert_eq!(out.error_code(), Some(says), "{}", out.stdout);
+        assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
+        assert_eq!(out.stderr.matches("takes no archive whole").count(), usize::from(says == "unsupported"), "{}", out.stderr);
+        assert!(lab.untouched() && lab.clean());
+    }
+}
+
+/// boat.dev writes a part it has in full, though nobody waits for its answer
+/// any more: it is removed too.
+#[test]
+fn a_part_that_lands_after_another_was_refused_is_not_left_there() {
+    let lab = Lab::new();
+    let refused = Reply::error(403, "api_key_action_forbidden", "needs file.write");
+    *lab.world.lock().unwrap() = World { puts: vec![refused], lands: Some(Duration::from_secs(1)), ..World::default() };
+    let out = lab.upload(&archive(PARTS, |_| {}), &[]);
+    assert_eq!(out.error_code(), Some("unsupported"), "{}", out.stdout);
+    let since = Instant::now();
+    let written = || {
+        let world = lab.world.lock().unwrap();
+        world.came >= 2 && world.landed == world.came - 1
+    };
+    while !written() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(lab.untouched() && lab.clean(), "{:?}", lab.asked());
 }
 
 #[test]
@@ -306,41 +384,32 @@ fn a_link_there_already_is_never_written_through() {
     }
 }
 
-/// An address that does not work is no failure of the upload: `unsupported`
-/// has pill send the same in pieces.
+/// Parts that are not taken are no failure of the upload: `unsupported` has
+/// pill send the same in pieces.
 #[test]
-fn an_address_that_does_not_work_leaves_it_to_the_pieces() {
-    let given = |url: &str, method: &str| Reply::json(200, json!({ "url": url, "method": method }));
+fn parts_that_are_not_taken_leave_it_to_the_pieces() {
     let busy = || Reply::error(503, "service_unavailable", "later");
-    let broken = || Reply::error(500, "internal_error", "no");
     let closed = || Reply::fault(Fault::Close);
-    let none: [(&str, Vec<Reply>, Vec<Reply>); 15] = [
-        ("no file.write", vec![Reply::error(403, "api_key_action_forbidden", "needs file.write")], vec![]),
-        ("boat-only", vec![Reply::error(409, "inbound_closed", "boat-only")], vec![]),
-        ("none here", vec![Reply::error(404, "not_found", "no such route")], vec![]),
-        ("a path it refuses", vec![Reply::error(400, "invalid_path", "no")], vec![]),
-        ("in the clear", vec![given(&format!("http://boat.example/x?sig={SIGNED}"), "PUT")], vec![]),
-        ("to read", vec![given(&format!("https://boat.example/x?sig={SIGNED}"), "GET")], vec![]),
-        ("none said", vec![Reply::json(200, json!({}))], vec![]),
-        ("a server error", vec![broken()], vec![]),
-        ("busy each time", vec![busy(), busy(), busy()], vec![]),
-        ("no answer each time", vec![closed(), closed(), closed()], vec![]),
-        ("refused there", vec![], vec![Reply::error(403, "forbidden", SIGNED)]),
-        ("gone there", vec![], vec![Reply::error(404, "not_found", "no")]),
-        ("a server error there", vec![], vec![broken()]),
-        ("never taken", vec![], vec![busy(), closed()]),
-        ("taken, and not there", vec![], vec![Reply::json(200, json!({ "ok": true }))]),
+    let none: [(&str, Vec<Reply>); 9] = [
+        ("no file.write", vec![Reply::error(403, "api_key_action_forbidden", "needs file.write")]),
+        ("closed to files too", vec![Reply::error(409, "inbound_closed", "boat-only")]),
+        ("none here", vec![Reply::error(404, "not_found", "no such route")]),
+        ("a path it refuses", vec![Reply::error(400, "invalid_path", "no")]),
+        ("too large for it", vec![Reply::error(413, "file_too_large", "no")]),
+        ("a server error", vec![Reply::error(500, "internal_error", "no")]),
+        ("busy each time", vec![busy(), busy(), busy()]),
+        ("no answer each time", vec![closed(), closed(), closed()]),
+        ("taken, and not there", vec![Reply::json(200, json!({ "success": true }))]),
     ];
     let sent = gz(&archive(LARGE, |_| {}));
-    for (what, addresses, puts) in none {
+    for (what, puts) in none {
         let lab = Lab::new();
-        *lab.world.lock().unwrap() = World { addresses, puts, keeps: None };
+        lab.world.lock().unwrap().puts = puts;
         let out = lab.upload(&sent, &["--compression", "gzip"]);
         assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{what}: {}", out.stdout);
         assert!(out.stderr.starts_with("warning: sandbox sbx_1 takes no archive whole"), "{what}: {}", out.stderr);
         assert!(lab.untouched() && lab.clean(), "{what}");
-        let world = lab.world.lock().unwrap();
-        assert!(world.addresses.is_empty() && world.puts.is_empty(), "{what}: asked as often as it may pass");
+        assert!(lab.world.lock().unwrap().puts.is_empty(), "{what}: asked as often as it may pass");
     }
 }
 
@@ -350,12 +419,12 @@ fn an_address_that_does_not_work_leaves_it_to_the_pieces() {
 fn an_archive_put_that_cannot_be_read_is_sent_in_pieces() {
     let lab = Lab::new();
     let sent = gz(&archive(LARGE, |_| {}));
-    // Cut short there, though the address took all of it.
+    // Cut short there, though boat.dev took all of it.
     lab.world.lock().unwrap().keeps = Some(sent.len() - 1);
     let out = lab.upload(&sent, &["--compression", "gzip"]);
     assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{}", out.stdout);
-    assert_eq!(lab.asked()[..3], ["POST upload-url", "PUT ", "POST commands"]);
-    assert_eq!(lab.asked().iter().filter(|asked| *asked == "PUT ").count(), 1);
+    assert_eq!(lab.asked()[..2], ["PUT files", "POST commands"]);
+    assert_eq!(lab.asked().iter().filter(|asked| *asked == "PUT files").count(), 1);
     assert!(lab.untouched() && lab.clean());
     // Cut short on its way with its command, it is sent again as it was.
     lab.world.lock().unwrap().keeps = Some(100);
@@ -370,13 +439,14 @@ fn what_passes_is_asked_again_and_what_exec_would_meet_is_said() {
     let sent = gz(&archive(LARGE, |_| {}));
     let lab = Lab::new();
     let not_ready = Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)");
-    *lab.world.lock().unwrap() = World { addresses: vec![not_ready, busy()], puts: vec![busy()], keeps: None };
+    *lab.world.lock().unwrap() = World { puts: vec![not_ready, busy(), Reply::error(429, "rate_limited", "later")], ..World::default() };
     let out = lab.upload(&sent, &["--compression", "gzip"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
-    assert_eq!(lab.asked(), ["POST upload-url", "POST upload-url", "POST upload-url", "PUT ", "POST upload-url", "PUT ", "POST commands"]);
-    for (status, code, says) in [(401, "unauthorized", "unauthorized"), (404, "sandbox_not_found", "not_found"), (429, "rate_limited", "rate_limited")] {
-        lab.world.lock().unwrap().addresses = vec![Reply::error(status, code, "no")];
+    assert_eq!(lab.asked(), ["PUT files", "PUT files", "PUT files", "PUT files", "POST commands"]);
+    for (status, code, says, times) in [(401, "unauthorized", "unauthorized", 1), (404, "sandbox_not_found", "not_found", 1), (429, "rate_limited", "rate_limited", 3)] {
+        lab.world.lock().unwrap().puts = vec![Reply::error(status, code, "no"); times];
         assert_eq!(lab.upload(&sent, &["--compression", "gzip"]).error_code(), Some(says));
+        assert!(lab.world.lock().unwrap().puts.is_empty(), "{code}");
     }
 }
 
@@ -402,7 +472,7 @@ fn an_archive_that_is_another_or_does_not_fit_is_said() {
 fn it_answers_in_its_time_and_as_it_is_cancelled() {
     let lab = Lab::new();
     let hangs = || Reply::fault(Fault::Stall(Duration::from_secs(40)));
-    lab.world.lock().unwrap().puts = vec![hangs(), hangs()];
+    lab.world.lock().unwrap().puts = vec![hangs()];
     let file = lab.file("archive", &archive(LARGE, |_| {}));
     let asked = json!({ "sandbox_id": "sbx_1", "dest": "/home/user/work", "source_path": file });
     let mut daemon = lab.plugin.daemon();
@@ -411,13 +481,14 @@ fn it_answers_in_its_time_and_as_it_is_cancelled() {
     let said: Value = daemon.answer(id);
     assert_eq!(said["error"]["code"], "timeout", "{said}");
     assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
-    // So is an address not given in that time, though asked for the last time.
+    // So is a part not taken in that time, though sent for the last time.
     let busy = || Reply::error(503, "service_unavailable", "later");
-    lab.world.lock().unwrap().addresses = vec![busy(), busy(), hangs()];
+    lab.world.lock().unwrap().puts = vec![busy(), busy(), hangs()];
     let id = daemon.send("upload_tar", asked.clone(), 4_000);
     assert_eq!(daemon.answer(id)["error"]["code"], "timeout");
+    lab.world.lock().unwrap().puts = vec![hangs()];
     let id = daemon.send("upload_tar", asked, 60_000);
-    while lab.mock.seen().iter().filter(|r| r.method == "PUT").count() < 2 {
+    while lab.mock.seen().iter().filter(|r| r.method == "PUT").count() < 5 {
         assert!(since.elapsed() < Duration::from_secs(30));
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -426,8 +497,8 @@ fn it_answers_in_its_time_and_as_it_is_cancelled() {
     assert!(since.elapsed() < Duration::from_secs(40));
     assert!(lab.untouched() && lab.clean());
     // Each is dropped there, should it have arrived after all.
-    let dropped = lab.mock.seen().iter().filter(|r| r.body["command"].as_str().is_some_and(|line| line.contains("rm -f /home/user/.pill-upload-"))).count();
-    assert_eq!(dropped, 2);
+    let dropped = lab.mock.seen().iter().filter(|r| r.body["command"].as_str().is_some_and(|line| line.contains(r#"rm -f "$1".*"#) && line.contains(" /home/user/.pill-upload-"))).count();
+    assert_eq!(dropped, 3);
 }
 
 /// Looking an archive through takes none of the time that is not there, be it
@@ -467,7 +538,7 @@ fn a_look_through_ends_in_its_time_and_as_it_is_cancelled() {
 }
 
 #[test]
-fn no_address_is_waited_for_once_the_archive_is_found_unsafe() {
+fn no_sandbox_is_waited_for_once_the_archive_is_found_unsafe() {
     let lab = Lab::new();
     lab.mock.always(Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)"));
     let file = lab.file("archive", &gz(&archive(LARGE, |tar| entry(tar, "../out", b'0', "", 0o644, b"x"))));
@@ -476,7 +547,8 @@ fn no_address_is_waited_for_once_the_archive_is_found_unsafe() {
     let out = lab.plugin.run_with(&args, None, &[("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", "40000")]);
     assert_eq!(out.error_code(), Some("unsafe_archive"), "{}", out.stdout);
     assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
-    assert!(lab.asked().iter().all(|asked| asked == "POST upload-url"), "{:?}", lab.asked());
+    let ran = lab.mock.seen().iter().any(|r| r.body["command"].as_str().is_some_and(|line| line.contains("pill-unpacked")));
+    assert!(!ran, "{:?}", lab.asked());
 }
 
 #[test]

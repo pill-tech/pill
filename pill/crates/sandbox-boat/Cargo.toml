@@ -23,6 +23,8 @@ serde_json.workspace = true
 base64 = "0.22"
 # `upload-tar`: a gzipped archive is looked through before it is unpacked.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# ... and hashed as it is read to be sent.
+sha2.workspace = true
 
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }

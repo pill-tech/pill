@@ -1,45 +1,56 @@
-//! v1.7's `upload-tar`: an archive sent to a sandbox as one file, by the
-//! address boat.dev signs for it (`POST /sandboxes/{id}/files/upload-url`,
-//! then a `PUT` the sandbox itself takes), and unpacked there by one command.
+//! v1.7's `upload-tar`: an archive sent to a sandbox in a few large parts, by
+//! boat.dev's own API (`PUT /sandboxes/{id}/files`), and unpacked there by one
+//! command.
 //!
 //! The archive is looked through here while it is on its way
 //! ([`survey`]), and nothing of it is unpacked until that is done. A small
 //! one goes with the command that unpacks it instead ([`INLINE_MOST`]).
 //!
-//! That address needs more than `exec` does: a sandbox the hub can reach
-//! (never one that is `boat-only`), and a key with `file.write`. Where it
-//! does not work, the answer is `unsupported`, on which pill sends the same in
-//! pieces over `exec`: an upload never fails for want of it.
+//! boat.dev writes the parts there itself, as it runs commands, so a sandbox
+//! that is `boat-only` takes them too. An address signed for one file
+//! (`files/upload-url`) is served by the sandbox itself, which such a one
+//! refuses, so none is asked for. The key needs `file.write`, which `exec` does
+//! not. Where the parts are refused, the answer is `unsupported`, on which pill
+//! sends the same in pieces over `exec`: an upload never fails for want of it.
 
 use crate::api::{segment, Api, ApiError, Method};
 use crate::{command, exec_line, refused_for_good, truncated, Env, Ran};
 use base64::Engine;
-use pill_sandbox_sdk::http::{check_base, FileSent};
 use pill_sandbox_sdk::protocol::{upload_dest, UploadTarAnswer, UploadTarCompression};
 use pill_sandbox_sdk::untar::{survey, Surveyed, UntarError};
-use pill_sandbox_sdk::util::{idempotency_key, sha256_hex};
-use pill_sandbox_sdk::{codes, Deadline, Fail};
+use pill_sandbox_sdk::util::{hex, idempotency_key, sha256_hex};
+use pill_sandbox_sdk::{codes, Deadline, Fail, Ticket};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// All an `upload-tar` may take when pill gives it no time.
 const UPLOAD_WAIT: Duration = Duration::from_secs(600);
 /// The most boat.dev lets one command run.
 const UNPACK_S: u64 = 600;
-/// The longest nothing of an archive may move on its way.
-const STALL: Duration = Duration::from_secs(45);
 /// The largest archive sent as its command's stdin, in base64: one request to
-/// boat.dev, where an address of its own takes two and a connection more.
+/// boat.dev, where one put first takes two at least.
 const INLINE_MOST: u64 = 1024 * 1024;
-/// How often an archive is sent at most, each time by a new address.
-const SENDS: u32 = 2;
-/// How often a new address is asked for at most, when boat.dev does not
-/// answer or is busy.
-const ADDRESS_ASKS: u32 = 3;
+/// How much of an archive one request puts: boat.dev takes 5 MiB at most.
+const PART: u64 = 4 * 1024 * 1024;
+/// How many parts are on their way at once.
+const LANES: u64 = 4;
+/// How often a part is sent at most, when boat.dev does not answer or is busy.
+const PART_TRIES: u32 = 3;
+/// The most one part may take on its way.
+const PART_WITHIN: Duration = Duration::from_secs(60);
+/// How often it is looked whether the parts are still wanted.
+const LOOK_UP: Duration = Duration::from_millis(50);
+/// How long the parts on their way may still take to land once they are not
+/// wanted: boat.dev writes one it has in full though nobody waits for its
+/// answer, and one that lands after the others were removed would stay there.
+const LAND_WITHIN: Duration = Duration::from_secs(5);
 /// The most entries an archive sent whole may hold: what it is looked
 /// through with is kept in memory.
 const MAX_ENTRIES: u64 = 2_000_000;
@@ -59,33 +70,42 @@ const NO_TAR: i64 = 93;
 /// What it says its time after.
 const UNPACKED: &str = "pill-unpacked ";
 
-/// Unpacks `$1` (`$3` bytes) in `$2` and removes it. `$4` is `tar`'s letter
-/// for its compression. Unless `$5` is 1, it stops at a folder that holds
-/// links already ([`HAS_LINKS`]), the archive kept: what it goes through is
-/// then looked at first ([`links_in`]). With `$6` 1, the archive comes on
-/// stdin, in base64.
+/// Unpacks an archive in `$2` and removes it. What follows `$5` names its
+/// parts, in their order: each is the file `$1.<name>`, and they are `$3` bytes
+/// together. With none named, the archive comes on stdin, in base64, and is
+/// kept as the part `0` ([`INLINE_PART`]). `$4` is `tar`'s letter for its
+/// compression. Unless `$5` is 1, it stops at a folder that holds links already
+/// ([`HAS_LINKS`]), the archive kept: what it goes through is then looked at
+/// first ([`links_in`]).
 ///
 /// Two at once in one folder wait for each other: one whose answer was lost
 /// may still run as the archive is sent again.
-const UNPACK: &str = r#"f=$1 d=$2
+const UNPACK: &str = r#"f=$1 d=$2 n=$3 z=$4 seen=$5
+shift 5
 unset TAR_OPTIONS GZIP
-trap 'rm -f "$f"' EXIT
+trap 'rm -f "$f".*' EXIT
 command -v tar > /dev/null 2>&1 || exit 93
-if [ "$6" = 1 ]; then (umask 077; base64 -d > "$f") || exit 92; fi
-[ "$(wc -c < "$f")" -eq "$3" ] || exit 92
+if [ "$#" = 0 ]; then
+  (umask 077; base64 -d > "$f.0") || exit 92
+  set -- 0
+fi
+for p; do set -- "$@" "$f.$p"; shift; done
+[ "$(cat "$@" | wc -c)" -eq "$n" ] || exit 92
 mkdir -p "$d" || exit 1
 if [ -r "$d" ] && command -v flock > /dev/null 2>&1; then exec 9< "$d"; flock 9; fi
-if [ "$5" != 1 ]; then
+if [ "$seen" != 1 ]; then
   l=$(find "$d/" -type l -print -quit 2> /dev/null) || l=unknown
   if [ -n "$l" ]; then trap - EXIT; exit 91; fi
 fi
 s=$(date +%s%N)
-tar "-x${4}pf" "$f" --no-same-owner -C "$d" 9<&-
+cat "$@" 9<&- | tar "-x${z}pf" - --no-same-owner -C "$d" 9<&-
 r=$?
 e=$(date +%s%N)
 case "$s$e" in *[!0-9]*) s=0 e=0 ;; esac
 [ "$r" -ne 0 ] || echo "pill-unpacked $(((e - s) / 1000000))"
 exit "$r""#;
+/// What [`UNPACK`] names an archive that came on its stdin.
+const INLINE_PART: &str = "0";
 
 /// Prints every link in `$1`, from there, each ended by NUL, and a `/` after
 /// the last: with none, it was cut short.
@@ -198,7 +218,7 @@ fn looked(api: &Api, deadline: &Deadline, seen: Result<Surveyed, Fail>) -> Resul
 /// Unpacks an archive (`file`, else stdin) in the sandbox.
 pub fn upload_tar(api: &Api, env: &Env, id: &str, asked: &Asked, file: Option<&Path>) -> Result<Value, Fail> {
     let archive = Archive::of(file)?;
-    let deadline = Deadline::within(env.exec_budget.unwrap_or(UPLOAD_WAIT), "upload-tar").with_request(crate::REQUEST);
+    let deadline = Deadline::within(env.exec_budget.unwrap_or(UPLOAD_WAIT), "upload-tar");
     let staged = format!("{STAGE_DIR}/.{}", idempotency_key("pill-upload-"));
     let mut put = false;
     let done = send(api, env, id, asked, &archive, &deadline, &staged, &mut put);
@@ -208,20 +228,20 @@ pub fn upload_tar(api: &Api, env: &Env, id: &str, asked: &Asked, file: Option<&P
     done.and_then(|answer| serde_json::to_value(answer).map_err(|err| Fail::new(1, codes::INTERNAL, err.to_string())))
 }
 
-/// [`upload_tar`], the archive staged at `staged` on its way: `put` says
-/// whether it may be there.
+/// [`upload_tar`], the archive's parts staged at `staged` on their way: `put`
+/// says whether any may be there.
 #[allow(clippy::too_many_arguments)]
 fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool) -> Result<UploadTarAnswer, Fail> {
     let (ticket, stop) = (api.ticket(), AtomicBool::new(false));
     let goes_on = || !stop.load(Ordering::SeqCst) && !ticket.is_cancelled() && !deadline.left().is_zero();
-    let (seen, hash, inline) = if archive.bytes <= INLINE_MOST {
+    let (seen, hash, parts, inline) = if archive.bytes <= INLINE_MOST {
         let mut data = Vec::new();
         archive.open()?.take(INLINE_MOST + 1).read_to_end(&mut data).map_err(unread)?;
         if data.len() as u64 != archive.bytes {
             return Err(Fail::new(1, codes::INTERNAL, "the archive changed as it was read"));
         }
         let seen = looked(api, deadline, look_through(&data[..], asked.gzip, &goes_on))?;
-        (seen, sha256_hex(&data), Some(base64::engine::general_purpose::STANDARD.encode(&data)))
+        (seen, sha256_hex(&data), Vec::new(), Some(base64::engine::general_purpose::STANDARD.encode(&data)))
     } else {
         let refused = AtomicBool::new(false);
         let look = archive.open()?;
@@ -232,17 +252,18 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
                 refused.store(seen.is_err() && goes_on(), Ordering::SeqCst);
                 seen
             });
-            let sent = put_archive(api, env, id, archive, deadline, staged, put, &|| !refused.load(Ordering::SeqCst));
+            *put = true;
+            let sent = put_archive(api, env, id, archive, deadline, staged, &|| !refused.load(Ordering::SeqCst));
             // Not sent: nobody waits for what it holds.
             stop.store(sent.is_err(), Ordering::SeqCst);
             (looks.join().unwrap_or_else(|_| Err(Fail::new(1, codes::INTERNAL, "the archive could not be looked through"))), sent)
         });
         // What is wrong with the archive, before what became of sending it.
         match refused.load(Ordering::SeqCst) {
-            true => (looked(api, deadline, seen)?, String::new(), None),
+            true => (looked(api, deadline, seen)?, String::new(), Vec::new(), None),
             false => {
-                let hash = sent?;
-                (looked(api, deadline, seen)?, hash, None)
+                let (hash, parts) = sent?;
+                (looked(api, deadline, seen)?, hash, parts, None)
             }
         }
     };
@@ -250,13 +271,14 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
         return Err(Fail::invalid_input("the archive is not the one `--sha256` is of"));
     }
     *put = true;
-    let extract_ms = match unpack(api, env, id, asked, archive, deadline, staged, inline.as_deref(), false)? {
+    let extract_ms = match unpack(api, env, id, asked, archive, deadline, staged, &parts, inline.as_deref(), false)? {
         Unpacked::In(ms) => ms,
         Unpacked::HasLinks => {
             if links_in(api, env, id, &asked.dest, deadline)?.iter().any(|link| seen.goes_through(link)) {
                 return Err(Fail::new(1, codes::UNSAFE_ARCHIVE, "it would be written through a link that is in the folder already"));
             }
-            match unpack(api, env, id, asked, archive, deadline, staged, None, true)? {
+            let parts = if inline.is_some() { vec![INLINE_PART.to_owned()] } else { parts };
+            match unpack(api, env, id, asked, archive, deadline, staged, &parts, None, true)? {
                 Unpacked::In(ms) => ms,
                 Unpacked::HasLinks => return Err(Fail::bad_answer("the archive was not unpacked")),
             }
@@ -265,77 +287,148 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
     Ok(UploadTarAnswer { bytes_uploaded: archive.bytes, extract_ms })
 }
 
-/// Sends the archive to `staged`, by a new address each time: its SHA-256.
-#[allow(clippy::too_many_arguments)]
-fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool, go_on: &dyn Fn() -> bool) -> Result<String, Fail> {
-    let mut sends = 1;
-    loop {
-        let url = address(api, env, id, deadline, staged, go_on)?;
-        *put = true;
-        let file = archive.open()?;
-        let why = match api.put_file(&url, FileSent { file, bytes: archive.bytes, stall: STALL, go_on }, deadline.left()) {
-            Ok(hash) => return Ok(hash),
-            Err(why) => why,
-        };
-        api.go_on()?;
-        if !go_on() {
-            return Err(why.into());
-        }
-        deadline.request()?;
-        if sends >= SENDS || !why.is_transient() {
-            return Err(no_way(api, id, &why.to_string()));
-        }
-        sends += 1;
-        api.pause(env.poll.min(Duration::from_secs(1)));
+/// What is still to be read of an archive on its way, and what was.
+struct Reading {
+    file: File,
+    left: u64,
+    hash: Sha256,
+    /// Each part's name, in their order ([`UNPACK`]).
+    names: Vec<String>,
+}
+
+/// Why an archive's parts stopped.
+enum Stopped {
+    Refused(ApiError),
+    Failed(Fail),
+}
+
+impl From<Fail> for Stopped {
+    fn from(why: Fail) -> Stopped {
+        Stopped::Failed(why)
     }
 }
 
-/// The signed address `staged` is put to, asked for as long as `go_on` says.
-fn address(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool) -> Result<String, Fail> {
-    let began = Instant::now();
-    let ttl_s = (deadline.left().as_secs() + 60).clamp(60, 3600);
-    let body = json!({ "path": staged, "ttlSeconds": ttl_s });
-    let mut asks = 1;
-    let said = loop {
-        if !go_on() {
-            // Its caller knows what is wrong with the archive.
-            return Err(Fail::new(1, codes::UNSAFE_ARCHIVE, "the archive was let go of"));
+/// Puts the archive beside `staged`, a few parts at once, for as long as
+/// `go_on` says: the SHA-256 of what was sent, and the parts' names. Once one
+/// fails or `go_on` says no, no other is begun, and those on their way have
+/// [`LAND_WITHIN`] to land; a cancelled request waits for none.
+fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool) -> Result<(String, Vec<String>), Fail> {
+    let reading = Mutex::new(Reading { file: archive.open()?, left: archive.bytes, hash: Sha256::new(), names: Vec::new() });
+    // The parts' own ticket, which lets go of those on their way.
+    let (halt, over) = (Ticket::default(), AtomicBool::new(false));
+    let (tell, told) = channel();
+    let (mut stopped, mut since) = (None, None);
+    std::thread::scope(|scope| {
+        for _ in 0..archive.bytes.div_ceil(PART).min(LANES) {
+            let (api, tell, reading, over) = (api.with_ticket(halt.clone()), tell.clone(), &reading, &over);
+            scope.spawn(move || {
+                if let Err(why) = put_parts(&api, env, id, reading, deadline, staged, over) {
+                    let _ = tell.send(why);
+                }
+            });
         }
-        let err = match api.call(Method::POST, &format!("/sandboxes/{}/files/upload-url", segment(id)), Some(&body), &[], deadline.request()?) {
-            Ok(said) => break said,
+        drop(tell);
+        loop {
+            match told.recv_timeout(LOOK_UP) {
+                // The first says why: the others were let go of.
+                Ok(why) => _ = stopped.get_or_insert(why),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if stopped.is_some() || !go_on() {
+                over.store(true, Ordering::SeqCst);
+                since.get_or_insert_with(Instant::now);
+            }
+            if api.ticket().is_cancelled() || since.is_some_and(|since| since.elapsed() >= LAND_WITHIN) {
+                halt.cancel();
+            }
+        }
+    });
+    api.go_on()?;
+    if !go_on() {
+        // Its caller knows what is wrong with the archive.
+        return Err(Fail::new(1, codes::UNSAFE_ARCHIVE, "the archive was let go of"));
+    }
+    match stopped {
+        None => {
+            let read = reading.into_inner().unwrap_or_else(PoisonError::into_inner);
+            Ok((hex(&read.hash.finalize()), read.names))
+        }
+        Some(Stopped::Failed(why)) => Err(why),
+        Some(Stopped::Refused(err)) => {
+            if err.is_transient() {
+                // Its time ran out: no word on whether parts are taken.
+                deadline.request()?;
+            }
+            Err(refusal(api, id, err))
+        }
+    }
+}
+
+/// Puts one part after the other, until the archive is read to its end or it
+/// is `over`.
+fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline: &Deadline, staged: &str, over: &AtomicBool) -> Result<(), Stopped> {
+    let lock = || reading.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        // Read in turn, so that the hash is of the bytes that are sent.
+        let (n, data) = {
+            let mut now = lock();
+            if now.left == 0 {
+                return Ok(());
+            }
+            let mut data = vec![0; now.left.min(PART) as usize];
+            now.file.read_exact(&mut data).map_err(unread)?;
+            now.left -= data.len() as u64;
+            now.hash.update(&data);
+            now.names.push(String::new());
+            (now.names.len() - 1, data)
+        };
+        if over.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let name = put_part(api, env, id, deadline, staged, n, data, over)?;
+        lock().names[n] = name;
+    }
+}
+
+/// Puts the `n`th part: the name it is there by. Each try has a name of its
+/// own, so that one that lands late never changes what is being read. Once it
+/// is `over`, it is not sent again.
+#[allow(clippy::too_many_arguments)]
+fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n: usize, data: Vec<u8>, over: &AtomicBool) -> Result<String, Stopped> {
+    let began = Instant::now();
+    let path = format!("/sandboxes/{}/files", segment(id));
+    let mut body = json!({ "path": "", "content": base64::engine::general_purpose::STANDARD.encode(&data), "encoding": "base64" });
+    drop(data);
+    let (mut asks, mut fails) = (0, 0);
+    loop {
+        let name = format!("{n}.{asks}");
+        body["path"] = format!("{staged}.{name}").into();
+        deadline.request()?;
+        let err = match api.call(Method::PUT, &path, Some(&body), &[], deadline.left().min(PART_WITHIN)) {
+            Ok(_) => return Ok(name),
             Err(err) => err,
         };
         let again = match err.status() {
             // Still being made, woken or updated, as for a command.
             Some(409 | 423 | 425) => !refused_for_good(&err) && err.code() != codes::INBOUND_CLOSED && began.elapsed() < env.exec_wait,
             _ => {
-                asks += 1;
-                err.is_transient() && asks <= ADDRESS_ASKS
+                fails += 1;
+                (err.is_transient() || err.status() == Some(429)) && fails < PART_TRIES
             }
         };
-        if !again {
-            if err.is_transient() {
-                // Its time ran out, or it was let go of: no word on the address.
-                api.go_on()?;
-                deadline.request()?;
-            }
-            return Err(refusal(api, id, err));
+        if !again || over.load(Ordering::SeqCst) {
+            return Err(Stopped::Refused(err));
         }
-        api.pause(env.poll);
-    };
-    let url = said.get("url").and_then(Value::as_str).unwrap_or("");
-    let method = said.get("method").and_then(Value::as_str).unwrap_or("PUT");
-    if check_base(url).is_err() || method != "PUT" {
-        return Err(no_way(api, id, "its upload address is none a file can be put to"));
+        asks += 1;
+        api.pause(if err.is_transient() { env.poll.min(Duration::from_secs(1)) } else { env.poll });
     }
-    Ok(url.to_owned())
 }
 
-/// boat.dev's refusal of an address. One `exec` would meet too is said by its
-/// own code. Any other is of the address alone: a key without `file.write`, a
-/// sandbox that is `boat-only`, a boat.dev that gives none. So is a server
-/// error, or no answer, once it is not asked again: `exec` may work still, and
-/// says so itself where it does not.
+/// boat.dev's refusal of a part. One `exec` would meet too is said by its own
+/// code. Any other is of files alone: a key without `file.write`, a boat.dev
+/// that takes none. So is a server error, or no answer, once it is not asked
+/// again: `exec` may work still, and says so itself where it does not.
 fn refusal(api: &Api, id: &str, err: ApiError) -> Fail {
     let alone = match err.status() {
         Some(401 | 402 | 429) => false,
@@ -376,10 +469,10 @@ fn script(api: &Api, env: &Env, id: &str, text: &str, args: &[&str], stdin: Opti
 }
 
 #[allow(clippy::too_many_arguments)]
-fn unpack(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, inline: Option<&str>, links_seen: bool) -> Result<Unpacked, Fail> {
-    let flag = |set: bool| if set { "1" } else { "0" };
-    let (bytes, letter) = (archive.bytes.to_string(), if asked.gzip { "z" } else { "" });
-    let done = script(api, env, id, UNPACK, &[staged, &asked.dest, &bytes, letter, flag(links_seen), flag(inline.is_some())], inline, deadline)?;
+fn unpack(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, parts: &[String], inline: Option<&str>, links_seen: bool) -> Result<Unpacked, Fail> {
+    let (bytes, letter, seen) = (archive.bytes.to_string(), if asked.gzip { "z" } else { "" }, if links_seen { "1" } else { "0" });
+    let args: Vec<&str> = [staged, &asked.dest, &bytes, letter, seen].into_iter().chain(parts.iter().map(String::as_str)).collect();
+    let done = script(api, env, id, UNPACK, &args, inline, deadline)?;
     let text = |key: &str| done.get(key).and_then(Value::as_str).unwrap_or("");
     match done.get("exitCode").and_then(Value::as_i64) {
         Some(0) => match text("stdout").lines().rev().find_map(|line| line.strip_prefix(UNPACKED)) {
@@ -387,7 +480,7 @@ fn unpack(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, dead
             None => Err(Fail::bad_answer("boat.dev did not say that the archive was unpacked")),
         },
         Some(HAS_LINKS) if !links_seen => Ok(Unpacked::HasLinks),
-        // Put, and yet not there to be read: no other address mends that.
+        // Put, and yet not there to be read: putting it again mends nothing.
         Some(NOT_WHOLE) if inline.is_none() => Err(no_way(api, id, "the archive that was put is not there whole, or cannot be read")),
         Some(NOT_WHOLE) => Err(Fail::new(1, codes::NETWORK, "the archive did not arrive whole in the sandbox")),
         Some(NO_TAR) => Err(Fail::unsupported("the sandbox has no `tar`")),
@@ -410,10 +503,10 @@ fn links_in(api: &Api, env: &Env, id: &str, dest: &str, deadline: &Deadline) -> 
     }
 }
 
-/// Removes an archive that is not to be unpacked, whatever became of its
-/// request: best effort, as a sandbox that is gone has none.
+/// Removes every part of an archive that is not to be unpacked, whatever
+/// became of its request: best effort, as a sandbox that is gone has none.
 fn drop_staged(api: &Api, id: &str, staged: &str, deadline: &Deadline) {
-    let line = ["rm", "-f", staged].map(str::to_owned);
+    let line = ["sh", "-c", "rm -f \"$1\".*", "sh", staged].map(str::to_owned);
     let within = deadline.cleanup().min(DROP_WITHIN);
     let body = json!({ "command": exec_line(&line), "timeoutSeconds": within.as_secs().max(1) });
     let _ = api.detached().call(Method::POST, &format!("/sandboxes/{}/commands", segment(id)), Some(&body), &[], within);
