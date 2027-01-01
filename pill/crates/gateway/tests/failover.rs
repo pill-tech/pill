@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_gateway::hub::{Ended, ModelState, Why};
+use pill_gateway::memory::MemoryHub;
 use pill_gateway::Config;
 use pill_proto::AccountState;
 
@@ -652,6 +653,93 @@ fn a_plain_503_still_takes_the_only_account_down() {
             }
         });
         assert!(is_down(&world, MODEL), "{retry_after:?}: {:?}", world.hub.reports.state_of(MODEL));
+    }
+}
+
+// ------------------------------------------ an account moved as it is asked
+
+/// A world whose one account, "a", is at a stand-in that answers each
+/// request as `script` says, by its number. On the `leaves`th it moves "a"
+/// to `new` before it answers: what it says then is of an address the
+/// account has left.
+fn leaving(new: &Standin, leaves: usize, tweak: impl FnOnce(&mut Config), script: impl Fn(usize) -> Vec<Step> + Send + Sync + 'static) -> (World, Standin) {
+    let hub = MemoryHub::default();
+    let (at_old, to) = (hub.accounts.clone(), account("a", "messages", new.addr).address);
+    let old = Standin::start(move |_, n| {
+        if n == leaves {
+            at_old.change("a", |row| row.address = to.clone());
+        }
+        script(n)
+    });
+    let world = World::start_with(hub, vec![account("a", "messages", old.addr)], tweak, |hub| hub.hub());
+    (world, old)
+}
+
+fn refuses(status: u16) -> Vec<Step> {
+    vec![Step::Whole(status, json(), br#"{"error":{"message":"not here"}}"#.to_vec())]
+}
+
+/// A 429, a 402 or a 401 from the address an account left locks nothing,
+/// counts for nothing and asks for no reading of its limits: the request is
+/// served where the account is now.
+#[test]
+fn a_late_refusal_from_the_address_an_account_left_is_not_held_against_it() {
+    for status in [429u16, 402, 401] {
+        let new = Standin::start(|_, _| messages_whole());
+        let (world, old) = leaving(&new, 0, |_| {}, move |_| refuses(status));
+        let token = world.thread(1);
+        let reply = run(ask_messages(world.addr, &token, false));
+        assert_eq!(reply.status, 200, "{status}: {}", reply.text());
+        assert_eq!((old.seen().len(), new.seen().len()), (1, 1), "{status}");
+        nothing_learned(&world);
+        let stale = world.hub.reports.stale.lock().unwrap().clone();
+        assert!(stale.is_empty(), "{status}: {stale:?}");
+    }
+}
+
+/// A 5xx from the address an account left is not counted against its new
+/// one, here where a single failure would take it down, and the request is
+/// served there. With no send left, the 5xx is the answer, as it came.
+#[test]
+fn a_late_server_error_from_the_address_an_account_left_is_not_counted_against_it() {
+    for (attempts, status) in [(3, 200), (1, 500)] {
+        let new = Standin::start(|_, _| messages_whole());
+        let tweak = move |c: &mut Config| {
+            c.rules.down_after = 1;
+            c.rules.attempts = attempts;
+        };
+        let (world, old) = leaving(&new, 0, tweak, |_| refuses(500));
+        let token = world.thread(1);
+        let reply = run(ask_messages(world.addr, &token, false));
+        assert_eq!(reply.status, status, "{attempts}: {}", reply.text());
+        assert_eq!((old.seen().len(), new.seen().len()), (1, attempts.min(2) as usize - 1), "{attempts}");
+        nothing_learned(&world);
+        let told = world.hub.reports.states.lock().unwrap().clone();
+        assert!(!told.iter().any(|(_, state)| matches!(state, ModelState::Down { .. })), "{attempts}: {told:?}");
+    }
+}
+
+/// An account counted as not answering is refused by the address it is
+/// leaving: that address answered, so its model is told up again there and
+/// then, with no later request to do it.
+#[test]
+fn a_refusal_as_an_account_moves_still_tells_its_model_is_up_again() {
+    for status in [401u16, 402, 429] {
+        let new = Standin::start(|_, _| messages_whole());
+        let tweak = |c: &mut Config| {
+            c.rules.down_after = 1;
+            c.rules.attempts = 1;
+            c.rules.probe_down_ms = 0;
+        };
+        let (world, old) = leaving(&new, 1, tweak, move |n| refuses(if n == 0 { 500 } else { status }));
+        let token = world.thread(1);
+        assert_eq!(run(ask_messages(world.addr, &token, false)).status, 500, "{status}");
+        assert!(is_down(&world, MODEL), "{status}: {:?}", world.hub.reports.state_of(MODEL));
+        assert_eq!(run(ask_messages(world.addr, &token, false)).status, status);
+        assert_eq!((old.seen().len(), new.seen().len()), (2, 0), "{status}");
+        world.gateway.flush();
+        assert_eq!(world.hub.reports.state_of(MODEL), Some(ModelState::Up), "{status}");
+        nothing_learned(&world);
     }
 }
 

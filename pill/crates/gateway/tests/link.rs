@@ -2099,6 +2099,72 @@ fn the_hub_gives_a_credential_as_it_is_now_and_for_the_address_asked_about_alone
     assert_eq!(next_frame(&mut lines)["credential"]["secret"], "key-6");
 }
 
+/// A hub's store that finds account `a` moved as it gives its key: the key
+/// it gives may be for either address.
+struct MovesAsAsked {
+    hub: MemoryHub,
+    to: Mutex<Option<String>>,
+}
+
+impl MovesAsAsked {
+    fn give(&self) -> Result<Credential, CredentialError> {
+        if let Some(to) = self.to.lock().unwrap().take() {
+            self.hub.accounts.change("a", |row| row.address = to);
+        }
+        Versioned(Mutex::new(7)).now()
+    }
+}
+
+impl Credentials for MovesAsAsked {
+    fn current<'a>(&'a self, _: &'a AccountView) -> Fut<'a, Result<Credential, CredentialError>> {
+        Box::pin(async { self.give() })
+    }
+
+    fn refresh<'a>(&'a self, _: &'a AccountView, _: &'a Credential) -> Fut<'a, Result<Credential, CredentialError>> {
+        Box::pin(async { self.give() })
+    }
+}
+
+/// The account was where the gateway said when it asked, and moved while
+/// its key was had: no key is given, whether or not the gateway names the
+/// address, and the accounts as they are go first. Asked again, it is.
+#[test]
+fn the_hub_gives_no_credential_for_an_account_that_moved_while_it_was_had() {
+    let dir = room("movedashad");
+    let path = dir.join("hub.sock");
+    let hub = MemoryHub::default();
+    hub.accounts.put(account("a", "messages", "127.0.0.1:1".parse().unwrap()));
+    let source = Arc::new(MovesAsAsked { hub: hub.clone(), to: Mutex::default() });
+    let mut wired = hub.hub();
+    wired.credentials = source.clone();
+    let _served = HubLink::serve(&path, wired).unwrap();
+    let hello = serde_json::json!({"t": "hello", "v": 1, "instance": "by-hand", "tokens": [], "bindings": []});
+    let (mut lines, mut stream) = gateway_by_hand(&path, hello);
+    let cases = [(None, true), (None, false), (Some(6), true), (Some(7), true)];
+    for (n, (stale, says_where)) in cases.into_iter().enumerate() {
+        let id = 2 * n as i64 + 1;
+        let here = hub.accounts.get("a").unwrap().address;
+        let there = format!("http://127.0.0.1:{}", n + 2);
+        *source.to.lock().unwrap() = Some(there.clone());
+        let mut question = serde_json::json!({"t": "credential", "id": id, "account": "a", "stale": stale});
+        if says_where {
+            question["address"] = here.into();
+        }
+        say(&mut stream, &question.to_string());
+        let accounts = next_frame(&mut lines);
+        assert_eq!(accounts["t"], "accounts", "{question}: {accounts}");
+        assert_eq!(accounts["accounts"][0]["address"], there.as_str(), "{question}");
+        let refused = next_frame(&mut lines);
+        assert_eq!((refused["t"].as_str(), refused["id"].as_i64()), (Some("credential"), Some(id)), "{question}");
+        assert!(refused["credential"].is_null(), "{question}: {refused}");
+        assert_eq!(refused["error"]["sign_in"], false, "{question}");
+
+        say(&mut stream, &serde_json::json!({"t": "credential", "id": id + 1, "account": "a", "stale": null, "address": there}).to_string());
+        let given = next_frame(&mut lines);
+        assert_eq!(given["credential"]["secret"], "key-7", "{question}: {given}");
+    }
+}
+
 // ------------------------------------------------------------------- frames
 
 /// The next frame on a connection played by hand, within two seconds.

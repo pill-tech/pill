@@ -1540,11 +1540,19 @@ async fn run(
         let model_capacity_refusal = judged == Verdict::Failed
             && status == 503
             && (has_pill_router_error(response.headers()) || is_router_model_capacity_refusal(&said));
+        // What an address refused, or failed, says nothing of the account
+        // once it is reached at another: none of it is held against the
+        // account, and the request may go to where it is now.
+        let moved = matches!(
+            judged,
+            Verdict::Refused | Verdict::TryLater { .. } | Verdict::Spent | Verdict::Failed
+        ) && has_moved(core, account).await;
         let changed = match judged {
             _ if !judges => false,
             Verdict::Failed if final_failure || model_capacity_refusal => {
                 core.board.answered(&account.name, rules.down_after, sent_epoch)
             }
+            Verdict::Failed if moved => false,
             Verdict::Failed => core.board.failed(&account.name, now, rules, sent_epoch),
             _ if stream_ok => false,
             _ => core.board.answered(&account.name, rules.down_after, sent_epoch),
@@ -1564,13 +1572,16 @@ async fn run(
                 // The provider failed, and nothing of it has reached the
                 // caller. Another healthy account may serve the request,
                 // where it can be sent again; this one is never asked
-                // again, and nothing is learned against it. Where none
+                // again (unless it has moved: where it is now has not
+                // failed), and nothing is learned against it. Where none
                 // can, this answer is the answer, as it came.
                 // Only a request held whole is sent again: the rest of one
                 // passed on as it arrives may still be being read by the
                 // account that failed.
                 if matches!(asked, Asked::Whole(_)) && attempts < rules.attempts && Instant::now() < hard {
-                    failed_accounts.insert(account.name.clone());
+                    if !moved {
+                        failed_accounts.insert(account.name.clone());
+                    }
                     failed_stop = None;
                     retry_same = None;
                     unreached = None;
@@ -1670,6 +1681,11 @@ async fn run(
                 // passed on.
                 return Ok(pass_on(worker, take(flight), &format, response, hard, with_usage.is_some(), false));
             }
+            // From an address the account has left: no lock is set, its
+            // limits are not said to be out of date, and its key, another
+            // where it is now, is not renewed. What the models are told to
+            // be is worked out again below, as after any refusal.
+            Verdict::TryLater { .. } | Verdict::Spent | Verdict::Refused if moved => {}
             Verdict::TryLater { after } => {
                 let in_a_row = core.board.put_off(&account.name, &peek.model);
                 let mut lock_ms = after
@@ -1731,13 +1747,6 @@ async fn run(
                 }
             }
             Verdict::Refused => {
-                // What an address refused says nothing of the account once
-                // it is reached at another: the key there is another too,
-                // and is neither renewed nor held against it for this.
-                if has_moved(core, account).await {
-                    kept = Some(response);
-                    continue;
-                }
                 // One renewal, shared by every request on this account.
                 // Only a renewal refused for good signs the account out: one
                 // that could not be had now passes it over for a while.
