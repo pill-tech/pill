@@ -4189,13 +4189,15 @@ async fn silent_amid_quiet(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, dea
     matches!(tokio::time::timeout(left / 2, read).await, Ok(Ok((out, _))) if runner_json(&out).is_some_and(|said| said["text"].as_str().is_some_and(|text| text.trim().is_empty())))
 }
 
-/// What `runner` hears in the two halves of `pcm`, in which it heard no words,
-/// each with quiet around it, as the resident worker reads such a one again
-/// ([`crate::dictation_worker::halved`]). `None` where it is not read so, or
+/// The words of `pcm`, in which `runner` `whole` heard this, once it is given
+/// its two halves, each with quiet around it, as the resident worker reads
+/// one it heard no words, or not all of them, in again
+/// ([`crate::dictation_worker::again`]). `None` where it is not read so, or
 /// anything goes wrong.
-async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, deadline: Instant) -> Option<String> {
+async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, whole: crate::dictation_worker::Heard, deadline: Instant) -> Option<String> {
     let left = deadline.saturating_duration_since(Instant::now());
-    if left < FALLBACK_LEAST || pcm.samples > crate::dictation_worker::HALVED_SECS.end() * u64::from(WAV_RATE) {
+    let halved = crate::dictation_worker::HALVED_SECS;
+    if left < FALLBACK_LEAST || !(halved.start() * u64::from(WAV_RATE)..=halved.end() * u64::from(WAV_RATE)).contains(&pcm.samples) {
         return None;
     }
     let work = scratch_dir().ok()?;
@@ -4203,16 +4205,17 @@ async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, deadl
     let wavs = [work.join("half-1.wav"), work.join("half-2.wav")];
     let read = async {
         let to = wavs.clone();
-        let lengths = tokio::task::spawn_blocking(move || {
-            let whole = pcm.wav(0..pcm.samples).ok()?;
-            let (_, samples) = wav_samples(&whole).ok()?;
-            let cut = crate::dictation_worker::halved(&samples, WAV_RATE)?;
-            let (first, second) = whole[WAV_HEADER_LEN..].split_at(cut * 2);
+        let (again, whole, lengths) = tokio::task::spawn_blocking(move || {
+            let wav = pcm.wav(0..pcm.samples).ok()?;
+            let (_, samples) = wav_samples(&wav).ok()?;
+            let again = crate::dictation_worker::again(&samples, WAV_RATE, &whole)?;
+            let cut = again.cut;
+            let (first, second) = wav[WAV_HEADER_LEN..].split_at(cut * 2);
             for (to, half) in to.iter().zip([first, second]) {
                 std::fs::write(to, wav_amid_quiet(half)).ok()?;
             }
             let (before, after) = crate::dictation_worker::quiet(WAV_RATE);
-            Some([cut, samples.len() - cut].map(|half| (before + half + after) as u64))
+            Some((again, whole, [cut, samples.len() - cut].map(|half| (before + half + after) as u64)))
         })
         .await
         .ok()??;
@@ -4220,12 +4223,11 @@ async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, deadl
         for (heard, (wav, samples)) in heard.iter_mut().zip(wavs.iter().zip(lengths)) {
             let command = runner_command(runner.clone(), job, wav, samples, local_stt_threads()).ok()?;
             let (out, _) = run_local(command, deadline).await.ok()?;
-            let said = runner_json(&out)?;
-            *heard = crate::dictation_worker::Heard { text: said["text"].as_str()?.to_owned(), scores: crate::dictation_worker::scores(&said) };
+            *heard = crate::dictation_worker::Heard::of(&runner_json(&out)?)?;
         }
-        Some(crate::dictation_worker::joined(heard))
+        Some(again.words(WAV_RATE, whole, heard))
     };
-    // Half of what is left, so that none were heard is still said in time.
+    // Half of what is left, so what was heard first is still said in time.
     tokio::time::timeout(left / 2, read).await.ok()?
 }
 
@@ -4405,7 +4407,8 @@ impl LocalSttBackend for RunnerBackend {
             let deadline = Instant::now() + LOCAL_WITHIN;
             let mut wav_used: Option<PathBuf> = None;
             let mut fell_back = false;
-            // What may be read again, where its words are doubted or it has none.
+            // What may be read again, where its words are doubted, or it has
+            // none or may lack some.
             let mut again: Option<(Runner, PcmFile)> = None;
             let command = if let Some(given) = &self.command {
                 let _ = job.stt_backend.set("command");
@@ -4487,11 +4490,12 @@ impl LocalSttBackend for RunnerBackend {
             }
             let said = runner_text(&out);
             if let Some((runner, pcm)) = again {
-                if said.is_empty() {
-                    return Ok(heard_in_halves(runner, &job, pcm, deadline).await.unwrap_or_default());
+                let heard = runner_json(&out).as_ref().and_then(crate::dictation_worker::Heard::of).unwrap_or_default();
+                if said.is_empty() || !crate::dictation_worker::doubted(pcm.samples, WAV_RATE, &heard.scores) {
+                    let whole = crate::dictation_worker::Heard { text: said.clone(), ..heard };
+                    return Ok(heard_in_halves(runner, &job, pcm, whole, deadline).await.unwrap_or(said));
                 }
-                let scores = runner_json(&out).map(|said| crate::dictation_worker::scores(&said)).unwrap_or_default();
-                if crate::dictation_worker::doubted(pcm.samples, WAV_RATE, &scores) && silent_amid_quiet(runner, &job, pcm, deadline).await {
+                if silent_amid_quiet(runner, &job, pcm, deadline).await {
                     return Ok(String::new());
                 }
             }
@@ -6275,17 +6279,22 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    /// A runner run once that hears no words in a recording is given its two
-    /// halves amid quiet, as the worker reads them: what either has that the
-    /// model was sure of is kept, and where one cannot be read there are none,
-    /// as before.
+    /// A runner run once that hears no words in a recording, or none in a
+    /// stretch of sound, is given its two halves amid quiet, as the worker
+    /// reads them: what either has that the model was sure of is kept, and
+    /// where one cannot be read it is as first heard.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_runner_run_once_reads_a_recording_it_hears_nothing_in_again_in_two_halves() {
+    async fn a_runner_run_once_reads_a_recording_it_may_have_missed_words_of_again_in_two_halves() {
         let data = std::env::temp_dir().join(format!("pill-run-once-halved-{}", std::process::id()));
         let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
         let scored = |text: &str, scores: &str| format!("echo '{{\"text\": \"{text}\", \"ys_log_probs\": [{scores}]}}'");
         let (said, nothing) = (|text: &str| scored(text, "-0.1, -0.4"), scored("", ""));
+        // A token each second, as many as said.
+        let timed = |text: &str, tokens: usize| {
+            let times = (1..=tokens).map(|at| format!("{at}.0")).collect::<Vec<_>>().join(", ");
+            format!("echo '{{\"text\": \"{text}\", \"timestamps\": [{times}]}}'")
+        };
         for (case, samples, whole, first, second, words, runs) in [
             ("speech", 384_000, &nothing, said(" One two."), said("Three. "), "One two. Three.", 3),
             ("speech in one half", 384_000, &nothing, nothing.clone(), said("Three."), "Three.", 3),
@@ -6294,6 +6303,10 @@ pub(crate) mod tests {
             ("15 s of none", 240_000, &nothing, nothing.clone(), nothing.clone(), "", 3),
             ("under 15 s", 239_999, &nothing, said("One two."), said("Three."), "", 1),
             ("over 42 s", 672_001, &nothing, said("One two."), said("Three."), "", 1),
+            ("words missing after the third second", 384_000, &timed("Lost.", 3), timed("One two.", 11), timed("Three.", 11), "One two. Three.", 3),
+            ("a noise after the third second", 384_000, &timed("All.", 3), timed("All.", 3), nothing.clone(), "All.", 3),
+            ("a half it fails on, of words missing", 384_000, &timed("Lost.", 3), timed("One two.", 11), "exit 3".to_owned(), "Lost.", 3),
+            ("a word each second", 384_000, &timed("All.", 23), timed("One two.", 11), timed("Three.", 11), "All.", 1),
             ("heard at once", 384_000, &said("All."), said("One two."), said("Three."), "All.", 1),
             ("a half it fails on", 384_000, &nothing, said("One two."), "exit 3".to_owned(), "", 3),
             ("a half it says nothing readable of", 384_000, &nothing, "echo".to_owned(), said("Three."), "", 2),
