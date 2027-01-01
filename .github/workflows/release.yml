@@ -847,6 +847,21 @@ jobs:
           path: ${{ runner.temp }}/out/part/*
           if-no-files-found: error
           retention-days: 7
+      # Whose name macOS asks for a permission in, which only a Mac can say,
+      # and ci.yml has none. On the arch the runner is; after the upload, so
+      # nothing it builds or runs is in what is released; and given no secret.
+      # Nothing is packed, signed or drafted when it fails. A name that
+      # matches no test passes too, so it is looked for.
+      - name: A node in its app answers to macOS for itself
+        if: matrix.key == 'arm64'
+        timeout-minutes: 90
+        env:
+          CARGO_BUILD_JOBS: "3"
+          TEST: a_managed_node_in_its_app_is_its_own_responsible_process
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path pill/crates/node/Cargo.toml --test parent_death -- --exact "$TEST" | tee "$RUNNER_TEMP/responsible.txt"
+          grep -Fqx "test $TEST ... ok" "$RUNNER_TEMP/responsible.txt" || { echo "::error::$TEST did not run and pass"; exit 1; }
 
   # The two archs' programs made one release: universal (lipo), each
   # PillNode.app, and the three tarballs. Compiles nothing, given no secret.

@@ -49,7 +49,9 @@ fn stand_in_parent() {
         // SAFETY: this copy of the binary runs this one test, and nothing
         // else in it reads or changes the environment.
         unsafe { std::env::remove_var(RESPONSIBLE) };
-        panic!("{}", pill_node::responsible::start_again_disclaimed(&std::env::current_exe().unwrap()));
+        // SAFETY: as above.
+        let err = unsafe { pill_node::responsible::start_again_disclaimed(&std::env::current_exe().unwrap()) };
+        panic!("{err}");
     }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var(NODE_LOG).unwrap()).unwrap();
     let mut command = Command::new(std::env::var_os(NODE_PROGRAM).unwrap_or_else(|| env!("CARGO_BIN_EXE_pill-node").into()));

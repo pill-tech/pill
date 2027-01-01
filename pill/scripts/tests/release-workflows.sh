@@ -10,6 +10,9 @@
 #   - the build and the rebuild are apart: neither side needs a job of the
 #     other's nor can take an artifact of the other's, and each is a clean,
 #     reproducible build (no cache, no fast mode);
+#   - build-macos: pill-node's macOS-only test of whose name a permission is
+#     asked in runs on its arm64 leg, after what it built is uploaded, is given
+#     no secret and is one that is there, and nothing is packed unless it passes;
 #   - connect-matrix: the Connect-Matrix gate runs the build's own tarball once
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
@@ -411,6 +414,27 @@ for dry in ("true", "false"):
     for how in ("failure", "cancelled", "skipped"):
         got = run(jobs, {"connect-matrix": how}, dry)
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+PY
+
+exits "release.yml: a Mac tests whose name pill-node's permissions are asked in, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" "$repo/pill/crates/node/tests/parent_death.rs" <<'PY'
+import re, sys
+from graph import read, run
+jobs, text = read(sys.argv[1])
+steps = re.split(r"^      - ", jobs["build-macos"].text, flags=re.M)
+at = [i for i, s in enumerate(steps) if "--test parent_death " in s]
+up = [i for i, s in enumerate(steps) if s.startswith("uses: actions/upload-artifact@")]
+assert len(at) == len(up) == 1 and at[0] > up[0], "not once, after the upload"
+step = steps[at[0]]
+assert re.findall(r"^        if: (.*)$", step, re.M) == ["matrix.key == 'arm64'"], step
+assert "continue-on-error" not in step and "secrets." not in step, step
+# The test it names is there, for macOS, and is looked for in what it printed.
+name = re.search(r"^          TEST: (\w+)$", step, re.M).group(1)
+source = open(sys.argv[2]).read()
+assert re.search(r'^#\[cfg\(target_os = "macos"\)\]\n#\[tokio::test[^\n]*\]\nasync fn ' + name + r"\(\)", source, re.M), name
+assert '-- --exact "$TEST" | tee ' in step and 'grep -Fqx "test $TEST ... ok" ' in step and "set -euo pipefail" in step, step
+for dry in ("true", "false"):
+    got = run(jobs, {"build-macos": "failure"}, dry)
+    assert {got[n] for n in ("package-macos-universal", "reproduce", "sums", "attest", "draft-release")} == {"skipped"}, (dry, got)
 PY
 
 exits "release.yml: the dictation workers are run apart from what signs, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'

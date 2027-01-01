@@ -75,7 +75,8 @@ pub unsafe fn answer_for_itself() {
         }
         // SAFETY: as above.
         unsafe { std::env::set_var(DISCLAIMED_VAR, std::process::id().to_string()) };
-        let err = macos::start_again_disclaimed(&exe);
+        // SAFETY: as above.
+        let err = unsafe { macos::start_again_disclaimed(&exe) };
         // SAFETY: as above.
         unsafe { std::env::remove_var(DISCLAIMED_VAR) };
         eprintln!("pill-node: macOS will name what started this node, not its app, when it asks for a permission: {err}");
@@ -104,14 +105,24 @@ mod macos {
 
     /// Runs `exe` in this process's place, with its arguments, environment
     /// and open files, responsible for itself. Returns only if it could not.
-    pub fn start_again_disclaimed(exe: &Path) -> Error {
-        match start(exe) {
+    ///
+    /// # Safety
+    ///
+    /// As [`super::answer_for_itself`]'s: no other thread may exist, or none
+    /// that changes the environment. The system is handed the raw `environ`,
+    /// which `std::env`'s own lock does not guard.
+    pub unsafe fn start_again_disclaimed(exe: &Path) -> Error {
+        // SAFETY: the caller's.
+        match unsafe { start(exe) } {
             Ok(()) => Error::other("the system started it beside this process, not in its place"),
             Err(err) => err,
         }
     }
 
-    fn start(exe: &Path) -> Result<(), Error> {
+    /// # Safety
+    ///
+    /// As [`start_again_disclaimed`]'s.
+    unsafe fn start(exe: &Path) -> Result<(), Error> {
         // SAFETY: looks a name up among the libraries already loaded.
         let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr()) };
         if found.is_null() {
@@ -125,7 +136,8 @@ mod macos {
         argv.push(std::ptr::null_mut());
         let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
         // SAFETY: `attr` is made before it is used and ended after; every
-        // pointer outlives the call, and `argv` ends with a null.
+        // pointer outlives the call, and `argv` ends with a null. Nothing
+        // changes `environ` meanwhile: the caller's.
         unsafe {
             done(libc::posix_spawnattr_init(&mut attr))?;
             let started = done(libc::posix_spawnattr_setflags(&mut attr, libc::POSIX_SPAWN_SETEXEC as libc::c_short))
