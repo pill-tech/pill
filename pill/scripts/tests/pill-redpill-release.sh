@@ -1227,11 +1227,65 @@ mv "$tmp/inside/Pill.exe" "$tmp/Pill.exe"
 PATH="$tmp/7zz:$no7z" exits "  ... and is what looks in the installer" 1 check_dist_of 0
 mv "$tmp/Pill.exe" "$tmp/inside/Pill.exe"
 exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
+cp "$tmp/out" "$tmp/pjw.out"
 says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
 says "  ... shipped with them" "$tmp/out" "--include-windows"
 ship_line="$(grep -F 'pill/scripts/pill-redpill-release --version 0.1.1-redpill.2 --dist' "$tmp/out")"
 holds "  ... on the ship line" grep -qF -- " --include-windows" <<<"$ship_line"
 holds "  ... which publishes: no --dry-run, no --feed-out" sh -c '[ -n "$1" ] && ! printf "%s" "$1" | grep -Eq -- "--(dry-run|feed-out)"' _ "$ship_line"
+# One pull holds 384 MiB (SANDBOX_ARCHIVE_MOST), less than the tarball and the
+# installer together: one build, its sandbox kept, and a pull for each.
+win_jobs_ok() { # file: its Windows jobs, held to what job_start takes
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at, v = ".pill-redpill-out/ship/dist/", "0.1.1-redpill.2"
+jobs = re.findall(r'^  job_start\(command: "(.*)",\n    sandbox: \{(.*)\}(?:\)|,\n    secrets: (\{.*\})\))$', text, re.M)
+jobs = [j for j in jobs if "windows" in j[0] + j[1]]
+assert len(jobs) == 2, jobs
+(build, kept, secrets), (again, inside, none) = jobs
+pulls = [re.findall(r'"([^"]*)"', re.search(r'pull: \{paths: \[(.*?)\], to: "<dir>"\}', box).group(1)) for box in (kept, inside)]
+assert pulls == [[f"{at}pill-v{v}-windows-x86_64.tar.gz", f"{at}pill-v{v}-windows-x86_64.sums"], [f"{at}pill-desktop-v{v}-windows-x86_64.exe"]], pulls
+assert "build_script windows-all" in build and "build_script" not in again
+# The build alone is given secrets: the release's own job's.
+assert not none and text.count(f"    secrets: {secrets})\n") == 2, secrets
+num = lambda box, name: int(re.search(rf"\b{name}: (\d+)", box).group(1))
+# A new sandbox outlives its job and its pull (900 s), with room after the
+# slowest build for the second job and its own.
+assert "keep: true" in kept and num(kept, "ttl_s") <= 28800
+assert num(kept, "ttl_s") >= num(kept, "timeout_s") + 900 + num(inside, "timeout_s") + 900
+# One already running is sent nothing, and takes none of what makes one.
+assert inside.startswith('sandbox: "<sandbox>", upload: false, ')
+assert not re.search(r"\b(folder|size|keep|ttl_s|image|from|snapshots):", inside), inside
+PY
+}
+holds "  ... one build, kept, and a pull each for its two big files" win_jobs_ok "$tmp/pjw.out"
+says "  ... its sandbox ended after" "$tmp/pjw.out" 'sandbox_destroy(sandbox: "<sandbox>")'
+# The second's command, run as printed in the work folder the build left, and
+# what both pulls name brought back: a --dist the ship run takes.
+sed -n 's/^  job_start(command: "\(cd .*sha256sum -c .*\)",$/\1/p' "$tmp/pjw.out" >"$tmp/pjw.second"
+mkdir -p "$tmp/sums-bin"
+if ! command -v sha256sum >/dev/null 2>&1; then # macOS: the sandbox's own tool, stood in for
+  printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"$tmp/sums-bin/sha256sum"
+  chmod +x "$tmp/sums-bin/sha256sum"
+fi
+win_second() { (cd "$tmp/winbox" && PATH="$PATH:$tmp/sums-bin" sh -e "$tmp/pjw.second"); }
+windist "$tmp/windist"
+rm -rf "$tmp/winbox" "$tmp/winlanded"
+mkdir -p "$tmp/winbox/.pill-redpill-out/ship/dist" "$tmp/winlanded"
+cp "$tmp/windist/"*-windows-x86_64.* "$tmp/winbox/.pill-redpill-out/ship/dist/"
+exits "the second Windows job, run as printed" 0 win_second
+says "  ... checks the tarball" "$tmp/out" "pill-v0.1.1-redpill.2-windows-x86_64.tar.gz: OK"
+says "  ... and the installer" "$tmp/out" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe: OK"
+grep -oE '"\.pill-redpill-out/ship/dist/[^"]*-windows-x86_64\.[^"]*"' "$tmp/pjw.out" | tr -d '"' | while IFS= read -r f; do
+  tar -C "$tmp/winbox" -cf - "$f" | tar -C "$tmp/winlanded" -xf -
+done
+holds "  ... both pulls bring back all the build made, byte for byte" diff -r "$tmp/winbox" "$tmp/winlanded"
+cp "$dist"/pill-v*.tar.gz "$tmp/winlanded/.pill-redpill-out/ship/dist/"
+exits "  ... which ships as one --dist" 0 run "${winargs[@]}" --dist "$tmp/winlanded/.pill-redpill-out/ship/dist" --dry-run --include-windows
+says "  ... held to their sums" "$tmp/out" "as their build summed them, no C runtime DLL needed"
+printf 'x' >>"$tmp/winbox/.pill-redpill-out/ship/dist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+exits "  ... a file changed since the build fails it" 1 win_second
 exits "--print-job without it" 0 run "${winargs[@]}" --allow-dirty --print-job
 says_not "  ... says nothing of Windows" "$tmp/out" "windows"
 

@@ -160,6 +160,8 @@
 #                         stable. A publish refuses an app built to look
 #                         for its updates anywhere but
 #                         https://releases.pill.dev (a dry run warns).
+#                         --print-job prints one build for them and two
+#                         pulls, as both are past what one brings back.
 #                         Without this flag no Windows file is built or
 #                         named, and any in --dist is left out
 #   --feed-out <dir>      with --dry-run: keep what was signed in <dir> (new,
@@ -1507,6 +1509,12 @@ GATE
 # job sources this file for build_script, with the values read here; the
 # pulls land in one folder, file by file.
 #
+# The Windows tarball and installer are past one pull together too (some
+# 405 MB at 1.0.5-redpill.8), but come of one build: the installer holds the
+# tarball's own programs, and one .sums names both. So that build's sandbox
+# is kept, and a second job in it, building nothing, brings the installer
+# back. Never two builds, whose files one .sums would not cover.
+#
 # What it builds is meant to ship (its ship run has no --dry-run), so the
 # build leaves nothing out: allow_missing=0, even from an --allow-missing
 # dry run, whose own build alone may. Likewise its pill-hub needs
@@ -1514,7 +1522,7 @@ GATE
 # when this run had none (a --dry-run --build here opts out on its own),
 # unless the operator passed PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
 job_recipe() {
-  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images="" gate="" windows=""
+  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images="" gate="" windows="" dist
   [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ] || recipe_optout=1
   vars="version=$version sha=$sha app_version=$app_version epoch=$epoch allow_missing=0 linux_mode=$linux_mode"
   # A job's command, from the values and the step it is given. A reproducible
@@ -1544,11 +1552,24 @@ brings back 384 MiB at most, less than the release and an image together), with 
     done
   fi
   if [ "${include_windows:-0}" = 1 ]; then
-    windows="The Windows files are a job of their own too (one pull brings back 384 MiB at most), into the same <dir>:
+    dist=.pill-redpill-out/ship/dist
+    windows="The Windows files are built in one job of their own, and brought back into the same <dir> by two: one pull brings back
+384 MiB at most, less than the tarball and the installer together. The first builds both, keeps its sandbox
+(ttl_s ends it, 6 hours after it is made), and brings back the tarball and the sums of both:
 
   job_start(command: \"$(job_cmd "vm_need= vm_keys= rebuild_vm=0 ag_optout=$recipe_optout ag_secret= tg_id= tg_hash=" windows-all)\",
-    sandbox: {folder: \"$repo\", size: \"xlarge\", timeout_s: 14400, pull: {paths: [\".pill-redpill-out/ship/dist/pill-v$version-windows-x86_64.tar.gz\", \".pill-redpill-out/ship/dist/pill-desktop-v$version-windows-x86_64.exe\", \".pill-redpill-out/ship/dist/pill-v$version-windows-x86_64.sums\"], to: \"<dir>\"}},
+    sandbox: {folder: \"$repo\", size: \"xlarge\", timeout_s: 14400, keep: true, ttl_s: 21600, pull: {paths: [\"$dist/pill-v$version-windows-x86_64.tar.gz\", \"$dist/pill-v$version-windows-x86_64.sums\"], to: \"<dir>\"}},
     secrets: {AG_CLIENT_SECRET_IN: \"PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET\", TG_API_ID_IN: \"PILL_TELEGRAM_API_ID\", TG_API_HASH_IN: \"PILL_TELEGRAM_API_HASH\"})
+
+Keeping a sandbox is asked first (Inbox) where a provider it may run on does not end one at its ttl_s. Once that job
+is done, the second, from the same thread, builds nothing: in the sandbox the first said it kept (<sandbox>), it checks
+both files against those sums and brings back the installer:
+
+  job_start(command: \"cd $dist && sha256sum -c pill-v$version-windows-x86_64.sums\",
+    sandbox: {sandbox: \"<sandbox>\", upload: false, timeout_s: 900, pull: {paths: [\"$dist/pill-desktop-v$version-windows-x86_64.exe\"], to: \"<dir>\"}})
+
+A pull that fails loses nothing: the files are in that sandbox until it ends, so run a job like the second for what is
+missing. With all three files in <dir> (or a build that failed), end it: sandbox_destroy(sandbox: \"<sandbox>\").
 
 "
   fi
