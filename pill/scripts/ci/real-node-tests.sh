@@ -14,6 +14,10 @@
 # Needs cargo-nextest (pill/scripts/boat-rust-tools.sh). It is red when a
 # test it found is not one nextest would run: a name read wrong would
 # otherwise be a test that silently never runs.
+#
+# A test under #[cfg(target_os = "...")] is built on that system alone, so it
+# is left out on any other. CI runs them all, on Linux. Elsewhere those that
+# read /proc fail: run them on Linux.
 # PILL_REAL_NODE_TESTS_DIR is another folder of tests, for this script's own test.
 set -euo pipefail
 die() { echo "real-node-tests.sh: $1" >&2; exit "${2:-1}"; }
@@ -28,27 +32,39 @@ esac
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 dir="${PILL_REAL_NODE_TESTS_DIR:-crates/hub/tests}"
 
-# "<binary> <test's path in it>" a line: tests/<name>.rs is a binary of its
-# own, tests/<group>/<module>.rs a module of <group>'s.
+# "<binary> <test's path in it> <the one system it is built on, or any>" a
+# line: tests/<name>.rs is a binary of its own, tests/<group>/<module>.rs a
+# module of <group>'s. An attribute holds for the item below it: any line that
+# is no attribute or comment ends it.
 shopt -s nullglob
 files=("$dir"/*.rs "$dir"/*/*.rs)
 shopt -u nullglob
 [ "${#files[@]}" -gt 0 ] || die "no tests in $dir"
-found="$(awk -v reason="#[ignore = \"$REASON\"]" -v dir="$dir/" '
-  FNR == 1 { due = 0 }
+every="$(awk -v reason="#[ignore = \"$REASON\"]" -v dir="$dir/" '
+  FNR == 1 { due = 0; os = "any" }
+  match($0, /^[ \t]*#\[cfg\(target_os = "[a-z]+"\)\]/) { os = $0; sub(/^[^"]*"/, "", os); sub(/".*/, "", os) }
   index($0, reason) { due = 1; next }
   due && match($0, /(^|[ \t])fn [a-zA-Z0-9_]+/) {
     name = substr($0, RSTART, RLENGTH); sub(/.*fn /, "", name)
     path = substr(FILENAME, length(dir) + 1); sub(/[.]rs$/, "", path)
-    if (split(path, part, "/") == 1) print path, name
-    else if (part[2] == "main") print part[1], name
-    else print part[1], part[2] "::" name
+    if (split(path, part, "/") == 1) print path, name, os
+    else if (part[2] == "main") print part[1], name, os
+    else print part[1], part[2] "::" name, os
     due = 0
-  }' "${files[@]}" | LC_ALL=C sort)"
-[ -n "$found" ] || die "no test in $dir is ignored with \"$REASON\""
+  }
+  !/^[ \t]*(#\[|\/\/|$)/ { os = "any" }' "${files[@]}" | LC_ALL=C sort)"
+[ -n "$every" ] || die "no test in $dir is ignored with \"$REASON\""
 marks="$(cat "${files[@]}" | grep -cF "#[ignore = \"$REASON\"]")"
-count="$(wc -l <<<"$found" | tr -d ' ')"
+count="$(wc -l <<<"$every" | tr -d ' ')"
 [ "$count" = "$marks" ] || die "$marks tests are ignored with \"$REASON\", but $count were read"
+case "$(uname -s)" in
+  Linux) host=linux ;;
+  Darwin) host=macos ;;
+  *) host=another ;;
+esac
+found="$(awk -v host="$host" '$3 == "any" || $3 == host { print $1, $2 }' <<<"$every")"
+[ -n "$found" ] || die "no test in $dir is built on $host"
+count="$(wc -l <<<"$found" | tr -d ' ')"
 if [ "$list" = 1 ]; then echo "$found"; exit 0; fi
 
 binaries=() filter=""
