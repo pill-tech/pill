@@ -23,6 +23,10 @@ const SENDBLUE: &str = "dev.pill.sendblue";
 const MAYA: &str = "+15550111";
 const KEY: &str = "the-key-of-the-contact-isolation-node";
 const NODE: &str = "nod_01JD0000000000000000000094";
+const OTHER_NODE: &str = "nod_01JD0000000000000000000095";
+const OTHER_KEY: &str = "the-key-of-the-other-contact-isolation-node";
+/// What a node of this build says it does, of what a contact's run there asks.
+const FEATURES: [&str; 3] = ["harness_ask_bare", "microvm", HOST_END_FEATURE];
 
 fn at(address: &str) -> ChannelAddress {
     ChannelAddress { kind: "phone".into(), address: address.into() }
@@ -64,11 +68,35 @@ impl World {
 
     /// The node dials again, saying it does `features`.
     async fn reconnects(&mut self, features: &[&str]) {
-        let harnesses = ["a-harness", "b-harness"].map(|name| pill_proto::wire::HarnessState { name: name.into(), installed: true, version: None });
-        let carries = Carries { harnesses: harnesses.into(), ..Carries::default() };
-        let greeted = StandIn::hello_carrying(&format!("ws://{}", self.hub.node_address()), NODE, KEY, None, false, features, None, carries).await;
-        let Greeted::Welcomed(node, _) = greeted else { panic!("not welcomed") };
-        self.node = node;
+        self.node = dials(&self.hub, NODE, features).await;
+    }
+
+    /// The node hangs up, and the hub knows it is away.
+    async fn goes_away(&mut self) {
+        self.node.hang_up().await;
+        let node = NodeId::parse(NODE).unwrap();
+        for _ in 0..200 {
+            if !self.hub.nodes.outbox().connected(&node) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the hub holds the node to be up still");
+    }
+
+    /// The hub stops and another starts on what it kept, once `between` has
+    /// had its database; then the node dials it, saying it does `features`.
+    async fn restarts(self, between: impl FnOnce(&Config), features: &[&str]) -> World {
+        let World { _scratch, hub, _member, me, node } = self;
+        let config = Config::clone(&hub.config);
+        drop((_member, node));
+        hub.stop().await;
+        between(&config);
+        let hub = Hub::start(config, Arc::new(SystemClock)).await.unwrap();
+        let Actor::Member { member: owner } = &me else { unreachable!() };
+        let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+        let node = dials(&hub, NODE, features).await;
+        World { _scratch, hub, _member: member, me, node }
     }
 
     /// Waits until `thread`'s row is as `is` says.
@@ -92,14 +120,41 @@ impl World {
         self.apply("read-only", self.me.clone(), Command::AssistantContactSetTier(ContactSetTier { contact: contact.clone(), access: AccessChoice::preset(Tier::ReadOnly) })).await;
     }
 
-    /// The end of what `thread` left on the machine, and of that alone.
-    async fn host_end(&mut self, thread: &ThreadId, what: &str) {
+    /// The end of what `thread` left on the machine, and of that alone: its id.
+    async fn host_end(&mut self, thread: &ThreadId, what: &str) -> String {
         let end = self.node.until(what, |frame| match frame {
             HubFrame::EndThread(order) if &order.thread == thread => Some(order.id.clone()),
             _ => None,
         });
         let id = tokio::time::timeout(Duration::from_secs(25), end).await.unwrap_or_else(|_| panic!("no {what}"));
         assert!(is_host_end(&id), "{id}");
+        id
+    }
+
+    /// No end of anything of `thread`'s comes for a while.
+    async fn no_end(&mut self, thread: &ThreadId, why: &str) {
+        let end = self.node.until("an end", |frame| match frame {
+            HubFrame::EndThread(order) if &order.thread == thread => Some(order.id.clone()),
+            _ => None,
+        });
+        let sent = tokio::time::timeout(Duration::from_secs(3), end).await;
+        assert!(sent.is_err(), "{why}: {sent:?}");
+    }
+
+    /// `thread`'s next start, not answered, and the ids of the ends sent ahead
+    /// of it.
+    async fn start_behind_ends(&mut self, thread: &ThreadId) -> (Vec<String>, StartTurn) {
+        let mut ends = Vec::new();
+        let start = self.node.until("a start", |frame| match frame {
+            HubFrame::EndThread(order) if &order.thread == thread => {
+                ends.push(order.id.clone());
+                None
+            }
+            HubFrame::StartTurn(turn) if &turn.thread == thread => Some(turn.clone()),
+            _ => None,
+        });
+        let start = tokio::time::timeout(Duration::from_secs(25), start).await.expect("a start");
+        (ends, start)
     }
 
     /// What the node is told of a run in `helper` that `parent`'s harness
@@ -157,6 +212,15 @@ impl World {
 
 /// What [`World::asks`] gives for a run that waits in the queue.
 const WAITS: &str = "it waits";
+
+/// `node` dials `hub`, saying it does `features`.
+async fn dials(hub: &Hub, node: &str, features: &[&str]) -> StandIn {
+    let harnesses = ["a-harness", "b-harness"].map(|name| pill_proto::wire::HarnessState { name: name.into(), installed: true, version: None });
+    let carries = Carries { harnesses: harnesses.into(), ..Carries::default() };
+    let greeted = StandIn::hello_carrying(&format!("ws://{}", hub.node_address()), node, if node == OTHER_NODE { OTHER_KEY } else { KEY }, None, false, features, None, carries).await;
+    let Greeted::Welcomed(node, _) = greeted else { panic!("not welcomed") };
+    node
+}
 
 /// The start of the very turn the hub sent, as a node that names it says.
 fn started_as(turn: &StartTurn) -> TurnMark {
@@ -457,51 +521,174 @@ async fn a_contacts_session_is_in_the_vm_only_once_the_turn_sent_there_begins() 
 }
 
 /// Cut down while her machine is away, and set to run in its VM by that, the
-/// hub started again before the machine is back: what it is owed the end of
-/// is forgotten, and her harness there is ended all the same once it is back.
-/// Not on a node that would take that end for her VM's too.
+/// hub started again before the machine is back: her harness there is ended all
+/// the same once it is back, as the hub kept that it is owed. Left unsaid by a
+/// hub from before that was kept, it is ended too, but not on a node that would
+/// take that end for her VM's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_contacts_harness_is_ended_once_its_machine_is_back_though_the_hub_restarted() {
-    for tells_apart in [true, false] {
-        let (mut w, maya, hers) = at_work_on_the_machine(if tells_apart { "contact-restart-new-node" } else { "contact-restart-old-node" }).await;
+    for (tells_apart, kept) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (mut w, maya, hers) = at_work_on_the_machine(&format!("contact-restart-{tells_apart}-{kept}")).await;
         w.node.send(&NodeFrame::Entry(mark_piece(&hers, 2, ended(TurnOutcome::Completed)))).await;
         w.at_rest(&hers).await;
-        let node_id = NodeId::parse(NODE).unwrap();
-        w.node.hang_up().await;
-        for _ in 0..200 {
-            if !w.hub.nodes.outbox().connected(&node_id) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        w.goes_away().await;
         w.read_only(&maya).await;
         let row = w.row(&hers).await;
-        assert!(row.runs_at == Some(RunsAt::Vm(node_id)) && !row.session_isolated, "the premise: {row:?}");
+        assert!(row.runs_at == Some(RunsAt::Vm(NodeId::parse(NODE).unwrap())) && !row.session_isolated, "the premise: {row:?}");
+        w.hub.settle().await;
 
-        let World { _scratch, hub, _member, me, node: _ } = w;
-        let config = Config::clone(&hub.config);
-        drop(_member);
-        hub.stop().await;
-        let hub = Hub::start(config, Arc::new(SystemClock)).await.unwrap();
-        let Actor::Member { member: owner } = &me else { unreachable!() };
-        let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
-        let mut features = vec!["harness_ask_bare", "microvm"];
-        features.extend(tells_apart.then_some(HOST_END_FEATURE));
-        let carries = Carries { harnesses: vec![pill_proto::wire::HarnessState { name: "a-harness".into(), installed: true, version: None }], ..Carries::default() };
-        let Greeted::Welcomed(node, _) = StandIn::hello_carrying(&format!("ws://{}", hub.node_address()), NODE, KEY, None, false, &features, None, carries).await else { panic!("not welcomed") };
-        let mut w = World { _scratch, hub, _member: member, me, node };
-        if tells_apart {
+        let forgotten = |config: &Config| {
+            if !kept {
+                let raw = rusqlite::Connection::open(config.transcripts_path()).unwrap();
+                assert_eq!(raw.execute("DELETE FROM owed_host_end", []).unwrap(), 1, "the premise: it was owed");
+            }
+        };
+        let features = if tells_apart { &FEATURES[..] } else { &FEATURES[..2] };
+        let mut w = w.restarts(forgotten, features).await;
+        if tells_apart || kept {
             w.host_end(&hers, "end of her harness on the machine").await;
         } else {
-            let end = w.node.until("an end", |frame| match frame {
-                HubFrame::EndThread(order) if order.thread == hers => Some(()),
-                _ => None,
-            });
-            assert!(tokio::time::timeout(Duration::from_secs(3), end).await.is_err(), "it would end her VM's");
+            w.no_end(&hers, "it would end her VM's").await;
         }
         w.node.close().await;
         w.hub.stop().await;
     }
+}
+
+/// Her harness warm on a machine that is away, she goes on in another
+/// machine's VM, and the hub is started again: the first machine is no
+/// longer hers, and is sent the end of what she left there all the same once it
+/// is back. It is owed that until it says it carried that end out: gone before
+/// it answered, it is sent the same one, and a new one where it could not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_contact_left_on_a_machine_is_ended_there_though_they_run_elsewhere_by_then() {
+    let (mut w, maya, hers) = at_work_on_the_machine("contact-left-behind").await;
+    w.node.send(&NodeFrame::Entry(mark_piece(&hers, 2, ended(TurnOutcome::Completed)))).await;
+    w.at_rest(&hers).await;
+    w.goes_away().await;
+    let other = NodeId::parse(OTHER_NODE).unwrap();
+    w._member.done("node.pair", json!({ "id": other, "name": "the other machine", "public_key": pill_hub::keys::digest(OTHER_KEY) }));
+    w.node = dials(&w.hub, OTHER_NODE, &FEATURES).await;
+    w.apply("other-vm", Actor::Hub, has_a_vm(&other)).await;
+    w.moves(&maya, RunsAt::Vm(other.clone())).await;
+    w.read_only(&maya).await;
+    w.maya_says("maya-next", "and now?").await;
+    let turn = w.turn(&hers, Duration::from_secs(25)).await.expect("her next turn");
+    assert!(turn.isolated.is_some(), "the premise: to the other's VM");
+    w.node.send(&NodeFrame::Entry(mark_piece(&hers, 3, started_as(&turn)))).await;
+    let row = w.until_row(&hers, "known to be in the other's VM", |row| row.session_isolated).await;
+    assert_eq!(row.node, Some(other), "the premise");
+
+    let mut w = w.restarts(|_| {}, &FEATURES).await;
+    let owed = w.host_end(&hers, "end of what she left there").await;
+    // Gone before it answered.
+    w.goes_away().await;
+    w.reconnects(&FEATURES).await;
+    assert_eq!(w.host_end(&hers, "that end again").await, owed, "the same, which a node carries out once");
+    // It could not: the same again would only be answered so again.
+    w.node.send(&NodeFrame::Applied(NodeApplied { id: owed.clone(), ok: false, error: Some("its process would not end".into()), stopped: false, rotated: false })).await;
+    w.no_end(&hers, "tried again only once it is back").await;
+    w.goes_away().await;
+    w.reconnects(&FEATURES).await;
+    let anew = w.host_end(&hers, "another end").await;
+    assert_ne!(anew, owed);
+    // An answer to the one before is no answer to this one.
+    w.node.applied(&owed).await;
+    w.hub.settle().await;
+    w.goes_away().await;
+    w.reconnects(&FEATURES).await;
+    assert_eq!(w.host_end(&hers, "that other end again").await, anew);
+    w.node.applied(&anew).await;
+    w.no_end(&hers, "once is enough").await;
+    w.goes_away().await;
+    w.reconnects(&FEATURES).await;
+    w.no_end(&hers, "carried out, it is owed no more").await;
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// Her start is sent to the VM, and the node goes away and is back before it
+/// answered, the VM being made ready there still: the same start is sent again,
+/// and no new end ahead of it, which would stop that start and lose her message.
+/// An end the node never answered is sent again as it was, which stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contacts_start_sent_again_is_not_stopped_by_another_end() {
+    for (restricted, answered) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut w, maya, hers) = at_work_on_the_machine(&format!("contact-start-again-{restricted}-{answered}")).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&hers, 2, ended(TurnOutcome::Completed)))).await;
+        w.at_rest(&hers).await;
+        w.reconnects(&FEATURES).await;
+        w.moves(&maya, RunsAt::Vm(NodeId::parse(NODE).unwrap())).await;
+        if restricted {
+            w.read_only(&maya).await;
+        }
+        w.maya_says("maya-next", "and now?").await;
+        let (ends, first) = w.start_behind_ends(&hers).await;
+        assert!(first.isolated.is_some() && ends.last().is_some_and(|id| is_host_end(id)), "the premise: {ends:?}");
+        if answered {
+            for id in &ends {
+                w.node.applied(id).await;
+            }
+            w.hub.settle().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        w.goes_away().await;
+        w.reconnects(&FEATURES).await;
+        let (again, start) = w.start_behind_ends(&hers).await;
+        let case = format!("restricted {restricted}, answered {answered}");
+        assert_eq!(start.id, first.id, "{case}: the same start");
+        assert!(again.iter().all(|id| !answered && Some(id) == ends.last()), "{case}: {again:?} after {ends:?}");
+        w.node.applied(&start.id).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&hers, 3, started_as(&start)))).await;
+        let row = w.until_row(&hers, "known to be in the VM", |row| row.session_isolated).await;
+        assert!(row.state == ThreadState::Running && row.queued.is_empty(), "{case}: her message runs: {row:?}");
+        w.node.close().await;
+        w.hub.stop().await;
+    }
+}
+
+/// Restricted, her turn is let in and waits to be placed, her node able to run
+/// no VM for now: her harness that wakes on the machine meanwhile is stopped
+/// and ended there, never taken for that turn. Her message waits on, and runs in
+/// the VM once it can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contacts_harness_that_wakes_as_her_turn_waits_to_be_placed_never_runs_it() {
+    let (mut w, maya, hers) = at_work_on_the_machine("contact-wakes-unplaced").await;
+    w.node.send(&NodeFrame::Entry(mark_piece(&hers, 2, ended(TurnOutcome::Completed)))).await;
+    w.at_rest(&hers).await;
+    let node = NodeId::parse(NODE).unwrap();
+    w.moves(&maya, RunsAt::Vm(node.clone())).await;
+    // Back as one that runs no VM.
+    w.reconnects(&["harness_ask_bare", HOST_END_FEATURE]).await;
+    w.read_only(&maya).await;
+    let first = w.host_end(&hers, "end of her harness once she is cut down").await;
+    w.maya_says("maya-next", "and now?").await;
+    let row = w.until_row(&hers, "let in, and not placed", |row| row.state == ThreadState::Running && row.turn_unsaid).await;
+    assert!(!row.turn_in_sandbox && !row.session_isolated, "the premise: {row:?}");
+
+    // Its background work woke it before that end reached it.
+    w.node.send(&NodeFrame::Entry(mark_piece(&hers, 3, started()))).await;
+    let stop = w.node.until("the stop of what woke", |frame| match frame {
+        HubFrame::Interrupt(order) if order.thread == hers => Some(()),
+        HubFrame::StartTurn(turn) if turn.thread == hers => panic!("sent: {turn:?}"),
+        _ => None,
+    });
+    tokio::time::timeout(Duration::from_secs(25), stop).await.expect("stopped, not taken for her turn");
+    assert_ne!(w.host_end(&hers, "its end again").await, first, "another: the first may be carried out by now");
+    let row = w.row(&hers).await;
+    assert!(!row.turn_isolated && !row.session_isolated && row.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Failed), "{row:?}");
+    assert_eq!(row.queued.len(), 1, "her message waits: {row:?}");
+
+    w.node.send(&NodeFrame::Entry(mark_piece(&hers, 4, ended(TurnOutcome::Interrupted)))).await;
+    w.node.until("that end, acknowledged", |frame| acked(frame, &hers, 4)).await;
+    // Updated: it says it has a VM as it is back, before it is given any turn.
+    w.apply("vm-back", Actor::Hub, has_a_vm(&node)).await;
+    w.reconnects(&FEATURES).await;
+    let turn = w.turn(&hers, Duration::from_secs(25)).await.expect("her message, once it can run");
+    assert!(turn.isolated.is_some(), "in the VM");
+    w.node.close().await;
+    w.hub.stop().await;
 }
 
 /// A run her harness asked for from the VM, which she may while nothing of

@@ -16,6 +16,10 @@
 //! it was for ends. A durable steer that went out stays until its node
 //! answers it, whoever sent it: the node may hand it back after its turn
 //! ended, or be sent it again when it is back.
+//!
+//! Beside them, the ends of harnesses owed to machines
+//! ([`PendingOrders::owe_host_end`]): each stays until its machine says it
+//! carried that very end out.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -125,6 +129,11 @@ pub struct KeptOrder {
 /// Orders kept for each thread, in the order they came.
 pub type Kept = HashMap<ThreadId, Vec<KeptOrder>>;
 
+/// The end owed of what each thread left up on a machine, by the two: the id
+/// of its frame, or nothing where the machine could not carry the last one out
+/// and a new one is to be made.
+pub type HostEnds = HashMap<(ThreadId, NodeId), String>;
+
 impl PendingOrders {
     pub fn open(path: &Path) -> Result<PendingOrders, String> {
         let conn = Connection::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -143,7 +152,13 @@ impl PendingOrders {
                  text TEXT,\
                  sent INTEGER NOT NULL DEFAULT 0\
              );\
-             CREATE INDEX IF NOT EXISTS pending_node_order_thread ON pending_node_order (thread, seq);",
+             CREATE INDEX IF NOT EXISTS pending_node_order_thread ON pending_node_order (thread, seq);\
+             CREATE TABLE IF NOT EXISTS owed_host_end (\
+                 thread TEXT NOT NULL,\
+                 node TEXT NOT NULL,\
+                 frame_id TEXT NOT NULL,\
+                 PRIMARY KEY (thread, node)\
+             ) WITHOUT ROWID;",
         )
         .map_err(|err| format!("{}: {err}", path.display()))?;
         // A steer's tags and what its agent is told of them, in JSON: kept
@@ -262,6 +277,39 @@ impl PendingOrders {
     pub fn done(&self, frame: &str) {
         let result = self.conn().execute("DELETE FROM pending_node_order WHERE frame_id = ?1", [frame]);
         Self::log("removed", result);
+    }
+
+    /// Writes down that `node` is owed the end of what `thread` left up on
+    /// it, as the frame `frame`, before that is sent. The last is the one owed:
+    /// an earlier one's answer says nothing of what came up since.
+    pub fn owe_host_end(&self, thread: &ThreadId, node: &NodeId, frame: &str) {
+        let result = self.conn().execute("INSERT OR REPLACE INTO owed_host_end (thread, node, frame_id) VALUES (?1, ?2, ?3)", params![thread.to_string(), node.to_string(), frame]);
+        Self::log("written", result);
+    }
+
+    /// `node` carried out the end it was owed of `thread`'s.
+    pub fn host_ended(&self, thread: &ThreadId, node: &NodeId) {
+        let result = self.conn().execute("DELETE FROM owed_host_end WHERE thread = ?1 AND node = ?2", params![thread.to_string(), node.to_string()]);
+        Self::log("removed", result);
+    }
+
+    /// Every end still owed: what a hub that starts sends each machine as it
+    /// is back.
+    pub fn host_ends(&self) -> Result<HostEnds, String> {
+        let conn = self.conn();
+        let mut statement = conn.prepare("SELECT thread, node, frame_id FROM owed_host_end").map_err(|err| err.to_string())?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))).map_err(|err| err.to_string())?;
+        let mut owed = HostEnds::new();
+        for row in rows {
+            let (thread, node, frame) = row.map_err(|err| err.to_string())?;
+            match (ThreadId::parse(&thread), NodeId::parse(&node)) {
+                (Ok(thread), Ok(node)) => {
+                    owed.insert((thread, node), frame);
+                }
+                _ => eprintln!("pill-hub: an end owed to a machine names no thread or machine ({thread}, {node}); it is left out"),
+            }
+        }
+        Ok(owed)
     }
 
     /// How many orders are written down, for tests and reports.
@@ -407,6 +455,33 @@ mod tests {
         orders.done(&frame_id(&stop));
         orders.done(&frame_id(&other));
         assert_eq!(orders.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The end of what a thread left on a machine is owed across a restart,
+    /// each machine its own, the last one made for it alone, until that
+    /// machine carried it out.
+    #[test]
+    fn an_end_owed_to_a_machine_outlives_the_hub() {
+        let dir = scratch();
+        let path = dir.join("transcripts.db");
+        let mut ids = IdGen::new();
+        let thread: ThreadId = ids.id(1);
+        let (one, other): (NodeId, NodeId) = (ids.id(2), ids.id(3));
+        {
+            let orders = PendingOrders::open(&path).unwrap();
+            orders.owe_host_end(&thread, &one, "end-1");
+            orders.owe_host_end(&thread, &one, "end-2");
+            orders.owe_host_end(&thread, &other, "end-3");
+        }
+        let owed = |orders: &PendingOrders| orders.host_ends().unwrap();
+        let orders = PendingOrders::open(&path).unwrap();
+        let both = HostEnds::from([((thread.clone(), one.clone()), "end-2".to_owned()), ((thread.clone(), other.clone()), "end-3".to_owned())]);
+        assert_eq!(owed(&orders), both);
+        assert_eq!(orders.count(), 0, "no steer or stop of its thread");
+        orders.host_ended(&thread, &one);
+        drop(orders);
+        assert_eq!(owed(&PendingOrders::open(&path).unwrap()), HostEnds::from([((thread, other), "end-3".to_owned())]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

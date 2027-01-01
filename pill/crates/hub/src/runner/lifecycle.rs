@@ -1203,18 +1203,19 @@ impl Runner {
         }
     }
 
-    /// A turn `thread`'s node began on a sandbox's link at `seq`, which the
-    /// record runs but will not have there (`why`, [`Self::note_begun_on_link`]):
-    /// the record's turn ends failed with why, and it is stopped on the link.
-    async fn refused_on_link(&mut self, thread: &ThreadId, seq: u64, why: String) {
+    /// A turn the node of `row`'s thread began at `seq`, which the record runs
+    /// but will not have there (`why`, [`Self::note_begun_on_link`]): the
+    /// record's turn ends failed with why, and it is stopped on that node.
+    async fn refused_on_link(&mut self, row: &Thread, seq: u64, why: String) {
+        let thread = &row.id;
         self.end_turn(thread, format!("turn-ended:{thread}:refused:{seq}"), HowEnded::Failed, Some(why)).await;
-        self.stop_unadmitted(thread, seq).await;
+        self.stop_unadmitted(thread, Some(row), seq).await;
     }
 
     /// Stops the turn `thread`'s node began at `seq`, which the record does
     /// not run, on that node: never on an Agent-Managed server that does not
-    /// take its work.
-    async fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
+    /// take its work. `known`: its row, as it was last read.
+    async fn stop_unadmitted(&mut self, thread: &ThreadId, known: Option<&Thread>, seq: u64) {
         // Paused, off, out of reach, blocked or refused: the turn is
         // stopped, and ran for nothing (its wake is not noted). Nor
         // is what its node said it runs kept open, nor opened again
@@ -1239,10 +1240,11 @@ impl Runner {
             Some(row) => crate::targets::session_exposed(store, &row),
             None => Ok(false),
         });
-        // Unread, it may be one.
+        // Unread, a contact's may be one; nobody else's ever is.
         let exposed = exposed.await.unwrap_or_else(|err| {
-            eprintln!("pill-hub: whether the harness of thread {thread} may stay up could not be read, so it is ended: {err}");
-            true
+            let may_be = known.is_none_or(Thread::contact_conversation);
+            eprintln!("pill-hub: whether the harness of thread {thread} may stay up could not be read, so it is {}: {err}", if may_be { "ended" } else { "left" });
+            may_be
         });
         if exposed {
             self.end_host_session(thread, &node);
@@ -1289,7 +1291,7 @@ impl Runner {
         };
         if turn_unplaced(&row) {
             if let Err(why) = self.note_turn_on_link(thread, row.turn.as_ref()).await {
-                self.refused_on_link(thread, seq, why).await;
+                self.refused_on_link(&row, seq, why).await;
                 return Begun::Refused;
             }
             // The record may have moved on while it was told.
@@ -1352,7 +1354,8 @@ impl Runner {
             // turn's own, and ends nothing; one that does run is stopped.
             TurnMark::Started { .. } if stands == MarkStands::Stopped => {
                 if !self.start_over(&thread, seq) {
-                    self.stop_unadmitted(&thread, seq).await;
+                    let row = self.thread(&thread).await;
+                    self.stop_unadmitted(&thread, row.as_ref(), seq).await;
                 }
             }
             TurnMark::Started { harness: started_on, turn_id: named, .. } => {
@@ -1523,7 +1526,7 @@ impl Runner {
                     // Kept out, or over since (stopped, archived).
                     Begun::Over => {}
                 }
-                self.stop_unadmitted(&thread, seq).await;
+                self.stop_unadmitted(&thread, Some(&row), seq).await;
             }
             TurnMark::Ended { outcome, error, how, grant, prompt_persisted, .. } => {
                 #[cfg(debug_assertions)]
@@ -5221,7 +5224,7 @@ impl Runner {
                 // by a hub since restarted): told now, as its start would.
                 if view.turn_open && turn_unplaced(&row) {
                     if let Err(why) = Box::pin(self.note_begun_on_link(&row.id)).await {
-                        Box::pin(self.refused_on_link(&row.id, view.started_seq, why)).await;
+                        Box::pin(self.refused_on_link(&row, view.started_seq, why)).await;
                         return None;
                     }
                 }

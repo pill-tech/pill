@@ -959,10 +959,12 @@ pub(crate) struct Runner {
     /// The member's stops, releases and restarts of computer use for a
     /// node that was away, given to it when it is back: never dropped.
     pub cua_pending: HashMap<NodeId, Vec<pill_proto::cua::CuaControl>>,
-    /// Threads whose harness was to be ended on a node that was away, with
-    /// that node: it is once that node is back, wherever the thread runs by
-    /// then ([`Runner::settle_host_ends`]).
-    pub host_ends_owed: std::collections::HashSet<(ThreadId, NodeId)>,
+    /// The ends of harnesses threads left up on machines, until each machine
+    /// says it carried its own out ([`Runner::host_end_answered`]): sent again
+    /// as it is back, wherever the thread runs by then
+    /// ([`Runner::settle_host_ends`]). Kept on disk too
+    /// ([`crate::orders::PendingOrders::owe_host_end`]).
+    pub host_ends_owed: crate::orders::HostEnds,
     /// The node and connection each steer kept in `kept` last went out on,
     /// by frame id: one sent on a connection that is not its node's
     /// present one (or before the hub started) may come back when it is
@@ -2212,7 +2214,7 @@ impl Runner {
                     // Back, it may still run what a contact may run on no
                     // machine any more: kept up while it, or this hub, was
                     // away, or begun before the hub held them to it.
-                    self.settle_host_ends(&node);
+                    self.settle_host_ends(&node).await;
                     self.end_exposed_sessions(Some(&node)).await;
                     // A turn recorded as over while this node was away is
                     // stopped there, if it is still going: before anything

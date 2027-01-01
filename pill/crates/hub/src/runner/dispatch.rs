@@ -4111,10 +4111,21 @@ impl Runner {
             // would run this turn in it besides, on the machine. On one that
             // tells the two apart ([`pill_proto::wire::HOST_END_FEATURE`])
             // the VM the thread may have there already is never at stake.
-            if launched_isolated && row.contact_conversation() && !row.session_isolated {
-                if let Some(was_on) = view.node.clone() {
-                    self.end_host_session(thread, &was_on);
-                }
+            //
+            // But not ahead of the same start sent again into the same VM (its
+            // node away and back, say) on a node that tells them apart: it may
+            // be making that VM ready still, and another end would stop it, its
+            // message lost. The end made for that start is the one it is owed,
+            // and as it takes the turn it ends what is on the machine itself.
+            let again = handed && !in_sandbox && isolated.is_some() && speaks.host_end && view.node.as_ref() == Some(&node) && view.sent_to_vm.as_deref() == Some(&node);
+            let leaves = (launched_isolated && row.contact_conversation() && !row.session_isolated && !again).then(|| view.node.clone()).flatten();
+            // What its machine is still owed goes ahead of the turn: come
+            // behind it, that end would stop it.
+            if !in_sandbox && leaves.as_ref() != Some(&node) {
+                self.send_host_end(thread, &node);
+            }
+            if let Some(was_on) = leaves {
+                self.end_host_session(thread, &was_on);
             }
             self.chunked.preps.hop(thread, Hop::Placed);
             // Why it woke, so usage measures what each kind of wake costs
@@ -5671,6 +5682,9 @@ impl Runner {
     /// not placed itself yet that began in that machine's Isolated VM, where
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
+    /// And save a contact's not placed itself yet: what began is the harness
+    /// left up on the machine, where they may run no more. Passed over, it
+    /// would be taken for the turn let in, and run it there.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         self.note_turn_on_link(thread, None).await
     }
@@ -5715,7 +5729,7 @@ impl Runner {
     pub(super) async fn note_begun_on(&self, thread: &ThreadId, link: &NodeId, on_sandbox: bool, of: Option<&pill_proto::TurnId>) -> Result<bool, String> {
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running && (of.is_none() || row.turn.as_ref() == of)) else { return Ok(false) };
         let in_vm = self.sent_to_vm_of(thread, link);
-        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
+        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm || row.contact_conversation())) {
             return Ok(false);
         }
         let Some(turn) = row.turn.clone() else { return Ok(false) };
@@ -6845,26 +6859,64 @@ impl Runner {
     /// work with it: the thread stays, and its next turn launches one anew.
     /// A node that tells the two apart
     /// ([`pill_proto::wire::HOST_END_FEATURE`]) leaves the thread's VM alone. Owed
-    /// to a node that is away, until it is back
-    /// ([`Self::settle_host_ends`]).
+    /// to the node, on disk, until it says it carried it out
+    /// ([`Self::host_end_answered`]): one that is away, or gone without the
+    /// hub knowing yet, is sent it once it is back ([`Self::settle_host_ends`]).
     pub(super) fn end_host_session(&mut self, thread: &ThreadId, node: &NodeId) {
-        let owed = (thread.clone(), node.clone());
-        if !self.outbox.connected(node) {
-            self.host_ends_owed.insert(owed);
-            return;
-        }
-        self.host_ends_owed.remove(&owed);
-        let id = pill_proto::wire::host_end_id(thread, self.record.revision());
-        self.transcripts.send_after(node, &HubFrame::EndThread(ThreadOrder { id, thread: thread.clone() }));
+        // An id of its own each time: a node carries one out once, and the
+        // harness may be up again since the last.
+        let id = pill_proto::wire::host_end_id(thread, format_args!("{}-{}", self.record.revision(), crate::now_ms()));
+        self.orders.owe_host_end(thread, node, &id);
+        self.host_ends_owed.insert((thread.clone(), node.clone()), id);
+        self.send_host_end(thread, node);
     }
 
-    /// Ends on `node`, back now, every harness it was owed the end of while
-    /// it was away, wherever its thread has run since.
-    pub(super) fn settle_host_ends(&mut self, node: &NodeId) {
-        let owed: Vec<ThreadId> = self.host_ends_owed.iter().filter(|(_, at)| at == node).map(|(thread, _)| thread.clone()).collect();
-        for thread in owed {
-            self.end_host_session(&thread, node);
+    /// Sends `node`, if it is up, the end it is owed of what `thread` left
+    /// there, if any, as it was made: a node that carried it out already only
+    /// says so again, and no start it took since is stopped by it.
+    pub(super) fn send_host_end(&self, thread: &ThreadId, node: &NodeId) {
+        let Some(id) = self.host_ends_owed.get(&(thread.clone(), node.clone())).filter(|id| !id.is_empty()) else { return };
+        if self.outbox.connected(node) {
+            self.transcripts.send_after(node, &HubFrame::EndThread(ThreadOrder { id: id.clone(), thread: thread.clone() }));
         }
+    }
+
+    /// Sends `node`, back now, every end it is owed, wherever the thread has
+    /// run since. One it could not carry out is made anew, as it would only
+    /// say the same of it again: but for a thread whose session is isolated on
+    /// that node by now, or whose turn is being made ready so, which a new end
+    /// could stop. That one waits for the next time it is back.
+    pub(super) async fn settle_host_ends(&mut self, node: &NodeId) {
+        let owed: Vec<(ThreadId, bool)> = self.host_ends_owed.iter().filter(|((_, at), _)| at == node).map(|((thread, _), id)| (thread.clone(), id.is_empty())).collect();
+        for (thread, failed) in owed {
+            if !failed {
+                self.send_host_end(&thread, node);
+                continue;
+            }
+            let there = self.transcripts.view(&thread).and_then(|view| view.runner()).as_ref() == Some(node);
+            let isolated = there && self.thread(&thread).await.is_some_and(|row| row.session_isolated || (row.state == ThreadState::Running && row.turn_isolated));
+            if !isolated {
+                self.end_host_session(&thread, node);
+            }
+        }
+    }
+
+    /// `node`'s answer to an end of what `thread` left there: carried out, or
+    /// the node has no such thread, and it is owed no more. Only where it is the
+    /// one owed: an earlier one's says nothing of what came up since.
+    fn host_end_answered(&mut self, node: &NodeId, thread: &ThreadId, applied: &wire::Applied) {
+        let owed = (thread.clone(), node.clone());
+        if self.host_ends_owed.get(&owed) != Some(&applied.id) {
+            return;
+        }
+        if applied.ok || applied.error.as_deref().is_some_and(no_thread_there) {
+            self.host_ends_owed.remove(&owed);
+            self.orders.host_ended(thread, node);
+            return;
+        }
+        eprintln!("pill-hub: what thread {thread} left up on node {node} could not be ended ({}): tried again once that node is back", applied.error.as_deref().unwrap_or("no reason given"));
+        self.host_ends_owed.insert(owed, String::new());
+        self.orders.owe_host_end(thread, node, "");
     }
 
     /// Ends every harness of a contact's that may be up where they may run
@@ -7509,7 +7561,7 @@ impl Runner {
     /// when a node takes a turn), and the next turn's handing notes it again
     /// ([`Runner::host_taken`]). True when it was so.
     pub(super) async fn remake_lost_thread(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str, error: Option<&str>) -> bool {
-        if !error.is_some_and(|error| error.starts_with("this node has no thread")) || self.unmade.contains_key(thread) {
+        if !error.is_some_and(no_thread_there) || self.unmade.contains_key(thread) {
             return false;
         }
         // Only the record's running turn, for a message it holds in its
@@ -7586,6 +7638,10 @@ impl Runner {
         let (Some(kind), Some(thread)) = (parts.next(), parts.next()) else { return };
         let rest = parts.next().unwrap_or_default();
         let Ok(thread) = ThreadId::parse(thread) else { return };
+        if wire::is_host_end(&applied.id) {
+            self.host_end_answered(node, &thread, &applied);
+            return;
+        }
         // A turn frame names its turn before its message.
         let (frame_turn, rest) = if kind == "turn" { turn_frame_parts(rest) } else { (None, rest) };
         // A stop a member or an agent asked for, carried out: the turn it
@@ -9132,6 +9188,11 @@ pub(super) fn unplaced(row: &Thread) -> bool {
 pub(super) fn open_nowhere(row: &Thread, view: &ThreadView) -> bool {
     let on_machine = matches!(view.last_host, Some(crate::transcripts::Host::Node(_)));
     view.turn_open && view.runner().is_none() && on_machine && row.sandbox_provider.is_none() && !row.turn_in_sandbox
+}
+
+/// Whether a node's `error` for an order says it has no such thread.
+fn no_thread_there(error: &str) -> bool {
+    error.starts_with("this node has no thread")
 }
 
 /// Whether where `row`'s running turn runs is still to be told

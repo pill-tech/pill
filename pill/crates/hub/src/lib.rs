@@ -1325,6 +1325,7 @@ impl Hub {
             orders.reset_steers_through(seq);
         }
         let kept = orders.load()?;
+        let host_ends_owed = orders.host_ends()?;
         // Every durable steer sent before the hub stopped and never
         // answered: a late answer that it missed its turn still folds it.
         let steers = orders::unanswered_steers(&kept);
@@ -1512,7 +1513,7 @@ impl Hub {
             openings: HashMap::new(),
             away: HashMap::new(),
             away_behind: HashMap::new(),
-            host_ends_owed: Default::default(),
+            host_ends_owed,
             computer_use: Default::default(),
             cua_pending: Default::default(),
             sent_on: HashMap::new(),
