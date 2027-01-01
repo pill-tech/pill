@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { png, zip } from "./deliverables-library-seed.mjs";
 import { loadMany } from "./ts.mjs";
@@ -720,4 +721,10 @@ test("a .glb is its JSON, then at most one run of bytes, and nothing after: the 
     "a cut one": glb([[JSON_PART, fair], [BIN_PART, bin]]).slice(0, -4),
     "nothing in it": glb([]),
   })) assert.equal(fits(b), false, what);
+});
+
+test("what reads all of a page's styles looks behind nothing: WebKit takes forty times as long to", () => {
+  const costs = /^const COSTS = (.*);$/m.exec(readFileSync(new URL("../src/deliverables/library/still.ts", import.meta.url), "utf8"))?.[1];
+  assert.ok(costs, "the words that have a price");
+  assert.doesNotMatch(costs, /\(\?<[=!]/);
 });

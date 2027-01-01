@@ -189,14 +189,17 @@ const COLUMNS = /^(?:-(?:webkit|moz)-)?column(?:s|-count|-width)$/;
 const LOOKS_ROUND = /^fe(?:GaussianBlur|DropShadow|Morphology|DisplacementMap|DiffuseLighting|SpecularLighting|Turbulence|ConvolveMatrix)$/;
 /** A drawing painted behind many elements is made once and laid down: each time costs this share of it. */
 const LAID = 16;
-/** What has a price, or names what has: the rest of a page's styles are passed over. */
-const COSTS = /url|inherit|filter|mask|marker|shadow|blend|(?:^|[\s;])opacity|isolation|background|dash|column|list-style|reflect|animation|display|content|grid|height|transform|scale|zoom|(?<![-\w\x80-\uffff])--[-\w\x80-\uffff]*\(|attr\(|(?:^|[\s;])(?:d|width|height|r|rx|ry)\s*:/i;
+/**
+ * What has a price, or names what has: the rest of a page's styles are passed over. All of a file is read by this: what
+ * comes before a name is asked for as a letter that is none of one, as WebKit takes forty times as long to look behind it.
+ */
+const COSTS = /url|inherit|filter|mask|marker|shadow|blend|(?:^|[\s;])opacity|isolation|background|dash|column|list-style|reflect|animation|display|content|grid|height|transform|scale|zoom|(?:^|[^-\w\x80-\uffff])--[-\w\x80-\uffff]*\(|attr\(|(?:^|[\s;])(?:d|width|height|r|rx|ry)\s*:/i;
 
 /**
  * What says several things at once. Where one that holds a variable has a part of it said again, each of its other parts is
  * nothing in the browser's own words for it (`grid-row-start: ;`), and its value is nowhere but in the file's.
  */
-const WHOLE = /(?<![-\w\x80-\uffff\\])(all|(?:-(?:webkit|moz)-)?(?:animation|columns|mask)|background|grid(?:-(?:area|column|row|template))?|list-style|marker)[ \t\n\r\f]*:/gi;
+const WHOLE = /(?:^|[^-\w\x80-\uffff\\])(all|(?:-(?:webkit|moz)-)?(?:animation|columns|mask)|background|grid(?:-(?:area|column|row|template))?|list-style|marker)[ \t\n\r\f]*:/gi;
 /** Which of them may have said a part of one. */
 const wholesOf = (part: string): string[] => {
   const name = part.replace(/^-(?:webkit|moz)-/, "");
@@ -314,7 +317,7 @@ const ASKED = /\b(var|inherit)\([ \t\n\r\f]*([^ \t\n\r\f,()]*)/gi;
  * What no grid's words have beside a variable, strings apart: a letter that ends one thing or begins another in some place
  * and not in others, a space that is none in CSS, a function that is not read here.
  */
-const ODD = /[\0-\x08\v\x0e-\x1f!#$&':;<=>?@\\^`{|}~\x7f-\xa0\u1680\u2000-\u206f\u3000\ufeff]|(?<![-\w\x80-\uffff])(?!(?:var|env|inherit|(?:-(?:webkit|moz)-)?calc|min|max|clamp|minmax|repeat|fit-content)\(|x-)[-\w\x80-\uffff]+\(/i;
+const ODD = /[\0-\x08\v\x0e-\x1f!#$&':;<=>?@\\^`{|}~\x7f-\xa0\u1680\u2000-\u206f\u3000\ufeff]|(?:^|[^-\w\x80-\uffff])(?!(?:var|env|inherit|(?:-(?:webkit|moz)-)?calc|min|max|clamp|minmax|repeat|fit-content)\(|x-)[-\w\x80-\uffff]+\(/i;
 /** What a value's layers and variables are told by: its strings, passed over, and its brackets and commas. */
 const HELD = new RegExp(`"${SAID}"|${ASKED.source}|\\benv\\(|[(),]`, "gi");
 /**
@@ -649,7 +652,7 @@ function drawnCount(root: Element, until: number, inside: (address: string) => n
       const weight = weigh(value);
       const { size, layers, drawn, graded, most } = weight;
       // Too long once put together, or put together from what is not read here: a function of the page's own, an attribute's words.
-      if (size > SPELT_MOST || (name !== "content" && /(?<![-\w\x80-\uffff])(?:--[-\w\x80-\uffff]*|attr)\(/.test(words))) throw new Untold();
+      if (size > SPELT_MOST || (name !== "content" && /(?:^|[^-\w\x80-\uffff])(?:--[-\w\x80-\uffff]*|attr)\(/.test(words))) throw new Untold();
       asks.price += Math.floor(size / LONG) + drawn;
       const taken = TAKEN.test(words);
       // A part, or all there is, taken from what it stands in: drawn again within itself, each time at one more remove.

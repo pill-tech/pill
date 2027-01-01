@@ -227,6 +227,7 @@ const ORDINARY = {
   "a rule for one old browser": `<style>@-moz-document url-prefix(){p{color:#123;display:grid;grid-template-columns:1fr 2fr}}</style>${WORDS.repeat(20)}`,
   "variables named in other letters": `<style>:root{--宽度:200px;--größe:2}main{display:grid;grid-template-columns:var(--宽度) repeat(var(--größe),1fr)}</style><main><p>One</p><p>Two</p></main>${WORDS}`,
   "a sheet for a screen, and pictures by its width": `<style media="screen and (min-width:100px)">p{color:#123}</style><picture><source media="(min-width:9px)" srcset="a.png"><img sizes="(max-width:9px) 1px, 2px" alt=""></picture>${WORDS.repeat(5)}`,
+  "a sheet of two thousand plain rules": `<style>${times(2000, (i) => `.card-${i}{color:var(--ink-${i % 9},#123);padding:${i % 20}px 12px;margin:0 auto;border-radius:8px;font-size:14px;line-height:1.5;letter-spacing:.01em;text-align:start}`)}</style><p class="card-1">Some words on a card</p>`,
 };
 const svgOf = (inside) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500"><rect width="300" height="200" fill="#38c"/><foreignObject width="760" height="500"><div xmlns="http://www.w3.org/1999/xhtml">${inside}</div></foreignObject></svg>`;
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="" width="24" height="24"><path d="M4 4h16v16H4z" fill="#38c"/></svg>';
