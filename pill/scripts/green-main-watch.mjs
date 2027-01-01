@@ -123,7 +123,11 @@
 // K-th of N parts, a step of its own name). Neither is in the default, and
 // `app` beside them is the whole. Give each box a state of its own, as a run
 // resolves the incidents of steps it does not have, and --hosted-repo to one
-// box alone. --suite picks some, --step adds one, --verify-cmd replaces them all (and step 2's
+// box alone. Each such box runs `e2e: build` itself and knows only its own
+// state, so one broken build files a P0 from every box (nine, for `app-unit`
+// and eight browser shards), each after a bisect of its own: give --revert
+// queue or main to one box at most, and leave the others at off.
+// --suite picks some, --step adds one, --verify-cmd replaces them all (and step 2's
 // look at the hosted workflows, which --suite leaves on). Also as CI: the
 // hub's gateway end-to-end test with the real pill-gateway, its tests with the
 // real pill-node and the User-Agent a hub stamped as a release sends

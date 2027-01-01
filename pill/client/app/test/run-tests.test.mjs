@@ -183,6 +183,18 @@ test("shards: by the command line, a bad one runs nothing", () => {
   }
 });
 
+test("shards: an error that is not the shard's own keeps its stack, as without one", () => {
+  // An app with no test/ folder: classify() throws as it lists it.
+  const tools = join(scratch, "no-tests/tools");
+  for (const tool of ["run-tests", "run-directly", "list-unit-tests", "test-shard"]) cpSync(join(APP, `tools/${tool}.mjs`), join(tools, `${tool}.mjs`));
+  for (const args of [[], ["browser", "--shard", "1/8"]]) {
+    const r = spawnSync(process.execPath, [join(tools, "run-tests.mjs"), ...args], { encoding: "utf8" });
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr, /ENOENT[^]*\n +at classify \(.*list-unit-tests\.mjs:\d+/, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
+});
+
 test("full Chrome: every swipe-back browser suite", () => {
   const swipes = readdirSync(join(APP, "test")).filter((f) => /^(swipe-back-.*|phone-root-back)-browser\.test\.mjs$/.test(f)).map((f) => `test/${f}`);
   assert.deepEqual([...FULL_CHROME].sort(), swipes.sort());

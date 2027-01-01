@@ -956,13 +956,16 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
   }
 });
 
-test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, runs them", async () => {
+test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, or run as a program, runs them", async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   if (!existsSync(join(root, "pill/client/app/package.json"))) return; // not run from a pill checkout
   const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
-  // From each test, through every file it imports.
+  // The programs outside pill/scripts a test runs, which no import tells: named here, by the test and its words for it.
+  const spawned = [{ by: "pill/scripts/tests/green-main-watch.test.mjs", words: 'spawnSync(process.execPath, ["tools/run-tests.mjs"', file: "pill/client/app/tools/run-tests.mjs" }];
+  for (const { by, words, file } of spawned) assert.ok(readFileSync(join(root, by), "utf8").includes(words), `${by} no longer runs ${file}: take it out here`);
+  // From each test and each such program, through every file it imports.
   const nodeTests = readdirSync(join(root, "pill/scripts/tests")).filter((n) => n.endsWith(".test.mjs")).map((n) => `pill/scripts/tests/${n}`);
-  const loaded = new Set(nodeTests);
+  const loaded = new Set([...nodeTests, ...spawned.map((s) => s.file)]);
   for (const file of loaded) {
     const { code, literals } = lex(readFileSync(join(root, file), "utf8"));
     assert.doesNotMatch(code, /(?:^|[^\w$.])import\s*\(\s*(?!"@L\d+@"\s*\))/, `${file}: import() a path written out in full, or this test cannot follow it`);
@@ -971,7 +974,7 @@ test("planVerification: a file outside pill/scripts that its node tests load, by
     }
   }
   assert.ok(loaded.has("pill/scripts/pill-merge-train.mjs"), [...loaded].join());
-  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load");
+  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load or run");
 
   const step = "pill/scripts: node tests";
   for (const file of SCRIPT_TESTS_IMPORT) {
@@ -981,6 +984,11 @@ test("planVerification: a file outside pill/scripts that its node tests load, by
   const fs = fakeFs({ "pill/scripts/tests/pill-merge-train.test.mjs": "", [BRAND_ICONS]: "" });
   const names = (file) => planVerification([file], fs).map((s) => s.name);
   assert.deepEqual(names(BRAND_DRAWINGS), ["brand icons: every icon and mark as its master", step]);
+  const watcher = fakeFs({ "pill/scripts/tests/green-main-watch.test.mjs": "" });
+  for (const tool of ["run-tests", "test-shard"]) {
+    const planned = planVerification([`pill/client/app/tools/${tool}.mjs`], watcher).find((s) => s.name === step);
+    assert.match(planned?.cmd ?? "", /green-main-watch\.test\.mjs/, `${tool}.mjs alone plans the watcher's tests`);
+  }
   assert.deepEqual(names("assets/brand/icon-system/tools/audit-icons.mjs"), ["brand icons: every icon and mark as its master"], "a tool none of them loads");
 });
 

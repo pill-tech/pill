@@ -286,13 +286,17 @@ export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-s
 /** What finds a drawing in code (drawingsIn): this train and its tests import it. */
 export const BRAND_DRAWINGS = "assets/brand/icon-system/tools/drawings.mjs";
 /**
- * Every file outside pill/scripts that the scripts' node tests load, themselves or through the scripts they import: a
- * change to one runs those tests too (planVerification). Their own test follows the imports and holds this list to them.
+ * Every file outside pill/scripts that the scripts' node tests load, themselves or through the scripts they import, or
+ * run as a program (green-main-watch.test.mjs runs run-tests.mjs, which loads test-shard.mjs): a change to one runs those
+ * tests too (planVerification). Their own test follows the imports, from the programs it names too, and holds this list
+ * to them.
  */
 export const SCRIPT_TESTS_IMPORT = Object.freeze([
   BRAND_DRAWINGS,
   "pill/client/app/tools/list-unit-tests.mjs",
   "pill/client/app/tools/run-directly.mjs",
+  "pill/client/app/tools/run-tests.mjs",
+  "pill/client/app/tools/test-shard.mjs",
   "pill/mobile/scripts/kotlin-source.mjs",
   "pill/mobile/scripts/swift-source.mjs",
 ]);

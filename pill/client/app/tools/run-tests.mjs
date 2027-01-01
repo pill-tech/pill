@@ -121,20 +121,22 @@ if (runDirectly(import.meta.url)) {
     console.error("usage: node tools/run-tests.mjs [unit|browser] [--shard K/N]");
     process.exit(2);
   }
-  let list;
-  try {
-    const shard = args.length ? parseShard(args[1]) : null;
-    list = passes(which, classify(), unitConcurrency());
-    if (shard) {
-      const count = (ps) => ps.reduce((sum, p) => sum + p.files.length, 0);
-      const all = count(list);
-      list = shardPasses(list, shard);
-      console.log(`run-tests: shard ${shard.k}/${shard.n}: ${count(list)} of ${all} files`);
+  // What is wrong with the shard asked for is said in a line; any other error, as classify()'s, is thrown whole, stack and cause.
+  const asked = (what) => {
+    try {
+      return what();
+    } catch (e) {
+      console.error(`run-tests: ${e.message}`);
+      process.exit(2);
     }
-  } catch (e) {
-    if (!args.length) throw e;
-    console.error(`run-tests: ${e.message}`);
-    process.exit(2);
+  };
+  const shard = args.length ? asked(() => parseShard(args[1])) : null;
+  let list = passes(which, classify(), unitConcurrency());
+  if (shard) {
+    const count = (ps) => ps.reduce((sum, p) => sum + p.files.length, 0);
+    const all = count(list);
+    list = asked(() => shardPasses(list, shard));
+    console.log(`run-tests: shard ${shard.k}/${shard.n}: ${count(list)} of ${all} files`);
   }
   process.exit(runPasses(list) ? 0 : 1);
 }
