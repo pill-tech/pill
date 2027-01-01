@@ -268,6 +268,8 @@ pub struct Keys {
     /// hub went with the copy: [`Keys::conn_to_write`] refuses every write,
     /// whoever makes it.
     copying: AtomicBool,
+    /// Whether the last [`Keys::written_over_scrubbed`] left something behind.
+    scrub_owed: AtomicBool,
     /// Whether the hub is being moved, as its record says it
     /// ([`Keys::moves_with`]). None: a file no running hub holds.
     moving: std::sync::OnceLock<crate::record::Moving>,
@@ -820,6 +822,7 @@ impl Keys {
             page_auth_watchers: Mutex::new(Vec::new()),
             vault_rekey: tokio::sync::RwLock::default(),
             copying: AtomicBool::new(false),
+            scrub_owed: AtomicBool::new(false),
             moving: std::sync::OnceLock::new(),
             provider_names: Mutex::default(),
             unlocks: crate::vault_unlock::Unlocks::default(),

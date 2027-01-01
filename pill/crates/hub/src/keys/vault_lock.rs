@@ -18,6 +18,7 @@
 //! night.
 
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -991,9 +992,17 @@ impl Keys {
     }
 
     /// Leaves nothing in the file of values just written over ([`scrub`]).
-    pub(crate) fn written_over_scrubbed(&self) -> Result<(), String> {
-        scrub(&*self.conn_to_write()?);
-        Ok(())
+    /// Whether nothing is left: not while another program reads the file. Once
+    /// one was waited for in vain, the next tries wait for it no more, and
+    /// write nothing anew until it has ended.
+    pub(crate) fn written_over_scrubbed(&self) -> Result<bool, String> {
+        let conn = self.conn_to_write()?;
+        if self.scrub_owed.load(Ordering::SeqCst) && !journal_empties_now(&conn) {
+            return Ok(false);
+        }
+        let done = scrub(&conn);
+        self.scrub_owed.store(!done, Ordering::SeqCst);
+        Ok(done)
     }
 
     /// The notices of the password still owed the owner (each its key and
@@ -1213,14 +1222,34 @@ fn refresh_backups(conn: &Connection) -> Result<bool, String> {
 
 /// Writes the file anew without its free pages, and empties its journal, so
 /// no earlier seal of an item is left in either. Best effort: the change
-/// itself is kept already.
-fn scrub(conn: &Connection) {
-    let done = conn.execute_batch("VACUUM").and_then(|()| conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)));
-    match done {
-        Ok(0) => {}
-        Ok(_) => eprintln!("pill-hub: keys.db is read by another program: its journal is emptied once that ends"),
-        Err(err) => eprintln!("pill-hub: keys.db could not be written anew, so what was sealed before may stay in its free pages a while: {err}"),
+/// itself is kept already. Whether both were done.
+fn scrub(conn: &Connection) -> bool {
+    match conn.execute_batch("VACUUM").and_then(|()| journal_emptied(conn)) {
+        Ok(true) => true,
+        Ok(false) => {
+            eprintln!("pill-hub: keys.db is read by another program: its journal is emptied once that ends");
+            false
+        }
+        Err(err) => {
+            eprintln!("pill-hub: keys.db could not be written anew, so what was sealed before may stay in its free pages a while: {err}");
+            false
+        }
     }
+}
+
+/// Empties the file's journal. Whether it did: not while another program reads
+/// it, which is waited for as long as any lock is.
+fn journal_emptied(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)).map(|busy| busy == 0)
+}
+
+/// [`journal_emptied`], waiting for no one.
+fn journal_empties_now(conn: &Connection) -> bool {
+    let waits = conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u32>(0)).unwrap_or(5_000);
+    let _ = conn.busy_timeout(std::time::Duration::ZERO);
+    let emptied = journal_emptied(conn).unwrap_or(false);
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(waits.into()));
+    emptied
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! gone upstream; and the write-backs owed to two-way sources. Never a
 //! value: the item itself is sealed in `secret` as every secret is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pill_proto::vault::{SyncState, VaultProvider};
 use pill_proto::Millis;
@@ -494,21 +494,36 @@ impl Keys {
         noted.map(|noted| serde_json::from_str(&noted).map_err(|err| format!("keys.db: what becomes of the items of `{id}`: {err}"))).transpose()
     }
 
-    /// Notes whether every item of source `id`, which is fetched live, is known
-    /// to be kept with no value, but for those owed or in conflict. One the
-    /// Vault password locks does not say what it is: so noted, it is sealed
-    /// over once, not at each look. A value kept of the source
-    /// ([`Keys::put_synced_secret`]) ends it in the same write.
-    pub(crate) fn note_holds_no_value(&self, id: &str, none: bool) -> Result<(), String> {
-        let name = format!("{HOLDS_NO_VALUE}{id}");
-        let conn = self.conn_to_write()?;
-        let done = if none { conn.execute("INSERT INTO meta (name, value) VALUES (?1, 1) ON CONFLICT(name) DO NOTHING", [name]) } else { conn.execute("DELETE FROM meta WHERE name = ?1", [name]) };
-        done.map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    /// Notes that every item of source `id`, which is fetched live, is known to
+    /// be kept with no value, but for those owed or in conflict, and `unread`:
+    /// those (by name) whose source could not be read. One the Vault password
+    /// locks does not say what it is: so noted, it is sealed over once, not at
+    /// each look. A value kept of the source ([`Keys::put_synced_secret`]) ends
+    /// it in the same write.
+    pub(crate) fn note_holds_no_value(&self, id: &str, unread: &BTreeSet<String>) -> Result<(), String> {
+        let unread = serde_json::to_string(unread).map_err(|err| err.to_string())?;
+        self.conn_to_write()?
+            .execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![format!("{HOLDS_NO_VALUE}{id}"), unread])
+            .map(|_| ())
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// Whether that is noted of source `id`; not where it could not be read.
+    /// Notes that of source `id` no more: it is looked through again.
+    pub(crate) fn may_hold_values(&self, id: &str) -> Result<(), String> {
+        self.conn_to_write()?.execute("DELETE FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Whether that is noted of source `id`, with none left unread; not where
+    /// it could not be read.
     pub(crate) fn holds_no_value(&self, id: &str) -> bool {
-        self.conn().query_row("SELECT 1 FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")], |_| Ok(())).optional().is_ok_and(|noted| noted.is_some())
+        self.holds_no_value_but(id).is_some_and(|unread| unread.is_empty())
+    }
+
+    /// Those left unread as that was noted of source `id`; none where it was
+    /// not, or could not be read.
+    pub(crate) fn holds_no_value_but(&self, id: &str) -> Option<BTreeSet<String>> {
+        let noted: Option<String> = self.conn().query_row("SELECT value FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")], |row| row.get(0)).optional().ok()?;
+        serde_json::from_str(&noted?).ok()
     }
 
     /// [`Keys::try_synced_name_of`], for tests.

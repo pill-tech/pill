@@ -307,9 +307,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   A source set to **Live fetch** keeps no password, one-time code key or note in `keys.db`: each is
   read from the manager when it is used. Changing a source to Live fetch removes the values already
   kept of it, from the file's free pages and journal too; one already on Live fetch when the hub is
-  updated has any left behind removed within minutes. The limits:
+  updated has any left behind removed within minutes. If another program is reading `keys.db` at that
+  moment, its free pages and journal are cleaned within minutes of that ending. The limits:
   - A change you made in Pill that the manager does not have yet stays until it is sent or you settle
-    it. Where the source is pull only it is never sent, so you are asked to settle it.
+    it. Where the source is pull only it is never sent, so you are asked to settle it. No agent
+    can use a login you deleted until you do.
   - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
     addresses without them; the others give the whole item or nothing. Pill wipes the values from
     memory as soon as the program has answered, and does not store them.

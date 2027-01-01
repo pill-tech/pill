@@ -1094,7 +1094,7 @@ fn vaults_let_go(keys: &Keys, source: &VaultSource, gone: &BTreeSet<String>, ope
     for (name, prov) in &kept.items {
         let id = vault_id_of(prov);
         let goes = !id.is_empty() && gone.contains(id) && !named.contains(id) && !open.iter().any(|vault| vault.ids.contains(id));
-        if goes && !prov.tombstoned() {
+        if goes && (!prov.tombstoned() || gone_now_in_conflict(prov)) {
             done.conflicts += u32::from(gone_now_in_conflict(prov));
             gone_let_go(keys, source, name, prov, now, &mut done, &mut unread)?;
         }
@@ -1219,20 +1219,22 @@ fn owes_for_good(source: &VaultSource, prov: &Provenance) -> bool {
 /// ([`owes_for_good`]) is made a conflict, for the owner to settle.
 ///
 /// Until each was let go once ([`Keys::holds_no_value`]), one that does not
-/// open is taken for a value: sealing over it opens nothing. What a hub
-/// stopped before it scrubbed the file goes then too. Whether any was made a
-/// conflict.
+/// open is taken for a value: sealing over it opens nothing. What is left in
+/// the file, by a hub stopped before it scrubbed it or as another program read
+/// it, goes then too. One whose source is not read is left as it is, and all
+/// are looked through again once it is. Whether any was made a conflict.
 fn values_let_go(keys: &Keys, source: &VaultSource, key: Option<&VaultSecretKey>, now: Millis) -> bool {
-    let items = match keys.try_synced_items(&source.id) {
-        Ok(kept) => kept.items,
+    let kept = match kept_of(keys, source) {
+        Ok(kept) => kept,
         Err(why) => {
             eprintln!("pill-hub: what is kept of source `{}`, which is fetched live, was not read: {why}", source.id);
             return false;
         }
     };
-    let first = !keys.holds_no_value(&source.id);
+    let unread: BTreeSet<String> = kept.unread.into_iter().map(|item| item.name).collect();
+    let first = keys.holds_no_value_but(&source.id).as_ref() != Some(&unread);
     let (mut conflicts, mut let_go, mut all) = (false, false, true);
-    for (name, mut prov) in items {
+    for (name, mut prov) in kept.items {
         let mut done = Ok(());
         if owes_for_good(source, &prov) {
             prov.sync_state = SyncState::Conflict;
@@ -1252,26 +1254,41 @@ fn values_let_go(keys: &Keys, source: &VaultSource, key: Option<&VaultSecretKey>
         }
     }
     if let_go || (first && all) {
-        all &= scrubbed(keys);
+        all &= scrubbed(keys, source);
     }
     if first && all {
-        if let Err(why) = keys.note_holds_no_value(&source.id, true) {
+        if let Err(why) = keys.note_holds_no_value(&source.id, &unread) {
             eprintln!("pill-hub: that no value is kept of source `{}` was not noted, and it is looked through again: {why}", source.id);
         }
     }
     conflicts
 }
 
-/// Has nothing left in the file of a value just let go. Whether it was written.
-fn scrubbed(keys: &Keys) -> bool {
-    keys.written_over_scrubbed().inspect_err(|why| eprintln!("pill-hub: a value let go may stay in the free pages of keys.db a while: {why}")).is_ok()
+/// Has nothing left in the file of a value of `source` just let go. Whether
+/// nothing is: else the next tick tries again ([`WayIn::live_values_swept`]).
+fn scrubbed(keys: &Keys, source: &VaultSource) -> bool {
+    let done = keys.written_over_scrubbed().unwrap_or_else(|why| {
+        eprintln!("pill-hub: a value let go may stay in the free pages of keys.db a while: {why}");
+        false
+    });
+    if !done {
+        looked_through_again(keys, &source.id);
+    }
+    done
+}
+
+/// Has the next tick look through source `id` for values kept of it.
+fn looked_through_again(keys: &Keys, id: &str) {
+    if let Err(why) = keys.may_hold_values(id) {
+        eprintln!("pill-hub: that source `{id}` is to be looked through for values again was not noted: {why}");
+    }
 }
 
 /// [`scrubbed`] after what a pull of `source` did, where a value was let go by
 /// it, or may have been before it failed.
 fn scrub_after(keys: &Keys, source: &VaultSource, done: &Result<Reconciled, String>) {
     if source.mode == SyncMode::JitMetadata && done.as_ref().map_or(true, |done| done.let_go) {
-        scrubbed(keys);
+        scrubbed(keys, source);
     }
 }
 
@@ -1377,6 +1394,10 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         // conflict: pull only and fetched live, the owner settles it.
         let never_sent = local_changed && source.mode == SyncMode::JitMetadata && source.direction == SyncDirection::PullOnly;
         let upstream_changed = never_sent || (prov.synced_hash.as_deref() != Some(upstream_hash.as_str()) && !same_there) || (!local_changed && kept_otherwise(keys, &name, source.mode, key));
+        // Deleted here, and upstream's to be kept the one way to settle it (its
+        // source is pull only or fetched live, or no value of it is here to
+        // push): found there still, it is used by no one until the owner does.
+        let stays_deleted = was_gone && local_changed && (source.direction == SyncDirection::PullOnly || source.mode == SyncMode::JitMetadata || kept_otherwise(keys, &name, source.mode, key));
         match (upstream_changed, local_changed) {
             (false, false) => {
                 // Unchanged in what Pill keeps; upstream's revision may have
@@ -1407,10 +1428,11 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                 kept.external_hash = Some(revision.clone());
                 kept.vault = vault_of(upstream).or(kept.vault.take());
                 kept.read_only = read_only;
-                kept.tombstoned_at = None;
-                if kept.sync_state == SyncState::Conflict {
+                kept.tombstoned_at = kept.tombstoned_at.filter(|_| stays_deleted);
+                if kept.sync_state == SyncState::Conflict && !(stays_deleted && source.direction == SyncDirection::PullOnly) {
                     // Upstream is back where the conflict began: only the
-                    // local change is left, owed again.
+                    // local change is left, owed again. Not a delete no push
+                    // would send, which the owner could settle no more.
                     kept.sync_state = SyncState::Pending;
                 }
                 keys.set_provenance(&name, &kept)?;
@@ -1438,7 +1460,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                 // Never of one fetched live, whose fingerprint there is of no
                 // value: a password that reads as what stands for one is not
                 // the same change.
-                if source.mode != SyncMode::JitMetadata && local_hash.as_deref() == Some(upstream_hash.as_str()) {
+                if !stays_deleted && source.mode != SyncMode::JitMetadata && local_hash.as_deref() == Some(upstream_hash.as_str()) {
                     // Both sides made the same change: settled.
                     keys.set_provenance(&name, &fresh(SyncState::Synced))?;
                     keys.writeback_done(&source.id, &name)?;
@@ -1452,7 +1474,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                     kept.read_only = read_only;
                     kept.sync_state = SyncState::Conflict;
                     kept.upstream_meta = upstream_meta_of(&normal.item);
-                    kept.tombstoned_at = None;
+                    kept.tombstoned_at = kept.tombstoned_at.filter(|_| stays_deleted);
                     keys.set_provenance(&name, &kept)?;
                     done.conflicts += 1;
                 }
@@ -1510,7 +1532,8 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
             continue;
         }
         let gone = missing && (complete && !done.guarded || said_gone(&prov));
-        if gone && !prov.tombstoned() {
+        // One deleted here too, and in conflict over it, is told as gone there.
+        if gone && (!prov.tombstoned() || gone_now_in_conflict(&prov)) {
             done.conflicts += u32::from(said_gone(&prov) && gone_now_in_conflict(&prov));
             gone_let_go(keys, source, &name, &prov, now, &mut done, &mut unread)?;
             continue;
@@ -1617,7 +1640,7 @@ fn source_let_go(keys: &Keys, id: &str, names: &[String], disposition: &Disposit
         if let Err(why) = keys.note_disposition(id, None) {
             eprintln!("pill-hub: source `{id}` was let go, and is still noted as being: {why}");
         }
-        let _ = keys.note_holds_no_value(id, false);
+        let _ = keys.may_hold_values(id);
     }
     if let Err(why) = keys.drop_secret(&v::source_secret_name(id)) {
         eprintln!("pill-hub: the key of source `{id}` was not let go with it: {why}");
@@ -2074,6 +2097,7 @@ impl WayIn {
         // One changed to live fetch lets its values go beside no run either,
         // which would seal them again.
         let to_live = update.mode == Some(SyncMode::JitMetadata);
+        let changes_mode = update.mode.is_some();
         let mut held = None;
         if credential.is_some() || to_live {
             held = Some(Running::wait(&source.id).await?);
@@ -2128,7 +2152,7 @@ impl WayIn {
         // Before a run of it is waited for, which writes too.
         drop(sealed);
         let applied = applied?;
-        if direction.is_some() || to_live {
+        if direction.is_some() || changes_mode {
             let _held = match held {
                 Some(held) => held,
                 None => Running::wait(&source.id).await?,
@@ -2151,8 +2175,12 @@ impl WayIn {
             // values go at a later tick ([`WayIn::live_values_swept`]).
             if source.mode == SyncMode::JitMetadata {
                 let _ = self.live_values_let_go(&source, key).await;
-            } else if direction.is_some() {
-                let _ = self.let_stale_writebacks_go(&source).await;
+            } else {
+                // Mirrored, it keeps values again.
+                looked_through_again(&self.keys, &source.id);
+                if direction.is_some() {
+                    let _ = self.let_stale_writebacks_go(&source).await;
+                }
             }
         }
         Ok(applied)
@@ -2484,7 +2512,7 @@ impl WayIn {
                     kept.tombstoned_at = Some(self.clock.now());
                     let_go = self.keys.try_writeback_of(&source.id, &name).ok().flatten().and_then(|queued| queued.last_error);
                     if settled_as(&self.keys, &source, &name, &kept, self.clock.now()).map_err(|error| Rejected::Failed { error })? {
-                        scrubbed(&self.keys);
+                        scrubbed(&self.keys, &source);
                     }
                     self.keys.writeback_done(&source.id, &name).map_err(|error| Rejected::Failed { error })?;
                     None
@@ -2494,7 +2522,7 @@ impl WayIn {
                 v::ConflictResolution::KeepUpstream if source.mode == SyncMode::JitMetadata => {
                     let kept = Provenance { synced_hash: None, sync_state: SyncState::Synced, tombstoned_at: None, ..prov.clone() };
                     if settled_as(&self.keys, &source, &name, &kept, self.clock.now()).map_err(|error| Rejected::Failed { error })? {
-                        scrubbed(&self.keys);
+                        scrubbed(&self.keys, &source);
                     }
                     self.keys.writeback_done(&source.id, &name).map_err(|error| Rejected::Failed { error })?;
                     Some(v::SyncRunMode::Pull)
@@ -2806,7 +2834,7 @@ impl WayIn {
         // the delete, which needs no value.
         if owed && source.mode == SyncMode::JitMetadata {
             match settled_as(&self.keys, &source, name, &kept, now) {
-                Ok(true) => drop(scrubbed(&self.keys)),
+                Ok(true) => drop(scrubbed(&self.keys, &source)),
                 Ok(false) => {}
                 Err(why) => self.live_value_left(&source, name, &why),
             }
@@ -2877,6 +2905,9 @@ impl WayIn {
                 report.moving = Some(refused);
                 return report;
             }
+        } else if self.keys.holds_no_value_but(&source.id).is_some() {
+            // Mirrored since, by a change cut short before it noted so.
+            looked_through_again(&self.keys, &source.id);
         }
         // Held for each step that writes what is kept, never while a manager
         // or a machine is waited for, which a move would wait for too. A step
@@ -3239,7 +3270,7 @@ impl WayIn {
             }
         }
         if values_went {
-            scrubbed(&self.keys);
+            scrubbed(&self.keys, &source);
         }
         // What is left behind, read or not: no push comes to let it go, and
         // the schedule would run the source for it every minute.
@@ -3310,7 +3341,7 @@ impl WayIn {
     /// ([`Self::live_values_swept`]).
     fn live_value_left(&self, source: &VaultSource, name: &str, why: &str) {
         eprintln!("pill-hub: the value kept of `{name}`, which source `{}` fetches live, was not let go: {why}", source.id);
-        let _ = self.keys.note_holds_no_value(&source.id, false);
+        looked_through_again(&self.keys, &source.id);
     }
 
     /// A write-back owed, made ready to send: none for one left as it is (in
@@ -3612,7 +3643,7 @@ impl WayIn {
             }
             // Once for the batch: it writes the whole file anew.
             if values_went {
-                scrubbed(&self.keys);
+                scrubbed(&self.keys, source);
             }
             drop(writing);
             self.clear_policies_as_owner(&dropped).await;
