@@ -9,12 +9,22 @@ the range the kernel is loaded in and the top of guest memory, where the page
 array goes. A guest with memory past 4 GiB also clears a 64 MiB buffer for
 devices that cannot reach there (swiotlb) at the top of the memory below, so
 that is mapped too. Windows before 10 20H2 has no such call, and the guest
-boots there as it did.
+boots there as it did. Where the call is missing or refused, a warning in the
+log says so, with the HRESULT.
 
 diff --git a/src/libkrun/src/vmm/windows/vstate.rs b/src/libkrun/src/vmm/windows/vstate.rs
-index 36fe765..377942a 100644
+index 36fe765..a6d323a 100644
 --- a/src/libkrun/src/vmm/windows/vstate.rs
 +++ b/src/libkrun/src/vmm/windows/vstate.rs
+@@ -7,7 +7,7 @@
+ //! `macos/vstate.rs`: it consumes `whp::{WhpVm, WhpVcpu, VcpuExitReason}`
+ //! and routes I/O and MMIO exits through the WHP instruction emulator.
+ 
+-use log::{debug, error};
++use log::{debug, error, warn};
+ use std::ffi::c_void;
+ use std::fmt::{Display, Formatter};
+ use std::io;
 @@ -96,6 +96,39 @@ impl Display for Error {
  
  pub type Result<T> = result::Result<T, Error>;
@@ -55,7 +65,7 @@ index 36fe765..377942a 100644
  pub struct Vm {
      whp_vm: Arc<WhpVm>,
  }
-@@ -127,6 +160,11 @@ impl Vm {
+@@ -127,6 +160,14 @@ impl Vm {
              };
              map_result.map_err(Error::SetUserMemoryRegion)?;
          }
@@ -63,11 +73,14 @@ index 36fe765..377942a 100644
 +            .iter()
 +            .map(|region| (region.start_addr().raw_value(), region.len()))
 +            .collect();
-+        self.whp_vm.populate(&boot_ranges(&regions));
++        // The guest boots without it, only slower: said, or nobody would know why.
++        if let Err(e) = self.whp_vm.populate(&boot_ranges(&regions)) {
++            warn!("the guest's boot memory is not mapped ahead, so it boots slower: {e}");
++        }
          Ok(())
      }
  
-@@ -627,3 +665,43 @@ enum VcpuEmulation {
+@@ -627,3 +668,43 @@ enum VcpuEmulation {
      Handled,
      Stopped,
  }
@@ -123,7 +136,7 @@ index daed341..4591722 100644
      "Win32_System_Performance",
  ] }
 diff --git a/src/whp/src/lib.rs b/src/whp/src/lib.rs
-index 29e6291..dd2ca01 100644
+index 29e6291..dc5dcbf 100644
 --- a/src/whp/src/lib.rs
 +++ b/src/whp/src/lib.rs
 @@ -11,19 +11,21 @@ use std::sync::Arc;
@@ -162,15 +175,33 @@ index 29e6291..dd2ca01 100644
  use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
  
  #[derive(Debug)]
-@@ -574,6 +577,59 @@ impl WhpVm {
+@@ -45,6 +48,8 @@ pub enum Error {
+     SetupPartition(i32),
+     DeletePartition(i32),
+     MapGpaRange(i32),
++    AdviseGpaRange(i32),
++    NoAdviseGpaRange,
+     RequestInterrupt(i32),
+     CreateVirtualProcessor(i32),
+     DeleteVirtualProcessor(i32),
+@@ -72,6 +77,8 @@ impl Display for Error {
+             SetupPartition(hr) => write!(f, "WHvSetupPartition failed: HRESULT 0x{hr:08x}"),
+             DeletePartition(hr) => write!(f, "WHvDeletePartition failed: HRESULT 0x{hr:08x}"),
+             MapGpaRange(hr) => write!(f, "WHvMapGpaRange failed: HRESULT 0x{hr:08x}"),
++            AdviseGpaRange(hr) => write!(f, "WHvAdviseGpaRange failed: HRESULT 0x{hr:08x}"),
++            NoAdviseGpaRange => write!(f, "this Windows has no WHvAdviseGpaRange"),
+             RequestInterrupt(hr) => write!(f, "WHvRequestInterrupt failed: HRESULT 0x{hr:08x}"),
+             CreateVirtualProcessor(hr) => {
+                 write!(f, "WHvCreateVirtualProcessor failed: HRESULT 0x{hr:08x}")
+@@ -574,6 +581,57 @@ impl WhpVm {
          }
      }
  
 +    /// Has the hypervisor map `ranges` (guest address, bytes) at once, each
 +    /// page present before the guest's first write to it. They must be mapped
-+    /// already. False where this Windows cannot (before Windows 10 20H2) or
++    /// already. An error where this Windows cannot (before Windows 10 20H2) or
 +    /// would not: the guest then faults each page in as it always did.
-+    pub fn populate(&self, ranges: &[(u64, u64)]) -> bool {
++    pub fn populate(&self, ranges: &[(u64, u64)]) -> Result<(), Error> {
 +        type AdviseGpaRange = unsafe extern "system" fn(
 +            WHV_PARTITION_HANDLE,
 +            *const WHV_MEMORY_RANGE_ENTRY,
@@ -188,9 +219,7 @@ index 29e6291..dd2ca01 100644
 +                c"WHvAdviseGpaRange".as_ptr().cast(),
 +            )
 +        };
-+        let Some(advise) = advise else {
-+            return false;
-+        };
++        let advise = advise.ok_or(Error::NoAdviseGpaRange)?;
 +        // SAFETY: this is the function's documented signature.
 +        let advise: AdviseGpaRange = unsafe { mem::transmute(advise) };
 +        let entries: Vec<WHV_MEMORY_RANGE_ENTRY> = ranges
@@ -214,9 +243,9 @@ index 29e6291..dd2ca01 100644
 +            )
 +        };
 +        if hr != S_OK {
-+            debug!("WHvAdviseGpaRange failed: HRESULT 0x{hr:08x}");
++            return Err(Error::AdviseGpaRange(hr));
 +        }
-+        hr == S_OK
++        Ok(())
 +    }
 +
      /// Injects an interrupt into a virtual processor's local APIC.
