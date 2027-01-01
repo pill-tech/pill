@@ -214,7 +214,8 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
     }
     // A change to how it reaches its manager may mend what halted it, or what
     // it was backing off from: it is tried again at its next slot (VS-1 P1-2),
-    // its last error told until a sync says otherwise. A new credential is one.
+    // its last error, and whose it is, told until a sync says otherwise. A new
+    // credential is one.
     // Its name, schedule, default policy, pause or direction mends nothing: a
     // pull is what halts it, whichever way its edits go, and the hub sets the
     // direction itself beside a rename.
@@ -279,10 +280,15 @@ pub(crate) fn source_status(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceSta
     if a.if_locality.is_some_and(|judged| judged != source.locality) {
         return Ok(Output::Skipped { reason: "the source has been moved since".into() });
     }
-    if source.status == a.status {
+    let mut status = a.status.clone();
+    // Whose error it is goes with the error.
+    if status.last_error_code.is_none() {
+        status.last_error_source = None;
+    }
+    if source.status == status {
         return Ok(Output::Skipped { reason: "it is that already".into() });
     }
-    source.status = a.status.clone();
+    source.status = status;
     ctx.put(&mut row)?;
     ctx.emit(EventKind::VaultSourceChanged, ctx::row_ref(&row), json!({ "id": a.id, "change": "status" }));
     Ok(Output::Done)

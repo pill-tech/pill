@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use pill_proto::vault::{self as v, ExternalItem, SecretKind, SyncDirection, SyncLocality, SyncMode, SyncState, VaultSource, VaultSourceStatus};
+use pill_proto::vault::{self as v, ExternalItem, SecretKind, SyncDirection, SyncLocality, SyncMode, SyncState, VaultErrorSource, VaultSource, VaultSourceStatus};
 use pill_proto::wire::WritebackOp;
 use pill_proto::{Actor, Applied, Command, Envelope, Member, MemberRole, Millis, NodeId, Output, Rejected, Workspace, WORKSPACE_KEY};
 use pill_vault_sync as vs;
@@ -130,6 +130,7 @@ fn failed(status: &mut VaultSourceStatus, source: &VaultSource, code: &str, halt
     status.due_when_online = false;
     status.halted = halts || v::error_halts(code);
     status.last_error_code = Some(code.to_owned());
+    status.last_error_source = Some(VaultErrorSource::Pull);
     status.last_error_at = Some(now);
 }
 
@@ -798,6 +799,9 @@ pub(crate) struct Reconciled {
     /// A value kept of an item fetched live was sealed over: the file is to be
     /// left with nothing of it ([`scrub_after`]).
     pub let_go: bool,
+    /// An item is among them, not a write-back owed alone: the pull is not
+    /// whole until one reads it.
+    pub left_unread: bool,
 }
 
 /// The name a new item is kept under: its namespaced name, told apart by
@@ -1569,6 +1573,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
             done.pruned.push(name);
         }
     }
+    done.left_unread = !unread.is_empty();
     unread.extend(owed_unread(keys, &source.id));
     done.unread = unread.len() as u32;
     Ok(done)
@@ -2508,8 +2513,10 @@ impl WayIn {
         let unsynced = || Rejected::invalid(format!("`{name}` is no synced item"));
         let prov = self.synced_as(&name)?.ok_or_else(unsynced)?;
         let mut source = self.vault_source(&prov.source_id).await?;
-        // What a write-back of it was last refused with, let go with it.
+        // What a write-back of it was last refused with, let go with it, and
+        // what all of the source's were.
         let mut let_go = None;
+        let mut told = BTreeSet::new();
         let mode = {
             // Settled under the source's run lock: never beside a sync.
             let _held = Running::wait(&source.id).await?;
@@ -2534,6 +2541,7 @@ impl WayIn {
                     kept.sync_state = SyncState::Tombstoned;
                     kept.tombstoned_at = Some(self.clock.now());
                     let_go = self.keys.try_writeback_of(&source.id, &name).ok().flatten().and_then(|queued| queued.last_error);
+                    told = told_by_writebacks(&self.keys, &source.id);
                     if settled_as(&self.keys, &source, &name, &kept, self.clock.now()).map_err(|error| Rejected::Failed { error })? {
                         scrubbed(&self.keys, &source);
                     }
@@ -2642,9 +2650,13 @@ impl WayIn {
             // No run follows to tell the source's error anew.
             let unwritten = failed_writeback_code(&self.keys, &source.id);
             let unread = keeps_unread(&self.keys, &source);
+            let of = unread_of(unread, items_unread(&self.keys, &source));
+            let none_owed = self.keys.writebacks_owed(&source.id).is_ok_and(|owed| owed.items.is_empty() && owed.unread.is_empty());
             self.note_status(&source, |status| {
-                if let_go.is_some() && status.last_error_code == let_go && !tells_unread(status, unread) {
-                    told_or_cleared(status, told_beside(unwritten, unread), self.clock.now());
+                // Its own, or any write-back's once none is owed.
+                let over = none_owed || let_go.is_some() && status.last_error_code == let_go;
+                if over && is_push_error(status, &told, unread) {
+                    told_or_cleared(status, told_beside(unwritten, of), self.clock.now());
                 }
             })
             .await;
@@ -2968,6 +2980,7 @@ impl WayIn {
         let mut ran_on: Option<Ran> = None;
         // The pull ran, but for items kept here that could not be read.
         let mut unread = false;
+        let mut left_unread = false;
         if pulls {
             match self.pull_items(source, &opened).await {
                 Ok(pulled) => {
@@ -3005,6 +3018,7 @@ impl WayIn {
                             let (guarded, missing_vault) = (done.guarded, done.missing_vault);
                             let lost_vaults = done.lost_vaults.clone();
                             unread = done.unread > 0 && !missing_vault && !guarded;
+                            left_unread = unread && done.left_unread;
                             report.reconciled = done;
                             let node = match pulled.ran {
                                 Ran::Node(node) => Some(node),
@@ -3015,6 +3029,7 @@ impl WayIn {
                             // still says why, whatever was not read:
                             // `unread` tells that beside it.
                             let unwritten = failed_writeback_code(&self.keys, &source.id);
+                            let items = left_unread || items_unread(&self.keys, source);
                             self.note_status(source, |status| {
                                 status.last_pull_at = Some(now);
                                 status.next_pull_at = source.schedule.next_after(Some(now), now);
@@ -3028,12 +3043,14 @@ impl WayIn {
                                 status.unread |= unread;
                                 if missing_vault {
                                     status.last_error_code = Some(SHARE_NOT_FOUND.into());
+                                    status.last_error_source = Some(VaultErrorSource::Pull);
                                     status.last_error_at = Some(now);
                                 } else if guarded {
                                     status.last_error_code = Some("mass_tombstone_guard".into());
+                                    status.last_error_source = Some(VaultErrorSource::Pull);
                                     status.last_error_at = Some(now);
                                 } else {
-                                    let told = told_beside(unwritten, status.unread);
+                                    let told = told_beside(unwritten, unread_of(status.unread, items));
                                     told_or_cleared(status, told, now);
                                 }
                                 status.active_node = node;
@@ -3093,7 +3110,7 @@ impl WayIn {
         }
         // One item not read holds back no other's write-back.
         if pushes && (unread || report.error.as_deref().is_none_or(|code| code == "mass_tombstone_guard")) {
-            self.push_writebacks(source, &Pushing { opened: &opened, ran: ran_on, asked, unread, key }, &mut report).await;
+            self.push_writebacks(source, &Pushing { opened: &opened, ran: ran_on, asked, unread, left_unread, key }, &mut report).await;
         }
         report
     }
@@ -3317,14 +3334,14 @@ impl WayIn {
         drop(writing);
         if let_go {
             failed_runs().remove(&source.id);
+            let unwritten = failed_writeback_code(&self.keys, &source.id);
             let unread = keeps_unread(&self.keys, &source);
             self.note_status(&source, |status| {
-                // Told of what was not read, which is let go now with nothing
-                // else unread; a pull that failed so says it still.
-                let mended = !owed.unread.is_empty() && !unread && !status.halted && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
-                if mended || writeback_told(status, &told, unread) {
-                    // What still cannot be read is told in its place.
-                    told_or_cleared(status, unread.then(|| STORE_FAILED.into()), now);
+                // A pull that failed says so still.
+                if is_push_error(status, &told, unread) {
+                    // What is left failed, or still cannot be read, is told in
+                    // its place: no pull's error either, as it was none.
+                    told_or_cleared(status, told_beside(unwritten, unread.then_some(VaultErrorSource::Push)), now);
                 }
             })
             .await;
@@ -3348,10 +3365,12 @@ impl WayIn {
             failed_runs().remove(&source.id);
             let unwritten = failed_writeback_code(&self.keys, &source.id);
             let unread = keeps_unread(&self.keys, source);
+            let of = unread_of(unread, items_unread(&self.keys, source));
             self.note_status(source, |status| {
-                // Its manager is asked for none of them any more.
-                if writeback_told(status, &told, unread) {
-                    told_or_cleared(status, told_beside(unwritten, unread), now);
+                // Its manager is asked for none of them any more. A pull that
+                // failed says so still, and an item not read is a pull's to end.
+                if is_push_error(status, &told, unread) {
+                    told_or_cleared(status, told_beside(unwritten, of), now);
                 }
             })
             .await;
@@ -3471,7 +3490,9 @@ impl WayIn {
     ///
     /// What goes wrong is told on the source and backed off from
     /// ([`push_due`]), but never halts it: its pulls go on, and halt it
-    /// themselves where its credential is refused.
+    /// themselves where its credential is refused. Nor does a write-back lift
+    /// a halt, or end or stand in for a pull's error, whatever it met itself:
+    /// only a pull does, or the source would read well with none made.
     async fn push_writebacks(&self, source: &VaultSource, pushing: &Pushing<'_>, report: &mut RunReport) {
         let now = self.clock.now();
         // Read before any is edited, sent or let go.
@@ -3690,7 +3711,6 @@ impl WayIn {
                 let _ = self.keys.set_provenance(&name, &prov);
             }
         }
-        let mended = pushed_any && stopped.is_none();
         let error = stopped.or(failed_code).or(refused_code);
         {
             let mut failed = failed_runs();
@@ -3707,42 +3727,47 @@ impl WayIn {
         }
         let unwritten = failed_writeback_code(&self.keys, &source.id);
         let unread = unread || keeps_unread(&self.keys, source);
+        let of = unread_of(unread, pushing.left_unread || items_unread(&self.keys, source));
+        let mut untold = false;
         // As the run ends: a long one's backoff is not over before it is.
         let ended = self.clock.now();
         self.note_status(source, |status| {
-            // What its pull met (a vault it did not find, say) is no nearer
-            // for a write-back: the next pull tells.
-            let unproven = pull_unproven(status, &told);
+            let (owner, ends) = (error_of(status, &told, unread), is_push_error(status, &told, unread));
+            // Noted of one from before: by the next run, `told` may have a
+            // pull's code too.
+            status.last_error_source = owner;
             // Told beside a write-back's error, which takes the one code.
             status.unread |= unread;
             if pushed_any {
                 status.last_push_at = Some(now);
-                if mended && !unproven {
-                    // What halted it is mended: a write-back went through.
-                    status.halted = false;
-                }
             }
             if read_only {
                 // Until a pull finds it written back again.
                 status.supports_writeback = false;
             }
-            if let Some(code) = error {
-                // Nor is what halted it forgotten for one that would not: the
-                // next write-back to go through would lift the halt.
-                if !unproven || v::error_halts(&code) {
+            if let Some(code) = error.clone() {
+                // What its pull met is no nearer for a write-back, and told
+                // over would go with that one: the next pull tells.
+                if owner == Some(VaultErrorSource::Pull) {
+                    untold = true;
+                } else {
                     // One not read hides none given up on before.
                     let code = if unread && code == STORE_FAILED { unwritten.unwrap_or(code) } else { code };
-                    told_or_cleared(status, Some(code), ended);
+                    told_or_cleared(status, Some((code, VaultErrorSource::Push)), ended);
                 }
                 // Its backoff runs from this one ([`push_due`]), told or not.
                 status.last_error_at = Some(ended);
-            } else if !unproven && (pushed_any && writeback_told(status, &told, unread) || unread && status.last_error_code.is_none()) {
+            } else if pushed_any && ends || unread && status.last_error_code.is_none() {
                 // Over once one goes through with none left failed (VS-1R M4),
                 // nor any that cannot be read: that is told in its place.
-                told_or_cleared(status, told_beside(unwritten, unread), ended);
+                told_or_cleared(status, told_beside(unwritten, of), ended);
             }
         })
         .await;
+        // The source tells a pull's error in its place: whoever asked is told.
+        if untold && report.error.is_none() {
+            report.error = error;
+        }
         if unread && report.error.is_none() {
             report.error = Some(STORE_FAILED.into());
         }
@@ -3774,6 +3799,10 @@ impl WayIn {
         // that lifts its halt opens no vault: the next pull tells.
         if status.last_error_code.as_deref() != Some(SHARE_NOT_FOUND) {
             status.lost_vaults.clear();
+        }
+        // Whose error it is goes with the error.
+        if status.last_error_code.is_none() {
+            status.last_error_source = None;
         }
         let (items, conflicts, pending, failed) = counts(&self.keys, id);
         status.item_count = items;
@@ -3861,6 +3890,7 @@ impl WayIn {
             // return (VS-1R R2-3).
             status.consecutive_failures = 0;
             status.last_error_code = Some("machine_away".into());
+            status.last_error_source = Some(VaultErrorSource::Pull);
             status.last_error_at = Some(now);
             status.next_pull_at = source.schedule.next_after(Some(now), now);
         })
@@ -3973,7 +4003,7 @@ impl WayIn {
             if (source.status.last_error_code.is_none() || !source.status.unread) && !written.as_ref().is_ok_and(|owed| owed.unread.is_empty()) {
                 self.note_status(&source, |status| {
                     if status.last_error_code.is_none() {
-                        told_or_cleared(status, Some(STORE_FAILED.into()), now);
+                        told_or_cleared(status, Some((STORE_FAILED.into(), VaultErrorSource::Push)), now);
                     }
                 })
                 .await;
@@ -4120,6 +4150,8 @@ struct Pushing<'a> {
     asked: bool,
     /// Whether its pull told of an item it could not read.
     unread: bool,
+    /// Whether that is more than a write-back owed ([`Reconciled::left_unread`]).
+    left_unread: bool,
     key: Option<&'a VaultSecretKey>,
 }
 
@@ -4206,11 +4238,22 @@ fn failed_writeback_code(keys: &Keys, source_id: &str) -> Option<String> {
     (!codes.is_empty()).then(|| codes.swap_remove(first))
 }
 
-/// The one code a source tells once nothing else is wrong with it: why a
-/// write-back was given up on (`unwritten`), or else that something of it
-/// cannot be read, which its status says beside the first (`unread`).
-fn told_beside(unwritten: Option<String>, unread: bool) -> Option<String> {
-    unwritten.or_else(|| unread.then(|| STORE_FAILED.to_owned()))
+/// The one code a source tells once nothing else is wrong with it, and whose
+/// it is: why a write-back was given up on (`unwritten`), or else that
+/// something of it cannot be read, which its status says beside the first
+/// (`unread`: [`unread_of`]). One given up on unread hides no pull's.
+fn told_beside(unwritten: Option<String>, unread: Option<VaultErrorSource>) -> Option<(String, VaultErrorSource)> {
+    match unwritten {
+        Some(code) if code != STORE_FAILED || unread != Some(VaultErrorSource::Pull) => Some((code, VaultErrorSource::Push)),
+        _ => unread.map(|of| (STORE_FAILED.to_owned(), of)),
+    }
+}
+
+/// Whose error it is that something cannot be read, where something is
+/// (`unread`): a pull's where an item is (`items`), which only a pull that
+/// reads it ends, or else of what is owed alone.
+fn unread_of(unread: bool, items: bool) -> Option<VaultErrorSource> {
+    unread.then_some(if items { VaultErrorSource::Pull } else { VaultErrorSource::Push })
 }
 
 /// Whether `status` tells an error a write-back may have met: not one that is
@@ -4219,27 +4262,26 @@ fn may_be_writebacks(status: &VaultSourceStatus) -> bool {
     status.last_error_code.as_deref().is_some_and(|code| !matches!(code, "machine_away" | "mass_tombstone_guard" | LOCALITY_MISMATCH))
 }
 
-/// Whether the error `status` tells is a write-back's: one a write-back was
-/// refused with (`told`: [`told_by_writebacks`]), and not what halted the
-/// source, nor of vaults it lost ([`tells_lost`]), which are a pull's. Any other is taken for a pull's, which alone
-/// clears it, though its failures be forgotten as the owner changed the source,
-/// or a restart forgot whose it was. Nor is it [`STORE_FAILED`] while one is
-/// `unread` ([`tells_unread`]): that is of the pull that could not read it,
-/// whatever a write-back met.
-fn writeback_told(status: &VaultSourceStatus, told: &BTreeSet<String>, unread: bool) -> bool {
-    !status.halted && !tells_lost(status) && !tells_unread(status, unread) && may_be_writebacks(status) && status.last_error_code.as_deref().is_some_and(|code| told.contains(code))
+/// Whose error `status` tells, where it tells one. What halted the source, or
+/// is of vaults it lost ([`tells_lost`]), is a pull's whatever is noted.
+///
+/// One of a hub from before notes none. It is then a write-back's only where
+/// one was refused with it (`told`: [`told_by_writebacks`]) and it is of
+/// nothing still `unread` ([`tells_unread`]); any other is taken for a pull's,
+/// which the next pull ends.
+fn error_of(status: &VaultSourceStatus, told: &BTreeSet<String>, unread: bool) -> Option<VaultErrorSource> {
+    let code = status.last_error_code.as_deref()?;
+    if status.halted || tells_lost(status) {
+        return Some(VaultErrorSource::Pull);
+    }
+    let writebacks = || !tells_unread(status, unread) && may_be_writebacks(status) && told.contains(code);
+    Some(status.last_error_source.unwrap_or_else(|| if writebacks() { VaultErrorSource::Push } else { VaultErrorSource::Pull }))
 }
 
-/// Whether the error `status` tells is a pull's that a write-back neither ends
-/// nor stands in for: a vault not found, or one left as the owner's change
-/// lifted its halt or its failures. Told over by a write-back's own, it would
-/// go with that one, and the source read well with no pull made since.
-fn pull_unproven(status: &VaultSourceStatus, told: &BTreeSet<String>) -> bool {
-    let Some(code) = status.last_error_code.as_deref() else { return false };
-    if code == SHARE_NOT_FOUND {
-        return tells_lost(status) || !told.contains(code);
-    }
-    !status.halted && status.consecutive_failures == 0 && code != STORE_FAILED && may_be_writebacks(status) && !told.contains(code)
+/// Whether the error `status` tells is a write-back's ([`error_of`]) that goes
+/// with it: not of something still `unread`, whatever a write-back met.
+fn is_push_error(status: &VaultSourceStatus, told: &BTreeSet<String>, unread: bool) -> bool {
+    error_of(status, told, unread) == Some(VaultErrorSource::Push) && !tells_unread(status, unread)
 }
 
 /// Whether `status` tells of an item that could not be read, and still cannot
@@ -4248,10 +4290,15 @@ fn tells_unread(status: &VaultSourceStatus, unread: bool) -> bool {
     unread && status.last_error_code.as_deref() == Some(STORE_FAILED)
 }
 
+/// Whether an item the source synced cannot be read now.
+fn items_unread(keys: &Keys, source: &VaultSource) -> bool {
+    kept_of(keys, source).map_or(true, |kept| !kept.unread.is_empty())
+}
+
 /// Whether an item the source synced, or what it is owed, cannot be read now:
 /// of one changed here, what would be sent of it too ([`sends_unread`]).
 fn keeps_unread(keys: &Keys, source: &VaultSource) -> bool {
-    kept_of(keys, source).map_or(true, |kept| !kept.unread.is_empty())
+    items_unread(keys, source)
         || keys.writebacks_owed(&source.id).map_or(true, |owed| !owed.unread.is_empty() || owed.items.iter().any(|queued| sends_unread(keys, source, queued)))
 }
 
@@ -4283,10 +4330,14 @@ fn told_by_writebacks(keys: &Keys, source_id: &str) -> BTreeSet<String> {
     keys.writebacks(source_id).into_iter().filter_map(|queued| queued.last_error).chain(of_run).collect()
 }
 
-/// `status` telling `code` as its last error, at `now` unless it told the
-/// same already; none told where there is no code.
-fn told_or_cleared(status: &mut VaultSourceStatus, code: Option<String>, now: Millis) {
+/// `status` telling `told` as its last error, a code and whose it is, at `now`
+/// unless it told the same code already; none told where there is none.
+fn told_or_cleared(status: &mut VaultSourceStatus, told: Option<(String, VaultErrorSource)>, now: Millis) {
+    let (code, of) = told.unzip();
     let code = code.map(|code| if v::error_code_ok(&code) { code } else { "provider_error".to_owned() });
+    // The same code may be another's by now: a pull's that went through, and
+    // a write-back's still.
+    status.last_error_source = of;
     if status.last_error_code == code {
         return;
     }
@@ -4323,7 +4374,11 @@ pub(crate) fn push_due(status: &VaultSourceStatus, owed: &[(u32, Millis)], runs:
         return false;
     }
     let tries = owed.iter().map(|(tries, _)| *tries).max().unwrap_or(0).max(runs);
-    let Some(at) = status.last_error_at.filter(|_| tries > 0 && may_be_writebacks(status)) else { return true };
+    // A write-back refused beside a pull's error leaves that one told, and is
+    // backed off from all the same. Not beside its machines being away, whose
+    // return waits for nothing.
+    let refused_beside = || status.last_error_code.as_deref() != Some("machine_away") && (runs > 0 || status.last_error_source.is_some());
+    let Some(at) = status.last_error_at.filter(|_| tries > 0 && (may_be_writebacks(status) || refused_beside())) else { return true };
     let untried = || owed.iter().filter(|(tries, _)| *tries == 0).map(|(_, queued_at)| *queued_at);
     if untried().next().is_some() && untried().all(|queued_at| queued_at > at) {
         return true;

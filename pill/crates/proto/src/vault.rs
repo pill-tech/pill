@@ -1615,6 +1615,16 @@ pub fn domain_ok(domain: &str) -> bool {
         && domain.split('.').all(|label| !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !label.starts_with('-') && !label.ends_with('-'))
 }
 
+/// Whose error a source's status tells ([`VaultSourceStatus::last_error_source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultErrorSource {
+    /// Its pull's: over once a pull goes through, and by nothing else.
+    Pull,
+    /// A write-back's: over once one goes through, or is let go.
+    Push,
+}
+
 /// How a source's sync goes now: metadata and counts alone, never a value.
 /// Kept by the hub (`hub.vault_source_status`), shown as status tokens.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1647,6 +1657,11 @@ pub struct VaultSourceStatus {
     pub last_error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_at: Option<Millis>,
+    /// Whose `last_error_code` is; none where none is told. A hub from before
+    /// says it of none, and it is then a pull's unless known to be a
+    /// write-back's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_source: Option<VaultErrorSource>,
     /// The machine the last sync ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_node: Option<crate::ids::NodeId>,
@@ -2546,6 +2561,23 @@ mod tests {
         assert_eq!(serde_json::to_value(&lost).unwrap(), serde_json::json!({ "id": "vHome", "name": "Home", "items": 2 }));
         let renamed = LostVault { in_scope: true, renamed_to: Some("House".into()), ..lost };
         assert_eq!(serde_json::to_value(&renamed).unwrap(), serde_json::json!({ "id": "vHome", "name": "Home", "items": 2, "in_scope": true, "renamed_to": "House" }));
+    }
+
+    /// Whose error a status tells is written only where it is known: one from
+    /// before reads as it did, and is written as it was.
+    #[test]
+    fn whose_error_is_told_is_said_only_where_it_is_known() {
+        let before = serde_json::json!({ "last_error_code": "timed_out", "last_error_at": 1 });
+        let status: VaultSourceStatus = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!((status.last_error_code.as_deref(), status.last_error_source), (Some("timed_out"), None));
+        assert_eq!(serde_json::to_value(&status).unwrap(), before);
+        assert_eq!(serde_json::to_value(VaultSourceStatus::default()).unwrap(), serde_json::json!({}));
+        for (source, said) in [(VaultErrorSource::Pull, "pull"), (VaultErrorSource::Push, "push")] {
+            let told = VaultSourceStatus { last_error_source: Some(source), ..status.clone() };
+            let written = serde_json::to_value(&told).unwrap();
+            assert_eq!(written["last_error_source"], said);
+            assert_eq!(serde_json::from_value::<VaultSourceStatus>(written).unwrap(), told);
+        }
     }
 
     /// AVW-1: what a thread stores is never written, printed or said back,

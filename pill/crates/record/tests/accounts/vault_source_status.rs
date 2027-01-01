@@ -160,11 +160,34 @@ fn an_edit_that_may_mend_a_source_lifts_its_halt_and_keeps_its_error() {
         serde_json::json!({ "mode": "jit_metadata" }),
         serde_json::json!({ "label": "Work", "scope": { "vaults": ["Work"] } }),
     ] {
-        let (mut w, was) = refused();
+        let (mut w, _) = refused();
+        let lost = LostVault { id: "v1".into(), name: "Work".into(), items: 1, ..Default::default() };
+        let was = VaultSourceStatus { last_error_code: Some("share_not_found".into()), last_error_source: Some(VaultErrorSource::Pull), lost_vaults: vec![lost], ..source(&w).status };
+        w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: was.clone(), if_locality: None })).unwrap();
         update(&mut w, change.clone());
         let now = source(&w).status;
         assert_eq!((now.halted, now.consecutive_failures), (false, 0), "{change}");
+        assert_eq!((now.last_error_source, &now.lost_vaults), (was.last_error_source, &was.lost_vaults), "{change}");
         assert!(now.next_pull_at.is_some(), "{change}: tried again");
         assert_eq!((now.last_error_code, now.last_error_at, now.last_pull_at), (was.last_error_code, was.last_error_at, was.last_pull_at), "{change}");
     }
+}
+
+/// Whose error it is is kept with the error, and never without one.
+#[test]
+fn whose_error_a_status_tells_goes_with_it() {
+    let mut w = world();
+    let mut says = |status: VaultSourceStatus| {
+        let done = w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status, if_locality: None })).unwrap().output;
+        (done, source(&w).status)
+    };
+    let told = VaultSourceStatus { last_error_source: Some(VaultErrorSource::Push), ..halted() };
+    assert_eq!(says(told.clone()), (Output::Done, told));
+    // One from before, which says it of none, is kept as it is.
+    assert_eq!(says(halted()), (Output::Done, halted()));
+    let well = VaultSourceStatus { last_pull_at: Some(2), ..Default::default() };
+    let orphan = VaultSourceStatus { last_error_source: Some(VaultErrorSource::Pull), ..well.clone() };
+    assert_eq!(says(orphan.clone()), (Output::Done, well.clone()));
+    let (again, kept) = says(orphan);
+    assert!(matches!(again, Output::Skipped { .. }) && kept == well, "it is that already");
 }
