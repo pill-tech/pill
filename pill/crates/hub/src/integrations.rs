@@ -165,7 +165,7 @@ pub use catalog::{
     AgentsCatalog, Catalog, Entry, Identity, RawManifest, ToldOf, Words,
 };
 pub(crate) use catalog::{bounded_built_ins, built_in};
-use catalog::{built_ins_passing, id_as_kept, not_connected};
+use catalog::{built_ins_passing, id_as_kept, names_built_in, not_connected};
 #[cfg(test)]
 use catalog::{embedded, held_back, plugins_dir, without_kind_notes};
 pub use custom_plugins::{

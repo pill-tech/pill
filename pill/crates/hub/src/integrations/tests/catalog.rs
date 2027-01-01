@@ -208,8 +208,12 @@ fn what_the_build_says_of_a_built_in_is_its_manifests() {
         assert_eq!(built_in.text(), written, "{}", built_in.folder);
         let (kept, alone) = (catalog.get(built_in.id).unwrap_or_else(|| panic!("{}: another id", built_in.folder)), built_in.entry().unwrap());
         assert_eq!((&alone.id, &alone.manifest, alone.raw.text()), (&kept.id, &kept.manifest, kept.raw.text()));
+        // `names_built_in` knows one by either id without its manifest.
+        assert_eq!(kept.manifest.id, format!("dev.pill.{}", built_in.id));
+        assert!(names_built_in(built_in.id) && names_built_in(&kept.manifest.id), "{}", built_in.id);
         assert_eq!(built_in.derived_max_days, kept.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days), "{}", built_in.id);
     }
+    assert!(!names_built_in("com.example.mine") && !names_built_in("dev.pill.") && !names_built_in("dev.pill.no-such"));
     let (bounded, ids) = catalog.bounded();
     assert!(bounded.iter().any(|(entry, days)| entry.id == "google-workspace" && *days == 30), "the premise: one is bounded");
     assert_eq!(ids.len(), catalog.len());

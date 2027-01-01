@@ -926,6 +926,19 @@ pub(crate) fn built_in(id: &str) -> Option<Entry> {
     }
 }
 
+/// Whether `id` (trimmed, in lower case) is a built-in's, by its catalog id
+/// or its manifest's (`dev.pill.<id>`): no manifest is read for it, and the
+/// catalog is not kept for it.
+pub(super) fn names_built_in(id: &str) -> bool {
+    match unread_built_ins() {
+        Some(unread) => {
+            let id = id.strip_prefix("dev.pill.").unwrap_or(id);
+            unread.iter().any(|built_in| built_in.id == id)
+        }
+        None => catalog().get(id).is_some() || catalog().iter().any(|entry| entry.manifest.id == id),
+    }
+}
+
 /// The built-ins whose manifest bounds how long what is derived of their data
 /// is kept, with its days, and every built-in's id: what a retention sweep
 /// asks, each hour, and no other manifest read for it.

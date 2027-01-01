@@ -2,8 +2,9 @@
 //! catalog, some 10 MB of every built-in's manifest: not as it starts, not
 //! for the app that opens and asks for it (`integration.catalog`, in full or
 //! in part), and not for the retention sweep, one with something to look at
-//! included. Each reads what it needs and lets go of it; what the app is
-//! answered is what the kept catalog would say.
+//! included; with integrations connected as with none. Each reads what it
+//! needs and lets go of it; what the app is answered is what the kept catalog
+//! would say.
 //!
 //! Alone in its file: the catalog is the whole process's, and any other test
 //! keeps it.
@@ -44,6 +45,22 @@ async fn an_idle_hub_never_keeps_the_catalog() {
     assert_eq!(ask(json!({ "only": "node_capabilities" }))["only"], "node_capabilities");
     assert!(!catalog_kept(), "as the app opens");
 
+    // The same with built-ins connected, one of them on the custom tier, and
+    // a plugin's connection whose plugin is lost: that one alone is listed.
+    use pill_proto::IntegrationTier::{Custom, OfficialRemoteMcp, OpenSourceCli};
+    for (id, tier) in [("github", OpenSourceCli), ("notion", OfficialRemoteMcp), ("linear", Custom), ("com.example.lost", Custom)] {
+        let connect = pill_proto::IntegrationConnect { integration_id: id.into(), tier, default_node: None, way: None, vault: None, enabled: None, capability_tiers: Vec::new() };
+        let by = pill_proto::Actor::Member { member: owner.parse().unwrap() };
+        hub.record.apply(pill_proto::Envelope::new(format!("connect-{id}"), by, pill_proto::Command::IntegrationConnect(connect))).await.unwrap();
+    }
+    assert!(!catalog_kept(), "as they are connected");
+    let plugins = ask(json!({ "only": "plugins" }))["plugins"].clone();
+    assert_eq!(plugins.as_array().unwrap().iter().map(|row| &row["id"]).collect::<Vec<_>>(), ["com.example.lost"]);
+    assert!(!catalog_kept(), "the plugins alone, with built-ins connected");
+    let again = ask(json!({}));
+    assert_eq!((&again["entries"], &again["plugins"]), (&opened["entries"], &plugins));
+    assert!(!catalog_kept(), "the whole catalog, with built-ins connected");
+
     // An action long past a day old: the sweep looks for what is due.
     let node: pill_proto::NodeId = pill_proto::IdGen::new().id(T0);
     let action = EntryFrame {
@@ -74,5 +91,6 @@ async fn an_idle_hub_never_keeps_the_catalog() {
 
     // Kept (a turn ran), it says the same.
     assert!(catalog().len() > 100 && catalog_kept());
-    assert_eq!(ask(json!({}))["entries"], opened["entries"]);
+    let kept = ask(json!({}));
+    assert_eq!((&kept["entries"], &kept["plugins"]), (&opened["entries"], &plugins));
 }

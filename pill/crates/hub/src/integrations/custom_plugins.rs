@@ -51,10 +51,13 @@ pub(super) fn plugin_pin(args: &Value) -> Result<Option<String>, pill_proto::Rej
 /// behind it ([`pill_proto::git_integration_tier`]), listed as its account,
 /// and no plugin can have that id (a plugin's is reverse-DNS).
 pub(super) fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
+    // Its tier first: asked of every connection as the app opens, most of
+    // them a built-in's.
+    if connection.tier != pill_proto::IntegrationTier::Custom {
+        return false;
+    }
     let id = connection.integration_id.trim().to_lowercase();
-    let built_in = catalog().get(&id).is_some() || catalog().iter().any(|entry| entry.manifest.id == id);
-    let forge = pill_proto::git_forge_of(&id).is_some();
-    connection.tier == pill_proto::IntegrationTier::Custom && !built_in && !forge && way.custom_plugins.kept_as(&id).is_none()
+    pill_proto::git_forge_of(&id).is_none() && way.custom_plugins.kept_as(&id).is_none() && !names_built_in(&id)
 }
 
 /// Reads the plugin file a command names (`file`, on `node`) on its
