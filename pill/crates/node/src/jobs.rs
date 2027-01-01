@@ -1415,18 +1415,19 @@ const EPILOGUE: &str = "\n\n;if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITC
 /// - it may open with `param()` or `using`.
 ///
 /// Set as a variable (`${function:...}`), as Constrained Language Mode
-/// refuses `[ScriptBlock]::Create`; it refuses `[Console]` too, and there
-/// `Write-Error` says why a command does not parse. Each quote in the command is written twice, and so
-/// counts twice towards the command line's length.
+/// refuses `[ScriptBlock]::Create`; it refuses `[Console]` too, and there a
+/// `throw` says why a command does not parse (a `Write-Error` outside the
+/// function would quote the whole script). Each quote in the command is
+/// written twice, and so counts twice towards the command line's length.
 ///
 /// Not for PowerShell 7, whose `Write-Error` quotes nothing, and which shows
 /// the line an error is on only for a script's own, not a function's made so.
-/// Nor for a command with a `return` in it: one outside any function of the
-/// command's would leave `pill-job` past the epilogue, with `$?` lost, and a
-/// program that failed right before it would end the job with 0.
+/// Nor for a command that may leave `pill-job` past the epilogue
+/// ([`may_leave_its_function`]): `$?` would be lost, and a program that
+/// failed right before would end the job with 0.
 #[cfg(any(windows, test))]
 fn windows_powershell_script(command: &str) -> String {
-    if command.to_ascii_lowercase().contains("return") {
+    if may_leave_its_function(command) {
         return powershell_script(command);
     }
     let mut quoted = String::with_capacity(command.len() + EPILOGUE.len());
@@ -1441,9 +1442,18 @@ fn windows_powershell_script(command: &str) -> String {
     format!(
         "{PRELUDE}try {{ ${{function:pill-job}} = '{quoted}' }} catch {{ \
          $e = $_.Exception; while ($e.InnerException) {{ $e = $e.InnerException }}; \
-         try {{ [Console]::Error.WriteLine($e.Message) }} catch {{ Write-Error $e.Message }}; exit 1 }}\n\
+         try {{ [Console]::Error.WriteLine($e.Message) }} catch {{ throw $e.Message }}; exit 1 }}\n\
          . pill-job\nexit 0\n"
     )
+}
+
+/// Whether a PowerShell command has a `return`, `break` or `continue` in it,
+/// as a word of its own (`SilentlyContinue` is none): outside a function or a
+/// loop of the command's, each leaves the one the command is made. Where it
+/// stands is not looked at, so one in a loop, a text or a comment counts too.
+#[cfg(any(windows, test))]
+fn may_leave_its_function(command: &str) -> bool {
+    command.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| ["return", "break", "continue"].iter().any(|leaves| word.eq_ignore_ascii_case(leaves)))
 }
 
 /// [`end_job_with`] for a shell's exit status.
@@ -4045,12 +4055,16 @@ mod tests {
         assert!(!EPILOGUE.contains('\''), "nothing in it to write twice");
     }
 
-    /// A `return` would leave the function past the epilogue, and with it how
-    /// the job ended: such a command is given as PowerShell 7 is given it.
+    /// A `return`, `break` or `continue` would leave the function past the
+    /// epilogue, and with it how the job ended: such a command is given as
+    /// PowerShell 7 is given it. A word that only holds one is none.
     #[test]
-    fn a_windows_powershell_job_with_a_return_is_no_function() {
-        for command in ["cmd /c exit 7; return", "if ($x) { RETURN 5 }"] {
-            assert_eq!(windows_powershell_script(command), powershell_script(command));
+    fn a_windows_powershell_job_that_may_leave_its_function_is_none() {
+        for command in ["cmd /c exit 7; return", "if ($x) { RETURN 5 }", "cmd /c exit 7;break", "cmd /c exit 7\nContinue", "return$x", "foreach ($i in 1..3) { break }"] {
+            assert_eq!(windows_powershell_script(command), powershell_script(command), "{command:?}");
+        }
+        for command in ["Get-Item x -ErrorAction SilentlyContinue", "$returned = 1", "Write-Output line_break", "breaks"] {
+            assert_ne!(windows_powershell_script(command), powershell_script(command), "{command:?}");
         }
     }
 
@@ -4293,9 +4307,23 @@ mod tests {
         // What only a script's first lines may hold.
         let got = ran(53, "param($a = 3)\nWrite-Output $a").await;
         assert_eq!((exit_code(&got), text(&got, JobStream::Stdout).as_str()), (Some(0), "3\r\n"), "{got:?}");
-        // A `return` keeps how the job ended.
-        let got = ran(54, "cmd /c exit 7; return").await;
-        assert_eq!(exit_code(&got), Some(1), "{got:?}");
+        // What leaves the command early keeps how the job ended.
+        for (n, leaves) in [(54, "return"), (55, "break"), (56, "continue")] {
+            let got = ran(n, &format!("cmd /c exit 7; {leaves}")).await;
+            assert_eq!(exit_code(&got), Some(1), "{leaves}: {got:?}");
+        }
+        // Where `[Console]` is refused, why a command does not parse is
+        // still said without the node's lines.
+        let script = format!("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{}", windows_powershell_script("Write-Output one\nWrite-Output two |"));
+        let (program, mut args) = windows_shell_for("", |name| std::env::var_os(name), |path| path.is_file());
+        *args.last_mut().unwrap() = script.into();
+        let got = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&got.stderr);
+        assert_eq!((got.status.code(), got.stdout.as_slice()), (Some(1), &b""[..]), "{said}");
+        assert!(said.contains(":2 ") && said.contains("+ Write-Output two |"), "{said}");
+        for ours in ["OutputEncoding", "LASTEXITCODE", "exit 0"] {
+            assert!(!said.contains(ours), "{ours:?} is the node's: {said}");
+        }
     }
 
     /// W1g: quotes, backticks and many lines reach PowerShell as written.
