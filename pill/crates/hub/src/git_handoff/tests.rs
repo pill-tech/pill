@@ -358,26 +358,9 @@ fn kept_ids(store: &Store) -> Vec<String> {
     store.db().prepare("SELECT id FROM git_handoffs ORDER BY rowid").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
 }
 
-/// Past its budget the store lets go of what is past its time first, then
-/// published handoffs pushed to origin, then the other published ones, and
-/// the hub's own checkpoints last, the oldest first in each: row and bundle
-/// both, never the one just kept, never the ledger.
-#[test]
-fn a_store_past_its_budget_lets_go_of_expired_then_pushed_then_unpushed_then_auto() {
-    let tmp = Tmp::new();
-    let store = Store::open(&tmp.0).unwrap();
-    let made = |id: &str, at: i64, auto: bool| Handoff { bundle_bytes: 10, auto, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
-    // Each tier's are newer than every one of the tier after it, so age
-    // alone would take them in the other order.
-    keep(&store, &tmp, &made("gho_kept", 50, false));
-    keep(&store, &tmp, &made("gho_auto_new", 200, true));
-    keep(&store, &tmp, &made("gho_auto_old", 100, true));
-    keep(&store, &tmp, &made("gho_unpushed_1", 1_000, false));
-    keep(&store, &tmp, &made("gho_unpushed_2", 1_000, false));
-    keep(&store, &tmp, &made("gho_pushed_new", 3_000, false));
-    keep(&store, &tmp, &made("gho_pushed_old", 2_000, false));
-    keep(&store, &tmp, &Handoff { expires_at: 4_500, ..made("gho_expired_auto", 4_000, true) });
-    let push = |id: &str, project: &str, handoff: &str, new: &str| PushRecord {
+/// A push of `handoff` of `project` to a branch of its own, at `new`.
+fn pushed(id: &str, project: &str, handoff: &str, new: &str) -> PushRecord {
+    PushRecord {
         id: id.into(),
         project: project.into(),
         thread: "thr_01JD0000000000000000000009".into(),
@@ -392,53 +375,187 @@ fn a_store_past_its_budget_lets_go_of_expired_then_pushed_then_unpushed_then_aut
         any_branch: Some(false),
         pusher_seen: false,
         item_seen: false,
-    };
-    let sha = "1".repeat(40);
+    }
+}
+
+/// Takes one 10-byte handoff of a kind out at a time, asserting that each is
+/// the next of `order` and goes with its bundle, then that the one kept
+/// stays though it alone is over.
+fn let_go_in_turn(store: &Store, auto: bool, keep_id: &str, now: i64, order: &[&str]) {
+    let mut left = kept_ids(store);
+    let full = 10 * (order.len() as u64 + 1);
+    // At its budget, nothing goes.
+    assert_eq!(store.enforce_budget_for(auto, keep_id, now, full).unwrap(), 0);
+    assert_eq!(kept_ids(store), left);
+    for (n, gone) in order.iter().enumerate() {
+        let project: String = store.db().query_row("SELECT project_id FROM git_handoffs WHERE id = ?1", [gone], |row| row.get(0)).unwrap();
+        let bundle = store.bundle_path(&project, gone);
+        assert!(bundle.exists(), "{gone}");
+        assert_eq!(store.enforce_budget_for(auto, keep_id, now, full - 10 * n as u64 - 1).unwrap(), 1, "{gone}");
+        left.retain(|id| id != gone);
+        assert_eq!(kept_ids(store), left, "{gone}");
+        assert!(!bundle.exists(), "{gone}'s bundle goes with its row");
+    }
+    assert_eq!(store.enforce_budget_for(auto, keep_id, now, 5).unwrap(), 0);
+    assert_eq!(kept_ids(store), left);
+    assert!(store.bundle_path("prj_a", keep_id).exists());
+}
+
+/// Past their budget the published handoffs go in turn: what is past its
+/// time first, then those pushed to origin, then those a later one of their
+/// branch replaced, then the newest of each branch and what a live one is
+/// made on, the oldest first in each: row and bundle both, never the one
+/// just kept, never a checkpoint, never the ledger.
+#[test]
+fn published_past_their_budget_go_expired_then_pushed_then_replaced_then_the_rest() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let sha = |n: u8| format!("{n:x}").repeat(40);
+    let made = |id: &str, branch: &str, commit: &str, at: i64| Handoff { bundle_bytes: 10, ..handoff(id, "prj_a", branch, commit, at) };
+    // Each tier's are newer than every one of the tier after it, so age
+    // alone would take them in the other order.
+    keep(&store, &tmp, &made("gho_kept", "feat/kept", &sha(1), 50));
+    keep(&store, &tmp, &made("gho_latest_old", "feat/alone", &sha(2), 100));
+    // A later one of its branch is kept, but a live one is made on it.
+    keep(&store, &tmp, &made("gho_base", "feat/stack", &sha(3), 200));
+    keep(&store, &tmp, &Handoff { base_commit: sha(3), ..made("gho_child", "feat/child", &sha(4), 300) });
+    keep(&store, &tmp, &made("gho_replaced_old", "feat/stack", &sha(5), 1_000));
+    // As new as the one that replaces it: the one kept first goes first.
+    keep(&store, &tmp, &made("gho_replaced_new", "feat/stack", &sha(6), 1_100));
+    keep(&store, &tmp, &made("gho_latest", "feat/stack", &sha(7), 1_100));
+    // Later ones of its branch, none of which replaces it: one of another
+    // repository, one of another project, a checkpoint, one past its time.
+    keep(&store, &tmp, &Handoff { repo: "https://github.com/o/other".into(), ..made("gho_other_repo", "feat/alone", &sha(8), 1_200) });
+    keep(&store, &tmp, &Handoff { project: "prj_b".into(), ..made("gho_other_project", "feat/alone", &sha(8), 1_200) });
+    keep(&store, &tmp, &Handoff { auto: true, ..made("gho_auto", "feat/alone", &sha(8), 1_200) });
+    keep(&store, &tmp, &made("gho_pushed_new", "feat/p1", &sha(9), 3_000));
+    keep(&store, &tmp, &made("gho_pushed_old", "feat/p2", &sha(9), 2_000));
+    // Past its time, and said to be made on one that was replaced: no live
+    // one is, so that one is replaced all the same.
+    keep(&store, &tmp, &Handoff { expires_at: 4_500, base_commit: sha(5), ..made("gho_expired", "feat/alone", &sha(10), 4_000) });
     let pushes = [
-        push("ghp_1", "prj_a", "gho_pushed_old", &sha),
-        push("ghp_2", "prj_a", "gho_pushed_new", &sha),
+        pushed("ghp_1", "prj_a", "gho_pushed_old", &sha(9)),
+        pushed("ghp_2", "prj_a", "gho_pushed_new", &sha(9)),
         // Pushed too, so deleted from origin: still pushed.
-        push("ghp_3", "prj_a", "gho_pushed_new", ZERO_OID),
-        // None of these is a push of a published handoff of this project: a
-        // deletion alone, another project's, a checkpoint's.
-        push("ghp_4", "prj_a", "gho_unpushed_2", ZERO_OID),
-        push("ghp_5", "prj_b", "gho_unpushed_2", &sha),
-        push("ghp_6", "prj_a", "gho_auto_new", &sha),
+        pushed("ghp_3", "prj_a", "gho_pushed_new", ZERO_OID),
+        // Neither is a push of a handoff of this project: a deletion alone,
+        // and another project's.
+        pushed("ghp_4", "prj_a", "gho_latest", ZERO_OID),
+        pushed("ghp_5", "prj_b", "gho_latest", &sha(7)),
     ];
     for push in &pushes {
         store.record_push(push).unwrap();
     }
-    let now = 5_000;
-    let mut left = kept_ids(&store);
-    // At its budget, nothing goes.
-    assert_eq!(store.enforce_budget("gho_kept", now, 80).unwrap(), 0);
-    assert_eq!(kept_ids(&store), left);
-    // Over it, one goes, and each next in its turn.
-    for (budget, gone) in [(79, "gho_expired_auto"), (69, "gho_pushed_old"), (50, "gho_pushed_new"), (49, "gho_unpushed_1"), (30, "gho_unpushed_2"), (29, "gho_auto_old"), (10, "gho_auto_new")] {
-        assert!(store.bundle_path("prj_a", gone).exists(), "{gone}");
-        assert_eq!(store.enforce_budget("gho_kept", now, budget).unwrap(), 1, "{gone}");
-        left.retain(|id| id != gone);
-        assert_eq!(kept_ids(&store), left, "{gone}");
-        assert!(!store.bundle_path("prj_a", gone).exists(), "{gone}'s bundle goes with its row");
-    }
-    // Alone and still over: the one just kept stays.
-    assert_eq!(store.enforce_budget("gho_kept", now, 5).unwrap(), 0);
-    assert_eq!(kept_ids(&store), ["gho_kept"]);
-    assert!(store.bundle_path("prj_a", "gho_kept").exists());
+    let_go_in_turn(
+        &store,
+        false,
+        "gho_kept",
+        5_000,
+        &["gho_expired", "gho_pushed_old", "gho_pushed_new", "gho_replaced_old", "gho_replaced_new", "gho_latest_old", "gho_base", "gho_child", "gho_latest", "gho_other_repo", "gho_other_project"],
+    );
+    assert_eq!(kept_ids(&store), ["gho_kept", "gho_auto"]);
     // Who pushed what is still known, its handoff gone or not.
     for push in &pushes {
         assert_eq!(store.last_push(&push.project, &push.repo, &push.remote_ref).unwrap().as_ref(), Some(push));
     }
-    // Whether each was pushed is looked up, never the whole ledger read.
+}
+
+/// Past their budget the hub's own checkpoints go in turn: what is past its
+/// time first, then those a later one of the same thread and branch
+/// replaced, then the newest of each and what a live one is made on, the
+/// oldest first in each, never the one just kept.
+#[test]
+fn checkpoints_past_their_budget_go_expired_then_replaced_then_the_rest() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let sha = |n: u8| format!("{n:x}").repeat(40);
+    let made = |id: &str, branch: &str, commit: &str, at: i64| Handoff { bundle_bytes: 10, auto: true, ..handoff(id, "prj_a", branch, commit, at) };
+    keep(&store, &tmp, &made("gho_kept", "feat/x", &sha(1), 50));
+    // The last of its thread: another thread's later one of the same branch
+    // does not replace it.
+    keep(&store, &tmp, &Handoff { source_thread: "thr_01JD0000000000000000000008".into(), ..made("gho_other_thread", "feat/x", &sha(2), 100) });
+    // Replaced, but a live published one is made on it.
+    keep(&store, &tmp, &made("gho_base", "feat/x", &sha(3), 200));
+    keep(&store, &tmp, &Handoff { auto: false, base_commit: sha(3), ..made("gho_published", "feat/x", &sha(4), 9_000) });
+    keep(&store, &tmp, &made("gho_replaced_new", "feat/x", &sha(5), 1_100));
+    keep(&store, &tmp, &made("gho_replaced_old", "feat/x", &sha(6), 1_000));
+    keep(&store, &tmp, &made("gho_latest", "feat/x", &sha(7), 1_200));
+    // The last of its branch: only a published one is later.
+    keep(&store, &tmp, &made("gho_alone", "feat/y", &sha(8), 900));
+    keep(&store, &tmp, &Handoff { auto: false, ..made("gho_published_y", "feat/y", &sha(9), 9_000) });
+    keep(&store, &tmp, &Handoff { expires_at: 4_500, ..made("gho_expired", "feat/x", &sha(10), 4_000) });
+    // A push says nothing of a checkpoint's turn.
+    store.record_push(&pushed("ghp_1", "prj_a", "gho_latest", &sha(7))).unwrap();
+    let_go_in_turn(&store, true, "gho_kept", 5_000, &["gho_expired", "gho_replaced_old", "gho_replaced_new", "gho_other_thread", "gho_base", "gho_alone", "gho_latest"]);
+    assert_eq!(kept_ids(&store), ["gho_kept", "gho_published", "gho_published_y"]);
+}
+
+/// Neither kind is let go of for the other, however much the other takes,
+/// nor because it is past its time.
+#[test]
+fn neither_kind_makes_room_for_the_other() {
+    for auto in [false, true] {
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        let made = |id: &str, auto: bool, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, auto, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+        keep(&store, &tmp, &made("gho_other", !auto, 1_000_000, 1));
+        keep(&store, &tmp, &Handoff { expires_at: 3, ..made("gho_other_expired", !auto, 1_000_000, 2) });
+        keep(&store, &tmp, &made("gho_own_old", auto, 10, 1_000));
+        keep(&store, &tmp, &made("gho_own_new", auto, 10, 2_000));
+        // The other's bytes do not count here.
+        assert_eq!(store.enforce_budget_for(auto, "", 3_000, 20).unwrap(), 0, "auto {auto}");
+        assert_eq!(store.enforce_budget_for(auto, "", 3_000, 0).unwrap(), 2, "auto {auto}");
+        assert_eq!(kept_ids(&store), ["gho_other", "gho_other_expired"], "auto {auto}");
+        for id in ["gho_other", "gho_other_expired"] {
+            assert!(store.bundle_path("prj_a", id).exists(), "{id}");
+        }
+    }
+}
+
+/// What a kind takes, whether each of it was pushed, and what is made on it
+/// are looked up, never the whole store or ledger read.
+#[test]
+fn a_budget_is_held_by_its_indexes() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
     let db = store.db();
-    let plan: Vec<String> = db
-        .prepare("EXPLAIN QUERY PLAN SELECT id FROM git_handoffs ORDER BY EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?1)")
-        .unwrap()
-        .query_map([ZERO_OID], |row| row.get(3))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert!(plan.iter().any(|step| step.contains("git_handoff_pushes_handoff")), "{plan:?}");
+    let plan = |sql: &str, with: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+        db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap().query_map(with, |row| row.get(3)).unwrap().map(Result::unwrap).collect()
+    };
+    let kept = plan(KEPT_BYTES, &[&false]);
+    let published = plan(PUBLISHED_EVICTION, &[&false, &"", &0, &ZERO_OID]);
+    let checkpoints = plan(CHECKPOINT_EVICTION, &[&true, &"", &0]);
+    for (steps, wanted) in [
+        (&kept, &["git_handoffs_auto"][..]),
+        (&published, &["git_handoffs_auto", "git_handoff_pushes_handoff", "git_handoffs_base"][..]),
+        (&checkpoints, &["git_handoffs_auto", "git_handoffs_base"][..]),
+    ] {
+        for index in wanted {
+            assert!(steps.iter().any(|step| step.contains(index)), "{index}: {steps:?}");
+        }
+        assert!(!steps.iter().any(|step| step.starts_with("SCAN")), "{steps:?}");
+    }
+}
+
+/// A file from before the hub kept checkpoints opens, its handoffs all
+/// published ones, and has the indexes of one made new.
+#[test]
+fn a_store_from_before_checkpoints_opens_and_is_held_to_its_budget() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    keep(&store, &tmp, &Handoff { bundle_bytes: 10, ..handoff("gho_old", "prj_a", "feat/x", &"1".repeat(40), 1_000) });
+    store.db().execute_batch("DROP INDEX git_handoffs_auto; DROP INDEX git_handoffs_base; ALTER TABLE git_handoffs DROP COLUMN auto;").unwrap();
+    drop(store);
+    // Twice: what is made on the way is made once.
+    for _ in 0..2 {
+        let store = Store::open(&tmp.0).unwrap();
+        assert!(!store.get("prj_a", "gho_old", 2_000).unwrap().unwrap().auto);
+        let made: i64 = store.db().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('git_handoffs_auto', 'git_handoffs_base')", [], |row| row.get(0)).unwrap();
+        assert_eq!(made, 2);
+    }
+    let store = Store::open(&tmp.0).unwrap();
+    assert_eq!(store.enforce_budget_for(true, "", 2_000, 0).unwrap(), 0);
+    assert_eq!(store.enforce_budget_for(false, "", 2_000, 0).unwrap(), 1);
 }
 
 /// Room that cannot be made never fails the handoff just kept: its row and
@@ -448,7 +565,7 @@ fn a_handoff_is_kept_though_no_room_can_be_made() {
     let tmp = Tmp::new();
     let store = Store::open(&tmp.0).unwrap();
     let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
-    keep(&store, &tmp, &made("gho_old", STORE_BUDGET_BYTES, 1_000));
+    keep(&store, &tmp, &made("gho_old", PUBLISHED_BUDGET_BYTES, 1_000));
     store.db().execute_batch("CREATE TRIGGER no_room BEFORE DELETE ON git_handoffs BEGIN SELECT RAISE(ABORT, 'no room'); END").unwrap();
     // `keep` asserts that it was.
     keep(&store, &tmp, &made("gho_new", 3, 2_000));
@@ -472,30 +589,45 @@ fn a_budget_takes_no_more_than_it_needs() {
     for n in 1..=5 {
         keep(&store, &tmp, &Handoff { bundle_bytes: 10, ..handoff(&format!("gho_{n}"), "prj_a", "feat/x", &"1".repeat(40), n) });
     }
-    assert_eq!(store.enforce_budget("", 10, 25).unwrap(), 3);
+    assert_eq!(store.enforce_budget_for(false, "", 10, 25).unwrap(), 3);
     assert_eq!(kept_ids(&store), ["gho_4", "gho_5"]);
 }
 
-/// The store is held to its budget as each handoff is kept, and as it is
-/// swept.
+/// Each kind is held to its own budget as one of it is kept, which leaves
+/// the other kind as it is, and both are as the store is swept.
 #[test]
-fn keeping_and_sweeping_hold_the_store_to_its_budget() {
-    let tmp = Tmp::new();
-    let store = Store::open(&tmp.0).unwrap();
-    let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
-    keep(&store, &tmp, &made("gho_1", STORE_BUDGET_BYTES / 2, 1_000));
-    keep(&store, &tmp, &made("gho_2", STORE_BUDGET_BYTES / 2, 2_000));
-    assert_eq!(kept_ids(&store), ["gho_1", "gho_2"], "at its budget, both stay");
-    // The one just kept stays, though it is said to be the oldest.
-    keep(&store, &tmp, &made("gho_3", 1, 500));
-    assert_eq!(kept_ids(&store), ["gho_2", "gho_3"]);
-    assert!(!store.bundle_path("prj_a", "gho_1").exists());
-    // Swept: nothing over, nothing goes; over, the oldest does.
-    assert_eq!(store.sweep(3_000).unwrap(), 0);
-    store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id = 'gho_2'", [STORE_BUDGET_BYTES as i64]).unwrap();
-    assert_eq!(store.sweep(3_000).unwrap(), 1);
-    assert_eq!(kept_ids(&store), ["gho_2"]);
-    assert!(!store.bundle_path("prj_a", "gho_3").exists());
+fn keeping_holds_its_own_kind_to_its_budget_and_sweeping_holds_both() {
+    for (auto, budget) in [(false, PUBLISHED_BUDGET_BYTES), (true, CHECKPOINT_BUDGET_BYTES)] {
+        let other_budget = STORE_BUDGET_BYTES - budget;
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        let made = |id: &str, auto: bool, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, auto, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
+        let grow = |id: &str, bytes: u64| assert_eq!(store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id = ?2", rusqlite::params![bytes as i64, id]).unwrap(), 1);
+        // The other kind, past its own budget.
+        keep(&store, &tmp, &made("gho_other_1", !auto, 1, 10));
+        keep(&store, &tmp, &made("gho_other_2", !auto, 1, 20));
+        grow("gho_other_1", other_budget);
+        keep(&store, &tmp, &made("gho_1", auto, budget / 2, 1_000));
+        keep(&store, &tmp, &made("gho_2", auto, budget / 2, 2_000));
+        assert_eq!(kept_ids(&store), ["gho_other_1", "gho_other_2", "gho_1", "gho_2"], "at its budget, both stay");
+        // The one just kept stays, though it is said to be the oldest.
+        keep(&store, &tmp, &made("gho_3", auto, 1, 500));
+        assert_eq!(kept_ids(&store), ["gho_other_1", "gho_other_2", "gho_2", "gho_3"]);
+        assert!(!store.bundle_path("prj_a", "gho_1").exists());
+        // Swept: the kind that is over lets its oldest go, the other none.
+        assert_eq!(store.sweep(3_000).unwrap(), 1);
+        assert_eq!(kept_ids(&store), ["gho_other_2", "gho_2", "gho_3"]);
+        assert_eq!(store.sweep(3_000).unwrap(), 0);
+        // Both over: one of each.
+        keep(&store, &tmp, &made("gho_other_3", !auto, 1, 30));
+        grow("gho_other_3", other_budget);
+        grow("gho_2", budget);
+        assert_eq!(store.sweep(3_000).unwrap(), 2);
+        assert_eq!(kept_ids(&store), ["gho_2", "gho_other_3"]);
+        for gone in ["gho_other_1", "gho_other_2", "gho_3"] {
+            assert!(!store.bundle_path("prj_a", gone).exists(), "{gone}");
+        }
+    }
 }
 
 #[test]
@@ -10397,7 +10529,7 @@ async fn a_checkpoint_kept_past_the_budget_makes_room_and_never_waits_on_itself(
     let tmp = Tmp::new();
     let store = Arc::new(Store::open(&tmp.0).unwrap());
     let made = |id: &str, bytes: u64, at: i64| Handoff { bundle_bytes: bytes, auto: true, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), at) };
-    keep(&store, &tmp, &made("gho_old", STORE_BUDGET_BYTES, 1_000));
+    keep(&store, &tmp, &made("gho_old", CHECKPOINT_BUDGET_BYTES, 1_000));
     let bundle = tmp.0.join("new.bundle");
     std::fs::write(&bundle, b"abc").unwrap();
     tokio::time::timeout(Duration::from_secs(20), insert_or_undo(&store, &made("gho_new", 3, 2_000), &bundle)).await.expect("stuck on its own lock").unwrap();

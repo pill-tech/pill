@@ -543,7 +543,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   askpass for that forge's address, and is removed when Git is done; any left over by a hub that
   stopped midway is removed when the hub starts. Sandboxes and nodes never hold it: they are sent
   bundles and packs, never credentials. Published bundles are kept under `<data>/git-handoffs/` for
-  up to 14 days (evicted sooner once the store exceeds 8 GiB).
+  up to 14 days (evicted sooner once they exceed 8 GiB for published bundles, or 4 GiB for automatic
+  sandbox checkpoints; neither kind makes room for the other).
 
   These rules (which branches a thread may push, what a routine's provenance holds it to, the leases
   and `no_ai_attribution`) hold the hub's own Git tools alone: `branch_push`, `branch_delete` and

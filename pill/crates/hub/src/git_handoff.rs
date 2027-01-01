@@ -11,8 +11,10 @@
 //!   commit it says) and kept: `<data>/git_handoffs.sqlite3` describes each,
 //!   `<data>/git-handoffs/<project>/<id>.bundle` (only the hub's user's,
 //!   written whole then renamed) holds it, for [`TTL_MS`] (swept by
-//!   `upkeep`), or less once all of them pass [`STORE_BUDGET_BYTES`]
-//!   ([`Store::enforce_budget`]).
+//!   `upkeep`), or less once those of its kind pass their budget:
+//!   [`PUBLISHED_BUDGET_BYTES`] for the published ones,
+//!   [`CHECKPOINT_BUDGET_BYTES`] for the hub's own checkpoints
+//!   ([`Store::enforce_budget_for`]).
 //! - **Fetched anywhere.** A handoff is found by its id, by its branch and
 //!   commit (a full id or a unique prefix of 7 or more, as a merge note
 //!   names one), or by its branch alone (the newest), and fetched onto
@@ -168,10 +170,18 @@ pub const DB_FILE: &str = "git_handoffs.sqlite3";
 pub const TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 // What origin drops is known for longer than any handoff kept by then is.
 const _: () = assert!(DROPPED_PIN_TTL.as_millis() > TTL_MS as u128);
-/// The most every kept bundle takes on the hub's disk together: 8 GiB. Past
-/// it, some go before their time ([`Store::enforce_budget`]).
-pub const STORE_BUDGET_BYTES: u64 = 8 << 30;
-const _: () = assert!(GIT_HANDOFF_BUNDLE_MOST <= STORE_BUDGET_BYTES);
+/// The most the published handoffs' bundles take on the hub's disk together:
+/// 8 GiB. Past it, some go before their time ([`Store::enforce_budget_for`]),
+/// never to make room for a checkpoint.
+pub const PUBLISHED_BUDGET_BYTES: u64 = 8 << 30;
+/// The most the hub's own checkpoints' bundles ([`Handoff::auto`]) take
+/// together: 4 GiB of their own, never taken from the published ones.
+pub const CHECKPOINT_BUDGET_BYTES: u64 = 4 << 30;
+/// The most every kept bundle takes on the hub's disk together: 12 GiB.
+pub const STORE_BUDGET_BYTES: u64 = PUBLISHED_BUDGET_BYTES + CHECKPOINT_BUDGET_BYTES;
+const _: () = assert!(GIT_HANDOFF_BUNDLE_MOST <= PUBLISHED_BUDGET_BYTES);
+const _: () = assert!(CHECKPOINT_BUNDLE_MOST <= CHECKPOINT_BUDGET_BYTES);
+const _: () = assert!(STORE_BUDGET_BYTES == PUBLISHED_BUDGET_BYTES + CHECKPOINT_BUDGET_BYTES);
 /// How long what a transfer or a git run left behind is kept: as long as a
 /// node keeps what it is sent (its `STAGED_TTL`), for the packs of a bridge
 /// still on their way.
@@ -374,6 +384,7 @@ CREATE INDEX IF NOT EXISTS git_handoffs_expiry ON git_handoffs(expires_at);
 CREATE INDEX IF NOT EXISTS git_handoffs_thread ON git_handoffs(project_id, source_thread, created_at);
 CREATE INDEX IF NOT EXISTS git_handoffs_source ON git_handoffs(source_thread);
 CREATE INDEX IF NOT EXISTS git_handoffs_item ON git_handoffs(project_id, item_id, created_at);
+CREATE INDEX IF NOT EXISTS git_handoffs_base ON git_handoffs(project_id, base_commit);
 CREATE TABLE IF NOT EXISTS git_handoff_pushes (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -391,6 +402,39 @@ CREATE TABLE IF NOT EXISTS git_handoff_pushes (
 CREATE INDEX IF NOT EXISTS git_handoff_pushes_ref ON git_handoff_pushes(project_id, repo, remote_ref, pushed_at);
 CREATE INDEX IF NOT EXISTS git_handoff_pushes_handoff ON git_handoff_pushes(project_id, handoff_id);
 ";
+
+/// What the handoffs of one kind (`auto` ?1) take together.
+const KEPT_BYTES: &str = "SELECT COALESCE(SUM(bundle_bytes), 0) FROM git_handoffs WHERE auto = ?1";
+
+/// The published handoffs (`auto` ?1, 0) but `id` ?2, in the order they go
+/// at the time ?3: past their time; pushed to origin (to an id other than
+/// ?4, the zero one of a deletion); replaced by a later live one of their
+/// branch, with no live handoff made on top of them; then the rest. The
+/// oldest first in each.
+const PUBLISHED_EVICTION: &str = "
+SELECT project_id, id, bundle_bytes, expires_at FROM git_handoffs WHERE auto = ?1 AND id != ?2
+ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC,
+CASE
+    WHEN EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?4) THEN 0
+    WHEN EXISTS (SELECT 1 FROM git_handoffs newer WHERE newer.project_id = git_handoffs.project_id AND newer.repo = git_handoffs.repo AND newer.branch = git_handoffs.branch AND newer.auto = 0 AND newer.expires_at > ?3 AND (newer.created_at > git_handoffs.created_at OR (newer.created_at = git_handoffs.created_at AND newer.rowid > git_handoffs.rowid)))
+        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND child.repo = git_handoffs.repo AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 1
+    ELSE 2
+END ASC,
+created_at ASC, rowid ASC";
+
+/// The hub's own checkpoints (`auto` ?1, 1) but `id` ?2, in the order they
+/// go at the time ?3: past their time; replaced by a later live one of the
+/// same thread and branch, with no live handoff made on top of them; then
+/// the rest. The oldest first in each.
+const CHECKPOINT_EVICTION: &str = "
+SELECT project_id, id, bundle_bytes, expires_at FROM git_handoffs WHERE auto = ?1 AND id != ?2
+ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC,
+CASE
+    WHEN EXISTS (SELECT 1 FROM git_handoffs newer WHERE newer.project_id = git_handoffs.project_id AND newer.source_thread = git_handoffs.source_thread AND newer.repo = git_handoffs.repo AND newer.branch = git_handoffs.branch AND newer.auto = 1 AND newer.expires_at > ?3 AND (newer.created_at > git_handoffs.created_at OR (newer.created_at = git_handoffs.created_at AND newer.rowid > git_handoffs.rowid)))
+        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND child.repo = git_handoffs.repo AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 0
+    ELSE 1
+END ASC,
+created_at ASC, rowid ASC";
 
 const COLUMNS: &str = "id, project_id, repo, branch, commit_sha, base_commit, base_ref, origin_url, source_thread, item_id, note, commit_count, subjects_json, files_json, dirty, bundle_bytes, bundle_sha256, created_at, expires_at, auto";
 
@@ -443,6 +487,8 @@ impl Store {
         // A file from before the hub kept checkpoints of its own: every
         // handoff in it was published.
         let _ = db.execute("ALTER TABLE git_handoffs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0", []);
+        // Not in `SCHEMA`: such a file has no such column until now.
+        db.execute_batch("CREATE INDEX IF NOT EXISTS git_handoffs_auto ON git_handoffs(auto, bundle_bytes)").map_err(db_err)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -488,7 +534,8 @@ impl Store {
     }
 
     /// Keeps a handoff whose bundle is at `bundle` (moved into place,
-    /// atomically), then holds the store to [`STORE_BUDGET_BYTES`], never at
+    /// atomically), then holds those of its kind to their budget
+    /// ([`PUBLISHED_BUDGET_BYTES`], [`CHECKPOINT_BUDGET_BYTES`]), never at
     /// this one's cost.
     pub fn insert(&self, handoff: &Handoff, bundle: &Path) -> Result<(), String> {
         self.insert_unless_given_up(handoff, bundle, None)
@@ -554,24 +601,29 @@ impl Store {
         // It is kept by now: room that could not be made is said here and
         // tried again by the next sweep, never as this one's failure (its
         // publisher would publish it twice).
-        if let Err(why) = self.enforce_budget(&handoff.id, handoff.created_at, STORE_BUDGET_BYTES) {
+        let budget = if handoff.auto { CHECKPOINT_BUDGET_BYTES } else { PUBLISHED_BUDGET_BYTES };
+        if let Err(why) = self.enforce_budget_for(handoff.auto, &handoff.id, handoff.created_at, budget) {
             eprintln!("pill-hub: git handoff budget eviction failed after keeping {}: {why}", handoff.id);
         }
         Ok(())
     }
 
-    /// Takes out kept handoffs, and their bundles, until those left take at
-    /// most `budget` bytes: ones past their time first, then published ones
-    /// pushed to origin (which was given their commits), then the other
-    /// published ones, and the hub's own checkpoints ([`Handoff::auto`])
-    /// last: small, and maybe the only copy of what a sandbox let go since
-    /// had committed. The oldest first in each. Never `keep_id` (the one
-    /// just kept), and never a row of the push ledger, which says who may
-    /// continue a branch. How many went.
-    pub fn enforce_budget(&self, keep_id: &str, now: i64, budget: u64) -> Result<usize, String> {
+    /// Takes out kept handoffs of one kind, and their bundles, until those
+    /// left of it take at most `budget` bytes: the hub's own checkpoints
+    /// ([`Handoff::auto`]) when `auto`, the published ones when not, and
+    /// never one of the other kind. First go the ones past their time, then
+    /// (published alone) those pushed to origin, which was given their
+    /// commits, then those a later one of their branch replaced, unless a
+    /// live handoff is made on top of them, and last the newest of each
+    /// branch and what others are made on. The oldest first in each. Never
+    /// `keep_id` (the one just kept), even alone past `budget`, and never a
+    /// row of the push ledger, which says who may continue a branch. How
+    /// many went.
+    pub fn enforce_budget_for(&self, auto: bool, keep_id: &str, now: i64, budget: u64) -> Result<usize, String> {
+        let mut live_evicted = 0usize;
         let evicted: Vec<(String, String)> = {
             let mut db = self.db();
-            let kept: i64 = db.query_row("SELECT COALESCE(SUM(bundle_bytes), 0) FROM git_handoffs", [], |row| row.get(0)).map_err(db_err)?;
+            let kept: i64 = db.query_row(KEPT_BYTES, params![auto], |row| row.get(0)).map_err(db_err)?;
             let mut kept = kept.max(0) as u64;
             if kept <= budget {
                 return Ok(0);
@@ -579,18 +631,15 @@ impl Store {
             let tx = db.transaction().map_err(db_err)?;
             let mut evicted = Vec::new();
             {
-                let mut statement = tx
-                    .prepare(
-                        "SELECT project_id, id, bundle_bytes FROM git_handoffs WHERE id != ?1 \
-                         ORDER BY CASE WHEN expires_at <= ?2 THEN 0 ELSE 1 END ASC, \
-                         CASE WHEN auto = 0 AND EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?3) THEN 0 WHEN auto = 0 THEN 1 ELSE 2 END ASC, \
-                         created_at ASC, rowid ASC",
-                    )
-                    .map_err(db_err)?;
-                let mut rows = statement.query(params![keep_id, now, ZERO_OID]).map_err(db_err)?;
+                let mut statement = tx.prepare(if auto { CHECKPOINT_EVICTION } else { PUBLISHED_EVICTION }).map_err(db_err)?;
+                let rows = if auto { statement.query(params![auto, keep_id, now]) } else { statement.query(params![auto, keep_id, now, ZERO_OID]) };
+                let mut rows = rows.map_err(db_err)?;
                 while kept > budget {
                     let Some(row) = rows.next().map_err(db_err)? else { break };
                     kept = kept.saturating_sub(row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64);
+                    if row.get::<_, i64>(3).map_err(db_err)? > now {
+                        live_evicted += 1;
+                    }
                     evicted.push((row.get(0).map_err(db_err)?, row.get(1).map_err(db_err)?));
                 }
             }
@@ -602,6 +651,9 @@ impl Store {
         };
         for (project, id) in &evicted {
             let _ = std::fs::remove_file(self.bundle_path(project, id));
+        }
+        if !auto && live_evicted > 0 {
+            eprintln!("pill-hub: evicted {live_evicted} live published git handoff(s) to stay within {} MiB published budget", budget >> 20);
         }
         Ok(evicted.len())
     }
@@ -826,7 +878,8 @@ impl Store {
     }
 
     /// Takes out every handoff past its time, and its bundle, then holds
-    /// what is left to [`STORE_BUDGET_BYTES`]: how many went.
+    /// what is left of each kind to its budget ([`PUBLISHED_BUDGET_BYTES`],
+    /// [`CHECKPOINT_BUDGET_BYTES`]): how many went.
     pub fn sweep(&self, now: i64) -> Result<usize, String> {
         let gone: Vec<(String, String)> = {
             let db = self.db();
@@ -839,7 +892,7 @@ impl Store {
         }
         self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         clear_left(&self.root, Some(STALE));
-        let evicted = self.enforce_budget("", now, STORE_BUDGET_BYTES)?;
+        let evicted = self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES)? + self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES)?;
         Ok(gone.len() + evicted)
     }
 }
