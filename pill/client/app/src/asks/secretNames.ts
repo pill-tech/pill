@@ -233,6 +233,8 @@ export function reachAtOf(target: SecretAskTarget | null, localReach: AskReach, 
   const localOwn = nameOf(localReach.own);
   const ownLocal = { own: localOwn, ownPending: !!localReach.own && !localOwn };
   if (target && target.name === askedName.trim()) {
+    // Sealed, the hub keeps none for the workspace: it writes "kept for no one" so (`reads.rs`, the name blocked).
+    if (target.owner.kind === "workspace" && target.sealed) return { owner: null, ownerPending: true, ...ownLocal };
     if (target.owner.kind === "workspace") return { owner: null, ownerPending: false, ...ownLocal };
     // The hub's project owner is the work's own project: named once its row is in, until then neither name is guessed.
     const name = nameOf(target.owner.project);

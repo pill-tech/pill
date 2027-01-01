@@ -520,6 +520,16 @@ test("the owner a new secret is kept for fails closed when sealed with no projec
   const ra = N.reachAtOf(null, none, nameOf, "TOKEN");
   assert.deepEqual(ra, { owner: null, ownerPending: true, own: null, ownPending: false });
   assert.doesNotMatch(`${W.whoCanUse(ra, false)} ${W.reachDone("saved", ra)}`, /Every project/);
+  // The same said by the hub (`reads.rs`: `workspace`, sealed, the name blocked), even where the copy reads the work as
+  // open: never the workspace's every project. Open, the workspace is the workspace, blocked or not.
+  const open = { own: null, sealed: false, sides: [{ project: null, sealed: false }], newOwner: { kind: "workspace" } };
+  const said = (sealed, name_blocked) => N.partSecretsOf({ secrets: [], target: { name: "TOKEN", owner: { kind: "workspace" }, sealed, name_blocked } }).target;
+  for (const local of [none, open]) {
+    const at = N.reachAtOf(said(true, true), local, nameOf, "TOKEN");
+    assert.deepEqual(at, { owner: null, ownerPending: true, own: null, ownPending: false });
+    assert.doesNotMatch(`${W.whoCanUse(at, false)} ${W.reachDone("saved", at)}`, /Every project/);
+    for (const blocked of [false, true]) assert.deepEqual(N.reachAtOf(said(false, blocked), local, nameOf, "TOKEN"), { owner: null, ownerPending: false, own: null, ownPending: false });
+  }
   // The hub's word for the name asked now still wins over the copy's.
   assert.deepEqual(N.reachAtOf({ name: "TOKEN", owner: { kind: "project", project: "prj_atlas" }, sealed: true, name_blocked: false }, none, nameOf, "TOKEN"), { owner: "Atlas", ownerPending: false, own: "Atlas", ownPending: false });
 });
