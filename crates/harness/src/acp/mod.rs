@@ -2485,6 +2485,11 @@ fn antigravity_archive() -> Option<crate::archive_install::ArchivePin> {
     };
     Some(crate::archive_install::ArchivePin {
         name: "antigravity-acp",
+        // On a bump, probe again whether its `localharness_external` still
+        // gives an MCP error's text (`isError: true`) to Go's `fmt` as the
+        // format (`70% Core` read as `70%!C(MISSING)ore`): pill's node doubles
+        // each `%` for it (`escaped_error_percents`,
+        // `pill/crates/node/src/tools.rs`), which a fixed build would show.
         version: "1.5.2",
         url,
         entry,

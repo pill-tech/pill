@@ -1305,6 +1305,7 @@ impl RunHook for Shared {
             self.note_run_mode(harness, own.as_ref(), false, None);
             guard_http_servers(&mut extras);
             isolate(harness, vm_env, &mut extras);
+            crate::tools::mark_error_percents_escaped(&mut extras.tool_servers, harness, &extras.env);
             self.grant_host_access(harness, own.as_ref(), &mut extras);
             self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
             return Ok(extras);
@@ -1454,6 +1455,8 @@ impl RunHook for Shared {
         self.note_bound_run(harness, chat, own.as_ref(), gateway, account.as_deref());
         guard_http_servers(&mut extras);
         isolate(harness, vm_env, &mut extras);
+        // Last, once the run's variables say which Antigravity it starts.
+        crate::tools::mark_error_percents_escaped(&mut extras.tool_servers, harness, &extras.env);
         self.grant_host_access(harness, own.as_ref(), &mut extras);
         self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
         Ok(extras)
@@ -3246,6 +3249,9 @@ mod tests {
 
         let extras = shared.before_run("antigravity", Some(&format!("chat-{}", cli.as_str()))).unwrap();
         assert!(zeron_harness::acp::antigravity_runs_on_cli(&extras.env), "a gateway turn runs on the CLI");
+        // The CLI reads a tool's error as it is: no relay of its is marked.
+        assert!(extras.tool_servers.iter().any(|server| server.name == crate::tools::SERVER));
+        assert!(extras.tool_servers.iter().all(|server| !server.env.contains_key(crate::tools::HARNESS_VAR)), "{:?}", extras.tool_servers);
         assert_eq!(std::fs::read_to_string(shared_home.join(GEMINI_CLI_CONVERSATIONS).join(format!("{newest}.db"))).unwrap(), format!("db of {newest}"));
         assert!(!carried(old), "a session the thread left behind is never carried over");
         assert!(!carried(other), "nor another thread's");
@@ -3253,6 +3259,9 @@ mod tests {
 
         let extras = shared.before_run("antigravity", Some(&format!("chat-{}", own_account.as_str()))).unwrap();
         assert!(!zeron_harness::acp::antigravity_runs_on_cli(&extras.env), "a turn on its own account runs on agy_acp_server");
+        let pill = extras.tool_servers.iter().find(|server| server.name == crate::tools::SERVER).expect("the node's own server");
+        assert_eq!(pill.env.get(crate::tools::HARNESS_VAR).map(String::as_str), Some("antigravity"), "which reads one as a format");
+        assert!(!extras.env.contains_key(crate::tools::HARNESS_VAR));
         assert!(!carried(account), "an account turn carries over nothing");
         assert!(!carried(old) && !carried(other));
         for session in [old, newest, other, account] {
@@ -3603,6 +3612,36 @@ mod tests {
         assert!(relayed(&run, "dia"), "{:?}", names(&run));
         drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Antigravity's `agy_acp_server` reads a tool's error as a format
+    /// string: each relay of the node's own in its run is marked for it
+    /// (`pill`, `pill_cua`, a hub MCP server), never the run itself, whose
+    /// `pill-tool` reads errors as they are, nor any other harness's relay.
+    #[test]
+    fn an_antigravity_runs_relays_alone_are_marked_for_its_reading_of_errors() {
+        use crate::tools::HARNESS_VAR;
+        let place = test_node::Place::new("agy-marked-relays");
+        let shared = place.shared();
+        let row = place.thread(&shared.store, "marked", None);
+        let hub_server = pill_proto::ResolvedMcpServer { id: "mcp_01ARZ3NDEKTSV4RRFFQ69G5F02".parse().unwrap(), name: "dia".into(), local: true, integration: None, safety_notes: Vec::new() };
+        shared.mcp.set_turn(&row.thread, vec![hub_server.clone()]);
+        for harness in ["antigravity", "agy", "claude-code", "codex", "opencode", "pi", "muse"] {
+            let marked = matches!(harness, "antigravity" | "agy");
+            let run = shared.before_run(harness, Some(&row.chat)).unwrap();
+            assert!(run.env.contains_key("PILL_TOOLS_KEY") && !run.env.contains_key(HARNESS_VAR), "{harness}: `pill-tool`'s own");
+            for name in [crate::tools::SERVER, "dia"] {
+                let server = run.tool_servers.iter().find(|server| server.name == name).unwrap_or_else(|| panic!("{harness}: {name}"));
+                assert_eq!(server.env.get(HARNESS_VAR).map(String::as_str), marked.then_some("antigravity"), "{harness}: {name}");
+            }
+        }
+        // Computer use is not offered on every machine, and a server that is
+        // no relay of the node's stays as its settings have it.
+        let own = ToolServer { name: "own".into(), command: "/usr/bin/own".into(), ..Default::default() };
+        let mut servers = vec![shared.tools.server_for(&shared.store, &row.thread).unwrap(), shared.tools.cua_server_for(&shared.store, &row.thread).unwrap(), shared.tools.mcp_server_for(&shared.store, &row.thread, &hub_server).unwrap(), own];
+        crate::tools::mark_error_percents_escaped(&mut servers, "antigravity", &Default::default());
+        let marked: Vec<bool> = servers.iter().map(|server| server.env.contains_key(HARNESS_VAR)).collect();
+        assert_eq!(marked, [true, true, true, false]);
     }
 
     /// Spec #35512 M3: a VM run's MCP servers variable leaves out the hub's

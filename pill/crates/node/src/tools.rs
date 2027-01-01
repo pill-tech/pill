@@ -104,7 +104,7 @@ use pill_proto::tool_run::{reads_from_folder, through_view};
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::engine::{CALL_AWAIT_BACKGROUND, ToolServer};
@@ -121,6 +121,17 @@ const KEY_VAR: &str = "PILL_TOOLS_KEY";
 /// Which of the node's servers a relay is for: unset for [`SERVER`],
 /// [`crate::cua::RELAY_SERVER`] for computer use ([`pill_proto::cua::CUA_SERVER`]).
 const SERVER_VAR: &str = "PILL_TOOLS_SERVER";
+/// Which harness's reading of a tool's error a relay's lines are written
+/// for: [`ESCAPES_ERROR_PERCENTS`], or unset. No secret. On a relay's own
+/// environment alone ([`mark_error_percents_escaped`]), never on the run's:
+/// `pill-tool`, run from the agent's shell, reads an error as it is.
+pub const HARNESS_VAR: &str = "PILL_TOOLS_HARNESS";
+/// The one harness that reads a tool's error through a format string
+/// ([`escaped_error_percents`]).
+const ESCAPES_ERROR_PERCENTS: &str = "antigravity";
+/// What a session holds of its lines until [`escaping_error_percents`]
+/// passes them on; a longer line goes through in pieces, whole.
+const ESCAPING_PIPE: usize = 64 * 1024;
 /// How long the hub has to answer a call when the settings do not say.
 const DEFAULT_WAIT_MS: u64 = 30_000;
 /// How long Memory's `recall_ask` is waited for: only a safety net for an
@@ -274,6 +285,20 @@ pub fn expose(env: &mut std::collections::BTreeMap<String, String>, at: &str, ke
 pub fn expose_for_run(env: &mut std::collections::BTreeMap<String, String>, thread: Option<&ThreadId>, in_vm: bool, at: &str, key: Option<&str>) {
     if thread.is_some() && !in_vm {
         expose(env, at, key);
+    }
+}
+
+/// Marks the node's own relays among `servers` ([`HARNESS_VAR`]) where a run
+/// of `harness` with `run_env` reads a tool's error through a format string
+/// ([`escaped_error_percents`]): Antigravity on `agy_acp_server`. Never on
+/// google's CLI, which runs its gateway turns and reads an error as it is
+/// (probed on 1.6.4 and 1.6.7: `%%` stays `%%`), nor any other harness.
+pub fn mark_error_percents_escaped(servers: &mut [ToolServer], harness: &str, run_env: &std::collections::BTreeMap<String, String>) {
+    if pill_proto::api::harness_id(harness) != ESCAPES_ERROR_PERCENTS || zeron_harness::acp::antigravity_runs_on_cli(run_env) {
+        return;
+    }
+    for relay in servers.iter_mut().filter(|server| server.env.contains_key(ADDRESS_VAR) && server.env.contains_key(KEY_VAR)) {
+        relay.env.insert(HARNESS_VAR.to_owned(), ESCAPES_ERROR_PERCENTS.to_owned());
     }
 }
 
@@ -1026,6 +1051,27 @@ async fn session(node: &Arc<Node>, stream: tokio::net::TcpStream) -> anyhow::Res
     // taken up again is served again on it; a new connection with the key
     // is refused above.
     let draining = draining_check(node, key.as_deref().unwrap_or_default());
+    let key = key.unwrap_or_default();
+    // Said by the relay, never read off the thread's row: its harness may
+    // have changed since this one started, and `pill-tool` shows the same key.
+    if first.as_ref().and_then(|line| line.get("harness")).and_then(Value::as_str) != Some(ESCAPES_ERROR_PERCENTS) {
+        return serve_named(node, thread, key, named, draining, read, write).await;
+    }
+    // Both on this task: the session's end drops its side of the pipe, and
+    // what it wrote by then still goes out before the connection closes.
+    let (session, lines) = tokio::io::duplex(ESCAPING_PIPE);
+    let (served, sent) = tokio::join!(serve_named(node, thread, key, named, draining, read, session), escaping_error_percents(lines, write));
+    served?;
+    Ok(sent?)
+}
+
+/// The server a relay is for (`named`, its [`SERVER_VAR`]), for `thread`,
+/// until `read` ends.
+async fn serve_named<R, W>(node: &Arc<Node>, thread: ThreadId, key: String, named: Option<&str>, draining: Option<DrainingCheck>, read: R, write: W) -> anyhow::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     if named == Some(crate::cua::RELAY_SERVER) {
         return node.shared.cua.clone().session_checked(thread, draining, read, write).await;
     }
@@ -1034,7 +1080,59 @@ async fn session(node: &Arc<Node>, stream: tokio::net::TcpStream) -> anyhow::Res
     if let Some(server) = named.and_then(pill_proto::mcp_relay_server_of) {
         return node.shared.mcp.clone().session_checked(thread, server, draining, read, write).await;
     }
-    serve(node, thread, key.unwrap_or_default(), read, write).await
+    serve(node, thread, key, read, write).await
+}
+
+/// Passes a session's lines on, each as [`escaped_error_percents`] has it,
+/// until the session drops its end.
+async fn escaping_error_percents<R, W>(from: R, mut to: W) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut from = BufReader::new(from);
+    loop {
+        // A new one each time: an answer may be megabytes.
+        let mut line = Vec::new();
+        if from.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(());
+        }
+        let escaped = std::str::from_utf8(&line).ok().and_then(escaped_error_percents);
+        to.write_all(escaped.as_deref().unwrap_or(&line)).await?;
+        to.flush().await?;
+    }
+}
+
+/// `line` with each `%` doubled in the text of every failed tool call it
+/// answers (`isError: true`), or `None` where it goes out as it is.
+///
+/// Antigravity's `agy_acp_server` (1.5.2, its `localharness_external`) gives
+/// that text to Go's `fmt` as the format: `70% Core` reaches the model as
+/// `70%!C(MISSING)ore`, and `%%` as `%`. An error may carry a whole page (a
+/// `wiki_conflict`'s), which the model then writes back.
+fn escaped_error_percents(line: &str) -> Option<Vec<u8>> {
+    if !line.contains('%') || !line.contains("isError") {
+        return None;
+    }
+    let mut message = serde_json::from_str::<Value>(line).ok()?;
+    let answers = match &mut message {
+        Value::Array(batch) => batch.as_mut_slice(),
+        one => std::slice::from_mut(one),
+    };
+    let mut escaped = false;
+    for answer in answers {
+        let Some(result) = answer.get_mut("result").filter(|result| result.get("isError") == Some(&Value::Bool(true))) else { continue };
+        let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        for block in content.iter_mut().filter(|block| block.get("type").and_then(Value::as_str) == Some("text")) {
+            if let Some(Value::String(text)) = block.get_mut("text")
+                && text.contains('%')
+            {
+                *text = text.replace('%', "%%");
+                escaped = true;
+            }
+        }
+    }
+    escaped.then(|| pill_proto::json_line::line(&message).ok()).flatten()
 }
 
 /// The hub's tools for `thread`'s harness, a JSON-RPC message a line each
@@ -2275,6 +2373,19 @@ pub fn answered(node: &Arc<Node>, result: ToolResult) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A relay's first line: the thread's key, the server it is for
+/// ([`SERVER_VAR`]) and the harness it is marked for ([`HARNESS_VAR`]), each
+/// where its variable says one.
+fn relay_opening(key: &str, server: Option<String>, harness: Option<String>) -> Value {
+    let mut first = json!({ "key": key });
+    for (name, said) in [("server", server), ("harness", harness)] {
+        if let Some(said) = said.filter(|said| !said.is_empty()) {
+            first[name] = said.into();
+        }
+    }
+    first
+}
+
 /// The `tools` subcommand: what a harness starts as the node's tool
 /// server. It carries lines between the harness and the running node and
 /// knows nothing of what is in them.
@@ -2285,10 +2396,7 @@ pub fn relay() -> anyhow::Result<()> {
     let mut to_node = std::net::TcpStream::connect(&at).map_err(|err| anyhow::anyhow!("the node at {at}: {err}"))?;
     let _ = to_node.set_nodelay(true);
     let mut from_node = to_node.try_clone()?;
-    let first = match std::env::var(SERVER_VAR).ok().filter(|server| !server.is_empty()) {
-        Some(server) => json!({ "key": key, "server": server }),
-        None => json!({ "key": key }),
-    };
+    let first = relay_opening(&key, std::env::var(SERVER_VAR).ok(), std::env::var(HARNESS_VAR).ok());
     to_node.write_all(format!("{first}\n").as_bytes())?;
 
     // The node's side ending ends the relay, and so does the harness's.
@@ -2326,6 +2434,160 @@ pub fn relay() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What Go's `fmt` makes of a format with no arguments, as Antigravity
+    /// reads an error: `%%` is `%`, and any other verb says it is missing.
+    fn read_as_go_format(text: &str) -> String {
+        let (mut read, mut chars) = (String::new(), text.chars());
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                read.push(c);
+                continue;
+            }
+            match chars.find(|c| !matches!(c, ' ' | '+' | '-' | '#' | '.' | '0'..='9')) {
+                Some('%') => read.push('%'),
+                Some(verb) => read.push_str(&format!("%!{verb}(MISSING)")),
+                None => read.push_str("%!(NOVERB)"),
+            }
+        }
+        read
+    }
+
+    fn failed(content: Value) -> Value {
+        answer(json!(7), json!({ "content": content, "isError": true }))
+    }
+
+    /// A failed call's text reaches Antigravity's model as the tool wrote
+    /// it: every `%` of every text block is doubled, one already doubled too,
+    /// and nothing else of the message changes.
+    #[test]
+    fn a_failed_calls_percents_are_read_back_as_they_were_written() {
+        let conflict = json!({ "rejected": "wiki_conflict", "slug": "pricing", "version": 23, "body": "# Split\n70% Core, 20% Upside\n>=15% relative, 5.0%\nq=a%20b LIKE '%x' 100%% \u{2028}end%" }).to_string();
+        assert!(read_as_go_format(&conflict).contains("70%!C(MISSING)ore"), "what this is for");
+        for text in ["70% Core", "5.0%", "%", "100%%", "%d %s %20", conflict.as_str()] {
+            let line = failed(json!([{ "type": "text", "text": text }, { "type": "text", "text": "no percent" }, { "type": "text", "text": text }])).to_string();
+            let escaped = escaped_error_percents(&line).unwrap_or_else(|| panic!("{text:?} goes out as it is"));
+            assert_eq!(escaped.iter().filter(|byte| **byte == b'\n').count(), 1, "one line");
+            assert!(escaped.ends_with(b"\n") && !String::from_utf8_lossy(&escaped).contains('\u{2028}'), "a line as `json_line` writes it");
+            let mut read: Value = serde_json::from_slice(&escaped).unwrap();
+            for at in [0, 2] {
+                assert_eq!(read["result"]["content"][at]["text"], text.replace('%', "%%"));
+                let said = read_as_go_format(read["result"]["content"][at]["text"].as_str().unwrap());
+                read["result"]["content"][at]["text"] = said.into();
+            }
+            assert_eq!(read, serde_json::from_str::<Value>(&line).unwrap(), "read back whole");
+        }
+    }
+
+    /// In a batch, the failed calls' alone.
+    #[test]
+    fn a_batchs_failed_calls_alone_are_escaped() {
+        let fine = answer(json!(1), json!({ "content": [{ "type": "text", "text": "5% fine" }], "isError": false }));
+        let batch = json!([fine, failed(json!([{ "type": "text", "text": "5% off" }])), failure(json!(3), -32601, "5% none")]);
+        let read: Value = serde_json::from_slice(&escaped_error_percents(&batch.to_string()).unwrap()).unwrap();
+        assert_eq!(read, json!([fine, failed(json!([{ "type": "text", "text": "5%% off" }])), failure(json!(3), -32601, "5% none")]));
+    }
+
+    #[test]
+    fn a_line_with_no_failed_calls_percent_goes_out_as_it_is() {
+        let text = |text: &str| json!([{ "type": "text", "text": text }]);
+        for line in [
+            answer(json!(1), json!({ "content": text("70% Core, and \"isError\": true in a page"), "isError": false })).to_string(),
+            answer(json!(1), json!({ "content": text("70% Core") })).to_string(),
+            answer(json!(1), json!({ "tools": [{ "name": "a", "description": "isError 5%" }] })).to_string(),
+            failed(text("no percent")).to_string(),
+            failed(json!([{ "type": "image", "data": "%", "text": "%", "mimeType": "image/png" }])).to_string(),
+            failed(json!("70% Core")).to_string(),
+            failure(json!(1), -32600, "isError 5%").to_string(),
+            "not JSON: isError 5%".to_owned(),
+        ] {
+            assert_eq!(escaped_error_percents(&line), None, "{line}");
+        }
+    }
+
+    /// A line longer than the pipe goes through whole, a success's `%` as
+    /// they are, and what a session wrote before it ended still goes out.
+    #[tokio::test]
+    async fn an_escaped_sessions_lines_go_out_whole_to_its_last() {
+        let page = "70% Core ".repeat(3 * ESCAPING_PIPE / 9);
+        let fine = answer(json!(1), json!({ "content": [{ "type": "text", "text": page }], "isError": false }));
+        let off = failed(json!([{ "type": "text", "text": page }]));
+        let (mut session, lines) = tokio::io::duplex(ESCAPING_PIPE);
+        let mut sent = Vec::new();
+        let writes = async {
+            for message in [&fine, &off] {
+                session.write_all(&pill_proto::json_line::line(message).unwrap()).await.unwrap();
+            }
+            session.write_all(b"cut off \xff 5%").await.unwrap();
+            drop(session);
+        };
+        let ((), passed) = tokio::join!(writes, escaping_error_percents(lines, &mut sent));
+        passed.unwrap();
+        let sent: Vec<&[u8]> = sent.splitn(3, |byte| *byte == b'\n').collect();
+        assert_eq!(serde_json::from_slice::<Value>(sent[0]).unwrap(), fine);
+        assert_eq!(serde_json::from_slice::<Value>(sent[1]).unwrap()["result"]["content"][0]["text"], page.replace('%', "%%"));
+        assert_eq!(sent[2], b"cut off \xff 5%", "the end, with no newline, as it came");
+    }
+
+    /// Over the node's own port, as a relay connects: a failed call of each
+    /// of its servers (`pill`, `pill_cua`, a hub MCP server) is escaped for
+    /// a relay marked for Antigravity alone. One marked for none (every other
+    /// harness's, and `pill-tool`, with the same key of the same Antigravity
+    /// thread) or for another harness reads it as it is.
+    #[tokio::test]
+    async fn a_relay_marked_for_antigravity_alone_is_sent_escaped_errors() {
+        let place = crate::node::test_node::Place::new("escaped-errors");
+        let node = place.node().await;
+        let tools = &node.shared.tools;
+        let mcp = pill_proto::mcp_relay_server(&"mcp_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap());
+        run(&node);
+        for server in [None, Some(crate::cua::RELAY_SERVER), Some(mcp.as_str())] {
+            for (harness, escaped) in [(Some("antigravity"), true), (None, false), (Some(""), false), (Some("claude-code"), false), (Some("codex"), false)] {
+                let case = format!("{server:?} for {harness:?}");
+                let row = place.thread(node.store(), "antigravity-thread", None);
+                let key = node.store().tools_key(&row.thread).unwrap();
+                let (read, mut write) = tokio::net::TcpStream::connect(tools.address()).await.unwrap().into_split();
+                let mut lines = BufReader::new(read).lines();
+                let opening = relay_opening(&key, server.map(str::to_owned), harness.map(str::to_owned));
+                write.write_all(format!("{opening}\n").as_bytes()).await.unwrap();
+                let mut ask = async |message: Value| -> Value {
+                    write.write_all(&pill_proto::json_line::line(&message).unwrap()).await.unwrap();
+                    loop {
+                        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line()).await.expect(&case).unwrap().expect(&case);
+                        let said: Value = serde_json::from_str(&line).unwrap();
+                        if said["id"] == message["id"] {
+                            return said;
+                        }
+                    }
+                };
+                // Answered (by each in its own way) once the session is open.
+                ask(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
+                let call = |id: u64| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "probe-70%Core-5.0%", "arguments": {} } });
+                if server.is_none() {
+                    let said = ask(call(2)).await;
+                    assert_eq!(said["result"]["isError"], true, "{case}: {said}");
+                    let name = if escaped { "probe-70%%Core-5.0%%" } else { "probe-70%Core-5.0%" };
+                    assert_eq!(said["result"]["content"][0]["text"], format!("this thread has no tool named {name}"), "{case}");
+                }
+                // Every server refuses a draining slot's calls alike.
+                tools.mark_draining(&key, "50% Pi");
+                let said = ask(call(3)).await;
+                assert_eq!(said["result"]["isError"], true, "{case}: {said}");
+                assert_eq!(said["result"]["content"][0]["text"], draining_refusal(if escaped { "50%% Pi" } else { "50% Pi" }), "{case}");
+            }
+        }
+    }
+
+    /// A relay's first line says what its variables do, and no more: one
+    /// with none is told from `pill-tool`'s by nothing.
+    #[test]
+    fn a_relay_opens_with_what_its_variables_say() {
+        let said = |text: &str| Some(text.to_owned());
+        assert_eq!(relay_opening("tk", None, None), json!({ "key": "tk" }));
+        assert_eq!(relay_opening("tk", said(""), said("")), json!({ "key": "tk" }));
+        assert_eq!(relay_opening("tk", said("cua"), None), json!({ "key": "tk", "server": "cua" }));
+        assert_eq!(relay_opening("tk", said("mcp:1"), said("antigravity")), json!({ "key": "tk", "server": "mcp:1", "harness": "antigravity" }));
+    }
 
     /// NH-3, Review 2 P2-7: a draining slot's tool call is answered refused
     /// as a tool's own failure (never a JSON-RPC error a client gives up
