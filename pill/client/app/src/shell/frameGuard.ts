@@ -193,10 +193,10 @@ export function watchLoads(o: { ask: () => boolean; end: (detail: string) => voi
 }
 
 /**
- * How long after the app's window says it may go (`beforeunload`), or is back (`pageshow`), a frame's `leave` may still be
+ * How long after the app's window says it may go (`beforeunload`), or is back (`watchUnload`), a frame's `leave` may still be
  * the app's own doing. The frame hears the same event after the app does, in a process of its own in some browsers, and
  * says so over a port: it is heard after a `setTimeout(0)` of the app's in Chromium, WebKit and Firefox alike, and one
- * said as the app was put away is heard only once it is back, after `pageshow`.
+ * said as the app was put away is heard only once it is back, after the event that says so.
  */
 export const UNLOAD_SETTLE_MS = 1000;
 
@@ -222,8 +222,13 @@ export const VOUCH_EVERY_MS = 5000;
  */
 export const SILENT_WAIT_S = LOADED_MS / TICK_MS;
 
+export interface OneWait {
+  after(ms: number, fn: () => void): void;
+  clear(): void;
+}
+
 /** One wait at a time. Safe on a clock that runs what it is given at once: what ran is never kept as still to run. */
-function oneWait(clock: GuardClock): { after(ms: number, fn: () => void): void; clear(): void } {
+export function oneWait(clock: GuardClock): OneWait {
   let timer: unknown = null;
   let turn = 0;
   const clear = () => {
@@ -266,7 +271,8 @@ export interface UnloadWatch {
  * `beforeunload` and `pagehide` too) from a page's own navigation. Only the app's window (`ear`) is believed, never the
  * frame. The app's `beforeunload` excuses one `leave` and its `pagehide` one, as a frame says one for each. An excuse not
  * used is taken back `UNLOAD_SETTLE_MS` after an unload that never came (cancelled, a download) and after the app is back
- * from the back/forward cache. The port stays open throughout: what the page still says is heard.
+ * (`pageshow`, or seen again or focused with none: iOS Safari and a home-screen app may say a return with one of these
+ * alone, platform/foreground.ts). The port stays open throughout: what the page still says is heard.
  *
  * An excuse can go to the wrong `leave`: at a "Leave site?" dialog the person cancels, a frame may never hear of it, and a
  * page that navigates then spends the app's. One that goes on says a second `leave` as it goes, and is ended by it; one
@@ -368,11 +374,18 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     settling.clear();
     syncPause();
   };
-  const onPageShow = (e: Event) => {
-    if (!ours(e)) return;
+  const back = () => {
     away = false;
     if (asked || hidden) settle();
     syncPause();
+  };
+  const onPageShow = (e: Event) => {
+    if (ours(e)) back();
+  };
+  // A return with no `pageshow`, never while the page says it is hidden. Once: a focus said again keeps no excuse longer.
+  const onSeen = () => (away && doc?.visibilityState !== "hidden" ? back() : syncPause());
+  const onFocus = (e: Event) => {
+    if (ours(e)) onSeen();
   };
   // Not every `doc` a test stands in hears events.
   const seen = typeof doc?.addEventListener === "function" ? doc : undefined;
@@ -384,12 +397,14 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     ear.removeEventListener("beforeunload", onBeforeUnload, true);
     ear.removeEventListener("pagehide", onPageHide, true);
     ear.removeEventListener("pageshow", onPageShow, true);
-    seen?.removeEventListener("visibilitychange", syncPause);
+    ear.removeEventListener("focus", onFocus, true);
+    seen?.removeEventListener("visibilitychange", onSeen);
   };
   ear.addEventListener("beforeunload", onBeforeUnload, true);
   ear.addEventListener("pagehide", onPageHide, true);
   ear.addEventListener("pageshow", onPageShow, true);
-  seen?.addEventListener("visibilitychange", syncPause);
+  ear.addEventListener("focus", onFocus, true);
+  seen?.addEventListener("visibilitychange", onSeen);
   return {
     excuses() {
       if (done || (!asked && !hidden)) return false;

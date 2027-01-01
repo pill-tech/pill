@@ -3,7 +3,7 @@
 // heard (a window closed at once): it looks like a page that navigated. The frame is ended either way, at once
 // (sidebar-pages/sandbox.ts). Only the report waits, `UNLOAD_SETTLE_MS`, and goes only if the app is still here by then.
 
-import { UNLOAD_SETTLE_MS, type GuardClock } from "../shell/frameGuard";
+import { UNLOAD_SETTLE_MS, oneWait, type GuardClock, type OneWait } from "../shell/frameGuard";
 
 const realClock: GuardClock = {
   set: (fn, ms) => setTimeout(fn, ms),
@@ -11,7 +11,7 @@ const realClock: GuardClock = {
 };
 
 export interface LeaveReport {
-  /** Sends in `UNLOAD_SETTLE_MS`, unless the app's window is going, or goes before then. */
+  /** Sends in `UNLOAD_SETTLE_MS`, unless the app's window is put away, or says it goes before then. */
   schedule(send: () => void): void;
   /** Hears no more; what waits is never sent. */
   stop(): void;
@@ -20,76 +20,101 @@ export interface LeaveReport {
 /**
  * Only the app's own window (`ear`) says it goes, never the frame. A tab only hidden is not one going: a View that
  * navigates in the background is told on all the same.
+ *
+ * A `leave` heard after the app's `beforeunload` is held, not dropped: the app's own was excused before it came here
+ * (`watchUnload`), so if the app stays (a "Leave site?" dialog cancelled) this one is the page's. One heard from the app's
+ * `pagehide` until a settle after its return is dropped: a frame may say two for that one, and both be heard only then.
  */
 export function makeLeaveReport(o: { ear: Pick<Window, "addEventListener" | "removeEventListener">; clock?: GuardClock }): LeaveReport {
   const { ear } = o;
   // A window's own; an `ear` that is no window may have none.
   const doc = (ear as { document?: Document }).document;
   const clock = o.clock ?? realClock;
-  const held = new Set<unknown>();
-  let settling: unknown = null;
-  let unloading = false;
+  const held = new Set<OneWait>();
+  const settling = oneWait(clock);
+  // What was heard since the app's `beforeunload`, until the app's next turn; null outside that.
+  let asking: (() => void)[] | null = null;
+  // Put away (`pagehide`), and not back yet; the same, until it has settled once back.
+  let away = false;
+  let quiet = false;
   let stopped = false;
 
-  const drop = () => {
-    for (const t of held) clock.clear(t);
-    held.clear();
+  const hold = (send: () => void) => {
+    const wait = oneWait(clock);
+    held.add(wait);
+    wait.after(UNLOAD_SETTLE_MS, () => {
+      held.delete(wait);
+      send();
+    });
   };
-  const unsettle = () => {
-    if (settling !== null) clock.clear(settling);
-    settling = null;
+  const drop = () => {
+    for (const wait of held) wait.clear();
+    held.clear();
+    asking = null;
   };
   // Counted from the app's next turn, as `watchUnload` does: a "Leave site?" dialog holds the app's timers, and what came
   // due while it was open would run at once as it closes.
-  const settle = () => {
-    unsettle();
-    settling = clock.set(() => {
-      settling = clock.set(() => {
-        settling = null;
-        unloading = false;
-      }, UNLOAD_SETTLE_MS);
-    }, 0);
-  };
+  const settle = () =>
+    settling.after(0, () => {
+      settling.after(UNLOAD_SETTLE_MS, () => (quiet = false));
+      const sends = asking;
+      asking = null;
+      sends?.forEach(hold);
+    });
 
   // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
   const ours = (e: Event) => !e.target || e.target === ear || e.target === doc;
   const onBeforeUnload = (e: Event) => {
     if (!ours(e)) return;
-    unloading = true;
     drop();
     // It may yet stay (cancelled, a download).
+    asking = [];
     settle();
   };
   const onPageHide = (e: Event) => {
     if (!ours(e)) return;
-    unloading = true;
+    away = quiet = true;
     drop();
-    // Gone until `pageshow`, if it is ever back (the back/forward cache).
-    unsettle();
+    // Gone until it is back, if it ever is (the back/forward cache).
+    settling.clear();
+  };
+  const back = () => {
+    away = false;
+    if (quiet) settle();
   };
   const onPageShow = (e: Event) => {
-    if (ours(e) && unloading) settle();
+    if (ours(e)) back();
   };
+  // A return with no `pageshow`, as `watchUnload` hears it: never while the page says it is hidden, and once.
+  const onSeen = () => {
+    if (away && doc?.visibilityState !== "hidden") back();
+  };
+  const onFocus = (e: Event) => {
+    if (ours(e)) onSeen();
+  };
+  // Not every `doc` a test stands in hears events.
+  const seen = typeof doc?.addEventListener === "function" ? doc : undefined;
   ear.addEventListener("beforeunload", onBeforeUnload, true);
   ear.addEventListener("pagehide", onPageHide, true);
   ear.addEventListener("pageshow", onPageShow, true);
+  ear.addEventListener("focus", onFocus, true);
+  seen?.addEventListener("visibilitychange", onSeen);
 
   return {
     schedule(send) {
-      if (stopped || unloading) return;
-      const t = clock.set(() => {
-        held.delete(t);
-        send();
-      }, UNLOAD_SETTLE_MS);
-      held.add(t);
+      if (stopped || quiet) return;
+      if (asking) asking.push(send);
+      else hold(send);
     },
     stop() {
       stopped = true;
       drop();
-      unsettle();
+      settling.clear();
       ear.removeEventListener("beforeunload", onBeforeUnload, true);
       ear.removeEventListener("pagehide", onPageHide, true);
       ear.removeEventListener("pageshow", onPageShow, true);
+      ear.removeEventListener("focus", onFocus, true);
+      seen?.removeEventListener("visibilitychange", onSeen);
     },
   };
 }

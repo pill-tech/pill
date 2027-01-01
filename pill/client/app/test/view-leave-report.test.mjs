@@ -8,13 +8,12 @@ import { loadMany } from "./ts.mjs";
 import { FakeEvent, Target, fakeClock } from "./sidebar-pages-dom.mjs";
 
 const [{ makeLeaveReport }, { UNLOAD_SETTLE_MS }] = await loadMany(["views/leaveReport", "shell/frameGuard"]);
-const HEARD = ["beforeunload", "pagehide", "pageshow"];
+const HEARD = ["beforeunload", "pagehide", "pageshow", "focus"];
 
-function setup() {
+function setup(clock = fakeClock()) {
   const ear = new Target();
   ear.document = new Target();
   ear.document.visibilityState = "visible";
-  const clock = fakeClock();
   const sent = [];
   const report = makeLeaveReport({ ear, clock });
   return {
@@ -27,6 +26,11 @@ function setup() {
       const e = new FakeEvent(type);
       e.target = target;
       ear.dispatchEvent(e);
+    },
+    /** The app's document is `v` from now on, and says so. */
+    show: (v) => {
+      ear.document.visibilityState = v;
+      ear.document.dispatchEvent(new FakeEvent("visibilitychange"));
     },
     schedule: (name = "a") => report.schedule(() => sent.push(name)),
   };
@@ -54,17 +58,6 @@ for (const type of ["beforeunload", "pagehide"]) {
     assert.deepEqual(s.sent, []);
   });
 
-  test(`${type} heard before the leave: dropped at once, a second leave too`, () => {
-    const s = setup();
-    s.fire(type);
-    const was = s.clock.pending;
-    s.schedule("first");
-    s.schedule("second");
-    assert.equal(s.clock.pending, was, "nothing waits");
-    s.clock.advance(10 * UNLOAD_SETTLE_MS);
-    assert.deepEqual(s.sent, []);
-  });
-
   test(`${type} dispatched at an element in the page is not the app's window going`, () => {
     const s = setup();
     s.fire(type, new Target());
@@ -83,33 +76,61 @@ for (const type of ["beforeunload", "pagehide"]) {
   });
 }
 
-test("a cancelled beforeunload: a leave is told again once it has settled, counted from the app's next turn", () => {
+test("pagehide heard before the leave: dropped at once, a second leave too", () => {
+  const s = setup();
+  s.fire("pagehide");
+  s.schedule("first");
+  s.schedule("second");
+  assert.equal(s.clock.pending, 0, "nothing waits");
+  s.clock.advance(10 * UNLOAD_SETTLE_MS);
+  assert.deepEqual(s.sent, []);
+});
+
+test("beforeunload, leaves, then pagehide, at once or later: the app went, and none is told", () => {
+  for (const wait of [[], [0], [0, UNLOAD_SETTLE_MS - 1]]) {
+    const s = setup();
+    s.fire("beforeunload");
+    s.schedule("first");
+    s.schedule("second");
+    for (const ms of wait) s.clock.advance(ms);
+    s.fire("pagehide");
+    assert.equal(s.clock.pending, 0);
+    s.clock.advance(10 * UNLOAD_SETTLE_MS);
+    assert.deepEqual(s.sent, [], `pagehide after ${wait}`);
+  }
+});
+
+test("a cancelled beforeunload: a leave right after it is told, once, counted from the app's next turn", () => {
   const s = setup();
   s.fire("beforeunload");
+  s.schedule("in its turn");
   // A "Leave site?" dialog holds the timers: however long it was open, the wait starts as it closes.
   s.clock.advance(60_000);
   s.schedule("as it closes");
   s.clock.advance(UNLOAD_SETTLE_MS - 1);
-  s.schedule("too soon");
+  assert.deepEqual(s.sent, [], "not while the app may still go");
   s.clock.advance(1);
-  s.schedule("settled");
+  assert.deepEqual(s.sent, ["in its turn", "as it closes"]);
+  s.schedule("later");
   s.clock.advance(UNLOAD_SETTLE_MS);
-  assert.deepEqual(s.sent, ["settled"]);
+  s.clock.advance(10 * UNLOAD_SETTLE_MS);
+  assert.deepEqual(s.sent, ["in its turn", "as it closes", "later"]);
+  assert.equal(s.clock.pending, 0);
 });
 
-test("a second beforeunload starts the settling anew", () => {
+test("a second beforeunload drops what the first held, and holds anew", () => {
   const s = setup();
   s.fire("beforeunload");
+  s.schedule("before it");
   s.clock.advance(0);
   s.clock.advance(UNLOAD_SETTLE_MS - 1);
   s.fire("beforeunload");
+  s.schedule("after it");
   s.clock.advance(0);
   s.clock.advance(UNLOAD_SETTLE_MS - 1);
-  s.schedule("too soon");
+  assert.deepEqual(s.sent, []);
   s.clock.advance(1);
-  s.schedule("settled");
-  s.clock.advance(UNLOAD_SETTLE_MS);
-  assert.deepEqual(s.sent, ["settled"]);
+  assert.deepEqual(s.sent, ["after it"]);
 });
 
 test("put away (pagehide): quiet however long, then told again once settled after pageshow", () => {
@@ -130,6 +151,77 @@ test("put away (pagehide): quiet however long, then told again once settled afte
   assert.deepEqual(s.sent, ["settled"]);
 });
 
+// iOS Safari and a home-screen app may say a return with one of these alone.
+const RETURNS = {
+  pageshow: (s) => s.fire("pageshow"),
+  "visibilitychange alone": (s) => s.show("visible"),
+  "focus alone": (s) => {
+    s.ear.document.visibilityState = "visible";
+    s.fire("focus", s.ear);
+  },
+};
+for (const [how, back] of Object.entries(RETURNS)) {
+  test(`put away, then back by ${how}: quiet until it has settled, then told again`, () => {
+    const s = setup();
+    s.show("hidden");
+    s.fire("pagehide");
+    s.clock.advance(60_000);
+    back(s);
+    s.schedule("said as it was put away");
+    s.clock.advance(0);
+    s.clock.advance(UNLOAD_SETTLE_MS - 1);
+    s.schedule("just back");
+    // Said again by another event: the settling is not begun anew.
+    s.fire("focus", s.ear);
+    s.show("visible");
+    s.clock.advance(1);
+    assert.equal(s.clock.pending, 0, "settled, and nothing held");
+    s.schedule("settled");
+    s.clock.advance(UNLOAD_SETTLE_MS);
+    assert.deepEqual(s.sent, ["settled"]);
+  });
+}
+
+test("put away: no return while the page says it is hidden, as it hides, or by an element's focus", () => {
+  const s = setup();
+  s.fire("pagehide");
+  s.show("hidden");
+  s.fire("focus", s.ear);
+  assert.equal(s.clock.pending, 0);
+  s.ear.document.visibilityState = "visible";
+  s.fire("focus", new Target());
+  assert.equal(s.clock.pending, 0);
+  s.schedule("away");
+  s.clock.advance(10 * UNLOAD_SETTLE_MS);
+  assert.deepEqual(s.sent, []);
+});
+
+test("focus and being seen again, with the app never put away, hold nothing back and settle nothing early", () => {
+  const s = setup();
+  s.schedule("a");
+  s.show("hidden");
+  s.show("visible");
+  s.fire("focus", s.ear);
+  assert.equal(s.clock.pending, 1, "only the report waits");
+  s.clock.advance(UNLOAD_SETTLE_MS);
+  assert.deepEqual(s.sent, ["a"]);
+});
+
+test("a clock that runs at once what it is given: each told once, nothing kept as still to run, and it settles", () => {
+  const cleared = [];
+  const s = setup({ set: (fn) => (fn(), "ran"), clear: (t) => cleared.push(t) });
+  s.schedule("a");
+  s.fire("beforeunload");
+  s.schedule("after a beforeunload");
+  s.fire("pagehide");
+  s.schedule("away");
+  s.fire("pageshow");
+  s.schedule("back");
+  s.report.stop();
+  assert.deepEqual(s.sent, ["a", "after a beforeunload", "back"]);
+  assert.deepEqual(cleared, []);
+});
+
 test("the page's first pageshow holds nothing back", () => {
   const s = setup();
   s.schedule();
@@ -140,13 +232,8 @@ test("the page's first pageshow holds nothing back", () => {
 
 test("a tab only hidden is still told on", () => {
   const s = setup();
-  const hide = () => {
-    s.ear.document.visibilityState = "hidden";
-    s.ear.document.dispatchEvent(new FakeEvent("visibilitychange"));
-    s.fire("visibilitychange");
-  };
   s.schedule("then hidden");
-  hide();
+  s.show("hidden");
   s.schedule("while hidden");
   s.clock.advance(UNLOAD_SETTLE_MS);
   assert.deepEqual(s.sent, ["then hidden", "while hidden"]);
@@ -155,11 +242,13 @@ test("a tab only hidden is still told on", () => {
 test("stop: what waits is never sent, nothing is listened for or timed, and nothing is taken after", () => {
   const s = setup();
   for (const type of HEARD) assert.equal(s.ear.count(type), 1, type);
+  assert.equal(s.ear.document.count("visibilitychange"), 1);
   s.schedule("one");
   s.schedule("two");
   s.report.stop();
   assert.equal(s.clock.pending, 0);
   for (const type of HEARD) assert.equal(s.ear.count(type), 0, type);
+  assert.equal(s.ear.document.count("visibilitychange"), 0);
   s.schedule("after");
   assert.equal(s.clock.pending, 0);
   s.clock.advance(10 * UNLOAD_SETTLE_MS);
@@ -167,8 +256,11 @@ test("stop: what waits is never sent, nothing is listened for or timed, and noth
 
   const settling = setup();
   settling.fire("beforeunload");
+  settling.schedule();
   settling.report.stop();
   assert.equal(settling.clock.pending, 0, "the settling ends too");
+  settling.clock.advance(10 * UNLOAD_SETTLE_MS);
+  assert.deepEqual(settling.sent, []);
 });
 
 test("several held at once: each told in its turn, or all dropped together", () => {

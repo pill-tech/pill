@@ -533,7 +533,7 @@ test("5. html-view: the app's own reload, a navigation of its that never comes a
       link.stop();
       return { on, off: live };
     });
-    assert.deepEqual(left, { on: { beforeunload: 1, pagehide: 1, pageshow: 1, message: 1 }, off: { beforeunload: 0, pagehide: 0, pageshow: 0, message: 0 } });
+    assert.deepEqual(left, { on: { beforeunload: 1, pagehide: 1, pageshow: 1, focus: 1, message: 1 }, off: { beforeunload: 0, pagehide: 0, pageshow: 0, focus: 0, message: 0 } });
   } finally {
     await own.close();
   }

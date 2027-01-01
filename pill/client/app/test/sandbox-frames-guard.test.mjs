@@ -480,6 +480,48 @@ const seconds = (clock, n) => {
   for (let i = 0; i < n; i++) clock.advance(1000);
 };
 
+test("watchUnload, put away and back with no pageshow: its excuse ends a second after the return, never while hidden", () => {
+  const mk = () => {
+    const clock = fakeClock();
+    const ear = new Target();
+    const doc = (ear.document = Object.assign(new Target(), { visibilityState: "visible" }));
+    const w = G.watchUnload({ ear, clock, end: () => {}, ask: () => false });
+    const say = (type, target = ear) => ear.dispatchEvent(Object.assign(new FakeEvent(type), { target }));
+    const show = (v) => ((doc.visibilityState = v), doc.dispatchEvent(new FakeEvent("visibilitychange")));
+    return { clock, ear, doc, w, say, show };
+  };
+  const returns = { visible: (s) => s.show("visible"), focus: (s) => ((s.doc.visibilityState = "visible"), s.say("focus")) };
+  for (const [how, back] of Object.entries(returns)) {
+    for (const heard of [true, false]) {
+      const s = mk();
+      s.say("pagehide");
+      s.show("hidden");
+      s.say("focus");
+      s.say("focus", new Target());
+      assert.equal(s.clock.pending, 0, "hiding, or a focus while hidden, is no return");
+      s.clock.advance(60_000);
+      back(s);
+      s.clock.advance(0);
+      s.clock.advance(G.UNLOAD_SETTLE_MS - 1);
+      // Said again: no second more.
+      s.say("focus");
+      s.show("visible");
+      if (heard) assert.equal(s.w.excuses(), true, `${how}: the one said as it was put away, heard only now`);
+      else {
+        s.clock.advance(1);
+        assert.equal(s.w.excuses(), false, `${how}: settled, a navigation is its own`);
+      }
+      s.w.stop();
+      assert.deepEqual([s.ear.count("focus"), s.doc.count("visibilitychange"), s.clock.pending], [0, 0, 0]);
+    }
+  }
+  // An element's focus is not the window's.
+  const el = mk();
+  el.say("pagehide");
+  el.say("focus", new Target());
+  assert.equal(el.clock.pending, 0);
+});
+
 test("watchUnload, watched: asked every 5 s with no leave excused; ended only after 20 s of silence while the app is seen", () => {
   assert.equal(G.SILENT_WAIT_S * 1000, G.LOADED_MS, "a page that runs may be busy as long as one that starts");
   const mk = ({ shown = "visible" } = {}) => {
@@ -537,7 +579,14 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
 
   // The tab hidden, or the app put away: nothing asked or waited for, however long; seen again, asked at once, its wait going
   // on from where it was with 5 s of it left at least.
-  for (const [away, back] of [[(s) => s.show("hidden"), (s) => s.show("visible")], [(s) => s.say("pagehide"), (s) => s.say("pageshow")]]) {
+  const putAway = (s) => (s.show("hidden"), s.say("pagehide"));
+  for (const [away, back] of [
+    [(s) => s.show("hidden"), (s) => s.show("visible")],
+    [(s) => s.say("pagehide"), (s) => s.say("pageshow")],
+    // A return said with no `pageshow` (iOS Safari, a home-screen app).
+    [putAway, (s) => s.show("visible")],
+    [putAway, (s) => ((s.doc.visibilityState = "visible"), s.say("focus"))],
+  ]) {
     const h = mk();
     h.answers = false;
     h.w.watch();
