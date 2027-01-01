@@ -4159,7 +4159,10 @@ impl VmManager {
     /// Stops every VM and removes its folder, and empties the overlay pool.
     pub async fn stop_all(&self) {
         let ids: Vec<String> = self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
-        // All at once: each may wait for its guest to write its disks out.
+        // All at once: each may wait for its guest to write its disks out. Each is in a task
+        // of its own already ([`VmManager::stop`]), so one that holds its thread
+        // ([`driver::aside`]) holds up no other. Not in a set of tasks, as in
+        // [`VmManager::sleep_all`]: dropped with this, that would leave them half stopped.
         futures::future::join_all(ids.iter().map(|id| async move {
             if let Err(err) = self.stop(id).await {
                 tracing::warn!(vm = id, error = %err, "a VM's folder could not be removed");
@@ -4177,8 +4180,11 @@ impl VmManager {
         // and one after another a node with several VMs held its stop for
         // each of them in turn. Each in a task of its own: what one does on its
         // thread ([`driver::aside`]) would hold up the others, and the bound on
-        // this. Given up at that bound, each ends where it next waits, and what
-        // it has of its VM goes with it.
+        // this. Given up at that bound, they are only told to end, and none is
+        // waited for here: each ends where it next waits, and what it has of its
+        // VM goes with it, if that comes before the node's runtime is gone (`main`
+        // gives that 2 s). A process of a VM that is still there then outlives
+        // the node, and is for its next start to find named and end.
         let mut sleeping = tokio::task::JoinSet::new();
         for vm in vms {
             let me = me.clone();
@@ -9092,6 +9098,16 @@ mod tests {
     /// whoever gives up waiting for them all, as the bound on a node's stop does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_vm_that_holds_its_thread_holds_up_no_other_as_the_node_stops() {
+        holds_up_no_other(async |vm| vm.sleep_all().await).await;
+    }
+
+    /// Nor as VMs are turned off.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_that_holds_its_thread_holds_up_no_other_as_all_are_stopped() {
+        holds_up_no_other(async |vm| vm.stop_all().await).await;
+    }
+
+    async fn holds_up_no_other(ends_all: impl AsyncFnOnce(&VmManager)) {
         const VMS: [&str; 3] = ["vm-held-a", "vm-held-b", "vm-held-c"];
         let (w, held) = (world(MockDriver::new(), None), HoldsItsThread::default());
         for id in VMS {
@@ -9104,7 +9120,7 @@ mod tests {
         };
         tokio::select! {
             biased;
-            () = w.vm.sleep_all() => panic!("each held up the next, and who waited for them"),
+            () = ends_all(&w.vm) => panic!("each held up the next, and who waited for them"),
             () = all_held => {}
         }
         held.now.0.lock().unwrap().1 = true;

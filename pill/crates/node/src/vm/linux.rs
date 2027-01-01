@@ -355,6 +355,16 @@ fn reap_named_in(dir: &at::Dir, instance: &Path, within: std::time::Duration) ->
         let there: Vec<Proc> = pids.into_iter().filter_map(|pid| Proc::of(pid).filter(|_| still_there(pid, instance))).collect();
         let its: Vec<Proc> = there.iter().copied().filter(|of| ours(of.pid(), instance)).collect();
         let children = pids::stop(&its);
+        let name_all = |procs: &[Proc]| {
+            if let Err(err) = write_pids(dir, name, &procs.iter().map(|of| of.pid()).collect::<Vec<_>>()) {
+                tracing::warn!(vm = %instance.display(), name, error = %err, "what a VM's processes started could not be kept");
+            }
+        };
+        // Before any is killed, as in a [`Record`]: a child whose parent has ended is no longer
+        // found by it, and a node that ends here is to find it named when it starts next.
+        if !children.is_empty() {
+            name_all(&[there.as_slice(), &children].concat());
+        }
         its.iter().chain(&children).for_each(|of| of.kill());
         let left = pids::wait([there.as_slice(), &children].concat(), within);
         told_of(instance, its.len(), &left);
@@ -364,10 +374,8 @@ fn reap_named_in(dir: &at::Dir, instance: &Path, within: std::time::Duration) ->
             if let Err(err) = at::remove_tree_in(dir, name.as_ref()) {
                 tracing::warn!(vm = %instance.display(), name, error = %err, "a VM's pidfile could not be removed");
             }
-        } else if !children.is_empty()
-            && let Err(err) = write_pids(dir, name, &left.iter().map(|of| of.pid()).collect::<Vec<_>>())
-        {
-            tracing::warn!(vm = %instance.display(), name, error = %err, "what a VM's processes started could not be kept");
+        } else if !children.is_empty() {
+            name_all(&left);
         }
     }
     reaped
@@ -1614,6 +1622,45 @@ pub(crate) mod tests {
         last.wait().unwrap();
         assert_eq!(reap_older(&dir), Some(Reaped::default()));
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a process of such a VM started is named before any of them is killed: where the
+    /// node ends once it has killed the parent alone, its next start finds the child.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_an_older_vms_process_started_is_found_by_the_start_after_one_cut_short() {
+        use super::super::pids::tests::BEFORE_A_KILL;
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As virtiofsd in namespaces is: two that name the folder, the first only waiting.
+        let mut parent = std::process::Command::new("sh").arg("-c").arg("sh -c 'sleep 60; :' \"$0\" & wait").arg(dir.join("fs0.sock")).spawn().unwrap();
+        let first = parent.id();
+        let others = || -> Vec<u32> { std::fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(|pid| *pid != first && ours(*pid, &dir)).collect() };
+        let ready = std::time::Instant::now();
+        while !ours(first, &dir) || others().is_empty() {
+            assert!(ready.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        name_in(&dir.join(FSD_PID), &[first]);
+        let mut kills = 0;
+        BEFORE_A_KILL.set(Some(Box::new(move || {
+            kills += 1;
+            if kills == 2 {
+                std::panic::resume_unwind(Box::new("the node ends here"));
+            }
+        })));
+        let cut_short = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reap_older(&dir)));
+        BEFORE_A_KILL.set(None);
+        assert!(parent.wait().unwrap().code().is_none(), "the premise: it was killed");
+        let (orphans, named) = (others(), pids_in(&dir, FSD_PID));
+        let next = reap_older(&dir);
+        let after = others();
+        after.iter().filter_map(|pid| Proc::of(*pid)).for_each(Proc::kill);
+        assert!(cut_short.is_err() && !orphans.is_empty(), "the premise: its child was not");
+        assert!(orphans.iter().all(|pid| named.contains(pid)), "{orphans:?} in {named:?}");
+        assert_eq!((next, after), (Some(Reaped { killed: orphans.len(), left: 0 }), vec![]));
+        assert!(!dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

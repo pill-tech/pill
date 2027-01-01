@@ -109,6 +109,8 @@ impl Proc {
 
     /// Kills it, and no other process: one only hidden is left.
     pub fn kill(self) {
+        #[cfg(all(test, target_os = "linux"))]
+        tests::before_a_kill();
         self.signal(libc::SIGKILL);
     }
 
@@ -168,6 +170,16 @@ pub fn stop(procs: &[Proc]) -> Vec<Proc> {
 }
 
 fn stop_within(procs: &[Proc], within: Duration) -> Vec<Proc> {
+    let (started, go_on) = stop_in_rounds(procs, within);
+    if !go_on.is_empty() {
+        tracing::warn!(pids = ?go_on.iter().map(|of| of.pid).collect::<Vec<_>>(), "a VM's processes were not all seen to stop in time, and are killed as they are: one they start meanwhile may be left running");
+    }
+    started
+}
+
+/// [`stop_within`]: what `procs` started, and which of them all were not seen to have stopped
+/// as the time ran out, each told to by then. None, where it did not.
+fn stop_in_rounds(procs: &[Proc], within: Duration) -> (Vec<Proc>, Vec<Proc>) {
     let until = Instant::now() + within;
     let mut all = procs.to_vec();
     let mut told = procs.to_vec();
@@ -188,16 +200,17 @@ fn stop_within(procs: &[Proc], within: Duration) -> Vec<Proc> {
         // Each once more, after the look: one made to go on again may have started another.
         let go_on: Vec<Proc> = all.iter().copied().filter(|of| told.contains(of) || of.goes_on()).collect();
         if found.is_empty() && go_on.is_empty() {
-            break;
+            return (all.split_off(procs.len()), Vec::new());
         }
         if Instant::now() >= until {
-            found.iter().for_each(|of| of.signal(libc::SIGSTOP));
-            tracing::warn!(pids = ?go_on.iter().map(|of| of.pid).collect::<Vec<_>>(), "a VM's processes did not all stop in time, and are killed as they are: one they start meanwhile may be left running");
-            break;
+            // What was found now too, though it has stopped: nobody looked for what it started.
+            let unseen: Vec<Proc> = all.iter().copied().filter(|of| go_on.contains(of) || found.contains(of)).collect();
+            // Those found, and those made to go on again, have yet to be told.
+            unseen.iter().filter(|of| !told.contains(of)).for_each(|of| of.signal(libc::SIGSTOP));
+            return (all.split_off(procs.len()), unseen);
         }
         told = go_on;
     }
-    all.split_off(procs.len())
 }
 
 /// Every process those of `procs` that are there started, and what those did.
@@ -446,6 +459,13 @@ pub(super) mod tests {
         /// What happens each time this thread has stopped those it knows of, before it looks
         /// for what they started.
         static BEFORE_A_LOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+
+        /// What happens each time this thread is to kill a process, before it does.
+        pub(in crate::vm) static BEFORE_A_KILL: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_a_kill() {
+        BEFORE_A_KILL.with_borrow_mut(|happens| happens.iter_mut().for_each(|happens| happens()));
     }
 
     pub(super) fn before_a_look() {
@@ -625,18 +645,49 @@ pub(super) mod tests {
     /// started by then is found.
     #[test]
     fn one_that_does_not_stop_is_not_waited_for_without_end() {
+        // (Any of some: a busy machine may hold up each. Given no heed, the time said would
+        // be [`STOPS_WITHIN`] each time, or the 60.)
+        let in_time = (0..5).any(|_| {
+            let (mut server, of) = server("sleep 60 & wait");
+            LATE.set(Some(Duration::from_secs(60)));
+            let began = Instant::now();
+            let children = stop_within(&[of], Duration::from_millis(50));
+            let took = began.elapsed();
+            assert!(of.goes_on(), "the premise");
+            assert_eq!(children, below(&[of]));
+            assert_eq!(children.len(), 1);
+            [of, children[0]].into_iter().for_each(Proc::kill);
+            assert_eq!(wait(vec![of, children[0]], Duration::from_secs(10)), []);
+            server.wait().unwrap();
+            took < STOPS_WITHIN
+        });
+        assert!(in_time);
+    }
+
+    /// What is found is told to stop, and seen to have, in the round after: not only listed,
+    /// to go on until the time is over.
+    #[test]
+    fn what_is_found_is_stopped_in_the_round_after() {
         let (mut server, of) = server("sleep 60 & wait");
-        LATE.set(Some(Duration::from_secs(60)));
-        let began = Instant::now();
-        let children = stop_within(&[of], Duration::from_millis(50));
-        // (Of a busy machine too: it would be 60.)
-        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
-        assert!(of.goes_on(), "the premise");
-        assert_eq!(children, below(&[of]));
-        assert_eq!(children.len(), 1);
-        [of, children[0]].into_iter().for_each(Proc::kill);
-        assert_eq!(wait(vec![of, children[0]], Duration::from_secs(10)), []);
+        let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = looks.clone();
+        BEFORE_A_LOOK.set(Some(Box::new(move || counts.set(counts.get() + 1))));
+        let (children, go_on) = stop_in_rounds(&[of], Duration::from_secs(20));
+        BEFORE_A_LOOK.set(None);
+        let stopped = !children.iter().chain([&of]).any(|of| of.goes_on());
+        children.iter().chain([&of]).for_each(|of| of.kill());
         server.wait().unwrap();
+        assert_eq!((children.len(), go_on, looks.get(), stopped), (1, vec![], 2, true));
+        assert_eq!(wait(children, Duration::from_secs(10)), []);
+    }
+
+    /// Waits until `of` has stopped.
+    fn has_stopped(of: Proc) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while of.goes_on() {
+            assert!(Instant::now() < until, "{of:?} goes on");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// A server that makes a process for each line it is given, with what has it go on again
@@ -680,6 +731,39 @@ pub(super) mod tests {
         assert_eq!(wait(children, Duration::from_secs(10)), []);
         server.wait().unwrap();
         assert_eq!(left(&mark), [0; 0]);
+    }
+
+    /// As the time runs out, one that was made to go on again is told to stop once more, as is
+    /// what is found then; and each is named, what is found though it has stopped.
+    #[test]
+    fn those_that_go_on_as_the_time_runs_out_are_told_to_stop_and_named() {
+        let within = Duration::from_millis(50);
+        for goes_on_again in [true, false] {
+            let mark = mark();
+            let (mut server, of, mut more) = makes_when_told(&mark);
+            // By now, so that it is seen to have, however busy the machine.
+            of.signal(libc::SIGSTOP);
+            has_stopped(of);
+            BEFORE_A_LOOK.set(Some(Box::new(move || {
+                more();
+                if !goes_on_again {
+                    for of in [vec![of], below(&[of])].concat() {
+                        of.signal(libc::SIGSTOP);
+                        has_stopped(of);
+                    }
+                }
+                std::thread::sleep(within);
+            })));
+            let (children, named) = stop_in_rounds(&[of], within);
+            BEFORE_A_LOOK.set(None);
+            assert_eq!(children.len(), 1);
+            assert_eq!(named, if goes_on_again { vec![of, children[0]] } else { children.clone() });
+            [of, children[0]].into_iter().for_each(has_stopped);
+            [of, children[0]].into_iter().for_each(Proc::kill);
+            assert_eq!(wait(children, Duration::from_secs(10)), []);
+            server.wait().unwrap();
+            assert_eq!(left(&mark), [0; 0]);
+        }
     }
 
     /// Where there are ever more, it is over in the time given all the same, with all that
