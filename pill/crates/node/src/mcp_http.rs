@@ -2,11 +2,13 @@
 //! stdio that carries every message to one MCP server reached at an
 //! address (Streamable HTTP) and every answer back.
 //!
-//! A run is given its tool servers as commands it starts, so a project's
-//! MCP server reached at an address is given to a run as this command, the
-//! address in its environment ([`URL_VAR`]), never its arguments
-//! ([`crate::harness_tools::project_tool_servers`]), whatever the harness.
-//! It runs on the node's host, beside the harness.
+//! A harness that does not speak HTTP MCP itself
+//! ([`crate::node::speaks_http_mcp`]) is given its tool servers as commands
+//! it starts, so an MCP server of the node's reached at an address is given
+//! to a run of it as this command, the address in its environment
+//! ([`URL_VAR`]), never its arguments
+//! ([`crate::harness_tools::project_tool_servers`]). It runs on the node's
+//! host, beside the harness.
 //!
 //! What a harness writes on stdin, one JSON-RPC message a line, is sent as
 //! its own `POST` to the address. What comes back, one JSON object or a

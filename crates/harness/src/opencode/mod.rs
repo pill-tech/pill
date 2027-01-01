@@ -6455,15 +6455,29 @@ fn mcp_config(
         .ok_or_else(|| {
             HarnessError::Protocol("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object".into())
         })?;
-    let command: Vec<&str> = std::iter::once(mcp.command.as_str())
-        .chain(mcp.args.iter().map(String::as_str))
-        .collect();
-    let mut server = json!({
-        "type": "local",
-        "command": command,
-        "environment": mcp.env,
-        "disabled": false,
-    });
+    let mut server = match mcp.url.as_deref().filter(|_| mcp.is_http()) {
+        // Reached over Streamable HTTP by OpenCode itself. Its headers are
+        // all the sign-in it has: no OAuth is looked for when one is refused.
+        // `env` is the host's marks for the driver, never sent.
+        Some(url) => json!({
+            "type": "remote",
+            "url": url,
+            "headers": mcp.headers,
+            "oauth": false,
+            "disabled": false,
+        }),
+        None => {
+            let command: Vec<&str> = std::iter::once(mcp.command.as_str())
+                .chain(mcp.args.iter().map(String::as_str))
+                .collect();
+            json!({
+                "type": "local",
+                "command": command,
+                "environment": mcp.env,
+                "disabled": false,
+            })
+        }
+    };
     if code_mode_off {
         server["codemode"] = Value::Bool(false);
     }
@@ -7684,6 +7698,34 @@ if (process.argv.includes('--version')) {{
         for invalid in ["[]", "{", r#"{"mcp":false}"#, r#"{"mcp":{"servers":1}}"#] {
             assert!(mcp_config(Some(invalid), &mcp).is_err(), "{invalid}");
         }
+    }
+
+    /// A server with an address is OpenCode's own to reach, with the run's
+    /// headers and no OAuth looked for; the host's marks in `env` are never
+    /// written. Code Mode off is said of it as of any other.
+    #[test]
+    fn a_server_at_an_address_is_a_remote_one() {
+        let pill = zeron_proto::McpServer {
+            name: "pill".into(),
+            env: [("ZERON_CHAT_ID".to_owned(), "chat-1".to_owned())].into(),
+            url: Some("http://127.0.0.1:4711/mcp".into()),
+            headers: [("Authorization".to_owned(), "Bearer tk".to_owned())].into(),
+            ..Default::default()
+        };
+        let written = |inherited: Option<&str>| -> Value {
+            let config: Value = serde_json::from_str(&mcp_config(inherited, &pill).unwrap()).unwrap();
+            config["mcp"]["servers"]["pill"].clone()
+        };
+        let mut remote = json!({
+            "type": "remote",
+            "url": "http://127.0.0.1:4711/mcp",
+            "headers": { "Authorization": "Bearer tk" },
+            "oauth": false,
+            "disabled": false,
+        });
+        assert_eq!(written(None), remote);
+        remote["codemode"] = json!(false);
+        assert_eq!(written(Some(r#"{"experimental":{"full_codemode":false}}"#)), remote);
     }
 }
 

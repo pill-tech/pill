@@ -799,11 +799,12 @@ impl std::fmt::Debug for RunRequest {
 ///
 /// A stdio server (the default) is a `command` to start. One with a `url`
 /// is reached over Streamable HTTP instead, sending `headers` with every
-/// request ([`McpServer::is_http`]): only a driver whose CLI speaks HTTP
-/// MCP itself is given one (Claude Code's `"type": "http"`), and its
-/// `command`, `args` and `env` are never sent to the CLI. `env` still rides
-/// along in memory as the host's marks for the driver
-/// ([`McpServer::waits_on_background`], the pre-approval mark).
+/// request ([`McpServer::is_http`]): only a driver that speaks HTTP MCP is
+/// given one (Claude Code's `"type": "http"`, Codex's `url`, OpenCode's
+/// `"type": "remote"`, Pi's bridge), and its `command`, `args` and `env` are
+/// never sent to the CLI. `env` still rides along in memory as the host's
+/// marks for the driver ([`McpServer::waits_on_background`], the
+/// pre-approval mark, Pi's eager tools).
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServer {

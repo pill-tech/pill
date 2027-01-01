@@ -157,14 +157,34 @@ fn agent_tools_off() -> [(String, Value); 3] {
     AGENT_TOOLS.map(|key| (key.to_owned(), Value::Bool(false)))
 }
 
+/// How Codex reaches `mcp`: a command it starts, or an address it speaks
+/// Streamable HTTP to itself (`url`, with `http_headers` on every request).
+/// Codex refuses a table with keys of both, so an address is sent none of
+/// the command's (its `env` is the host's marks for this driver alone).
+fn codex_mcp_transport(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
+    let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
+    match mcp.url.as_deref().filter(|_| mcp.is_http()) {
+        Some(url) => {
+            let mut keys = vec![(key("url"), url.into())];
+            if !mcp.headers.is_empty() {
+                keys.push((key("http_headers"), json!(mcp.headers)));
+            }
+            keys
+        }
+        None => vec![
+            (key("command"), mcp.command.clone().into()),
+            (key("args"), json!(mcp.args)),
+            (key("env"), json!(mcp.env)),
+        ],
+    }
+}
+
 /// Dotted `thread/start` config overrides that add an injected MCP server
 /// to the user's `mcp_servers` table.
 fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-    vec![
-        (key("command"), mcp.command.clone().into()),
-        (key("args"), json!(mcp.args)),
-        (key("env"), json!(mcp.env)),
+    let mut overrides = codex_mcp_transport(mcp);
+    overrides.extend([
         // Our injected server's tools are Zeron's own: approve them in every
         // access mode, so Codex neither rejects a call under `never` nor
         // asks about one under the others.
@@ -180,7 +200,8 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
         // told this of (unless the tool is marked read-only), so one long
         // wait would hold up every other call until it ended.
         (key("supports_parallel_tool_calls"), true.into()),
-    ]
+    ]);
+    overrides
 }
 
 /// Dotted `thread/start` config overrides for the servers a host added to
@@ -198,17 +219,15 @@ fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, 
         .iter()
         .flat_map(|mcp| {
             let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-            let mut overrides = vec![
-                (key("command"), mcp.command.clone().into()),
-                (key("args"), json!(mcp.args)),
-                (key("env"), json!(mcp.env)),
+            let mut overrides = codex_mcp_transport(mcp);
+            overrides.extend([
                 // Codex gives up on a tool call after 60 s by default; a
                 // plugin's tool may run for minutes (Pill's `recall_ask`
                 // reads sessions with a model). Same ceiling as Zeron's own.
                 (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
                 // A cold start can outlast the 10 s default.
                 (key("startup_timeout_sec"), 30.into()),
-            ];
+            ]);
             // The host's own tools (Pill's computer use), which it marked
             // approved in every access mode, as Zeron's own server's are.
             if crate::approval::pre_approved(mcp) {
@@ -232,9 +251,10 @@ fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, 
 /// whole `mcp_servers`, nor a null for `url` takes the settings' keys
 /// away), so one there reached at an address (`url`, `http_headers`...)
 /// leaves the run's, started as a command, unloadable ("url is not
-/// supported for stdio in `mcp_servers.<name>`"). The host keeps such a
-/// server out of the settings the run reads where it can; this says which
-/// one is left. Anything else as it was.
+/// supported for stdio in `mcp_servers.<name>`"); one started as a command
+/// there clashes the same way with a run's reached at an address. The host
+/// keeps such a server out of the settings the run reads where it can; this
+/// says which one is left. Anything else as it was.
 fn explain_mcp_clash(error: HarnessError, request: &RunRequest) -> HarnessError {
     let HarnessError::Protocol(message) = &error else {
         return error;
@@ -6058,6 +6078,40 @@ mod mcp_injection_tests {
         assert_eq!(overrides["mcp_servers.zeron.startup_timeout_sec"], 30);
         // One long wait must not hold up every other call.
         assert_eq!(overrides["mcp_servers.zeron.supports_parallel_tool_calls"], true);
+    }
+
+    /// A server with an address is Codex's own to reach: its `url` and
+    /// headers, and none of a command's keys (Codex refuses a table with
+    /// both), nor the host's marks in `env`; all else said as of a command.
+    #[test]
+    fn a_server_at_an_address_is_given_as_its_url_and_headers() {
+        let pill = zeron_proto::McpServer {
+            name: "pill".into(),
+            env: [(crate::approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into(),
+            url: Some("http://127.0.0.1:4711/mcp".into()),
+            headers: [("Authorization".to_owned(), "Bearer tk".to_owned())].into(),
+            supports_parallel_tool_calls: true,
+            ..Default::default()
+        };
+        let plain = zeron_proto::McpServer { name: "docs".into(), url: Some("https://docs.example/mcp".into()), ..Default::default() };
+        let overrides: serde_json::Map<String, Value> = codex_extra_mcp_overrides(&[pill.clone(), plain]).into_iter().collect();
+        assert_eq!(
+            Value::Object(overrides),
+            json!({
+                "mcp_servers.pill.url": "http://127.0.0.1:4711/mcp",
+                "mcp_servers.pill.http_headers": { "Authorization": "Bearer tk" },
+                "mcp_servers.pill.tool_timeout_sec": ZERON_TOOL_TIMEOUT_SECS,
+                "mcp_servers.pill.startup_timeout_sec": 30,
+                "mcp_servers.pill.default_tools_approval_mode": "approve",
+                "mcp_servers.pill.supports_parallel_tool_calls": true,
+                "mcp_servers.docs.url": "https://docs.example/mcp",
+                "mcp_servers.docs.tool_timeout_sec": ZERON_TOOL_TIMEOUT_SECS,
+                "mcp_servers.docs.startup_timeout_sec": 30,
+            })
+        );
+        let own: serde_json::Map<String, Value> = codex_mcp_overrides(&pill).into_iter().collect();
+        assert_eq!(own["mcp_servers.pill.url"], "http://127.0.0.1:4711/mcp");
+        assert!(!own.contains_key("mcp_servers.pill.command") && !own.contains_key("mcp_servers.pill.env"));
     }
 
     #[test]

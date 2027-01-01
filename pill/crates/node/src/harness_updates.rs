@@ -241,20 +241,30 @@ pub fn carries_after_welcome(node: &Arc<Node>) {
 /// Nothing is run. One a variable points elsewhere, or not installed there,
 /// is left out.
 pub fn managed_versions(root: &std::path::Path, names: &[String]) -> HashMap<String, String> {
-    use crate::harness_install::{complete, override_var, pin};
+    use crate::harness_install::{complete, override_var, pin, recorded_version, wrapper_version};
     let one = |name: &String| {
         if override_var(name).is_some_and(|var| std::env::var_os(var).is_some_and(|set| !set.is_empty())) {
             return None;
         }
         let pin = pin(name)?;
-        let command = std::fs::read_to_string(root.join("bin").join(pin.command())).ok()?;
-        let version = command.lines().find_map(|line| {
-            let mut words = line.split_once("pill-harness: ")?.1.split_whitespace();
-            (words.next()? == pin.harness).then(|| words.next())?
-        })?;
-        complete(&root.join(&pin.harness).join(version), pin, None).then(|| (name.clone(), version.to_owned()))
+        let version = recorded_version(root, pin).or_else(|| wrapper_version(root, pin).filter(|version| complete(&root.join(&pin.harness).join(version), pin, None)))?;
+        Some((name.clone(), version))
     };
     names.iter().filter_map(one).collect()
+}
+
+/// The version of each of `names` whose command, found as its settings say
+/// and as a run finds it, is an install that recorded its version
+/// ([`crate::harness_install::recorded_command`]): read, not asked. The rest
+/// are left out, for [`probe_installed`] to ask.
+pub async fn recorded_installed(settings: &Settings, names: &[String]) -> HashMap<String, String> {
+    let reads = names.iter().map(|name| async move {
+        let setup = settings.harnesses.iter().find(|table| &table.harness == name)?.setup.as_ref()?;
+        let command = crate::setup::find_async(setup).await?;
+        let (version, _) = crate::harness_install::recorded_command(name, &command)?;
+        Some((name.clone(), version))
+    });
+    futures::future::join_all(reads).await.into_iter().flatten().collect()
 }
 
 /// The version each of `names` says it is, asked at once, each within
@@ -861,6 +871,43 @@ mod tests {
         let names: Vec<String> = ["pi", "opencode", "muse", "mock"].map(str::to_owned).into();
         assert_eq!(managed_versions(&root, &names), HashMap::from([("pi".to_owned(), "99.1.2".to_owned())]));
         assert!(!ran.exists(), "no harness was run");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A command that recorded its version as it was installed is not run
+    /// for it; once its file changes it is again left to be asked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recorded_version_is_read_and_its_harness_is_not_run() {
+        use crate::harness_install::{Recorded, VERSIONS_FILE, pin, wrapper_text};
+        let root = std::env::temp_dir().join(format!("pill-recorded-versions-{}-{}", std::process::id(), crate::node::now_ms()));
+        let ran = root.join("ran");
+        let pi = pin("pi").unwrap();
+        let target = pi.target_in(&root.join("pi/99.1.2"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let body = format!("#!/bin/sh\necho x >> '{}'\necho 99.1.2\n", ran.display());
+        crate::test_files::write_executable(&target, &body);
+        let command = root.join("bin").join(pi.command());
+        crate::test_files::write_executable(&command, wrapper_text(pi, &target, "99.1.2", "sha512-abc", None));
+        let mtime_secs = std::fs::metadata(&target).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let recorded = Recorded { version: "99.1.2".into(), path: target.strip_prefix(&root).unwrap().to_string_lossy().into_owned(), size: body.len() as u64, mtime_secs };
+        std::fs::write(root.join(VERSIONS_FILE), json!({ "pi": recorded }).to_string()).unwrap();
+        let setup = |command: String| pill_proto::wire::HarnessSetup { command, version: vec!["--version".into()], ..Default::default() };
+        let settings = Settings {
+            harnesses: vec![pill_proto::wire::HarnessSettings { harness: "pi".into(), setup: Some(setup(command.to_string_lossy().into_owned())), ..Default::default() }],
+            ..Settings::default()
+        };
+        let names: Vec<String> = ["pi", "codex"].map(str::to_owned).into();
+        let read = HashMap::from([("pi".to_owned(), "99.1.2".to_owned())]);
+        assert_eq!(recorded_installed(&settings, &names).await, read);
+        // No marker of a whole install is needed beside a record that holds.
+        assert_eq!(managed_versions(&root, &names), read);
+        assert!(!ran.exists(), "no harness was run");
+        crate::test_files::write_executable(&target, format!("{body}# changed\n"));
+        assert!(recorded_installed(&settings, &names).await.is_empty());
+        assert_eq!(probe_installed(&settings, &names).await, read, "asked instead");
+        assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

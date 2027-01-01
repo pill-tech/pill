@@ -29,7 +29,8 @@
 //! there for a harness given copies, and kept out of `git status`
 //! ([`put_project_skills`]); its MCP servers are added
 //! to that run alone ([`project_tool_servers`]), one reached at an address
-//! through `pill-node mcp-http` ([`crate::mcp_http`]).
+//! through `pill-node mcp-http` ([`crate::mcp_http`]) where the harness does
+//! not speak HTTP MCP itself.
 //!
 //! Claude Code and Muse Code start no server a file of theirs names
 //! ([`servers_given_by_run`]): every thread's are added to each run of them
@@ -228,19 +229,14 @@ pub fn global_tool_servers(settings: &Settings, taken: &BTreeSet<String>) -> Vec
 
 /// [`global_tool_servers`] for one run of `harness`, which is given them
 /// with the run ([`servers_given_by_run`]). One at an address is given as
-/// this node's own `pill-node mcp-http` to a harness that starts its servers
-/// as commands ([`bridged`]).
+/// the harness reaches it ([`at_address`]).
 pub fn every_threads_servers(settings: &Settings, harness: &str, taken: &BTreeSet<String>) -> Vec<crate::engine::ToolServer> {
-    let servers = global_tool_servers(settings, taken);
-    if crate::node::speaks_http_mcp(harness) {
-        return servers;
-    }
-    servers
+    global_tool_servers(settings, taken)
         .into_iter()
         .filter_map(|server| match server.url {
             None => Some(server),
-            Some(url) => match bridged(server.name.clone(), url) {
-                Ok(bridge) => Some(bridge),
+            Some(url) => match at_address(harness, server.name.clone(), url) {
+                Ok(given) => Some(given),
                 Err(why) => {
                     tracing::warn!(server = %server.name, "an MCP server is left out: {why}");
                     None
@@ -248,6 +244,17 @@ pub fn every_threads_servers(settings: &Settings, harness: &str, taken: &BTreeSe
             },
         })
         .collect()
+}
+
+/// The server `name` at `url` as `harness` reaches it: the address itself to
+/// one that speaks HTTP MCP ([`crate::node::speaks_http_mcp`]), no process
+/// started for it, and this node's own bridge ([`bridged`]) to any other.
+fn at_address(harness: &str, name: String, url: String) -> Result<crate::engine::ToolServer, String> {
+    if !crate::node::speaks_http_mcp(harness) {
+        return bridged(name, url);
+    }
+    crate::mcp_http::parse_url(&url)?;
+    Ok(crate::engine::ToolServer { name, url: Some(url), ..Default::default() })
 }
 
 /// The server `name` at `url` as a command: this node's own `pill-node
@@ -279,19 +286,17 @@ fn plain_server_name(name: &str) -> bool {
 }
 
 /// The node's servers that are on and named for `project`, for one run of
-/// one of its threads: never for a thread outside it, nor outside any.
+/// `harness` for one of its threads: never for a thread outside it, nor
+/// outside any.
 ///
 /// `taken`: the names of the servers the run has already (in any case). A
 /// harness keys its servers by name, the last one winning, so one of those
 /// names, of a server every thread has, or of the run's own (`pill`,
 /// `zeron`) is left out and warned of, and so is one whose name is not
-/// plain ([`plain_server_name`]). A run is given a server as a command it
-/// starts (the engine's `McpServer` has no address), so one reached at an
-/// address is given as this node's own `pill-node mcp-http` (the address
-/// in its environment, [`crate::mcp_http::URL_VAR`]), which
-/// carries it over stdio ([`crate::mcp_http`]); one whose address cannot be
-/// read is left out.
-pub fn project_tool_servers(settings: &Settings, project: Option<&ProjectId>, taken: &BTreeSet<String>) -> Vec<crate::engine::ToolServer> {
+/// plain ([`plain_server_name`]). One reached at an address is given as the
+/// harness reaches it ([`at_address`]); one whose address cannot be read is
+/// left out.
+pub fn project_tool_servers(settings: &Settings, harness: &str, project: Option<&ProjectId>, taken: &BTreeSet<String>) -> Vec<crate::engine::ToolServer> {
     let mut taken: BTreeSet<String> = taken.iter().map(|name| name.to_ascii_lowercase()).collect();
     taken.extend(RESERVED_SERVER_NAMES.iter().map(|name| (*name).to_owned()));
     taken.extend(settings.mcp_servers.iter().filter(|server| server.on && server.global()).map(|server| server.name.to_ascii_lowercase()));
@@ -311,8 +316,8 @@ pub fn project_tool_servers(settings: &Settings, project: Option<&ProjectId>, ta
         }
         match parse_target(&server.target) {
             Ok(Target::Command { command, args }) => out.push(crate::engine::ToolServer { name: server.name.clone(), command, args, env: BTreeMap::new(), ..Default::default() }),
-            Ok(Target::Address(url)) => match bridged(server.name.clone(), url) {
-                Ok(bridge) => out.push(bridge),
+            Ok(Target::Address(url)) => match at_address(harness, server.name.clone(), url) {
+                Ok(given) => out.push(given),
                 Err(why) => tracing::warn!(server = %server.name, "a project's MCP server is left out: {why}"),
             },
             Err(why) => tracing::warn!(server = %server.name, "a project's MCP server is left out: {why}"),
@@ -5995,9 +6000,79 @@ fn clear_home_skills(harness: &str, folder: &str, paths: &Paths, record: &mut Re
     Ok(())
 }
 
+/// Beside Node.js's own variable in a run's environment, the same folder:
+/// tells the bridge Pi loads (`crates/harness/src/pi/mcp.mjs`) that the node
+/// set that variable, so it is taken out again before Pi starts a command of
+/// the agent's.
+pub(crate) const COMPILE_CACHE_MARK: &str = "PILL_HARNESS_COMPILE_CACHE";
+
+/// The variables a run of `harness` starts with for Node.js to load the code
+/// its install compiled ([`crate::harness_install::COMPILE_CACHE_DIR`]), and
+/// not compile it again: Pi alone has any. `bin` is the folder of the node's
+/// managed commands, `var` the node's own environment.
+///
+/// None where a setting of that environment is about the same thing, where
+/// the command in `bin` is not the install that was compiled, or where the
+/// folder is another user's: Node.js keeps each user's code apart, and Pi
+/// pointed there would lose the cache of its own it has by default. Node.js
+/// falls back to compiling where it cannot read or write there.
+pub(crate) fn compile_cache_for(harness: &str, bin: Option<&Path>, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    use crate::harness_install::{COMPILE_CACHE_DIR, COMPILE_CACHE_VAR, override_var, pin, recorded_command};
+    let pin = pin(harness).filter(|pin| pin.harness == "pi")?;
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    if [COMPILE_CACHE_VAR, NO_COMPILE_CACHE_VAR].into_iter().chain(override_var(harness)).any(set) {
+        return None;
+    }
+    let (_, dir) = recorded_command(&pin.harness, &bin?.join(pin.command()))?;
+    let cache = dir.join(COMPILE_CACHE_DIR);
+    let meta = std::fs::symlink_metadata(&cache).ok().filter(std::fs::Metadata::is_dir)?;
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid only reads this process's id.
+        if std::os::unix::fs::MetadataExt::uid(&meta) != unsafe { libc::geteuid() } {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    Some(cache)
+}
+
+/// Node.js's own variable that turns its compile cache off.
+pub(crate) const NO_COMPILE_CACHE_VAR: &str = "NODE_DISABLE_COMPILE_CACHE";
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Pi alone is pointed at the code its install compiled, and only where
+    /// that install is the command, the folder is the node's own, and its
+    /// environment says nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn pi_alone_is_given_its_installs_compiled_code() {
+        use crate::harness_install::{COMPILE_CACHE_DIR, COMPILE_CACHE_VAR};
+        let dir = std::env::temp_dir().join(format!("pill-compile-cache-{}", uuid::Uuid::new_v4()));
+        for harness in ["pi", "codex"] {
+            crate::harness_install::tests::put_recorded(&dir, harness, "9.1.0");
+        }
+        let (bin, cache) = (dir.join("bin"), dir.join(COMPILE_CACHE_DIR));
+        let unset = |_: &str| None;
+        assert_eq!(compile_cache_for("pi", Some(&bin), &unset), None, "nothing was compiled");
+        std::fs::create_dir(&cache).unwrap();
+        assert_eq!(compile_cache_for("pi", Some(&bin), &unset), Some(cache.clone()));
+        assert_eq!(compile_cache_for("codex", Some(&bin), &unset), None);
+        assert_eq!(compile_cache_for("pi", None, &unset), None);
+        for name in [COMPILE_CACHE_VAR, NO_COMPILE_CACHE_VAR, "PI_EXECUTABLE"] {
+            assert_eq!(compile_cache_for("pi", Some(&bin), &|asked: &str| (asked == name).then(|| "/x".into())), None, "{name}");
+            assert_eq!(compile_cache_for("pi", Some(&bin), &|asked: &str| (asked == name).then(OsString::new)), Some(cache.clone()), "{name} empty");
+        }
+        // Another folder in its place leads elsewhere.
+        std::fs::remove_dir(&cache).unwrap();
+        std::os::unix::fs::symlink(std::env::temp_dir(), &cache).unwrap();
+        assert_eq!(compile_cache_for("pi", Some(&bin), &unset), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// What [`apply`] did of the node's own skills before the hub kept the
     /// skills (Slice 2): its MCP servers merged in, then each of its skills
@@ -7476,12 +7551,12 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let names = |taken: &[&str]| -> Vec<String> {
-            project_tool_servers(&settings, Some(&project(PRJ_A)), &taken.iter().map(|name| (*name).to_owned()).collect()).into_iter().map(|server| server.name).collect()
+            project_tool_servers(&settings, "codex", Some(&project(PRJ_A)), &taken.iter().map(|name| (*name).to_owned()).collect()).into_iter().map(|server| server.name).collect()
         };
         assert_eq!(names(&["Carried"]), ["tracker", "tracker_2-x"]);
         assert_eq!(names(&["pill", "tracker"]), ["carried", "tracker_2-x"]);
-        assert!(project_tool_servers(&settings, Some(&project(PRJ_B)), &BTreeSet::new()).is_empty());
-        assert!(project_tool_servers(&settings, None, &BTreeSet::new()).is_empty());
+        assert!(project_tool_servers(&settings, "codex", Some(&project(PRJ_B)), &BTreeSet::new()).is_empty());
+        assert!(project_tool_servers(&settings, "codex", None, &BTreeSet::new()).is_empty());
     }
 
     /// Claude Code is given each server of every thread's once: never one of
@@ -7501,10 +7576,11 @@ pub(crate) mod tests {
     }
 
     /// A project's MCP server reached at an address is given to its run as
-    /// this node's own `mcp-http` bridge to it; one every thread has stays
+    /// that address where the harness speaks HTTP MCP, and as this node's own
+    /// `mcp-http` bridge to it where it does not; one every thread has stays
     /// an address in the harness's shared file. A bad address is left out.
     #[test]
-    fn a_projects_mcp_server_at_an_address_is_given_through_the_bridge() {
+    fn a_projects_mcp_server_at_an_address_is_given_as_its_harness_reaches_it() {
         let server = |name: &str, target: &str, projects: Vec<ProjectId>| pill_proto::McpServer { name: name.into(), target: target.into(), on: true, projects };
         let settings = Settings {
             mcp_servers: vec![
@@ -7520,7 +7596,7 @@ pub(crate) mod tests {
         };
         let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
         type Given = (String, String, Vec<String>, BTreeMap<String, String>);
-        let run: Vec<Given> = project_tool_servers(&settings, Some(&project(PRJ_A)), &BTreeSet::new())
+        let run: Vec<Given> = project_tool_servers(&settings, "muse", Some(&project(PRJ_A)), &BTreeSet::new())
             .into_iter()
             .map(|server| (server.name, server.command, server.args, server.env))
             .collect();
@@ -7536,7 +7612,21 @@ pub(crate) mod tests {
             ]
         );
         assert!(run.iter().all(|(_, _, args, _)| !args.iter().any(|arg| arg.contains("://"))), "{run:?}");
-        assert!(project_tool_servers(&settings, Some(&project(PRJ_B)), &BTreeSet::new()).is_empty());
+        // No process for one a harness reaches itself.
+        for harness in ["claude-code", "codex", "codex-security", "opencode", "pi"] {
+            let run: Vec<(String, String, Option<String>)> =
+                project_tool_servers(&settings, harness, Some(&project(PRJ_A)), &BTreeSet::new()).into_iter().map(|server| (server.name, server.command, server.url)).collect();
+            assert_eq!(
+                run,
+                [
+                    ("tracker".to_owned(), String::new(), Some("http://127.0.0.1:18776/mcp".to_owned())),
+                    ("upper".to_owned(), String::new(), Some("HTTPS://mcp.example/u".to_owned())),
+                    ("local".to_owned(), "local-mcp".to_owned(), None),
+                ],
+                "{harness}"
+            );
+        }
+        assert!(project_tool_servers(&settings, "codex", Some(&project(PRJ_B)), &BTreeSet::new()).is_empty());
 
         // Every thread's, to a harness given them with each run: the address
         // itself to one that speaks HTTP, through the bridge to one that
@@ -7554,7 +7644,9 @@ pub(crate) mod tests {
                 ("gh".to_owned(), "gh-mcp".to_owned(), vec!["--stdio".to_owned()], None, BTreeMap::new()),
             ]
         );
-        assert_eq!(every("claude-code")[0], ("docs".to_owned(), String::new(), vec![], Some("https://docs.example/mcp".to_owned()), BTreeMap::new()));
+        let claude = every("claude-code");
+        assert_eq!(claude[0], ("docs".to_owned(), String::new(), vec![], Some("https://docs.example/mcp".to_owned()), BTreeMap::new()));
+        assert_eq!(claude.iter().map(|server| server.0.as_str()).collect::<Vec<_>>(), ["docs", "gh"], "the bad one left out");
 
         // Every thread's: the address itself, in the harness's shared file.
         let dir = scratch("bridged");
@@ -7636,8 +7728,10 @@ pub(crate) mod tests {
             let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             assert_eq!(written["mcpServers"], json!({"other": {"url": "https://other.example/mcp"}}), "{target}");
             assert_eq!(crate::settings::mcp_servers(&settings), json!({"other": {"type": "http", "url": "https://other.example/mcp"}}), "{target}");
-            let run: Vec<String> = project_tool_servers(&settings, Some(&project(PRJ_A)), &BTreeSet::new()).into_iter().map(|server| server.name).collect();
-            assert_eq!(run, ["local"], "{target}");
+            for harness in ["claude-code", "codex", "muse"] {
+                let run: Vec<String> = project_tool_servers(&settings, harness, Some(&project(PRJ_A)), &BTreeSet::new()).into_iter().map(|server| server.name).collect();
+                assert_eq!(run, ["local"], "{harness}: {target}");
+            }
             // Put back for the next: `docs` is the node's again.
             apply(&clean, &harness_h(), &[], &paths, true);
         }

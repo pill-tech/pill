@@ -464,7 +464,9 @@ pub fn forget_probed_version(setup: &HarnessSetup) {
     said_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, said| said.command != setup.command);
 }
 
-/// What a command says its version is, waited for here: kept for as long as
+/// What a command says its version is, waited for here. One Pill's own
+/// installer recorded ([`crate::harness_install::recorded_command`]) is read,
+/// with nothing run; what any other says is kept for as long as
 /// the file is the same, or until [`forget_probed_version`]. Nothing when
 /// it fails, or does not say it in time: then not asked again for
 /// [`LATE_KEPT`], so one that hangs is not waited for by every write of its
@@ -476,6 +478,9 @@ fn said_version(path: &Path, setup: &HarnessSetup) -> Option<String> {
 /// [`said_version`], waited for at most `wait`, and not asked again for
 /// `late_kept` when it says nothing by then.
 pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration, late_kept: Duration) -> Option<String> {
+    if let Some(version) = crate::harness_install::recorded_as(path) {
+        return Some(version);
+    }
     let meta = std::fs::metadata(path).ok()?;
     let key = (path.to_path_buf(), meta.modified().ok(), meta.len(), setup.version.clone());
     let said = said_versions();
@@ -1804,6 +1809,23 @@ mod tests {
         std::fs::write(&managed, "#!/bin/sh\necho 'a-managed-harness 2.1.0'\n").unwrap();
         runs(&managed);
         assert_eq!(find_in(&setup, Some(dir.join("managed/bin"))), Some(managed), "of equals, the first found");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Which build is the newest is read where Pill's own installer recorded
+    /// it: that command, which would say nothing, is not run.
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_managed_command_is_ranked_without_being_run() {
+        let dir = std::env::temp_dir().join(format!("pill-setup-recorded-{}", uuid::Uuid::new_v4()));
+        let managed = crate::harness_install::tests::put_recorded(&dir, "opencode", "9.1.0");
+        let place = dir.join("place/opencode");
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        crate::test_files::write_executable(&place, "#!/bin/sh\necho 'opencode 9.0.9'\n");
+        let setup = HarnessSetup { command: "opencode".into(), places: vec![dir.join("place").to_string_lossy().into_owned()], version: vec!["--version".into()], install: None, signed_in: None, unsupported: None };
+        assert_eq!(said_version(&managed, &setup).as_deref(), Some("9.1.0"));
+        assert_eq!(said_version(&place, &setup).as_deref(), Some("opencode 9.0.9"), "any other is asked");
+        assert_eq!(find_in(&setup, Some(dir.join("bin"))), Some(managed));
         let _ = std::fs::remove_dir_all(dir);
     }
 

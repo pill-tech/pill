@@ -1,11 +1,11 @@
 //! The node's tool servers over Streamable HTTP, on the same loopback port
 //! as the relays ([`super::session`] tells the two apart by the first byte).
 //!
-//! A harness that speaks the tool protocol over HTTP itself (Claude Code's
-//! `"type": "http"` servers) needs no `pill-node tools` process of its own:
-//! it reaches the node directly, so a thread's run carries no helper
-//! process for `pill` or `pill_cua`. The relay stays for every harness that
-//! starts its tool servers as commands.
+//! A harness that speaks the tool protocol over HTTP itself
+//! ([`crate::node::speaks_http_mcp`]: Claude Code, Codex, OpenCode, Pi)
+//! needs no `pill-node tools` process of its own: it reaches the node
+//! directly, so a thread's run carries no helper process for `pill` or
+//! `pill_cua`. The relay stays for every harness that does not.
 //!
 //! - `POST /mcp` is the thread's [`super::SERVER`], `POST /mcp/cua` its
 //!   computer use ([`pill_proto::cua::CUA_SERVER`]).

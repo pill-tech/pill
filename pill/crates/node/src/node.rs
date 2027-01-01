@@ -1163,11 +1163,11 @@ impl RunHook for Shared {
         // The servers of `tool-servers.json` start on this machine: never
         // for a run in an Isolated VM.
         let mut extras = RunExtras { tool_servers: if in_vm { Vec::new() } else { self.tool_servers.clone() }, ..RunExtras::default() };
-        // Claude Code speaks the tool protocol over HTTP itself: it reaches
-        // the node's own servers on the node's port with the thread's key as
-        // a bearer token, and no `pill-node tools` relay starts for them
-        // (HC-2A). Every other harness keeps its relay; a thread in an
-        // Isolated VM is given neither ([`isolate`]).
+        // A harness that speaks the tool protocol over HTTP itself
+        // ([`speaks_http_mcp`]) reaches the node's own servers on the node's
+        // port with the thread's key as a bearer token, and no `pill-node
+        // tools` relay starts for them (HC-2A). Any other keeps its relay; a
+        // thread in an Isolated VM is given neither ([`isolate`]).
         let over_http = tools_over_http(harness, in_vm);
         // The hub's tools reach the thread's harness through a tool server
         // of the node's own, whatever the harness.
@@ -1292,7 +1292,7 @@ impl RunHook for Shared {
                 taken.extend(every_threads.iter().flat_map(|server| [server.name.to_ascii_lowercase(), crate::harness_tools::claude_name(&server.name)]));
                 extras.tool_servers.extend(every_threads);
             }
-            extras.tool_servers.extend(crate::harness_tools::project_tool_servers(&settings, project.as_ref(), &taken));
+            extras.tool_servers.extend(crate::harness_tools::project_tool_servers(&settings, harness, project.as_ref(), &taken));
         }
         if let Some(chat) = chat {
             let vm = vm_env.as_ref().and_then(|env| env.get(zeron_harness::ISOLATED_VM_ENV).cloned());
@@ -1868,11 +1868,20 @@ fn name_guest_servers(harness: &str, env: &mut std::collections::BTreeMap<String
     }
 }
 
-/// Whether `harness`'s CLI speaks HTTP MCP itself (Claude Code's
-/// `"type": "http"` servers): the only harness ever given a server reached
-/// over HTTP. Every other driver starts its servers as commands.
+/// Whether `harness` speaks Streamable HTTP MCP itself, with headers of its
+/// own on every request, and opens a session the node has forgotten again:
+/// only such a one is ever given a server reached over HTTP. Claude Code
+/// (`"type": "http"`), Codex and Codex Security (`url`, `http_headers`),
+/// OpenCode (`"type": "remote"`) and Pi (its driver's bridge) do.
+///
+/// The others start their servers as commands. Muse Code (1.5.5) speaks HTTP
+/// but never opens a session again once the node answers `404`, as it does
+/// for one idle too long: every later call would fail, where its relay goes
+/// on. Antigravity aborts a turn on any server whose opening fails, and reads
+/// an error's `%` as a format, which its relay escapes
+/// ([`crate::tools::mark_error_percents_escaped`]).
 pub fn speaks_http_mcp(harness: &str) -> bool {
-    pill_proto::api::harness_id(harness) == "claude-code"
+    matches!(pill_proto::api::harness_id(harness).as_str(), "claude-code" | "codex" | pill_proto::api::CODEX_SECURITY | "opencode" | "pi")
 }
 
 /// Whether [`TOOLS_HTTP_VAR`]'s `value` turns the tool servers over HTTP off.
@@ -2587,13 +2596,21 @@ impl Node {
     /// What this node carries, for the hub. Each installed harness's
     /// version is what the harness says itself, all asked at once and each
     /// binary only once while it is the same
-    /// ([`crate::harness_updates::probe_installed`]); where the harness says
+    /// ([`crate::harness_updates::probe_installed`]); a sandbox's whose install
+    /// recorded its version is not asked
+    /// ([`crate::harness_updates::recorded_installed`]). Where the harness says
     /// none, a sandbox's is its managed install's, and then the engine's, as
     /// of its last check.
     pub async fn carries(&self) -> Carries {
         let rows = self.harnesses().await;
         let installed = self.installed_in(&rows);
-        let mut versions = crate::harness_updates::probe_installed(&self.shared.settings(), &installed).await;
+        let settings = self.shared.settings();
+        let mut versions = std::collections::HashMap::new();
+        if self.shared.is_sandbox_server() {
+            versions = crate::harness_updates::recorded_installed(&settings, &installed).await;
+        }
+        let unread: Vec<String> = installed.iter().filter(|name| !versions.contains_key(*name)).cloned().collect();
+        versions.extend(crate::harness_updates::probe_installed(&settings, &unread).await);
         self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&versions);
         let lacks = |versions: &std::collections::HashMap<String, String>| installed.iter().any(|name| !versions.contains_key(name));
         if self.shared.is_sandbox_server() && lacks(&versions) {
@@ -3070,13 +3087,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// HC-2A: a Claude Code thread's run reaches the node's own tool servers
-    /// over HTTP (the node's port, the thread's key as a bearer token) with
-    /// no relay process to start; every other harness keeps its relay, as
-    /// does a thread in an Isolated VM, and all of them when
+    /// HC-2A: a run of a harness that speaks HTTP MCP reaches the node's own
+    /// tool servers over HTTP (the node's port, the thread's key as a bearer
+    /// token) with no relay process to start; any other harness keeps its
+    /// relay, as does a thread in an Isolated VM, and all of them when
     /// [`TOOLS_HTTP_VAR`] turns it off.
     #[test]
-    fn a_claude_code_run_reaches_the_nodes_tool_servers_over_http_and_every_other_harness_by_relay() {
+    fn a_run_reaches_the_nodes_tool_servers_over_http_where_its_harness_speaks_it_and_by_relay_elsewhere() {
         let dir = std::env::temp_dir().join(format!("pill-node-tools-http-{}", uuid::Uuid::new_v4()));
         let store = Store::open(&dir.join("node.sqlite3")).unwrap();
         let thread: pill_proto::ThreadId = "thr_01M9ECNYV31QHP2887N7N10839".parse().unwrap();
@@ -3115,25 +3132,28 @@ mod tests {
         let key = shared.store.tools_key(&thread).unwrap();
         let own = |extras: &RunExtras, name: &str| extras.tool_servers.iter().find(|server| server.name == name).cloned();
 
-        for harness in ["claude-code", "Claude Code", "claude"] {
+        for harness in ["claude-code", "Claude Code", "claude", "codex", "codex-security", "opencode", "pi"] {
             let extras = shared.before_run(harness, Some("chat-http")).unwrap();
             let pill = own(&extras, crate::tools::SERVER).expect("the node's own server");
             assert_eq!(pill.url, Some(format!("http://{}/mcp", shared.tools.address())), "{harness}");
             assert_eq!(pill.headers.get("Authorization"), Some(&format!("Bearer {key}")), "{harness}");
             assert!(pill.command.is_empty() && pill.args.is_empty(), "{harness}: no relay process: {pill:?}");
-            assert!(pill.env.is_empty(), "{harness}: no key in its variables, no pre-approval: {pill:?}");
+            // What Pi's bridge is told of its eager tools, and nothing else.
+            assert!(pill.env.keys().all(|name| harness == "pi" && name.starts_with("PI_MCP_EAGER_")), "{harness}: no key in its variables, no pre-approval: {pill:?}");
+            assert_eq!(pill.env.contains_key("PI_MCP_EAGER_TOOLS"), harness == "pi", "{harness}");
+            assert!(pill.supports_parallel_tool_calls, "{harness}: as its relay says it");
             assert!(!format!("{pill:?}").contains(&key), "{harness}: the key never shows in {{:?}}");
             // Computer use, where it is offered here: over HTTP too, still
             // pre-approved, still the node's alone.
             if let Some(cua) = own(&extras, pill_proto::cua::CUA_SERVER) {
                 assert_eq!(cua.url, Some(format!("http://{}/mcp/cua", shared.tools.address())));
-                assert!(cua.command.is_empty());
+                assert!(cua.command.is_empty() && !cua.supports_parallel_tool_calls);
                 assert_eq!(cua.env.get(zeron_harness::approval::PRE_APPROVED_MCP_ENV).map(String::as_str), Some("1"));
             }
             // `pill-tool` from the agent's shell still finds the relay port.
             assert_eq!(extras.env.get("PILL_TOOLS_AT"), Some(&shared.tools.address()), "{harness}");
         }
-        for harness in ["codex", "opencode", "pi", "antigravity", "muse", "mock"] {
+        for harness in ["antigravity", "muse", "mock"] {
             let extras = shared.before_run(harness, Some("chat-http")).unwrap();
             let pill = own(&extras, crate::tools::SERVER).expect("the node's own server");
             assert!(pill.url.is_none() && pill.headers.is_empty(), "{harness} keeps its relay: {pill:?}");
@@ -3145,7 +3165,8 @@ mod tests {
         }
         assert!(tools_over_http("claude-code", false));
         assert!(!tools_over_http("claude-code", true), "a thread in an Isolated VM is given no address of the machine's");
-        assert!(!tools_over_http("codex", false));
+        assert!(!tools_over_http("codex", true));
+        assert!(!tools_over_http("muse", false) && !tools_over_http("antigravity", false));
         // The way back: what the node's environment may say.
         for off in ["0", "off", "OFF", " false ", "no"] {
             assert!(tools_http_off(Some(off)), "{off:?}");
@@ -3155,7 +3176,7 @@ mod tests {
         }
         // Minor 4: a run given the servers over HTTP never sends their key
         // through a proxy: loopback is in both NO_PROXY spellings.
-        for harness in ["claude-code"] {
+        for harness in ["claude-code", "codex", "codex-security", "opencode", "pi"] {
             let extras = shared.before_run(harness, Some("chat-http")).unwrap();
             for name in ["NO_PROXY", "no_proxy"] {
                 let hosts: Vec<&str> = extras.env[name].split(',').collect();

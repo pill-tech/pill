@@ -20,8 +20,8 @@
 //! a notice when the thread's list changes.
 //!
 //! The same port speaks the tool protocol over Streamable HTTP too
-//! ([`http`]): a harness that reaches a tool server at an address itself is
-//! given `http://127.0.0.1:<port>/mcp` (or `/mcp/cua`) and the thread's key
+//! ([`http`]): a harness that reaches a tool server at an address itself
+//! ([`crate::node::speaks_http_mcp`]) is given `http://127.0.0.1:<port>/mcp` (or `/mcp/cua`) and the thread's key
 //! as a bearer token ([`Tools::http_server_for`]), and starts no relay
 //! process at all. What it is served is the relay's very session.
 //!

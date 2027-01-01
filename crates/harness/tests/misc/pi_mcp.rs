@@ -119,3 +119,20 @@ async fn mcp_injection_pi_spills_an_oversized_answer_to_a_file() {
 async fn mcp_injection_pi_offers_listed_tools_to_code_mode_scripts() {
     run_script("tests/fixtures/pi-mcp-codemode-test.mjs", "", 40).await;
 }
+
+/// A server with a `url` is reached over Streamable HTTP by the bridge
+/// itself, no process started: its headers and session on every request,
+/// answers as events or JSON, calls side by side, notices, cancels, a lost
+/// session opened again (the refused call, never run, sent once more), one
+/// cut short never sent again, and the session ended at shutdown.
+#[tokio::test]
+async fn mcp_injection_pi_reaches_a_server_over_http_without_a_process() {
+    run_script("tests/fixtures/pi-mcp-http-test.mjs", "", 40).await;
+}
+
+/// The host's compile cache speeds Pi's own start and reaches no command Pi
+/// starts; a person's own `NODE_COMPILE_CACHE` is left as it is.
+#[tokio::test]
+async fn mcp_injection_pi_keeps_the_hosts_compile_cache_from_its_commands() {
+    run_script("tests/fixtures/pi-compile-cache-test.mjs", "", 30).await;
+}

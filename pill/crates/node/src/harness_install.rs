@@ -20,6 +20,10 @@
 //!   aside and renamed.
 //! - **Idempotent.** A completed install whose marker holds the digest
 //!   expected is never fetched again.
+//! - **Known without running it.** What is installed is written in
+//!   `<dir>/.versions.json` ([`VERSIONS_FILE`], [`Recorded`]), so its version
+//!   is read, not asked; and Pi's compiled code is kept in
+//!   `<dir>/compile-cache` ([`COMPILE_CACHE_DIR`]) for its first start.
 //! - **Nothing of a node.** Only `<dir>` is written: no id, key or store.
 
 use std::collections::BTreeMap;
@@ -56,6 +60,18 @@ pub const MANAGED_HARNESS_BIN_VAR: &str = zeron_harness::MANAGED_HARNESS_BIN_VAR
 pub const HARNESSES_DIR_VAR: &str = "PILL_HARNESSES_DIR";
 /// What marks a completed install: the digest it was verified against.
 pub const INSTALL_MARKER: &str = ".pill-install-ok";
+/// In a harnesses folder, what is installed there: a JSON object of each
+/// harness's name and its [`Recorded`]. Replaced whole by a rename, under
+/// [`VERSIONS_LOCK`].
+pub const VERSIONS_FILE: &str = ".versions.json";
+/// The empty file locked while [`VERSIONS_FILE`] is changed: harnesses are
+/// installed side by side.
+const VERSIONS_LOCK: &str = ".versions.lock";
+/// In a harnesses folder, the code Node.js compiled as the installer first
+/// ran a harness ([`compile_cache_in`]).
+pub const COMPILE_CACHE_DIR: &str = "compile-cache";
+/// Node.js's own variable for where it keeps compiled code.
+pub const COMPILE_CACHE_VAR: &str = "NODE_COMPILE_CACHE";
 
 /// What a Muse download says it is: Muse's own launcher.
 pub(crate) const MUSE_USER_AGENT: &str = "muse-code/launcher-4";
@@ -669,6 +685,7 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
         // The Node.js it was installed with may be gone since.
         node_ready(&dir, pin, &folder)?;
         let wrapper = write_wrapper(&dir, pin, &wanted, &digest)?;
+        keep_known(&dir, pin, &wanted, &folder, &wrapper);
         return Ok(Installed { harness: id, version: wanted, digest, folder, wrapper, fetched: false });
     }
     let staging = dir.join(format!(".tmp-{id}-{wanted}-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
@@ -700,12 +717,14 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
         // The Node.js it was installed with may be gone since.
         node_ready(&dir, pin, &folder)?;
         let wrapper = write_wrapper(&dir, pin, &wanted, &digest)?;
+        keep_known(&dir, pin, &wanted, &folder, &wrapper);
         return Ok(Installed { harness: id, version: wanted, digest, folder, wrapper, fetched: false });
     }
     put_folder(&staging, &folder)?;
     guard.disarm();
     node_ready(&dir, pin, &folder)?;
     let wrapper = verify_and_put(&dir, pin, &wanted, &digest, &folder)?;
+    record_or_warn(&dir, pin, &wanted, &folder);
     Ok(Installed { harness: id, version: wanted, digest, folder, wrapper, fetched: true })
 }
 
@@ -926,6 +945,128 @@ pub fn write_wrapper(dir: &Path, pin: &Pin, version: &str, digest: &str) -> anyh
 /// scanner (Windows Defender) reads a binary of a few hundred megabytes.
 const VERIFY_WAIT: Duration = Duration::from_secs(60);
 
+/// What [`VERSIONS_FILE`] says of one harness. No more than this is ever
+/// written there: nothing of a person, a node or its settings.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Recorded {
+    /// The version installed, as its folder is named.
+    pub version: String,
+    /// The file its command runs, from the harnesses folder (so that the
+    /// folder can be copied elsewhere whole).
+    pub path: String,
+    /// That file's size in bytes, and when it was last written in seconds
+    /// since 1970, links followed: with either changed the record is void.
+    pub size: u64,
+    pub mtime_secs: u64,
+}
+
+/// The size of the file at `path` and when it was written, as [`Recorded`]
+/// has them.
+fn stat_of(path: &Path) -> std::io::Result<(u64, u64)> {
+    let meta = std::fs::metadata(path)?;
+    let written = meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    Ok((meta.len(), written))
+}
+
+/// The version `<dir>/bin/<bin>` says it runs (its `pill-harness:` line).
+pub(crate) fn wrapper_version(dir: &Path, pin: &Pin) -> Option<String> {
+    let command = std::fs::read_to_string(dir.join("bin").join(pin.command())).ok()?;
+    command.lines().find_map(|line| {
+        let mut words = line.split_once("pill-harness: ")?.1.split_whitespace();
+        (words.next()? == pin.harness).then(|| words.next().map(str::to_owned))?
+    })
+}
+
+/// All of `<dir>/.versions.json`, by harness. One that is missing or cannot
+/// be read says nothing.
+fn read_versions(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read(dir.join(VERSIONS_FILE)).ok().and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or_default()
+}
+
+/// The version of the harness installed in the harnesses folder `dir`, as
+/// [`VERSIONS_FILE`] has it: only while the file it names is as it was
+/// written, and the command there runs that version. Three small reads,
+/// nothing run. An image whose files were all given the time 0 still counts.
+pub fn recorded_version(dir: &Path, pin: &Pin) -> Option<String> {
+    let recorded: Recorded = serde_json::from_value(read_versions(dir).remove(&pin.harness)?).ok()?;
+    let (size, written) = stat_of(&dir.join(&recorded.path)).ok()?;
+    let same = size == recorded.size && (written == recorded.mtime_secs || written == 0);
+    (same && wrapper_version(dir, pin)? == recorded.version).then_some(recorded.version)
+}
+
+/// [`recorded_version`] of `harness` run as `command`, with the harnesses
+/// folder that says so: the one `command` is in the `bin` of, else the one
+/// its link leads to (a provider's image). None for any other command.
+pub fn recorded_command(harness: &str, command: &Path) -> Option<(String, PathBuf)> {
+    let pin = pin(harness)?;
+    let of = |command: &Path| {
+        let bin = command.parent().filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))?;
+        let dir = (command.file_name()? == pin.command().as_str()).then(|| bin.parent())??;
+        Some((recorded_version(dir, pin)?, dir.to_path_buf()))
+    };
+    of(command).or_else(|| of(&std::fs::canonicalize(command).ok()?))
+}
+
+/// The version recorded for the command at `command`, whichever harness's it
+/// is ([`recorded_command`]).
+pub(crate) fn recorded_as(command: &Path) -> Option<String> {
+    let name = command.file_name()?.to_str()?;
+    let pin = pins().iter().find(|pin| pin.command() == name)?;
+    recorded_command(&pin.harness, command).map(|(version, _)| version)
+}
+
+/// Writes what is installed in `folder` into `<dir>/.versions.json`, the
+/// other harnesses' entries as they were.
+fn record(dir: &Path, pin: &Pin, version: &str, folder: &Path) -> anyhow::Result<()> {
+    let target = pin.target_in(folder);
+    let (size, mtime_secs) = stat_of(&target)?;
+    let path = target.strip_prefix(dir)?.to_string_lossy().into_owned();
+    let entry = serde_json::to_value(Recorded { version: version.to_owned(), path, size, mtime_secs })?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(VERSIONS_LOCK))?;
+    lock.lock()?;
+    let mut all = read_versions(dir);
+    if all.get(&pin.harness) == Some(&entry) {
+        return Ok(());
+    }
+    all.insert(pin.harness.clone(), entry);
+    let aside = dir.join(format!(".tmp-versions-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    let _aside = TmpGuard::new(aside.clone());
+    write_new(&aside, &serde_json::to_vec_pretty(&all)?)?;
+    while_held(|| std::fs::rename(&aside, dir.join(VERSIONS_FILE)))?;
+    Ok(())
+}
+
+/// [`record`], which no install fails for: without it the version is asked
+/// of the harness, as before.
+fn record_or_warn(dir: &Path, pin: &Pin, version: &str, folder: &Path) {
+    if let Err(err) = record(dir, pin, version, folder) {
+        eprintln!("{} {version} is installed, but {VERSIONS_FILE} could not be written: {err:#}", pin.harness);
+    }
+}
+
+/// Where Node.js keeps what it compiled of this harness, for one whose start
+/// gains by it: Pi alone. Its modules load a quarter faster from there.
+/// Codex's launcher is one small file that gains nothing, the others are no
+/// Node.js programs or gain only in a command a run rarely starts, and the
+/// variable would reach every command their agents start
+/// ([`crate::harness_tools::compile_cache_for`]).
+fn compile_cache_in(dir: &Path, pin: &Pin) -> Option<PathBuf> {
+    (pin.harness == "pi").then(|| dir.join(COMPILE_CACHE_DIR))
+}
+
+/// For an install that was here already: its record, and its compiled code
+/// where there is none or it is another build's. No install fails for
+/// either.
+fn keep_known(dir: &Path, pin: &Pin, version: &str, folder: &Path, command: &Path) {
+    if let Some(cache) = compile_cache_in(dir, pin)
+        && (!cache.is_dir() || recorded_version(dir, pin).as_deref() != Some(version))
+        && let Err(err) = run_version(command, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), Some(&cache))
+    {
+        eprintln!("{} {version} is installed, but its compiled code could not be kept: {err:#}", pin.harness);
+    }
+    record_or_warn(dir, pin, version, folder);
+}
+
 /// A new install's wrapper, first written beside the real one
 /// (`.verify-*`) and run with `--version` (its own updates off): only an
 /// install that answers is put in place of `<dir>/bin/<bin>`. One that
@@ -939,7 +1080,12 @@ fn verify_and_put(dir: &Path, pin: &Pin, version: &str, digest: &str, folder: &P
     let checked = (|| -> anyhow::Result<()> {
         write_new(&verify, text.as_bytes())?;
         set_mode(&verify, 0o755)?;
-        run_version(&verify, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref())
+        // What an older version left compiled is of no use to this one.
+        let cache = compile_cache_in(dir, pin);
+        if let Some(cache) = &cache {
+            let _ = std::fs::remove_dir_all(cache);
+        }
+        run_version(&verify, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), cache.as_deref())
     })();
     let _ = std::fs::remove_file(&verify);
     if let Err(why) = checked {
@@ -1000,14 +1146,21 @@ fn throwaway_home(under: &Path) -> Option<(TmpGuard, PathBuf)> {
 /// process group of its own, killed whichever way the check ends (it
 /// ended, it was late, or this unwound), as the node's other version
 /// probes are: what a launcher starts on `--version` is never left running.
-fn run_version(command: &Path, isolated_under: Option<&Path>) -> anyhow::Result<()> {
-    run_version_within(command, isolated_under, VERIFY_WAIT)
+/// With `compile_cache`, Node.js keeps the code it compiles there
+/// ([`compile_cache_in`]).
+fn run_version(command: &Path, isolated_under: Option<&Path>, compile_cache: Option<&Path>) -> anyhow::Result<()> {
+    run_version_within(command, isolated_under, compile_cache, VERIFY_WAIT)
 }
 
 /// [`run_version`], waited for at most `wait`.
-fn run_version_within(command: &Path, isolated_under: Option<&Path>, wait: Duration) -> anyhow::Result<()> {
+fn run_version_within(command: &Path, isolated_under: Option<&Path>, compile_cache: Option<&Path>, wait: Duration) -> anyhow::Result<()> {
     let mut run = Command::new(command);
     run.arg("--version").envs(crate::setup::PROBE_NO_AUTO_UPDATE_ENV.iter().copied());
+    if let Some(cache) = compile_cache {
+        // `NODE_OPTIONS` can have Node.js load the installer's own modules,
+        // whose code would be kept with the harness's.
+        run.env(COMPILE_CACHE_VAR, cache).env_remove("NODE_OPTIONS");
+    }
     let _home = isolated_under.and_then(throwaway_home).map(|(guard, home)| {
         run.env("HOME", &home);
         for (var, under) in VERIFY_XDG {
@@ -1371,7 +1524,7 @@ fn npm_install(staging: &Path, npm: &Runtime, asked: &Package<'_>) -> anyhow::Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::test_files::ends;
@@ -1795,6 +1948,163 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An install of `version` in `dir` as [`install`] leaves it, its harness
+    /// the script `body`, unrecorded.
+    #[cfg(unix)]
+    fn put_install(dir: &Path, pin: &Pin, version: &str, body: &str) -> PathBuf {
+        let folder = dir.join(&pin.harness).join(version);
+        let target = pin.target_in(&folder);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        crate::test_files::write_executable(&target, body);
+        std::fs::write(folder.join(INSTALL_MARKER), "sha512-abc\n").unwrap();
+        folder
+    }
+
+    /// A harness installed in `dir` and recorded, as [`install`] leaves one:
+    /// its command, which fails if anything runs it.
+    #[cfg(unix)]
+    pub(crate) fn put_recorded(dir: &Path, harness: &str, version: &str) -> PathBuf {
+        let pin = pin(harness).unwrap();
+        let folder = put_install(dir, pin, version, "#!/bin/sh\nexit 9\n");
+        let command = write_wrapper(dir, pin, version, "sha512-abc").unwrap();
+        record(dir, pin, version, &folder).unwrap();
+        command
+    }
+
+    /// What is installed is read off `.versions.json` with nothing run, for
+    /// as long as the harness's file and its command are as recorded.
+    #[cfg(unix)]
+    #[test]
+    fn an_installs_version_is_read_off_its_record_until_its_file_changes() {
+        let dir = scratch_dir();
+        let (opencode, codex) = (pin("opencode").unwrap(), pin("codex").unwrap());
+        let body = "#!/bin/sh\necho never run >&2\nexit 9\n";
+        for (pin, version) in [(opencode, "9.1.0"), (codex, "9.2.0")] {
+            let folder = put_install(&dir, pin, version, body);
+            write_wrapper(&dir, pin, version, "sha512-abc").unwrap();
+            assert_eq!(recorded_version(&dir, pin), None, "nothing recorded yet");
+            record(&dir, pin, version, &folder).unwrap();
+        }
+        let said: BTreeMap<String, Recorded> = serde_json::from_slice(&std::fs::read(dir.join(VERSIONS_FILE)).unwrap()).unwrap();
+        assert_eq!(said.keys().collect::<Vec<_>>(), ["codex", "opencode"], "the first one's entry is kept");
+        let target = opencode.target_in(&dir.join("opencode/9.1.0"));
+        let (size, mtime_secs) = stat_of(&target).unwrap();
+        assert_eq!(said["opencode"], Recorded { version: "9.1.0".into(), path: "opencode/9.1.0/pkg/node_modules/.bin/opencode".into(), size, mtime_secs });
+        assert!(std::fs::read_dir(&*dir).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with(".tmp-")), "nothing left aside");
+
+        let command = dir.join("bin/opencode");
+        assert_eq!(recorded_command("opencode", &command), Some(("9.1.0".to_owned(), dir.to_path_buf())));
+        // A command linked to it from elsewhere leads to it; one of the same
+        // name that is no link does not.
+        let elsewhere = dir.join("elsewhere/bin");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&command, elsewhere.join("opencode")).unwrap();
+        assert_eq!(recorded_command("opencode", &elsewhere.join("opencode")).unwrap().0, "9.1.0");
+        crate::test_files::write_executable(&elsewhere.join("codex"), body);
+        assert_eq!(recorded_command("codex", &elsewhere.join("codex")), None);
+
+        let touch = |secs: u64| std::fs::File::options().append(true).open(&target).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        touch(mtime_secs + 7);
+        assert_eq!(recorded_version(&dir, opencode), None, "written again since");
+        touch(0);
+        assert_eq!(recorded_version(&dir, opencode).as_deref(), Some("9.1.0"), "an image's files all have the time 0");
+        crate::test_files::write_executable(&target, format!("{body}# longer\n"));
+        touch(mtime_secs);
+        assert_eq!(recorded_version(&dir, opencode), None, "another size");
+        assert_eq!(recorded_version(&dir, codex).as_deref(), Some("9.2.0"), "the other's stands");
+        // Its command was pointed at another version, and the record not yet.
+        put_install(&dir, codex, "9.3.0", body);
+        write_wrapper(&dir, codex, "9.3.0", "sha512-abc").unwrap();
+        assert_eq!(recorded_version(&dir, codex), None);
+        // A file cut short says nothing, and the next install writes it anew.
+        std::fs::write(dir.join(VERSIONS_FILE), "{\"codex\":").unwrap();
+        assert_eq!(recorded_version(&dir, codex), None);
+        record(&dir, codex, "9.3.0", &dir.join("codex/9.3.0")).unwrap();
+        assert_eq!(recorded_version(&dir, codex).as_deref(), Some("9.3.0"));
+    }
+
+    /// Harnesses are installed side by side: no entry is lost to another's.
+    #[cfg(unix)]
+    #[test]
+    fn records_written_at_once_are_all_kept() {
+        let dir = scratch_dir();
+        std::thread::scope(|scope| {
+            for harness in MANAGED {
+                let dir = &*dir;
+                scope.spawn(move || {
+                    let pin = pin(harness).unwrap();
+                    record(dir, pin, "9.0.0", &put_install(dir, pin, "9.0.0", "#!/bin/sh\n")).unwrap();
+                });
+            }
+        });
+        let mut all: Vec<&str> = MANAGED.to_vec();
+        all.sort_unstable();
+        assert_eq!(read_versions(&dir).keys().collect::<Vec<_>>(), all);
+    }
+
+    /// Pi's check has Node.js keep its compiled code in the harnesses
+    /// folder, with no module of the installer's own loaded into it; what an
+    /// older version left goes. No other harness's check is told of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_pi_install_keeps_its_compiled_code_and_no_other_does() {
+        let dir = scratch_dir();
+        let says = "#!/bin/sh\n[ -z \"$NODE_COMPILE_CACHE\" ] || { mkdir -p \"$NODE_COMPILE_CACHE\" && echo \"${NODE_OPTIONS-unset}\" >> \"$NODE_COMPILE_CACHE/ran\"; }\necho 9.0.0\n";
+        let cache = dir.join(COMPILE_CACHE_DIR);
+        let codex = pin("codex").unwrap();
+        let folder = put_install(&dir, codex, "9.0.0", says);
+        if std::env::var_os(COMPILE_CACHE_VAR).is_none() {
+            verify_and_put(&dir, codex, "9.0.0", "sha512-abc", &folder).unwrap();
+            assert!(!cache.exists());
+        }
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("an-older-versions"), "").unwrap();
+        let pi = pin("pi").unwrap();
+        let folder = put_install(&dir, pi, "9.0.0", says);
+        let command = verify_and_put(&dir, pi, "9.0.0", "sha512-abc", &folder).unwrap();
+        let ran = || std::fs::read_to_string(cache.join("ran")).unwrap_or_default();
+        assert_eq!(ran(), "unset\n");
+        assert!(!cache.join("an-older-versions").exists());
+        // Here already: run once more only where it is not recorded, or its
+        // compiled code is gone.
+        keep_known(&dir, pi, "9.0.0", &folder, &command);
+        assert_eq!((ran().lines().count(), recorded_version(&dir, pi).as_deref()), (2, Some("9.0.0")));
+        keep_known(&dir, pi, "9.0.0", &folder, &command);
+        assert_eq!(ran().lines().count(), 2);
+        std::fs::remove_dir_all(&cache).unwrap();
+        keep_known(&dir, pi, "9.0.0", &folder, &command);
+        assert_eq!(ran().lines().count(), 1);
+    }
+
+    /// What Node.js really keeps, and the record, hold nothing of the
+    /// installer's environment.
+    #[cfg(unix)]
+    #[test]
+    fn neither_the_compiled_code_nor_the_record_holds_a_secret() {
+        let dir = scratch_dir();
+        let pi = pin("pi").unwrap();
+        let folder = dir.join("pi/9.0.0");
+        let target = pi.target_in(&folder);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        // Node.js keeps the code of modules it loads, not of the first file.
+        std::fs::write(target.with_file_name("lib.cjs"), format!("exports.key = () => process.env.PILL_TEST_KEY;\n{}", "exports.pad = a => a + 1;\n".repeat(200))).unwrap();
+        crate::test_files::write_executable(&target, "#!/bin/sh\nexport PILL_TEST_KEY=sk-very-secret-0123456789\nexec node -e \"const {key} = require('$(dirname \"$0\")/lib.cjs'); if (!key()) process.exit(4); console.log('9.0.0')\"\n");
+        verify_and_put(&dir, pi, "9.0.0", "sha512-abc", &folder).unwrap();
+        record(&dir, pi, "9.0.0", &folder).unwrap();
+        let mut held = vec![dir.join(VERSIONS_FILE)];
+        let mut folders = vec![dir.join(COMPILE_CACHE_DIR)];
+        while let Some(at) = folders.pop() {
+            for entry in std::fs::read_dir(at).unwrap().flatten() {
+                if entry.path().is_dir() { folders.push(entry.path()) } else { held.push(entry.path()) }
+            }
+        }
+        assert!(held.len() > 1, "Node.js kept nothing");
+        for file in held {
+            let body = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            assert!(!body.contains("sk-very-secret"), "{}", file.display());
+        }
+    }
+
     /// A version check runs in the installer's own home, as a member's or a
     /// sandbox's version-manager shims need (Volta, asdf, mise find theirs
     /// through it; on macOS the Keychain too): a throwaway one only where a
@@ -1856,7 +2166,7 @@ mod tests {
         let seen = dir.join("seen");
         let script = dir.join("harness");
         crate::test_files::write_executable(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" > '{}'\ntouch \"$HOME/.first-run.json\" \"$XDG_CONFIG_HOME/settings.json\"\necho harness 1.0.0\n", seen.display()));
-        run_version(&script, Some(&dir)).unwrap();
+        run_version(&script, Some(&dir), None).unwrap();
         let seen = std::fs::read_to_string(&seen).unwrap();
         let lines: Vec<&str> = seen.lines().collect();
         assert_eq!(lines.len(), 5, "{seen}");
@@ -1872,7 +2182,7 @@ mod tests {
         // and is never failed for it.
         let plain = dir.join("plain");
         crate::test_files::write_executable(&plain, "#!/bin/sh\necho harness 1.0.0\n");
-        run_version(&plain, Some(&dir.join("missing/deeper"))).unwrap();
+        run_version(&plain, Some(&dir.join("missing/deeper")), None).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1887,11 +2197,11 @@ mod tests {
         // 256 KiB on each stream: four times what a pipe holds.
         crate::test_files::write_executable(&script, "#!/bin/sh\nhead -c 262144 /dev/zero | tr '\\0' o\nhead -c 262144 /dev/zero | tr '\\0' e >&2\necho the-last-word >&2\nexit ${CODE:-0}\n");
         let started = std::time::Instant::now();
-        run_version(&script, None).unwrap();
+        run_version(&script, None, None).unwrap();
         assert!(started.elapsed() < VERIFY_WAIT, "drained as it ran");
         let failing = dir.join("failing");
         crate::test_files::write_executable(&failing, format!("#!/bin/sh\nCODE=5 exec '{}'\n", script.display()));
-        let err = format!("{:#}", run_version(&failing, None).unwrap_err());
+        let err = format!("{:#}", run_version(&failing, None, None).unwrap_err());
         assert!(err.contains("the-last-word") && err.contains("exit"), "{}", &err[..err.len().min(200)]);
         assert!(err.len() < 3 * VERIFY_KEEP, "only the tail is kept: {} bytes", err.len());
         let _ = std::fs::remove_dir_all(dir);
@@ -1915,7 +2225,7 @@ mod tests {
             let asked_at = std::time::Instant::now();
             // Only the late one is cut short; the others end on their own.
             let wait = if name == "late" { Duration::from_secs(3) } else { VERIFY_WAIT };
-            let result = run_version_within(&script, None, wait);
+            let result = run_version_within(&script, None, None, wait);
             assert!(asked_at.elapsed() < Duration::from_secs(10), "{name}: waited on the child: {:?}", asked_at.elapsed());
             match name {
                 "said" => assert!(result.is_ok(), "{result:?}"),

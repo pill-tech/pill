@@ -1,9 +1,23 @@
 // Per-run Zeron delegation bridge. No global settings or packages are modified.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { lstat, mkdir, readdir, realpath, unlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+
+// The host had Node.js load Pi's own code from a compile cache, and says so
+// by the same folder in its mark. Node.js read the variable as it started:
+// taken out here, it reaches no command Pi or its tools start. A person's own
+// has no such mark, and stays.
+{
+  const { NODE_COMPILE_CACHE: cache, PILL_HARNESS_COMPILE_CACHE: mark } = process.env;
+  if (mark !== undefined && cache === mark) delete process.env.NODE_COMPILE_CACHE;
+  delete process.env.PILL_HARNESS_COMPILE_CACHE;
+}
 
 // JSON-RPC over stdio is one message to a line, ended by "\n" alone (an
 // "\r" before it is dropped). node:readline also ends a line at a lone "\r"
@@ -44,6 +58,167 @@ function readLines(stream, onLine, onEnd) {
 // string; escaped, a peer that splits lines as node:readline does reads the
 // line whole too.
 const line = (message) => JSON.stringify(message).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029")) + "\n";
+
+// A server reached over Streamable HTTP (the config's `url`), with the
+// surface of a spawned one that the bridge uses: messages written to `stdin`
+// a line each, the server's read from `stdout` a line each, `error` and
+// `exit`, and `kill`. So a server at an address and one started as a command
+// share the handshake, the calls, the cancels and the reconnects; only no
+// process is started.
+//
+// Each message is a POST of its own, sent at once (calls run side by side),
+// with `headers` and, once `initialize` is answered, its session. Answers
+// come as one JSON body or as an event stream. After the handshake one GET
+// holds the stream of what the server says unasked, where it has one,
+// opened again when it drops. A session the server no longer has (404), or
+// a request cut short, ends this connection as a process's exit does: what
+// waits is refused, and the next call shakes hands again. The request a 404
+// answered was not run: its error names it (`notRun`).
+const LISTEN_AGAIN_MS = 1000;
+function connectHttp(url, headers) {
+  const target = new URL(url);
+  const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+  const server = new EventEmitter();
+  const stdout = new PassThrough();
+  const open = new Set();
+  // Requests by their JSON-RPC id, so a cancelled one is let go.
+  const asked = new Map();
+  let session, listening, gone = false;
+  const end = error => {
+    if (gone) return;
+    gone = true;
+    server.stdin.writable = false;
+    clearTimeout(listening);
+    for (const request of open) request.destroy();
+    open.clear();
+    asked.clear();
+    stdout.end();
+    if (error) server.emit("error", error);
+    server.emit("exit", null, null);
+  };
+  const lost = id => Object.assign(new Error("the MCP server no longer has this session"), {notRun: id});
+  const say = text => { if (!gone) stdout.write(text); };
+  const start = (method, extra, onResponse) => {
+    const request = send(target, {
+      method,
+      // A connection to a request: a call may hold its own for an hour.
+      agent: false,
+      headers: {...headers, ...(session ? {"mcp-session-id": session} : {}), ...extra},
+    }, onResponse);
+    open.add(request);
+    request.on("close", () => open.delete(request));
+    return request;
+  };
+  // The data of each event of a stream, whole.
+  const events = (response, onData, onEnd) => {
+    let data = [];
+    readLines(response, text => {
+      if (text.startsWith("data:")) data.push(text.slice(text[5] === " " ? 6 : 5));
+      else if (text === "" && data.length) {
+        onData(data.join(" "));
+        data = [];
+      }
+    }, onEnd);
+  };
+  const isEvents = response => String(response.headers["content-type"] ?? "").includes("text/event-stream");
+  const listen = () => {
+    const request = start("GET", {accept: "text/event-stream"}, response => {
+      if (response.statusCode === 404) {
+        response.resume();
+        return end(lost());
+      }
+      // No such stream here (405): notices are not owed.
+      if (response.statusCode !== 200 || !isEvents(response)) return response.resume();
+      events(response, text => say(`${text}\n`), () => {
+        if (!gone) listening = setTimeout(listen, LISTEN_AGAIN_MS);
+      });
+    });
+    request.on("error", end);
+    request.end();
+  };
+  const post = (text, done) => {
+    const message = JSON.parse(text);
+    const id = message.method !== undefined ? message.id : undefined;
+    const body = Buffer.from(text, "utf8");
+    let answered = id === undefined;
+    // Refuses this request alone, as an error of the server's would.
+    const refuse = why => {
+      if (answered) return;
+      answered = true;
+      say(line({jsonrpc: "2.0", id, error: {code: -32603, message: why}}));
+    };
+    const request = start("POST", {
+      "content-type": "application/json", accept: "application/json, text/event-stream", "content-length": body.length,
+    }, response => {
+      const status = response.statusCode;
+      if (message.method === "initialize") session = response.headers["mcp-session-id"];
+      if (status === 404 && session) {
+        response.resume();
+        return end(lost(id));
+      }
+      if (status < 200 || status > 299) {
+        response.resume();
+        return refuse(`the MCP server answered HTTP ${status}`);
+      }
+      // One line to a message, whatever line breaks it came with.
+      const take = got => {
+        let message;
+        try { message = JSON.parse(got); } catch { return say(`${got.replace(/[\r\n]+/g, " ")}\n`); }
+        if (message?.id === id && message.method === undefined) answered = true;
+        say(line(message));
+      };
+      const over = () => {
+        if (!response.complete && !request.cancelled) return end(new Error("the MCP server closed the connection before it answered"));
+        refuse("the MCP server sent no answer");
+      };
+      if (isEvents(response)) events(response, take, over);
+      else {
+        const chunks = [];
+        response.on("data", chunk => chunks.push(chunk));
+        response.on("close", () => {
+          const whole = Buffer.concat(chunks).toString("utf8").trim();
+          if (whole && response.complete) take(whole);
+          over();
+        });
+      }
+      if (message.method === "notifications/initialized") listen();
+    });
+    if (id !== undefined) {
+      asked.set(id, request);
+      request.on("close", () => asked.delete(id));
+    }
+    request.on("error", error => { if (!request.cancelled) end(error); });
+    request.end(body, done);
+    // A cancel is said to the server first, then its call let go of here.
+    const call = message.method === "notifications/cancelled" ? asked.get(message.params?.requestId) : undefined;
+    if (call) {
+      call.cancelled = true;
+      request.on("close", () => call.destroy());
+    }
+  };
+  server.stdin = Object.assign(new EventEmitter(), {
+    writable: true,
+    write: (text, done) => {
+      if (gone) done?.(new Error("the MCP connection is closed"));
+      else post(text, () => done?.());
+      return !gone;
+    },
+  });
+  server.stdout = stdout;
+  server.kill = () => {
+    if (gone) return;
+    // Tells the server the session is over; nothing waits for its answer,
+    // and it never holds this process open.
+    if (session) {
+      const bye = send(target, {method: "DELETE", agent: false, headers: {...headers, "mcp-session-id": session}}, response => response.resume());
+      bye.on("error", () => {});
+      bye.on("socket", socket => socket.unref());
+      bye.end();
+    }
+    end();
+  };
+  return server;
+}
 
 // B116 follow-up: a tool's input schema as Pi hands it to the model, without
 // the upper bounds a provider may enforce by cutting instead of refusing.
@@ -184,7 +359,8 @@ const grouped = n => n.toLocaleString("en-US");
 
 export default function (pi) {
   const config = JSON.parse(process.env.ZERON_PI_MCP);
-  // `child` is the server process, `ready` the one that finished its
+  // `child` is the server process (or its like for one reached at an
+  // address, [connectHttp]), `ready` the one that finished its
   // handshake and has not exited since, `started` whether a session is
   // open (between session_start and session_shutdown).
   let child, ready, started = false, nextId = 0;
@@ -223,7 +399,8 @@ export default function (pi) {
       }, method === "tools/call" ? 3_720_000 : 15_000);
       pending.set(id, {
         resolve: value => { cleanup(); resolve(value); },
-        reject: error => { cleanup(); reject(error); },
+        // `notRun` names the one request a lost session refused.
+        reject: error => { cleanup(); reject(error.notRun === undefined ? error : Object.assign(new Error(error.message), {again: error.notRun === id})); },
       });
       signal?.addEventListener("abort", abort, {once: true});
       child.stdin.write(line({jsonrpc: "2.0", id, method, params}), error => {
@@ -320,7 +497,9 @@ export default function (pi) {
   // for good. A call finding no live connection makes one: one handshake
   // at a time, which every waiting call shares, tried up to
   // CONNECT_ATTEMPTS times with CONNECT_BACKOFF_MS between. Only the
-  // handshake is retried, never a tools/call (it may have run).
+  // handshake is retried, never a tools/call (it may have run), but for one
+  // a server at an address refused because its session is gone: that one
+  // was not run, and is sent once more.
   const CONNECT_ATTEMPTS = 3;
   const CONNECT_BACKOFF_MS = [250, 1000];
   const cancelled = () => new Error("Pill MCP request cancelled");
@@ -368,7 +547,14 @@ export default function (pi) {
   }
   async function callTool(name, args, signal) {
     await ensureConnected(signal);
-    const result = await rpc("tools/call", {name, arguments: args}, signal);
+    let result;
+    try {
+      result = await rpc("tools/call", {name, arguments: args}, signal);
+    } catch (error) {
+      if (!error.again) throw error;
+      await ensureConnected(signal);
+      result = await rpc("tools/call", {name, arguments: args}, signal);
+    }
     if (result.isError) throw new Error(result.content?.filter(c => c.type === "text").map(c => c.text).join("\n") || "Pill tool failed");
     return {content: result.content, details: result.structuredContent ?? {}};
   }
@@ -1244,12 +1430,12 @@ export default function (pi) {
       }, args => typeof args?.name === "string" && args.name.trim() ? args.name.trim() : `${prefix}call_tool`),
     });
   }
-  // Spawns the server and runs its handshake (initialize, then the first
+  // Spawns the server (or connects to its address) and runs its handshake (initialize, then the first
   // tools/list); resolves once it is `ready`. Any connection before it is
   // closed first.
   async function handshake() {
     close();
-    child = spawn(config.command, config.args, {
+    child = config.url ? connectHttp(config.url, config.headers ?? {}) : spawn(config.command, config.args, {
       env: {...process.env, ...config.env}, stdio: ["pipe", "pipe", "inherit"],
     });
     const owned = child;

@@ -104,12 +104,13 @@ pub fn reasoning_of(effort: Option<&str>) -> Option<zeron_proto::ReasoningLevel>
 
 /// A tool server the node carries: a command to start, or (with a `url`)
 /// one reached over Streamable HTTP with `headers` on every request, as the
-/// node's own `pill` and `pill_cua` are to Claude Code
-/// ([`crate::tools::Tools::http_server_for`]): no helper process at all.
+/// node's own `pill` and `pill_cua` are to a harness that speaks it
+/// ([`crate::node::speaks_http_mcp`], [`crate::tools::Tools::http_server_for`]):
+/// no helper process at all.
 ///
-/// Only the node itself makes one with a `url`: its own, and for Claude
-/// Code one of its settings' at an address
-/// ([`crate::harness_tools::global_tool_servers`]). What it reads from
+/// Only the node itself makes one with a `url`: its own, and one of its
+/// settings' at an address ([`crate::harness_tools::global_tool_servers`],
+/// [`crate::harness_tools::project_tool_servers`]). What it reads from
 /// `tool-servers.json` is a command, as it always was (`command` required,
 /// `url` and `headers` never read), so no server reached over HTTP comes
 /// from a file, for any harness (HC-2A Review 1 P2-1). Nor is
@@ -159,7 +160,10 @@ impl From<crate::tools::HttpToolServer> for ToolServer {
     fn from(server: crate::tools::HttpToolServer) -> ToolServer {
         let crate::tools::HttpToolServer { name, url, headers, pre_approved } = server;
         let env = if pre_approved { [(zeron_harness::approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into() } else { BTreeMap::new() };
-        ToolServer { name, command: String::new(), args: Vec::new(), env, url: Some(url), headers, supports_parallel_tool_calls: false }
+        // The node's own server takes calls in parallel however it is
+        // reached, as its relay says ([`crate::tools::Tools::server_for`]).
+        let supports_parallel_tool_calls = name == crate::tools::SERVER;
+        ToolServer { name, command: String::new(), args: Vec::new(), env, url: Some(url), headers, supports_parallel_tool_calls }
     }
 }
 
@@ -300,6 +304,8 @@ pub struct Engine {
     refresh: tokio::task::JoinHandle<()>,
     device: String,
     waking: Waking,
+    /// The fresh sessions being started ([`Starts`]).
+    starts: Starts,
     /// The opened profile's folder of run journals, one file per chat.
     journals: std::path::PathBuf,
     /// The run hook, told when a chat's processes are ended
@@ -331,6 +337,68 @@ impl Waking {
 
     fn has(&self, chat: &str) -> bool {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(chat)
+    }
+}
+
+/// A fresh session's start, as far as [`Hooked`] took it.
+struct Start {
+    harness: String,
+    /// The node's own work before the run: its homes, settings and tools
+    /// ([`RunHook::before_run`]).
+    before_run: std::time::Duration,
+    /// Putting the run's MCP servers and variables together after that.
+    mcp_setup: std::time::Duration,
+    /// How many MCP servers the harness reaches at an address, and how many
+    /// it starts as commands.
+    http_servers: usize,
+    started_servers: usize,
+    /// When the engine had the request, to start the harness with.
+    ready: std::time::Instant,
+}
+
+impl Start {
+    /// The one line of how long the start took, its harness having said at
+    /// `now` that its session began.
+    fn say(&self, chat: &str, now: std::time::Instant) {
+        tracing::info!(
+            chat,
+            harness = %self.harness,
+            before_run_ms = ms(self.before_run),
+            mcp_setup_ms = ms(self.mcp_setup),
+            spawn_to_first_event_ms = ms(now.saturating_duration_since(self.ready)),
+            mcp_http = self.http_servers,
+            mcp_started = self.started_servers,
+            "a harness started a fresh session"
+        );
+    }
+}
+
+fn ms(took: std::time::Duration) -> u64 {
+    u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How long a start is kept for its first event: one whose harness never said
+/// its session began, or whose journal nobody reads, goes after this.
+const START_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Each chat's fresh session being started, from its run's preparation
+/// ([`Hooked`]) to its first event ([`Journal::next`]).
+#[derive(Clone, Default)]
+struct Starts(Arc<std::sync::Mutex<std::collections::HashMap<String, Start>>>);
+
+impl Starts {
+    /// A run of `chat` is about to start: `start` for a fresh session, none
+    /// for one resumed (whose first event is no start's).
+    fn set(&self, chat: &str, start: Option<Start>) {
+        let mut starts = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        starts.retain(|of, start| of != chat && start.ready.elapsed() < START_KEPT);
+        if let Some(start) = start {
+            starts.insert(chat.to_owned(), start);
+        }
+    }
+
+    fn take(&self, chat: &str) -> Option<Start> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat)
     }
 }
 
@@ -542,7 +610,8 @@ impl Engine {
         // without the hook.
         let waking = Waking::default();
         let ended = hook.clone();
-        core.registry.set_run_environment(Arc::new(Hooked { hook, waking: waking.clone() }));
+        let starts = Starts::default();
+        core.registry.set_run_environment(Arc::new(Hooked { hook, waking: waking.clone(), starts: starts.clone() }));
         let door: Arc<dyn RpcService> = Arc::new(Door {
             inner: core.rpc_service(),
             workspace: core.workspace.clone(),
@@ -568,7 +637,7 @@ impl Engine {
 
         let client = zeron_rpc::memory_client(core.rpc_service());
         let device = core.device_id.clone();
-        Ok(Self { runtime, client, socket, refresh, device, waking, journals, hook: ended })
+        Ok(Self { runtime, client, socket, refresh, device, waking, starts, journals, hook: ended })
     }
 
     /// The engine's id for this machine.
@@ -860,6 +929,7 @@ impl Engine {
             replay: replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect(),
             live: Some(live),
             last: after,
+            starts: self.starts.clone(),
         })
     }
 
@@ -1606,6 +1676,7 @@ pub struct Journal {
     /// per-chat channel has one reader fewer before it is asked to let go.
     live: Option<broadcast::Receiver<zeron_engine::JournaledEvent>>,
     last: u64,
+    starts: Starts,
 }
 
 impl Drop for Journal {
@@ -1654,6 +1725,11 @@ impl Journal {
                 Ok(event) => {
                     if event.seq > self.last {
                         self.last = event.seq;
+                        if matches!(event.event, zeron_proto::AgentEvent::SessionStarted { .. })
+                            && let Some(start) = self.starts.take(&self.chat)
+                        {
+                            start.say(&self.chat, std::time::Instant::now());
+                        }
                         return Some((event.seq, event_json(&event.event)));
                     }
                 }
@@ -1811,6 +1887,22 @@ fn lazy_note_into(prompt: &mut String, note: &str, harness: zeron_engine::Harnes
     true
 }
 
+/// Has Node.js load the harness's compiled code from `cache`
+/// ([`crate::harness_tools::compile_cache_for`]), where the run says nothing
+/// of its own about that. Only for a run with an MCP server: the bridge Pi
+/// reaches one by is what keeps the variable from the agent's commands.
+fn compile_cache_into(request: &mut zeron_proto::RunRequest, cache: &std::path::Path) {
+    use crate::harness_install::COMPILE_CACHE_VAR;
+    use crate::harness_tools::{COMPILE_CACHE_MARK, NO_COMPILE_CACHE_VAR};
+    let said = [COMPILE_CACHE_VAR, NO_COMPILE_CACHE_VAR].iter().any(|name| request.env.contains_key(*name));
+    if said || request.extra_mcp.is_empty() {
+        return;
+    }
+    for name in [COMPILE_CACHE_VAR, COMPILE_CACHE_MARK] {
+        request.env.insert(name.to_owned(), cache.to_string_lossy().into_owned());
+    }
+}
+
 /// Whether a run's HTTP MCP server was ever dropped for a harness that
 /// cannot reach one ([`Hooked`]'s `prepare`): said once per node.
 static HTTP_DROPPED_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1820,12 +1912,15 @@ pub(crate) struct Hooked {
     /// Where each chat's run says whether its agent may wait on background
     /// work ([`Engine::waits_on_background`]).
     waking: Waking,
+    /// The fresh sessions being started, for [`Journal::next`] to say how
+    /// long each took.
+    starts: Starts,
 }
 
 impl Hooked {
     #[cfg(test)]
     pub(crate) fn new(hook: Arc<dyn RunHook>) -> Self {
-        Self { hook, waking: Waking::default() }
+        Self { hook, waking: Waking::default(), starts: Starts::default() }
     }
 }
 
@@ -1882,6 +1977,7 @@ impl Hooked {
         chat_id: Option<&str>,
         request: &mut zeron_proto::RunRequest,
     ) -> Result<zeron_engine::registry::PreparedRun, String> {
+        let began = std::time::Instant::now();
         let harness_id = harness;
         let harness = serde_json::to_value(harness)
             .ok()
@@ -1896,7 +1992,7 @@ impl Hooked {
         // the engine put the session it resumes, if any, in the request.
         let fresh = request.resume.is_none();
         let named = harness.clone();
-        let (mut extras, lazy_note) = tokio::task::spawn_blocking(move || {
+        let (mut extras, lazy_note, compile_cache) = tokio::task::spawn_blocking(move || {
             if let Some(chat) = chat.as_deref().filter(|_| fresh) {
                 hook.fresh_session(chat);
             }
@@ -1906,10 +2002,13 @@ impl Hooked {
             // to be told in this run's prompt ([`lazy_note_into`]).
             let bare = extras.no_tools || extras.bare_system_prompt.is_some();
             let note = chat.as_deref().filter(|_| fresh && !bare && crate::lazy_tools::lazy(&named)).and_then(|chat| hook.lazy_tools_note(&named, chat));
-            Ok::<_, String>((extras, note))
+            let bin = std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|bin| !bin.is_empty()).map(PathBuf::from);
+            let compile_cache = crate::harness_tools::compile_cache_for(&named, bin.as_deref(), &|name: &str| std::env::var_os(name));
+            Ok::<_, String>((extras, note, compile_cache))
         })
         .await
         .map_err(|err| format!("the run could not be prepared: {err}"))??;
+        let before_run = began.elapsed();
         let bare = extras.no_tools || extras.bare_system_prompt.is_some();
         // The engine asks for its own server ("zeron") only beside an agent
         // its runtime wakes as background work ends (Claude Code, Muse): that
@@ -1955,6 +2054,8 @@ impl Hooked {
         // So is the git folder outside a thread's worktree that it is vouched
         // to be of ([`zeron_harness::codex::VOUCHED_GIT_DIR_ENV`]).
         request.env.remove(zeron_harness::codex::VOUCHED_GIT_DIR_ENV);
+        // So is the word that the node set Node.js's compile cache.
+        request.env.remove(crate::harness_tools::COMPILE_CACHE_MARK);
         // So is the program a harness is started by: the node names one only
         // for a run in an Isolated VM, the launcher that puts it there
         // (`crate::vm::VmManager::env_for`). Any other would start in its place.
@@ -2008,17 +2109,20 @@ impl Hooked {
         for server in request.extra_mcp.iter_mut().filter(|server| server.url.is_none()) {
             server.env.insert(crate::process::TOOL_SERVER.to_owned(), "1".to_owned());
         }
-        // A server reached over HTTP goes only to a harness whose CLI speaks
-        // HTTP MCP itself (Claude Code): every other driver would spell it
-        // as a command to start, an empty one, and Pi would hand its headers
-        // to its own processes. The node never gives one to another harness;
-        // whatever would is dropped here, and said once.
+        // A server reached over HTTP goes only to a harness that speaks HTTP
+        // MCP itself ([`crate::node::speaks_http_mcp`]): any other driver
+        // would spell it as a command to start, an empty one. The node never
+        // gives one to another harness; whatever would is dropped here, and
+        // said once.
         if !speaks_http {
             let before = request.extra_mcp.len();
             request.extra_mcp.retain(|server| server.url.is_none());
             if request.extra_mcp.len() < before && !HTTP_DROPPED_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!(harness = %harness, dropped = before - request.extra_mcp.len(), "an MCP server reached over HTTP was meant for a harness that starts its servers as commands: it is left out of the run");
             }
+        }
+        if let Some(cache) = compile_cache.filter(|_| !in_vm) {
+            compile_cache_into(request, &cache);
         }
         if extras.model.is_some() {
             request.model = extras.model;
@@ -2038,6 +2142,12 @@ impl Hooked {
             if let Err(err) = tokio::task::spawn_blocking(move || hook.lazy_note_credit(&chat)).await {
                 tracing::warn!(error = %err, "a fresh session's tools' note was told, but its turn's resets were not set to be absorbed");
             }
+        }
+        if let Some(chat) = chat_id {
+            let http_servers = request.extra_mcp.iter().filter(|server| server.url.is_some()).count();
+            let ready = std::time::Instant::now();
+            let start = Start { harness, before_run, mcp_setup: ready.saturating_duration_since(began + before_run), http_servers, started_servers: request.extra_mcp.len() - http_servers, ready };
+            self.starts.set(chat, fresh.then_some(start));
         }
         Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers }, credential: extras.run_fingerprint })
     }
@@ -3091,6 +3201,106 @@ print('accepted', flush=True)";
         }
     }
 
+    /// The code Pi's install compiled is for a run whose bridge takes the
+    /// variable out again, and never over what the run says itself.
+    #[test]
+    fn a_compile_cache_goes_into_a_run_with_a_bridge_that_says_nothing_of_its_own() {
+        use crate::harness_install::COMPILE_CACHE_VAR;
+        use crate::harness_tools::{COMPILE_CACHE_MARK, NO_COMPILE_CACHE_VAR};
+        let cache = Path::new("/opt/harnesses/compile-cache");
+        let run = |servers: Value, env: Value| {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null, "extraMcp": servers,
+            }))
+            .unwrap();
+            request.env = serde_json::from_value(env).unwrap();
+            compile_cache_into(&mut request, cache);
+            serde_json::to_value(&request.env).unwrap()
+        };
+        let one = json!([{ "name": "plugin", "command": "p", "args": [], "env": {} }]);
+        let set = cache.to_str().unwrap();
+        assert_eq!(run(one.clone(), json!({ "A": "1" })), json!({ "A": "1", COMPILE_CACHE_VAR: set, COMPILE_CACHE_MARK: set }));
+        assert_eq!(run(json!([]), json!({})), json!({}), "no server, no bridge");
+        for name in [COMPILE_CACHE_VAR, NO_COMPILE_CACHE_VAR] {
+            assert_eq!(run(one.clone(), json!({ name: "1" })), json!({ name: "1" }), "{name} is the run's own");
+        }
+    }
+
+    /// A fresh session's start is timed from its preparation to its first
+    /// event and said in one line, once; a resumed one's is not. And no
+    /// request carries the node's word about the compile cache in.
+    #[tokio::test]
+    async fn a_fresh_sessions_start_is_timed_and_said_once() {
+        #[derive(Clone, Default)]
+        struct Heard(Arc<std::sync::Mutex<Vec<BTreeMap<String, String>>>>);
+        struct Fields(BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+        }
+        impl tracing::Subscriber for Heard {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut fields = Fields(BTreeMap::new());
+                event.record(&mut fields);
+                if fields.0.contains_key("spawn_to_first_event_ms") {
+                    self.0.lock().unwrap().push(fields.0);
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        const SLOW: Duration = Duration::from_millis(40);
+        struct Slow;
+        impl RunHook for Slow {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                std::thread::sleep(SLOW);
+                let headers = BTreeMap::from([("Authorization".to_owned(), "Bearer tk_start_secret".to_owned())]);
+                let pill = crate::tools::HttpToolServer { name: crate::tools::SERVER.into(), url: "http://127.0.0.1:4711/mcp".into(), headers, pre_approved: false };
+                Ok(RunExtras { tool_servers: vec![ToolServer::from(pill)], ..RunExtras::default() })
+            }
+        }
+        let hooked = Hooked::new(Arc::new(Slow));
+        let starts = hooked.starts.clone();
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(hooked));
+        let prepare = async |chat: &str, resume: Value| {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": resume,
+                "extraMcp": [{ "name": "plugin", "command": "p", "args": [], "env": {} }],
+            }))
+            .unwrap();
+            request.env.insert(crate::harness_tools::COMPILE_CACHE_MARK.to_owned(), "/x".to_owned());
+            registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some(chat), &mut request).await.unwrap();
+            assert!(!request.env.contains_key(crate::harness_tools::COMPILE_CACHE_MARK));
+        };
+        prepare("chat-1", Value::Null).await;
+        prepare("chat-2", Value::Null).await;
+        prepare("chat-2", json!("session-1")).await;
+        assert!(starts.take("chat-2").is_none(), "one resumed is no start, nor the one before it any longer");
+        let start = starts.take("chat-1").unwrap();
+        assert!(starts.take("chat-1").is_none(), "said once");
+
+        let heard = Heard::default();
+        let _here = crate::test_log::listen(heard.clone());
+        start.say("chat-1", start.ready + Duration::from_millis(1234));
+        let lines = heard.0.lock().unwrap().clone();
+        let [line] = &lines[..] else { panic!("{lines:?}") };
+        assert_eq!(line["spawn_to_first_event_ms"], "1234");
+        assert!(line["before_run_ms"].parse::<u128>().unwrap() >= SLOW.as_millis(), "{line:?}");
+        assert!(line["mcp_setup_ms"].parse::<u64>().is_ok(), "{line:?}");
+        assert_eq!([&line["harness"], &line["mcp_http"], &line["mcp_started"]], ["claude-code", "1", "1"]);
+        assert!(!format!("{line:?}").contains("tk_start_secret"));
+    }
+
     /// HC-2A: the node's own servers over HTTP go through every guard a
     /// relay does. A bare run reaches neither; a read-only run no computer
     /// use; only `pill_cua` keeps the pre-approval mark (in memory, for the
@@ -3119,7 +3329,9 @@ print('accepted', flush=True)";
                 Ok(RunExtras { tool_servers: vec![pill, cua], no_tools: self.bare, ..RunExtras::default() })
             }
         }
-        for (bare, sandbox) in [(false, "workspace-write"), (false, "read-only"), (true, "workspace-write")] {
+        let harnesses = [zeron_engine::HarnessId::ClaudeCode, zeron_engine::HarnessId::Codex, zeron_engine::HarnessId::Opencode, zeron_engine::HarnessId::Pi];
+        let cases = [(false, "workspace-write"), (false, "read-only"), (true, "workspace-write")];
+        for (harness, (bare, sandbox)) in harnesses.into_iter().flat_map(|harness| cases.map(|case| (harness, case))) {
             let hooked = Hooked::new(Arc::new(Thread { bare }));
             let waking = hooked.waking.clone();
             let registry = zeron_engine::registry::HarnessRegistry::new();
@@ -3129,7 +3341,7 @@ print('accepted', flush=True)";
                 "mcp": { "name": "zeron", "command": "pill-node", "args": ["mcp"], "env": { "ZERON_CHAT_ID": "chat-1", "ZERON_WAITS_ON_BACKGROUND": "1" } },
             }))
             .unwrap();
-            registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some("chat-1"), &mut request).await.unwrap();
+            registry.prepare_run(harness, Some("chat-1"), &mut request).await.unwrap();
             let names: Vec<&str> = request.extra_mcp.iter().map(|s| s.name.as_str()).collect();
             if bare {
                 assert!(names.is_empty() && !waking.has("chat-1"), "a bare run reaches no tool: {names:?}");
@@ -3212,12 +3424,12 @@ print('accepted', flush=True)";
     }
 
     /// HC-2A Review 1 P2-1: a server reached over HTTP reaches no harness
-    /// but Claude Code. `tool-servers.json` cannot name one (its `url` and
+    /// but one that speaks it. `tool-servers.json` cannot name one (its `url` and
     /// `headers` are never read, and a server with no `command` is refused
     /// as at base), and one the node's hook would give any other harness is
     /// left out of its run, whoever made it: the node's own, or a plugin's.
     #[tokio::test]
-    async fn a_server_over_http_reaches_no_harness_but_claude_code() {
+    async fn a_server_over_http_reaches_no_harness_but_one_that_speaks_it() {
         let read: Result<Vec<ToolServer>, _> = serde_json::from_str(r#"[{"name":"docs","command":"docs-mcp","url":"https://docs.example/mcp","headers":{"Authorization":"Bearer t"}}]"#);
         let read = read.unwrap();
         assert_eq!((read[0].url.as_ref(), read[0].headers.is_empty()), (None, true), "a file's server is a command alone: {:?}", read[0]);
@@ -3242,10 +3454,10 @@ print('accepted', flush=True)";
             zeron_engine::HarnessId::Codex,
             zeron_engine::HarnessId::Pi,
             zeron_engine::HarnessId::Opencode,
+            zeron_engine::HarnessId::ClaudeCode,
             zeron_engine::HarnessId::Muse,
             zeron_engine::HarnessId::Antigravity,
             zeron_engine::HarnessId::Cursor,
-            zeron_engine::HarnessId::ClaudeCode,
         ] {
             let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
                 "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null,
@@ -3255,8 +3467,8 @@ print('accepted', flush=True)";
             registry.prepare_run(harness, Some("chat-1"), &mut request).await.unwrap();
             let http: Vec<&str> = request.extra_mcp.iter().filter(|s| s.url.is_some()).map(|s| s.name.as_str()).collect();
             let names: Vec<&str> = request.extra_mcp.iter().map(|s| s.name.as_str()).collect();
-            if harness == zeron_engine::HarnessId::ClaudeCode {
-                assert_eq!(http, ["plugin-http", crate::tools::SERVER], "Claude Code speaks HTTP MCP itself");
+            if !matches!(harness, zeron_engine::HarnessId::Muse | zeron_engine::HarnessId::Antigravity | zeron_engine::HarnessId::Cursor) {
+                assert_eq!(http, ["plugin-http", crate::tools::SERVER], "{harness:?} speaks HTTP MCP itself");
             } else {
                 assert!(http.is_empty(), "{harness:?} is given no server over HTTP: {names:?}");
                 assert_eq!(names, ["plugin", "carried"], "{harness:?}: its command servers stay");
@@ -3291,6 +3503,10 @@ print('accepted', flush=True)";
         registry.prepare_run(zeron_engine::HarnessId::Codex, Some("chat-1"), &mut request).await.unwrap();
         let said: Vec<(&str, bool)> = request.extra_mcp.iter().map(|s| (s.name.as_str(), s.supports_parallel_tool_calls)).collect();
         assert_eq!(said, [("plugin", false), (crate::tools::SERVER, true), (pill_proto::cua::CUA_SERVER, false), ("docs", false), ("plain", false)]);
+        // Reached over HTTP, the node's own servers say the same.
+        let over_http = |name: &str| ToolServer::from(crate::tools::HttpToolServer { name: name.into(), url: "http://127.0.0.1:4711/mcp".into(), headers: BTreeMap::new(), pre_approved: false });
+        assert!(over_http(crate::tools::SERVER).supports_parallel_tool_calls);
+        assert!(!over_http(pill_proto::cua::CUA_SERVER).supports_parallel_tool_calls && !over_http("dia").supports_parallel_tool_calls);
     }
 
     /// No thread's run ever starts the engine's own tool server ("zeron"),
@@ -3523,9 +3739,9 @@ print('accepted', flush=True)";
             of: BTreeMap<String, ProjectId>,
         }
         impl RunHook for Projects {
-            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+            fn before_run(&self, harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
                 let project = chat.and_then(|chat| self.of.get(chat));
-                let tool_servers = crate::harness_tools::project_tool_servers(&self.settings, project, &Default::default());
+                let tool_servers = crate::harness_tools::project_tool_servers(&self.settings, harness, project, &Default::default());
                 let job = chat == Some("job");
                 Ok(RunExtras { tool_servers, no_tools: job, bare_system_prompt: job.then(|| "Name it.".to_owned()), ..RunExtras::default() })
             }
@@ -3533,27 +3749,30 @@ print('accepted', flush=True)";
         let of = BTreeMap::from([("chat-a".to_owned(), a.clone()), ("chat-b".to_owned(), b.clone()), ("job".to_owned(), a.clone())]);
         let registry = Arc::new(zeron_engine::registry::HarnessRegistry::new());
         registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Projects { settings, of }))));
-        let run = |chat: &'static str| {
+        let run = |harness: zeron_engine::HarnessId, chat: &'static str| {
             let registry = registry.clone();
             async move {
                 let mut request: zeron_proto::RunRequest =
                     serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
-                registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some(chat), &mut request).await.unwrap();
-                request.extra_mcp.into_iter().map(|server| (server.name, server.command, server.args, server.env.get(crate::mcp_http::URL_VAR).cloned())).collect::<Vec<_>>()
+                registry.prepare_run(harness, Some(chat), &mut request).await.unwrap();
+                request.extra_mcp.into_iter().map(|server| (server.name, server.command, server.args, server.url.or_else(|| server.env.get(crate::mcp_http::URL_VAR).cloned()))).collect::<Vec<_>>()
             }
         };
-        let (in_a, in_b, outside, job) = tokio::join!(run("chat-a"), run("chat-b"), run("chat-none"), run("job"));
+        let claude = zeron_engine::HarnessId::ClaudeCode;
+        let (in_a, in_a_muse, in_b, outside, job) = tokio::join!(run(claude, "chat-a"), run(zeron_engine::HarnessId::Muse, "chat-a"), run(claude, "chat-b"), run(claude, "chat-none"), run(claude, "job"));
         let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            in_a,
-            [
-                ("tracker".to_owned(), "tracker-mcp".to_owned(), vec!["--stdio".to_owned()], None),
-                ("both".into(), "both-mcp".into(), vec![], None),
-                // Its address in the bridge's environment, never its arguments.
-                ("remote".into(), exe, vec!["mcp-http".to_owned()], Some("https://mcp.example/a".to_owned())),
-            ],
-            "one reached at an address through the node's own bridge"
-        );
+        // A harness that speaks HTTP MCP is given the address itself; for any
+        // other it is in the bridge's environment, never its arguments.
+        for (servers, command, args) in [(in_a, String::new(), vec![]), (in_a_muse, exe, vec!["mcp-http".to_owned()])] {
+            assert_eq!(
+                servers,
+                [
+                    ("tracker".to_owned(), "tracker-mcp".to_owned(), vec!["--stdio".to_owned()], None),
+                    ("both".into(), "both-mcp".into(), vec![], None),
+                    ("remote".into(), command, args, Some("https://mcp.example/a".to_owned())),
+                ],
+            );
+        }
         assert_eq!(in_b, [("browser".to_owned(), "browser-mcp".to_owned(), vec![], None), ("both".into(), "both-mcp".into(), vec![], None)]);
         assert!(outside.is_empty(), "a thread outside any project: {outside:?}");
         assert!(job.is_empty(), "a system job's run, even one asked for in a project: {job:?}");
