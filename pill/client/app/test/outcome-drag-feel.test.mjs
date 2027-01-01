@@ -118,17 +118,43 @@ test("2 (#12932): a half's head dragged by a real mouse: not under 4px; down and
     const before = await app.run(ORDER);
     assert.deepEqual(before, ["outcomes", "discussions"], "Outcomes on top to start");
     const restPlus = await app.run(rect(PLUS));
-    const center = (h) => app.run(`(() => { const r = ${GRIP(h)}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width }; })()`);
-    /** Hovers the head (its grip opens), then presses the grip's middle. */
+    /**
+     * The head, once it has stood in one place for 12 frames running, with what is under its grip's middle read in that
+     * same frame: measured in one call and hit-tested in another, a list that moves between the two puts the point off
+     * the grip. `open`: its grip at its full width too, its reveal over. A head that never rests is said, where it was.
+     */
+    const still = (h, open) => app.run(`new Promise((done, fail) => {
+      const end = performance.now() + 10_000, tops = [];
+      let last = '', same = 0;
+      const tick = () => {
+        const hd = ${HEAD(h)}?.getBoundingClientRect(), r = ${GRIP(h)}?.getBoundingClientRect();
+        const now = hd && r ? [hd.left, hd.top, hd.width, hd.height, r.left, r.width].join() : '';
+        if (hd && tops.at(-1) !== hd.top) tops.push(hd.top);
+        same = now && now === last ? same + 1 : 0;
+        last = now;
+        if (same >= 12 && (!${J(open)} || r.width > 0 || !${HEAD(h)}.matches(':hover'))) {
+          const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          return done({ x, y, w: r.width, top: hd.top, hx: hd.left + 20, hy: hd.top + hd.height / 2, hit: document.elementFromPoint(x, y)?.closest('.hgr')?.dataset.halfGrip ?? null });
+        }
+        if (performance.now() > end) return fail(new Error(${J(h)} + "'s head did not rest in 10 s: its tops " + tops.slice(-20).join(', ')));
+        requestAnimationFrame(tick);
+      };
+      tick();
+    })`);
+    /** Hovers the head where it rests (its grip opens), then presses the grip's middle. */
     const press = async (h) => {
       await app.run(`${HEAD(h)}.scrollIntoView({ block: 'nearest' })`);
-      const hb = await app.run(rect(HEAD(h)));
-      await mouse(app, "mouseMoved", hb.left + 20, hb.top + hb.height / 2);
-      await sleep(300);
-      const g = await center(h);
+      let at = await still(h, false);
+      let g;
+      // A list that moved after the mouse came leaves it off the head, the grip shut: it goes where the head now rests.
+      for (let i = 0; i < 5; i++) {
+        await mouse(app, "mouseMoved", at.hx, at.hy);
+        g = await still(h, true);
+        if (g.top === at.top) break;
+        at = g;
+      }
       assert.ok(g.w > 0, `the grip of ${h} is there to press: ${J(g)}`);
-      const hit = await app.run(`document.elementFromPoint(${g.x}, ${g.y})?.closest('.hgr')?.dataset.halfGrip ?? null`);
-      assert.equal(hit, h, `the press lands on ${h}'s grip, nothing over it: ${J(g)}`);
+      assert.equal(g.hit, h, `the press lands on ${h}'s grip, nothing over it: ${J(g)}`);
       await mouse(app, "mouseMoved", g.x, g.y);
       await mouse(app, "mousePressed", g.x, g.y, { button: "left", buttons: 1, clickCount: 1 });
       await sleep(30);
