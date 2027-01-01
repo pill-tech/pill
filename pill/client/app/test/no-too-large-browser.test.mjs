@@ -23,8 +23,9 @@ const FILES = {
   call: { name: "Stand-up.m4a", mime: "audio/mp4", bytes: recording(9 * MiB) },
   archive: { name: "Backup.zip", mime: "application/zip", bytes: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(9 * MiB, 0x5a)]) },
   table: { name: "One table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(6 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
-  turns: { name: "Turning table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(1 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
-  wide: { name: "Wide table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id |${" region |".repeat(24)}\n|---|${"---|".repeat(24)}\n${linesOf(1 * MiB, (i) => `| ${i} |${` Region ${i % 9} |`.repeat(24)}`)}\n\nThe end.\n`) },
+  // Past 2 MiB, where a document is drawn in parts: this one and the next.
+  turns: { name: "Turning table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(2.2 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
+  wide: { name: "Wide table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id |${" region |".repeat(24)}\n|---|${"---|".repeat(24)}\n${linesOf(2.2 * MiB, (i) => `| ${i} |${` Region ${i % 9} |`.repeat(24)}`)}\n\nThe end.\n`) },
   list: { name: "One list.md", mime: "text/markdown", bytes: Buffer.from(`# Steps\n\n${linesOf(6 * MiB, (i) => `- step ${i}, done by the night run`)}\n\nThe end.\n`) },
   log: { name: "One log.md", mime: "text/markdown", bytes: Buffer.from(`# Log\n\n\`\`\`log\n${linesOf(6 * MiB, (i) => `02:00:00 check ${i} passed`)}\n\`\`\`\n\nThe end.\n`) },
   notes: { name: "Night log.md", mime: "text/markdown", bytes: Buffer.from(`# Night log\n\nThe first watch opens the gate.\n\n${nights(0)}\n\nThe middle watch counts the lamps.\n\n${nights(1)}\n\nThe last watch shuts the gate.\n`) },
@@ -138,7 +139,7 @@ test("P2-3: one table, list or fenced log of 6 MB is drawn a part at a time: the
   }
 });
 
-test("a long table open as the page turns right to left, and back, is drawn again a part at a time, each cell's words in their own order", async () => {
+test("a long table open as the page turns right to left, and back, is drawn again a part at a time, the one on screen first, each cell's words in their own order", async () => {
   await open("relay");
   await go({ kind: "deliverable", id: FILES.turns.id });
   const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
@@ -148,13 +149,26 @@ test("a long table open as the page turns right to left, and back, is drawn agai
   const COUNT = `(() => { const b = document.querySelector(${J(`${DLV} .dla-md-body`)}); return { cells: b.querySelectorAll("td, th").length, own: b.querySelectorAll(":is(td, th) > .md-own").length, words: b.textContent.length }; })()`;
   const ltr = await app.run(COUNT);
   assert.ok(ltr.cells > 1000 && ltr.own === 0, J(ltr));
+  // Read from its middle on, so the part on screen is neither the first drawn nor the last.
+  await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-md`)}); b.scrollTop = b.scrollHeight / 2; return true; })()`);
+  await sleep(1000);
   try {
     for (const [dir, want] of [["rtl", ltr.cells], ["ltr", 0]]) {
-      await app.run(`(() => { globalThis.__held = 0; let last = performance.now(); clearTimeout(globalThis.__tick); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; __tick = setTimeout(tick, 0); }; tick(); document.documentElement.dir = ${J(dir)}; return true; })()`);
+      await app.run(`(() => {
+        const r = document.querySelector(${J(`${DLV} .dla-md`)}).getBoundingClientRect(), seen = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest(".dla-md-part");
+        const parts = [...document.querySelectorAll(${J(`${DLV} .dla-md-part`)})].filter((p) => p.querySelector("td")), again = (p) => !!p.querySelector(":is(td, th) > .md-own") === ${dir === "rtl"};
+        globalThis.__first = { parts: parts.length, at: parts.indexOf(seen) };
+        new MutationObserver((_, w) => { if (again(seen)) (w.disconnect(), (__first.before = parts.filter((p) => p !== seen && again(p)).length)); }).observe(seen, { childList: true, subtree: true });
+        globalThis.__held = 0; let last = performance.now(); clearTimeout(globalThis.__tick); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; __tick = setTimeout(tick, 0); }; tick();
+        document.documentElement.dir = ${J(dir)};
+        return true;
+      })()`);
+      const from = Date.now();
       await app.until(`(${COUNT}).own === ${want}`, 60_000);
-      const got = { ...(await app.run(COUNT)), held: Math.round(await app.run("__held")) };
+      const got = { ms: Date.now() - from, ...(await app.run(COUNT)), held: Math.round(await app.run("__held")), first: await app.run("__first") };
       console.log(`turned ${dir}: ${J(got)}`);
       assert.deepEqual([got.cells, got.words], [ltr.cells, ltr.words], "the same table");
+      assert.ok(got.first.at > 3 && got.first.parts > 20 && got.first.before <= 3, `the part on screen first: ${J(got.first)}`);
       assert.ok(got.held < 5000, `turned ${dir}, the page was held ${got.held} ms`);
     }
   } finally {

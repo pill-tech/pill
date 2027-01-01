@@ -563,6 +563,27 @@ onPalette(() => plugins && highlighter());
 /** How long words are drawn again for before the page is let go on (ms): a long table stands in hundreds of parts. */
 const TURN_SLICE = 40;
 let turning: ReturnType<typeof setTimeout> | undefined;
+/**
+ * The words with a table that stand on screen, as the browser last told of them. Kept, not measured as the page turns:
+ * to measure words in a part of a long document the browser skips (`content-visibility`) is to have it style and lay out
+ * that part, and any words at all the whole page the new way, before a cell of it is drawn again and it is all to do anew.
+ */
+const onScreen = new Set<Element>();
+let screen: IntersectionObserver | undefined;
+function watchScreen(root: HTMLElement): void {
+  if (typeof IntersectionObserver !== "function") return;
+  screen ??= new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) onScreen.add(e.target);
+      else onScreen.delete(e.target);
+    }
+  });
+  screen.observe(root);
+}
+function unwatchScreen(root: HTMLElement): void {
+  screen?.unobserve(root);
+  onScreen.delete(root);
+}
 /** The page turned: words with cells in them are drawn again for the way it reads now, those on screen first, a slice at a time. */
 function turned(): void {
   clearTimeout(turning);
@@ -575,8 +596,7 @@ function turned(): void {
       readAgain(r, d);
       continue;
     }
-    const at = d.root.getBoundingClientRect();
-    (at.height > 0 && at.bottom > 0 && at.top < innerHeight ? first : later).push([r, d]);
+    (onScreen.has(d.root) ? first : later).push([r, d]);
   }
   const left = [...first, ...later];
   let n = 0;
@@ -696,7 +716,9 @@ export function Words(props: {
       if (!told.live && blocks.some((e) => foldedAt.get(e.target) !== sizeOf(e.target))) refold();
     });
     const now = new Set<Element>(folds() ? root.querySelectorAll(CODE_BLOCK) : []);
-    for (const box of root.querySelectorAll(".pz-tw")) {
+    const boxes = root.querySelectorAll(".pz-tw");
+    if (boxes.length) watchScreen(root);
+    for (const box of boxes) {
       now.add(box);
       // Watched afresh, so it is told of again though its size is the same: a paint takes off what it did not write.
       if (watched.delete(box)) sizes.unobserve(box);
@@ -804,6 +826,7 @@ export function Words(props: {
     sizes?.disconnect();
     sizes = undefined;
     watched.clear();
+    if (root) unwatchScreen(root);
     if (refolding) cancelAnimationFrame(refolding);
     refolding = 0;
     pictures?.dispose();
