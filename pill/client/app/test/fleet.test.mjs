@@ -2277,11 +2277,12 @@ test("On a page left taller than the window, as an iPad's home-screen app turned
     await app.run(HOLD_THREADS);
     await updates(app);
     await app.until(`${ownPhase} === 'ready'`, 15_000);
-    // What `viewport.ts` says then: the shell is as tall as the window, the page is not.
-    await app.run(`(document.documentElement.style.setProperty('--app-h', '834px'), true)`);
+    // What `viewport.ts` says then: the shell is as tall as the window, the page is not. Over its own word, which it
+    // takes off again here, where the two are as tall.
+    await app.run(`(document.head.insertAdjacentHTML('beforeend', '<style>:root{--app-h:834px !important}</style>'), true)`);
     await app.run(click(OWN, "Restart to update"));
     await app.until(STOOD);
-    const stands = () => app.run(`(() => { const r = ${CONFIRM}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, page: innerHeight, seen: document.documentElement.style.getPropertyValue('--app-h') }; })()`);
+    const stands = () => app.run(`(() => { const r = ${CONFIRM}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, page: innerHeight, seen: getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() }; })()`);
     const at = await stands();
     assert.deepEqual([at.page, at.seen], [1194, "834px"]);
     assert.ok(Math.abs(834 - at.bottom - at.top) <= 1, `in the middle of what can be seen: ${J(at)}`);

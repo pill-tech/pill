@@ -76,7 +76,7 @@ const STOOD = `(() => { const c = ${CONFIRM}; return !!c && getComputedStyle(c).
 const AT = `(() => {
   const c = ${CONFIRM}, box = c.getBoundingClientRect(), foot = c.querySelector('.pcfb').getBoundingClientRect(), one = (v) => Math.round(v * 10) / 10;
   const ink = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
-  const says = c.querySelector('.us-stops-wait, .us-none, .us-stops, .us-stops-fail'), words = [...says.querySelectorAll('.us-row-n, .us-row-s')];
+  const says = c.querySelector('.us-stops-wait, .us-none, .us-stops, .us-stops-fail'), words = says.matches('.us-stops-fail') ? [says.firstChild] : [...says.querySelectorAll('.us-row-n, .us-row-s')];
   const title = ink(c.querySelector('h2')), lead = ink(c.querySelector(':scope > p.q')), first = ink(words[0] ?? says), last = ink(words.at(-1) ?? says);
   return { words: c.innerText.replace(/\\s*\\n\\s*/g, ' | '), tall: one(box.height), top: one(box.top), buttons: one(foot.top), gaps: [title.top - box.top, lead.top - title.bottom, first.top - lead.bottom, foot.top - last.bottom, box.bottom - foot.bottom].map(one), scrolls: c.scrollHeight > c.clientHeight + 1, disabled: [...c.querySelectorAll('.pcfb button')].filter((b) => b.disabled).map((b) => b.textContent.trim()) };
 })()`;

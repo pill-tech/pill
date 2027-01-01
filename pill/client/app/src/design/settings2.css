@@ -789,11 +789,11 @@ html[data-u-at] .pcf .us-stops-fail > .lk {
   color: var(--u-text);
   text-decoration: underline;
   text-underline-offset: 3px;
-  &::after {
-    content: "";
-    position: absolute;
-    inset: -7px -8px;
-  }
+}
+html[data-u-at] .pcf .us-stops-fail > .lk::after {
+  content: "";
+  position: absolute;
+  inset: -7px -8px;
 }
 @media (pointer: coarse) {
   html[data-u-at] .pcf .us-stops-fail > .lk::after {
