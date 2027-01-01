@@ -2473,10 +2473,10 @@ test("resolveCandidate: a fetch with no answer asks again only where the reviewe
     assert.deepEqual([open.ok, open.retry], [false, true], "neither the older local head nor wip/'s");
     assert.match(open.reason, /^branch fix\/a was not fetched: git fetch .* failed: .*ENOENT/);
   }
-  // The hub no longer has it, but the remote was not heard: that may.
+  // The hub will never have it: that stands, though the remote was not heard.
   const hub = { fetchHandoff: () => ({ ok: false, gone: true, error: "no handoff gho_A" }) };
   const handoff = find({ branch: "fix/a", commit: a, handoff: "gho_A" }, () => true, { hub });
-  assert.deepEqual([handoff.ok, handoff.retry], [false, true]);
+  assert.deepEqual([handoff.ok, handoff.retry], [false, undefined]);
   assert.match(handoff.reason, /no handoff gho_A; git fetch .* failed/);
   // A remote that answers that it has no such branch is still a no.
   const gone = find({ branch: "fix/gone", commit: "1".repeat(40) }, () => false);
@@ -2516,6 +2516,30 @@ test("resolveCandidate: a fetch that exits 128 is a missing branch only where th
   }
   // With nothing in the way, the remote's head and not the older one here.
   assert.equal(find(git, { branch: "fix/a" }).sha, a);
+});
+
+test("a `branch` label git allows no branch (a glob that matches real ones too) is ejected, never waited on; one git could not check waits", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const git = makeGit(fx.runner);
+  assert.equal(git.try(["ls-remote", "--exit-code", "origin", "refs/heads/fix/*"]).code, 0, "ls-remote reads it as a pattern");
+  const find = (g, labels) => resolveCandidate(g, { seq: 101, labels }, { remote: "origin", lane: "A" });
+  const down = remoteDown(git, (x) => x[0] === "fetch" || x[0] === "ls-remote");
+  for (const branch of ["fix/*", "fix/?", "fix/[a]", "fix a", "fix/a..b"]) {
+    for (const g of [git, down]) {
+      for (const commit of [undefined, "1".repeat(40)]) {
+        const r = find(g, { branch, commit });
+        assert.deepEqual([r.ok, r.retry], [false, undefined], `${branch}: ${r.reason}`);
+      }
+    }
+  }
+  const unchecked = find(gitUnstarted(git, (x) => x[0] === "check-ref-format"), { branch: "fix/*" });
+  assert.deepEqual([unchecked.ok, unchecked.retry], [false, true]);
+
+  const board = new MockBoard([post(101, "fix/*", "1".repeat(40)), post(102, "fix/a", a)]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual([s.ejected.map((e) => e.seq), s.deferred, s.merged.map((m) => m.seq)], [[101], [], [102]]);
+  assert.equal(board.labels(101).status, "needs-rebase");
 });
 
 test("preflightCandidates: a root whose git rev-parse does not start is logged and left to its batch; the rest are checked", (t) => {
@@ -7620,6 +7644,25 @@ test("hub-only handoffs: roots the hub will refuse every time are ejected with i
   assert.ok(board.replies.find((r) => r.seq === 101).body.includes(why), "its author is told why");
   const second = runBatch(opts(fx, { maxBatch: 2 }), deps(fx, board));
   assert.deepEqual(second.merged.map((m) => m.seq), [103]);
+});
+
+test("hub-only handoffs: roots the hub refused for good are ejected though git cannot reach origin either, so the batch behind them merges; a hub that may yet answer is waited for", (t) => {
+  const fx = fixture(t);
+  const [a, b, c] = ["a", "b", "c"].map((n) => fx.branch(`fix/${n}`, { [`${n}.txt`]: `${n}\n` }, { push: false }));
+  const posts = [post(101, "fix/a", a, { handoff: "gho_A" }), post(102, "fix/b", b, { pushed: "no" }), post(103, "fix/c", c, { handoff: "gho_C" })];
+  const board = new HubGitBoard(fx, posts, { gho_C: c });
+  const down = remoteDown(makeGit(fx.runner), (args) => args[0] === "fetch" || args[0] === "ls-remote");
+  for (const cmd of [["fetch", "origin", "+refs/heads/fix/a:refs/x"], ["ls-remote", "--exit-code", "origin", "refs/heads/fix/a"]]) assert.equal(down.try(cmd).code, 128, cmd[0]);
+  const run = () => runBatch(opts(fx, { maxBatch: 2 }), { ...deps(fx, board), git: down });
+
+  board.fetchError = "the hub is restarting";
+  const waits = run();
+  assert.deepEqual([waits.ejected, waits.deferred.map((x) => x.seq)], [[], [101, 102]]);
+  board.fetchError = null;
+  const first = run();
+  assert.deepEqual([first.ejected.map((e) => e.seq), first.deferred], [[101, 102], []]);
+  assert.deepEqual([board.labels(101).status, board.labels(102).status], ["needs-rebase", "needs-rebase"]);
+  assert.deepEqual(run().merged.map((m) => m.seq), [103]);
 });
 
 test("hub-only handoffs: with no reviewed commit, what the hub does not give is never replaced by a local or remote head of that name", (t) => {

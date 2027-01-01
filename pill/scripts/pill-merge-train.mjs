@@ -1220,8 +1220,10 @@ export function commitTree(git, tree, parents, message) {
  * null when the remote has no such branch, or { retry: true, reason } when the
  * remote never said so. A failed fetch does not: it exits 128 for a branch
  * that is not there and for a host it cannot reach alike, so `git ls-remote
- * --exit-code` is asked, which exits 2 for the first alone. Not thrown: a slow
- * remote is not to stop the whole batch.
+ * --exit-code` is asked, which exits 2 for the first alone. It reads the name
+ * as a pattern (`fix/*` is any branch under fix/), so a name git allows no
+ * branch is never asked about: the remote has none. Not thrown: a slow remote
+ * is not to stop the whole batch.
  */
 function fetchBranch(git, remote, name, into, timeoutMs) {
   const args = ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`];
@@ -1229,6 +1231,7 @@ function fetchBranch(git, remote, name, into, timeoutMs) {
   let res;
   try {
     res = askGit(git, args, { timeoutMs });
+    if (res.code !== 0 && askGit(git, ["check-ref-format", `refs/heads/${name}`]).code === 1) return { sha: null };
   } catch (err) {
     return unanswered(err.message);
   }
@@ -1289,7 +1292,8 @@ function fetchHandoff(git, cand, { hub, lane }) {
  * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
  * or { ok: false, reason, retry? }; `retry` says the hub, or a remote that
  * never answered, is why and not the branch, so the root is put back to ready
- * and never ejected.
+ * and never ejected. Where the hub was asked, its answer alone decides that: a
+ * handoff it refused for good is ejected whether or not the remote answers.
  */
 export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 120_000, lane = null, hub = null }) {
   const labels = cand.labels || {};
@@ -1308,8 +1312,9 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     unfetched = got;
   }
   const missing = (reason) => {
+    // The hub's answer first: it decides `retry`.
     const why = [unfetched, unanswered].filter(Boolean);
-    return { ok: false, reason: [reason, ...why.map((w) => w.reason)].join("; "), ...(why.some((w) => w.retry) ? { retry: true } : {}) };
+    return { ok: false, reason: [reason, ...why.map((w) => w.reason)].join("; "), ...(why[0]?.retry ? { retry: true } : {}) };
   };
   let head = null;
   let from = null;
