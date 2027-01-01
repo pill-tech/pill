@@ -41,6 +41,7 @@
 //! - [`desktop`]: the signed-in desktop computer use drives
 //!   ([`desktop::DesktopSession`]).
 //! - [`vm`]: Isolated VMs ([`vm::VmBackend`]).
+//! - [`startup`]: what a program lets go of once it has started.
 //! - [`lifecycle`]: single instance and self-update relaunch
 //!   ([`lifecycle::LifecycleControl`]).
 
@@ -65,6 +66,7 @@ pub mod lifecycle;
 pub mod process;
 pub mod sealed_root;
 mod sha256;
+pub mod startup;
 pub mod storage;
 pub mod terminal;
 pub mod transport;
