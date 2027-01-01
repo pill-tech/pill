@@ -202,6 +202,8 @@ NSI
         holds "data that is itself a link" link /J "$(win "$roaming")" "$(win "$n/kept")"
         holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
         holds "  ... is not gone into" test -f "$kept"
+        # By Windows' own call: Wine keeps a link under another name than its own.
+        holds "  ... and is there still, to be taken away" run cmd /d /c rmdir "$(win "$roaming")"
       fi
     else
       skip "what the hooks remove: no Wine here"
