@@ -102,14 +102,18 @@ pub(crate) fn record_rows_collection(arguments: &mut Value) -> Result<Option<pil
             return Err(format!("the arguments of `record_rows`: `{id}` is in no `record_rows` collection: read it with `{tool}`"));
         }
     }
-    // `item` and `thread` are no fields of `record_rows`: what was meant is
-    // either the row itself or the rows tied to it, so both are said.
-    for (key, collection) in [("item", "items"), ("thread", "threads")] {
-        if let Some(value) = fields.get(key).and_then(Value::as_str) {
-            return Err(format!(
-                "the arguments of `record_rows`: name the `collection`; `{key}` is no field of it. For that {key} itself: `collection: \"{collection}\", id: \"{value}\"`; for rows tied to it, `collection: <the kind>` with `project`, then pick by its `{key}`"
-            ));
-        }
+    // What was meant is either the row itself or the rows tied to it, so
+    // both are said. `item` is no field of `record_rows`; `thread` is one,
+    // but names no `collection`.
+    if let Some(value) = fields.get("item").and_then(Value::as_str) {
+        return Err(format!(
+            "the arguments of `record_rows`: name the `collection`; `item` is no field of it. For that item itself: `collection: \"items\", id: \"{value}\"`; for rows tied to it, `collection: <the kind>` with `project`, then pick by its `item`"
+        ));
+    }
+    if let Some(value) = fields.get("thread").and_then(Value::as_str) {
+        return Err(format!(
+            "the arguments of `record_rows`: name the `collection`. For that thread itself: `collection: \"threads\", id: \"{value}\"`; for rows tied to it, `collection: <the kind>` with `thread: \"{value}\"`"
+        ));
     }
     match id {
         Some(id) => Err(format!("the arguments of `record_rows`: missing field `collection`; `{id}` has no prefix that names one: name the `collection` (`items`, `threads`, `asks`, ...)")),
@@ -258,10 +262,13 @@ mod tests {
         let mut args = json!({ "item": "itm_01M9GPZBWX6NV6QXY0TV476KHK" });
         let why = record_rows_collection(&mut args).unwrap_err();
         assert!(why.contains("collection: \"items\", id: \"itm_01M9GPZBWX6NV6QXY0TV476KHK\"") && why.contains("`project`"), "{why}");
+        assert!(why.contains("`item` is no field of it") && why.contains("pick by its `item`"), "{why}");
         assert!(args.get("collection").is_none());
         let mut args = json!({ "thread": "thr_01M9MYSZ810B9B9QGWMNZF7PY7", "collection": null });
         let why = record_rows_collection(&mut args).unwrap_err();
         assert!(why.contains("collection: \"threads\", id: \"thr_01M9MYSZ810B9B9QGWMNZF7PY7\""), "{why}");
+        assert!(why.contains("`collection: <the kind>` with `thread: \"thr_01M9MYSZ810B9B9QGWMNZF7PY7\"`"), "{why}");
+        assert!(!why.contains("no field of it") && !why.contains("`project`"), "`thread` is a field of it: {why}");
         let mut args = json!({ "id": "bpo_01M9GPZZVMGV473Y9R2037WQEK" });
         let why = record_rows_collection(&mut args).unwrap_err();
         assert!(why.contains("read it with `board_read`"), "{why}");

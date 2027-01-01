@@ -2318,9 +2318,10 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         // and where, before fetching again.
         ("branch_fetch", CallKind::MayRun) => format!("{head}: the call may still be running. Check the target ref (`ref_name`, default `refs/pill/handoffs/<branch>`) in the fetched folder before retrying"),
         ("git_fetch", CallKind::MayRun) => format!("{head}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or `refs/pill/handoffs/commits/<12 hex>`) in the fetched folder before retrying"),
-        // Its job may have been made all the same: where to look for it.
+        // Its job may have been made all the same: where to look for it. One
+        // that waits on the member's approval has no job yet, only its ask.
         ("job_start", CallKind::Command) if !attempt.keyed => {
-            format!("{head}: the job may still have started. Check `record_rows` (`collection: \"jobs\"`, `thread` set to this thread's id) before retrying")
+            format!("{head}: the job may still have started. Check `record_rows` (`collection: \"jobs\"`, or `\"asks\"` if it waits on an approval, `thread` set to this thread's id) before retrying")
         }
         (_, CallKind::Command) if attempt.keyed => format!("{head}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
         // An upload that went out may have landed: where to look for it
@@ -3459,7 +3460,7 @@ mod tests {
             ("ops", "op_wait", json!({ "id": "cst_1" }), format!("{head}: nothing was changed, and it is safe to call again")),
             ("board", "board_read", json!({ "channel": "waves/", "wait": 300 }), format!("{head}: nothing was changed, and it is safe to call again")),
             ("peer", "thread_ask_peer", json!({ "blocking": true }), format!("{head}: the question may be asked already, and its answer then comes into your turn. Asking the same again (same thread, same words) does not ask it twice")),
-            ("job", "job_start", json!({ "command": "make", "wait_ms": 300_000 }), format!("{head}: the job may still have started. Check `record_rows` (`collection: \"jobs\"`, `thread` set to this thread's id) before retrying")),
+            ("job", "job_start", json!({ "command": "make", "wait_ms": 300_000 }), format!("{head}: the job may still have started. Check `record_rows` (`collection: \"jobs\"`, or `\"asks\"` if it waits on an approval, `thread` set to this thread's id) before retrying")),
             ("exec", "integration_exec", json!({ "timeout_s": 300 }), format!("{head}: the call may still be running. Check before retrying")),
         ] {
             let kind = match tool {
@@ -4022,7 +4023,7 @@ mod tests {
         assert_eq!(late_as("board_post", CallKind::Command, sent(false, false)), format!("{head}the change may still be made. Check before retrying"));
         // A job may have started: where to look for it, through `tool_run`
         // too. Keyed, or never sent, it is told as any other command.
-        let job = format!("{head}the job may still have started. Check `record_rows` (`collection: \"jobs\"`, `thread` set to this thread's id) before retrying");
+        let job = format!("{head}the job may still have started. Check `record_rows` (`collection: \"jobs\"`, or `\"asks\"` if it waits on an approval, `thread` set to this thread's id) before retrying");
         assert_eq!(late_as("job_start", CallKind::Command, sent(false, false)), job);
         assert_eq!(late_as("job_start", CallKind::Command, sent(false, true)), job);
         assert_eq!(late_as("job_start", CallKind::Command, sent(true, false)), keyed);
