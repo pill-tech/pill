@@ -3924,10 +3924,11 @@ pub(super) fn ready_bounded(
 ///
 /// Not everything [`ready`] reads is in it: its opening may be as old as its
 /// preparation in what the wiki, the integrations, the models, the accounts
-/// and the contacts say, as may the compartments its line is in. Where it is
-/// placed is judged by the record as it is placed (`hub::placement_gate`,
-/// [`withheld_now`]), and its sign-in, its list of tools and the folders of
-/// its line are read as it is handed.
+/// and the contacts say. Nor are the rules in it, nor which projects are
+/// walled off in a compartment: `dispatch::turn_basis`, which a turn is held
+/// to, adds both. Where it is placed is judged by the record as it is placed
+/// (`hub::placement_gate`, [`withheld_now`]), and its sign-in, its list of
+/// tools and the folders of its line are read as it is handed.
 pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u64>, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
     let role = match &row.role {

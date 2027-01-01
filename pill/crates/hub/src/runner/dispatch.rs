@@ -61,6 +61,12 @@ const PREP_MOST: Duration = Duration::from_secs(30);
 /// last. One the record says anew what it runs on is always prepared again.
 pub(super) const PREP_AGAIN_MOST: u8 = 2;
 
+/// How old what was read for a turn may be and still be used again: once its
+/// sandbox is ready or its lease there has come ([`KeptPrep`]), or as it is
+/// prepared again for what changed beside it ([`CarriedContext`]). Past it
+/// everything is read anew.
+const KEPT_PREP_MOST: Duration = Duration::from_secs(60);
+
 /// Why a turn whose walls moved is looked at again only in a moment
 /// ([`Runner::look_again`]).
 const WALLS_MOVED: &str = "whose words it may be told changed as it was made ready";
@@ -116,7 +122,7 @@ pub(super) fn unread_wait(tries: u8) -> Duration {
 
 /// How long a turn's start may take, from its `TurnStarted` to its message
 /// out of the queue, before where the time went is said ([`TurnHops`]).
-const SLOW_TURN_START_MS: u64 = 1_000;
+const SLOW_TURN_START_MS: u64 = 500;
 
 /// What a turn's optional context read gives
 /// ([`crate::record::Record::read_within_wait`] at
@@ -275,6 +281,58 @@ async fn access_of(record: &Record, row: &Thread) -> Option<u64> {
     record.read_fast(move |store| store.assistant_access_print(&of)).await.ok()
 }
 
+/// What a turn is prepared from ([`prep_basis`]), its row by what it says
+/// rather than by its revision: what the hub itself writes there of a turn's
+/// wait as it waits (`hub.sandbox_status`, `hub.lease_wait`) is nothing a
+/// turn is prepared from, and says no more than that it waits. Every other
+/// change of the row still shows.
+///
+/// With it, after its project, the walls between projects and the rules
+/// (`SqliteStore::walls_print`, `SqliteStore::rules_rev`): a turn that waits
+/// for its sandbox is kept far longer than one is prepared, and is never
+/// sent a rule changed meanwhile as it was, nor told of a project sealed
+/// since.
+fn turn_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u64>, StoreError> {
+    // Read ahead of the rest: a row written meanwhile shows as changed.
+    let Some(mut row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
+    row.rev = pill_proto::Revision::ZERO;
+    row.sandbox_status = None;
+    row.lease_wait = None;
+    let mut basis = prep_basis(store, thread)?;
+    if let (Some(of_row), Ok(said)) = (basis.first_mut(), serde_json::to_vec(&row)) {
+        *of_row = pill_proto::fnv1a64(&said);
+    }
+    // None where its row went meanwhile.
+    if basis.len() >= OF_ITSELF {
+        basis.splice(OF_ITSELF..OF_ITSELF, [store.walls_print()?, store.rules_rev()?]);
+    }
+    Ok(basis)
+}
+
+/// How many of [`prep_basis`] come first: a thread's row, role and project.
+const OF_ITSELF: usize = 3;
+
+/// The part of [`turn_basis`] a turn's optional context is read by: its row,
+/// its role and its project, the walls between projects, and the rules (what
+/// bears on a turn may be one), never the workspace, the places or the nodes.
+fn context_basis(basis: &[u64]) -> Option<&[u64]> {
+    basis.get(..OF_ITSELF + 2)
+}
+
+/// Where a turn that is to run in a cloud sandbox of its own, with none
+/// ready, has it made: the providers [`Runner::dispatch_prepared`] would wake
+/// it at, by the same target, reach and gate. None for a turn that runs
+/// anywhere else, or whose sandbox is up.
+fn sandbox_to_wake(links: &crate::sandbox_links::SandboxLinks, outbox: &Outbox, ready: &Ready, lives_on: Option<&NodeId>) -> Option<Vec<pill_proto::SandboxProvider>> {
+    let placing = ready.placing.as_ref()?;
+    let online = |n: &NodeId| outbox.connected(n);
+    // How busy a machine is, and how its VMs reach the network, is never
+    // asked: nothing is placed on one here.
+    let seen = crate::targets::Seen { online: &online, withheld: &ready.withheld, load: &|_: &NodeId| 0, network: &|_: &NodeId| true };
+    let Ok(crate::targets::Placement::Sandbox { candidates }) = crate::targets::place_classified(placing, lives_on, &seen) else { return None };
+    (ready.gate.refused(true).is_none() && links.live_at(&ready.row.id, &candidates).is_none()).then_some(candidates)
+}
+
 /// Whether a turn prepared with `prepared` ([`prep_access`]) may still be
 /// told what was read for it, whose words it may be told being `now`
 /// ([`access_of`]). One that cannot be read is taken as changed, but for a
@@ -295,8 +353,8 @@ struct Due {
 }
 
 /// A turn [`Runner::dispatch_prepared`] did not hand, nothing of it sent.
-/// But for [`GivenBack::Walled`], nothing of it is told the record either,
-/// and what it waits for is as it was.
+/// But for [`GivenBack::Walled`] and [`GivenBack::Waits`], nothing of it is
+/// told the record either, and what it waits for is as it was.
 enum GivenBack {
     /// The machine it was placed on takes no turn as the record is now
     /// ([`withheld_now`]).
@@ -306,6 +364,9 @@ enum GivenBack {
     /// Whose words it may be told changed as it was placed
     /// ([`access_held`]).
     Walled,
+    /// It waits for its cloud sandbox, or for a lease there: what was
+    /// prepared for it is as good once that has come ([`KeptPrep`]).
+    Waits(Box<(Ready, Option<ContextRead>)>),
 }
 
 /// What a look at a thread's turn finds ([`Runner::dispatch_due`]).
@@ -365,6 +426,35 @@ struct PrepAsk {
     /// Asked for since with what the record said it runs on (`runs`): what
     /// was prepared before is of no use.
     reask: bool,
+    /// The optional context read for it before, where it is prepared again
+    /// for what that was not read from.
+    carried: Option<CarriedContext>,
+}
+
+/// A turn's optional context, read for a preparation that is made again:
+/// used for that one rather than read again, where it would be read the same
+/// ([`CarriedContext::good_for`]).
+struct CarriedContext {
+    context: ContextRead,
+    /// [`context_basis`] as it was read.
+    basis: Vec<u64>,
+    on_assistant: bool,
+    read_at: std::time::Instant,
+}
+
+impl CarriedContext {
+    /// Whether the context of a turn prepared from `basis`, asked with `ask`,
+    /// is this one. Never an assistant thread's, which may be told what was
+    /// said anywhere a moment ago.
+    fn good_for(&self, basis: &[u64], access: u64, on_assistant: bool, ask: &ContextAsk) -> bool {
+        let ContextRead { fresh, last, last_cross, access: read_with, .. } = &self.context;
+        access == 0
+            && *read_with == Some(0)
+            && self.on_assistant == on_assistant
+            && context_basis(basis) == Some(self.basis.as_slice())
+            && (*fresh, last, last_cross) == (ask.fresh, &ask.last, &ask.last_cross)
+            && self.read_at.elapsed() < KEPT_PREP_MOST
+    }
 }
 
 /// A turn being prepared off the runner's loop.
@@ -383,7 +473,7 @@ pub(crate) struct Prep {
 
 /// What a preparation read of the record.
 struct Prepared {
-    /// What it was read from ([`prep_basis`]).
+    /// What it was read from ([`turn_basis`]).
     basis: Vec<u64>,
     /// Whose words it might be told as it was read
     /// ([`access_of`]).
@@ -391,6 +481,20 @@ struct Prepared {
     /// None: the record has no such thread.
     ready: Option<Box<Ready>>,
     context: Option<ContextRead>,
+    /// When the oldest of it was read.
+    read_at: std::time::Instant,
+    /// How long its optional context took to read for this preparation.
+    context_ms: u64,
+}
+
+/// What was prepared for a turn that waits for its cloud sandbox, or for a
+/// lease there: handed once that has come, rather than all of it read again,
+/// where it is the same turn with the same message, and what it was prepared
+/// from has not changed ([`Runner::hand_prepared`] holds it to the record as
+/// any preparation is). Never an assistant thread's.
+struct KeptPrep {
+    key: PrepKey,
+    prepared: Prepared,
 }
 
 /// What a preparation came to.
@@ -471,6 +575,9 @@ pub(crate) struct DispatchPreps {
     /// What is kept for turns that wait to be sent, none of them in
     /// `flight`: only where something was held.
     waiting: HashMap<ThreadId, Waiting>,
+    /// What was prepared for turns that wait for their sandbox
+    /// ([`KeptPrep`]), none of them in `flight`.
+    ahead: HashMap<ThreadId, KeptPrep>,
     /// The threads whose turn the record had only then started (`fresh`) as
     /// it ran out of looks ([`UNREAD_MOST`]): the next look at it, whatever
     /// asks for it, is told so, once.
@@ -493,6 +600,7 @@ impl Default for DispatchPreps {
         DispatchPreps {
             flight: HashMap::new(),
             waiting: HashMap::new(),
+            ahead: HashMap::new(),
             rested_fresh: std::collections::HashSet::new(),
             hops: HashMap::new(),
             generation: 0,
@@ -558,8 +666,10 @@ impl DispatchPreps {
         held.is_some_and(|held| held.iter().any(|held| held.event.kind == EventKind::ThreadInterruptAsked))
     }
 
-    /// `thread`'s turn ended: the next is not the one that rested.
+    /// `thread`'s turn ended: the next is not the one that rested, nor the
+    /// one prepared.
     pub(super) fn rested_turn_ended(&mut self, thread: &ThreadId) {
+        self.ahead.remove(thread);
         self.rested_fresh.remove(thread);
     }
 
@@ -603,6 +713,7 @@ impl DispatchPreps {
     /// turn it has next, if any (its node may begin that one, put away and
     /// back), is not the one that did.
     pub(super) fn take(&mut self, thread: &ThreadId) -> Option<LetGo> {
+        self.ahead.remove(thread);
         self.rested_fresh.remove(thread);
         if let Some(prep) = self.flight.remove(thread) {
             prep.task.abort();
@@ -626,6 +737,7 @@ impl DispatchPreps {
 
     /// A turn the record started is taken up, `lag_ms` after it was.
     pub(super) fn turn_started(&mut self, thread: &ThreadId, turn: Option<&str>, lag_ms: Millis) {
+        self.ahead.remove(thread);
         self.hops.insert(thread.clone(), TurnHops::new(turn, lag_ms));
     }
 
@@ -644,10 +756,21 @@ impl DispatchPreps {
         }
     }
 
+    /// [`Hop::Sent`], on `node`'s line.
+    fn sent_to(&mut self, thread: &ThreadId, node: &NodeId) {
+        self.hop(thread, Hop::Sent);
+        if let Some(hops) = self.hops.get_mut(thread) {
+            hops.sent = Some((node.clone(), std::time::Instant::now()));
+        }
+    }
+
     /// `turn`'s start is over: where its time went is said, if it was slow.
-    fn started(&mut self, thread: &ThreadId, turn: Option<&str>) {
+    /// `skills`: when a node or link was last given a piece of a skill.
+    fn started(&mut self, thread: &ThreadId, turn: Option<&str>, skills: &crate::hub_skills::SkillGrants) {
         if self.hops.get(thread).is_some_and(|hops| hops.turn.as_deref() == turn) {
-            if let Some(line) = self.hops.remove(thread).and_then(|hops| hops.slow(thread)) {
+            let Some(mut hops) = self.hops.remove(thread) else { return };
+            hops.skill_sync_ms = hops.sent.as_ref().and_then(|(node, sent)| skills.last_served(node)?.checked_duration_since(*sent)).map(|took| took.as_millis() as u64);
+            if let Some(line) = hops.slow(thread) {
                 eprintln!("{line}");
             }
         }
@@ -724,25 +847,55 @@ pub(super) struct TurnHops {
     /// How long after the record started it the runner took it up.
     lag_ms: Millis,
     began: std::time::Instant,
-    /// Times it was prepared.
+    /// Times it was prepared, everything read for it.
     preps: u32,
+    /// Times what was prepared for it before was used again ([`KeptPrep`]).
+    reused: u32,
     at: [Option<u64>; HOPS.len()],
+    /// How long its optional context took to read, in all.
+    context_ms: Option<u64>,
+    /// When it came to wait for its cloud sandbox, and how long it was until
+    /// it was last taken up again since.
+    boot_from: Option<std::time::Instant>,
+    boot_ms: Option<u64>,
+    /// The line its `StartTurn` was handed to, and when; and how long after
+    /// that the last piece of its skills was given there.
+    sent: Option<(NodeId, std::time::Instant)>,
+    skill_sync_ms: Option<u64>,
 }
 
 impl TurnHops {
     pub(super) fn new(turn: Option<&str>, lag_ms: Millis) -> TurnHops {
-        TurnHops { turn: turn.map(str::to_owned), lag_ms: lag_ms.max(0), began: std::time::Instant::now(), preps: 0, at: [None; HOPS.len()] }
+        TurnHops {
+            turn: turn.map(str::to_owned),
+            lag_ms: lag_ms.max(0),
+            began: std::time::Instant::now(),
+            preps: 0,
+            reused: 0,
+            at: [None; HOPS.len()],
+            context_ms: None,
+            boot_from: None,
+            boot_ms: None,
+            sent: None,
+            skill_sync_ms: None,
+        }
     }
 
     /// One line of where the time went, for a start that took
     /// [`SLOW_TURN_START_MS`] or more in all; a step never come to is `-`.
+    /// After the steps, how long its parts took: its optional context's
+    /// reads, the wait for its sandbox, its lease, and its skills' files
+    /// from its `StartTurn` on.
     pub(super) fn slow(&self, thread: &ThreadId) -> Option<String> {
         let last = self.at.iter().flatten().max().copied().unwrap_or(0);
         if last.saturating_add(self.lag_ms as u64) < SLOW_TURN_START_MS {
             return None;
         }
         let mut line = format!("pill-hub: slow turn start: thread={thread} turn={} taken_up_ms={} preps={}", self.turn.as_deref().unwrap_or("-"), self.lag_ms, self.preps);
-        for (name, at) in HOPS.iter().zip(self.at) {
+        let at = |hop: Hop| self.at[hop as usize];
+        let lease_ms = at(Hop::Leased).zip(at(Hop::LeaseAsked)).and_then(|(leased, asked)| leased.checked_sub(asked));
+        let parts = [("context_ms", self.context_ms), ("boot_ms", self.boot_ms), ("lease_ms", lease_ms), ("skill_sync_ms", self.skill_sync_ms), ("reused", Some(u64::from(self.reused)))];
+        for (name, at) in HOPS.into_iter().zip(self.at).chain(parts) {
             line.push_str(&match at {
                 Some(at) => format!(" {name}={at}"),
                 None => format!(" {name}=-"),
@@ -754,6 +907,11 @@ impl TurnHops {
     #[cfg(test)]
     pub(super) fn set(&mut self, hop: Hop, at: u64) {
         self.at[hop as usize] = Some(at);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_parts(&mut self, context_ms: u64, boot_ms: u64, skill_sync_ms: u64) {
+        (self.context_ms, self.boot_ms, self.skill_sync_ms) = (Some(context_ms), Some(boot_ms), Some(skill_sync_ms));
     }
 }
 
@@ -2978,8 +3136,17 @@ impl Runner {
     /// (`allowed_threads_of`, `turn_channel` and its facts but for a
     /// contact's message, `active_duplicate_block`, the tool list), but for
     /// a group's `group_note`.
+    ///
+    /// A turn that is to run in a cloud sandbox of its own has it made or
+    /// woken as soon as that is known, ahead of its optional context: what
+    /// is read for it is read as its sandbox starts. One that waited for
+    /// that sandbox, or for a lease there, is handed what was prepared for
+    /// it before ([`KeptPrep`]), only what waits in its queue read again.
     fn prepare_dispatch(&mut self, thread: &ThreadId, due: Due, mut ask: PrepAsk) {
         ask.reask = false;
+        let carried = ask.carried.take();
+        let key = PrepKey::of(&due);
+        let kept = self.chunked.preps.ahead.remove(thread).filter(|kept| kept.key == key && ask.runs.is_none() && kept.prepared.read_at.elapsed() < KEPT_PREP_MOST);
         let now = self.clock.now();
         let offered = offered_by(&self.tools, thread);
         let default_harness = self.config.harness.clone();
@@ -3000,22 +3167,45 @@ impl Runner {
             preps.turn_started(thread, turn.as_deref(), 0);
         }
         if let Some(hops) = preps.hops.get_mut(thread) {
-            hops.preps += 1;
+            match kept {
+                Some(_) => hops.reused += 1,
+                None => hops.preps += 1,
+            }
+            if let Some(from) = hops.boot_from {
+                hops.boot_ms = Some(from.elapsed().as_millis() as u64);
+            }
         }
         preps.generation += 1;
         let generation = preps.generation;
         let (room, shared_room, pulse_room) = (preps.room.clone(), preps.shared_room.clone(), preps.pulse_room.clone());
         let mut told = PrepTold { tx: preps.tx.clone(), done: Some((thread.clone(), generation)) };
+        if let Some(KeptPrep { mut prepared, .. }) = kept {
+            let task = tokio::spawn(async move {
+                // Nothing it was prepared from says so as a helper of its own
+                // comes to wait, or no longer does. Left as it was where that
+                // cannot be read, as it is left out of one read anew.
+                let helpers = record.read_fast(move |store| store.queued_helpers(&id));
+                if let (Some(ready), Ok(Ok(helpers))) = (&mut prepared.ready, tokio::time::timeout(TURN_CONTEXT_RUN_BUDGET, helpers).await) {
+                    ready.queued_helpers = helpers;
+                }
+                told.tell(Got::Read(Box::new(prepared)));
+            })
+            .abort_handle();
+            self.put_in_flight(thread, Prep { key: Some(key), ask, generation, joined: false, resent: due.handed, task });
+            return;
+        }
+        let (links, outbox, lives_on) = (self.sandbox_links.clone(), self.outbox.clone(), due.view.node.clone());
         let read = async move {
             let Ok(room) = room.acquire_owned().await else { return Err("the hub is stopping".to_owned()) };
             let reads = async {
+                let mut read_at = std::time::Instant::now();
                 let (fast_id, fast_runs, fast_offered, fast_harness, fast_plugins) = (id.clone(), runs.clone(), offered.clone(), default_harness.clone(), plugins.clone());
                 let read = record
                     .read_fast(move |store| {
                         // Its room is its reader's: given back once the read
                         // is over, though nobody waits for it any more.
                         let _room = room;
-                        let read = (prep_access(store, &fast_id)?, prep_basis(store, &fast_id)?, ready_bounded(store, &fast_id, fast_runs, now, &fast_offered, fast_harness.as_deref(), &fast_plugins)?);
+                        let read = (prep_access(store, &fast_id)?, turn_basis(store, &fast_id)?, ready_bounded(store, &fast_id, fast_runs, now, &fast_offered, fast_harness.as_deref(), &fast_plugins)?);
                         #[cfg(test)]
                         prep_gate::pass(&fast_id);
                         Ok(read)
@@ -3030,22 +3220,42 @@ impl Runner {
                         record
                             .read(move |store| {
                                 let _room = room;
-                                Ok((prep_access(store, &id)?, prep_basis(store, &id)?, ready(store, &id, runs, now, &offered, default_harness.as_deref(), &plugins)?.map(Box::new)))
+                                Ok((prep_access(store, &id)?, turn_basis(store, &id)?, ready(store, &id, runs, now, &offered, default_harness.as_deref(), &plugins)?.map(Box::new)))
                             })
                             .await
                             .map_err(|err| err.to_string())?
                     }
                 };
+                // Its sandbox starts as the rest is read. Asked for again as
+                // the turn is placed, which is then the same wake
+                // (`SandboxLinks::wake`): that one's end is the turn's.
+                if let (Some(links), Some(ready)) = (&links, &ready) {
+                    if let Some(candidates) = sandbox_to_wake(links, &outbox, ready, lives_on.as_ref()) {
+                        links.wake(&ready.row.id, candidates, crate::sandbox_links::opts_of(&ready.row));
+                    }
+                }
+                let mut context_ms = 0;
                 let context = match &ready {
-                    Some(ready) => Some(read_context(record, pulse_room, transcripts, ready.row.clone(), ready.on_assistant, context).await),
+                    Some(ready) => match carried.filter(|carried| carried.good_for(&basis, access, ready.on_assistant, &context)) {
+                        Some(carried) => {
+                            read_at = carried.read_at;
+                            Some(carried.context)
+                        }
+                        None => {
+                            let began = std::time::Instant::now();
+                            let read = read_context(record, pulse_room, transcripts, ready.row.clone(), ready.on_assistant, context).await;
+                            context_ms = began.elapsed().as_millis() as u64;
+                            Some(read)
+                        }
+                    },
                     None => None,
                 };
-                Ok(Prepared { basis, access, ready, context })
+                Ok(Prepared { basis, access, ready, context, read_at, context_ms })
             };
             tokio::time::timeout(PREP_MOST, reads).await.unwrap_or_else(|_| Err(format!("the record did not answer within {}s", PREP_MOST.as_secs())))
         };
         let task = tokio::spawn(async move { told.tell(read.await.map_or_else(Got::Failed, |got| Got::Read(Box::new(got)))) }).abort_handle();
-        self.put_in_flight(thread, Prep { key: Some(PrepKey::of(&due)), ask, generation, joined: false, resent: due.handed, task });
+        self.put_in_flight(thread, Prep { key: Some(key), ask, generation, joined: false, resent: due.handed, task });
     }
 
     /// Keeps `prep` as what is under way for `thread`, with what was kept
@@ -3184,6 +3394,9 @@ impl Runner {
             }
             Got::Failed(why) => return self.unread(thread, key, resent, ask, &why),
         };
+        if let Some(hops) = self.chunked.preps.hops.get_mut(thread) {
+            *hops.context_ms.get_or_insert(0) += got.context_ms;
+        }
         // Whose words it may be told changed since (a contact narrowed,
         // made private, read only or blocked, a project sealed): what was
         // read for it, its opening's wikis as its recall and pulse, may be
@@ -3204,6 +3417,11 @@ impl Runner {
         }
         if ask.again < PREP_AGAIN_MOST && basis_moved {
             ask.again += 1;
+            // Its context was read from less than the turn was.
+            ask.carried = match (got.context, &got.ready, context_basis(&got.basis)) {
+                (Some(context), Some(ready), Some(basis)) => Some(CarriedContext { context, basis: basis.to_vec(), on_assistant: ready.on_assistant, read_at: got.read_at }),
+                _ => None,
+            };
             self.prepare_dispatch(thread, due, ask);
             return After::Again;
         }
@@ -3235,6 +3453,14 @@ impl Runner {
             // Its walls moved as it was placed: nothing of its turn was sent.
             // It is prepared from the record as it is now, in a moment.
             Some(GivenBack::Walled) => return self.unread(thread, Some(now), handed, ask, WALLS_MOVED),
+            // An assistant thread's is read anew: what it may be told is
+            // what was said anywhere until it starts.
+            Some(GivenBack::Waits(prepared)) if got.access == 0 => {
+                let (ready, context) = *prepared;
+                let prepared = Prepared { basis: got.basis, access: got.access, ready: Some(Box::new(ready)), context, read_at: got.read_at, context_ms: 0 };
+                self.chunked.preps.ahead.insert(thread.clone(), KeptPrep { key: now.clone(), prepared });
+            }
+            Some(GivenBack::Waits(_)) => {}
         }
         if !ask.held.is_empty() && self.still_to_start(thread, now.turn.as_ref()).await {
             return keep_waiting(Some(now), handed, ask.held);
@@ -3337,13 +3563,13 @@ impl Runner {
 
     /// Whether whose words `thread`'s turn may be told is no longer what it
     /// was prepared with ([`prep_access`], [`access_held`]), and whether what
-    /// it was prepared from (`basis`, [`prep_basis`]) has changed since: one
+    /// it was prepared from (`basis`, [`turn_basis`]) has changed since: one
     /// look at the record for both, each judged by itself. Whose words that
     /// cannot be read is taken as changed ([`access_held`]); a basis that
     /// cannot be is not: the record judges where it is placed all the same.
     async fn prep_moved(&self, thread: &ThreadId, access: u64, basis: &[u64]) -> (bool, bool) {
         let id = thread.clone();
-        let (access_now, basis_now) = self.record.read_fast(move |store| Ok((prep_access(store, &id).ok(), prep_basis(store, &id).ok()))).await.unwrap_or_default();
+        let (access_now, basis_now) = self.record.read_fast(move |store| Ok((prep_access(store, &id).ok(), turn_basis(store, &id).ok()))).await.unwrap_or_default();
         (!access_held(access, access_now), basis_now.is_some_and(|now| now != basis))
     }
 
@@ -3574,6 +3800,16 @@ impl Runner {
         let judged = Judged::of(&view);
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
+        // What was prepared, whole again, for a turn that waits with nothing
+        // of it used ([`GivenBack::Waits`]).
+        macro_rules! waits_prepared {
+            () => {
+                Some(GivenBack::Waits(Box::new((
+                    Ready { row, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution },
+                    told,
+                ))))
+            };
+        }
         // Noted on an Agent-Managed server its row no longer names and that
         // refuses its work (it moved before the hub let go of one here, or
         // as it stopped): it lives on no machine, so it is placed afresh,
@@ -3880,6 +4116,14 @@ impl Runner {
                 };
                 self.later(Duration::from_millis(wait), Msg::NoNodeCheck { thread: thread.clone(), since });
             }
+            // Its sandbox is being made ready: nothing of what the turn says
+            // is of which one, so it is ready to go once that is.
+            if wake.is_some() {
+                if let Some(hops) = self.chunked.preps.hops.get_mut(thread) {
+                    hops.boot_from.get_or_insert_with(std::time::Instant::now);
+                }
+                return waits_prepared!();
+            }
             return None;
         };
         self.no_longer_waits(thread);
@@ -3950,7 +4194,8 @@ impl Runner {
             let turn = crate::grants::TurnOf { thread: Some(thread.as_str()), message: Some(&message.id), turn: turn_key.as_deref(), model: lease_model.as_deref(), keeps_grant: false };
             if let Some(request) = self.grants.lease_needed(&node, &harness, &routing, &accounts, &turn, self.clock.now()) {
                 self.ask_lease(node, thread.clone(), message.id.clone(), harness, request);
-                return None;
+                // On a machine it may be placed on another once it has it.
+                return if in_sandbox { waits_prepared!() } else { None };
             }
         }
         // Leased, or no lease to wait for (the broker no longer leases, or
@@ -5418,7 +5663,7 @@ impl Runner {
         // once it is over ([`idle_compaction`]).
         self.note_cache_run(thread, idle_compaction::CacheRun { since: self.clock.now(), harness: auth_harness.clone(), model: runs.model.clone(), set: policy.cache_ttl_for(&row), sign_in });
         self.transcripts.send_start_on(&node, connection, &HubFrame::StartTurn(start), thread, &frame, first_sent);
-        self.chunked.preps.hop(thread, Hop::Sent);
+        self.chunked.preps.sent_to(thread, &node);
         // Sent in a fresh session: the context the old one had in use is
         // no longer the thread's (#52276).
         if fresh_session {
@@ -7877,7 +8122,7 @@ impl Runner {
                     self.chunked.preps.hop_of(&thread, frame_turn, Hop::Applied);
                     let now_running = self.taken(&thread, frame_turn, rest).await;
                     // In no queue: nothing is to leave one.
-                    self.chunked.preps.started(&thread, frame_turn);
+                    self.chunked.preps.started(&thread, frame_turn, &self.skill_grants);
                     // Its node took it: a handoff sent with it is accepted
                     // there, and settles done whenever the turn ends.
                     if now_running {
@@ -7939,7 +8184,7 @@ impl Runner {
                     if self.record.hub(queued_sent_id(&thread, frame_turn, rest), sent).await.is_ok() {
                         self.chunked.preps.hop_of(&thread, frame_turn, Hop::QueuedSent);
                     }
-                    self.chunked.preps.started(&thread, frame_turn);
+                    self.chunked.preps.started(&thread, frame_turn, &self.skill_grants);
                     // What lines brought while it waited for this turn goes
                     // into it now, steered in as it would have been had it
                     // come while the turn ran: never left waiting for the
@@ -8313,6 +8558,7 @@ impl Runner {
                 self.sandbox_said.remove(&thread);
                 // Prepared anew once let in, with what heads its queue then.
                 self.prepared_takes.remove(&thread);
+                self.chunked.preps.ahead.remove(&thread);
                 links.waits_for_room(limits);
                 return;
             }
@@ -8344,6 +8590,7 @@ impl Runner {
         }
         self.waits_for_room.remove(&thread);
         self.waiting.remove(&thread);
+        self.chunked.preps.ahead.remove(&thread);
         self.sandbox_said.remove(&thread);
         let (said, start_failed) = self.wait_why.remove(&thread).map_or((None, false), |waited| (Some(waited.why), waited.start_failed));
         let Some(mut row) = self.thread(&thread).await else { return };

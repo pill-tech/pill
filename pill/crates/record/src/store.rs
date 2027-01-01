@@ -3340,6 +3340,20 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::access_print(&self.conn, thread)?)
     }
 
+    /// The walls between projects, as one number: it changes with every
+    /// compartment written and with which projects are in which. By index
+    /// and the projects' rows.
+    pub fn walls_print(&self) -> Result<u64, StoreError> {
+        Ok(pill_proto::fnv1a64(crate::reduce::assistant::walls_said(&self.conn)?.as_bytes()))
+    }
+
+    /// The newest revision of any rule in the record, a removed one's too:
+    /// whether one changed since a revision, at the cost of one index lookup.
+    pub fn rules_rev(&self) -> Result<u64, StoreError> {
+        let rev = crate::reduce::assistant::newest_rev(&self.conn, schema::table(RowKind::Rule))?;
+        Ok(u64::try_from(rev).unwrap_or(0))
+    }
+
     /// The contacts whose wiki and shared notes the owner's own thread's
     /// curated recall leaves out: those kept for a project in a sealed
     /// compartment (S1 review M5).

@@ -29,11 +29,17 @@
 //!   the same terms ([`authorized_bundle`], weighed anew for every piece)
 //!   from one gzipped tar of its files ([`pack`]), the last few of them kept
 //!   packed in memory ([`Packs`]).
+//! - **Packed ahead for a new sandbox.** As a cloud sandbox's link is
+//!   welcomed, the bundles its thread's next turn there would be given
+//!   ([`sandbox_bundles`]) are packed off to the side ([`Packs::warm`]), so
+//!   that turn's node finds them ready. Nothing is given or sent by it: each
+//!   read is still weighed as it comes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use pill_proto::{sha256_hex_ok, skill_cache_name, AccessPolicy, EffectiveRuntime, NodeId, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SandboxProviderId, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SkillId, SkillRow, Thread, ThreadId, ThreadState, SKILL_BLOB_PIECE_MOST};
+use pill_proto::{sha256_hex_ok, skill_archive_most, skill_cache_name, AccessPolicy, EffectiveRuntime, NodeId, ProjectId, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SandboxProviderId, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SkillId, SkillRow, Thread, ThreadId, ThreadState, Workspace, SKILL_BLOB_PIECE_MOST, WORKSPACE_KEY};
 use pill_record::{SqliteStore, StoreError};
 
 use crate::access_policy::{self, Audience};
@@ -135,6 +141,8 @@ impl ShaIndex {
 struct GrantsInner {
     /// Nodes and links whose last welcome said [`pill_proto::wire::HUB_SKILLS_FEATURE`].
     speaks: HashSet<NodeId>,
+    /// When each of them was last handed a piece of a skill.
+    served: HashMap<NodeId, Instant>,
     given: HashMap<(NodeId, ThreadId), Given>,
     order: VecDeque<(NodeId, ThreadId)>,
 }
@@ -151,7 +159,23 @@ impl SkillGrants {
             inner.speaks.insert(node.clone());
         } else {
             inner.speaks.remove(node);
+            inner.served.remove(node);
         }
+    }
+
+    /// `node` was handed a piece of a skill just now. Kept only of one that
+    /// takes the hub's skills, until it is away.
+    pub fn note_served(&self, node: &NodeId) {
+        let mut inner = self.inner();
+        if inner.speaks.contains(node) {
+            inner.served.insert(node.clone(), Instant::now());
+        }
+    }
+
+    /// When `node` was last handed a piece of a skill, if it was since it
+    /// was welcomed: where a slow turn's start went is said by it.
+    pub fn last_served(&self, node: &NodeId) -> Option<Instant> {
+        self.inner().served.get(node).copied()
     }
 
     /// Whether `node` takes the hub's skills.
@@ -207,7 +231,39 @@ pub fn turn_runtime(node: &NodeId, in_sandbox: bool, sandbox: Option<SandboxProv
 /// conversation, a thread or project the record does not know, or a
 /// runtime it does not ([`access_policy::known_runtime`]).
 pub fn resolve(store: &SqliteStore, row: &Thread, runtime: Option<&EffectiveRuntime>) -> Result<Vec<ResolvedSkill>, StoreError> {
-    let audience = access_policy::audience_of_row(store, row)?;
+    resolve_for(store, &access_policy::audience_of_row(store, row)?, runtime)
+}
+
+/// The skills a thread's turn in a cloud sandbox would be given now
+/// ([`resolve`]), before its sandbox's provider is known: a skill's access
+/// names sandboxes as a whole, never a provider ([`pill_proto::RuntimeScope`]),
+/// so any the workspace has answers for all. None without one, or for a
+/// thread the record does not have.
+pub fn sandbox_bundles(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<ResolvedSkill>, StoreError> {
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
+    resolve(store, &row, any_sandbox(store)?.as_ref())
+}
+
+/// The skills a project's own work in a cloud sandbox would be given now,
+/// with no thread asked about: what a sandbox made ahead for the project
+/// may hold. As [`sandbox_bundles`]; none for a project the record does not
+/// have.
+pub fn project_bundles(store: &SqliteStore, project: &ProjectId) -> Result<Vec<ResolvedSkill>, StoreError> {
+    if store.find::<pill_proto::Project>(project.as_str())?.is_none() {
+        return Ok(Vec::new());
+    }
+    let audience = Audience::Work(Box::new(crate::reach::of_work(store, Some(project))?));
+    resolve_for(store, &audience, any_sandbox(store)?.as_ref())
+}
+
+/// A cloud sandbox of the first provider the workspace has.
+fn any_sandbox(store: &SqliteStore) -> Result<Option<EffectiveRuntime>, StoreError> {
+    let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
+    Ok(workspace.and_then(|workspace| workspace.sandbox_providers.into_iter().next()).map(|provider| EffectiveRuntime::Sandbox { provider: provider.id }))
+}
+
+/// [`resolve`], for whose use it is.
+fn resolve_for(store: &SqliteStore, audience: &Audience, runtime: Option<&EffectiveRuntime>) -> Result<Vec<ResolvedSkill>, StoreError> {
     if !matches!(audience, Audience::Work(_)) {
         return Ok(Vec::new());
     }
@@ -220,7 +276,7 @@ pub fn resolve(store: &SqliteStore, row: &Thread, runtime: Option<&EffectiveRunt
     let mut given: Vec<ResolvedSkill> = store
         .all::<SkillRow>()?
         .into_iter()
-        .filter(|skill| access_policy::allows(skill.on, &skill.access, &audience, Some(&runtime)))
+        .filter(|skill| access_policy::allows(skill.on, &skill.access, audience, Some(&runtime)))
         .map(|skill| ResolvedSkill { id: skill.id, slug: skill.slug, bundle_hash: skill.bundle_hash, files: skill.files })
         .collect();
     given.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.as_str().cmp(b.id.as_str())));
@@ -309,9 +365,15 @@ pub fn read_piece(blobs: &crate::skill_blobs::SkillBlobs, entry: &SkillFileEntry
 pub const PACKS_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const PACKS_MOST: usize = pill_proto::SKILLS_MOST;
 
+/// How many files a skill has for its bundle to be packed ahead
+/// ([`Packs::warm`]): a node reads one file by itself, never packed.
+const WARM_FROM: usize = 2;
+
 /// The bundles packed last, by their hash, in memory: a node reads one in
 /// pieces, and a new sandbox asks for the ones the last did. Whether a node
-/// may have one is never asked here ([`authorized_bundle`]).
+/// may have one is never asked here ([`authorized_bundle`]). Different
+/// bundles are packed side by side, none waiting for another: what is kept
+/// is locked only to look or to put, never while one is packed.
 #[derive(Default)]
 pub struct Packs {
     /// Read longest ago first.
@@ -319,7 +381,14 @@ pub struct Packs {
     /// A lock per bundle being packed: asked for by several at once, it is
     /// packed once.
     packing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// For tests alone: called with each bundle as it is packed, where
+    /// packing it would take its time.
+    #[cfg(test)]
+    pub(crate) as_packed: Mutex<Option<AsPacked>>,
 }
+
+#[cfg(test)]
+pub(crate) type AsPacked = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Packs {
     /// The bundle kept packed, now the one read last.
@@ -348,6 +417,13 @@ impl Packs {
         if let Some(packed) = self.kept(bundle_hash) {
             return Some(packed);
         }
+        #[cfg(test)]
+        {
+            let told = self.as_packed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            if let Some(told) = told {
+                told(bundle_hash);
+            }
+        }
         let mut packed = pack(blobs, files)?;
         // What is kept is what is counted: no room left over from packing.
         packed.shrink_to_fit();
@@ -358,6 +434,31 @@ impl Packs {
             kept.pop_front();
         }
         Some(packed)
+    }
+
+    /// Packs the bundles of `skills`, in their order, ahead of a node asking
+    /// for them, and says how many are kept packed for it: those of several
+    /// files ([`WARM_FROM`]), and no more than are kept at once, so the last
+    /// never push out the first. One the hub cannot read back whole now is
+    /// passed over. Blocking.
+    pub fn warm(&self, blobs: &crate::skill_blobs::SkillBlobs, skills: &[ResolvedSkill]) -> usize {
+        let (mut ready, mut bytes) = (0, 0);
+        for skill in skills.iter().filter(|skill| skill.files.len() >= WARM_FROM) {
+            if skill_archive_most(&skill.files).saturating_add(bytes) > PACKS_MAX_BYTES as u64 {
+                continue;
+            }
+            if let Some(packed) = self.packed(blobs, &skill.bundle_hash, &skill.files) {
+                ready += 1;
+                bytes += packed.len() as u64;
+            }
+        }
+        ready
+    }
+
+    /// Whether the bundle is kept packed now.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, bundle_hash: &str) -> bool {
+        self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(hash, _)| hash == bundle_hash)
     }
 }
 
@@ -406,7 +507,7 @@ pub fn read_bundle_piece(packs: &Packs, blobs: &crate::skill_blobs::SkillBlobs, 
 mod tests {
     use super::*;
     use pill_proto::command::*;
-    use pill_proto::{sha256_hex, skill_bundle_hash, Actor, AccessPolicy, AudienceScope, Command, Envelope, NodeScope, Output, ProjectId, RuntimeScope, SkillCreate, SkillUpdate};
+    use pill_proto::{sha256_hex, skill_bundle_hash, Actor, AccessPolicy, AudienceScope, Command, Envelope, NodeScope, Output, RuntimeScope, SkillCreate, SkillUpdate};
     use pill_record::RecordStore;
 
     const NOW: i64 = 1_800_000_000_000;
@@ -747,6 +848,132 @@ mod tests {
         assert!(pack(&blobs, &worst).unwrap().len() as u64 <= pill_proto::skill_archive_most(&worst));
         assert!(kept.len() == 3 && kept.iter().sum::<usize>() <= PACKS_MAX_BYTES, "{kept:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The skills a sandbox made for a thread or for a project would be
+    /// given: what the thread's turn there is, whichever provider has it,
+    /// and none where nothing could run there.
+    #[test]
+    fn the_skills_a_sandbox_would_be_given_are_known_before_it_is_up() {
+        let mut w = World::new();
+        let (docs, client) = (w.project("Docs"), w.project("Client A"));
+        let (writer, home) = (w.thread(Some(&docs)), w.thread(None));
+        let slugs = |given: Vec<ResolvedSkill>| given.into_iter().map(|skill| skill.slug).collect::<Vec<_>>();
+        w.skill("any", AccessPolicy::open(), b"a");
+        w.skill("docs-only", policy(scoped(&[&docs], false), RuntimeScope::All), b"d");
+        w.skill("no-sandbox", policy(AudienceScope::All, RuntimeScope::Scoped { nodes: NodeScope::All, sandboxes: false, vms: true }), b"n");
+        assert!(sandbox_bundles(&w.store, &writer.id).unwrap().is_empty(), "no provider: no sandbox");
+        assert!(project_bundles(&w.store, &docs).unwrap().is_empty());
+
+        w.send(w.me.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: pill_proto::SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
+        let provider = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        let there = EffectiveRuntime::Sandbox { provider };
+        for thread in [&writer, &home] {
+            assert_eq!(sandbox_bundles(&w.store, &thread.id).unwrap(), resolve(&w.store, thread, Some(&there)).unwrap(), "as its turn there is given");
+        }
+        assert_eq!(slugs(sandbox_bundles(&w.store, &writer.id).unwrap()), ["any", "docs-only"]);
+        assert_eq!(slugs(sandbox_bundles(&w.store, &home.id).unwrap()), ["any"]);
+        assert_eq!(slugs(project_bundles(&w.store, &docs).unwrap()), ["any", "docs-only"]);
+        assert_eq!(slugs(project_bundles(&w.store, &client).unwrap()), ["any"]);
+
+        // A sealed project's: only a skill that names it.
+        let compartment = w.made(Command::CompartmentCreate(serde_json::from_value(serde_json::json!({ "name": "A", "sealed": true })).unwrap()));
+        w.send(w.me.clone(), Command::ProjectSetCompartment(serde_json::from_value(serde_json::json!({ "project": client, "compartment": compartment })).unwrap()));
+        assert!(project_bundles(&w.store, &client).unwrap().is_empty());
+        // One the record does not have: none.
+        let mut ids = pill_proto::IdGen::new();
+        assert!(sandbox_bundles(&w.store, &ids.id(1)).unwrap().is_empty());
+        assert!(project_bundles(&w.store, &ids.id(1)).unwrap().is_empty());
+    }
+
+    /// One bundle that takes its time to pack holds no other up, and is
+    /// packed once for everyone who asks for it meanwhile.
+    #[test]
+    fn a_slow_bundle_holds_up_no_other_and_is_packed_once() {
+        const SOON: std::time::Duration = std::time::Duration::from_secs(20);
+        let dir = std::env::temp_dir().join(format!("pill-hub-packs-slow-{}-{}", std::process::id(), NOW));
+        let blobs = crate::skill_blobs::SkillBlobs::new(dir.clone());
+        let files = vec![SkillFileEntry { path: "SKILL.md".into(), sha256: blobs.put(b"# One\n").unwrap(), size: 6, executable: false }];
+        let packs = Packs::default();
+        let packed: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let (reached_tx, held) = (Mutex::new(reached_tx), Mutex::new(held));
+        *packs.as_packed.lock().unwrap() = Some(Arc::new({
+            let packed = packed.clone();
+            move |hash| {
+                packed.lock().unwrap().push(hash.to_owned());
+                if hash == "slow" {
+                    reached_tx.lock().unwrap().send(()).unwrap();
+                    let _ = held.lock().unwrap().recv_timeout(SOON);
+                }
+            }
+        }));
+        std::thread::scope(|threads| {
+            let ask = |hash: &'static str| {
+                let (packs, blobs, files) = (&packs, &blobs, &files);
+                let (done, given) = std::sync::mpsc::channel();
+                threads.spawn(move || done.send(packs.packed(blobs, hash, files).unwrap()));
+                given
+            };
+            let first = ask("slow");
+            reached.recv_timeout(SOON).expect("it is being packed");
+            let others: Vec<_> = (0..3).map(|_| ask("slow")).collect();
+            for hash in ["b", "c", "d"] {
+                ask(hash).recv_timeout(SOON / 2).unwrap_or_else(|_| panic!("{hash} waited for another's"));
+            }
+            assert!(!packs.holds("slow") && first.try_recv().is_err(), "the premise: it is packed still");
+            go.send(()).unwrap();
+            let first = first.recv_timeout(SOON).unwrap();
+            for other in others {
+                assert!(Arc::ptr_eq(&first, &other.recv_timeout(SOON).unwrap()), "the very same bytes");
+            }
+        });
+        let packed = packed.lock().unwrap();
+        assert_eq!(packed.iter().filter(|hash| *hash == "slow").count(), 1, "{packed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Packed ahead: each bundle a node would ask for whole, once; never
+    /// one of a single file, nor one the hub cannot read back.
+    #[test]
+    fn bundles_are_packed_ahead_where_a_node_reads_them_whole() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-packs-warm-{}-{}", std::process::id(), NOW));
+        let blobs = crate::skill_blobs::SkillBlobs::new(dir.clone());
+        let entry = |path: &str, bytes: &[u8]| SkillFileEntry { path: path.into(), sha256: blobs.put(bytes).unwrap(), size: bytes.len() as u64, executable: false };
+        let gone = SkillFileEntry { path: "gone.md".into(), sha256: "0".repeat(64), size: 4, executable: false };
+        let skill = |n: u8, files: Vec<SkillFileEntry>| ResolvedSkill { id: format!("skl_01ARZ3NDEKTSV4RRFFQ69G5F0{n}").parse().unwrap(), slug: format!("s{n}"), bundle_hash: skill_bundle_hash(&files), files };
+        let skills = [
+            skill(1, vec![entry("SKILL.md", b"one")]),
+            skill(2, vec![entry("SKILL.md", b"two"), gone]),
+            skill(3, vec![entry("SKILL.md", b"three"), entry("more.md", b"more")]),
+        ];
+        let packs = Packs::default();
+        assert_eq!(packs.warm(&blobs, &skills), 1);
+        assert_eq!(skills.iter().map(|skill| packs.holds(&skill.bundle_hash)).collect::<Vec<_>>(), [false, false, true]);
+        let again: Arc<Mutex<Vec<String>>> = Arc::default();
+        *packs.as_packed.lock().unwrap() = Some(Arc::new({
+            let again = again.clone();
+            move |hash| again.lock().unwrap().push(hash.to_owned())
+        }));
+        packs.packed(&blobs, &skills[2].bundle_hash, &skills[2].files).unwrap();
+        assert!(again.lock().unwrap().is_empty(), "ready for the node that asks");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When a node was last given a piece of a skill is kept only while it
+    /// takes them.
+    #[test]
+    fn when_a_node_was_last_given_a_piece_goes_with_it() {
+        let grants = SkillGrants::default();
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        grants.note_served(&node);
+        assert_eq!(grants.last_served(&node), None, "one that takes none");
+        grants.note_speaks(&node, true);
+        grants.note_served(&node);
+        assert!(grants.last_served(&node).is_some());
+        grants.note_speaks(&node, false);
+        assert_eq!(grants.last_served(&node), None, "away");
     }
 
     #[test]

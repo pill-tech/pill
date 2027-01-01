@@ -1562,18 +1562,27 @@ async fn a_first_turn_a_hub_died_with_takes_its_steer_and_a_stop_once_it_runs() 
 }
 
 /// Where a slow start's time went is one line, each step from when the
-/// runner took the turn up; a quick one says nothing.
+/// runner took the turn up, then how long its parts took; a quick one says
+/// nothing.
 #[test]
 fn a_slow_start_says_where_its_time_went() {
     let id = thread_id(9);
-    let mut hops = TurnHops::new(Some("trn_1"), 700);
+    let mut hops = TurnHops::new(Some("trn_1"), 300);
     hops.set(Hop::Prepared, 40);
     hops.set(Hop::Placed, 60);
-    hops.set(Hop::Sent, 70);
-    assert_eq!(hops.slow(&id), None, "under a second in all");
+    hops.set(Hop::Sent, 199);
+    assert_eq!(hops.slow(&id), None, "under half a second in all");
+    hops.set(Hop::Sent, 200);
+    let steps = "thread=thr_id turn=trn_1 taken_up_ms=300 preps=0 prepared_ms=40 lease_asked_ms=- leased_ms=- placed_ms=60 sent_ms=200 applied_ms=- queued_sent_ms=-";
+    let line = |steps: &str, parts: &str| format!("pill-hub: slow turn start: {} {parts}", steps.replace("thr_id", id.as_str()));
+    assert_eq!(hops.slow(&id).unwrap(), line(steps, "context_ms=- boot_ms=- lease_ms=- skill_sync_ms=- reused=0"));
+    hops.set(Hop::LeaseAsked, 45);
+    hops.set(Hop::Leased, 55);
     hops.set(Hop::Applied, 900);
     hops.set(Hop::QueuedSent, 950);
-    assert_eq!(hops.slow(&id).unwrap(), format!("pill-hub: slow turn start: thread={id} turn=trn_1 taken_up_ms=700 preps=0 prepared_ms=40 lease_asked_ms=- leased_ms=- placed_ms=60 sent_ms=70 applied_ms=900 queued_sent_ms=950"));
+    hops.set_parts(30, 700, 250);
+    let steps = "thread=thr_id turn=trn_1 taken_up_ms=300 preps=0 prepared_ms=40 lease_asked_ms=45 leased_ms=55 placed_ms=60 sent_ms=200 applied_ms=900 queued_sent_ms=950";
+    assert_eq!(hops.slow(&id).unwrap(), line(steps, "context_ms=30 boot_ms=700 lease_ms=10 skill_sync_ms=250 reused=0"));
 }
 
 /// Turns are prepared on all the short readers but one, whatever their
@@ -1810,8 +1819,14 @@ async fn told_not_started(hub: &crate::Hub, thread: &ThreadId) -> Vec<String> {
 /// it is sent.
 #[cfg(unix)]
 async fn in_its_sandbox(hub: &crate::Hub, owner: &Actor, thread: &ThreadId, target: &str) -> StandIn {
-    use crate::sandbox_links::{Binding, BindingState};
     owner_does(hub, owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    its_sandbox_is_up(hub, thread, target)
+}
+
+/// `thread`'s cloud sandbox at `target`, up: what it is sent.
+#[cfg(unix)]
+fn its_sandbox_is_up(hub: &crate::Hub, thread: &ThreadId, target: &str) -> StandIn {
+    use crate::sandbox_links::{Binding, BindingState};
     let link: NodeId = pill_proto::IdGen::new().id(70);
     hub.sandbox_links.put_live_for_tests(&Binding {
         thread: thread.clone(),
@@ -1989,6 +2004,86 @@ async fn a_turn_moved_off_its_sandbox_twice_is_refused() {
 #[cfg(unix)]
 async fn waits_for_its_sandbox(hub: &crate::Hub, thread: &ThreadId) {
     within("its sandbox is being made", || async { row_of(hub, thread).await.sandbox_status.map(drop) }).await;
+}
+
+/// A turn in a cloud sandbox has it made while its optional context is still
+/// being read, and what was read for it is what it is handed with once that
+/// sandbox is up: the hub's own word that it waits is no reason to read it
+/// all again. Anything else that changed meanwhile is, a rule or another
+/// project's wall among it, which move no row of the thread's own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_read_for_a_turn_is_used_once_its_sandbox_is_up() {
+    for (name, reads) in [("same", 1), ("renamed", 2), ("rule", 2), ("sealed", 2)] {
+        let (hub, owner, dir) = hub_that_runs(&format!("sandbox-kept-prep-{name}")).await;
+        let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+        let thread = resting_thread(&hub, &owner, "Boots").await;
+        let (other, wall) = ("prj_01JD0000000000000000000002", "cmp_01JD0000000000000000000001");
+        owner_does(&hub, &owner, "project.create", serde_json::json!({ "id": other, "name": "Another" })).await;
+        owner_does(&hub, &owner, "compartment.create", serde_json::json!({ "id": wall, "name": "Walled", "sealed": true })).await;
+        owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+        let gate = dispatch::prep_gate::hold(&thread);
+        gate.release();
+        dispatch::prep_gate::wait_out(&thread);
+        let pulse = dispatch::prep_gate::hold_pulse(&thread);
+
+        say(&hub, &owner, &thread, "go").await;
+        reading(&pulse, 1).await;
+        within("its sandbox is being made", || async { hub.sandbox_links.wake_under_way(&thread) }).await;
+        assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "{name}: as it is still being prepared");
+        pulse.release();
+        waits_for_its_sandbox(&hub, &thread).await;
+        within("its provider is asked to make it", || async { hub.sandbox_links.binding(&thread).map(drop) }).await;
+        hub.settle().await;
+        assert_eq!(gate.reads(), 1, "{name}: read once");
+        match name {
+            "renamed" => owner_does(&hub, &owner, "thread.rename", serde_json::json!({ "thread": thread, "title": "Renamed" })).await,
+            "rule" => owner_does(&hub, &owner, "rule.add", serde_json::json!({ "scope": { "kind": "workspace" }, "text": "Ship on Tuesdays only." })).await,
+            "sealed" => owner_does(&hub, &owner, "project.set_compartment", serde_json::json!({ "project": other, "compartment": wall })).await,
+            _ => {}
+        }
+        hub.settle().await;
+        assert_eq!(gate.reads(), 1, "{name}: not read again before its sandbox is up");
+
+        let boxed = its_sandbox_is_up(&hub, &thread, &target);
+        tell(&hub, Msg::SandboxReady { thread: thread.clone() });
+        boxed.started(&thread, 1).await;
+        boxed.caught_up(&hub).await;
+        assert_eq!(boxed.told(&thread), ["start go"], "{name}: sent once");
+        assert_eq!(gate.reads(), reads, "{name}: read again only for what changed");
+        assert_eq!(row_of(&hub, &thread).await.sandbox_status, None, "{name}: it waits no more");
+        std::fs::write(&refuse, "").unwrap();
+        stopped(hub, dir).await;
+    }
+}
+
+/// What was read for a turn that waits for its sandbox is that turn's alone:
+/// stopped, the thread's next message is read for anew.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_read_for_a_turn_stopped_as_its_sandbox_boots_is_never_the_nexts() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-kept-prep-stopped").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Stopped").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    gate.release();
+    say(&hub, &owner, &thread, "first").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    stop(&hub, &owner, &thread).await;
+    within("its turn is over", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+    let before = gate.reads();
+
+    say(&hub, &owner, &thread, "second").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    let boxed = its_sandbox_is_up(&hub, &thread, &target);
+    tell(&hub, Msg::SandboxReady { thread: thread.clone() });
+    boxed.started(&thread, 1).await;
+    boxed.caught_up(&hub).await;
+    assert_eq!(boxed.told(&thread), ["start second"]);
+    assert_eq!(gate.reads(), before + 1, "read for anew, once");
+    std::fs::write(&refuse, "").unwrap();
+    stopped(hub, dir).await;
 }
 
 /// Where a turn may run changes (a place added) while its sandbox is being
@@ -2484,13 +2579,13 @@ async fn no_account_is_leased_for_a_machine_paused_since_the_turn_was_placed() {
     hub.record.hub("a-lease-wait", Command::HubLeaseWait(serde_json::from_value(wait).unwrap())).await.unwrap();
     let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
     gate.let_one_by();
-    // The row moved under it: read again, then placed.
-    reading(&gate, 2).await;
-    gate.let_one_by();
+    // That it waits for a lease is nothing it is prepared from: placed with
+    // what was read before it was said.
     tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+    assert_eq!(gate.reads(), 1, "not read again for the hub's own note of its wait");
     owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": first.node })).await;
     go.notify_one();
-    reading(&gate, 3).await;
+    reading(&gate, 2).await;
     assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "nothing leased for the machine that is paused");
     assert!(row_of(&hub, &thread).await.lease_wait.is_some(), "nor is the record told it waits for none");
     gate.release();

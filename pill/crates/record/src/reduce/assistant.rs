@@ -6882,6 +6882,28 @@ fn owners_own_addresses(conn: &rusqlite::Connection) -> R<(Vec<Address>, Vec<Str
     Ok((own, alone))
 }
 
+/// The newest revision in `table`, a removed row's kept: the end of its index
+/// on `rev`, so whatever was written there last moved it.
+pub(crate) fn newest_rev(conn: &rusqlite::Connection, table: &str) -> R<i64> {
+    Ok(conn.prepare_cached(&format!("SELECT COALESCE(MAX(rev), 0) FROM {table}"))?.query_row([], |row| row.get(0))?)
+}
+
+/// What changes with every compartment written (one sealed or opened) and
+/// with which projects are in which.
+pub(crate) fn walls_said(conn: &rusqlite::Connection) -> R<String> {
+    let mut said = newest_rev(conn, "r_compartment")?.to_string();
+    // A project's row moves for much that is no wall: only its compartment.
+    let mut stmt = conn.prepare_cached("SELECT id, json_extract(body, '$.compartment') FROM r_project WHERE gone = 0 ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, compartment): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if let Some(compartment) = compartment {
+            said.push_str(&format!("|{id}:{compartment}"));
+        }
+    }
+    Ok(said)
+}
+
 /// What decides whose words an assistant thread may be told, as one number
 /// (Assistant Hive Mind S3): it changes with every contact written (its
 /// tier, hive mind, privacy, memory, wiki, addresses, people), with which
@@ -6906,19 +6928,7 @@ pub(crate) fn access_print(conn: &rusqlite::Connection, row: &Thread) -> R<u64> 
     if !theirs && current.as_ref() != Some(&row.id) {
         return Ok(0);
     }
-    // Each the end of an index on `rev`, a removed row's kept: whatever was
-    // written last moved it.
-    let newest = |table: &str| -> R<i64> { Ok(conn.prepare_cached(&format!("SELECT COALESCE(MAX(rev), 0) FROM {table}"))?.query_row([], |row| row.get(0))?) };
-    let mut said = format!("{}|{}|{}", newest("r_contact")?, newest("r_compartment")?, current.as_ref().map_or("", |id| id.as_str()));
-    // A project's row moves for much that is no wall: only its compartment.
-    let mut stmt = conn.prepare_cached("SELECT id, json_extract(body, '$.compartment') FROM r_project WHERE gone = 0 ORDER BY id")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (id, compartment): (String, Option<String>) = (row.get(0)?, row.get(1)?);
-        if let Some(compartment) = compartment {
-            said.push_str(&format!("|{id}:{compartment}"));
-        }
-    }
+    let mut said = format!("{}|{}|{}", newest_rev(conn, "r_contact")?, current.as_ref().map_or("", |id| id.as_str()), walls_said(conn)?);
     // The conversations [`hive_view`] weighs, found through the index on
     // `project, state`. A thread's own revision moves with every message, so
     // it stands for nothing here; and the index gives them by state, which a

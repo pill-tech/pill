@@ -4424,6 +4424,7 @@ impl Inner {
                 return refused(welcomed, format!("{SANDBOX_TOOK_NO_WELCOME} {} ms", write_timeout.as_millis()));
             }
         }
+        self.warm_skills(&thread, &link_features);
         let (line, rx) = self.outbox.line();
         let line = line.speaking(speaks);
         let _open = Open::new(&self);
@@ -5555,6 +5556,27 @@ impl Inner {
         }
     }
 
+    /// Packs the skills `thread`'s next turn in its sandbox would be given
+    /// ([`crate::hub_skills::sandbox_bundles`]), as its link is welcomed and
+    /// while that turn is made ready: the sandbox asks for them packed the
+    /// moment its `StartTurn` comes. On a task of its own, holding nothing
+    /// up, and nothing of it is sent: a link that asks for one is weighed
+    /// then. Only for a link that takes them.
+    fn warm_skills(&self, thread: &ThreadId, features: &[String]) {
+        if !features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE) {
+            return;
+        }
+        let Some((way, grants)) = self.skills.get() else { return };
+        let Some(way) = way.upgrade() else { return };
+        let (grants, thread) = (grants.clone(), thread.clone());
+        tokio::spawn(async move {
+            let (record, blobs) = (way.record.clone(), way.skill_blobs.clone());
+            drop(way);
+            let Ok(skills) = record.read(move |store| crate::hub_skills::sandbox_bundles(store, &thread)).await else { return };
+            let _ = tokio::task::spawn_blocking(move || grants.packs.warm(&blobs, &skills)).await;
+        });
+    }
+
     /// A piece of a file of the hub's skills, for a node or a sandbox's
     /// link to lay out for its turns: only a file of a live skill that is
     /// on, given to the last turn of a thread it holds now, still allowed
@@ -5578,7 +5600,7 @@ impl Inner {
         // last turn there was given.
         let held = self.transcripts.thread_ids_on(node);
         let given = grants.given_on(node, &held);
-        let (way, grants, outbox, node) = (way.upgrade(), grants.clone(), self.outbox.clone(), node.clone());
+        let (way, grants, served, outbox, node) = (way.upgrade(), grants.clone(), grants.clone(), self.outbox.clone(), node.clone());
         tokio::spawn(async move {
             let piece = async {
                 let way = way?;
@@ -5593,6 +5615,8 @@ impl Inner {
             drop(ticket);
             if piece.error.is_some() {
                 eprintln!("pill-hub: {node} was refused a file of a skill");
+            } else {
+                served.note_served(&node);
             }
             outbox.send(&node, &HubFrame::SkillBlobPiece(piece));
         });
@@ -5616,7 +5640,7 @@ impl Inner {
         };
         let held = self.transcripts.thread_ids_on(node);
         let given = grants.given_on(node, &held);
-        let (way, grants, outbox, node) = (way.upgrade(), grants.clone(), self.outbox.clone(), node.clone());
+        let (way, grants, served, outbox, node) = (way.upgrade(), grants.clone(), grants.clone(), self.outbox.clone(), node.clone());
         tokio::spawn(async move {
             let piece = async {
                 let way = way?;
@@ -5631,6 +5655,8 @@ impl Inner {
             drop(ticket);
             if piece.error.is_some() {
                 eprintln!("pill-hub: {node} was refused a skill's bundle");
+            } else {
+                served.note_served(&node);
             }
             outbox.send(&node, &HubFrame::SkillBundlePiece(piece));
         });
@@ -9864,7 +9890,11 @@ mod silent_cut_tests {
     /// A cloud sandbox's link, served as the hub serves one, saying
     /// `features` in its hello: the sandbox's end, and the serving's end.
     async fn sandbox_saying(world: &World, link: &NodeId, features: &[&str]) -> (tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>, tokio::task::JoinHandle<String>) {
-        let thread = ThreadId::parse("thr_01M7RXAANZ2SN60W5G9YW12PZC").unwrap();
+        sandbox_of(world, link, ThreadId::parse("thr_01M7RXAANZ2SN60W5G9YW12PZC").unwrap(), features).await
+    }
+
+    /// [`sandbox_saying`], `thread`'s.
+    async fn sandbox_of(world: &World, link: &NodeId, thread: ThreadId, features: &[&str]) -> (tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>, tokio::task::JoinHandle<String>) {
         let (hub_end, sandbox_end) = tokio::io::duplex(1 << 20);
         let (hub_end, progress) = Tracked::new(hub_end);
         let socket: Socket = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(hub_end) as Box<dyn Line>, Role::Client, None).await;
@@ -9879,6 +9909,63 @@ mod silent_cut_tests {
         sandbox.send(Message::Text(said.to_string())).await.unwrap();
         assert_eq!(tokio::time::timeout(Duration::from_secs(10), welcomed_rx).await.expect("welcomed in time").unwrap(), Ok(crate::config::VERSION.to_owned()));
         (sandbox, serving)
+    }
+
+    /// The skills a sandbox's thread would be given there are packed as its
+    /// link is welcomed, before any turn or any read of it: those its thread
+    /// may have alone, and none for a link that takes no skills.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandboxs_skills_are_packed_as_its_link_is_welcomed() {
+        let world = World::start("sandbox-skills-packed").await;
+        let owner = Actor::Member { member: world.owner.clone() };
+        let does = |id: &str, name: &str, args: serde_json::Value| {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            let (record, envelope) = (world.hub.record.clone(), Envelope::new(id, owner.clone(), command));
+            async move { record.apply(envelope).await.unwrap().output }
+        };
+        does("provider", "sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).await;
+        let pill_proto::Output::Created { row } = does("thread", "thread.create", serde_json::json!({ "title": "Boots" })).await else { panic!("a thread") };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let way = world.hub.way.clone();
+        let mut hashes = Vec::new();
+        for (slug, runtime) in [("given", pill_proto::RuntimeScope::All), ("machines-only", pill_proto::RuntimeScope::Scoped { nodes: pill_proto::NodeScope::All, sandboxes: false, vms: false })] {
+            let kept: Vec<pill_proto::SkillFileEntry> = ["SKILL.md", "more.md"]
+                .iter()
+                .map(|path| {
+                    let bytes = format!("{slug} {path}");
+                    pill_proto::SkillFileEntry { path: (*path).into(), sha256: way.skill_blobs.put(bytes.as_bytes()).unwrap(), size: bytes.len() as u64, executable: false }
+                })
+                .collect();
+            hashes.push(pill_proto::skill_bundle_hash(&kept));
+            let access = pill_proto::AccessPolicy { audience: pill_proto::AudienceScope::All, runtime };
+            let create = Command::SkillCreate(pill_proto::SkillCreate { slug: slug.into(), name: slug.into(), access: Some(access), kept, ..Default::default() });
+            world.hub.record.apply(Envelope::new(slug, owner.clone(), create)).await.unwrap();
+        }
+        let grants = Arc::new(crate::hub_skills::SkillGrants::default());
+        world.nodes.serve_skills(Arc::downgrade(&way), grants.clone());
+        let packed: Arc<Mutex<Vec<String>>> = Arc::default();
+        *grants.packs.as_packed.lock().unwrap() = Some(Arc::new({
+            let packed = packed.clone();
+            move |hash| packed.lock().unwrap().push(hash.to_owned())
+        }));
+        let mut ids = pill_proto::IdGen::new();
+
+        // One of before the hub's skills.
+        let (_old_end, old) = sandbox_of(&world, &ids.id(1), thread.clone(), &[]).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(packed.lock().unwrap().is_empty(), "nothing for a link that takes none");
+
+        let (_end, serving) = sandbox_of(&world, &ids.id(1), thread, &[pill_proto::wire::HUB_SKILLS_FEATURE]).await;
+        let until = Instant::now() + Duration::from_secs(10);
+        while !grants.packs.holds(&hashes[0]) {
+            assert!(Instant::now() < until, "never packed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(*packed.lock().unwrap(), hashes[..1], "that one alone, once");
+        old.abort();
+        serving.abort();
+        world.end().await;
     }
 
     /// A cloud sandbox's link is one ([`Nodes::is_sandbox_link`]) only
