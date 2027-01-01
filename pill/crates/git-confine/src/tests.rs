@@ -594,7 +594,7 @@ fn a_path_by_a_drives_letter_is_told_apart() {
 
 #[cfg(unix)]
 mod real_git {
-    use super::super::testing::{git, good, name_a_pack_of, Hostile};
+    use super::super::testing::{ended, git, good, name_a_pack_of, Hostile};
     use super::*;
 
     struct Dir(PathBuf);
@@ -690,7 +690,9 @@ mod real_git {
             (&["stash"], &["clean", "nested-clean", "nested-fsmonitor"]),
             (&["cherry-pick", "HEAD"], &["nested-clean", "nested-fsmonitor"]),
             (&["rm", "nested"], &["nested-clean", "nested-fsmonitor"]),
-            (&["difftool", "-y"], &["nested-fsmonitor"]),
+            // (By a tool that ends: told none, git takes one this machine has,
+            // and a `vimdiff` waits for someone to leave it.)
+            (&["difftool", "-y", "--extcmd=true"], &["nested-fsmonitor"]),
             (&["stage", "-A"], &["nested-fsmonitor"]),
             (&["fetch", "ssh://127.0.0.1:1/x"], &["ssh"]),
             (&["fetch", "git://127.0.0.1:1/x"], &["proxy"]),
@@ -731,7 +733,7 @@ mod real_git {
                 for var in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"] {
                     command.env_remove(var);
                 }
-                let out = command.output().unwrap();
+                let out = ended(&mut command, args);
                 held.finish(&String::from_utf8_lossy(&out.stderr)).unwrap();
                 if ["checkout", "switch"].contains(&args[0]) {
                     assert!(out.status.success(), "{args:?}: {out:?}");

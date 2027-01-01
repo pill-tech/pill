@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 pub struct Hostile {
     /// The working tree.
@@ -141,6 +142,16 @@ impl Hostile {
     }
 }
 
+/// How long one git of a test may take, far longer than any does: less than
+/// a whole test may, so that it is the one that did not end that is named.
+const WAIT: Duration = Duration::from_secs(120);
+
+/// What `command`, which runs `git <args>`, wrote. One that does not end is
+/// killed, with what it started, and named.
+pub(crate) fn ended(command: &mut Command, args: &[&str]) -> Output {
+    crate::ended_within(command, WAIT, crate::LISTED_MOST).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+}
+
 /// `git` in `dir`, by no one's config but the repository's.
 pub fn git(dir: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
@@ -151,7 +162,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Output {
         command.env(format!("GIT_{who}_NAME"), "Ada").env(format!("GIT_{who}_EMAIL"), "ada@example.com");
     }
     command.env("TERM", "xterm").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_TERMINAL_PROMPT", "0");
-    command.arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().unwrap()
+    ended(command.arg("-C").arg(dir).args(args), args)
 }
 
 /// No upkeep left running behind a command: it would pack a repository's
