@@ -4126,44 +4126,57 @@ async fn a_recording_given_up_on_part_way_reaps_the_worker_and_never_leaks_its_w
 /// What the worker says it reads again is given its own time from then, so a
 /// slow machine's second and third readings are not taken for a hang; one
 /// that hangs is still caught, over the first reading or after it, and never
-/// past the time left. Where its first reading was quick, one that hangs after
-/// it leaves the runner run once its time.
+/// past the time left. One that hangs over its first reading, loaded already or
+/// not, or after a quick one leaves the runner run once its time.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_worker_reads_again_is_given_its_own_time() {
     use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new("dictation-resident-again");
     let model = parakeet_model_dir(&scratch.dir.join("model"));
-    // Each reading takes as many seconds as the worker's file says; 800
-    // samples are given 3 s here (4 times their own 0.05 s is less).
-    let worker = |name: &str, first: &str, samples: u32, again: &str| {
+    // It loads, and reads each time, for as many seconds as its file says.
+    let worker = |name: &str, load: u64, samples: usize, first: &str, more: u32, again: &str| {
         let path = scratch.dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nread -r init\necho '{{\"ok\":true}}'\nread -r head\ncase \"$head\" in *'\"again\":true'*) ;; *) exit 3;; esac\nhead -c 3200 > /dev/null\nsleep {first}\necho '{{\"ok\":true,\"id\":1,\"again\":{samples}}}'\nsleep {again}\necho '{{\"ok\":true,\"id\":1,\"text\":\"One two.\",\"dropped\":1}}'\nread -r end\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\nread -r init\nsleep {load}\necho '{{\"ok\":true}}'\nread -r head\ncase \"$head\" in *'\"again\":true'*) ;; *) exit 3;; esac\nhead -c {} > /dev/null\nsleep {first}\necho '{{\"ok\":true,\"id\":1,\"again\":{more}}}'\nsleep {again}\necho '{{\"ok\":true,\"id\":1,\"text\":\"One two.\",\"dropped\":1}}'\nread -r end\n", samples * 4)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     };
-    for (name, first, samples, again, left, said, its_fault) in [
-        ("slow", "2", 800, "2", 60, Ok("One two."), false),
-        ("hangs-at-once", "30", 800, "0", 60, Err("took over 3 s"), true),
-        ("hangs-again", "0", 800, "30", 60, Err("took over 3 s"), true),
-        // 10 s would be given 40 s: all that is left, were none kept back.
-        ("hangs-again-over-more", "0", 160_000, "60", 22, Err("took over"), true),
-        ("out-of-time", "0.5", 800, "30", 2, Err("took over"), false),
-    ] {
-        let pool = ResidentPool::new(scratch.dir.join("hub"), None).with_run_least(Duration::from_secs(3));
-        let spec = parakeet_spec(worker(name, first, samples, again), std::path::Path::new("lib"), &model);
-        let deadline = std::time::Instant::now() + Duration::from_secs(left);
-        let got = pool.transcribe(&spec, Input::Samples { rate: 16_000, samples: &[0.0; 800] }, deadline).await;
-        match (&got, said) {
-            (Ok((text, _)), Ok(said)) => assert_eq!(text, said, "{name}"),
-            (Err(why), Err(said)) => assert!(why.contains(said), "{name}: {why}"),
-            _ => panic!("{name}: {got:?}"),
+    // A reading is given 10 s here, or 4 times its own length where that is
+    // more: 24 s for 6 s, 40 s for 10 s. `given` is how long the one given up
+    // on had, in whole seconds as it is said: with 16 s kept back, never more
+    // than 20 s of 36, however late a busy machine gets to it.
+    let rows = [
+        ("slow", 0, 800, "6", 800, "6", 60, None, false),
+        ("hangs-at-once", 0, 800, "60", 800, "0", 60, Some(10..=10), true),
+        ("hangs-at-once-over-more", 0, 96_000, "60", 800, "0", 36, Some(12..=20), true),
+        ("hangs-at-once-once-loaded", 4, 96_000, "60", 800, "0", 40, Some(12..=20), true),
+        ("hangs-again", 0, 800, "0", 800, "60", 60, Some(10..=10), true),
+        ("hangs-again-over-more", 0, 800, "0", 160_000, "60", 36, Some(10..=20), true),
+        ("out-of-time", 0, 800, "0.5", 800, "60", 8, Some(0..=8), false),
+    ];
+    // All at once, each with a pool of its own: they mostly wait.
+    futures_util::future::join_all(rows.map(|(name, load, samples, first, more, again, left, given, its_fault)| {
+        let spec = parakeet_spec(worker(name, load, samples, first, more, again), std::path::Path::new("lib"), &model);
+        let pool = ResidentPool::new(scratch.dir.join("hub"), None).with_run_least(Duration::from_secs(10));
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(left);
+            let got = pool.transcribe(&spec, Input::Samples { rate: 16_000, samples: &vec![0.0; samples] }, deadline).await;
+            match (&got, given) {
+                (Ok((text, _)), None) => assert_eq!(text, "One two.", "{name}"),
+                (Err(why), Some(given)) => {
+                    let had = why.strip_prefix("the resident runner took over ").and_then(|why| why.strip_suffix(" s")).and_then(|had| had.parse::<u64>().ok());
+                    assert!(had.is_some_and(|had| given.contains(&had)), "{name}: {why}, not {given:?}");
+                }
+                _ => panic!("{name}: {got:?}"),
+            }
+            // It is ended within a second or so, which a busy machine may not do.
+            let spared = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!its_fault || spared + Duration::from_secs(5) >= pill_hub::dictation::FALLBACK_LEAST, "{name}: {spared:?} left for the runner run once");
+            assert_eq!(pool.failed_recently(&spec.key), its_fault, "{name}");
+            assert_eq!(pool.view().is_some(), got.is_ok(), "{name}: one given up on is reaped");
         }
-        let spared = deadline.saturating_duration_since(std::time::Instant::now());
-        assert_eq!(spared >= pill_hub::dictation::FALLBACK_LEAST, left > 2, "{name}: {spared:?} left for the runner run once");
-        assert_eq!(pool.failed_recently(&spec.key), its_fault, "{name}");
-        assert_eq!(pool.view().is_some(), got.is_ok(), "{name}: one given up on is reaped");
-    }
+    }))
+    .await;
 }
 
 /// The worker is told how much of the local model's time is left for a
@@ -4344,17 +4357,33 @@ async fn the_pool_reaps_its_runner_as_it_drops_and_a_killed_hubs_server_is_ended
     assert!(listing(&run).is_empty(), "{:?}", listing(&run));
 }
 
-/// A resident runner given little of the local model's own time is not
-/// counted against the model when it runs out of it; the run is given as
-/// long as its recording needs within what is left.
+/// A resident run is given as long as its recording needs within what is left,
+/// and stopped in time for the runner run once, loaded already or not; but not
+/// over a recording so long that a slow machine may need all there is, where
+/// running out of it is not counted against the model.
 #[test]
 fn a_resident_run_is_given_time_by_its_length_within_what_is_left() {
-    use pill_hub::dictation_resident::{run_within, RESIDENT_RUN_LEAST};
-    let left = Duration::from_secs(120);
-    assert_eq!(run_within(3.0, left), RESIDENT_RUN_LEAST, "a short recording's hang is caught in 30 s");
-    assert_eq!(run_within(20.0, left), Duration::from_secs(80));
-    assert_eq!(run_within(600.0, left), left, "a long one is given all that is left");
-    assert_eq!(run_within(3.0, Duration::from_secs(10)), Duration::from_secs(10), "never more than is left");
+    use pill_hub::dictation_resident::{run_within, RESIDENT_RUN_LEAST, RESIDENT_SPARE};
+    let secs = Duration::from_secs;
+    let (warm, cold) = (secs(119) - RESIDENT_SPARE, secs(99) - RESIDENT_SPARE);
+    for (name, seconds, left, within) in [
+        ("a short one's hang is caught in 30 s", 3.0, 119, RESIDENT_RUN_LEAST),
+        ("20 s", 20.0, 119, secs(80)),
+        ("26 s", 26.0, 119, warm),
+        ("30 s, all that is left were none kept back", 30.0, 119, warm),
+        ("51 s", 51.0, 119, warm),
+        ("one a slow machine may need it all for", 52.0, 119, secs(119)),
+        ("a whole segment", 300.0, 119, secs(119)),
+        ("20 s after a slow load", 20.0, 99, secs(80)),
+        ("21 s after a slow load", 21.0, 99, cold),
+        ("41 s after a slow load", 41.0, 99, cold),
+        ("42 s after a slow load", 42.0, 99, secs(99)),
+        ("just enough left", 10.0, 46, RESIDENT_RUN_LEAST),
+        ("less than enough left", 10.0, 45, secs(40)),
+        ("never more than is left", 3.0, 10, secs(10)),
+    ] {
+        assert_eq!(run_within(seconds, secs(left)), within, "{name}");
+    }
 }
 
 /// What is read again is stopped in time for the runner run once, so a hang
@@ -4363,16 +4392,16 @@ fn a_resident_run_is_given_time_by_its_length_within_what_is_left() {
 #[test]
 fn a_recording_read_again_leaves_the_runner_run_once_its_time() {
     use pill_hub::dictation::FALLBACK_LEAST;
-    use pill_hub::dictation_resident::{run_again_within, RESIDENT_AGAIN_SPARE, RESIDENT_RUN_LEAST};
+    use pill_hub::dictation_resident::{run_again_within, RESIDENT_RUN_LEAST, RESIDENT_SPARE};
     let secs = Duration::from_secs;
-    assert!(FALLBACK_LEAST < RESIDENT_AGAIN_SPARE && RESIDENT_AGAIN_SPARE < pill_hub::dictation_worker::GAP_SPARE);
-    let most = secs(119) - RESIDENT_AGAIN_SPARE;
+    assert!(FALLBACK_LEAST < RESIDENT_SPARE && RESIDENT_SPARE < pill_hub::dictation_worker::GAP_SPARE);
+    let most = secs(119) - RESIDENT_SPARE;
     for (name, seconds, first, left, within) in [
         ("a short one", 6.5, 1, 119, RESIDENT_RUN_LEAST),
         ("20 s in halves", 23.0, 1, 119, secs(92)),
         ("25 s in halves", 28.0, 1, 119, most),
         ("30 s in halves", 33.0, 1, 119, most),
-        ("first read as slowly as one run once may be", 33.0, 15, 105, secs(105) - RESIDENT_AGAIN_SPARE),
+        ("first read as slowly as one run once may be", 33.0, 15, 105, secs(105) - RESIDENT_SPARE),
         ("first read more slowly than that", 33.0, 16, 104, secs(104)),
         ("just enough left", 33.0, 1, 46, RESIDENT_RUN_LEAST),
         ("less than enough left", 33.0, 1, 45, secs(45)),

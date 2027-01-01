@@ -80,36 +80,58 @@ pub const RESIDENT_RUN_LEAST: Duration = Duration::from_secs(30);
 /// recording, past [`RESIDENT_RUN_LEAST`] (never past the time left).
 pub const RESIDENT_RUN_PER_SECOND: u32 = 4;
 
+/// How many seconds a slow machine may yet take to read each second of a
+/// recording: [`RESIDENT_SPARE`] is kept back from a first reading only where
+/// it still has this long. A busy machine took 0.8, and one twice as slow is
+/// still no hang.
+pub const RESIDENT_SLOW_PER_SECOND: u32 = 2;
+
+/// What is kept back of the time left for a recording when its resident runner
+/// hangs: [`FALLBACK_LEAST`](crate::dictation::FALLBACK_LEAST), for its runner
+/// run once, and a moment to end the resident one in. Less than the worker
+/// itself keeps ([`crate::dictation_worker::GAP_SPARE`]), so what it reads
+/// again and ends when it means to is never cut short by it.
+pub const RESIDENT_SPARE: Duration = Duration::from_secs(crate::dictation::FALLBACK_LEAST.as_secs() + 1);
+
 /// How long a resident runner is given over a recording of `seconds`, with
 /// `left` of the local model's own time left: [`RESIDENT_RUN_LEAST`] or
 /// [`RESIDENT_RUN_PER_SECOND`] times its length, whichever is longer, but
-/// never more than is left. What Parakeet's worker says it reads again is
-/// given as long once more, from then ([`run_again_within`]): with one time
-/// for all of it, 15 s read three times (33 s in all) took up to 27 of its
-/// 60 s on a busy machine, and one a little over twice as slow would be taken
-/// to hang.
+/// never more than is left, less [`RESIDENT_SPARE`]: so one that hangs leaves
+/// its runner run once the time to write the recording down.
+///
+/// Nothing is kept back where what remains would be less than
+/// [`RESIDENT_RUN_LEAST`], or than [`RESIDENT_SLOW_PER_SECOND`] times its
+/// length: with 119 s left, that is a recording over 51 s. A slow machine may
+/// need all there is for one so long, and running out of it is no hang.
+///
+/// What Parakeet's worker says it reads again is given as long once more, from
+/// then ([`run_again_within`]): with one time for all of it, 15 s read three
+/// times (33 s in all) took up to 27 of its 60 s on a busy machine, and one a
+/// little over twice as slow would be taken to hang.
 pub fn run_within(seconds: f64, left: Duration) -> Duration {
     run_within_of(RESIDENT_RUN_LEAST, seconds, left)
 }
 
 /// [`run_within`], with `least` for [`RESIDENT_RUN_LEAST`].
 fn run_within_of(least: Duration, seconds: f64, left: Duration) -> Duration {
-    let scaled = Duration::from_secs_f64((seconds.max(0.0) * f64::from(RESIDENT_RUN_PER_SECOND)).min(86_400.0));
-    scaled.max(least).min(left)
+    let within = by_length(least, RESIDENT_RUN_PER_SECOND, seconds).min(left);
+    let spared = left.saturating_sub(RESIDENT_SPARE);
+    if spared >= by_length(least, RESIDENT_SLOW_PER_SECOND, seconds) {
+        within.min(spared)
+    } else {
+        within
+    }
 }
 
-/// What is kept back of the time left for a recording when what is read of it
-/// again hangs: [`FALLBACK_LEAST`](crate::dictation::FALLBACK_LEAST), for its
-/// runner run once, and a moment to end the resident one in. Less than the
-/// worker itself keeps ([`crate::dictation_worker::GAP_SPARE`]), so one that
-/// ends when it means to is never cut short by it.
-pub const RESIDENT_AGAIN_SPARE: Duration = Duration::from_secs(crate::dictation::FALLBACK_LEAST.as_secs() + 1);
+/// `per_second` for each of a recording's `seconds`, and at least `least`.
+fn by_length(least: Duration, per_second: u32, seconds: f64) -> Duration {
+    Duration::from_secs_f64((seconds.max(0.0) * f64::from(per_second)).min(86_400.0)).max(least)
+}
 
 /// How long a resident runner is given to read `seconds` of a recording again,
 /// its first reading having taken `first`, with `left` of the local model's own
-/// time left: [`run_within`] that length, but [`RESIDENT_AGAIN_SPARE`] is kept
-/// back, so one that hangs still leaves its runner run once the time to write
-/// the recording down.
+/// time left: [`RESIDENT_RUN_LEAST`] or [`RESIDENT_RUN_PER_SECOND`] times that
+/// length, as [`run_within`], and [`RESIDENT_SPARE`] is kept back here too.
 ///
 /// Nothing is kept back where that could not help: where the first reading
 /// took longer than the runner run once would have, or where less than
@@ -121,8 +143,8 @@ pub fn run_again_within(seconds: f64, first: Duration, left: Duration) -> Durati
 
 /// [`run_again_within`], with `least` for [`RESIDENT_RUN_LEAST`].
 fn run_again_within_of(least: Duration, seconds: f64, first: Duration, left: Duration) -> Duration {
-    let within = run_within_of(least, seconds, left);
-    let spared = left.saturating_sub(RESIDENT_AGAIN_SPARE);
+    let within = by_length(least, RESIDENT_RUN_PER_SECOND, seconds).min(left);
+    let spared = left.saturating_sub(RESIDENT_SPARE);
     if first <= crate::dictation::FALLBACK_LEAST && spared >= least {
         within.min(spared)
     } else {
