@@ -167,6 +167,10 @@ import {
   MOBILE_READS_NOT_PLANNED,
   mobileReadersOf,
   isEntryPoint,
+  checkDrainerSession,
+  drainerThread,
+  DEFAULT_ROTATE_AFTER_HOURS,
+  DEFAULT_ROTATE_OVER,
   parseJsonc,
   pickTransport,
   run,
@@ -187,6 +191,7 @@ Object.assign(process.env, {
 delete process.env.PILL_MERGE_TRAIN_VERIFY_CMD;
 delete process.env.PILL_MERGE_TRAIN_HOLDER;
 delete process.env.PILL_THREAD;
+for (const k of ["ROTATE_OVER", "ROTATE_AFTER_HOURS", "AUTO_ROTATE"]) delete process.env[`PILL_MERGE_TRAIN_${k}`];
 // A thread's own tool server (the mcp transport): never reached by a test unless it starts its own.
 delete process.env.PILL_TOOLS_AT;
 delete process.env.PILL_TOOLS_KEY;
@@ -7871,4 +7876,204 @@ test("CLIENT_HEAP: 4 GiB for the build, and a caller's own NODE_OPTIONS after it
   const says = (env) => spawnSync("sh", ["-c", `${CLIENT_HEAP} sh -c 'echo "$NODE_OPTIONS"'`], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } }).stdout.trim();
   assert.equal(says({}), "--max-old-space-size=4096");
   assert.equal(says({ NODE_OPTIONS: "--max-old-space-size=8192" }), "--max-old-space-size=4096 --max-old-space-size=8192");
+});
+
+// ---------------------------------------------------------------------------
+// The drainer's own session
+
+const DRAINER = "thr_01MB26WQSJK6CM2BDE5REWM2V4";
+const HOUR = 3_600_000;
+const NOW = 1_800_000_000_000;
+
+/** A board with one thread row, as the record writes it: its rotation state flattened into the row. */
+function sessionBoard(row, { rotate = () => ({ ok: true }) } = {}) {
+  const calls = [];
+  return {
+    calls,
+    readThread: (id) => {
+      calls.push(["readThread", id]);
+      return typeof row === "function" ? row() : row;
+    },
+    rotateThread: (id, o) => {
+      calls.push(["rotateThread", id, o]);
+      return rotate();
+    },
+    rotations: () => calls.filter((c) => c[0] === "rotateThread"),
+  };
+}
+const threadRow = (used, hours, extra = {}) => ({ id: DRAINER, context: { used, limit: 1_048_576 }, session_started_at: NOW - hours * HOUR, running_since: NOW - 60_000, ...extra });
+const check = (board, extra = {}) => checkDrainerSession({ board, threadId: DRAINER, lane: "A", head: "a".repeat(40), mergedCount: 3, rotateOver: 120_000, rotateAfterHours: 12, autoRotate: true, dryRun: false, now: NOW, ...extra });
+const summaryOf = (session) => humanSummary({ lane: "A", status: "merged", merged: [], ejected: [], skipped: [], session });
+
+test("session rotation parseArgs: defaults, flags, environment, validation; never automatic in a dry run", (t) => {
+  const live = (...args) => parseArgs(["--lane", "A", "--holder", "h", ...args]);
+  const of = (o) => [o.rotateOver, o.rotateAfterHours, o.autoRotate];
+  assert.deepEqual([DEFAULT_ROTATE_OVER, DEFAULT_ROTATE_AFTER_HOURS], [120_000, 12]);
+  assert.deepEqual(of(live()), [120_000, 12, true]);
+  assert.deepEqual(of(live("--rotate-over", "90000", "--rotate-after-hours=1.5", "--no-auto-rotate")), [90_000, 1.5, false]);
+  assert.deepEqual(of(live("--rotate-over=0", "--rotate-after-hours", "0")), [0, 0, true]);
+  assert.equal(parseArgs(["--lane", "A", "--dry-run"]).autoRotate, false);
+  assert.equal(parseArgs(["--lane", "A", "--dry-run", "--auto-rotate"]).autoRotate, false);
+  for (const flag of ["--rotate-over", "--rotate-after-hours"]) for (const bad of ["-1", "x", "", "12h", "Infinity"]) assert.throws(() => live(flag, bad), (e) => e instanceof UsageError && e.message.startsWith(flag), `${flag} ${bad}`);
+
+  const names = ["PILL_MERGE_TRAIN_ROTATE_OVER", "PILL_MERGE_TRAIN_ROTATE_AFTER_HOURS", "PILL_MERGE_TRAIN_AUTO_ROTATE"];
+  t.after(() => names.forEach((k) => delete process.env[k]));
+  const env = (...values) => names.forEach((k, i) => (process.env[k] = values[i]));
+  env("50000", "6", "0");
+  assert.deepEqual(of(live()), [50_000, 6, false]);
+  assert.deepEqual(of(live("--rotate-over", "70000", "--rotate-after-hours", "0", "--auto-rotate")), [70_000, 0, true], "a flag wins over the environment");
+  env("", " ", "1");
+  assert.deepEqual(of(live()), [120_000, 12, true], "blank is unset");
+  env("-5", "12", "1");
+  assert.throws(() => live(), (e) => e instanceof UsageError && /PILL_MERGE_TRAIN_ROTATE_OVER/.test(e.message));
+  assert.equal(parseArgs(["--roster-guard"]).rosterGuard, true, "the roster guard reads none of them");
+});
+
+test("session rotation: under both marks nothing is asked; at either one the session is rotated with a handoff", () => {
+  const under = sessionBoard(threadRow(119_999, 11.99));
+  assert.deepEqual(check(under), { thread: DRAINER, context_used: 119_999, session_age_hours: 11.99, rotate_recommended: false, already_pending: false, rotated: false, reason: null });
+  assert.deepEqual(under.calls, [["readThread", DRAINER]]);
+  assert.doesNotMatch(summaryOf(check(under)), /session/);
+
+  const tokens = sessionBoard(threadRow(120_000, 1));
+  const s = check(tokens);
+  assert.deepEqual([s.rotate_recommended, s.rotated, s.reason], [true, true, "context_used 120000 >= 120000"]);
+  const [[, id, asked]] = tokens.rotations();
+  assert.equal(id, DRAINER);
+  assert.equal(asked.includeRecent, true);
+  for (const part of ["lane A", "merged 3", "a".repeat(40), "context_used 120000"]) assert.ok(asked.handoff.includes(part), `${part} in ${asked.handoff}`);
+  assert.ok(asked.handoff.length < 2000, "the hub cuts a longer one");
+
+  const age = check(sessionBoard(threadRow(10, 12)));
+  assert.deepEqual([age.rotated, age.reason], [true, "session_age_hours 12 >= 12"]);
+  const both = check(sessionBoard(threadRow(150_777, 30)));
+  assert.equal(both.reason, "context_used 150777 >= 120000, session_age_hours 30 >= 12");
+
+  // 0 turns one mark off and leaves the other.
+  assert.equal(check(sessionBoard(threadRow(900_000, 1)), { rotateOver: 0 }).rotate_recommended, false);
+  assert.equal(check(sessionBoard(threadRow(10, 99)), { rotateAfterHours: 0 }).rotate_recommended, false);
+});
+
+test("session rotation: the row's own session_started_at and rotation_pending count, nested ones too, running_since last", () => {
+  // The turn began a minute ago, the session 13 hours ago.
+  assert.equal(check(sessionBoard(threadRow(10, 13))).rotated, true);
+  const nested = { id: DRAINER, running_since: NOW - 60_000, rotation: { session_started_at: NOW - 13 * HOUR } };
+  assert.equal(check(sessionBoard(nested)).rotated, true);
+  assert.equal(check(sessionBoard({ id: DRAINER, running_since: NOW - 13 * HOUR })).rotated, true);
+  // A fresh session: the record drops `context` as it starts.
+  const fresh = check(sessionBoard({ id: DRAINER, session_started_at: NOW }));
+  assert.deepEqual([fresh.context_used, fresh.session_age_hours, fresh.rotate_recommended], [null, 0, false]);
+  const pending = { requested_at: NOW - 1, by: "agent" };
+  for (const row of [threadRow(200_000, 1, { rotation_pending: pending }), { ...threadRow(200_000, 1), rotation: { rotation_pending: pending } }]) {
+    const board = sessionBoard(row);
+    const s = check(board);
+    assert.deepEqual([s.rotate_recommended, s.already_pending, s.rotated, board.rotations().length], [true, true, false, 0]);
+    assert.match(summaryOf(s), /rotation already pending \(context_used 200000/);
+  }
+});
+
+test("session rotation: --no-auto-rotate and a dry run only recommend; no thread, no marks or no readThread is a no-op", () => {
+  for (const extra of [{ autoRotate: false }, { dryRun: true }]) {
+    const board = sessionBoard(threadRow(150_000, 1));
+    const s = check(board, extra);
+    assert.deepEqual([s.rotate_recommended, s.rotated, board.rotations().length], [true, false, 0]);
+    assert.match(summaryOf(s), new RegExp(`\\n {2}session ${DRAINER}: rotation recommended \\(context_used 150000 >= 120000\\)$`));
+  }
+  const board = sessionBoard(threadRow(900_000, 99));
+  for (const threadId of [null, "", "pill-merge-train@box", "thr_not-one", `x${DRAINER}`]) assert.equal(check(board, { threadId }), null);
+  assert.equal(check(board, { rotateOver: 0, rotateAfterHours: 0 }), null);
+  assert.deepEqual(board.calls, []);
+  assert.equal(check(new MockBoard([])), null);
+  assert.equal(check(null), null);
+
+  assert.equal(drainerThread("h", { PILL_THREAD: DRAINER }), DRAINER);
+  assert.equal(drainerThread("thr_0THER", { PILL_THREAD: DRAINER }), DRAINER, "the thread running it, before the one it holds for");
+  assert.equal(drainerThread(DRAINER, {}), DRAINER);
+  assert.equal(drainerThread(DRAINER, { PILL_THREAD: "nope" }), DRAINER);
+  assert.equal(drainerThread("pill-merge-train@box", {}), null);
+});
+
+test("session rotation: a hub that cannot be read, or refuses, is said and never thrown", () => {
+  const lines = [];
+  const log = (l) => lines.push(l);
+  const boom = (why) => () => {
+    throw new Error(why);
+  };
+  const unread = check(sessionBoard(boom("no hub")), { log });
+  assert.deepEqual([unread.error, unread.rotate_recommended, unread.rotated], ["no hub", false, false]);
+  const refused = check(sessionBoard(threadRow(150_000, 1), { rotate: () => ({ ok: false, error: "not_allowed:\nno" }) }), { log });
+  assert.deepEqual([refused.rotated, refused.error], [false, "not_allowed:\nno"]);
+  assert.match(summaryOf(refused), /\n {2}session thr_\w+: rotation recommended \(context_used 150000 >= 120000\); not rotated: not_allowed: no$/);
+  assert.equal(check(sessionBoard(threadRow(150_000, 1), { rotate: boom("line lost") }), { log }).error, "line lost");
+  assert.equal(lines.length, 3);
+  const gone = check(sessionBoard(null));
+  assert.deepEqual([gone.rotate_recommended, gone.error], [false, undefined], "no such row: nothing to say");
+  assert.match(summaryOf(check(sessionBoard(threadRow(150_000, 1)))), /\n {2}session thr_\w+: rotation asked for, its next turn starts fresh \(context_used 150000 >= 120000\)$/);
+});
+
+/** A `pill-hub` with one ready root and one thread row; every call is logged. */
+function trainHub(t, { root, row, refuse = false }) {
+  const dir = mkdtempSync(join(tmpdir(), "pill-merge-train-hub-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const logFile = join(dir, "calls.jsonl");
+  const bin = join(dir, "pill-hub");
+  writeFileSync(
+    bin,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
+const root = ${JSON.stringify(root)};
+const out = (v) => console.log(JSON.stringify(v));
+if (args[0] === "board" && args[1] === "read") out({ ok: true, result: { threads: args[2] === String(root.seq) || args.includes("status=ready") ? [{ root }] : [], more: false } });
+else if (args[0] === "read" && args[1] === "record.rows") out({ ok: true, result: { rows: [${JSON.stringify(row)}] } });
+else if (args[1] === "thread.rotate" && ${refuse}) out({ ok: false, error: { code: "not_allowed", reason: "no" } });
+else out({ ok: true, result: {} });
+`,
+  );
+  chmodSync(bin, 0o755);
+  return { bin, calls: () => readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
+}
+
+test("session rotation, the whole runner: asked once after the last lock is given back, by thread.rotate alone; a refusal leaves the batch merged", (t) => {
+  for (const refuse of [false, true]) {
+    const fx = fixture(t);
+    const commit = fx.branch("fix/one", { "docs/one.md": "one\n" });
+    const row = { id: DRAINER, context: { used: 150_777, limit: 1_048_576 }, session_started_at: Date.now() - HOUR };
+    const hub = trainHub(t, { root: post(101, "fix/one", commit), row, refuse });
+    const env = { ...process.env, PILL_THREAD: DRAINER, PILL_HUB_BIN: hub.bin, HOME: fx.root };
+    for (const k of ["PILL_THREAD_TOKEN", "PILL_PROJECT"]) delete env[k];
+    const r = spawnSync(process.execPath, [SCRIPT, "--lane", "A", "--once", "--no-verify", "--json"], { cwd: fx.runner, encoding: "utf8", env });
+    assert.equal(r.status, 0, r.stderr);
+    const s = JSON.parse(r.stdout);
+    assert.equal(s.status, "merged", r.stderr);
+    assert.equal(fx.originMain(), s.head);
+    assert.deepEqual([s.session.thread, s.session.context_used, s.session.rotated, s.session.error], [DRAINER, 150_777, !refuse, refuse ? "not_allowed: no" : undefined]);
+
+    const calls = hub.calls();
+    const freed = calls.findLastIndex((a) => a[1] === "label" && a[2] === String(LOCKS.A) && a.includes("lock=free") && a[a.indexOf("lock=free") - 1] === "--set");
+    const rotate = calls.findIndex((a) => a[1] === "thread.rotate");
+    assert.ok(freed >= 0 && rotate > freed, `rotated at ${rotate}, lane freed at ${freed}`);
+    assert.equal(calls.findLastIndex((a) => a[0] === "board"), freed, "no board write after the lane lock");
+    assert.deepEqual(calls.filter((a) => /^thread\./.test(a[1] || "")).map((a) => a.slice(0, 2)), [["cmd", "thread.rotate"]], "nothing else is asked of a thread");
+    const args = JSON.parse(calls[rotate][2]);
+    assert.deepEqual([Object.keys(args).sort(), args.thread, args.include_recent], [["handoff", "include_recent", "thread"], DRAINER, true]);
+    assert.ok(args.handoff.includes(s.head) && args.handoff.includes("merged 1"), args.handoff);
+    assert.deepEqual(JSON.parse(calls.find((a) => a[1] === "record.rows")[2]), { collection: "threads", id: DRAINER, view: "full" });
+  }
+});
+
+test("session rotation over mcp: the thread's own thread_rotate tool, with the same arguments", () => {
+  assert.deepEqual(hubCallOf(["cmd", "thread.rotate", '{"thread":"thr_X","include_recent":true}']), { do: "command", name: "thread.rotate", args: { thread: "thr_X", include_recent: true } });
+  const sent = [];
+  const spawn = (_cmd, _args, { input }) => {
+    sent.push(JSON.parse(input));
+    return { code: 0, stdout: `${JSON.stringify({ ok: true, text: "{}", isError: false })}\n`, stderr: "" };
+  };
+  const board = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" }, spawn });
+  assert.deepEqual(board.rotateThread(DRAINER), { ok: true });
+  assert.deepEqual(board.rotateThread(DRAINER, { includeRecent: false, handoff: "go on" }), { ok: true });
+  assert.deepEqual(sent.map((c) => [c.tool, c.arguments]), [
+    ["thread_rotate", { thread: DRAINER, include_recent: true }],
+    ["thread_rotate", { thread: DRAINER, include_recent: false, handoff: "go on" }],
+  ]);
 });
