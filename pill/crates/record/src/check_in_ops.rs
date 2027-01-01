@@ -720,7 +720,7 @@ impl Pass {
             ctx.emit(
                 EventKind::ItemHeld,
                 ctx::row_ref(&item),
-                json!({ "from": from, "to": item.holder, "note": null, "auto_dispatch": item.auto_dispatch, "cleared": null, "batch": true }),
+                json!({ "from": from, "to": item.holder, "note": null, "auto_dispatch": item.auto_dispatch, "cleared": null, "batch": true, BATCH_START: true }),
             );
         }
         // Lifted here, as the caller, before the start runs as the hub; a
@@ -1035,6 +1035,11 @@ pub(crate) fn reclaim_claim(ctx: &mut Ctx, mut item: Item, why: &str, auto: bool
 /// the check-in's ledger alone, until it runs out there: it hands the item
 /// on to no one (`check_in::handed_on_since_lost`).
 pub(crate) const LEDGER_HOLD: &str = "ledger_hold";
+
+/// The mark in an `item.held` event's detail of the hand-over an
+/// `item.batch` dispatch makes as it starts a worker in a role
+/// (`reduce::item::only_started`), never one of its holds.
+pub(crate) const BATCH_START: &str = "batch_start";
 
 /// What keeps a claim's thread at work while no turn of its own may run:
 /// the one answer the idle sweep, a reclaim, the digest's stalled claims

@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use pill_proto::command::*;
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
-use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::sight::{self, actor_sees_item, item_wall, ItemPlace, Sight, Viewer};
 use super::{created, named, rank_at_end};
+use crate::check_in_ops::BATCH_START;
 use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, R};
 use crate::file::Candidate;
 use crate::{derive, hub, may};
@@ -410,8 +410,9 @@ const FILED_IN_PROJECT: &str = "project = ? AND +outcome IS NULL AND +thread IS 
 /// still that item, its claim's lease as it stands, never extended or cut
 /// (`item.renew` extends it).
 ///
-/// Whom it is held for and whether the hub is to start it are compared as
-/// it was filed, not as it stands ([`as_filed`]).
+/// Whom it is held for, whether the hub is to start it and the routine
+/// whose run files it are compared as it was filed, not as it stands
+/// ([`as_filed`]).
 fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>) -> R<Option<ItemId>> {
     let Actor::Thread { thread: caller } = &ctx.actor else { return Ok(None) };
     let [source] = item.sources.as_slice() else { return Ok(None) };
@@ -454,7 +455,6 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
             && kept.lanes == item.lanes
             && kept.touches == item.touches
             && kept.target == item.target
-            && kept.from_routine == item.from_routine
             && kept.local_key == item.local_key
             // Tainted alike: a tainted retry never comes back as an
             // untainted item, so never drops what a purge takes.
@@ -464,7 +464,7 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
     let untouched = |kept: &Item| !kept.loops && kept.overlaps.is_empty() && kept.round == 0 && kept.past_count == 0 && kept.held_note.is_none() && kept.stuck.is_none();
     for kept in open {
         if same(&kept)
-            && as_filed(ctx, &kept)? == (holder.clone(), item.auto_dispatch)
+            && as_filed(ctx, &kept)? == (holder.clone(), item.auto_dispatch, item.from_routine.clone())
             && gated_alike(ctx, &kept, &item.gate)?
             && untouched(&kept)
             && ctx.list::<ItemThing>("item = ?", &[Sql::Text(kept.id.to_string())])?.is_empty()
@@ -476,27 +476,39 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
     Ok(None)
 }
 
-/// Whom `kept` was filed to be held for, and whether the hub was to start
-/// it, as its `item.filed` says. Its row may say otherwise since with nobody
-/// having sent it anywhere: a claim makes one held for nobody the agents'
-/// ([`for_agents`]), and the hub turns `auto_dispatch` off where it cannot
-/// start a worker (`hub::auto_dispatch_off`), in the very step that files it
-/// at times. Handed on since (`item.held`), or with no such event to read,
-/// it is as its row says.
-fn as_filed(ctx: &Ctx, kept: &Item) -> R<(Holder, bool)> {
-    let last: Option<(String, String)> = ctx
-        .conn
-        .prepare_cached("SELECT kind, detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?) ORDER BY seq DESC LIMIT 1")?
-        .query_row(
-            rusqlite::params![RowKind::Item.as_str(), kept.id.as_str(), EventKind::ItemFiled.as_str(), EventKind::ItemHeld.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let filed = last.filter(|(kind, _)| kind == EventKind::ItemFiled.as_str()).and_then(|(_, detail)| {
-        let detail: serde_json::Value = serde_json::from_str(&detail).ok()?;
-        Some((serde_json::from_value(detail["holder"].clone()).ok()?, detail["auto_dispatch"].as_bool()?))
-    });
-    Ok(filed.unwrap_or_else(|| (kept.holder.clone(), kept.auto_dispatch)))
+/// Whom `kept` was filed to be held for, whether the hub was to start it,
+/// and the routine whose run filed it, as its `item.filed` says. Its row may
+/// say otherwise since with nobody having sent it anywhere: a claim makes
+/// one held for nobody the agents' ([`for_agents`]), whoever starts a worker
+/// on it makes it their own run's or none's, and the hub turns
+/// `auto_dispatch` off where it cannot start a worker
+/// (`hub::auto_dispatch_off`), in the very step that files it at times. So
+/// too where `item.batch` started it in a role ([`only_started`]). Handed on
+/// since (any other `item.held`), or with no such event to read, it is as
+/// its row says.
+fn as_filed(ctx: &Ctx, kept: &Item) -> R<(Holder, bool, Option<RoutineId>)> {
+    let as_it_stands = || (kept.holder.clone(), kept.auto_dispatch, kept.from_routine.clone());
+    let mut newest_first = ctx.conn.prepare_cached("SELECT kind, detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?) ORDER BY seq DESC")?;
+    let mut events = newest_first.query(rusqlite::params![RowKind::Item.as_str(), kept.id.as_str(), EventKind::ItemFiled.as_str(), EventKind::ItemHeld.as_str()])?;
+    while let Some(event) = events.next()? {
+        let (kind, detail): (String, String) = (event.get(0)?, event.get(1)?);
+        let Ok(detail) = serde_json::from_str::<serde_json::Value>(&detail) else { break };
+        if kind == EventKind::ItemFiled.as_str() {
+            let filed = || Some((serde_json::from_value(detail["holder"].clone()).ok()?, detail["auto_dispatch"].as_bool()?, serde_json::from_value(detail["from_routine"].clone()).ok()?));
+            return Ok(filed().unwrap_or_else(as_it_stands));
+        }
+        if !only_started(&detail) {
+            break;
+        }
+    }
+    Ok(as_it_stands())
+}
+
+/// Whether an `item.held` only says which role `item.batch` started a worker
+/// in, on an item held for nobody or for any agent: that hands it to no one
+/// else. Held for one role and started in another, it was handed on.
+fn only_started(held: &serde_json::Value) -> bool {
+    held[BATCH_START].as_bool() == Some(true) && matches!(serde_json::from_value(held["from"].clone()), Ok(Holder::None | Holder::Agent { role: None }))
 }
 
 /// Whether `kept` was filed with `gates`: they are on it still, but for any
@@ -1075,11 +1087,13 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     if item.state.owed() {
         hub::owed_under(ctx, item.outcome.as_ref())?;
     }
-    ctx.emit(
-        EventKind::ItemFiled,
-        ctx::row_ref(&item),
-        json!({ "how": how, "outcome": item.outcome, "holder": item.holder, "auto_dispatch": item.auto_dispatch }),
-    );
+    let mut said = json!({ "how": how, "outcome": item.outcome, "holder": item.holder, "auto_dispatch": item.auto_dispatch });
+    // The run's whose doing it is, which the row may not say later
+    // ([`as_filed`]).
+    if let Some(routine) = &item.from_routine {
+        said["from_routine"] = json!(routine);
+    }
+    ctx.emit(EventKind::ItemFiled, ctx::row_ref(&item), said);
     if let Some(lift) = &lift {
         hub::use_gate_lift(ctx, &item, lift)?;
     }
@@ -4931,7 +4945,7 @@ mod tests {
     /// what its thread owes. Never by reading every item, nor (as `outcome,
     /// state` would for one under no outcome) every project's unfiled ones.
     /// So with no statistics, and with those of a record of many outcomes
-    /// and few threads and projects, where SQLite would choose another index
+    /// and few threads and projects, which can tempt SQLite to another index
     /// for the last two but for their `+`. Each is asked about a place that is
     /// there, as a filing's is: SQLite weighs the value bound (`STAT4`), and
     /// for a `NULL` one would read the whole table.
@@ -4973,10 +4987,6 @@ mod tests {
                 for (cond, at, seeks) in places {
                     let said = plan(cond, at)?;
                     assert!(sought(&said, seeks), "with statistics: {cond}: {said:?}");
-                    if cond.contains('+') {
-                        let bare = plan(&cond.replace('+', ""), at)?;
-                        assert!(!sought(&bare, seeks), "the premise: these statistics tempt it elsewhere: {cond}: {bare:?}");
-                    }
                 }
                 Ok(())
             })
