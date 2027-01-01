@@ -107,14 +107,23 @@ impl BootSpec {
     }
 }
 
-/// `work` on a VM's folder, which may be long over it (gigabytes of saved memory,
-/// a slow disk), with the runtime's other tasks taken off this thread first: they,
-/// its timers and its sockets go on meanwhile.
+/// Blocking `work`, which may be long over it, with the runtime's other tasks taken
+/// off this thread first: they, its timers and its sockets go on meanwhile. For
+/// work on a VM's folder (gigabytes of saved memory, a slow disk), and for what a
+/// thread's follower and the giving of its messages ask of the node's store, whose
+/// one connection another may hold (a slow commit, a checkpoint of its log).
 ///
-/// It is done when this returns, whatever becomes of the task that called: work
-/// given to another thread (`spawn_blocking`) would go on after a wake that is
-/// given up, and take from a VM's folder what the next one puts there. On a runtime
-/// of one thread, or outside any, it is only done.
+/// It is done on this very thread, and when this returns, whatever becomes of the
+/// task that called: nothing else of the task runs meanwhile, so what it does next
+/// keeps its order, and what is the task's own is still in reach. Work given to
+/// another thread (`spawn_blocking`) would go on after a caller that is given up:
+/// it would take from a VM's folder what the next wake puts there, or write of a
+/// message what a later give has settled. On a runtime of one thread, or outside
+/// any, it is only done.
+///
+/// Only this thread's tasks are taken off. A lock held through `work` holds up
+/// whoever wants it all the same, on whatever worker that is: hold none that
+/// others take for a look ([`crate::holds`]).
 pub fn aside<T>(work: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),

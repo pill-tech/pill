@@ -31,8 +31,10 @@ use tokio::sync::{mpsc, oneshot};
 use zeron_engine::uploads::quote_file_refs;
 
 use crate::entries::{Merge, MergeState};
+use crate::holds::Holds;
 use crate::node::{Node, now_ms};
 use crate::store::{Inbox, MessageRow, StartupThread, Store, ThreadRow, ThreadWorktree};
+use crate::vm::driver::aside;
 use crate::{asks, engine, file_write, files, helpers, sessions, settings, setup, signin, stop, threads, tools};
 
 fn id_of(frame: &HubFrame) -> Option<&str> {
@@ -1381,7 +1383,7 @@ pub(crate) fn finish(node: &Arc<Node>, id: String, result: anyhow::Result<()>) {
 fn finish_with(node: &Arc<Node>, id: String, result: anyhow::Result<()>, rotated: bool) {
     let (ok, error, stopped) = outcome(result);
     let rotated = ok && rotated;
-    if let Err(err) = node.store().finish_with(&id, ok, error.as_deref(), rotated) {
+    if let Err(err) = aside(|| node.store().finish_with(&id, ok, error.as_deref(), rotated)) {
         tracing::warn!(error = %err, "could not note what a frame came to");
     }
     let stopped = stopped || stopped_by(ok, error.as_deref());
@@ -1790,7 +1792,7 @@ pub(crate) fn chat_config_out_of_date(held: Option<engine::HeldChat>, row: &Thre
 /// matters the caller looks again at what the engine holds
 /// ([`helper_read_only`]).
 pub(crate) async fn reconcile_chat_config(node: &Node, row: &ThreadRow) -> anyhow::Result<()> {
-    let reads_only = node.store().reads_only(&row.thread)?;
+    let reads_only = aside(|| node.store().reads_only(&row.thread))?;
     if let Some(change) = chat_config_out_of_date(node.engine.chat_access(&row.chat), row, reads_only) {
         tracing::info!(thread = %row.thread, "the chat's sandbox and access are not the thread's: set again");
         if let Err(err) = node.engine.call(engine::CALL_CHANGE, change).await {
@@ -2232,7 +2234,7 @@ impl ToldSteer {
 /// Unwritten, the kept note is left as it is: the next turn is told again,
 /// never told nothing.
 fn note_told_steer(store: &crate::store::Store, thread: &ThreadId, at: LazyNoteAt, message: &str) {
-    match store.note_lazy_note_if_newer(thread, at.compactions, at.resets, at.absorb_reset, message) {
+    match aside(|| store.note_lazy_note_if_newer(thread, at.compactions, at.resets, at.absorb_reset, message)) {
         Ok(true) => {}
         Ok(false) => {
             tracing::debug!(thread = %thread, message, "a steer told its harness's most used tools was taken after a newer note was kept: that one stands");
@@ -2584,10 +2586,10 @@ fn keeps_if_orphaned(thread: &ThreadId, message: &MessageRow, kept_by_node: bool
 async fn give_until(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, stopped: &mut crate::staging::Stopped, only_if_running: bool, kept_by_node: bool, wait_taken: bool) -> anyhow::Result<Gave> {
     let told = if message.steer && crate::lazy_tools::lazy(&row.harness) {
         let in_flight = prune_told_steers(&node.shared, &row.thread, |command| node.engine.command_outcome(&row.chat, command));
-        match steer_lazy_note_due(node.store(), &row.harness, &row.thread, &message.id, in_flight, node.shared.lazy_credit(&row.thread)) {
+        aside(|| match steer_lazy_note_due(node.store(), &row.harness, &row.thread, &message.id, in_flight, node.shared.lazy_credit(&row.thread)) {
             LazyNotePlan::Tell(Some(at)) => crate::lazy_tools::note(&row.harness, tools::SERVER, project_of(node.store(), row).is_some(), &node.store().tools(&row.thread).unwrap_or_default()).map(|note| (at, note)),
             _ => None,
-        }
+        })
     } else {
         None
     };
@@ -2712,11 +2714,11 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         }
         steer_command_for(message, note, into, non_preemptive(&row.thread, message))
     } else {
-        let (sandbox, access, auto_approve) = engine::run_permissions(row.ask_before, node.store().reads_only(&row.thread)?);
+        let (sandbox, access, auto_approve) = engine::run_permissions(row.ask_before, aside(|| node.store().reads_only(&row.thread))?);
         // The model and effort the run is started with, as the node's run
         // hook names them at its process's start, read from the row as it
         // is now: the engine compares them with a runtime still up.
-        let now = node.store().thread(&row.thread)?;
+        let now = aside(|| node.store().thread(&row.thread))?;
         let (model, reasoning) = node.shared.run_settings(&row.harness, now.as_ref().or(Some(row)));
         json!({
             "kind": "run",
@@ -2744,7 +2746,7 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
     // does now, and nothing marks it from here but this run.
     let marked = !message.steer && {
         node.shared.watched_runs.replaced(&row.thread, &message.id);
-        node.store().given_again(&row.thread, &message.id, message.turn_id.as_ref())?
+        aside(|| node.store().given_again(&row.thread, &message.id, message.turn_id.as_ref()))?
     };
     let queued = match node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": command })).await {
         Ok(queued) => queued,
@@ -2785,7 +2787,7 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
             engine::RunTaken::Refused(why) => {
                 // Whatever the engine kept of the message (its transcript
                 // may show it), the hub asking for it again runs it again.
-                node.store().run_refused(&row.thread, &message.id)?;
+                aside(|| node.store().run_refused(&row.thread, &message.id))?;
                 return Err(anyhow::anyhow!(why));
             }
             engine::RunTaken::Pending => {
@@ -2889,7 +2891,7 @@ pub(crate) const RUN_WATCHED_FOR: Duration = Duration::from_secs(10 * 60);
 /// asked for it in another since it was first given. None where it says none
 /// or cannot be read: its turn's marks then name none, as an older node's.
 fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
-    store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
+    aside(|| store.message(thread, message)).ok().flatten().and_then(|message| message.turn_id)
 }
 
 /// The runs watched now ([`watch_run`]), at most one of each thread's
@@ -2899,6 +2901,10 @@ fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
 #[derive(Default)]
 pub(crate) struct WatchedRuns {
     runs: Mutex<HashMap<(ThreadId, String), WatchedRun>>,
+    /// Each message's watched run, held while its last word is said and as
+    /// another is put in its place: one message's wait for the store never
+    /// holds up another's.
+    holds: Holds<(ThreadId, String)>,
     /// How many were ever watched: each one's id.
     watched: std::sync::atomic::AtomicU64,
 }
@@ -2934,6 +2940,7 @@ impl WatchedRuns {
     fn watch(self: &Arc<Self>, thread: &ThreadId, message: &str, command: &str, turn: WatchedTurn) -> Watched {
         let of = (thread.clone(), message.to_owned());
         let id = self.watched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _hold = self.holds.hold(&of);
         self.runs().insert(of.clone(), WatchedRun { id, command: command.to_owned(), turn });
         Watched { runs: self.clone(), of, id }
     }
@@ -2941,7 +2948,9 @@ impl WatchedRuns {
     /// `message` is given to the engine anew: the run watched for it, if
     /// any, is not the one its turn waits for.
     fn replaced(&self, thread: &ThreadId, message: &str) {
-        self.runs().remove(&(thread.clone(), message.to_owned()));
+        let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        self.runs().remove(&of);
     }
 
     /// `message` is about to be told the turn it waits for: a run watched for
@@ -2951,15 +2960,18 @@ impl WatchedRuns {
     /// ([`WatchedRuns::asked_in`]). The command of the one no longer watched,
     /// to be watched again in that case.
     fn let_go_replaced(&self, thread: &ThreadId, message: &str) -> Option<String> {
-        let mut runs = self.runs();
         let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        let mut runs = self.runs();
         runs.get(&of).is_some_and(|run| !matches!(run.turn, WatchedTurn::Active(Some(_)))).then(|| runs.remove(&of)).flatten().map(|run| run.command)
     }
 
     /// `message` was asked for in another of the record's turns, and nothing
     /// was given anew: the run watched for it is to begin that one.
     fn asked_in(&self, thread: &ThreadId, message: &str, turn_id: &TurnId) {
-        if let Some(run) = self.runs().get_mut(&(thread.clone(), message.to_owned())) {
+        let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        if let Some(run) = self.runs().get_mut(&of) {
             run.turn = WatchedTurn::Active(Some(turn_id.clone()));
         }
     }
@@ -2978,14 +2990,17 @@ impl Watched {
     /// let go since or not, and the run is watched no more. Once another was
     /// given, what the engine says of this one is nothing of the message's,
     /// and nothing is said. Nor can one be given while `said` runs
-    /// ([`WatchedRuns::replaced`] waits), so what it writes never lands on the
-    /// newer run's. `said` must not wait, nor touch the runs watched. Whether
-    /// it was said.
+    /// ([`WatchedRuns::replaced`] waits, off the runtime), so what it writes
+    /// never lands on the newer run's. `said` may wait for the store: the
+    /// runs' own lock is not held meanwhile, which every other message's
+    /// takes. It must not touch this message's watched run. Whether it was
+    /// said.
     fn last_word(&self, said: impl FnOnce(WatchedTurn)) -> bool {
-        let mut runs = self.runs.runs();
-        let Some(turn) = runs.get(&self.of).filter(|run| run.id == self.id).map(|run| run.turn.clone()) else { return false };
+        let _hold = self.runs.holds.hold(&self.of);
+        let turn = self.runs.runs().get(&self.of).filter(|run| run.id == self.id).map(|run| run.turn.clone());
+        let Some(turn) = turn else { return false };
         said(turn);
-        runs.remove(&self.of);
+        self.runs.runs().remove(&self.of);
         true
     }
 
@@ -3022,6 +3037,10 @@ impl Drop for Watched {
 #[derive(Default)]
 pub(crate) struct StartsUnderway {
     starts: Mutex<Starts>,
+    /// Each message's starts, held as one of them enters and while what its
+    /// row says is looked at or changed with none under way: one message's
+    /// wait for the store never holds up another's start.
+    holds: Holds<(ThreadId, String)>,
 }
 
 #[derive(Default)]
@@ -3054,9 +3073,11 @@ impl StartsUnderway {
     }
 
     /// A start of `message` is under way until what this returns is over or
-    /// dropped. Entered before its row is looked at.
+    /// dropped. Entered before its row is looked at. Waits, off the runtime,
+    /// for a cut of it being decided ([`Self::cut`], [`Self::comes_after`]).
     fn enter(self: &Arc<Self>, thread: &ThreadId, message: &str) -> StartUnderway {
         let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
         self.starts().of.entry(of.clone()).or_default().underway += 1;
         StartUnderway { starts: self.clone(), of, left: false }
     }
@@ -3070,11 +3091,14 @@ impl StartsUnderway {
 
     /// `message`, found unbegun in `turn_id`, is cut by `cut`, unless a start
     /// gave it since or is under way, which then sees to it. `cut` is told whether one is
-    /// over that gave nothing. None can begin while it runs, so it must not
-    /// wait, nor touch the starts.
+    /// over that gave nothing. None of this message can begin while it runs. It
+    /// may wait for the store: the starts' own lock is not held meanwhile,
+    /// which every other message's start takes. It must not touch this
+    /// message's starts.
     fn cut<T>(&self, thread: &ThreadId, message: &str, turn_id: Option<&TurnId>, cut: impl FnOnce(bool) -> T) -> Option<T> {
-        let mut starts = self.starts();
-        let gave_nothing = match starts.of.get_mut(&(thread.clone(), message.to_owned())) {
+        let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        let gave_nothing = match self.starts().of.get_mut(&of) {
             Some(StartOf { gave: Some(true), .. }) => return None,
             Some(start) if start.underway > 0 => {
                 start.owed = Some(OwedCut { turn_id: turn_id.cloned() });
@@ -3090,10 +3114,12 @@ impl StartsUnderway {
     /// `turn_id`: a start of it is under way, whether or not its row says so
     /// yet, or `to_end` says its row has a turn still to end, so it was asked
     /// for again since. A start still under way says the cut itself should it
-    /// give nothing.
+    /// give nothing. `to_end` may wait for the store, as `cut` in
+    /// [`Self::cut`].
     pub(crate) fn comes_after(&self, thread: &ThreadId, message: &str, turn_id: Option<&TurnId>, to_end: impl FnOnce() -> bool) -> bool {
-        let mut starts = self.starts();
-        if let Some(start) = starts.of.get_mut(&(thread.clone(), message.to_owned())).filter(|start| start.underway > 0) {
+        let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        if let Some(start) = self.starts().of.get_mut(&of).filter(|start| start.underway > 0) {
             start.owed = Some(OwedCut { turn_id: turn_id.cloned() });
             return true;
         }
@@ -3104,10 +3130,13 @@ impl StartsUnderway {
     /// says it, where the cut being read is of another message, beside which
     /// it waits. Nothing is left to its start here: a cut of its own is told
     /// by itself, or was left to it already. Both are looked at with no start
-    /// entering or over in between, or one could be missed by either.
+    /// of it entering in between, and none is under way to be over, or one
+    /// could be missed by either.
     pub(crate) fn on_its_way(&self, thread: &ThreadId, message: &str, to_end: impl FnOnce() -> bool) -> bool {
-        let starts = self.starts();
-        starts.of.get(&(thread.clone(), message.to_owned())).is_some_and(|start| start.underway > 0) || to_end()
+        let of = (thread.clone(), message.to_owned());
+        let _hold = self.holds.hold(&of);
+        let underway = self.starts().of.get(&of).is_some_and(|start| start.underway > 0);
+        underway || to_end()
     }
 }
 
@@ -3189,7 +3218,7 @@ pub(crate) fn turn_now(message: String, renamed: Option<Option<TurnId>>, now: Tu
 fn turn_gone(node: &Arc<Node>, thread: &ThreadId, message: &str, turn_id: Option<&TurnId>) {
     if turn_id.is_some()
         && turn_of(node.store(), thread, message).as_ref() == turn_id
-        && let Err(err) = node.store().set_message_turn(thread, message, None)
+        && let Err(err) = aside(|| node.store().set_message_turn(thread, message, None))
     {
         tracing::warn!(%thread, %message, error = %err, "the message of a turn never begun still names it");
     }
@@ -3203,10 +3232,12 @@ fn turn_gone(node: &Arc<Node>, thread: &ThreadId, message: &str, turn_id: Option
 /// engine's refusal, a stop), nor where it was never noted.
 fn never_ran(node: &Node, thread: &ThreadId, message: &str) {
     let store = node.store();
-    let marked = matches!((store.message_answered(thread, message), store.may_run_again(thread, message)), (Ok(true), Ok(true)));
-    if !marked && let Err(err) = store.run_refused(thread, message) {
-        tracing::warn!(%thread, %message, error = %err, "a message whose turn never began could not be marked to run again");
-    }
+    aside(|| {
+        let marked = matches!((store.message_answered(thread, message), store.may_run_again(thread, message)), (Ok(true), Ok(true)));
+        if !marked && let Err(err) = store.run_refused(thread, message) {
+            tracing::warn!(%thread, %message, error = %err, "a message whose turn never began could not be marked to run again");
+        }
+    });
 }
 
 /// Watch a run whose turn was said to have begun before the engine took it
@@ -3226,7 +3257,7 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str, tu
         let by = tokio::time::Instant::now() + RUN_WATCHED_FOR;
         loop {
             let Some(node) = node.upgrade() else { return };
-            if node.closing.load(std::sync::atomic::Ordering::Acquire) || !matches!(node.store().thread(&thread), Ok(Some(_))) {
+            if node.closing.load(std::sync::atomic::Ordering::Acquire) || !matches!(aside(|| node.store().thread(&thread)), Ok(Some(_))) {
                 return;
             }
             let left = by.saturating_duration_since(tokio::time::Instant::now());
@@ -3238,7 +3269,7 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str, tu
                 Ok(Some(engine::RunTaken::Refused(why))) => {
                     let ended = watched.last_word(|turn| {
                         tracing::warn!(%thread, %message, %command, %why, "the engine refused a run after its turn was taken as begun: ended as failed");
-                        if let Err(err) = node.store().run_refused(&thread, &message) {
+                        if let Err(err) = aside(|| node.store().run_refused(&thread, &message)) {
                             tracing::warn!(%thread, %message, error = %err, "a refused run's message could not be marked to run again");
                         }
                         let (turn_id, let_go) = match turn {
@@ -3294,7 +3325,7 @@ fn watch_new_turn_steer_lazy_note(node: &Arc<Node>, row: &ThreadRow, message: &s
         let (thread, command) = (thread.clone(), command.clone());
         move || {
             let node = node.upgrade()?;
-            if node.closing.load(std::sync::atomic::Ordering::Acquire) || !matches!(node.store().thread(&thread), Ok(Some(_))) {
+            if node.closing.load(std::sync::atomic::Ordering::Acquire) || !matches!(aside(|| node.store().thread(&thread)), Ok(Some(_))) {
                 return None;
             }
             // The node is not held between looks: only what is shared.
@@ -3336,7 +3367,7 @@ async fn watch_new_turn_steer_lazy_note_by(thread: ThreadId, message: String, co
 /// The turn a steer told the note was to begin never began (`why`): the
 /// note kept for its message, if it still is, is owed again.
 fn owe_new_turn_steer_lazy_note(store: &crate::store::Store, thread: &ThreadId, message: &str, why: &str) {
-    match store.mark_lazy_note_owed_for_message(thread, message) {
+    match aside(|| store.mark_lazy_note_owed_for_message(thread, message)) {
         Ok(true) => tracing::info!(%thread, message, why, "a steer told its harness's most used tools never began its turn: the next turn is told"),
         Ok(false) => {}
         Err(err) => tracing::warn!(%thread, message, error = %err, "a steer told its harness's most used tools never began its turn, but its note could not be owed again"),
@@ -5281,7 +5312,7 @@ async fn folder_still_given(node: &Node, row: &ThreadRow) -> anyhow::Result<()> 
     let folder = std::path::PathBuf::from(&row.folder);
     // The threads whose folders it may work in, as the hub last said:
     // none kept (made by a hub from before), its own alone.
-    let allowed = node.store().allowed_threads(&row.thread)?;
+    let allowed = aside(|| node.store().allowed_threads(&row.thread))?;
     let (data, thread, look) = (node.shared.config.data.clone(), row.thread.clone(), folder.clone());
     let checked = crate::fs_probe::probe_bounded_async(&folder, FOLDER_LOOK_WAIT, move || folder_check(&look, &data, &thread, &allowed)).await;
     match checked {
@@ -5732,7 +5763,7 @@ async fn send_message(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, kn
 /// began, which the hub ends as a stop does.
 fn stopped_before_given(node: &Arc<Node>, row: &ThreadRow, message: &str) -> anyhow::Error {
     tracing::info!(thread = %row.thread, %message, "the thread was stopped before its turn's message was given: the turn does not begin");
-    if let Err(err) = node.store().run_refused(&row.thread, message) {
+    if let Err(err) = aside(|| node.store().run_refused(&row.thread, message)) {
         tracing::warn!(thread = %row.thread, %message, error = %err, "a stopped turn's message could not be noted as never run");
     }
     threads::note(node, &row.thread, threads::Note::Look);
@@ -6123,6 +6154,9 @@ async fn reopen(node: &Node, row: &ThreadRow) -> anyhow::Result<()> {
 /// the other branch it was on, if that is still there and free, else on its
 /// own branch (made again from `HEAD` if that went with nothing lost).
 ///
+/// The sweep's gate and the store are waited for off the runtime: what any
+/// thread is first told waits for that gate ([`threads::ensure`]).
+///
 /// Every look at the disk is off Tokio and bounded ([`look_at`]); one macOS
 /// holds is a [`FolderHeld`] naming what was looked at: the repository its
 /// worktree is made from where one is noted, else its folder. What was read
@@ -6141,25 +6175,27 @@ pub(crate) async fn reopen_in(store: &Store, data: &std::path::Path, row: &Threa
         }
     };
     let Some(subpath) = subpath else {
-        let _sweep = crate::retention::gate();
-        store.touch_active(&row.thread, crate::node::now_ms())?;
-        if std::path::Path::new(&row.folder) == own && own.symlink_metadata().is_err() {
-            std::fs::create_dir_all(&own).map_err(|err| anyhow::anyhow!("the thread's folder {}: {err}", own.display()))?;
-            tracing::info!(thread = %row.thread, "the thread's folder, taken while it was archived, was made anew");
-        }
-        return Ok(None);
+        return aside(|| {
+            let _sweep = crate::retention::gate();
+            store.touch_active(&row.thread, crate::node::now_ms())?;
+            if std::path::Path::new(&row.folder) == own && own.symlink_metadata().is_err() {
+                std::fs::create_dir_all(&own).map_err(|err| anyhow::anyhow!("the thread's folder {}: {err}", own.display()))?;
+                tracing::info!(thread = %row.thread, "the thread's folder, taken while it was archived, was made anew");
+            }
+            Ok(None)
+        });
     };
     let lock = crate::retention::worktree_lock(&row.thread);
     let _worktree = lock.lock().await;
-    {
+    aside(|| {
         let _sweep = crate::retention::gate();
-        store.touch_active(&row.thread, crate::node::now_ms())?;
-    }
+        store.touch_active(&row.thread, crate::node::now_ms())
+    })?;
     let tree = own.join("tree");
     // Where it is made from: what macOS may hold (a repository on a disk
     // under `/Volumes`, its worktree's `.git` naming it), and so what a held
     // look is said of.
-    let noted = store.worktree(&row.thread)?;
+    let noted = aside(|| store.worktree(&row.thread))?;
     let target = noted.as_ref().map_or_else(|| folder.clone(), |noted| std::path::PathBuf::from(&noted.repo_root));
     let (folder_there, state) = {
         let (at, look) = (folder.clone(), tree.clone());
@@ -6227,7 +6263,7 @@ pub(crate) async fn reopen_in(store: &Store, data: &std::path::Path, row: &Threa
         look_at(&folder, move || look.is_dir()).await?
     };
     anyhow::ensure!(made_there, "the thread's worktree was made again, but its folder {} is not in it", row.folder);
-    store.set_worktree(&row.thread, &ThreadWorktree { branch: None, ..noted })?;
+    aside(|| store.set_worktree(&row.thread, &ThreadWorktree { branch: None, ..noted }))?;
     tracing::info!(thread = %row.thread, tree = %tree.display(), "the thread's worktree, taken while it was archived, was made anew");
     Ok(Some(root))
 }
@@ -7489,7 +7525,7 @@ fn cut_unbegun(node: &Arc<Node>, thread: &ThreadId, chat: &str, unbegun: Vec<(St
     for (message, turn_id) in unbegun {
         let made = node.shared.starts_underway.cut(thread, &message, turn_id.as_ref(), |gave_nothing| {
             let turn_id = if gave_nothing { turn_of(node.store(), thread, &message) } else { turn_id.clone() };
-            node.store().cut_unbegun(thread, &message, turn_id.as_ref()).map(|made| made.then_some(turn_id))
+            aside(|| node.store().cut_unbegun(thread, &message, turn_id.as_ref())).map(|made| made.then_some(turn_id))
         });
         match made {
             Some(Ok(Some(turn_id))) => cut.push((message, turn_id)),
@@ -7516,7 +7552,7 @@ fn cut_unbegun(node: &Arc<Node>, thread: &ThreadId, chat: &str, unbegun: Vec<(St
 /// takes for whichever turn runs.
 fn cut_owed(node: &Arc<Node>, thread: &ThreadId, message: String, owed: OwedCut, asked_in: Option<TurnId>) {
     let store = node.store();
-    match store.thread(thread) {
+    match aside(|| store.thread(thread)) {
         Ok(Some(row)) if !node.engine.turn_running(&row.chat) => {}
         Ok(_) => return,
         Err(err) => {
@@ -7525,7 +7561,7 @@ fn cut_owed(node: &Arc<Node>, thread: &ThreadId, message: String, owed: OwedCut,
         }
     }
     let named = turn_of(store, thread, &message);
-    let cut = store.cut_unbegun(thread, &message, named.as_ref()).and_then(|made| Ok(made || store.may_run_again(thread, &message)?));
+    let cut = aside(|| store.cut_unbegun(thread, &message, named.as_ref()).and_then(|made| Ok(made || store.may_run_again(thread, &message)?)));
     match cut {
         Ok(true) => {
             let turn_id = named.or(owed.turn_id).or(asked_in);
@@ -14742,5 +14778,252 @@ mod tests {
         // The restart onto it: that order is the one swapping.
         assert_eq!(swapping_order(true, Some("staging".into())).as_deref(), Some("staging"));
         assert_eq!(swapping_order(true, None), None);
+    }
+
+    /// A message of this thread's own turn, as the hub's order brings it.
+    fn run_row(id: &str, turn_id: Option<&TurnId>) -> MessageRow {
+        MessageRow { sender: "{}".into(), steer: false, ephemeral: None, turn_id: turn_id.cloned(), ..steer_row(id, "hi") }
+    }
+
+    /// The looks at the store a test expects of a piece of work, and what
+    /// came of them: told all at once, so one run names everything at fault.
+    #[derive(Default)]
+    struct Looks {
+        wrong: Vec<String>,
+    }
+
+    impl Looks {
+        /// Runs `work` with the store held for each look it takes: those at
+        /// `expected` are among them, and the runtime stands still for none.
+        async fn of<T: Send + 'static>(&mut self, node: &Arc<Node>, ticks: &std::sync::atomic::AtomicU64, what: &str, expected: &[&str], work: impl std::future::Future<Output = T> + Send + 'static) -> T {
+            let (came_to, steps) = crate::held_store::steps(node, ticks, work).await;
+            self.wrong.extend(crate::held_store::stalled(&steps).into_iter().map(|from| format!("{what}: stalled the runtime: {from}")));
+            self.wrong.extend(expected.iter().filter(|at| !steps.iter().any(|(from, _)| from.starts_with(**at))).map(|at| format!("{what}: never asked at {at}, only at {steps:?}")));
+            came_to
+        }
+
+        fn none_wrong(self) {
+            assert!(self.wrong.is_empty(), "{:#?}", self.wrong);
+        }
+    }
+
+    /// Giving a message asks the store many things on the thread's follower
+    /// or its line. With the store held by another at any of them, the rest
+    /// of the runtime goes on, here on its one worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_giving_a_message_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("gives-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+
+        // A run the engine takes up and refuses: no such harness was added.
+        let row = place.thread(node.store(), "refused", None);
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let message = run_row("m1", None);
+        node.store().add_message(&row.thread, &message).unwrap();
+        node.store().run_refused(&row.thread, "m1").unwrap();
+        let gave = {
+            let (node, row) = (node.clone(), ThreadRow { harness: "acp.nowhere".into(), ..row.clone() });
+            async move {
+                let mut stopped = node.staging_stops.from_now(&row.thread);
+                give_until(&node, &row, &message, &mut stopped, false, false, true).await.map(|_| ())
+            }
+        };
+        let at = ["store::Store::reads_only < drive::give_until_told", "store::Store::thread < drive::give_until_told", "store::Store::given_again < drive::give_until_told", "store::Store::run_refused < drive::give_until_told"];
+        let gave = looks.of(&node, &ticks, "a run refused", &at, gave).await;
+        assert!(gave.is_err(), "the premise: refused");
+        assert!(node.store().may_run_again(&row.thread, "m1").unwrap(), "marked to run again");
+
+        // A steer that begins a turn of its own.
+        let row = place.thread(node.store(), "begins", None);
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let steer = |id: &str| MessageRow { sender: "{}".into(), ephemeral: Some(false), ..steer_row(id, "hi") };
+        let gave = {
+            let (node, row, message) = (node.clone(), row.clone(), steer("s1"));
+            async move {
+                let mut stopped = node.staging_stops.from_now(&row.thread);
+                give_until(&node, &row, &message, &mut stopped, false, false, true).await.map(|_| ())
+            }
+        };
+        let at = ["store::Store::allowed_threads < drive::folder_still_given", "store::Store::reads_only < drive::reconcile_chat_config"];
+        looks.of(&node, &ticks, "a steer that begins a turn", &at, gave).await.unwrap();
+
+        // A steer told a lazy harness's tools again. The engine has no such
+        // chat: what it makes of the steer is not looked at.
+        let row = place.thread(node.store(), "lazy", None);
+        compacted_to(node.store(), &row, 1);
+        let row = ThreadRow { harness: "antigravity".into(), ..row };
+        let gave = {
+            let (node, row, message) = (node.clone(), row.clone(), steer("s1"));
+            async move {
+                let mut stopped = node.staging_stops.from_now(&row.thread);
+                let _ = give_until(&node, &row, &message, &mut stopped, false, false, true).await;
+            }
+        };
+        let at = ["store::Store::lazy_note < drive::steer_lazy_note_due", "store::Store::meta < drive::project_of < drive::give_until", "store::Store::tools < drive::give_until"];
+        looks.of(&node, &ticks, "a steer told its tools", &at, gave).await;
+
+        let _ = node.engine.end_processes(&row.chat).await;
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_giving_a_message_asks_of_a_held_store_stalls_nothing_else`],
+    /// for what is noted of a message once what came of giving it is known.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_is_noted_of_a_given_message_in_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("noted-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let turn: TurnId = pill_proto::IdGen::new().id(1);
+        let mut looks = Looks::default();
+        let row = place.thread(node.store(), "noted", None);
+        for id in ["never", "gone", "stopped", "cut", "owed"] {
+            node.store().add_message(&row.thread, &run_row(id, Some(&turn))).unwrap();
+        }
+        let with = || (node.clone(), row.clone());
+
+        let (on, of) = with();
+        let at = ["store::Store::message_answered < drive::never_ran", "store::Store::may_run_again < drive::never_ran", "store::Store::run_refused < drive::never_ran"];
+        looks.of(&node, &ticks, "never ran", &at, async move { never_ran(&on, &of.thread, "never") }).await;
+
+        let ((on, of), turn_id) = (with(), turn.clone());
+        let at = ["store::Store::message < drive::turn_of < drive::turn_gone", "store::Store::set_message_turn < drive::turn_gone"];
+        looks.of(&node, &ticks, "its turn is gone", &at, async move { turn_gone(&on, &of.thread, "gone", Some(&turn_id)) }).await;
+        assert_eq!(turn_of(node.store(), &row.thread, "gone"), None);
+
+        let (on, of) = with();
+        looks.of(&node, &ticks, "stopped before it is given", &["store::Store::run_refused < drive::stopped_before_given"], async move { stopped_before_given(&on, &of, "stopped") }).await;
+
+        let (on, of) = with();
+        let told = LazyNoteAt { compactions: 1, resets: 0, absorb_reset: false };
+        let at = ["store::Store::note_lazy_note_if_newer < drive::note_told_steer"];
+        let watched = looks.of(&node, &ticks, "told its tools", &at, async move { settle_new_turn_steer_lazy_note(&on.shared, &of.thread, told, "told", "cmd", Ok(None)) }).await;
+        assert!(watched);
+
+        let (on, of) = with();
+        let at = ["store::Store::mark_lazy_note_owed_for_message < drive::owe_new_turn_steer_lazy_note"];
+        looks.of(&node, &ticks, "owed its tools", &at, async move { owe_new_turn_steer_lazy_note(&on.shared.store, &of.thread, "told", "a test") }).await;
+        assert!(node.store().lazy_note(&row.thread).unwrap().is_some_and(|last| last.owed));
+
+        // Its start is over and gave nothing: the turn its row names is cut.
+        let due = node.shared.starts_underway.cuts_due();
+        assert_eq!(node.shared.starts_underway.enter(&row.thread, "cut").over(false), None);
+        let ((on, of), turn_id) = (with(), turn.clone());
+        let at = ["store::Store::message < drive::turn_of < drive::cut_unbegun", "store::Store::cut_unbegun < drive::cut_unbegun"];
+        looks.of(&node, &ticks, "cut", &at, async move { cut_unbegun(&on, &of.thread, &of.chat, vec![("cut".into(), Some(turn_id))]) }).await;
+        drop(due);
+        assert!(node.store().may_run_again(&row.thread, "cut").unwrap());
+
+        let ((on, of), turn_id) = (with(), turn.clone());
+        let at = ["store::Store::thread < drive::cut_owed", "store::Store::message < drive::turn_of < drive::cut_owed", "store::Store::cut_unbegun < drive::cut_owed"];
+        looks.of(&node, &ticks, "its cut is owed", &at, async move { cut_owed(&on, &of.thread, "owed".into(), OwedCut { turn_id: Some(turn_id) }, None) }).await;
+        assert!(node.store().may_run_again(&row.thread, "owed").unwrap());
+
+        let (on, _) = with();
+        looks.of(&node, &ticks, "a frame is over", &["store::Store::finish_with < drive::finish_with"], async move { finish_with(&on, "a-frame".into(), Ok(()), false) }).await;
+
+        // Opened in a folder it was given, and in a worktree of its own.
+        let tree = place.data().join("threads").join(row.thread.as_str()).join("tree");
+        for folder in [row.folder.clone(), tree.to_string_lossy().into_owned()] {
+            let (on, of, data) = (node.clone(), ThreadRow { folder: folder.clone(), ..row.clone() }, place.data());
+            let reopens = async move { reopen_in(on.store(), &data, &of).await.map(|_| ()) };
+            let _ = looks.of(&node, &ticks, &format!("opened in {folder}"), &["store::Store::touch_active < drive::reopen_in"], reopens).await;
+        }
+
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// A run or a steer's turn the engine has yet to take up is looked at
+    /// again and again: each look waits for a held store off the runtime, and
+    /// so does what is noted once it is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_watched_runs_looks_at_a_held_store_stall_nothing_else() {
+        use crate::held_store::next_at;
+        let place = crate::node::test_node::Place::new("watched-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut wrong = Vec::new();
+        let mut look = |what: &str, held: crate::held_store::HeldLook| {
+            if crate::held_store::stalls(&ticks) {
+                wrong.push(format!("{what}: stalled the runtime"));
+            } else if !held.waits() {
+                wrong.push(format!("{what}: waits for the store no more"));
+            }
+        };
+        let row = place.thread(node.store(), "watched", None);
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.store().add_message(&row.thread, &run_row("m1", None)).unwrap();
+
+        let next = next_at(&node, "store::Store::thread < drive::watch_run");
+        let watch = watch_run(&node, &row, "m1", "cmd-1", WatchedTurn::Active(None));
+        look("a run's watch", next.held(&node));
+        let next = next_at(&node, "store::Store::run_refused < drive::watch_run");
+        node.engine.leave_command(&row.chat, "cmd-1", zeron_doc::SessionCommandStatus::Rejected);
+        look("a watched run is refused", next.held(&node));
+        in_time("the run's watch", watch).await.unwrap();
+        assert!(node.store().may_run_again(&row.thread, "m1").unwrap());
+
+        let told = LazyNoteAt { compactions: 1, resets: 0, absorb_reset: false };
+        note_told_steer(node.store(), &row.thread, told, "s1");
+        let next = next_at(&node, "store::Store::thread < drive::watch_new_turn_steer_lazy_note");
+        watch_new_turn_steer_lazy_note(&node, &row, "s1", "cmd-2");
+        look("a steer's watch", next.held(&node));
+        let next = next_at(&node, "store::Store::mark_lazy_note_owed_for_message < drive::owe_new_turn_steer_lazy_note");
+        node.engine.leave_command(&row.chat, "cmd-2", zeron_doc::SessionCommandStatus::Rejected);
+        look("a watched steer is refused", next.held(&node));
+        until("its note is owed", || node.store().lazy_note(&row.thread).unwrap().is_some_and(|last| last.owed)).await;
+
+        node.engine.shutdown().await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What is decided of one message under a look at the held store holds up
+    /// no other message's start or run, and its own only off the runtime: its
+    /// start waits for what is decided of it, and never stands on a worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_messages_wait_for_a_held_store_holds_up_its_own_start_alone() {
+        use crate::held_store::{Beside, beside};
+        /// Waits for its own message's hold alone, off the runtime.
+        const ITS_OWN: Beside = Beside { over: false, stalled: false };
+        let place = crate::node::test_node::Place::new("starts-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let row = place.thread(node.store(), "starts", None);
+        let mut wrong = Vec::new();
+        for (other, expected) in [("m2", Beside::FREE), ("m1", ITS_OWN)] {
+            for reads in ["comes after", "on its way", "cut", "refused"] {
+                let (on, thread) = (node.clone(), row.thread.clone());
+                let watched = (reads == "refused").then(|| node.shared.watched_runs.watch(&thread, "m1", "cmd", WatchedTurn::Active(None)));
+                let holder = move || {
+                    let to_end = || on.store().thread(&thread).unwrap().is_some();
+                    let starts = &on.shared.starts_underway;
+                    let came = match reads {
+                        "comes after" => starts.comes_after(&thread, "m1", None, to_end),
+                        "on its way" => starts.on_its_way(&thread, "m1", to_end),
+                        "cut" => starts.cut(&thread, "m1", None, |_| to_end()).unwrap(),
+                        _ => watched.unwrap().last_word(|_| assert!(to_end())),
+                    };
+                    assert!(came, "{reads}");
+                };
+                let (on, thread) = (node.clone(), row.thread.clone());
+                let another = move || {
+                    if reads == "refused" {
+                        on.shared.watched_runs.replaced(&thread, other);
+                    } else {
+                        drop(on.shared.starts_underway.enter(&thread, other));
+                    }
+                };
+                let came = beside(&node, &ticks, holder, another).await;
+                if came != expected {
+                    wrong.push(format!("{reads}, {other} beside it: {came:?}, not {expected:?}"));
+                }
+            }
+        }
+        assert!(node.shared.starts_underway.starts().of.is_empty() && node.shared.watched_runs.runs().is_empty());
+        node.engine.shutdown().await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

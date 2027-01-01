@@ -58,6 +58,7 @@ use tokio::time::Instant;
 use crate::drive::SteerTaken;
 use crate::engine;
 use crate::entries::{HubMessage, Merge, MergeState, Senders, StartOf};
+use crate::holds::Holds;
 use crate::node::{Node, now_ms};
 use crate::store::{MessageRow, ThreadRow};
 use crate::vm::driver::aside;
@@ -458,6 +459,9 @@ pub struct Threads {
     /// last such give ended ([`Threads::giving`]): the thread's token is not
     /// taken out meanwhile, nor for [`TOKEN_KEPT`] after.
     giving: Mutex<HashMap<ThreadId, Giving>>,
+    /// Each thread's token, held as a mark is taken and as it is taken out:
+    /// one thread's wait for the store never holds up another's give.
+    giving_holds: Holds<ThreadId>,
     /// The steers this node gave each thread's running turn that the agent
     /// has not yet said it took (`AgentEvent::Steered`), in the order they
     /// were given, as the engine's own ledger of routed steers has them.
@@ -609,6 +613,7 @@ impl Threads {
             turn_rules: Mutex::new(HashMap::new()),
             deferred: Mutex::new(HashMap::new()),
             giving: Mutex::new(HashMap::new()),
+            giving_holds: Holds::default(),
             unconfirmed_steers: Mutex::new(HashMap::new()),
             steers_watched: Mutex::new(HashMap::new()),
             returned: Mutex::new(HashMap::new()),
@@ -680,23 +685,28 @@ impl Threads {
     /// taken before its token is read, so the token is not taken out from
     /// under a turn the message begins. The engine may take a moment more
     /// to show that turn running, so the token also stays [`TOKEN_KEPT`]
-    /// after the last mark is dropped.
+    /// after the last mark is dropped. Waits, off the runtime, for a token
+    /// of this thread being taken out ([`Self::clear_token_unless_giving`]).
     pub(crate) fn giving(&self, thread: &ThreadId) -> GivingMark<'_> {
+        let _hold = self.giving_holds.hold(thread);
         self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(thread.clone()).or_default().now += 1;
         GivingMark { threads: self, thread: thread.clone() }
     }
 
     /// Takes the thread's token out with `clear`, unless a message is being
     /// given to it or was within [`TOKEN_KEPT`]: true when it was taken out.
-    /// Decided and done under the same lock a mark is taken under, so a give
-    /// either sees the token gone or keeps it.
+    /// Decided and done under the same hold of the thread a mark is taken
+    /// under, so a give either sees the token gone or keeps it. `clear` may
+    /// wait for the store: the marks' own lock is not held meanwhile, which
+    /// every other thread's give takes.
     pub(crate) fn clear_token_unless_giving(&self, thread: &ThreadId, clear: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<bool> {
-        let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if giving.get(thread).is_some_and(|stands| stands.now > 0 || stands.ended.is_some_and(|ended| ended.elapsed() < TOKEN_KEPT)) {
+        let _hold = self.giving_holds.hold(thread);
+        let marks = || self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if marks().get(thread).is_some_and(|stands| stands.now > 0 || stands.ended.is_some_and(|ended| ended.elapsed() < TOKEN_KEPT)) {
             return Ok(false);
         }
         clear()?;
-        giving.remove(thread);
+        marks().remove(thread);
         Ok(true)
     }
 
@@ -1051,7 +1061,9 @@ const STRANDED_FORGOTTEN: Duration = Duration::from_secs(60);
 /// Start the task for a thread, if it has none. As it is called it only
 /// looks at whether the thread's row is here, by the row's primary key's
 /// index alone ([`crate::store::Store::thread_exists`]), and marks the
-/// thread followed. Its whole row (whose list of tools can be some hundreds
+/// thread followed: a wait for the store or the sweep there is off the
+/// runtime, and holds up what no other thread is told ([`claim_follower`]).
+/// Its whole row (whose list of tools can be some hundreds
 /// of KB) is read in the task it starts, on the runtime's blocking threads
 /// (`load_follower_row`), by [`crate::store::Store::thread_for_follow`]: on
 /// the read-only connection the walks use, once the file is in write-ahead
@@ -1228,28 +1240,41 @@ fn releases_live_on_exit(closing: bool, turn_running: bool, holds_background: bo
 
 /// Marks `thread` followed, once: what its task is to read what it is told
 /// from, or `None` when it has a task already (`exists` is then never
-/// asked), or `exists` says it is not here or cannot say. Not while the
-/// retention sweep changes what a follower starts from (its journal and
-/// where the list reads it from): the sweep's gate is taken first, before
-/// the tasks, as the sweep takes them, and the thread is marked before
-/// either is let go, so the sweep never sees it unfollowed in between.
+/// asked, nor the sweep waited for), or `exists` says it is not here or
+/// cannot say. Not while the retention sweep changes what a follower starts
+/// from (its journal and where the list reads it from): the sweep's gate is
+/// taken first, before the tasks, as the sweep takes them, and the thread is
+/// marked before either is let go, so the sweep never sees it unfollowed in
+/// between.
+///
+/// `exists` may wait for the store, and is asked with neither held: whatever
+/// any thread is told takes the tasks. A thread whose row goes after it said
+/// yes is found gone as its task reads the row (`load_follower_row`), as one
+/// that goes just after it is marked. Both waits, for the store and for the
+/// sweep, are off the runtime ([`aside`]).
 fn claim_follower(threads: &Threads, thread: &ThreadId, exists: impl FnOnce() -> anyhow::Result<bool>) -> Option<mpsc::UnboundedReceiver<Note>> {
-    let _sweep = crate::retention::gate();
-    let mut tasks = threads.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if tasks.get(thread).is_some_and(|tx| !tx.is_closed()) {
+    if threads.followed(thread) {
         return None;
     }
-    match exists() {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(err) => {
-            tracing::warn!(%thread, error = %err, "could not see whether a thread exists");
+    aside(|| {
+        match exists() {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(err) => {
+                tracing::warn!(%thread, error = %err, "could not see whether a thread exists");
+                return None;
+            }
+        }
+        let _sweep = crate::retention::gate();
+        let mut tasks = threads.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Followed since, by another that was told of it.
+        if tasks.get(thread).is_some_and(|tx| !tx.is_closed()) {
             return None;
         }
-    }
-    let (tx, rx) = mpsc::unbounded_channel();
-    tasks.insert(thread.clone(), tx);
-    Some(rx)
+        let (tx, rx) = mpsc::unbounded_channel();
+        tasks.insert(thread.clone(), tx);
+        Some(rx)
+    })
 }
 
 /// Forgets `thread`'s task once nothing reads what it is told: never one
@@ -2485,7 +2510,7 @@ async fn steer_marked(node: &Arc<Node>, row: &ThreadRow, message: MessageRow, fr
     // between the look at the transcript and this lock is done with: given
     // again, the message would go twice.
     if let Some(frame) = frame
-        && node.store().done(frame)?.is_some()
+        && aside(|| node.store().done(frame))?.is_some()
     {
         tracing::info!(thread = %row.thread, message = %message.id, "a message sent again was given or handed back while it waited: nothing more to do");
         return Ok(Steered::Answered);
@@ -2738,7 +2763,7 @@ pub(crate) async fn hold_for_next_turn_by_id(node: &Arc<Node>, thread: &ThreadId
     // reaches here all the same is dropped, not held.
     if is_ephemeral(thread, &message) {
         tracing::info!(thread = %thread, message = %message.id, "a message only for a turn that was cut: dropped, never kept for the next");
-        if let Err(err) = node.store().message_arrived(thread, &message.id) {
+        if let Err(err) = aside(|| node.store().message_arrived(thread, &message.id)) {
             tracing::warn!(thread = %thread, message = %message.id, error = %err, "a dropped message could not be noted");
         }
         forget_untaken(node, thread, &message.id);
@@ -8498,67 +8523,10 @@ mod server_integrations {
 /// would fire until the store is let go.
 #[cfg(test)]
 mod kept_off_the_workers {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
+    use crate::held_store::{Beside, beside, goes_on, hold_store, next_at, stalled, stalls, steps, ticking, until};
     use crate::node::test_node::{Place, chat_in_engine};
     use pill_proto::transcript::EntryBody;
-
-    /// Holds the store on a thread of its own, until what is returned is
-    /// dropped (by a test that fails, too).
-    fn hold_store(node: &Arc<Node>) -> std::sync::mpsc::Sender<()> {
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (let_go, wait) = std::sync::mpsc::channel::<()>();
-        let node = node.clone();
-        std::thread::spawn(move || {
-            let _db = node.store().hold_db_for_test();
-            held_tx.send(()).unwrap();
-            let _ = wait.recv();
-        });
-        held_rx.recv().unwrap();
-        let_go
-    }
-
-    /// A task that ticks on the runtime, as the node's heartbeat does.
-    fn ticking() -> Arc<AtomicU64> {
-        let ticks = Arc::new(AtomicU64::new(0));
-        let ticked = ticks.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                ticked.fetch_add(1, Ordering::Relaxed);
-            }
-        });
-        ticks
-    }
-
-    /// Waits on the test's own thread, never on the runtime's timers: they
-    /// stop with its worker.
-    fn until(what: &str, so: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + Duration::from_secs(20);
-        while !so() {
-            assert!(std::time::Instant::now() < by, "never: {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn goes_on(ticks: &AtomicU64) {
-        let from = ticks.load(Ordering::Relaxed);
-        until("the runtime goes on while the store is held", || ticks.load(Ordering::Relaxed) >= from + 40);
-    }
-
-    /// Whether the runtime stands still: what [`goes_on`] fails on, told, so
-    /// one run names everything that stalls it.
-    fn stalls(ticks: &AtomicU64) -> bool {
-        let (from, by) = (ticks.load(Ordering::Relaxed), std::time::Instant::now() + Duration::from_secs(10));
-        while ticks.load(Ordering::Relaxed) < from + 40 {
-            if std::time::Instant::now() >= by {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        false
-    }
 
     /// Stalls the store's `nth` commit from now, as a slow disk does: inside
     /// the write, which holds the store meanwhile. Told as it is reached, and
@@ -8741,12 +8709,15 @@ mod kept_off_the_workers {
             }
         };
 
-        // Where its list stands is read first; its first write marks it followed.
+        // Where its list stands is read first, once its row is; its first
+        // write marks it followed.
         let (reached, let_go) = stall_commit(&node, 1);
-        let held = hold_store(&node);
+        let seen = next_at(&node, "store::Store::seen < threads::");
         let rx = claim_follower(&node.threads, &row.thread, || Ok(true)).unwrap();
         start_follower(&node, &row.thread, rx);
+        let held = seen.held(&node);
         look("seen");
+        assert!(held.waits(), "seen: it waits for the store all along");
         drop(held);
         reached.recv_timeout(Duration::from_secs(20)).expect("it is marked followed");
         assert_eq!(committed(&place, "SELECT live FROM threads"), 0, "the mark is what stalls");
@@ -8755,13 +8726,15 @@ mod kept_off_the_workers {
         until("the thread is followed", || node.store().live_thread_ids().unwrap().contains(&row.thread));
 
         let notes = [
-            ("thread, for a move", Note::Rechat { from: "another".into(), to: row.chat.clone(), drains: false }),
-            ("turn_to_end", Note::NeverBegan { message: "m1".into(), why: None, turn_id: None, let_go: false, marked: Vec::new() }),
+            ("thread, for a move", "store::Store::thread < threads::", Note::Rechat { from: "another".into(), to: row.chat.clone(), drains: false }),
+            ("turn_to_end", "store::Store::turn_to_end < threads::", Note::NeverBegan { message: "m1".into(), why: None, turn_id: None, let_go: false, marked: Vec::new() }),
         ];
-        for (what, told) in notes {
-            let held = hold_store(&node);
+        for (what, at, told) in notes {
+            let asked = next_at(&node, at);
             note(&node, &row.thread, told);
+            let held = asked.held(&node);
             look(what);
+            assert!(held.waits(), "{what}: it waits for the store all along");
             drop(held);
             // Told after it, so read after it.
             note(&node, &row.thread, Note::Cua { key: what.into(), open: false, entry: Box::new(EntryBody::Text { text: what.into() }) });
@@ -8778,5 +8751,168 @@ mod kept_off_the_workers {
         drop(let_go);
         until("its token is gone", || node.store().thread(&row.thread).unwrap().unwrap().token.is_none());
         assert!(stalled.is_empty(), "these hold up the runtime: {stalled:?}");
+    }
+
+    /// What a message told to a thread asks of the store on its way, on the
+    /// task that brings it: whether the thread is here, its frame's note and
+    /// answer, and its own row. Each is found to be asked, so none goes
+    /// unlooked at.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_message_asks_of_a_held_store_on_its_way_stalls_nothing_else() {
+        let place = Place::new("way-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "way", None);
+        chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.threads.note_created(&row.chat);
+        let only_its_turn = |id: &str| MessageRow { ephemeral: Some(true), ..message(id, true) };
+        for frame in ["f1", "f2"] {
+            node.store().take(frame, "{}", now_ms()).unwrap();
+        }
+        let ticks = ticking();
+        let mut all = Vec::new();
+
+        let (_, taken) = steps(&node, &ticks, {
+            let (node, row) = (node.clone(), row.clone());
+            async move { note(&node, &row.thread, Note::Look) }
+        })
+        .await;
+        assert!(taken.iter().any(|(from, _)| from.starts_with("store::Store::thread_exists <")), "{taken:?}");
+        all.extend(taken);
+        until("the thread is followed", || node.store().live_thread_ids().unwrap().contains(&row.thread));
+
+        let (_, taken) = steps(&node, &ticks, {
+            let (node, row, message) = (node.clone(), row.clone(), only_its_turn("m1"));
+            node.threads.defer(&row.thread, "m1", "f1");
+            async move { answer_held(&node, &row, &message, Err(anyhow::anyhow!("its turn is over"))) }
+        })
+        .await;
+        assert!(taken.iter().any(|(from, _)| from.starts_with("store::Store::finish_with <")), "{taken:?}");
+        all.extend(taken);
+        assert_eq!(node.store().done("f1").unwrap(), Some((false, Some("its turn is over".into()))));
+
+        // No turn runs: it is dropped.
+        let (steered, taken) = steps(&node, &ticks, {
+            let (node, row, message) = (node.clone(), row.clone(), only_its_turn("m2"));
+            async move { steer(&node, &row, message, Some("f2"), false).await }
+        })
+        .await;
+        assert!(steered.is_ok(), "{steered:?}");
+        assert!(taken.iter().any(|(from, _)| from.starts_with("store::Store::done <")), "{taken:?}");
+        all.extend(taken);
+
+        let (_, taken) = steps(&node, &ticks, {
+            let (node, thread, message) = (node.clone(), row.thread.clone(), only_its_turn("m3"));
+            async move { hold_for_next_turn_by_id(&node, &thread, message).await }
+        })
+        .await;
+        assert!(taken.iter().any(|(from, _)| from.starts_with("store::Store::message_arrived <")), "{taken:?}");
+        all.extend(taken);
+
+        let stalled = stalled(&all);
+        assert!(stalled.is_empty(), "these hold up the runtime: {stalled:#?}");
+        node.engine.shutdown().await;
+    }
+
+    /// One thread's wait for the store, as it is first told something or its
+    /// token is taken out, is no other thread's: what another is told, and a
+    /// message it is given, go on meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_threads_wait_for_a_held_store_holds_up_no_other_thread() {
+        let place = Place::new("waits-apart");
+        let node = place.node().await;
+        let [waits, other] = ["waits", "other"].map(|name| place.thread(node.store(), name, None));
+        chat_in_engine(&node, &other.chat, std::path::Path::new(&other.folder)).await;
+        node.threads.note_created(&other.chat);
+        ensure(&node, &other.thread);
+        until("the other is followed", || node.store().live_thread_ids().unwrap().contains(&other.thread));
+        let ticks = ticking();
+        goes_on(&ticks);
+
+        let told = beside(
+            &node,
+            &ticks,
+            {
+                let (node, thread) = (node.clone(), waits.thread.clone());
+                move || drop(claim_follower(&node.threads, &thread, || node.store().thread_exists(&thread)).expect("it is here"))
+            },
+            {
+                let (node, thread) = (node.clone(), other.thread.clone());
+                move || note(&node, &thread, Note::Look)
+            },
+        )
+        .await;
+        let given = beside(
+            &node,
+            &ticks,
+            {
+                let (node, thread) = (node.clone(), waits.thread.clone());
+                move || assert!(node.threads.clear_token_unless_giving(&thread, || node.store().clear_token(&thread)).unwrap())
+            },
+            {
+                let (node, thread) = (node.clone(), other.thread.clone());
+                move || drop(node.threads.giving(&thread))
+            },
+        )
+        .await;
+        assert_eq!([("told", told), ("given", given)], [("told", Beside::FREE), ("given", Beside::FREE)]);
+        node.engine.shutdown().await;
+    }
+
+    /// A message given to the thread whose token is being taken out waits for
+    /// that, off the runtime, and then sees the token gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_give_waits_for_its_own_threads_token_to_go_off_the_runtime() {
+        let place = Place::new("give-waits");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "token", None);
+        let ticks = ticking();
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let given = beside(
+            &node,
+            &ticks,
+            {
+                let (node, thread) = (node.clone(), row.thread.clone());
+                move || assert!(node.threads.clear_token_unless_giving(&thread, || node.store().clear_token(&thread)).unwrap())
+            },
+            {
+                let (node, thread) = (node.clone(), row.thread.clone());
+                move || {
+                    let _giving = node.threads.giving(&thread);
+                    seen_tx.send(aside(|| node.store().thread(&thread)).unwrap().unwrap().token).unwrap();
+                }
+            },
+        )
+        .await;
+        assert_eq!(seen.recv().unwrap(), None, "the token is gone by the time the give goes on");
+        assert_eq!(given, Beside { over: false, stalled: false });
+        node.engine.shutdown().await;
+    }
+
+    /// A thread is claimed once the sweep's gate is let go, and waits for it
+    /// off the runtime, where a folder is opened again behind the gate with
+    /// the store held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_claim_waits_for_the_sweeps_gate_off_the_runtime() {
+        let place = Place::new("claim-gate");
+        let node = place.node().await;
+        let [opened, told] = ["opened", "told"].map(|name| place.thread(node.store(), name, None));
+        let ticks = ticking();
+        let claimed = beside(
+            &node,
+            &ticks,
+            {
+                let (node, data) = (node.clone(), place.data());
+                move || {
+                    tokio::runtime::Handle::current().block_on(crate::drive::reopen_in(node.store(), &data, &opened)).unwrap();
+                }
+            },
+            {
+                let (node, thread) = (node.clone(), told.thread.clone());
+                move || drop(claim_follower(&node.threads, &thread, || Ok(true)).expect("it has no task"))
+            },
+        )
+        .await;
+        assert_eq!(claimed, Beside { over: false, stalled: false });
+        node.engine.shutdown().await;
     }
 }

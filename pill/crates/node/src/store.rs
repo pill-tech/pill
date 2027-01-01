@@ -62,6 +62,9 @@ pub struct Store {
     /// folds the write-ahead log back into the file and removes it.
     scan_db: Option<Mutex<Connection>>,
     db: Mutex<Connection>,
+    /// Who waits for `db` now.
+    #[cfg(test)]
+    pub(crate) waiting: crate::held_store::Waiting,
     /// Every list of tools this run kept, or named a thread's by: the
     /// tidying never lets one go, as the order that names it may not have
     /// come yet (a list arrives before the order that names it).
@@ -1224,6 +1227,8 @@ impl Store {
         Ok(Self {
             scan_db,
             db: Mutex::new(db),
+            #[cfg(test)]
+            waiting: Default::default(),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
             parents: std::sync::RwLock::new(HashMap::new()),
@@ -1255,6 +1260,8 @@ impl Store {
         Ok(Self {
             scan_db: None,
             db: Mutex::new(db),
+            #[cfg(test)]
+            waiting: Default::default(),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
             parents: std::sync::RwLock::new(HashMap::new()),
@@ -1973,6 +1980,8 @@ impl Store {
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        #[cfg(test)]
+        let _waits = self.waiting.asked(&self.db);
         self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 

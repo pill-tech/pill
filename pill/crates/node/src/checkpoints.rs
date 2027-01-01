@@ -56,6 +56,7 @@ use crate::git::{find, in_checkout, last_words, split_patch, C_LOCALE};
 use crate::node::Node;
 use crate::sessions::expand;
 use crate::store::{DeferredSweep, Store, ThreadLine, ThreadRow};
+use crate::vm::driver::aside;
 
 /// How long a checkpoint may take, all its git commands together (and a
 /// turn's `pre`, waiting for the last turn's `post` included).
@@ -1712,8 +1713,11 @@ fn folder_of(row: &ThreadRow) -> Option<PathBuf> {
 /// git starts (a filter, as files are added), and this git would run them
 /// outside the VM. Such a thread is as one in no checkout: its conversation
 /// alone is rewound.
+///
+/// What is above it is asked of the store, off the runtime ([`aside`]): a
+/// thread's follower asks as a turn begins.
 fn checkpoint_folder(shared: &crate::node::Shared, row: &ThreadRow) -> Option<PathBuf> {
-    folder_of(row).filter(|_| !shared.isolated_or_under_isolated(&row.thread).unwrap_or(true))
+    folder_of(row).filter(|_| !aside(|| shared.isolated_or_under_isolated(&row.thread)).unwrap_or(true))
 }
 
 /// How long [`left_to_vm`] waits: as a rewind does, for a turn's end is an
@@ -3673,6 +3677,42 @@ mod tests {
             assert!(!active(row), "{}", row.title);
         }
         deactivate(beside.thread.as_str());
+        node.engine.shutdown().await;
+    }
+
+    /// A turn that began is looked up in the store twice, by the thread's
+    /// follower and once more under the thread's lock. With the store held by
+    /// another at either, the rest of the runtime goes on, here on its one
+    /// worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_turn_that_began_looks_at_a_held_store_off_the_runtime() {
+        use crate::held_store::{next_at, stalled, stalls, steps, ticking};
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("began-held").await;
+        let row = place.thread(node.store(), "began", None);
+        let ticks = ticking();
+        let lock = lock_of(row.thread.as_str());
+        let held = lock.clone().lock_owned().await;
+
+        let (on, of) = (node.clone(), row.clone());
+        let ((), looks) = steps(&node, &ticks, async move { turn_began(&on, &of) }).await;
+        assert_eq!(looks.len(), 1, "{looks:?}");
+        assert!(looks[0].0.starts_with("store::Store::thread_parent_lookup < node::Shared::isolated_ancestor"), "{looks:?}");
+        assert!(stalled(&looks).is_empty(), "{looks:?}");
+
+        let next = next_at(&node, "store::Store::thread_parent_lookup < node::Shared::isolated_ancestor");
+        drop(held);
+        let look = next.held(&node);
+        let stood_still = stalls(&ticks);
+        assert!(look.waits(), "its look under the lock waits for the store still");
+        drop(look);
+        assert!(!stood_still, "its look under the lock");
+
+        held_by(&lock, 2).await;
+        assert!(guard(&ACTIVE).at.contains_key(row.thread.as_str()), "marked once the store is let go");
+        deactivate(row.thread.as_str());
         node.engine.shutdown().await;
     }
 

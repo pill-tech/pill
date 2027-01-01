@@ -90,7 +90,10 @@ pub mod harness_install;
 pub mod harness_models;
 pub mod harness_tools;
 pub mod harness_updates;
+#[cfg(test)]
+mod held_store;
 pub mod helpers;
+pub(crate) mod holds;
 pub mod integration_egress;
 pub mod integrations;
 pub mod jobs;
