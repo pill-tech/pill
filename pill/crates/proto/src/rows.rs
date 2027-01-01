@@ -3356,6 +3356,13 @@ pub struct Fenced {
     pub thread: ThreadId,
     pub epoch: u64,
     pub why: String,
+    /// Where that thread ran, or may have been tried, as its claim was taken
+    /// back: what who is told `why` is weighed by, wherever it is set to run
+    /// since. Kept where `why` may say more than the hub's own fixed words;
+    /// empty otherwise, and on one from before it was kept: weighed then by
+    /// where that thread runs now. Told to the member alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<crate::targets::ExecTarget>,
 }
 
 /// Who or what reported an item.
@@ -8472,6 +8479,14 @@ pub struct Run {
     #[serde(default, deserialize_with = "crate::command::null_as_default", skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
     pub infra: bool,
+    /// Where the turn of a run that failed ran, or may have been tried, as it
+    /// failed: what who is told its `error` is weighed by, wherever its
+    /// routine or its thread is set to run since, and wherever a later run
+    /// did. Empty on a run that has not failed, or went well after all, on one
+    /// that sends no turn, and on one from before it was kept: weighed then by
+    /// where its routine runs now. Told to the member alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<crate::targets::ExecTarget>,
     pub rev: Revision,
     pub created_rev: Revision,
 }

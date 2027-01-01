@@ -126,8 +126,9 @@ impl Reader {
 
     /// Whether it is told of where the stage of `run` that failed runs, as
     /// the hub's reads weigh it (`Seer::scrub_failure`): a gate, a script or
-    /// a watcher where it is pinned, a turn where its thread runs, one
-    /// refused at dispatch any of them. Only the hub's own words name a
+    /// a watcher where it is pinned, a turn where it was tried as it failed
+    /// (`Run::tried`; one from before that was kept, where its thread runs
+    /// now), one refused at dispatch any of them. Only the hub's own words name a
     /// machine, but no row says which words are whose.
     fn told_run(&self, ctx: &Ctx, run: &Run) -> R<bool> {
         // One never begun is said why by the record, of no machine.
@@ -152,6 +153,7 @@ impl Reader {
         }
         match &routine.does {
             RoutineDoes::Script { runs_on, .. } if of(RoutineErrorStage::Script) => self.told_runs_on(ctx, runs_on),
+            RoutineDoes::Turn { .. } if of(RoutineErrorStage::Turn) && !run.tried.is_empty() => self.told_each(ctx, &run.tried),
             RoutineDoes::Turn { .. } if of(RoutineErrorStage::Turn) => self.told_each(ctx, &targets::routine_runs_at(ctx, &routine)?),
             _ => Ok(true),
         }

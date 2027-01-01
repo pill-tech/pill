@@ -4073,6 +4073,7 @@ pub(crate) fn run_started(ctx: &mut Ctx, a: &RunStart) -> R<Output> {
         trigger: None,
         gate_output: None,
         infra: false,
+        tried: Vec::new(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -4275,6 +4276,11 @@ fn end_run(ctx: &mut Ctx, a: &RunEnd, outcome: Option<RoutineRunOutcome>, counts
     // run the record cuts itself does ([`cut_stalled_runs`]).
     let infra = result == RunResult::Failed && !counts_as_failure && !cut;
     run.infra = infra;
+    // Where its turn would have run, kept with why it failed: what a later run
+    // is set to says nothing of this one.
+    if result == RunResult::Failed && matches!(row.does, RoutineDoes::Turn { .. }) {
+        run.tried = super::targets::routine_runs_at(ctx, &row)?;
+    }
     ctx.put(&mut run)?;
     row.running = None;
     // Its machine's failures in a row, kept apart from its own.
@@ -4422,7 +4428,8 @@ fn sends_turns(row: &Routine) -> bool {
 /// Why it failed (`reason`) is kept on the run for every thread that sees the
 /// routine: where the hub could not place `thread`, on a machine or a sandbox
 /// provider the routine's work is no longer told of, by no name
-/// (`targets::turn_untold`).
+/// (`targets::turn_untold`). Beside it, where that turn ran or was tried
+/// (`Run::tried`), by which each who reads the run later is told it.
 pub(crate) fn on_turn_ended(ctx: &mut Ctx, thread: &ThreadId, routine: &RoutineId, run: Option<&RunId>, how: HowEnded, reason: Option<&str>) -> R<()> {
     if how == HowEnded::Interrupted {
         return Ok(());
@@ -4446,6 +4453,7 @@ pub(crate) fn on_turn_ended(ctx: &mut Ctx, thread: &ThreadId, routine: &RoutineI
             recovered = true;
             run.result = Some(RunResult::Ok);
             run.error = None;
+            run.tried.clear();
             run.outcome = Some(RoutineRunOutcome::Triggered);
             ctx.put(run)?;
             ctx.emit(
@@ -4464,8 +4472,9 @@ pub(crate) fn on_turn_ended(ctx: &mut Ctx, thread: &ThreadId, routine: &RoutineI
         wake_folded(ctx, &mut row)?;
         return Ok(());
     }
-    let untold = match (reason, ctx.get::<Thread>(thread.as_str())?) {
-        (Some(_), Some(thread)) => super::targets::turn_untold(ctx, &thread)?,
+    let thread = ctx.get::<Thread>(thread.as_str())?;
+    let untold = match (reason, &thread) {
+        (Some(_), Some(thread)) => super::targets::turn_untold(ctx, thread)?,
         _ => None,
     };
     // Cut as every run's error is: a provider's error may run to pages.
@@ -4478,6 +4487,10 @@ pub(crate) fn on_turn_ended(ctx: &mut Ctx, thread: &ThreadId, routine: &RoutineI
             let already = run.result == Some(RunResult::Failed);
             run.result = Some(RunResult::Failed);
             run.error = Some(error.clone());
+            run.tried = match &thread {
+                Some(thread) => super::targets::runs_at(ctx, thread)?,
+                None => super::targets::routine_runs_at(ctx, &row)?,
+            };
             run.outcome = Some(RoutineRunOutcome::Error { stage: RoutineErrorStage::Turn, message: error.clone() });
             ctx.put(run)?;
             !already
@@ -4601,6 +4614,7 @@ fn log_run(ctx: &mut Ctx, row: &Routine, why: &str) -> R<()> {
         trigger: None,
         gate_output: None,
         infra: false,
+        tried: Vec::new(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -4852,6 +4866,7 @@ pub(crate) fn run_missed(ctx: &mut Ctx, a: &RunMissed) -> R<Output> {
         trigger: None,
         gate_output: None,
         infra: false,
+        tried: Vec::new(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };

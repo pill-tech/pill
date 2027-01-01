@@ -95,6 +95,15 @@ impl ExecTarget {
         matches!(self, ExecTarget::Vm { .. })
     }
 
+    /// An Isolated VM on a machine that is not known
+    /// ([`crate::rows::PlacedVmHost::Unknown`]), among where a turn may have
+    /// been tried: a VM of a machine that is none of the record's (an id no
+    /// machine is ever given), which is told to no work, as one that is gone
+    /// is. Only ever weighed: nothing is set to run there.
+    pub fn vm_not_known() -> ExecTarget {
+        ExecTarget::Vm { node: NodeId::from_ulid(ulid::Ulid::nil()) }
+    }
+
     /// Whether it is a node's Isolated VM (`vm:<node>`): the one target a
     /// thread inside one is held to ([`is_vm_target`]).
     pub fn is_vm(&self) -> bool {

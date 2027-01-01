@@ -593,6 +593,10 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
 /// - where a file sent with a thread's queued message is kept (`runs_at`,
 ///   written as a thread's own is; the file's name, kind and size stay),
 ///   and where its last turn was tried (how it ended, why and when stay);
+/// - where the thread whose claim on an item was taken back had its turn
+///   tried (`fenced`: which thread and why stay). A routine's run keeps
+///   the same (`runs`), a collection no View reads at all
+///   ([`BLOCKED_RECORD_COLLECTIONS`]);
 /// - in an ask's parts, the machine computer use is asked for on, and the
 ///   command a setting's yes sends (any command, so any machine in it).
 ///
@@ -604,6 +608,7 @@ pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Asks, &["parts[].spec.node", "parts[].spec.of.command"]),
     (RowCollection::Routines, &["settings.target", "watch.status.node", "pending.payloads"]),
     (RowCollection::Threads, &["queued[].attachments[].runs_at", "last_turn.tried"]),
+    (RowCollection::Items, &["fenced.tried"]),
 ];
 
 /// The fields a View's `record.rows` does carry, with any machine they name
@@ -1293,6 +1298,7 @@ fn without_unsaid_fields(collection: RowCollection, mut answer: Value) -> Value 
                 RowCollection::Asks => scrub_ask_row(row),
                 RowCollection::Rules => scrub_rule_row(row),
                 RowCollection::Threads => scrub_thread_row(row),
+                RowCollection::Items => scrub_item_row(row),
                 _ => {}
             }
         }
@@ -1354,6 +1360,15 @@ fn scrub_thread_row(row: &mut Map<String, Value>) {
         for file in message.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
             file.remove("runs_at");
         }
+    }
+}
+
+/// An item's row without where the thread its claim was taken back from had
+/// its turn tried ([`VIEW_UNSAID_NESTED_FIELDS`]). A brief row holds no
+/// `fenced`.
+fn scrub_item_row(row: &mut Map<String, Value>) {
+    if let Some(fenced) = object_in(row, "fenced") {
+        fenced.remove("tried");
     }
 }
 
@@ -1954,8 +1969,8 @@ mod tests {
         })
     }
 
-    /// Deeper in a View's `projects`, `routines`, `asks`, `rules` and
-    /// `threads` rows
+    /// Deeper in a View's `projects`, `routines`, `asks`, `rules`, `threads`
+    /// and `items` rows
     /// ([`VIEW_UNSAID_NESTED_FIELDS`], [`VIEW_MACHINELESS_FIELDS`]): every
     /// machine they name goes, and all beside it stays.
     #[test]
@@ -2085,6 +2100,18 @@ mod tests {
             assert_eq!(one(RowCollection::Threads, &kept), kept);
         }
 
+        // An item whose claim was taken back: where the turn it was taken
+        // from was tried goes, and whose it was and why stay. One never
+        // taken back, or read by other `fields`, is left as it is.
+        let fenced = json!({ "thread": "thr_1", "epoch": 3, "why": "its disk is full" });
+        let mut tried = fenced.clone();
+        tried["tried"] = json!([pinned, format!("vm:{NODE}"), "sandbox:auto"]);
+        let item = json!({ "id": "itm_1", "title": "Print the proofs", "fenced": tried });
+        assert_eq!(one(RowCollection::Items, &item), json!({ "id": "itm_1", "title": "Print the proofs", "fenced": fenced }));
+        for kept in [json!({ "id": "itm_2", "fenced": null }), json!({ "id": "itm_2", "fenced": fenced }), json!({ "id": "itm_2", "title": "Brief" })] {
+            assert_eq!(one(RowCollection::Items, &kept), kept);
+        }
+
         // The lists the guide says and what is taken off are one: each path
         // names a machine in the rows above, and none once scrubbed.
         for (collection, fields) in VIEW_UNSAID_NESTED_FIELDS.iter().chain(VIEW_MACHINELESS_FIELDS) {
@@ -2095,6 +2122,7 @@ mod tests {
                 RowCollection::Asks => &ask,
                 RowCollection::Rules => &rule,
                 RowCollection::Threads => &thread,
+                RowCollection::Items => &item,
                 other => panic!("{other:?}: hold its nested fields to a row here"),
             };
             let told = one(*collection, row);
@@ -2105,7 +2133,7 @@ mod tests {
             }
         }
         // Those said to be gone are; an ask's of the others all stay.
-        for (collection, row) in [(RowCollection::Projects, &project), (RowCollection::Routines, &routine), (RowCollection::Asks, &ask), (RowCollection::Threads, &thread)] {
+        for (collection, row) in [(RowCollection::Projects, &project), (RowCollection::Routines, &routine), (RowCollection::Asks, &ask), (RowCollection::Threads, &thread), (RowCollection::Items, &item)] {
             let told = one(collection, row);
             for field in unsaid_of(VIEW_UNSAID_NESTED_FIELDS, collection) {
                 assert!(at_path(&told, field).is_empty(), "{collection:?} `{field}` is gone: {told}");
@@ -2533,7 +2561,7 @@ pub struct NeverClosed {
             (
                 RowCollection::Items,
                 &[
-                    "id", "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "claim", "fenced", "repo", "sources", "proof", "overlaps", "drop_note", "stuck",
+                    "id", "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "claim", "repo", "sources", "proof", "overlaps", "drop_note", "stuck",
                     "behind", "place", "paths", "lanes", "touches", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "placing", "past_claims", "past_count", "retention_sources", "cut_hold", "rev", "created_rev",
                 ],
             ),
@@ -2591,6 +2619,7 @@ pub struct NeverClosed {
             (RowCollection::Asks, &["gate", "gates", "parts"]),
             (RowCollection::Rules, &["kind"]),
             (RowCollection::Threads, &["queued", "last_turn"]),
+            (RowCollection::Items, &["fenced"]),
         ];
         let named = |list: &[(RowCollection, &[&str])]| -> BTreeSet<String> { list.iter().map(|(c, _)| collection_name(*c)).collect() };
         // Every collection a View reads is classified here, and only those.

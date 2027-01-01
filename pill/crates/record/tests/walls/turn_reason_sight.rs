@@ -1016,3 +1016,290 @@ fn a_turn_keeps_where_it_may_be_tried_however_it_starts() {
         assert!(over.get("turn_tried").is_none() && over["last_turn"]["how"] == "completed" && over["last_turn"].get("tried").is_none(), "{start}: {over}");
     }
 }
+
+// ------------------------- kept with a routine's run, and with a taken claim
+
+/// The routine's runs, the oldest first.
+fn runs(w: &World, routine: &RoutineId) -> Vec<Run> {
+    let mut runs: Vec<Run> = w.store.all::<Run>().unwrap().into_iter().filter(|run| &run.routine == routine).collect();
+    runs.sort_by_key(|run| run.created_rev);
+    runs
+}
+
+/// The hub says where it placed the thread's turn, which runs: in a sandbox of
+/// `provider`, handing it the message that waits for it, if one does.
+fn placed_in(w: &mut World, thread: &ThreadId, provider: &SandboxProviderId) {
+    let runs = row(w, thread);
+    let message = runs.may_take().map(str::to_owned);
+    let turn = runs.turn.expect("its turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: Some(provider.clone()), sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+}
+
+/// The thread's running turn, over: its message handed to its node first, as
+/// the hub does, so that it waits for no later turn. What the end made.
+fn over(w: &mut World, thread: &ThreadId, how: HowEnded, why: Option<&str>) -> Vec<Event> {
+    let runs = row(w, thread);
+    if let Some(took) = runs.may_take().map(str::to_owned) {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: took })).unwrap();
+    }
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: runs.turn, how, reason: why.map(str::to_owned) })).unwrap().events
+}
+
+fn completes(w: &mut World, thread: &ThreadId) {
+    over(w, thread, HowEnded::Completed, None);
+}
+
+fn fails_for_good(w: &mut World, thread: &ThreadId) -> Vec<Event> {
+    turn_wanted(w, thread);
+    over(w, thread, HowEnded::Failed, Some(FULL))
+}
+
+/// The thread's row as `set` makes its body, written past the record.
+fn written(path: &std::path::Path, thread: &ThreadId, set: &str, value: &str) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(raw.execute(&format!("UPDATE r_thread SET body = json_set(body, '{set}', json(?1)) WHERE id = ?2"), [value, thread.as_str()]).unwrap(), 1);
+}
+
+/// A routine's run that failed at a provider keeps where it was tried: its
+/// project moved off it, and its thread's own last turn one that went well
+/// elsewhere, it is told by the provider it failed at, to a Hive told of that
+/// one alone. A later run that goes well changes nothing of it, and keeps
+/// nowhere itself.
+#[test]
+fn a_failed_run_is_told_by_where_it_was_tried_though_a_later_turn_ran_elsewhere() {
+    for told in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("run-history-{told}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        fails_for_good(&mut w, &thread);
+        assert_eq!(kept(&w, &id), format!("its turn failed: {FULL}"), "the premise: kept as said, its words naming nothing");
+        assert_eq!(runs(&w, &id)[0].tried, [sandbox(&ids[0])]);
+
+        project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+        provider_kept(&mut w, &ids[0], for_project(if told { &office } else { &launch }));
+        // Another's turn in its thread, run where it is set to run now.
+        ran_in(&mut w, &thread, &ids[1]);
+        assert_eq!(tried(&w, &thread), [], "the premise: its thread says nothing of the first any more");
+        let digest = digest(&mut w, &office);
+        assert!(digest.contains(if told { FULL } else { UNTOLD_RUN }), "told {told}: {digest}");
+        assert_eq!(digest.contains(FULL), told, "{digest}");
+
+        assert_eq!(run_now(&mut w, &id).last_thread.as_ref(), Some(&thread), "the premise: in the same thread");
+        turn_wanted(&mut w, &thread);
+        placed_in(&mut w, &thread, &ids[1]);
+        completes(&mut w, &thread);
+        let [first, second] = runs(&w, &id).try_into().expect("two runs");
+        assert_eq!((first.result, first.error, first.tried), (Some(RunResult::Failed), Some(format!("its turn failed: {FULL}")), vec![sandbox(&ids[0])]));
+        assert!(second.result != Some(RunResult::Failed) && second.error.is_none() && second.tried.is_empty(), "{second:?}");
+        assert!(serde_json::to_value(&second).unwrap().get("tried").is_none(), "a run that kept none reads as one from before");
+    }
+}
+
+/// A run whose turn failed and then went well after all, its message put
+/// back, keeps neither why nor where.
+#[test]
+fn a_run_that_recovers_keeps_nothing_of_where_it_failed() {
+    let Two { mut w, office, .. } = two("run-recovers");
+    let ids = in_any_sandbox(&mut w, &office);
+    let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+    let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+    fails_for_good(&mut w, &thread);
+    let [failed] = runs(&w, &id).try_into().expect("one run");
+    assert_eq!((failed.result, failed.tried), (Some(RunResult::Failed), vec![sandbox(&ids[0]), sandbox(&ids[1])]));
+    let put_back = SteerFolded { front: true, failed: true, ..SteerFolded::plain(thread.clone(), "Look over the night.".into(), Actor::Routine { routine: id.clone() }, Vec::new(), None) };
+    w.hub(Command::HubSteerFolded(put_back)).unwrap();
+    turn_wanted(&mut w, &thread);
+    completes(&mut w, &thread);
+    let [well] = runs(&w, &id).try_into().expect("one run still");
+    assert_eq!((well.id, well.result, well.error, well.tried), (failed.id, Some(RunResult::Ok), None, vec![]));
+}
+
+/// A claim taken back is kept with where its thread was tried, whatever that
+/// thread does next: handed on by the member, or taken back by the hub after its
+/// turn failed. One taken over as its lease lapsed, said in the hub's own
+/// fixed words, keeps nowhere.
+#[test]
+fn a_taken_claim_keeps_where_its_thread_was_tried() {
+    for handed_on in [false, true] {
+        let Two { mut w, office, .. } = two(&format!("fenced-{handed_on}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        let (worker, item) = worker(&mut w, &office);
+        if handed_on {
+            let hive = w.project_role(&office, ProjectRole::Hive);
+            w.ok(w.member(), command("item.hold", json!({ "item": item, "holder": { "kind": "agent", "role": hive }, "note": "its disk is full" })));
+        } else {
+            fails(&mut w, &worker, FULL);
+            w.pass(31 * MINUTE);
+            w.tick();
+        }
+        let fenced = w.item(&item).fenced.expect("fenced");
+        assert_eq!((&fenced.thread, fenced.tried.as_slice()), (&worker, [sandbox(&ids[0])].as_slice()), "handed on {handed_on}: {fenced:?}");
+
+        project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+        ran_in(&mut w, &worker, &ids[1]);
+        assert_eq!(tried(&w, &worker), [], "the premise");
+        assert_eq!(w.item(&item).fenced.expect("fenced still").tried, [sandbox(&ids[0])], "handed on {handed_on}");
+    }
+}
+
+// --------------------------------------- where the hub says it placed a turn
+
+/// The first turn of a thread moved off the provider it lived in. Until the
+/// hub says where it placed that turn it may have been tried at either, so
+/// who is not told of the first is not told why it failed. Once placed, it is
+/// tried where it runs and nowhere else: its project's Hive, and its
+/// routine's run, say why. Moved again as it runs, by both of those.
+#[test]
+fn the_first_turn_after_a_move_is_told_by_where_it_was_placed() {
+    const CASES: [(&str, &[usize], bool); 3] = [("before it is placed", &[1, 0], false), ("once placed", &[1], true), ("moved after it is placed", &[1, 2], false)];
+    for (case, at, told) in CASES {
+        let Two { mut w, launch, office, .. } = two(&format!("first-after-{}", case.replace(' ', "-")));
+        let mut ids = in_any_sandbox(&mut w, &office);
+        w.ok(w.member(), command("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/third", "name": "SECRET Third", "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } })));
+        ids.push(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[2].id.clone());
+        project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        let (worker, _) = worker(&mut w, &office);
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        let turning = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        for thread in [&worker, &turning] {
+            turn_wanted(&mut w, thread);
+            placed_in(&mut w, thread, &ids[0]);
+            completes(&mut w, thread);
+        }
+        project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+        let moves = case == "moved after it is placed";
+        provider_kept(&mut w, &ids[0], for_project(&launch));
+        assert_eq!(run_now(&mut w, &id).last_thread.as_ref(), Some(&turning), "the premise: in the same thread");
+        let expected: Vec<ExecTarget> = at.iter().map(|n| sandbox(&ids[*n])).collect();
+        for thread in [&worker, &turning] {
+            turn_wanted(&mut w, thread);
+            assert_eq!(row(&w, thread).turn_tried, [sandbox(&ids[1]), sandbox(&ids[0])], "{case}: it lived in the first as this one was wanted");
+            if case != "before it is placed" {
+                placed_in(&mut w, thread, &ids[1]);
+                assert_eq!(row(&w, thread).turn_tried, [sandbox(&ids[1])], "{case}: placed");
+            }
+        }
+        if moves {
+            project_runs_at(&mut w, &office, &sandbox(&ids[2]));
+        }
+        // Moved, its work is told of where it is set to run now and not of the
+        // one it runs in; else one it never went near is kept from it.
+        provider_kept(&mut w, &ids[if moves { 1 } else { 2 }], for_project(&launch));
+        let mut events = Vec::new();
+        for thread in [&worker, &turning] {
+            events.push(over(&mut w, thread, HowEnded::Failed, Some(FULL)));
+            let mut is = tried(&w, thread);
+            assert!(expected.iter().all(|target| is.contains(target)), "{case}: {is:?}");
+            is.retain(|target| !expected.contains(target));
+            assert_eq!(is, [], "{case}: nowhere else");
+        }
+        let hive = hive_told(&events[0], "A worker failed holding its claim");
+        assert!(hive.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "{case}: {hive}");
+        let error = runs(&w, &id).pop().and_then(|run| run.error).expect("its second run failed");
+        assert_eq!(error == format!("its turn failed: {FULL}"), told, "{case}: {error}");
+        assert_eq!(error.contains(FULL), told, "{case}: {error}");
+    }
+}
+
+/// A turn in the Isolated VM of another machine than its row names is tried in
+/// that VM too: a parent not told of that machine is not told why it failed,
+/// though the words name nothing. Where it is not known which machine's it is,
+/// no parent is.
+#[test]
+fn a_turn_in_another_machines_vm_is_told_by_that_machine_too() {
+    for known in [true, false] {
+        let Two { mut w, launch, office, mac, path } = two(&format!("vm-host-{known}"));
+        vm_ready(&mut w, &mac);
+        let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        project_runs_at(&mut w, &office, &ExecTarget::Node { node: shared.clone() });
+        let host = if known { PlacedVmHost::On(mac.clone()) } else { PlacedVmHost::Unknown };
+        let pairs = helped(&mut w, [&launch, &office], &office);
+        for (_, helper) in &pairs {
+            turn_wanted(&mut w, helper);
+            written(&path, helper, "$.node", &json!(shared).to_string());
+            written(&path, helper, "$.turn_vm_host", &serde_json::to_string(&host).unwrap());
+            w.hub(Command::HubTurnEnd(TurnEnd { thread: helper.clone(), turn: row(&w, helper).turn, how: HowEnded::Failed, reason: Some(FULL.into()) })).unwrap();
+            let vm = if known { ExecTarget::Vm { node: mac.clone() } } else { ExecTarget::vm_not_known() };
+            assert_eq!(tried(&w, helper), [ExecTarget::Node { node: shared.clone() }, vm], "known {known}");
+        }
+        for (pair, told) in pairs.iter().zip([false, known]) {
+            let said = reported(&mut w, pair);
+            assert!(said.contains(&format!("({}) failed: {}", pair.1, if told { FULL } else { UNTOLD })), "known {known}, told {told}: {said}");
+            assert_eq!(said.contains(FULL), told, "{said}");
+        }
+    }
+}
+
+/// A turn its own harness begins over a sandbox's link, its thread having
+/// lived on a machine. Where the thread may run in that provider's sandbox now
+/// it has left the machine, which has room again; where it may not, its row
+/// names the machine still and says that the turn is on none. Either way the
+/// turn is tried at that provider; at the machine too only where its row still
+/// names it.
+#[test]
+fn a_turn_begun_over_a_sandboxs_link_is_tried_at_its_provider_whatever_its_row_names() {
+    for allowed in [true, false] {
+        let Two { mut w, launch, office, .. } = two(&format!("link-{allowed}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&shared)).expect("its place").id;
+        let on_box = ExecTarget::Node { node: shared.clone() };
+        project_runs_at(&mut w, &office, &on_box);
+        let pairs = helped(&mut w, [&launch, &launch, &office], &office);
+        for (_, thread) in &pairs {
+            let turn = turn_wanted(&mut w, thread);
+            w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(shared.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+            completes(&mut w, thread);
+        }
+        if allowed {
+            project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        }
+        for (_, thread) in &pairs {
+            assert_eq!(row(&w, thread).node.as_ref(), Some(&shared), "the premise: it lives there");
+            w.hub(Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None, sandbox_provider: Some(ids[0].clone()), sandbox_workspace: None, in_vm: false })).unwrap();
+            let runs = row(&w, thread);
+            assert_eq!((runs.state, &runs.turn_off_machines), (ThreadState::Running, &runs.turn), "allowed {allowed}: on no machine");
+            if allowed {
+                assert_eq!((&runs.node, &runs.place, runs.sandbox_provider.as_ref(), runs.turn_in_sandbox), (&None, &None, Some(&ids[0]), true));
+                assert_eq!(runs.turn_tried, [sandbox(&ids[0])]);
+            } else {
+                assert_eq!((runs.node.as_ref(), &runs.sandbox_provider, runs.turn_in_sandbox), (Some(&shared), &None, false));
+                assert_eq!(runs.turn_tried, [on_box.clone(), sandbox(&ids[0])]);
+            }
+        }
+        let told_as = |pair: &(ThreadId, ThreadId), w: &mut World, told: bool, case: &str| {
+            over(w, &pair.1, HowEnded::Failed, Some(FULL));
+            let said = reported(w, pair);
+            assert!(said.contains(&format!("({}) failed: {}", pair.1, if told { FULL } else { UNTOLD })), "allowed {allowed}, {case}: {said}");
+            assert_eq!(said.contains(FULL), told, "allowed {allowed}, {case}: {said}");
+        };
+        provider_kept(&mut w, &ids[0], for_project(&office));
+        told_as(&pairs[0], &mut w, false, "told of the machine, not of the provider");
+        provider_kept(&mut w, &ids[0], json!({ "projects": { "kind": "only", "projects": [launch, office] }, "threads": { "kind": "none" } }));
+        w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": for_project(&office), "force": true })));
+        told_as(&pairs[1], &mut w, allowed, "told of the provider, not of the machine");
+        told_as(&pairs[2], &mut w, true, "told of both");
+    }
+}
+
+/// A machine whose row is not there at all: what a routine's run keeps of its
+/// turn says that no machine reaches the work, never the words, which may name
+/// it. One that is there, and told to the work, keeps them.
+#[test]
+fn a_turn_on_a_machine_the_record_does_not_have_keeps_no_reason_on_its_run() {
+    let Two { mut w, office, mac, path, .. } = two("missing-node");
+    let absent = NodeId::parse("nod_01JD0000000000000000000098").unwrap();
+    assert!(w.store.find::<Node>(absent.as_str()).unwrap().is_none(), "the premise");
+    for (node, expected) in [(&mac, FULL), (&absent, "no machine this work reaches is set there")] {
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        let turn = turn_wanted(&mut w, &thread);
+        written(&path, &thread, "$.target", &json!(format!("node:{node}")).to_string());
+        w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how: HowEnded::Failed, reason: Some(FULL.into()) })).unwrap();
+        assert_eq!(kept(&w, &id), format!("its turn failed: {expected}"));
+        assert_eq!(runs(&w, &id)[0].tried, [ExecTarget::Node { node: node.clone() }], "where it was tried, for the member");
+    }
+}

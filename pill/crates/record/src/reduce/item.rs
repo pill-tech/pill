@@ -2026,7 +2026,7 @@ fn claim_core(
     // The run whose lease lapsed and was taken over is fenced off: what it
     // says of the item later is refused.
     if let (Some(from), Some(old)) = (&took_over, &item.claim) {
-        item.fenced = Some(Fenced { thread: from.clone(), epoch: old.epoch, why: "its lease lapsed and another thread took the item".into() });
+        item.fenced = Some(Fenced { thread: from.clone(), epoch: old.epoch, why: "its lease lapsed and another thread took the item".into(), tried: Vec::new() });
     }
     // Its lease lapsed before the hub's own sweep ended it: it ran out of
     // time all the same.
@@ -2510,7 +2510,8 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
                 Some(note) => format!("handed on by `item_hold`: {}", crate::check_in::cut(note, 160)),
                 None => "handed on by `item_hold`".to_owned(),
             };
-            item.fenced = Some(Fenced { thread: cleared.thread.clone(), epoch: cleared.epoch, why: why.clone() });
+            let tried = super::targets::thread_runs_at(ctx, &cleared.thread)?;
+            item.fenced = Some(Fenced { thread: cleared.thread.clone(), epoch: cleared.epoch, why: why.clone(), tried });
             Some((cleared.thread.clone(), why))
         }
         _ => None,

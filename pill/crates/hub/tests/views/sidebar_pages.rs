@@ -1804,6 +1804,37 @@ async fn a_views_items_roles_projects_routines_asks_and_rules_name_no_machine_f0
     ] {
         names_no_machine(&mut member, &mut client, &page, &node, &naming);
     }
+    // Where the thread a claim was taken back from had its turn tried: the
+    // member alone is told it, and never through a View, however it asks,
+    // which reads whose claim it was, and why, as a thread of work in its
+    // project is told: not where it was tried on what none of them is told of.
+    let fenced = json!({ "thread": hive, "epoch": 1, "why": "its disk is full" });
+    let mut untold = fenced.clone();
+    untold["why"] = json!("it was taken back over something this thread is not told of");
+    let on_machine = json!([pinned, format!("vm:{node}")]);
+    let in_any_sandbox = json!([pinned, format!("vm:{node}"), "sandbox:auto"]);
+    for (title, at, through_view) in [("Bind the proofs", on_machine, &fenced), ("Trim the posters", in_any_sandbox, &untold)] {
+        let taken = id_in(&command(&mut member, "item.file", json!({ "project": launch, "title": title, "auto_dispatch": false })), "itm_");
+        let mut tried = fenced.clone();
+        tried["tried"] = at;
+        {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_item SET body = json_set(body, '$.fenced', json(?2)) WHERE id = ?1", [&taken, &tried.to_string()]).unwrap(), 1);
+        }
+        for args in [json!({ "collection": "items", "view": "full" }), json!({ "id": taken, "view": "full" }), json!({ "collection": "items", "fields": ["id", "fenced"] }), json!({ "collection": "items", "id": taken, "fields": ["id", "fenced"] })] {
+            let (rows, _) = every_row(&mut member, None, &args);
+            assert_eq!(found(&rows, &taken)["fenced"], tried, "the member's own read ({args})");
+            let (rows, said) = every_row(&mut member, Some(&page), &args);
+            assert_eq!(&found(&rows, &taken)["fenced"], through_view, "the member's View ({args})");
+            assert!(!said.contains(&node) && !said.contains("\"tried\""), "{args}: {said}");
+            // Its own, told whole but for where.
+            for through in [None, Some(&page)] {
+                let (rows, _) = every_row(&mut client, through, &args);
+                assert_eq!(found(&rows, &taken)["fenced"], fenced, "the thread it was taken from, through {through:?} ({args})");
+            }
+        }
+    }
     // The gate is the remote command's own, and one that names no machine is
     // read as it is.
     let (rows, _) = every_row(&mut member, None, &json!({ "id": remote, "view": "full" }));

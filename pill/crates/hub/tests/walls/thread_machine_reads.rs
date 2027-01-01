@@ -683,3 +683,93 @@ async fn a_failed_turn_is_told_by_where_it_was_tried_and_where_is_told_to_no_thr
         }
     }
 }
+
+/// A routine's run, and a claim taken back, keep where the turn they speak of
+/// was tried: over the socket, each is told by that, however the routine's
+/// thread and the one the claim was taken from run since. No thread reads
+/// where that was, whether listed, by id or by `fields`, nor does the thread
+/// it was taken from; one whose own cannot be read is told to none. The
+/// member reads it all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_and_a_claim_taken_back_are_told_by_where_they_were_tried_and_where_is_told_to_no_thread() {
+    use pill_proto::{HowEnded, SandboxProviderId, Thread, TurnOver};
+
+    const FULL: &str = "its disk is full";
+    const UNTOLD_FENCED: &str = "it was taken back over something this thread is not told of";
+    let scratch = Scratch::new("thread-kept-tried-readers");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": "SECRET Office Mac", "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+    let [launch, office] = ["Launch", "Office"].map(|name| member.created("project.create", json!({ "name": name })));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } } }));
+    let [mut outside, mut inside] = [&launch, &office].map(|project| {
+        let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
+        connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
+    });
+    let write = |sql: &str, id: &str, value: &str| {
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute(sql, rusqlite::params![id, value]).unwrap(), 1);
+    };
+
+    // A thread of the office whose last turn went well, nowhere in particular.
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": office, "title": "Worker" }))).unwrap();
+    let key = worker.to_string();
+    let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
+    row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Completed, reason: None, at: t0, tried: Vec::new() });
+    write("UPDATE r_thread SET body = ?2 WHERE id = ?1", worker.as_str(), &serde_json::to_string(&row).unwrap());
+    let mut own = connect_thread(&hub, &worker, t0);
+    let item = member.done("item.file", json!({ "project": office, "title": "Add it up", "auto_dispatch": false }))["output"]["item"].as_str().unwrap().to_owned();
+    // A routine whose turns run in it, and its run, which never starts here.
+    let routine = member.created("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Digest", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look.", "thread": worker } }));
+    let run = member.created("routine.run_now", json!({ "routine": routine }));
+
+    let gone: SandboxProviderId = IdGen::new().id(2);
+    for (title, tried, [to_outside, to_inside]) in [
+        ("nowhere kept", None, [true, true]),
+        ("the machine", Some(json!([format!("node:{node}")])), [false, true]),
+        ("a provider gone", Some(json!([format!("sandbox:{gone}")])), [false, false]),
+    ] {
+        let mut fenced = json!({ "thread": worker, "epoch": 1, "why": FULL });
+        let mut failed = json!({ "result": "failed", "error": FULL, "outcome": { "kind": "error", "stage": "turn", "message": FULL }, "ended": t0 });
+        if let Some(tried) = &tried {
+            fenced["tried"] = tried.clone();
+            failed["tried"] = tried.clone();
+        }
+        write("UPDATE r_item SET body = json_set(body, '$.fenced', json(?2)) WHERE id = ?1", &item, &fenced.to_string());
+        write("UPDATE r_run SET body = json_patch(body, ?2) WHERE id = ?1", &run, &failed.to_string());
+        // Its own claim's words are told to a thread whole; a run's, by where
+        // they are from, as to any other of its project.
+        for (who, client, claim, ran) in [("outside", &mut outside, to_outside, to_outside), ("inside", &mut inside, to_inside, to_inside), ("itself", &mut own, true, to_inside), ("the member", &mut member, true, true)] {
+            let kept = tried.as_ref().filter(|_| who == "the member");
+            for args in [json!({ "collection": "items", "id": item, "view": "full" }), json!({ "collection": "items", "view": "full", "limit": 100 }), json!({ "collection": "items", "fields": ["id", "fenced"], "limit": 100 })] {
+                let answer = read_off(client, "record.rows", args.clone()).expect("record.rows");
+                let row = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(item)).unwrap_or_else(|| panic!("{title}, {who}, {args}: {answer}"));
+                assert_eq!(row["fenced"]["why"], if claim { FULL } else { UNTOLD_FENCED }, "{title}, {who}, {args}: {row}");
+                assert_eq!(row["fenced"].get("tried"), kept, "{title}, {who}, {args}: {row}");
+            }
+            for args in [json!({ "collection": "runs", "id": run, "view": "full" }), json!({ "collection": "runs", "view": "full", "limit": 100 }), json!({ "collection": "runs", "fields": ["id", "error", "outcome", "tried"], "limit": 100 })] {
+                let answer = read_off(client, "record.rows", args.clone()).expect("record.rows");
+                let row = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(run)).unwrap_or_else(|| panic!("{title}, {who}, {args}: {answer}"));
+                for said in [&row["error"], &row["outcome"]["message"]] {
+                    assert_eq!(said == FULL, ran, "{title}, {who}, {args}: {row}");
+                    assert!(said.is_string(), "{title}, {who}, {args}: {row}");
+                }
+                assert_eq!(row.get("tried").filter(|tried| !tried.is_null()), kept, "{title}, {who}, {args}: {row}");
+            }
+        }
+    }
+}

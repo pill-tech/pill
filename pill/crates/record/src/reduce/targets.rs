@@ -215,6 +215,13 @@ pub(super) fn turn_tried_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
     Ok(at)
 }
 
+/// [`runs_at`] of the thread with this id; nowhere for one that is gone. What
+/// is kept beside words of it that outlive where it runs now
+/// (`Fenced::tried`).
+pub(crate) fn thread_runs_at(ctx: &Ctx, thread: &ThreadId) -> R<Vec<ExecTarget>> {
+    Ok(ctx.get::<Thread>(thread.as_str())?.map(|thread| runs_at(ctx, &thread)).transpose()?.unwrap_or_default())
+}
+
 /// Adds each of `more` that `at` does not hold yet.
 pub(super) fn also(at: &mut Vec<ExecTarget>, more: impl IntoIterator<Item = ExecTarget>) {
     for target in more {
@@ -229,7 +236,10 @@ pub(super) fn also(at: &mut Vec<ExecTarget>, more: impl IntoIterator<Item = Exec
 /// an earlier one kept ([`runs_at`]), nor with what the one running now did,
 /// which says nothing of why the last one ended: where it is set to run,
 /// whoever set it (itself, its role, its project, the workspace; a contact's
-/// pin); the machine it lives on, a provider's sandbox by its provider, which is all of it that is not its own to be told of; and
+/// pin); the machine it lives on, a provider's sandbox by its provider, which is all of it that is not its own to be told of;
+/// the machine whose Isolated VM it is in, where that is another than the one
+/// it lives on (`Thread::turn_vm_host`), and where it is not known which, one
+/// told to no work ([`ExecTarget::vm_not_known`]); and
 /// the provider it runs in a cloud sandbox of, or lives in one of, which a
 /// list of them does not say. Set to run in any sandbox (`sandbox:auto`), by
 /// every one its work may use now ([`any_sandbox`]) beside that provider,
@@ -240,14 +250,17 @@ pub(crate) fn current_runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> 
         Some(target) => any_sandbox(ctx, target, || reach::reaching(ctx, thread))?,
         None => Vec::new(),
     };
+    let sandbox = |node: &NodeId| -> R<Option<ExecTarget>> { Ok(ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox).map(|provider| ExecTarget::Sandbox { provider })) };
     let lives_on = match &thread.node {
-        Some(node) => Some(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
-            Some(provider) => ExecTarget::Sandbox { provider },
-            None => ExecTarget::Node { node: node.clone() },
-        }),
+        Some(node) => Some(sandbox(node)?.unwrap_or_else(|| ExecTarget::Node { node: node.clone() })),
         None => None,
     };
-    also(&mut at, lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
+    let in_vm_of = match &thread.turn_vm_host {
+        Some(PlacedVmHost::On(host)) => Some(sandbox(host)?.unwrap_or_else(|| ExecTarget::Vm { node: host.clone() })),
+        Some(PlacedVmHost::Unknown) => Some(ExecTarget::vm_not_known()),
+        None => None,
+    };
+    also(&mut at, lives_on.into_iter().chain(in_vm_of).chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
     Ok(at)
 }
 

@@ -7161,6 +7161,22 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
             row.node = Some(node.clone());
         }
     }
+    // Begun over a sandbox's link, having lived on a machine or been let in at
+    // a place: it lives on none and at none now, as [`turn_started`] has it, and
+    // only where its target allows the provider the hub names. One it does not
+    // allow moves nothing: the row names what it did, and the turn is on no
+    // machine all the same (`Thread::turn_off_machines`).
+    let on_link = begun.sandbox_provider.filter(|_| begun.node.is_none());
+    if let Some(provider) = on_link.filter(|_| row.node.is_some() || row.place.is_some()) {
+        let mut there = row.clone();
+        there.node = None;
+        there.place = None;
+        if crate::hub::cloud_sandbox_providers(ctx, &there)?.contains(provider) {
+            row.node = None;
+            // The place it left has room again.
+            hub::take_place(ctx, row, None);
+        }
+    }
     row.turn_vm_host = held_on.and_then(|host| placed_vm_host_for(row.node.as_ref(), host));
     // On a machine, or at a place, it lives in no cloud sandbox of its own:
     // never both (`Thread::sandbox_provider`), as `turn_started` keeps it.
@@ -7178,6 +7194,9 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
         }
     }
     row.turn_tried = super::targets::current_runs_at(ctx, row)?;
+    // The provider whose link began it, whether or not the row may say so: its
+    // words are of that one's sandbox.
+    super::targets::also(&mut row.turn_tried, on_link.map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
     // That harness is the thread's session from here.
     row.session_isolated = row.turn_isolated;
     ctx.put(row)?;
@@ -10741,6 +10760,10 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // nothing of yet is not either, so a target changed after the runner
     // placed it changes nothing (each check a seal or a move makes of it
     // fails closed until then). Never from `hub.sandbox_status`.
+    //
+    // And whether the provider the hub names is none it may run in now: only of
+    // one running already, as one still to be sent is refused above.
+    let elsewhere = a.sandbox_provider.as_ref().filter(|provider| own_sandbox && !placed.providers.contains(provider));
     placed.write(&mut row);
     // And in its node's Isolated VM, as the hub says it sent it: fixed for
     // the turn as well, though its target names one no more.
@@ -10753,6 +10776,17 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // though its target allows none any more. A provider named says so
     // whatever machine or place the row still names.
     row.turn_off_machines = (own_sandbox && (a.sandbox_provider.is_some() || (row.node.is_none() && row.place.is_none()))).then(|| a.turn.clone());
+    // Where it is tried, said anew now that it is placed
+    // (`Thread::turn_tried`): a thread moved since its last turn still lived
+    // in the sandbox it was in as this one was wanted, and nothing of this
+    // turn ran there. Until this word it may have been tried at either. In a
+    // sandbox the row may not say, nothing is let go of: where it may have been
+    // tried stays, beside that provider.
+    let now_at = super::targets::current_runs_at(ctx, &row)?;
+    match elsewhere {
+        Some(provider) => super::targets::also(&mut row.turn_tried, now_at.into_iter().chain([ExecTarget::Sandbox { provider: provider.clone() }])),
+        None => row.turn_tried = now_at,
+    }
     // A version waiting for its first turn begins with this one: its own
     // pieces come after `after`, and the version that ran until now ends there.
     if let Some(after) = a.after {
@@ -10839,6 +10873,9 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         };
         if let Some(host) = held {
             marked_in_vm(&mut row, a.turn.clone(), host);
+            // In that VM too, then (`Thread::turn_vm_host`).
+            let now_at = super::targets::current_runs_at(ctx, &row)?;
+            super::targets::also(&mut row.turn_tried, now_at);
             ctx.put(&mut row)?;
         }
     }
@@ -11139,7 +11176,7 @@ pub(crate) fn stuck(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
         // what the turn was doing, is its thread's own: threads of other
         // projects read the item.
         if let Some(claim) = &item.claim {
-            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: QUIET.into() });
+            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: QUIET.into(), tried: Vec::new() });
         }
         hub::clear_claim(ctx, &mut item, ClaimEndReason::Stopped);
         item.stuck = Some(StuckSaid {

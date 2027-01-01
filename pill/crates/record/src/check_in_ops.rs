@@ -1010,7 +1010,8 @@ fn close_stale_one(ctx: &mut Ctx, project: &Project, mut item: Item, note: Optio
 /// `how`: how the claim reads in the item's `past_claims`.
 pub(crate) fn reclaim_claim(ctx: &mut Ctx, mut item: Item, why: &str, auto: bool, how: ClaimEndReason, extra: serde_json::Value) -> R<()> {
     let Some(claim) = item.claim.clone() else { return Ok(()) };
-    item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: why.to_owned() });
+    let tried = crate::reduce::targets::thread_runs_at(ctx, &claim.thread)?;
+    item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: why.to_owned(), tried });
     hub::clear_claim(ctx, &mut item, how);
     item.stuck = None;
     if auto && !item.auto_dispatch {

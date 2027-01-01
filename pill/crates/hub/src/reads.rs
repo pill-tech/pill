@@ -4520,7 +4520,9 @@ impl Machines {
     /// where they run now, and where its last one ran, or may have been
     /// tried, as it ended (`TurnOver::tried`), wherever it is set to run
     /// since. Now: what it runs at, whoever set it (a contact's conversation
-    /// by its pin alone), the machine it lives on, and the provider of the
+    /// by its pin alone), the machine it lives on, the one whose Isolated VM
+    /// it is in where that is another (`Thread::turn_vm_host`; not known which,
+    /// one told to no work), and the provider of the
     /// cloud sandbox it is or lives in; set to run in any sandbox, every one
     /// its work may use now beside that provider, which may be an earlier
     /// turn's. Each once.
@@ -4544,9 +4546,13 @@ impl Machines {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
         });
+        let in_vm_of = thread.turn_vm_host.as_ref().map(|host| match host {
+            pill_proto::PlacedVmHost::On(host) => sandbox(host).map_or_else(|| ExecTarget::Vm { node: host.clone() }, |provider| ExecTarget::Sandbox { provider }),
+            pill_proto::PlacedVmHost::Unknown => ExecTarget::vm_not_known(),
+        });
         let its_sandboxes = thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() });
         let tried = thread.last_turn.iter().flat_map(|last| last.tried.iter().cloned());
-        for target in lives_on.into_iter().chain(its_sandboxes).chain(tried) {
+        for target in lives_on.into_iter().chain(in_vm_of).chain(its_sandboxes).chain(tried) {
             if !at.contains(&target) {
                 at.push(target);
             }
@@ -6686,12 +6692,17 @@ impl<'a> Seer<'a> {
     /// what it waited on while held (`held`, which may name work past a
     /// wall); its summary, error and outcome's words with no user part in
     /// an address; and why it failed as [`UNTOLD_RUN`] where it ran, or was
-    /// to run, on what the caller is not told of ([`Seer::told_words`]).
+    /// to run, on what the caller is not told of ([`Seer::told_words`]). Where
+    /// its turn was tried (`Run::tried`), which names machines and providers by
+    /// their ids, is told to no thread.
     fn scrub_run(&self, row: &mut Value) {
         self.scrub_failure(row);
         let Some(fields) = row.as_object_mut() else { return };
         for key in ["trigger", "gate_output", "held"] {
             fields.remove(key);
+        }
+        if !self.member() {
+            fields.remove("tried");
         }
         if let Some(Value::Array(items)) = fields.get_mut("items") {
             items.retain(|item| item.as_str().is_some_and(|item| self.item(item)));
@@ -6710,8 +6721,9 @@ impl<'a> Seer<'a> {
 
     /// A run's error and its outcome's message, by what the caller is told of
     /// where the stage that failed runs: a gate or a script
-    /// where it is pinned, a turn where its thread runs, one refused at
-    /// dispatch any of them. Only the hub's own words name a machine, but no
+    /// where it is pinned, a turn where it was tried as it failed
+    /// ([`Seer::told_tried`] of `Run::tried`, else where its thread runs now),
+    /// one refused at dispatch any of them. Only the hub's own words name a machine, but no
     /// row says which words are whose. Its summary is what the program made of
     /// a run, a good one's too: never a failure's words.
     fn scrub_failure(&self, row: &mut Value) {
@@ -6737,7 +6749,7 @@ impl<'a> Seer<'a> {
                     _ => true,
                 };
                 let turns = matches!(routine.does, RoutineDoes::Turn { .. });
-                let turn = !turns || !of(&["turn"]) || self.about.machines.turns.get(id).is_some_and(|at| at.iter().all(|target| self.told_target(target)));
+                let turn = !turns || !of(&["turn"]) || self.told_tried(row.get("tried"), self.about.machines.turns.get(id));
                 gate && script && watch && turn
             }
             None => false,
@@ -6794,18 +6806,21 @@ impl<'a> Seer<'a> {
     /// Why another thread's claim on an item was taken back (`fenced`), as
     /// [`UNTOLD_FENCED`] where the caller does not see that thread, where the
     /// words name what it is not told of, or where that cannot be weighed
-    /// ([`About::load_fenced`]); and, where that thread runs on what the caller
-    /// is not told of, unless the words are the hub's own that say nothing of
+    /// ([`About::load_fenced`]); and, where that thread ran as its claim was
+    /// taken back ([`Seer::told_tried`] of `Fenced::tried`, else where it runs
+    /// now) on what the caller is not told of, unless the words are the hub's own that say nothing of
     /// its turn: a hub from before kept its verdict on a quiet turn here.
     /// Where its last turn failed, never why: that is told on the thread's row
-    /// ([`Seer::scrub_last_turn`]). A thread's own is told whole. Asked before
-    /// a thread the caller does not see is taken off the row
-    /// ([`scrub_item_threads`]).
+    /// ([`Seer::scrub_last_turn`]). A thread's own is told whole, but for where
+    /// it was tried, which names machines and providers by their ids: that is
+    /// told to no thread. Asked before a thread the caller does not see is taken
+    /// off the row ([`scrub_item_threads`]).
     fn scrub_fenced(&self, row: &mut Value) {
         if self.member() {
             return;
         }
         let Some(fenced) = row.get_mut("fenced").filter(|fenced| fenced.is_object()) else { return };
+        let tried = fenced.as_object_mut().and_then(|fields| fields.remove("tried"));
         if self.sight.thread.as_ref().is_some_and(|me| fenced["thread"].as_str() == Some(me.id.as_str())) {
             return;
         }
@@ -6815,9 +6830,24 @@ impl<'a> Seer<'a> {
         }
         let thread = fenced["thread"].as_str().unwrap_or_default();
         let bare = fenced["why"].as_str().is_some_and(|why| why == QUIET || why.starts_with(HUB_RECLAIMED));
-        let there = || self.about.machines.threads.get(thread).is_some_and(|at| at.iter().all(|target| self.told_target(target)));
+        let there = || self.told_tried(tried.as_ref(), self.about.machines.threads.get(thread));
         let told = self.about.machines.loaded && self.thread(thread) && (bare || there());
         self.told_words(fenced, "why", told, UNTOLD_FENCED);
+    }
+
+    /// Whether the caller is told of everywhere a turn was tried, as a row
+    /// keeps it beside words of that turn (`tried`), wherever its thread is set
+    /// to run since. On a row from before that was kept, which keeps nothing, by
+    /// where it runs now (`now`). What cannot be read is told of to nobody, nor
+    /// is one that is not there to be weighed.
+    fn told_tried(&self, tried: Option<&Value>, now: Option<&Vec<ExecTarget>>) -> bool {
+        let tried: Vec<ExecTarget> = match tried.map(|tried| serde_json::from_value(tried.clone())) {
+            Some(Ok(tried)) => tried,
+            Some(Err(_)) => return false,
+            None => Vec::new(),
+        };
+        let at = if tried.is_empty() { now } else { Some(&tried) };
+        at.is_some_and(|at| at.iter().all(|target| self.told_target(target)))
     }
 
     /// The words at `key` of a row as the caller is told them: `untold` in
@@ -16442,6 +16472,8 @@ pub(crate) mod turn_reasons {
         pub store: SqliteStore,
         member: Actor,
         sent: u32,
+        /// Added to the time of each command, which are else a millisecond apart.
+        later: i64,
         pub office: String,
         pub mac: String,
         pub outside: ThreadId,
@@ -16453,7 +16485,7 @@ pub(crate) mod turn_reasons {
             let mut store = SqliteStore::in_memory().unwrap();
             let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
             let nobody = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
-            let mut two = Two { store, member, sent: 0, office: String::new(), mac: String::new(), outside: nobody.clone(), inside: nobody };
+            let mut two = Two { store, member, sent: 0, later: 0, office: String::new(), mac: String::new(), outside: nobody.clone(), inside: nobody };
             two.mac = two.made("node.pair", json!({ "name": MAC, "public_key": crate::keys::digest("the-key-this-node-was-given") }));
             let place = two.store.all::<pill_proto::Place>().unwrap().into_iter().find(|place| place.node.as_ref().is_some_and(|node| node.as_str() == two.mac)).expect("its place").id;
             let launch = two.made("project.create", json!({ "name": "Launch" }));
@@ -16467,7 +16499,7 @@ pub(crate) mod turn_reasons {
 
         fn apply(&mut self, actor: Actor, command: Command) -> Output {
             self.sent += 1;
-            self.store.apply(&Envelope::new(format!("t{}", self.sent), actor, command), NOW + i64::from(self.sent)).unwrap_or_else(|why| panic!("refused: {why}")).output
+            self.store.apply(&Envelope::new(format!("t{}", self.sent), actor, command), NOW + self.later + i64::from(self.sent)).unwrap_or_else(|why| panic!("refused: {why}")).output
         }
 
         pub(crate) fn run(&mut self, name: &str, args: Value) -> Output {
@@ -16478,6 +16510,7 @@ pub(crate) mod turn_reasons {
         pub(crate) fn made(&mut self, name: &str, args: Value) -> String {
             match self.run(name, args) {
                 Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
                 other => panic!("{name}: {other:?}"),
             }
         }
@@ -16969,6 +17002,167 @@ pub(crate) mod turn_reasons {
         }
         assert!(granted_summary(&whole).get("turn_tried").is_none());
         assert!(crate::projection::brief_row_keys(RowCollection::Threads).is_some_and(|keys| !keys.contains(&"turn_tried")));
+    }
+
+    /// The thread's running turn, over, its message handed to its node first,
+    /// as the hub does.
+    fn over(two: &mut Two, thread: &ThreadId, how: pill_proto::HowEnded, why: Option<&str>) {
+        let row = two.row(thread);
+        if let Some(message) = row.may_take().map(str::to_owned) {
+            two.apply(Actor::Hub, Command::HubQueuedSent(pill_proto::command::QueuedOne { thread: thread.clone(), message }));
+        }
+        two.apply(Actor::Hub, Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn, how, reason: why.map(str::to_owned) }));
+    }
+
+    /// `row` as each reads it: a thread of another project, one of its own,
+    /// `worker`, and the member.
+    fn read_by(two: &Two, worker: &ThreadId, collection: RowCollection, row: &Value) -> [Value; 4] {
+        [Some(&two.outside), Some(&two.inside), Some(worker), None].map(|reader| {
+            let sight = match reader {
+                Some(reader) => sight_of(&two.store, two.row(reader)).unwrap(),
+                None => Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap()),
+            };
+            let needs = AboutNeeds { items: true, item_rows: true, threads: true, outcomes: true, routines: true, machines: true, ..AboutNeeds::default() };
+            let mut about = About::read_for(&two.store, needs).unwrap();
+            about.load_fenced(&two.store, std::iter::once(row)).unwrap();
+            Seer::new(&sight, &about).see(collection, row.clone()).unwrap_or_else(|| panic!("{reader:?} sees it: {row}"))
+        })
+    }
+
+    /// The office, moved off a provider kept for it onto one that serves
+    /// everyone.
+    fn kept_then_moved(two: &mut Two, lab: &pill_proto::SandboxProviderId, open: &pill_proto::SandboxProviderId) {
+        let office = two.office.clone();
+        two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+        two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{open}") }));
+    }
+
+    /// A routine's run that failed is told by where its turn was tried as it
+    /// did, though its project is moved since and a later run went well where
+    /// everyone is told of; and where that was is told to the member alone. A
+    /// run from before that was kept is told by where its thread runs now, and
+    /// one whose own cannot be read, or names what is not there, to no thread.
+    #[test]
+    fn a_runs_failure_is_told_by_where_it_was_tried_though_a_later_run_went_well_elsewhere() {
+        const SAID: &str = "its turn failed: its disk is full";
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, open] = in_any_sandbox(&mut two);
+        two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{lab}") }));
+        let routine = two.made("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Digest", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look.", "to": { "kind": "same_thread" } } }));
+        let run = |two: &mut Two, how: pill_proto::HowEnded, why: Option<&str>| {
+            let run = two.made("routine.run_now", json!({ "routine": routine }));
+            let thread = two.store.find::<pill_proto::Routine>(&routine).unwrap().unwrap().last_thread.expect("the thread it turns in");
+            two.starts(&thread);
+            over(two, &thread, how, why);
+            (run, thread)
+        };
+        let (first, thread) = run(&mut two, pill_proto::HowEnded::Failed, Some("its disk is full"));
+        kept_then_moved(&mut two, &lab, &open);
+        // A routine runs at most once a minute.
+        two.later += 60_000;
+        assert_eq!(run(&mut two, pill_proto::HowEnded::Completed, None).1, thread, "the premise: in the same thread");
+        assert_eq!(now_at(&two, &thread), [ExecTarget::Sandbox { provider: open }], "the premise: its thread says nothing of the first any more");
+
+        let row = two.store.find::<pill_proto::Run>(&first).unwrap().unwrap();
+        assert_eq!((row.error.as_deref(), row.tried.as_slice()), (Some(SAID), [ExecTarget::Sandbox { provider: lab }].as_slice()), "the premise");
+        let mut whole = serde_json::to_value(&row).unwrap();
+        whole["outcome"] = json!({ "kind": "error", "stage": "turn", "message": SAID });
+        let check = |row: &Value, told: [bool; 3], why: &str| {
+            let read = read_by(&two, &thread, RowCollection::Runs, row);
+            for (read, told) in read.iter().zip(told) {
+                let said = if told { SAID } else { UNTOLD_RUN };
+                assert_eq!((read["error"].as_str(), read["outcome"]["message"].as_str()), (Some(said), Some(said)), "{why}: {read}");
+                assert!(read.get("tried").is_none(), "{why}: {read}");
+            }
+            assert_eq!((&read[3]["error"], read[3].get("tried")), (&json!(SAID), row.get("tried")), "{why}: the member");
+        };
+        check(&whole, [false, true, true], "kept for the office");
+        let mut before = whole.clone();
+        before.as_object_mut().unwrap().remove("tried");
+        check(&before, [true, true, true], "from before it was kept");
+        for tried in [json!(null), json!("sandbox:auto"), json!([42]), json!(["nowhere at all"]), json!(["node:nod_01JD0000000000000000000098"])] {
+            let mut odd = whole.clone();
+            odd["tried"] = tried;
+            check(&odd, [false, false, false], &format!("{}", odd["tried"]));
+        }
+        // One that went well says nothing of where.
+        let second = two.store.all::<pill_proto::Run>().unwrap().into_iter().find(|run| run.id.as_str() != first).expect("the second run");
+        assert!(second.error.is_none() && second.tried.is_empty(), "{second:?}");
+        assert_eq!(crate::projection::brief_row_keys(RowCollection::Runs), None, "no brief row of a run to keep it in");
+    }
+
+    /// Why a claim was taken back is told by where its thread was tried as it
+    /// was, though that thread is moved since and a later turn of it went well
+    /// where everyone is told of; and where that was is told to the member
+    /// alone, not to the thread it was taken from. What is kept of no such
+    /// place, or cannot be read, is weighed as a run's is.
+    #[test]
+    fn a_claim_taken_back_is_told_by_where_its_thread_was_tried_though_a_later_turn_went_well_elsewhere() {
+        const VERDICT: &str = "it waits on `make` in /srv/books, which hung";
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, open] = in_any_sandbox(&mut two);
+        two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{lab}") }));
+        let worker = two.thread(&office, "Worker");
+        let tried = two.failed(&worker, "its disk is full").last_turn.expect("its last turn").tried;
+        assert_eq!(tried, [ExecTarget::Sandbox { provider: lab.clone() }], "the premise");
+        kept_then_moved(&mut two, &lab, &open);
+        two.starts(&worker);
+        over(&mut two, &worker, pill_proto::HowEnded::Completed, None);
+        assert_eq!(now_at(&two, &worker), [ExecTarget::Sandbox { provider: open }], "the premise: it says nothing of the first any more");
+
+        let item = two.made("item.file", json!({ "project": office, "title": "Add it up", "auto_dispatch": false }));
+        let item = serde_json::to_value(two.store.find::<pill_proto::Item>(&item).unwrap().unwrap()).unwrap();
+        let check = |why: &str, tried: Option<Value>, told: [&str; 3]| {
+            let mut row = item.clone();
+            row["fenced"] = json!({ "thread": worker, "epoch": 1, "why": why });
+            if let Some(tried) = tried {
+                row["fenced"]["tried"] = tried;
+            }
+            let read = read_by(&two, &worker, RowCollection::Items, &row);
+            for (read, told) in read.iter().zip(told) {
+                assert_eq!(read["fenced"]["why"], told, "{row}");
+                assert!(read["fenced"].get("tried").is_none(), "{read}");
+            }
+            assert_eq!(read[3]["fenced"], row["fenced"], "the member");
+        };
+        check(VERDICT, Some(json!(tried)), [UNTOLD_FENCED, VERDICT, VERDICT]);
+        check(VERDICT, None, [VERDICT; 3]);
+        for odd in [json!(null), json!("sandbox:auto"), json!([42]), json!(["nowhere at all"]), json!(["node:nod_01JD0000000000000000000098"])] {
+            check(VERDICT, Some(odd), [UNTOLD_FENCED, UNTOLD_FENCED, VERDICT]);
+        }
+        // The hub's own words, which say nothing of the turn, are read by all.
+        check(QUIET, Some(json!(tried)), [QUIET; 3]);
+        assert!(crate::projection::brief_row_keys(RowCollection::Items).is_some_and(|keys| !keys.contains(&"fenced")));
+    }
+
+    /// A turn in the Isolated VM of another machine than its thread's row
+    /// names is told by that machine too, as the record weighs it; and where
+    /// it is not known which machine's it is, to no other thread.
+    #[test]
+    fn a_turn_in_another_machines_vm_is_weighed_by_that_machine_too() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let shared = two.made("node.pair", json!({ "name": "Shared Box", "public_key": crate::keys::digest("another key") }));
+        two.run("project.set_target", json!({ "project": office, "target": format!("node:{shared}") }));
+        let worker = two.thread(&office, "Worker");
+        let failed = two.failed(&worker, "its disk is full");
+        let [shared, mac] = [&shared, &two.mac].map(|node| pill_proto::NodeId::parse(node).unwrap());
+        let on_shared = ExecTarget::Node { node: shared.clone() };
+        let mut machines = Machines::default();
+        machines.load(&two.store).unwrap();
+        for (host, vm, told) in [
+            (None, None, [true, true]),
+            (Some(pill_proto::PlacedVmHost::On(mac.clone())), Some(ExecTarget::Vm { node: mac }), [false, true]),
+            (Some(pill_proto::PlacedVmHost::Unknown), Some(ExecTarget::vm_not_known()), [false, false]),
+        ] {
+            let row = Thread { node: Some(shared.clone()), turn_vm_host: host, ..failed.clone() };
+            let expected: Vec<ExecTarget> = std::iter::once(on_shared.clone()).chain(vm).collect();
+            assert_eq!(machines.runs_at(&two.store, &row).unwrap(), expected);
+            let said = [&two.outside, &two.inside].map(|reader| last_turn_told(&two.store, reader, &row).expect("a reason, or that it is not told"));
+            assert_eq!(said, told.map(|told| if told { "its disk is full" } else { UNTOLD_TURN }), "{:?}", row.turn_vm_host);
+        }
     }
 
     /// `row` as a contact's own conversation.
