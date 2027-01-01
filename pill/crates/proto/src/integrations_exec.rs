@@ -17140,6 +17140,8 @@ mod tests {
             "metadata=mode=print:/file=p.txt",
             "sendcmd=/c=c.txt",
             "sendcmd=/f=c.txt",
+            "sendcmd=\\/f=c.txt",
+            // No `/`: a `\` after the `=` is read as a host path's start too.
             "sendcmd=\\f\\=c.txt",
             "sendcmd@x=/c=c.txt",
             "movie='/filename'=p.txt",
