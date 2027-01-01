@@ -945,7 +945,7 @@ async function tell(t, roles) {
     const asksFiles = String(turn.text ?? "").trim().toLowerCase() === FILES_ASK;
     const asksTimes = String(turn.text ?? "").trim().toLowerCase() === TIMES_ASK;
     const entries = t.origin?.kind === "channel" ? (answers ? chatReply(turn.text, t.id) : chatNote(turn.text, OWNER)) : (scripted ?? (asksFiles ? filesReply(turn.text, OWNER, LAMP, paired.node) : asksTimes ? timesReply(turn.text, OWNER) : reply(turn.text, OWNER)));
-    // The member's message keeps the roles or models it tagged, as a node keeps them on its entry.
+    // The member's message keeps the roles, models or projects it tagged, as a node keeps them on its entry.
     const said = Array.isArray(turn.mentions) && turn.mentions.length ? entries.find((e) => e.kind === "message" && e.from?.kind === "member") : null;
     if (said) said.mentions = turn.mentions;
     if (t.origin?.kind !== "channel") await helpersOf(t, turn.mentions, entries, rows("thread"), roles);

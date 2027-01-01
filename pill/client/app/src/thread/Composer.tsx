@@ -26,7 +26,7 @@ import {
   TriggerMenuStatus,
   createTriggerMenuController,
 } from "@ui-sdk/solid/trigger-menu";
-import { mentionsIn, modelCandidates, projectCandidates, roleCandidates, tagPlaces } from "./mentions";
+import { mentionsIn, modelCandidates, projectCandidates, prunePicks, roleCandidates, tagPlaces } from "./mentions";
 import type { Candidate, Mention } from "./mentions";
 import { brief, go, phone, place, setBrief } from "../route";
 import type { Brief } from "../route";
@@ -3720,6 +3720,14 @@ export function Composer(props: {
               typedAt = performance.now();
               guarded = null;
               setText(words);
+              // A picked tag edited or deleted away is no longer picked: a longer name typed where it stood reads as typed.
+              // Never one picked just now: `onSelect` adds it, and the words it inserts hold it. Pruned from the picks as
+              // they stand, a pick `onSelect` has set but not yet committed included: read as committed, it would be lost.
+              setTagPicks((now) => {
+                if (!now.length) return now;
+                const kept = prunePicks(words, candidates(), now);
+                return kept.length === now.length ? now : kept;
+              });
               clearSaid(mic);
               if (!words.trim() && dictated()) setDictated(false);
               calmSecretGuard(props.thread ?? null);
@@ -3816,7 +3824,7 @@ export function Composer(props: {
                   if (ref) queueMicrotask(() => field?.insertChip(refChip(ref.kind, ref.id, ref.title)));
                   return;
                 }
-                if (!tagPicks().includes(key)) setTagPicks([...tagPicks(), key]);
+                setTagPicks((now) => (now.includes(key) ? now : [...now, key]));
               }}
             >
               {/* The count and keys, said from the page's body (kept live behind a modal as the announcer is,

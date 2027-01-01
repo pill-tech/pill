@@ -151,8 +151,8 @@ type Span = { s: number; e: number; label: string };
 
 /**
  * Each tag of `labels` that `text` holds, where it stands: the longest names first, so `@GPT-6 Sol` is never read as
- * `@GPT-6`. A name picked from the @ list (`picked`, its label) is read before the rest, so a longer name it starts
- * (`@Security report` after a picked `@Security`) never takes it over; where it also stands on its own it keeps to
+ * `@GPT-6`. A name picked from the @ list (`picked`, its label) is read before the rest, so a longer name not picked
+ * that it starts (`@Security report` after a picked `@Security`) never takes it over; where it also stands on its own it keeps to
  * that, and the longer name keeps its own (`@GPT-6 Sol` beside a picked `@GPT-6`).
  */
 function spans(text: string, labels: string[], picked: string[] = []): Span[] {
@@ -187,7 +187,7 @@ function spans(text: string, labels: string[], picked: string[] = []): Span[] {
 
 /**
  * The tags `text` holds: each `@label` of a candidate, typed in any case, the longest names first, save that one
- * picked from the list is never taken over by a longer name it starts. Of two candidates with one label (a model two
+ * picked from the list is never taken over by a longer name not picked that it starts. Of two candidates with one label (a model two
  * harnesses run), the one picked from the list wins, else the first. Each tag once, in the order the text has them,
  * under its own name as it reads.
  */
@@ -203,6 +203,19 @@ export function mentionsIn(text: string, all: Candidate[], picked: string[] = []
     found.push({ mention: c.mention, key: c.key, at: sp.s, label: c.label });
   }
   return found;
+}
+
+/**
+ * The picks (`picked`, candidate keys) whose `@label` `text` still holds: one whose tag the member has since deleted
+ * or edited away goes, so a longer name typed where it stood (`@Security report` after a picked `@Security` was
+ * backspaced) is read longest first again. A key no candidate has (yet: a draft brought back before the candidates
+ * load) is kept.
+ */
+export function prunePicks(text: string, all: Candidate[], picked: string[]): string[] {
+  return picked.filter((key) => {
+    const c = all.find((x) => x.key === key);
+    return !c || places(text, c.label).length > 0;
+  });
 }
 
 /** Where each tag of `text` stands, every one of them (a role tagged twice is two places), for drawing it in the field. */

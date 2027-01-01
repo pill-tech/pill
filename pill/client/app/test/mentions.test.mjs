@@ -66,9 +66,23 @@ const NO_STRIP = `!document.querySelector('.cmp [aria-label=Tagged], .cmp > .mns
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 
 async function key(app, key, code = key) {
-  const keyCode = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, ArrowUp: 38 }[key] ?? 0;
+  const keyCode = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, ArrowUp: 38, Backspace: 8 }[key] ?? 0;
   await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
+}
+
+/** Takes the row named `name` under the group headed `label` with the pointer: a press takes its own row, whichever the keys have highlighted. */
+async function pressOption(app, label, name) {
+  const at = await app.run(`(() => { const o = (${optionsIn(label)}).find((o) => o.querySelector('.pkn')?.textContent === ${J(name)}); const r = o.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+  await app.send("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 });
+  await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: "left", buttons: 0, clickCount: 1 });
+}
+
+/** Makes a role of `name` in `project`, as the member does. */
+async function roleIn(app, project, name) {
+  const made = await app.run(`__pill.the().send("role.create", { scope: { kind: "project", project: ${J(project)} }, name: ${J(name)}, model: "Opus 5.5", harness: "claude-code", effort: "High" }).answer`);
+  assert.ok(made?.ok, J(made));
 }
 
 /**
@@ -322,6 +336,89 @@ test("@ lists the projects under their own group, in a discussion and outside an
     assert.equal(await app.run(`document.querySelector('[data-slot=trigger-menu-content] [role=listbox]').getAttribute('aria-label')`), "Models and projects");
     assert.ok((await app.run(namesIn("Projects"))).includes("Harbor launch"));
     await key(app, "Escape");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a tag picked from the list keeps its words; backspaced away, the longer name typed by hand is the tag", async (t) => {
+  const app = await withHubEnv(OLDER, () => openApp({ signal: t.signal }));
+  try {
+    await app.run(spy);
+    const project = await discussionOf(app);
+    // A role whose name starts a project's: picked, `@Security report` reads the role; typed by hand, the project.
+    await roleIn(app, project, "Security");
+    const why = async (e) => new Error(`${e.message}: ${J({ state: await app.run(state), groups: await app.run(groups), options: await app.run(options), drawn: await app.run(tagged) })}`);
+
+    step("picked from the list, @Security is the role, and stays so with words typed after it");
+    await typed(app, "Ask @Securit");
+    await app.until(`(${groups}).join() === 'Roles,Projects' && (${options}).join() === 'Security,Security report'`, 15_000).catch(async (e) => { throw await why(e); });
+    await pressOption(app, "Roles", "Security");
+    await app.until(`document.querySelector('#msg').value === 'Ask @Security '`).catch(async (e) => { throw await why(e); });
+    await drawnAs(app, ["@Security"]);
+    await app.until(`document.activeElement === document.querySelector('#msg') && !(${listOpen})`).catch(async (e) => { throw await why(e); });
+    await app.send("Input.insertText", { text: "report on login" });
+    await app.until(`document.querySelector('#msg').value === 'Ask @Security report on login'`).catch(async (e) => { throw await why(e); });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(await app.run(tagged), ["@Security"], "the pick holds with words typed after it");
+
+    step("backspaced into, the pick goes: @Security report typed by hand is the project");
+    await typed(app, "Ask @Securit");
+    await app.until(`document.querySelector('#msg').value === 'Ask @Securit'`);
+    if (await app.run(listOpen)) await key(app, "Escape");
+    await app.until(`!(${listOpen})`);
+    await typed(app, "Ask @Security report on login");
+    await drawnAs(app, ["@Security report"]);
+    if (await app.run(listOpen)) await key(app, "Escape");
+    await app.until(`!(${listOpen})`);
+    await key(app, "Enter");
+    await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.mentions?.length)`, 15_000);
+    const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.mentions?.length)[1]`);
+    assert.equal(sent.text, "Ask @Security report on login");
+    assert.deepEqual(sent.mentions.map((m) => [m.kind, m.name]), [["project", "Security report"]], J(sent.mentions));
+  } finally {
+    await app.close();
+  }
+});
+
+test("a tag backspaced into and picked again as a longer name is the one picked: @Sec, Backspace, then @Security", async (t) => {
+  const app = await withHubEnv(OLDER, () => openApp({ signal: t.signal }));
+  try {
+    await app.run(spy);
+    const project = await discussionOf(app);
+    // Two roles, one name starting the other, and a project starting both (beside the seed's own, e.g. Secops): each
+    // pick is the tag it names.
+    await roleIn(app, project, "Sec");
+    await roleIn(app, project, "Security");
+    const why = async (e) => new Error(`${e.message}: ${J({ state: await app.run(state), groups: await app.run(groups), options: await app.run(options), drawn: await app.run(tagged) })}`);
+
+    step("@Sec picked from the list");
+    await typed(app, "Ask @Sec");
+    await app.until(`['Sec', 'Security'].every((n) => (${namesIn("Roles")}).includes(n)) && (${namesIn("Projects")}).join() === 'Security report'`, 15_000).catch(async (e) => { throw await why(e); });
+    await pressOption(app, "Roles", "Sec");
+    await app.until(`document.querySelector('#msg').value === 'Ask @Sec '`).catch(async (e) => { throw await why(e); });
+    await drawnAs(app, ["@Sec"]);
+    await app.until(`document.activeElement === document.querySelector('#msg') && !(${listOpen})`).catch(async (e) => { throw await why(e); });
+
+    step("a real Backspace opens the list again on the same @, and @Security is picked from it");
+    await key(app, "Backspace");
+    await app.until(`document.querySelector('#msg').value === 'Ask @Sec' && (${listOpen}) && (${namesIn("Roles")}).includes('Security')`).catch(async (e) => { throw await why(e); });
+    await pressOption(app, "Roles", "Security");
+    await app.until(`document.querySelector('#msg').value === 'Ask @Security '`).catch(async (e) => { throw await why(e); });
+    await app.until(`document.activeElement === document.querySelector('#msg') && !(${listOpen})`).catch(async (e) => { throw await why(e); });
+
+    step("the words after it stay words: the tag is the role picked, never the project its name starts");
+    await app.send("Input.insertText", { text: "report on login" });
+    await app.until(`document.querySelector('#msg').value === 'Ask @Security report on login'`).catch(async (e) => { throw await why(e); });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(await app.run(tagged), ["@Security"], "the pick of @Security holds");
+    if (await app.run(listOpen)) await key(app, "Escape");
+    await app.until(`!(${listOpen})`);
+    await key(app, "Enter");
+    await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.mentions?.length)`, 15_000);
+    const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.mentions?.length)[1]`);
+    assert.equal(sent.text, "Ask @Security report on login");
+    assert.deepEqual(sent.mentions.map((m) => [m.kind, m.name]), [["role", "Security"]], J(sent.mentions));
   } finally {
     await app.close();
   }

@@ -262,7 +262,7 @@ pub fn directive(
                 "Coordinate directly with each tagged project as requested (find its Hive with `threads_index` passing `project`, ask or message it with `thread_ask_peer` or `thread_send`, or open a discussion with `discussion_create`), and inspect its rows with `record_rows` as needed."
             }
             ProjectCue::Coordinate if archived < projects.len() => {
-                "Coordinate directly with each tagged project as requested (find its Hive with `threads_index` passing `project`, ask or message it with `thread_ask_peer` or `thread_send`, or open a discussion with `discussion_create` with one that is not archived: an archived project takes no new discussion), and inspect its rows with `record_rows` as needed."
+                "Coordinate directly with each tagged project as requested (find its Hive with `threads_index` passing `project`, ask or message it with `thread_ask_peer` or `thread_send`, or, for one not archived, open a discussion with `discussion_create` (an archived project takes no new discussion)), and inspect its rows with `record_rows` as needed."
             }
             ProjectCue::Coordinate => {
                 "Coordinate directly with each tagged project as requested (find its Hive with `threads_index` passing `project`, and ask or message it with `thread_ask_peer` or `thread_send`; an archived project takes no new discussion), and inspect its rows with `record_rows` as needed."
@@ -581,7 +581,7 @@ mod tests {
         };
         for to in [hive_in(LAUNCH), Recipient::default()] {
             let said = directive(&tags, Tagger::Member, &to, |_| None, |_| None, of).unwrap();
-            assert!(said.contains("open a discussion with `discussion_create` with one that is not archived: an archived project takes no new discussion"), "{said}");
+            assert!(said.contains("or, for one not archived, open a discussion with `discussion_create` (an archived project takes no new discussion)"), "{said}");
             assert!(said.contains(&format!("- @Web site (project {WEBSITE}).")) && said.contains(&format!("- @Docs (project {DOCS}, currently archived).")), "{said}");
         }
         // A worker is never cued to one, archived or not.

@@ -23,7 +23,7 @@ assert.ok(!source.includes('from "./modelHarnesses"'), "the harnesses import is 
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const out = join(mkdtempSync(join(tmpdir(), "pill-mention-words-")), "mentions.mjs");
 writeFileSync(out, js);
-const { mentionsIn, tagPlaces, piecesOf, unshown } = await import(pathToFileURL(out).href);
+const { mentionsIn, tagPlaces, piecesOf, unshown, prunePicks } = await import(pathToFileURL(out).href);
 
 const model = (name, harness = "codex") => ({ key: `model:${harness}\u0001${name}`, label: name, mention: { kind: "model", model: name, harness }, hint: harness, harness, hue: 0, group: harness });
 const role = (id, name) => ({ key: `role:${id}`, label: name, mention: { kind: "role", role: id, name }, hint: "", harness: null, hue: 1, group: "" });
@@ -188,4 +188,44 @@ test("the capsule is under the tag that is sent: the one picked, and nothing aft
   assert.deepEqual(drawn("Ask @GPT-6 Sol", [gpt, sol], [gpt.key]), ["@GPT-6"]);
   // Where it stands is where `mentionsIn` reads it.
   for (const picks of [[], [security.key], [report.key]]) assert.equal(tagPlaces(text, all, picks)[0].start, mentionsIn(text, all, picks)[0].at);
+});
+
+test("a pick whose tag is edited or deleted away goes; one still there, or not yet known, stays", () => {
+  const security = role("rol_sec", "Security");
+  const report = project("prj_report", "Security report");
+  const all = [security, report];
+  // Picked and still there, words typed after it (and in another case): kept.
+  assert.deepEqual(prunePicks("@Security ", all, [security.key]), [security.key]);
+  assert.deepEqual(prunePicks("@Security report on login", all, [security.key]), [security.key]);
+  assert.deepEqual(prunePicks("ask @security now", all, [security.key]), [security.key]);
+  // Backspaced into, or deleted: gone. Only the start of a longer word is not the tag either.
+  assert.deepEqual(prunePicks("@Securit", all, [security.key]), []);
+  assert.deepEqual(prunePicks("", all, [security.key]), []);
+  assert.deepEqual(prunePicks("@Securityreport", all, [security.key]), []);
+  // Each pick on its own: the one deleted goes, the one left stays, in order.
+  assert.deepEqual(prunePicks("@Security report and @GPT-6", [...all, gpt], [gpt.key, security.key, report.key]), [gpt.key, security.key, report.key]);
+  assert.deepEqual(prunePicks("@Security report", [...all, gpt], [gpt.key, security.key]), [security.key]);
+  // A key no candidate has yet (a draft brought back before they load) is kept.
+  assert.deepEqual(prunePicks("", all, ["role:rol_later"]), ["role:rol_later"]);
+  assert.deepEqual(prunePicks("@Securit", all, ["role:rol_later", security.key]), ["role:rol_later"]);
+  // Nothing picked: nothing to keep.
+  assert.deepEqual(prunePicks("@Security", all, []), []);
+});
+
+test("a picked @Security backspaced away, then @Security report typed by hand, tags the project", () => {
+  const security = role("rol_sec", "Security");
+  const report = project("prj_report", "Security report");
+  const all = [security, report];
+  // Picked from the list: the words read the role.
+  let picks = [security.key];
+  assert.deepEqual(mentionsIn("@Security ", all, picks).map((t) => t.key), [security.key]);
+  // Backspaced into: the pick goes with it.
+  picks = prunePicks("@Securit", all, picks);
+  assert.deepEqual(picks, []);
+  // Typed by hand: the longest name first, the project.
+  const text = "@Security report on the login flow";
+  picks = prunePicks(text, all, picks);
+  assert.deepEqual(mentionsIn(text, all, picks).map((t) => [t.key, t.label]), [[report.key, "Security report"]]);
+  // Kept (never backspaced), the pick would still hold the role: as before.
+  assert.deepEqual(mentionsIn(text, all, prunePicks(text, all, [security.key])).map((t) => t.key), [security.key]);
 });

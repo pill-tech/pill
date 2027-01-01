@@ -1,8 +1,8 @@
 // Pictures of @Project tags for looking at by eye (UI Quality Gate L2): the @ list open in a project's discussion
 // (Roles, then Projects) and in a thread outside any project (Models, then Projects), and a discussion with a sent
-// message's @Project pill and a draft's @Project chip. Desktop 1440x900, tablet 834x1194 and phone 390x844 (both touch,
-// coarse pointer), Ink (dark) and Paper (light). Not a test: a step the build lacks is noted and its picture taken as
-// the screen stands.
+// message's @Project pill and a draft's @Project tag, drawn in the field. Desktop 1440x900, tablet 834x1194 and phone
+// 390x844 (both touch, coarse pointer), Ink (dark) and Paper (light). Not a test: a step the build lacks is noted and
+// its picture taken as the screen stands.
 // CHROME=… node test/project-mentions-shots.mjs <folder>
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,6 +15,9 @@ mkdirSync(out, { recursive: true });
 const notes = [];
 const wait = (ms = 500) => new Promise((r) => setTimeout(r, ms));
 const listOpen = `!!document.querySelector('[data-slot=trigger-menu-content][data-open]')`;
+const groups = `[...document.querySelectorAll('[data-slot=trigger-menu-content] .mng:not([hidden]) .mng-lbl')].map((l) => l.textContent)`;
+/** The field holds just these words, a tag drawn in them (the capsule under its letters). */
+const taggedIn = (words) => `document.querySelector('#msg')?.value === ${J(words)} && !!document.querySelector('#msg').closest('.rte-w')?.querySelector('.rte-tag')`;
 /** The list scrolled to its top: its first group's heading whole. */
 const atTop = `(() => { const c = document.querySelector('[data-slot=trigger-menu-content]'); if (c) c.scrollTop = 0; return true; })()`;
 /** Only these devices (`SHOTS_ONLY=desktop,phone`), when said. */
@@ -80,12 +83,12 @@ for (const [device, width, height] of [
         await app.run(atTop);
       });
       await shot("1-project-thread-menu", theme);
-      // And the list narrowed by what is typed: `@pro` finds every project by its word, and the Roles group, left
-      // with nothing, is hidden heading and all. Whole rows, no scroll: nothing cut in half.
+      // And the list narrowed by what is typed: `@Security` finds the project of that name, and the Roles
+      // group, left with nothing, is hidden heading and all. Whole rows, no scroll: nothing cut in half.
       await tryStep("the @ list narrowed to Projects in a project's discussion", async () => {
-        await typed(app, "Ask @pro");
+        await typed(app, "Ask @Security");
         await app.until(listOpen);
-        await app.until(`[...document.querySelectorAll('[data-slot=trigger-menu-content] .mng:not([hidden]) .mng-lbl')].map((l) => l.textContent).join() === 'Projects'`);
+        await app.until(`(${groups}).includes('Projects') && !(${groups}).includes('Roles')`);
         await app.run(atTop);
       });
       await shot("1b-project-thread-menu-projects", theme);
@@ -102,17 +105,17 @@ for (const [device, width, height] of [
       await shot("2-home-thread-menu", theme);
       await tryStep("closing the list", () => key(app, "Escape"));
 
-      await tryStep("a sent @Project pill and a draft's @Project chip", async () => {
+      await tryStep("a sent @Project pill and a draft's @Project tag", async () => {
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
         await app.until(`!!document.querySelector('.comp #msg')`);
         await typed(app, "Ask @Security report about the audit findings");
-        await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@Security report'`);
+        await app.until(taggedIn("Ask @Security report about the audit findings"));
         // Sent with the send button: on a touch screen Enter is a new line.
         await app.run(`document.querySelector('.comp .snd').click()`);
         await app.until(`!!document.querySelector('.me button.mnt-btn[data-kind=project]')`, 20_000);
         await app.until(`!!document.querySelector('.th #msg, .comp #msg')`);
         await typed(app, "And loop in @Field notes too");
-        await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@Field notes'`);
+        await app.until(taggedIn("And loop in @Field notes too"));
         await wait(300);
       });
       await shot("3-chip-and-sent-pill", theme);
