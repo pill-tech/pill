@@ -3284,7 +3284,8 @@ pub(crate) struct Origin {
     /// slow or failing, its account out of reach): never a key itself.
     pub token_note: Option<String>,
     /// Its key is asked of a CLI account that reaches the project, on a
-    /// paired machine not revoked, and that CLI could not be asked just now
+    /// paired machine not revoked (as is a forge profile's machine asked
+    /// before it), and that CLI could not be asked just now
     /// (its machine offline, slow, or no time left): what the hub's cache
     /// of it holds may stand in for origin ([`cache_allowed`]). Never so for
     /// an account out of reach, a machine revoked or not paired, a CLI that
@@ -3439,21 +3440,28 @@ async fn origin_of(way: &WayIn, seed: crate::sandbox_git::Seed) -> Result<Origin
 /// CLI is away for a while ([`Origin::cli_offline`]).
 pub(crate) async fn origin_asked(keys: &crate::keys::Keys, forges: Option<&crate::git::Forges>, seed: crate::sandbox_git::Seed) -> Origin {
     // A CLI account `seeds_of` kept to ask: it reaches the project and the
-    // address is on its forge. Its machine paired and not revoked, both
-    // before its CLI is asked and after (a revocation meanwhile counts).
+    // address is on its forge. Its machine paired and not revoked, and so
+    // the machine of a forge profile asked first, both before either is
+    // asked and after (a revocation meanwhile counts): the same whether or
+    // not any can be asked here.
     let cli_node = seed.cli_account.as_ref().and_then(|account| match &account.sign_in {
         pill_proto::GitSignIn::Cli { node, .. } => Some(node.clone()),
         _ => None,
     });
-    let paired = |node: &NodeId| keys.nodes().iter().any(|paired| paired.id == *node && !paired.revoked);
-    let paired_before = cli_node.as_ref().is_some_and(paired);
+    let profile_node = seed.profile_ask.as_ref().map(|ask| ask.node.clone());
+    let all_paired = || {
+        let nodes = keys.nodes();
+        let paired = |node: &NodeId| nodes.iter().any(|paired| paired.id == *node && !paired.revoked);
+        cli_node.as_ref().is_some_and(paired) && profile_node.as_ref().is_none_or(paired)
+    };
+    let paired_before = all_paired();
     let mut seeds = vec![seed];
     match forges {
         Some(forges) => crate::sandbox_git::resolve_cli_tokens(&mut seeds, forges, keys, crate::git::TOKEN_WAIT).await,
         None => crate::sandbox_git::cli_unasked(&mut seeds, "the hub cannot ask a Git CLI for a token here"),
     }
     let seed = seeds.remove(0);
-    let paired_after = cli_node.as_ref().is_some_and(paired);
+    let paired_after = all_paired();
     // Away by what the ask itself came to, as a seeding tells it
     // ([`crate::sandbox_git::Asked`]), never by words found in the note: a
     // machine that answered may say "timed out" or "is offline" of its

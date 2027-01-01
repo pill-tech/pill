@@ -6695,11 +6695,48 @@ impl CliMachine {
         machine
     }
 
-    /// Paired under `name`, or revoked since.
+    /// Paired under `name`, or revoked since: the one machine paired.
     fn named(&self, name: &str, revoked: bool) {
-        let mut laptop: pill_proto::Node = serde_json::from_value(json!({ "id": self.node, "name": name, "public_key": format!("sha256:{}", "cd".repeat(32)), "rev": 0, "created_rev": 0 })).unwrap();
-        laptop.revoked = revoked;
-        self.keys.mirror(&[laptop], &[]);
+        self.keys.mirror(&[Self::row(&self.node, name, revoked)], &[]);
+    }
+
+    fn row(id: &NodeId, name: &str, revoked: bool) -> pill_proto::Node {
+        let mut node: pill_proto::Node = serde_json::from_value(json!({ "id": id, "name": name, "public_key": format!("sha256:{}", "cd".repeat(32)), "rev": 0, "created_rev": 0 })).unwrap();
+        node.revoked = revoked;
+        node
+    }
+
+    /// The machine that keeps the forge profile of [`CliMachine::mixed_seed`].
+    fn desktop() -> NodeId {
+        "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap()
+    }
+
+    /// The laptop paired, and the desktop: paired, or revoked since.
+    fn with_desktop(&self, revoked: bool) {
+        self.keys.mirror(&[Self::row(&self.node, "the laptop", false), Self::row(&Self::desktop(), "the desktop", revoked)], &[]);
+    }
+
+    /// The desktop connected, by a node that hands over a profile's token.
+    fn connect_desktop(&self) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+        use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_GIT_TOKEN_FEATURE};
+        self.files.note_features(&Self::desktop(), &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_GIT_TOKEN_FEATURE.to_owned()], false);
+        let (line, sent) = self.outbox.line();
+        self.outbox.put(&Self::desktop(), 1, line);
+        sent
+    }
+
+    /// [`CliMachine::seed`], a forge profile the desktop keeps asked before
+    /// its CLI account.
+    fn mixed_seed(&self) -> crate::sandbox_git::Seed {
+        let ask = crate::sandbox_git::ProfileAsk {
+            profile: "ipf_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            integration_id: "github".into(),
+            slug: "personal".into(),
+            node: Self::desktop(),
+            host: "github.com".into(),
+            login: "octo".into(),
+        };
+        crate::sandbox_git::Seed { profile_ask: Some(ask), ..self.seed() }
     }
 
     fn connect(&self) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
@@ -6856,6 +6893,68 @@ async fn a_cli_that_answered_is_never_away_whatever_it_said_or_its_machine_is_na
         let hosts = json!({ "hosts": { "github.com": [{ "state": "success", "active": true, "login": "octo", "token": "gho_tokenAlpha123" }] } });
         let keyed = machine.answering(&mut sent, &[hosts], None).await;
         assert!(keyed.remote.auth.is_some() && keyed.token_note.is_none() && !keyed.cli_offline, "{name}");
+    }
+}
+
+/// A repository reached through a forge profile on one machine, then a CLI
+/// account on another: away only where both machines are paired and away.
+/// The profile's revoked or not paired is a refusal, the same where a CLI
+/// can be asked and where none can.
+#[tokio::test(start_paused = true)]
+async fn a_profiles_machine_revoked_never_counts_as_its_cli_away() {
+    let stands_in = |origin: &Origin| cache_allowed(&origin.remote, origin.token_note.as_deref(), origin.cli_offline);
+    let machine = CliMachine::new();
+    for forges in [Some(&*machine.forges), None] {
+        let asked = forges.is_some();
+        machine.with_desktop(false);
+        let away = origin_asked(&machine.keys, forges, machine.mixed_seed()).await;
+        assert!(away.remote.auth.is_none() && away.token_note.is_some(), "asked: {asked}");
+        assert!(away.cli_offline && stands_in(&away), "both paired and away, asked: {asked}");
+
+        machine.with_desktop(true);
+        let revoked = origin_asked(&machine.keys, forges, machine.mixed_seed()).await;
+        assert!(!revoked.cli_offline && !stands_in(&revoked), "revoked, asked: {asked}: {:?}", revoked.token_note);
+
+        // The laptop alone paired.
+        machine.named("the laptop", false);
+        let unpaired = origin_asked(&machine.keys, forges, machine.mixed_seed()).await;
+        assert!(!unpaired.cli_offline && !stands_in(&unpaired), "not paired, asked: {asked}: {:?}", unpaired.token_note);
+    }
+}
+
+/// A forge profile's machine that answered with no key, whatever it said,
+/// or was revoked while it was asked: the CLI account's machine away after
+/// it never lets the cache stand in.
+#[tokio::test(start_paused = true)]
+async fn a_profiles_machine_that_answered_is_never_told_as_its_cli_away() {
+    use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationResult};
+    use pill_proto::wire::{HubFrame, NodeFrame};
+    let machine = CliMachine::new();
+    let mut sent = machine.connect_desktop();
+    // None: never answered, its machine revoked as it is asked.
+    for said in [Some("no token is kept for it"), Some("HTTP 401: Bad credentials; connection timed out"), Some("connection timed out"), Some("gh is offline"), None] {
+        machine.with_desktop(false);
+        let asks = AtomicUsize::new(0);
+        let answers = async {
+            while let Some(out) = sent.recv().await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                let Ok(HubFrame::Integration(order)) = serde_json::from_str::<HubFrame>(&text) else { continue };
+                asks.fetch_add(1, Ordering::SeqCst);
+                match said {
+                    Some(reason) => machine.files.answered(&CliMachine::desktop(), NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason: reason.into() } })),
+                    None => machine.with_desktop(true),
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        let origin = tokio::select! {
+            origin = origin_asked(&machine.keys, Some(&machine.forges), machine.mixed_seed()) => origin,
+            () = answers => unreachable!(),
+        };
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "its profile's machine was asked: {said:?}");
+        assert_eq!(origin.token_note.as_deref(), Some(OFFLINE), "the note alone reads as away: {said:?}");
+        assert!(origin.remote.auth.is_none() && !origin.cli_offline, "{said:?}");
+        assert!(!cache_allowed(&origin.remote, origin.token_note.as_deref(), origin.cli_offline), "{said:?}");
     }
 }
 

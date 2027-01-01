@@ -284,10 +284,14 @@ impl NotGiven {
 
     /// Of a forge profile's machine ([`crate::git::Forges::profile_token`]),
     /// named `name`: as [`NotGiven::by_cli`], never away for a reason the
-    /// machine gave, but for one: that it is restarting or stopping, whole in
-    /// Pill's own words ([`pill_proto::integrations_exec::refused_for_restart`]).
-    /// It never ran the ask then, and is as good as away.
+    /// machine gave (told first, so its name is never read as one), but for
+    /// one: that it is restarting or stopping, whole in Pill's own words
+    /// ([`pill_proto::integrations_exec::refused_for_restart`]). It never ran
+    /// the ask then, and is as good as away.
     fn by_profile(why: &str, ask: &ProfileAsk, name: &str) -> NotGiven {
+        if let Some(reason) = why.strip_prefix(&format!("{name} gave no token for {} profile {}: ", ask.integration_id, ask.slug)) {
+            return if profile_tool_timed_out(reason, &ask.integration_id) { NotGiven::Failing } else { NotGiven::by_error(reason) };
+        }
         let unreached = why == crate::files::MACHINE_WENT_AWAY
             || why == crate::files::MACHINE_DID_NOT_ANSWER
             || why == no_time_to_ask(name, &ask.host)
@@ -296,12 +300,11 @@ impl NotGiven {
         if unreached {
             return NotGiven::Away;
         }
-        match why.strip_prefix(&format!("{name} gave no token for {} profile {}: ", ask.integration_id, ask.slug)) {
-            Some(reason) if profile_tool_timed_out(reason, &ask.integration_id) => NotGiven::Failing,
-            Some(reason) => NotGiven::by_error(reason),
-            // Any other that names the machine is the hub's own refusal.
-            None if why.contains(name) => NotGiven::Refused,
-            None => NotGiven::by_error(why),
+        // Any other that names the machine is the hub's own refusal.
+        if why.contains(name) {
+            NotGiven::Refused
+        } else {
+            NotGiven::by_error(why)
         }
     }
 
@@ -1426,6 +1429,7 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
         let Some(account) = seed.cli_account.take() else { continue };
         let GitSignIn::Cli { node, .. } = &account.sign_in else { continue };
         let name = name_of(node);
+        let why_not = |why: &str| NotGiven::by_cli(why, &cli_named(forges, &account), &name, account.host.trim());
         let got = match asked.get(&account.id) {
             Some(got) => got.clone(),
             None => {
@@ -1439,7 +1443,7 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
                         // Failed for a while, and quickly (never one that
                         // took its whole wait): asked once more, within
                         // what is left.
-                        Err(why) if token_worth_asking_again(&why, asked_at.elapsed(), wait) => {
+                        Err(why) if token_worth_asking_again(why_not(&why), asked_at.elapsed(), wait) => {
                             let left = until.saturating_duration_since(tokio::time::Instant::now());
                             if left < MIN_RETRY_HEADROOM {
                                 Err(why)
@@ -1459,7 +1463,7 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
             seed.asked = who.map_or(Asked::Unknown, Asked::Refused);
         }
         if let Err(why) = &got {
-            not_given.push((node.clone(), NotGiven::by_cli(why, &cli_named(forges, &account), &name, account.host.trim())));
+            not_given.push((node.clone(), why_not(why)));
         }
         match got {
             Ok(token) => {
@@ -1490,12 +1494,14 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
 }
 
 /// Whether a CLI's failure to give a token is worth one more ask
-/// ([`resolve_cli_tokens`]): the forge, the network or its node failing for
-/// a while ([`is_transient_git_error`]), said before its wait was out. One
-/// that took its whole wait (a node that never answers) is not asked
-/// again: that would only spend the seeding's time twice.
-fn token_worth_asking_again(why: &str, took: Duration, wait: Duration) -> bool {
-    took + MIN_RETRY_HEADROOM < wait && is_transient_git_error(why)
+/// ([`resolve_cli_tokens`]): its tool answered, its forge or the network
+/// failing it for a while ([`NotGiven::Failing`]), before its wait was out.
+/// A refusal never is, whatever words come with it or its machine is named:
+/// asked again, a machine gone meanwhile would turn it into one away. Nor is
+/// one that took its whole wait: that would only spend the seeding's time
+/// twice.
+fn token_worth_asking_again(why: NotGiven, took: Duration, wait: Duration) -> bool {
+    why == NotGiven::Failing && took + MIN_RETRY_HEADROOM < wait
 }
 
 /// Where no CLI can be asked: each CLI account's seeds go with no key, and
@@ -6543,6 +6549,43 @@ exit $rc
             }
         }
 
+        /// [`Asking::asked`] of a CLI account's machine that answers each
+        /// ask with `items` and what its tool wrote, failing, and (`leaves`)
+        /// goes away right after its first answer; and how many asks it was
+        /// sent.
+        async fn asked_of_a_cli(&self, items: &[serde_json::Value], error: Option<&str>, leaves: bool) -> (Vec<Seed>, usize) {
+            use pill_proto::wire::{ForgeFrame, HubFrame, NodeFrame};
+            let (line, mut sent) = self.outbox.line();
+            self.outbox.put(&self.node, self.outbox.next_conn(&self.node), line);
+            let calls = std::cell::Cell::new(0);
+            let answers = async {
+                while let Some(out) = sent.recv().await {
+                    let crate::outbox::Out::Frame(text) = out else { continue };
+                    let Ok(HubFrame::ForgeCall(order)) = serde_json::from_str::<HubFrame>(&text) else { continue };
+                    calls.set(calls.get() + 1);
+                    let items = items.iter().map(|item| serde_json::from_value(item.clone()).unwrap()).collect();
+                    self.files.answered(&self.node, NodeFrame::Forge(ForgeFrame { id: order.id, items, error: error.map(str::to_owned) }));
+                    if leaves {
+                        self.outbox.drop_node(&self.node, "gone");
+                    }
+                }
+                std::future::pending::<()>().await
+            };
+            let seeds = tokio::select! {
+                seeds = self.asked(Duration::from_secs(20)) => seeds,
+                () = answers => unreachable!(),
+            };
+            self.outbox.drop_node(&self.node, "done");
+            (seeds, calls.get())
+        }
+
+        /// Its machine paired under another name.
+        fn rename(&self, name: &str) {
+            let mut nodes = self.w.store.all::<pill_proto::Node>().unwrap();
+            nodes.iter_mut().filter(|n| n.id == self.node).for_each(|n| n.name = name.into());
+            self.w.keys.mirror(&nodes, &[]);
+        }
+
         /// Its machine connected: what it is sent.
         fn connect(&self) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
             let (line, sent) = self.outbox.line();
@@ -7129,6 +7172,11 @@ exit $rc
                 assert_eq!(by(&why), Refused, "{why}");
             }
         }
+        // Nor by a name that begins as a machine restarting says so.
+        let Some(ask) = profile_principal('V').profile else { panic!("a profile") };
+        let name = format!("{}: desk", pill_proto::integrations_exec::RESTARTING_REFUSED);
+        assert_eq!(NotGiven::by_profile(&format!("{name} gave no token for github profile personal: HTTP 401: Bad credentials"), &ask, &name), Refused);
+        assert_eq!(NotGiven::by_profile(pill_proto::integrations_exec::RESTARTING_REFUSED, &ask, "the laptop"), Away);
         assert!(Away < Failing && Failing < Refused, "the worst of several is told");
     }
 
@@ -7151,6 +7199,36 @@ exit $rc
         let _sent = a.connect();
         let why = a.forges.cli_token(&account, "out", Duration::from_millis(50)).await.unwrap_err();
         assert_eq!((&*why, NotGiven::by_cli(&why, "gh", "out", "github.com")), ("gh on out timed out while retrieving a token", NotGiven::Away));
+    }
+
+    /// A CLI that refused is asked once, whatever words of a failure for a
+    /// while its refusal holds or its machine is named: its machine gone
+    /// right after never turns the refusal into one away.
+    #[tokio::test(start_paused = true)]
+    async fn a_cli_that_refused_is_never_asked_again_nor_told_as_away() {
+        let a = Asking::new("refused-once", false);
+        let nothing: [serde_json::Value; 0] = [];
+        let signed_out = [serde_json::json!({ "hosts": {} })];
+        for (name, items, error, note) in [
+            ("the laptop", &nothing[..], Some("HTTP 401: Bad credentials; connection timed out"), "gh on the laptop could not give a token for github.com: HTTP 401: Bad credentials; connection timed out"),
+            ("timed out", &signed_out[..], None, "gh on timed out is not signed in to github.com"),
+        ] {
+            a.rename(name);
+            for leaves in [true, false] {
+                let (seeds, calls) = a.asked_of_a_cli(items, error, leaves).await;
+                assert_eq!(calls, 1, "{name}, leaves: {leaves}");
+                for seed in &seeds {
+                    assert_eq!((seed.token_note.as_deref(), &seed.asked), (Some(note), &Asked::Refused(a.who.clone())), "{name}, leaves: {leaves}");
+                    assert!(seed.token.is_none());
+                }
+            }
+        }
+        // Its forge failing it for a while is still asked again: its own
+        // three asks, twice.
+        a.rename("the laptop");
+        let (seeds, calls) = a.asked_of_a_cli(&nothing, Some("connection timed out"), false).await;
+        assert_eq!(calls, 6);
+        assert!(seeds.iter().all(|seed| seed.asked == Asked::Unknown && seed.token.is_none()), "{seeds:?}");
     }
 
     /// What an older hub cached (a tarball alone, gzipped or not) is never
@@ -8389,10 +8467,11 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
     #[test]
     fn only_a_quick_failure_for_a_while_asks_a_cli_again() {
         let wait = Duration::from_secs(15);
-        assert!(token_worth_asking_again("gh on the laptop: connection reset by peer", Duration::from_millis(200), wait));
-        assert!(!token_worth_asking_again("gh on the laptop timed out while retrieving a token", wait, wait), "its whole wait spent");
-        assert!(!token_worth_asking_again("gh on the laptop is signed in as mallory, not octo", Duration::from_millis(200), wait), "a refusal");
-        assert!(!token_worth_asking_again("gh on the laptop is offline; connect the laptop", Duration::from_millis(5), wait));
+        let quick = Duration::from_millis(200);
+        assert!(token_worth_asking_again(NotGiven::Failing, quick, wait));
+        assert!(!token_worth_asking_again(NotGiven::Failing, wait, wait), "its whole wait spent");
+        assert!(!token_worth_asking_again(NotGiven::Refused, quick, wait), "a refusal");
+        assert!(!token_worth_asking_again(NotGiven::Away, quick, wait), "its own asks waited for it already");
     }
 
     /// A checkout an earlier try is still making (marked) is never taken
