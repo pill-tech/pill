@@ -1309,6 +1309,10 @@ fn background_run(
 /// teardown takes it with the agent. The agent then works only while no
 /// file is at `done_at` yet: one there before the turn leaves the shell
 /// alone.
+///
+/// With `ZERON_MOCK_STEERED_LATE=1` a later message is confirmed (`Steered`)
+/// only with the first output of its turn, its prompt said sent before then
+/// ([`crate::TurnControl::set_prompted`]), as Antigravity's is by ACP.
 fn background_agent_run(
     controls: RunControls,
     delay: std::time::Duration,
@@ -1322,6 +1326,9 @@ fn background_agent_run(
         ..
     } = controls;
     let pause = delay.max(std::time::Duration::from_millis(50));
+    let steered_late = std::env::var("ZERON_MOCK_STEERED_LATE")
+        .ok()
+        .is_some_and(|v| !v.is_empty() && v != "0");
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     tokio::spawn(async move {
         let done = |status| AgentEvent::Done {
@@ -1383,12 +1390,21 @@ fn background_agent_run(
                 }
                 message = steering.recv() => {
                     let Some(message) = message else { break };
-                    let _ = tx.send(AgentEvent::Steered {
+                    let steered = AgentEvent::Steered {
                         assistant_message_id: None,
                         next_assistant_message_id: None,
-                        message_id: message.message_id,
-                    });
-                    let status = turn_ends(&turn).await;
+                        message_id: message.message_id.clone(),
+                    };
+                    let status = if steered_late {
+                        turn.set_prompted(message.message_id.into_iter().collect());
+                        let status = turn_ends(&turn).await;
+                        let _ = tx.send(steered);
+                        turn.set_prompted(Vec::new());
+                        status
+                    } else {
+                        let _ = tx.send(steered);
+                        turn_ends(&turn).await
+                    };
                     if status == DoneStatus::Completed {
                         let _ = tx.send(AgentEvent::TextDelta {
                             text: if working { "Noted. The background agent is still at work." } else { "Noted." }.into(),

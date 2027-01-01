@@ -1190,6 +1190,12 @@ impl Engine {
         Ok(commands.into_iter().find(|entry| entry.id == command).and_then(|entry| began_live(entry.status, entry.resolution.as_deref())))
     }
 
+    /// Whether the thread's agent has been sent the steer `message` as the
+    /// prompt of the turn it is in, answered yet or not.
+    pub fn steer_prompted(&self, chat: &str, message: &str) -> bool {
+        self.runtime.core().sessions.steer_prompted(chat, message)
+    }
+
     /// Take out of the engine's queue for a thread every row whose id `take`
     /// picks, under the lock every delivery of the queue takes: none of them
     /// begins a turn after this returns. The ids taken, in queue order.

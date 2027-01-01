@@ -5965,6 +5965,45 @@ async fn a_peers_answer_a_running_turn_ended_without_begins_the_next_before_the_
     assert_nothing_marked(&node.mark());
 }
 
+/// `itm_01MAP9S65551AMC1KXRDV42E5J`: the same for a peer's question for the
+/// running turn alone, which the engine drops should the run go unread, on
+/// an agent that confirms a message only with its turn's first words
+/// (Antigravity, by ACP). Sent to the parked agent as its next prompt, it
+/// has that turn's start said then, seconds ahead of those words, and once.
+/// (That none is said where the run goes instead: `completed_with_a_steer_untaken`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_only_steer_sent_to_a_parked_agent_begins_the_next_before_it_speaks() {
+    let scratch = Scratch::new("live-turn-start-turn-only");
+    let agent_done = scratch.dir.join("background-agent-done");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_BACKGROUND_AGENT", agent_done.to_str().unwrap()), ("ZERON_MOCK_DELAY_MS", "4000"), ("ZERON_MOCK_STEERED_LATE", "1")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Is asked by a peer", STAND_IN).await;
+    let peer = hub.create("The peer", STAND_IN).await;
+    hub.start_turn(&thread, "Do the work").await;
+    hub.wait("the turn's first words", SOON, |seen| kinds(seen.list(&thread)).iter().any(|kind| kind.starts_with("text")).then_some(())).await;
+    let question = hub.peers_steer(&thread, &peer, "Which branch is it on?", Some(true)).await;
+    assert!(hub.answer_to(&question).await.ok);
+    assert!(hub.seen(|seen| seen.ended(&thread).is_empty()), "the premise: given while the turn runs");
+
+    assert_eq!(hub.turns_ended(&thread, 1, SOON).await, [TurnOutcome::Completed]);
+    let over = Instant::now();
+    let list = hub.wait("the next turn's start", SOON, |seen| (turn_starts(seen.list(&thread)) == 2).then(|| seen.list(&thread).to_vec())).await;
+    assert!(over.elapsed() < Duration::from_secs(3), "said once sent, not with its first words: {:?}", over.elapsed());
+    assert_eq!(kinds(&list).last().map(String::as_str), Some("started"), "nothing of the turn is said yet: {:?}", outline(&list));
+
+    assert_eq!(hub.turns_ended(&thread, 2, SOON).await, [TurnOutcome::Completed, TurnOutcome::Completed]);
+    hub.wait("the thread at rest", SOON, |seen| (seen.state(&thread) != Some(LiveState::Running)).then_some(())).await;
+    let list = hub.seen(|seen| seen.list(&thread).to_vec());
+    assert_whole(&list);
+    assert_eq!(turn_starts(&list), 2, "said once: {:?}", outline(&list));
+    hub.seen(|seen| assert!(seen.faults.is_empty(), "{:?}", seen.faults));
+    hub.end_thread(&thread).await;
+    hub.end_thread(&peer).await;
+    node.stop();
+    assert_nothing_marked(&node.mark());
+}
+
 /// B119: commands and shells a harness left running between turns (a dev
 /// server, a watcher) hold work but ask no model: they never keep the
 /// thread's tools open. A call is refused as the turn's end, and the hub is

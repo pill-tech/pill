@@ -2644,11 +2644,13 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
     // it begins ([`threads::Note::TurnGiven`]): what that turn says comes
     // after. Never for one given again as the node starts.
     let journal_tail = || REPLAYING.try_with(|_| ()).is_err().then(|| node.engine.journal_tail(&row.chat)).flatten().map(|tail| tail.unwrap_or(0));
-    // The same, for one given into the running turn that the engine keeps
-    // past it: its harness may read it only once that turn is over, as the
-    // next. Read before the look at whether a turn runs, so that turn's end
-    // comes after it.
+    // The same, for one given into the running turn: its harness may read it
+    // only once that turn is over, as the next. Read before the look at
+    // whether a turn runs, so that turn's end comes after it.
     let mut into_turn = None;
+    // Whether the engine drops that one should the run go before its agent
+    // reads it ([`threads::TurnGiven::dropped_with_run`]).
+    let mut dropped_with_run = false;
     let command = with_files(if message.steer {
         // A steer given with no turn running begins the next turn itself
         // (one held until the last turn ended, say): the rules every turn
@@ -2660,7 +2662,8 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         let turn_rules;
         let into = if turn_only_steer {
             let keep = keeps_if_orphaned(&row.thread, message, kept_by_node);
-            into_turn = before.filter(|_| keep);
+            into_turn = before;
+            dropped_with_run = !keep;
             SteerInto::RunningOnly { keep }
         } else if running {
             into_turn = before;
@@ -2736,7 +2739,8 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
             threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after).on(&row.harness, row.model.as_deref())));
         }
     } else if let (Some(command), Some(after)) = (queued.get("commandId").and_then(Value::as_str), into_turn) {
-        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).on(&row.harness, row.model.as_deref()).into_running()));
+        let given = threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).on(&row.harness, row.model.as_deref()).into_running();
+        threads::note(node, &row.thread, threads::Note::TurnGiven(if dropped_with_run { given.dropped_with_run() } else { given }));
     }
     // A run the engine takes is only queued: one it then refuses (its
     // harness not resolved, its session not started) begins no turn and

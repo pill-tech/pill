@@ -265,14 +265,20 @@ pub struct TurnGiven {
     /// Given into a turn that ran: it begins the next only if that one ends
     /// without having read it ([`Merge::next_start_of`]).
     into_running: bool,
+    /// The engine drops it should the run go before its agent reads it
+    /// (`onlyIfRunning`, not kept): a turn that completed without it may be
+    /// the run's last, so its start waits until the agent was sent it.
+    dropped_with_run: bool,
     at: Instant,
+    /// When the turn before was first found over, it not sent yet.
+    unsent_since: Option<Instant>,
     /// What the turn it begins was given to run on, as the thread stood then.
     on: Option<crate::entries::RunsOn>,
 }
 
 impl TurnGiven {
     pub(crate) fn new(chat: &str, message: &str, command: String, after: u64) -> Self {
-        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now(), on: None }
+        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, dropped_with_run: false, at: Instant::now(), unsent_since: None, on: None }
     }
 
     /// One given to run on `harness`, on `model` where one is named.
@@ -285,6 +291,11 @@ impl TurnGiven {
         Self { into_running: true, ..self }
     }
 
+    /// One the engine drops if the run goes before its agent reads it.
+    pub(crate) fn dropped_with_run(self) -> Self {
+        Self { dropped_with_run: true, ..self }
+    }
+
     /// As one given `ago`.
     #[cfg(test)]
     pub(crate) fn given_ago(self, ago: Duration) -> Self {
@@ -293,9 +304,9 @@ impl TurnGiven {
 
     /// Whether its start is looked for every [`BEGUN_LOOKED_EVERY`]: not
     /// while the turn it was given into goes on (`turn_open`), nor once it
-    /// was given a while ago.
+    /// was given, or that turn ended with it unsent, a while ago.
     fn looked_for(&self, turn_open: bool) -> bool {
-        self.at.elapsed() < BEGUN_LOOKED_FOR && !(self.into_running && turn_open)
+        self.unsent_since.unwrap_or(self.at).elapsed() < BEGUN_LOOKED_FOR && !(self.into_running && turn_open)
     }
 }
 
@@ -326,14 +337,18 @@ const BEGUN_LOOKED_FOR: Duration = Duration::from_secs(10);
 /// (`running`), everything before it being read ([`Merge::start_of`]). So is
 /// one given into a turn that ran and ended without it
 /// ([`Merge::next_start_of`]): the engine shows the chat working on while a
-/// steer it accepted is still to be read. Let go with nothing said where its
+/// steer it accepted is still to be read. That alone is no word of one the
+/// engine drops with the run ([`TurnGiven::dropped_with_run`]): the runtime
+/// may yet exit without reading it, and no turn would come. Its start waits
+/// until the agent was sent it (`prompted`,
+/// [`engine::Engine::steer_prompted`]) or said it took it. Let go with nothing said where its
 /// start is said already, or the engine refused it, dropped it, held it, or
 /// began it in a fresh session, whose own start says so. Let go too when it
 /// was given a while ago ([`BEGUN_LOOKED_FOR`]) and the engine, done with it,
 /// runs no turn: what it waits for never comes. Whether a start was said.
-pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i64, who: &dyn Senders, began_live: impl Fn(&str) -> anyhow::Result<Option<bool>>, running: impl Fn() -> bool) -> bool {
+pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i64, who: &dyn Senders, began_live: impl Fn(&str) -> anyhow::Result<Option<bool>>, running: impl Fn() -> bool, prompted: impl Fn(&str) -> bool) -> bool {
     let mut began = false;
-    given.retain(|given| {
+    given.retain_mut(|given| {
         let start = match given.into_running {
             true => merge.next_start_of(&given.message, given.after),
             false => merge.start_of(&given.message, given.after),
@@ -342,6 +357,10 @@ pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i6
             StartOf::Said => return false,
             StartOf::Behind => return given.at.elapsed() < BEGUN_LOOKED_FOR || running() || matches!(began_live(&given.command), Ok(None)),
             StartOf::Due => {}
+        }
+        if given.dropped_with_run && !merge.took(&given.message, given.after) && !prompted(&given.message) {
+            given.unsent_since.get_or_insert_with(Instant::now);
+            return running();
         }
         match began_live(&given.command) {
             Ok(None) => true,
@@ -4445,7 +4464,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         // its own, and they are looked at again right after.
         given_again = !given.is_empty() && merge.end_untaken();
         if !given.is_empty() && !given_again && hold_until.is_none() && unmerged.events.is_empty() {
-            progressed |= begin_given(&mut given, &mut merge, now_ms(), &who, |command| node.engine.steer_began_live(&chat, command), || node.engine.turn_running(&chat));
+            progressed |= begin_given(&mut given, &mut merge, now_ms(), &who, |command| node.engine.steer_began_live(&chat, command), || node.engine.turn_running(&chat), |message| node.engine.steer_prompted(&chat, message));
         }
 
         if progressed {

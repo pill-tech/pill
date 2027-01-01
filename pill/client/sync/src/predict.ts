@@ -488,8 +488,12 @@ function wakeEdits(ctx: Context, thread: string, waves: Wave[], closing: Readonl
   // before the wake included; and nothing said of a turn before (one settled then restored ahead of the hub keeps it)
   // is this turn's, nor where that one ran or what it waited for. When it began is the hub's to say.
   const queue = [...queued, ...drawn.map((m) => ({ ...m, woke: true }))];
-  const before = { turn_message: undefined, running_since: undefined, sandbox_status: undefined, lease_wait: undefined, turn_in_sandbox: undefined, turn_sandbox_provider: undefined, turn_sandbox_workspace: undefined, turn_in_vm: undefined, turn_off_machines: undefined, turn_node: undefined };
-  return [{ kind: "thread", key: thread, row: withRow(row, { ...before, queued: queue, state: "running", turn_unsaid: true }) }];
+  const before = { turn_message: undefined, running_since: undefined, sandbox_status: undefined, lease_wait: undefined, turn_off_machines: undefined, turn_node: undefined };
+  // Work its runtime still holds (`holds_work`) runs where that turn ran: the hub keeps that place until the new turn's
+  // is said (`works_on` there). Nothing works on in a thread put away or asleep.
+  const worksOn = row.holds_work === true && row.state !== "archived" && row.state !== "asleep";
+  const place = worksOn ? {} : { turn_in_sandbox: undefined, turn_sandbox_provider: undefined, turn_sandbox_workspace: undefined, turn_in_vm: undefined };
+  return [{ kind: "thread", key: thread, row: withRow(row, { ...before, ...place, queued: queue, state: "running", turn_unsaid: true }) }];
 }
 
 /**

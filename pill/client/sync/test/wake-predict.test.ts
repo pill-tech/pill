@@ -190,6 +190,23 @@ test("a thread woken reads as the hub writes one that begins to run: what its tu
   assert.deepEqual(Object.keys(old).filter((k) => k in again), [], "nothing of the turn before");
 });
 
+test("a thread woken with work its runtime still holds keeps where that work runs, as the hub does", () => {
+  // `record/src/ctx.rs`, `stored!(Thread)`: `works_on`, held work in a thread neither put away nor asleep.
+  const ans = { ask: "ask_a", part: "p", value: { kind: "text", text: "yes" } };
+  const place: Row = { turn_in_sandbox: true, turn_sandbox_provider: "sbx_1", turn_sandbox_workspace: "/workspace", turn_in_vm: true };
+  const turns: Row = { turn_message: "msg_0", running_since: 7, sandbox_status: { state: "waking", since: 7 }, lease_wait: { kind: "account", since: 7 }, turn_off_machines: "trn_1", turn_node: "nod_1" };
+  const woken = (state: string, more: Row) => threadEdit(run("ask.answer", ans, { ask: { ask_a: textAsk() }, thread: { [T]: thread(state, { ...place, ...turns, ...more }) } }))!;
+  const held = woken("warm", { holds_work: true });
+  assert.deepEqual([held.state, held.turn_unsaid, held.holds_work], ["running", true, true]);
+  for (const [k, v] of Object.entries(place)) assert.deepEqual(held[k], v, `${k} is the held work's`);
+  assert.deepEqual(Object.keys(turns).filter((k) => k in held), [], "the rest was the turn before's alone");
+  for (const [state, more] of [["warm", {}], ["warm", { holds_work: false }], ["asleep", { holds_work: true }]] as [string, Row][]) {
+    const row = woken(state, more);
+    assert.equal(row.state, "running", state);
+    assert.deepEqual(Object.keys({ ...place, ...turns }).filter((k) => k in row), [], `nothing works on: ${state} ${JSON.stringify(more)}`);
+  }
+});
+
 test("a thread the wake does not start keeps what its row says of its turn", () => {
   const ans = { ask: "ask_a", part: "p", value: { kind: "text", text: "yes" } };
   const said = threadEdit(run("ask.answer", ans, { ask: { ask_a: textAsk() }, thread: { [T]: thread("running", { turn_message: "msg_1", running_since: 7 }) } }))!;

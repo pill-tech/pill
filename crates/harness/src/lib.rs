@@ -115,6 +115,8 @@ pub struct TurnControl {
     /// The run may only go on in the session it resumes
     /// ([`Self::set_require_resume`]).
     require_resume: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The steers the prompt in flight carries ([`Self::set_prompted`]).
+    prompted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Default for TurnControl {
@@ -130,11 +132,33 @@ impl Default for TurnControl {
             model_work_tx: std::sync::Arc::new(tokio::sync::watch::channel(false).0),
             drained_at: Default::default(),
             require_resume: Default::default(),
+            prompted: Default::default(),
         }
     }
 }
 
 impl TurnControl {
+    /// Driver, as a prompt goes out: the messages of the steers it carries
+    /// whose `Steered` boundary waits for the agent's first output, so the
+    /// host can tell a steer that began a turn from one still waiting. None,
+    /// ahead of each turn's `Done`: no steer is named here between turns.
+    pub fn set_prompted(&self, messages: Vec<String>) {
+        *self
+            .prompted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = messages;
+    }
+
+    /// Host: whether the prompt in flight carries the steer `message`
+    /// ([`Self::set_prompted`]). Never true of a driver that says nothing.
+    pub fn prompted(&self, message: &str) -> bool {
+        self.prompted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|sent| sent == message)
+    }
+
     /// Host, before the run starts: its prompt may tell only what came since
     /// the session it resumes was left, so it must never run in a fresh one.
     /// In this process alone, never on the wire: no sender can set it.

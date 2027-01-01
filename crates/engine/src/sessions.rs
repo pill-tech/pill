@@ -4708,6 +4708,16 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    /// Whether the chat's run has sent its agent the steer `message_id` as
+    /// (part of) the prompt in flight, whether or not the agent has answered
+    /// it ([`TurnControl::set_prompted`]). One the engine only holds for the
+    /// run is not: the runtime may exit before it reads it.
+    pub fn steer_prompted(&self, chat_id: &str, message_id: &str) -> bool {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .is_some_and(|run| run.turn.prompted(message_id))
+    }
+
     /// Whether the chat has a run on this device (one `inject_event` can reach).
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)

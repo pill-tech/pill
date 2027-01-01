@@ -11553,6 +11553,14 @@ async fn run_session(session: Session) {
             if turn_mark.is_none() {
                 turn_mark = len;
             }
+            // The steers it carries began (or are in) this turn, before the
+            // agent's first output confirms them (`pending_steered`).
+            turn_control.set_prompted(
+                pending_steered
+                    .iter()
+                    .filter_map(|steer| steer.message_id.clone())
+                    .collect(),
+            );
         }};
     }
     mark_prompt!();
@@ -11883,7 +11891,8 @@ async fn run_session(session: Session) {
         }};
     }
     // Ahead of a turn's `Done` (any status; every `Done` site goes through
-    // here): the prompt marks are spent. An errored turn whose prompt in
+    // here): the prompt marks are spent, and no steer is in a prompt in
+    // flight any more (`TurnControl::set_prompted`). An errored turn whose prompt in
     // flight agy wrote into its session (`USER_INPUT` past `prompt_mark`)
     // confirms the steers that prompt carried (the session has them: left
     // unconfirmed, the engine would send them again); one whose prompts
@@ -11895,6 +11904,7 @@ async fn run_session(session: Session) {
     // and never cleared, as nothing reads them after it.
     macro_rules! prompt_persisted_before_done {
         (final $status:expr) => {{
+            turn_control.set_prompted(Vec::new());
             let errored = $status == DoneStatus::Errored;
             let path = prompt_transcript.as_deref();
             let current = errored
@@ -24040,6 +24050,55 @@ for line in sys.stdin:
         assert!(!live.turn.background_live(), "a read never registers a task");
         let turn = live.end().await;
         assert!(!turn.background_live());
+    }
+
+    /// `itm_01MAP9S65551AMC1KXRDV42E5J`: a system steer waits for the turn it
+    /// came in to end, then is the next prompt, confirmed (`Steered`) only by
+    /// that turn's first output. The host can tell the two apart before any
+    /// output ([`crate::TurnControl::prompted`]): not while it waits, from
+    /// when it is sent, and no longer once its turn is over.
+    #[tokio::test]
+    async fn a_steer_waiting_for_the_turns_end_reads_prompted_once_it_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = tempfile::tempdir().unwrap();
+        let harness = AcpHarness::antigravity()
+            .with_executable(fake_agy(dir.path(), brain.path(), 1.0))
+            .with_sessions_root(brain.path())
+            .with_turn_silence(Some(Duration::from_secs(3)));
+        let mut live = start(&harness, dir.path(), "hello").await;
+        loop {
+            let event = live.stream.next().await.expect("the turn goes on").expect("no stream error");
+            assert!(!matches!(event, AgentEvent::Done { .. }), "ended before the steer");
+            if matches!(event, AgentEvent::TextDelta { .. }) {
+                break;
+            }
+        }
+        let mut steer = crate::SteerMessage::text("SILENT please");
+        steer.message_id = Some("m-nudge".into());
+        steer.non_preemptive = true;
+        live.steer.as_ref().unwrap().send(steer).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!live.turn.prompted("m-nudge"), "it waits for the turn's end");
+        let steered = |events: &[AgentEvent]| events.iter().any(|event| matches!(event, AgentEvent::Steered { .. }));
+        let first = live.turn().await;
+        completed(&first);
+        assert!(!steered(&first), "the turn ended without it: {first:?}");
+
+        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !live.turn.prompted("m-nudge") {
+            assert!(tokio::time::Instant::now() < until, "sent as the next prompt, and said so");
+            // The stream is what drives a run's output: nothing of the next
+            // turn may be confirmed yet.
+            if let Ok(event) = tokio::time::timeout(Duration::from_millis(20), live.stream.next()).await {
+                let event = event.expect("the run lives on").expect("no stream error");
+                assert!(!matches!(event, AgentEvent::Steered { .. } | AgentEvent::Done { .. }), "{event:?}");
+            }
+        }
+        assert!(!live.turn.prompted("m-other"));
+        let second = live.turn().await;
+        assert!(matches!(second.last(), Some(AgentEvent::Done { .. })), "{second:?}");
+        assert!(!live.turn.prompted("m-nudge"), "its turn is over");
+        let _ = live.end().await;
     }
 
     /// A follow-up prompt agy never answers ends at its first-progress

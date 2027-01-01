@@ -2447,7 +2447,7 @@ impl Merge {
     /// so, the turn it is in is the one open, or, none being open, one whose
     /// start is due; and nothing is, that turn over.
     pub fn next_start_of(&self, message: &str, after: u64) -> StartOf {
-        let taken = self.taken_steers.iter().rev().find(|(id, at)| id == message && *at > after).map(|(_, at)| *at);
+        let taken = self.taken_at(message, after);
         let begins = match (taken, self.last_end) {
             (Some(taken), Some((ended, _))) if ended > taken => return StartOf::Said,
             (Some(_), _) if self.st.turn_open => return StartOf::Said,
@@ -2461,6 +2461,17 @@ impl Merge {
             (None, _) => false,
         };
         if begins && self.arrived(message) { StartOf::Due } else { StartOf::Behind }
+    }
+
+    /// Where the agent said, past `after`, that it took the steer `message`.
+    fn taken_at(&self, message: &str, after: u64) -> Option<u64> {
+        self.taken_steers.iter().rev().find(|(id, at)| id == message && *at > after).map(|(_, at)| *at)
+    }
+
+    /// Whether the agent said it took the steer `message`, given as the
+    /// journal's last event was `after`.
+    pub fn took(&self, message: &str, after: u64) -> bool {
+        self.taken_at(message, after).is_some()
     }
 
     /// Whether the transcript has shown `message`, not only this list, which
@@ -6730,7 +6741,7 @@ mod tests {
     fn a_turn_begun_in_a_live_session_is_open_before_it_says_anything() {
         let (mut merge, who, turn) = next_turn_given();
         let mut given = vec![turn];
-        let mut look = |merge: &mut Merge, began: Option<bool>| crate::threads::begin_given(&mut given, merge, 6, &who, |command| { assert_eq!(command, "c1"); Ok(began) }, || true);
+        let mut look = |merge: &mut Merge, began: Option<bool>| crate::threads::begin_given(&mut given, merge, 6, &who, |command| { assert_eq!(command, "c1"); Ok(began) }, || true, unprompted);
         // The message has not reached the list, then the engine not taken it.
         assert!(!look(&mut merge, Some(true)));
         merge.transcript(&user("s1", "the answer", Some("m1")), 5, &who);
@@ -6762,9 +6773,9 @@ mod tests {
         merge.take();
         assert_eq!(merge.start_of("s1", 2), StartOf::Behind);
         let mut given = vec![crate::threads::TurnGiven::new("chat", "s1", "c1".into(), 2)];
-        assert!(!crate::threads::begin_given(&mut given, &mut merge, 4, &who, |_| panic!("not asked yet"), || true));
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 4, &who, |_| panic!("not asked yet"), || true, unprompted));
         merge.journal(2, &json!({ "type": "done", "status": "completed" }), 5, &who);
-        assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true));
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true, unprompted));
         assert_eq!(kinds(&merge.take().unwrap().pieces), ["ended:Completed", "started"]);
     }
 
@@ -6784,7 +6795,7 @@ mod tests {
             answer(&mut merge, &who);
             let mut given = vec![turn];
             let look = |_: &str| if what == "unread" { Err(anyhow::anyhow!("unread")) } else { Ok(began) };
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, look, || running), "{what}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, look, || running, unprompted), "{what}");
             assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{what}: let go, nothing said");
             // A later session's own start says that turn, as before.
             merge.journal(4, &json!({ "type": "sessionStarted", "harness": "antigravity" }), 7, &who);
@@ -6804,7 +6815,7 @@ mod tests {
             let mut again = Merge::new(who.me.clone(), None, state, HashSet::from(["m1".to_owned(), "s1".to_owned()]));
             for merge in [&mut merge, &mut again] {
                 let mut given = vec![turn.clone()];
-                assert!(!crate::threads::begin_given(&mut given, merge, 8, &who, |_| panic!("never asked"), || true));
+                assert!(!crate::threads::begin_given(&mut given, merge, 8, &who, |_| panic!("never asked"), || true, unprompted));
                 assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none());
             }
         }
@@ -6826,6 +6837,11 @@ mod tests {
         (merge, who, vec![crate::threads::TurnGiven::new("chat", "s1", "c1".into(), after).into_running()])
     }
 
+    /// What the engine says of a prompt sent, of a message it is not asked of.
+    fn unprompted(message: &str) -> bool {
+        panic!("only asked of one the engine drops with its run, not {message}")
+    }
+
     /// Step 4 of `itm_01MAMQZYN887PR4Y2JNV4FZ1RP`: an answer given while a
     /// turn runs, which the agent reads only once it is over (Antigravity,
     /// by ACP), begins the next. That turn's start is said as the one before
@@ -6837,9 +6853,9 @@ mod tests {
         for spoken in [true, false] {
             let (mut merge, who, mut given) = given_into_a_turn(spoken);
             let unasked = |_: &str| -> anyhow::Result<Option<bool>> { panic!("its turn goes on") };
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true), "{spoken}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true, unprompted), "{spoken}");
             merge.journal(5, &json!({ "type": "textDelta", "text": "more" }), 6, &who);
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true), "{spoken}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true, unprompted), "{spoken}");
             assert_eq!(given.len(), 1, "still looked for: {spoken}");
             merge.take();
 
@@ -6847,7 +6863,7 @@ mod tests {
             assert!(merge.end_untaken());
             assert_eq!(kinds(&merge.take().unwrap().pieces).last().map(String::as_str), Some("ended:Completed"), "{spoken}");
             assert!(!merge.end_untaken());
-            assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true), "{spoken}");
+            assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true, unprompted), "{spoken}");
             assert!(given.is_empty() && merge.turn_open());
             assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"], "{spoken}");
 
@@ -6858,6 +6874,57 @@ mod tests {
         }
     }
 
+    /// `itm_01MAP9S65551AMC1KXRDV42E5J`: one the engine drops should the run
+    /// go (a nudge, a peer's question for this turn alone) has its start said
+    /// only once the agent was sent it, or said it took it: the turn it was
+    /// given into being over, the run parked, says nothing of a turn to come.
+    /// Where the run goes instead, no start is said, then or later.
+    #[test]
+    fn a_steer_dropped_with_its_run_has_its_start_said_only_once_it_was_sent() {
+        let parked = || {
+            let (mut merge, who, given) = given_into_a_turn(true);
+            merge.journal(5, &json!({ "type": "done", "status": "completed" }), 6, &who);
+            merge.take();
+            (merge, who, given.into_iter().map(crate::threads::TurnGiven::dropped_with_run).collect::<Vec<_>>())
+        };
+        let unasked = |_: &str| -> anyhow::Result<Option<bool>> { panic!("not sent") };
+
+        let (mut merge, who, mut given) = parked();
+        for _ in 0..2 {
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 7, &who, unasked, || true, |_| false));
+            assert!(given.len() == 1 && !merge.turn_open() && merge.take().is_none(), "looked for still, nothing said");
+        }
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true, |message| message == "s1"));
+        assert!(given.is_empty() && merge.turn_open());
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"]);
+        merge.journal(6, &json!({ "type": "steered", "messageId": "s1" }), 9, &who);
+        merge.journal(7, &json!({ "type": "textDelta", "text": "thanks" }), 9, &who);
+        merge.journal(8, &json!({ "type": "done", "status": "completed" }), 10, &who);
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["text:thanks", "ended:Completed"], "said once");
+
+        // The run goes with it unsent.
+        let (mut merge, who, mut given) = parked();
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 7, &who, unasked, || true, |_| false));
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, unasked, || false, |_| false));
+        assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "let go, nothing said");
+
+        // Taken as soon as it was sent: the agent's word is enough.
+        let (mut merge, who, mut given) = parked();
+        merge.journal(6, &json!({ "type": "steered", "messageId": "s1" }), 7, &who);
+        merge.take();
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true, unprompted));
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"]);
+
+        // Read by the turn it was given into: that turn's.
+        let (mut merge, who, given) = given_into_a_turn(true);
+        let mut given: Vec<_> = given.into_iter().map(crate::threads::TurnGiven::dropped_with_run).collect();
+        merge.journal(5, &json!({ "type": "steered", "messageId": "s1" }), 6, &who);
+        merge.journal(6, &json!({ "type": "done", "status": "completed" }), 7, &who);
+        merge.take();
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, unasked, || true, unprompted));
+        assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none());
+    }
+
     /// Taken at once by a harness parked between turns, the agent's word on
     /// it comes before the turn says anything: its start is due all the same.
     #[test]
@@ -6866,7 +6933,7 @@ mod tests {
         merge.journal(5, &json!({ "type": "done", "status": "completed" }), 6, &who);
         merge.journal(6, &json!({ "type": "steered", "messageId": "s1" }), 7, &who);
         merge.take();
-        assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true));
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true, unprompted));
         assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"]);
         assert!(given.is_empty());
     }
@@ -6884,14 +6951,14 @@ mod tests {
             merge.journal(6, &json!({ "type": "textDelta", "text": "thanks" }), 6, &who);
             merge.journal(7, &json!({ "type": "done", "status": "completed" }), 7, &who);
             merge.take();
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("read by its turn"), || true), "{spoken}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("read by its turn"), || true, unprompted), "{spoken}");
             assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{spoken}");
         }
         for (what, status, began, running) in [("stopped", "interrupted", true, true), ("failed", "errored", true, true), ("held", "completed", false, true), ("its runtime gone", "completed", true, false)] {
             let (mut merge, who, mut given) = given_into_a_turn(true);
             merge.journal(5, &json!({ "type": "done", "status": status }), 6, &who);
             merge.take();
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 7, &who, |_| Ok(Some(began)), || running), "{what}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 7, &who, |_| Ok(Some(began)), || running, unprompted), "{what}");
             assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{what}");
         }
         let (mut merge, who, mut given) = given_into_a_turn(true);
@@ -6899,7 +6966,7 @@ mod tests {
             merge.journal(seq, &event, 6, &who);
         }
         merge.take();
-        assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("said already"), || true));
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("said already"), || true, unprompted));
         assert!(given.is_empty() && merge.turn_open());
     }
 
@@ -6919,7 +6986,7 @@ mod tests {
             ("over, given into a turn", turn.clone().into_running().given_ago(long), Some(true), false, false),
         ] {
             let mut given = vec![turn];
-            assert!(!crate::threads::begin_given(&mut given, &mut merge, 5, &who, |_| Ok(began), || running), "{what}");
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 5, &who, |_| Ok(began), || running, unprompted), "{what}");
             assert_eq!(given.len(), usize::from(kept), "{what}");
         }
         let mut given = Vec::new();
@@ -9351,7 +9418,7 @@ mod tests {
             merge.take();
             let turn = crate::threads::TurnGiven::new("chat", "s2", "c1".into(), 3);
             let mut given = vec![if given_on { turn.on("antigravity", Some("gemini-4-neon-high")) } else { turn }];
-            assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true));
+            assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true, unprompted));
             assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY], "{given_on}");
             assert_eq!(merge.state().harness.as_deref(), Some("antigravity"), "its session is the one that runs");
         }
