@@ -478,9 +478,9 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
   root.addEventListener("touchstart", down, { passive: true });
   // From the start, never only once a finger is down (`shell/touchMoves.ts`): a pull begins only on a move it can refuse,
   // and with the page busy as the finger lands, the first ones after a listener added then are past refusing. On the
-  // document, not the file: with the toasts' host open over the window (`kit/Toast.tsx`, open from the first toast on,
-  // whether one shows or not) Chromium lets a finger's first moves go past a listener on the file under it. A finger
-  // that came down anywhere else is nobody's here (`touch`), and the document has none once the file is closed.
+  // document, not the file: under a layer as large as the window, even one that takes no press (the toasts' host was one,
+  // `kit/Toast.tsx`), Chromium lets a finger's first moves go past a listener on the file. A finger that came down
+  // anywhere else is nobody's here (`touch`), and the document has none once the file is closed.
   const moves = touchMoves(document, move, { late: false });
   root.addEventListener("touchend", up, { passive: true });
   root.addEventListener("touchcancel", up, { passive: true });

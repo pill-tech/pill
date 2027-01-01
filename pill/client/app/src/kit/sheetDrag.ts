@@ -383,9 +383,9 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     }, ms);
   };
 
-  // Its moves are heard on the document, not the sheet: with the toasts' host open over the window (`kit/Toast.tsx`, open
-  // from the first toast on, whether one shows or not) Chromium lets a finger's first moves go past a listener on what
-  // is under it, and the browser then scrolls and takes the finger from the drag. Listened for only while the sheet is
+  // Its moves are heard on the document, not the sheet: under a layer as large as the window, even one that takes no press
+  // (the toasts' host was one, `kit/Toast.tsx`), Chromium lets a finger's first moves go past a listener on the sheet, and
+  // the browser then scrolls and takes the finger from the drag. Listened for only while the sheet is
   // drawn as one (never one closed and kept in the page, nor a rail), so the page has none while nothing can be pulled;
   // and from then on, not only once a finger is down (`shell/touchMoves.ts`). A finger down elsewhere is not its own.
   const heard: TouchMoves = touchMoves((el.ownerDocument ?? el) as EventTarget, (e) => move(e), { late: true });

@@ -43,9 +43,9 @@ export const refusesMoves = (html: string): boolean => /kanban|touchmove/i.test(
 
 /**
  * Keeps a finger's moves refusable in a sandboxed frame of `html`, until it is stopped; nothing for a page that refuses none.
- * It refuses nothing itself: once a toast has shown, its host lies open over the window (`kit/Toast.tsx`), and where the
- * frame runs in the app's process (Android's web view) Chromium lets a finger's moves go past every listener in it, one on
- * its own document too: what the finger drags there is dropped as the page scrolls under it. One on the app's document has
- * them wait for the frame's again. Only while such a frame is there.
+ * It refuses nothing itself: under a layer as large as the window, even one that takes no press (the toasts' host was one,
+ * `kit/Toast.tsx`), and where the frame runs in the app's process (Android's web view), Chromium lets a finger's moves go
+ * past every listener in it, one on its own document too: what the finger drags there is dropped as the page scrolls under
+ * it. One on the app's document has them wait for the frame's again. Only while such a frame is there.
  */
 export const frameMoves = (doc: EventTarget, html: string): TouchMoves | undefined => (refusesMoves(html) ? touchMoves(doc, () => {}, { late: false }) : undefined);

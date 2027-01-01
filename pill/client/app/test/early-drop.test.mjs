@@ -104,7 +104,7 @@ const PLACES = [
     from: "const mount = (el: HTMLIFrameElement",
     to: "onCleanup(unlink);",
     // Its page's link and the hand-over each listen on the window until stopped, and a page that never says it is ready is timed.
-    given: ({ window }) => {
+    given: ({ window, document }) => {
       const listens = () => {
         const f = () => {};
         window.addEventListener("message", f);
@@ -115,13 +115,20 @@ const PLACES = [
         ...{ full: () => false, untrack: (f) => f(), wheels: { cancel: () => {} }, startMostMs: () => 1000 },
         ...{ rested: "", docBasis: () => "", tall: { hold: never, stop: () => {} } },
         ...{ heard: never, close: never, setStalled: never },
+        // Its page may refuse a finger's moves: the document listens for them (`frameMoves`).
+        moves: undefined,
+        frameMoves: () => {
+          const f = () => {};
+          document.addEventListener("touchmove", f);
+          return { want: () => {}, stop: () => document.removeEventListener("touchmove", f) };
+        },
         linkView: () => ({ stop: listens() }),
         handDoc: listens,
       };
     },
     back: "mount",
     start: (f) => f(el(), { key: "k", channel: "c", html: "" }, false),
-    holds: 3,
+    holds: 4,
   },
   { name: "a chart's width", path: "viz/Chart.tsx", from: "function useWidth(", to: "  ];\n}", back: "useWidth", start: (f) => f()[1](el()), holds: 1 },
   { name: "a table's box", path: "viz/Table.tsx", from: "let sizes: ResizeObserver", to: "sizes.observe(table);\n  };", back: "watch", start: (f) => f(el()), holds: 1 },

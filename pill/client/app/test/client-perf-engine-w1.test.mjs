@@ -516,7 +516,7 @@ test("a file pulled away: its moves are listened for from the start on every eng
     await withGlobals({ Element: El, document: page, getSelection: () => null, navigator: { userAgent }, window: { matchMedia: () => ({ matches: false }), innerHeight: 800, innerWidth: 390 } }, () => {
       const stop = P.pullAway(root, { held: () => null, leave: () => true });
       // One added as the finger lands comes too late on a busy page, and a pull begins only on a move it can refuse.
-      // On the document, never the file: the toasts' host, once opened over it, has Chromium pass a file's own by.
+      // On the document, never the file: a layer as large as the window over it (the toasts' host was one) has Chromium pass a file's own by.
       assert.equal(page.refusing(), 1, "before any finger");
       assert.equal(root.refusing(), 0, "the file has none of its own");
       root.fire("touchstart", ev("touchstart", 100));

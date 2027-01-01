@@ -1,6 +1,9 @@
-// A finger's gestures once a toast has shown, in a real browser. The toasts' host (kit/Toast.tsx) is a popover as large as
-// the window, opened over everything with the first toast and left open: with it there, Chromium lets the first moves of a
-// finger go past a listener on what stands under it, so a gesture that begins only on a move it can refuse never began.
+// A finger's gestures once a toast has shown, in a real browser. The toasts' host (kit/Toast.tsx) is a popover opened over
+// everything with the first toast and left open. As large as the window, or with a backdrop that is, it had Chromium let the
+// first moves of a finger go past a listener on what stands under it, and pass over a `touch-action` there: a gesture that
+// begins only on a move it can refuse never began. So it covers nothing (design/unified.css).
+//
+//   On a phone, a discussion's row, which has its swipe by `touch-action` alone (kit/swipeRow.ts), is swiped open.
 //
 //   A full-screen file is pulled away (kit/pullAway.ts), on an iPad and a phone: with no toast yet; one come and gone while
 //   it is open; one come and gone before it is opened; one still up; and opened again with no new one. Its listener is on
@@ -64,6 +67,8 @@ async function touched(t, width, height, more = {}) {
     if (!stays) await app.until(`!(${TOAST})`, 10_000);
     await sleep(400);
     assert.equal(await app.run(HOST_OPEN), true, "the toasts' host is open, a toast in it or not");
+    const covers = `(() => { const h = document.querySelector('.u-toasts'), r = h.getBoundingClientRect(); return [r.width, r.height, getComputedStyle(h, '::backdrop').display]; })()`;
+    assert.deepEqual(await app.run(covers), [0, 0, "none"], "and covers none of the page, nor does its backdrop");
   };
   const untoast = async () => {
     await app.run(`(document.querySelector('.u-toast-item[data-toast="after-toast"] .u-toast-x')?.click(), true)`);
@@ -136,6 +141,41 @@ for (const [device, width, height, placed] of [["an iPad upright", 834, 1194, "f
       await app.close();
     }
   });
+
+test("a phone: a discussion's row is swiped open whatever a toast has done", { skip, timeout: 300_000 }, async (t) => {
+  const { app, refusing, toast, untoast } = await touched(t, 390, 844);
+  const ROW = `document.querySelector('.col section[aria-label=Discussions] li.trw')`;
+  try {
+    await app.run(`(__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "none" } }), true)`);
+    await app.until(`!!${ROW}`, 20_000);
+    await sleep(900);
+    /** Down and off at once, no move waiting for the page's answer to the last: the browser decides whose finger it is by `touch-action` alone. */
+    const flick = async ([x, y], dx) => {
+      const touch = (type, at) => app.send("Input.dispatchTouchEvent", { type, touchPoints: at === undefined ? [] : [{ x: Math.round(at), y: Math.round(y), id: 1 }] });
+      await Promise.all([touch("touchStart", x), touch("touchMove", x + dx / 10)]);
+      for (let i = 2; i <= 10; i++) await touch("touchMove", x + (dx * i) / 10), await sleep(16);
+      await touch("touchEnd");
+    };
+    const swipe = async (state) => {
+      assert.equal(await refusing(), 0, `${state}: the row asks nothing of the document`);
+      const [x, y] = await app.run(`(() => { ${ROW}.scrollIntoView({ block: "center" }); const r = ${ROW}.getBoundingClientRect(); return [r.left + r.width * 0.7, r.top + r.height / 2]; })()`);
+      await sleep(300);
+      await flick([x, y], -150);
+      await app.until(`${ROW}.dataset.sw === 'open'`, 3000).catch(() => assert.fail(`${state}: the row did not open`));
+      await app.run(`(document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })), true)`);
+      await app.until(`${ROW}.dataset.sw === undefined`, 3000);
+    };
+    await swipe("no toast yet");
+    await toast(false);
+    for (let i = 1; i <= 3; i++) await swipe(`a toast came and went, swipe ${i}`);
+    await toast(true);
+    await swipe("a toast is still up");
+    await untoast();
+    await swipe("that one is gone too");
+  } finally {
+    await app.close();
+  }
+});
 
 const D = "section.dlv:not([data-placement=inline])";
 /** Each: `under`, the document's listeners before it is open (a full-screen file's own pull, 1; else none); `seed` puts there what it needs and shows it; `open`; `from` and `by`, its finger; `shown`; `ends`, whether the finger puts it away; `close`. */

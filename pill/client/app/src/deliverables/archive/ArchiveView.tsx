@@ -531,8 +531,9 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
     };
     const cancel = () => void (from = null);
     el.addEventListener("touchstart", start, { passive: true });
-    // On the document: once a toast has shown, Chromium lets the first moves go past a listener on the archive under the
-    // toasts' host (`kit/Toast.tsx`), and the page scrolls under the swipe. A finger begun elsewhere is not its own (`from`).
+    // On the document: under a layer as large as the window (the toasts' host was one, `kit/Toast.tsx`) Chromium lets the
+    // first moves go past a listener on the archive, and the page scrolls under the swipe. A finger begun elsewhere is not
+    // its own (`from`).
     const moves = touchMoves(document, move, { late: false });
     el.addEventListener("touchend", end);
     el.addEventListener("touchcancel", cancel);

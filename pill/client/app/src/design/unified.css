@@ -2714,12 +2714,14 @@ html[data-ground="paper"] .u-toasts {
   --u-toast-shadow-back: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 6px 14px -6px color-mix(in srgb, var(--u-text) 14%, transparent);
   --u-toast-shadow-held: 0 2px 4px color-mix(in srgb, var(--u-text) 10%, transparent), 0 20px 40px -12px color-mix(in srgb, var(--u-text) 30%, transparent);
 }
-/* The host: a manual popover in the top layer, so it stands over an open sheet. It takes no room and no press. */
+/* The host: a manual popover in the top layer, so it stands over an open sheet. It takes no press, and covers nothing: it
+   stays open once a toast has shown, and Chromium reads a finger by the `touch-action` of what is drawn on top even where
+   that takes no press, so a host or a backdrop as large as the window has every row under it lose its swipe. */
 .u-toasts {
   position: fixed;
-  inset: 0;
-  width: auto;
-  height: auto;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
   max-width: none;
   max-height: none;
   margin: 0;
@@ -2729,6 +2731,9 @@ html[data-ground="paper"] .u-toasts {
   color: inherit;
   overflow: visible;
   pointer-events: none;
+}
+.u-toasts::backdrop {
+  display: none;
 }
 /* Tucked in the corner on every page, an open ask's too, and still as the page under it scrolls: 14px from the top (from
    the foot of an iPad's status bar), 16px from the right (past a phone's notch on its side). */

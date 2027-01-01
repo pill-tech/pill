@@ -1087,3 +1087,11 @@ test("V2/V3: titles wrap pretty; a batch row's View is 32px wide at least on a f
   assert.equal(32 + 2 * 6, 44);
   assert.equal(24 - 2 * 6, 12);
 });
+
+test("the host and its backdrop cover none of the page, open as they stay: a finger under them is read by what it is on", () => {
+  const css = read("design/unified.css");
+  const host = /\n\.u-toasts \{\n(  position: fixed;[\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  assert.match(host, /inset: 0 auto auto 0;\s*width: 0;\s*height: 0;/);
+  assert.match(host, /overflow: visible;/, "its cards are still drawn");
+  assert.match(css, /\n\.u-toasts::backdrop \{\s*display: none;\s*\}/);
+});
