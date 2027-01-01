@@ -381,17 +381,25 @@ fn not_live(row: &pill_proto::Routine, rows: &Rows) -> Option<String> {
     None
 }
 
+/// Whether a node connected now says `feature`, as this hub knows it
+/// ([`NodeNow::features`]): what an order and an MCP server's call are gated
+/// by too, never the words of its hello as they came
+/// ([`NodeNow::capabilities`]).
+fn says(now: &NodeNow, feature: &str) -> bool {
+    now.features.iter().any(|said| said == feature)
+}
+
 /// Whether a node connected now may be given a routine's program at all:
 /// it says it runs them, and is no cloud thread sandbox or provider's.
 fn runs_scripts(now: &NodeNow) -> bool {
-    now.capabilities.iter().chain(&now.features).any(|c| c == CAP_ROUTINE_SCRIPTS) && now.sandbox.is_none()
+    says(now, CAP_ROUTINE_SCRIPTS) && now.sandbox.is_none()
 }
 
 /// Whether a node connected now may be sent an integration's trigger at
 /// all: it runs routines' programs, and says it runs triggers. One held in
 /// its sandbox is asked of [`trigger_not_held`] besides.
 fn runs_triggers(now: &NodeNow) -> bool {
-    runs_scripts(now) && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGERS_FEATURE)
+    runs_scripts(now) && says(now, INTEGRATION_TRIGGERS_FEATURE)
 }
 
 /// Why a node connected now cannot hold a trigger's run in its own sandbox,
@@ -402,7 +410,7 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
     if !run.run.proxied {
         return None;
     }
-    let held = CallsHeld::said(|feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature));
+    let held = CallsHeld::said(|feature| says(now, feature));
     held.refuses(run.run.reaches_network(), run.kind == pill_proto::TriggerRunKind::Poll)
 }
 
@@ -514,7 +522,7 @@ fn host_state(host: &NodeId, now: Option<&NodeNow>, os: &str, run: &IntegrationT
         return HostState::Ready;
     }
     let Some(now) = now else { return HostState::Away("the machine that keeps its integration is away".into()) };
-    let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
+    let said = |feature: &str| says(now, feature);
     let why = if !runs_triggers(now) {
         Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
     } else {
@@ -530,10 +538,10 @@ fn host_state(host: &NodeId, now: Option<&NodeNow>, os: &str, run: &IntegrationT
     if let Some(why) = why {
         return HostState::Unable(why.into());
     }
-    if let Some(why) = trigger_wait(run, os, says) {
+    if let Some(why) = trigger_wait(run, os, said) {
         return HostState::Unable(why);
     }
-    if subscribed && !says(INTEGRATION_TRIGGER_SHARED_FEATURE) {
+    if subscribed && !said(INTEGRATION_TRIGGER_SHARED_FEATURE) {
         return HostState::Unable("the machine that keeps its integration runs a pill.dev from before live subscriptions: update it".into());
     }
     HostState::Ready
@@ -2323,7 +2331,7 @@ impl Worker {
         // Each node that runs scripts is told all it is to run, if that
         // changed (an empty list stops what it runs).
         for (node, now) in &connected {
-            if !now.capabilities.iter().chain(&now.features).any(|c| c == CAP_ROUTINE_SCRIPTS) {
+            if !says(now, CAP_ROUTINE_SCRIPTS) {
                 continue;
             }
             let mut watches = want.remove(node).unwrap_or_default();
@@ -2538,7 +2546,7 @@ impl Worker {
     /// what each is to forget once it has what goes to it.
     fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports, Vec<(NodeId, RoutineId)>) {
         let offered = self.subscriptions.is_some();
-        let shares = |node: &NodeId| offered && (runs_in_hub(node) || connected.iter().any(|(id, now)| id == node && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGER_SHARED_FEATURE)));
+        let shares = |node: &NodeId| offered && (runs_in_hub(node) || connected.iter().any(|(id, now)| id == node && says(now, INTEGRATION_TRIGGER_SHARED_FEATURE)));
         let (boot, n) = (self.boot.clone(), &mut self.n);
         let mark = || {
             *n += 1;
@@ -3828,7 +3836,7 @@ fn sync_due(synced: &HashMap<NodeId, (u64, String)>, node: &NodeId, welcomes: u6
 /// those of the trigger as it was planned, so a machine's update never takes
 /// one for another trigger.
 fn lower_for(watches: &mut [RoutineWatchSpec], now: &NodeNow) {
-    if now.capabilities.iter().chain(&now.features).any(|c| c == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE) {
+    if says(now, pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE) {
         return;
     }
     for run in watches.iter_mut().filter_map(|watch| watch.integration.as_mut()) {
@@ -4306,7 +4314,40 @@ mod tests {
     }
 
     fn now(caps: &[&str]) -> NodeNow {
-        NodeNow { connected: true, capabilities: caps.iter().map(|c| (*c).to_owned()).collect(), ..NodeNow::default() }
+        NodeNow { connected: true, features: caps.iter().map(|c| (*c).to_owned()).collect(), ..NodeNow::default() }
+    }
+
+    /// `itm_01MAK4MANF513BJQ4D2WENRRNE`: what a node can do is read from the
+    /// words this hub knows, as an order's and an MCP server's gates read it:
+    /// one in its hello alone counts for nothing.
+    #[test]
+    fn what_a_node_says_counts_only_as_the_hub_knows_it() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_AWS_SSO_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
+            INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE,
+        };
+        let words = [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE];
+        let raw = NodeNow { connected: true, capabilities: words.map(str::to_owned).to_vec(), ..NodeNow::default() };
+        assert!(!runs_scripts(&raw) && !runs_triggers(&raw));
+        assert!(runs_scripts(&now(&words)) && runs_triggers(&now(&words)));
+        // Every word asked for here is one the hub keeps of a hello.
+        let known = pill_proto::wire::known_features();
+        for word in words.into_iter().chain([
+            INTEGRATION_TRIGGER_SHARED_FEATURE,
+            INTEGRATION_TRIGGER_V2_FEATURE,
+            INTEGRATION_TRIGGER_V3_FEATURE,
+            INTEGRATION_MCP_TRIGGERS_FEATURE,
+            INTEGRATION_RUNTIME_V3_FEATURE,
+            INTEGRATION_SECRET_CONFIG_FILE_FEATURE,
+            INTEGRATION_PINNED_CONFIG_FILE_FEATURE,
+            INTEGRATION_ISOLATE_HOME_FEATURE,
+            INTEGRATION_HOME_SECRET_FILES_FEATURE,
+            INTEGRATION_EXEC_HELPERS_FEATURE,
+            INTEGRATION_AWS_SSO_FEATURE,
+            INTEGRATION_SECRET_ENV_HELPER_FEATURE,
+        ]) {
+            assert!(known.contains(&word), "{word}");
+        }
     }
 
     /// `#54761` n2: a trigger held in its host's sandbox goes to a Windows

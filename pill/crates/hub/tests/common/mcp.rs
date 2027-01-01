@@ -4,14 +4,17 @@
 //! message sent, passed on and answered through the hub. Used by
 //! `hub_skills.rs`, `mcp_proxy.rs` and `centralized_skills_mcp_e2e.rs`.
 
+use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, HUB_MCP_PROXY_FEATURE, HUB_SKILLS_FEATURE};
 use pill_proto::{McpHostCatalog, McpProxyReply, McpProxyReq, ReadSkillBlob, ReadSkillBundle, SkillBlobPiece, SkillBundlePiece, ThreadId};
 use serde_json::{json, Value};
 
 use super::*;
 
-/// What a node that hosts and reaches the hub's MCP servers says it takes.
-pub const MCP_FEATURES: &[&str] = &["durable_steer", HUB_MCP_PROXY_FEATURE];
+/// What a node that hosts and reaches the hub's MCP servers says it takes:
+/// one that holds an Integration's server in its own sandbox too, its network
+/// included, as a Mac or a Linux machine does.
+pub const MCP_FEATURES: &[&str] = &["durable_steer", HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE];
 
 /// What a node that takes the hub's skills (or not) says it takes.
 pub async fn speaking(hub: &HubProcess, id: &str, key: &str, skills: bool) -> StandIn {

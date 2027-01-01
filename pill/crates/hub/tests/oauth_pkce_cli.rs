@@ -86,7 +86,10 @@ use common::*;
 use pill_hub::mcp_proxy::{integration_server_id, SIGNED_OUT};
 use pill_hub::remote_mcp::{token_key, DynTransport, HttpRequest, HttpResponse, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+use pill_proto::integrations_exec::{
+    IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_MCP_PROBE_FEATURE,
+    INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+};
 use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, HUB_MCP_PROXY_FEATURE, OAUTH_CAPTURE_FEATURE};
 use pill_proto::{IntegrationProfileRow, McpProxyReply, ProfileAuthState, MCP_ACCESS_DENIED};
 use serde_json::{json, Value};
@@ -1290,7 +1293,7 @@ async fn whoops_sign_in_is_handed_over_as_the_tokens_file_its_server_reads() {
     hub.way.remote_mcp_oauth_flows().set_transport(strap.clone());
     member.done("node.pair", json!({ "id": STUDIO, "name": "studio", "public_key": pill_hub::keys::digest(STUDIO_KEY) }));
     let address = format!("ws://{}", hub.node_address());
-    let plain = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE];
+    let plain = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE];
     let homed: Vec<&str> = plain.iter().copied().chain([INTEGRATION_HOME_SECRET_FILES_FEATURE]).collect();
     let on = |features: Vec<&'static str>, os: &'static str| {
         let address = address.clone();
@@ -1642,7 +1645,7 @@ async fn a_stdio_servers_google_sign_in_is_handed_over_as_credentials_and_gates_
     member.harness("a-harness");
     member.done("node.pair", json!({ "id": STUDIO, "name": "studio", "public_key": pill_hub::keys::digest(STUDIO_KEY) }));
     let address = format!("ws://{}", hub.node_address());
-    let mut studio = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE]).await {
+    let mut studio = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
@@ -1811,7 +1814,7 @@ const LAPTOP_KEY: &str = "the-key-of-the-laptop";
 /// A machine on its line, saying what it runs, as [`studio_on`].
 async fn on_line(hub: &Hub, id: &str, key: &str) -> StandIn {
     let address = format!("ws://{}", hub.node_address());
-    let node = match StandIn::hello_full(&address, id, key, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE]).await {
+    let node = match StandIn::hello_full(&address, id, key, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };

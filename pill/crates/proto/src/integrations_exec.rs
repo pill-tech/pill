@@ -227,10 +227,8 @@ pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 4] = [
 ];
 
 /// How a node holds a call from elsewhere, as its features say it: the one
-/// reading of them. An order and a routine's trigger are sent by the whole
-/// of it ([`CallsHeld::refuses`]); the bridge to an MCP server a node hosts
-/// reads [`CallsHeld::container`] alone, so a macOS or Linux node that says
-/// no sandbox or egress confinement is not refused there.
+/// reading of them. An order, a routine's trigger and a call of an MCP server
+/// a node hosts are all sent by the whole of it ([`CallsHeld::refuses`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CallsHeld {
     /// In the OS's own sandbox, whatever its manifest names

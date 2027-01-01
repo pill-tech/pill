@@ -2144,6 +2144,8 @@ fn the_hubs_words_are_zeron_protos() {
         crate::mcp_proxy::NOT_HERE,
         crate::mcp_proxy::HOST_AWAY,
         crate::mcp_proxy::HOST_CANNOT_HOLD,
+        crate::mcp_proxy::HOST_HAS_NO_SANDBOX,
+        crate::mcp_proxy::HOST_NEEDS_EGRESS,
         crate::mcp_proxy::HOST_NEEDS_CIDRS,
         crate::mcp_proxy::HOST_NEEDS_ISOLATE_HOME,
         crate::mcp_proxy::FLIGHTY_SIGN_IN_ENDED,
