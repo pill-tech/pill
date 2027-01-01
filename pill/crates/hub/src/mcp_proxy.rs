@@ -1335,24 +1335,24 @@ impl HostNeeds {
     /// Whether a thread on the server's own machine, which said `speaks` on
     /// the connection it has now (none: nothing yet), calls it through the
     /// hub instead of running it in place. An older machine would drop what
-    /// it does not know the server asks for, and run it with no network or
-    /// in its owner's own `HOME`; the hub says to update it, or holds the
-    /// call until the machine has said what it can. One that cannot hold the
-    /// server at all refuses it itself, in place.
+    /// it does not know the server asks for, and run it with its network not
+    /// held, with none, or in its owner's own `HOME`; the hub says to update
+    /// it, or holds the call until the machine has said what it can. Windows
+    /// refuses one it cannot hold itself, in place.
     fn through_the_hub(self, speaks: Option<LinkSpeaks>) -> bool {
         match speaks {
             Some(speaks) if self.sandbox && speaks.held.container => false,
-            Some(speaks) => (self.egress_cidrs && !speaks.egress_cidrs) || (self.isolate_home && !speaks.isolate_home),
-            None => self.egress_cidrs || self.isolate_home,
+            Some(speaks) => (self.sandbox && !(speaks.held.sandbox && speaks.held.egress)) || (self.egress_cidrs && !speaks.egress_cidrs) || (self.isolate_home && !speaks.isolate_home),
+            None => self.sandbox || self.egress_cidrs || self.isolate_home,
         }
     }
 
     /// Whether every call of such a server is refused on a host that holds
-    /// calls as `held`, and no update of its Pill would change that: a thread
-    /// is not given one. Windows refuses it in place too (`local`); a machine
-    /// with no sandbox is left to answer for its own threads' itself.
-    fn never_held(self, held: CallsHeld, local: bool) -> bool {
-        self.sandbox && (held.container || (!local && !held.sandbox))
+    /// calls as `held`, and no update of its Pill would change that: Windows,
+    /// or a machine with no sandbox. No thread is given one, on that machine
+    /// or elsewhere: it is refused in place too.
+    fn never_held(self, held: CallsHeld) -> bool {
+        self.sandbox && (held.container || !held.sandbox)
     }
 }
 
@@ -2601,10 +2601,13 @@ impl McpHub {
     /// right stays, so its caller is told to update; so does one whose machine
     /// has said nothing since the hub started.
     fn leave_out_never_held(&self, hosts: &HashMap<McpServerId, NodeId>, given: &mut Vec<ResolvedMcpServer>) {
+        let last_held: HashMap<&NodeId, CallsHeld> = {
+            let state = self.state();
+            hosts.values().filter_map(|host| Some((host, *state.last_held.get(host)?))).collect()
+        };
         given.retain(|server| {
             let (Some(integration), Some(host)) = (server.integration.as_deref(), hosts.get(&server.id)) else { return true };
-            let held = self.state().last_held.get(host).copied();
-            held.is_none_or(|held| !self.host_needs(integration).never_held(held, server.local))
+            last_held.get(host).is_none_or(|held| !self.host_needs(integration).never_held(*held))
         });
     }
 
@@ -4867,9 +4870,10 @@ impl McpHub {
             // Its Integrations' `stdio_mcp` servers: how to run each, and
             // no secret.
             // One its host cannot hold is among them: no call of it is sent
-            // there ([`McpHub::cannot_hold`]), and a thread on that machine
-            // is told why by the machine itself, or, where it would not know
-            // why, by the hub ([`McpHub::resolve_turn`]).
+            // there ([`McpHub::cannot_hold`]). A thread is not given one it
+            // can never hold ([`McpHub::leave_out_never_held`]); one on that
+            // machine calls one an update would put right through the hub,
+            // to be told so ([`HostNeeds::through_the_hub`]).
             // One whose profile's name a removed one still has there is not:
             // it would start signed in as that one. Looked at after the
             // record: a removal is pending before the record says so. Any
@@ -22825,11 +22829,11 @@ mod tests {
     }
 
     /// `itm_01MAK4MANF513BJQ4D2WENRRNE`: a thread is not given a server its
-    /// machine can never hold: on Windows from anywhere, in place too, and on
-    /// a machine with no sandbox from elsewhere alone. One an update would put
-    /// right is given, to be told so; one that runs held in no sandbox always
-    /// is. It stays so while the machine is away, and is given again once it
-    /// is back and says it holds one.
+    /// machine can never hold, on Windows or on a machine with no sandbox:
+    /// from anywhere, in place too. One an update would put right is given,
+    /// to be told so; one that runs held in no sandbox always is. It stays so
+    /// while the machine is away, and is given again once it is back and says
+    /// it holds one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_server_its_machine_can_never_hold_is_given_to_no_thread() {
         use pill_proto::integrations_exec::{
@@ -22852,19 +22856,20 @@ mod tests {
         };
         let windows_whole = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE];
         given("nothing said since the hub started", false, true).await;
-        for (when, said, in_place, elsewhere) in [
-            ("Windows", &windows_whole[2..3], false, false),
-            ("Windows, its setup whole", &windows_whole[..], false, false),
-            ("no sandbox", &[][..], true, false),
-            ("from before its network was held", &windows_whole[..1], true, true),
-            ("a Mac or a Linux machine", &windows_whole[..2], true, true),
+        for (when, said, openscad) in [
+            ("Windows", &windows_whole[2..3], false),
+            ("Windows, its setup whole", &windows_whole[..], false),
+            ("no sandbox", &[][..], false),
+            ("from before its network was held", &windows_whole[..1], true),
+            ("a Mac or a Linux machine", &windows_whole[..2], true),
         ] {
             let said: Vec<String> = said.iter().copied().chain([HUB_MCP_PROXY_FEATURE]).map(str::to_owned).collect();
             hub.link_up(&node, 1, &said, false).await;
-            given(when, true, in_place).await;
-            given(when, false, elsewhere).await;
+            given(when, true, openscad).await;
+            given(when, false, openscad).await;
             hub.link_down(&node);
-            given(&format!("{when}, away"), false, elsewhere).await;
+            given(&format!("{when}, away"), true, openscad).await;
+            given(&format!("{when}, away"), false, openscad).await;
         }
         // A cloud sandbox's link hosts none: nothing of it is kept.
         let link: NodeId = id("nod_", 77);
@@ -22872,6 +22877,60 @@ mod tests {
         assert!(hub.outbox.put(&link, 1, line).installed());
         hub.link_up(&link, 1, &windows(), true).await;
         assert!(hub.speaks(&link) && !hub.state().last_held.contains_key(&link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `itm_01MAK4MANF513BJQ4D2WENRRNE`: a held server that needs no more of
+    /// its host than that (OpenSCAD) is run in place only where the machine
+    /// says now that it holds its network too. On one from before that, or not
+    /// welcomed yet, a thread there calls it through the hub, which adds its
+    /// safety notes itself; the older machine is never sent the call, and the
+    /// thread is told to update it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_proxy_a_held_server_runs_in_place_only_where_its_network_is_held() {
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-held-in-place").await;
+        connected(&record, &me, &project, &node, "openscad", "standard").await;
+        let needs = hub.host_needs("openscad");
+        assert!(needs.sandbox && !needs.egress_cidrs && !needs.isolate_home, "the premise");
+        let row = thread_row(&record, &thread).await;
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        let on_it = async |when: &str, local: bool| {
+            let given = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
+            let own = given.iter().find(|s| s.integration.as_deref() == Some("openscad")).unwrap_or_else(|| panic!("given, {when}: {given:?}"));
+            assert_eq!(own.local, local, "{when}");
+            assert_eq!(own.safety_notes, if local { shipped_safety_notes("openscad") } else { Vec::new() }, "{when}");
+            given
+        };
+        let saying = |words: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE].iter().chain(words).map(|&said| said.to_owned()).collect() };
+
+        hub.link_up(&node, 1, &saying(&[INTEGRATION_SANDBOX_FEATURE]), false).await;
+        let given = on_it("from before its network was held", false).await;
+        let openscad = given.iter().find(|s| s.integration.as_deref() == Some("openscad")).unwrap().id.clone();
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime.clone(), &given, None));
+        hub.take_req(
+            &node,
+            McpProxyReq {
+                call_id: "c-1".into(),
+                thread: thread.clone(),
+                server: openscad,
+                session_id: Some("s-1".into()),
+                message: serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+                expects_reply: true,
+            },
+        );
+        // The first frame of either kind: no call went before it.
+        let told = serde_json::to_string(&reply_to(&mut sent, "c-1").await).unwrap();
+        assert!(told.contains(HOST_NEEDS_EGRESS), "{told}");
+        assert!(hub.state().pending.is_empty(), "nothing is asked of it");
+
+        // Back on a new connection, not welcomed there yet.
+        let (line, _at_node) = hub.outbox.line();
+        assert!(hub.outbox.put(&node, 2, line).installed());
+        assert!(hub.said_now(&node).is_none());
+        on_it("not welcomed yet", false).await;
+        hub.link_up(&node, 2, &saying(&[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]), false).await;
+        on_it("updated and welcomed", true).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -22999,24 +23058,25 @@ mod tests {
 
     /// `#85774` P2: a machine back on a new connection is one the hub knows
     /// nothing of until it is welcomed there, whatever it said on the one
-    /// before. A thread on it meanwhile calls a server that needs address
-    /// ranges or a `HOME` of its own through the hub, never in place, where
-    /// an older Mac would run it in the person's own `HOME`; one that needs
-    /// neither still runs in place. Once welcomed, what it says now decides.
+    /// before. A thread on it meanwhile calls a server held in its sandbox
+    /// through the hub, never in place, where an older Mac would run it with
+    /// its network not held, or in the person's own `HOME`; one held in no
+    /// sandbox still runs in place. Once welcomed, what it says now decides.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_machine_back_and_not_welcomed_yet_runs_no_server_in_place_that_needs_its_word() {
         use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE};
         let (hub, record, me, project, thread, node, _sent, dir) = a_hub_with_a_thread("mcp-proxy-back-not-welcomed").await;
-        // Telegram needs both, OpenSCAD neither.
-        let servers = [("telegram", true), ("openscad", false)];
-        for (integration, both) in servers {
+        // Telegram needs address ranges and a `HOME` of its own too, OpenSCAD
+        // a sandbox alone, FreeCAD nothing.
+        let servers = [("telegram", true, true), ("openscad", true, false), ("freecad", false, false)];
+        for (integration, sandbox, both) in servers {
             let needs = hub.host_needs(integration);
-            assert_eq!((needs.egress_cidrs, needs.isolate_home), (both, both), "{integration}");
+            assert_eq!((needs.sandbox, needs.egress_cidrs, needs.isolate_home), (sandbox, both, both), "{integration}");
             connected(&record, &me, &project, &node, integration, "standard").await;
         }
         let row = thread_row(&record, &thread).await;
         let runtime = EffectiveRuntime::Node { node: node.clone() };
-        let in_place = async |when: &str, expected: [bool; 2]| {
+        let in_place = async |when: &str, expected: [bool; 3]| {
             let given = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
             for ((integration, ..), local) in servers.into_iter().zip(expected) {
                 let own = given.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {given:?}"));
@@ -23036,38 +23096,48 @@ mod tests {
         };
 
         hub.link_up(&node, 1, &old, false).await;
-        in_place("welcomed, an older Mac", [false, true]).await;
+        in_place("welcomed, an older Mac", [false, true, true]).await;
         back_on(2);
-        in_place("an older Mac back, not welcomed yet", [false, true]).await;
+        in_place("an older Mac back, not welcomed yet", [false, false, true]).await;
         hub.link_up(&node, 2, &new, false).await;
-        in_place("updated and welcomed", [true, true]).await;
+        in_place("updated and welcomed", [true, true, true]).await;
         // What it said before is no word for the connection it has now.
         back_on(3);
-        in_place("back again, not welcomed yet", [false, true]).await;
+        in_place("back again, not welcomed yet", [false, false, true]).await;
         hub.link_up(&node, 3, &saying(&[INTEGRATION_ISOLATE_HOME_FEATURE]), false).await;
-        in_place("welcomed, saying one of the two", [false, true]).await;
+        in_place("welcomed, saying one of the two", [false, true, true]).await;
         // Its link gone altogether.
         hub.link_down(&node);
-        in_place("away", [false, true]).await;
+        in_place("away", [false, false, true]).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A server that needs only one of the two is held to that one alone. No
-    /// shipped server is both that and run in place (WHOOP, a `HOME` alone,
-    /// is signed in by the hub, so always called through it).
+    /// A server held in a sandbox needs its host to hold it there, its network
+    /// too. One that needs address ranges or a `HOME` of its own besides, not
+    /// both, is held to that one alone. No shipped server is both that and run
+    /// in place (WHOOP, a `HOME` alone, is signed in by the hub, so always
+    /// called through it).
     #[test]
     fn mcp_proxy_a_server_that_needs_one_thing_of_its_host_is_held_to_that_alone() {
         let said = |egress_cidrs, isolate_home, container| Some(LinkSpeaks { sandbox: false, held: CallsHeld { container, ..HOLDS }, egress_cidrs, isolate_home, secret_env_helper: false, conn: 1, ready: true });
         let home = HostNeeds { sandbox: true, egress_cidrs: false, isolate_home: true };
         let cidrs = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: false };
         let neither = HostNeeds { sandbox: true, ..HostNeeds::default() };
-        for (needs, name, expected) in [(home, "home", [true, false, true, false]), (cidrs, "cidrs", [true, true, false, false]), (neither, "neither", [false; 4])] {
+        for (needs, name, expected) in [(home, "home", [true, false, true, false]), (cidrs, "cidrs", [true, true, false, false]), (neither, "neither", [true, false, false, false])] {
             // Nothing said yet, a home alone, address ranges alone, both.
             let on = [None, said(false, true, false), said(true, false, false), said(true, true, false)];
             assert_eq!(on.map(|speaks| needs.through_the_hub(speaks)), expected, "{name}");
+            // From before its network was held, or with no sandbox, whatever
+            // else it says.
+            for held in [CallsHeld { egress: false, ..HOLDS }, CallsHeld { sandbox: false, ..HOLDS }, CallsHeld::default()] {
+                let speaks = said(true, true, false).map(|speaks| LinkSpeaks { held, ..speaks });
+                assert!(needs.through_the_hub(speaks), "{name}, {held:?}");
+                assert!(!HostNeeds::default().through_the_hub(speaks), "held in no sandbox: {held:?}");
+            }
             // Windows refuses it itself, in place.
             assert!(!needs.through_the_hub(said(false, false, true)), "{name}");
         }
+        assert!(!HostNeeds::default().through_the_hub(None), "held in no sandbox, nothing said yet");
     }
 
     /// `itm_01MAYDR01JN1K9GMNX5QF09MWS`: a server that asks for a `HOME` of

@@ -4323,8 +4323,9 @@ mod tests {
     #[test]
     fn what_a_node_says_counts_only_as_the_hub_knows_it() {
         use pill_proto::integrations_exec::{
-            INTEGRATION_AWS_SSO_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
-            INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE,
+            INTEGRATION_AWS_SSO_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE,
+            INTEGRATION_EGRESS_TIER_FEATURES, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
+            INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE,
         };
         let words = [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE];
         let raw = NodeNow { connected: true, capabilities: words.map(str::to_owned).to_vec(), ..NodeNow::default() };
@@ -4332,7 +4333,8 @@ mod tests {
         assert!(runs_scripts(&now(&words)) && runs_triggers(&now(&words)));
         // Every word asked for here is one the hub keeps of a hello.
         let known = pill_proto::wire::known_features();
-        for word in words.into_iter().chain([
+        let tiers = INTEGRATION_EGRESS_TIER_FEATURES.map(|(word, _)| word);
+        for word in words.into_iter().chain(tiers).chain([
             INTEGRATION_TRIGGER_SHARED_FEATURE,
             INTEGRATION_TRIGGER_V2_FEATURE,
             INTEGRATION_TRIGGER_V3_FEATURE,
@@ -4345,6 +4347,13 @@ mod tests {
             INTEGRATION_EXEC_HELPERS_FEATURE,
             INTEGRATION_AWS_SSO_FEATURE,
             INTEGRATION_SECRET_ENV_HELPER_FEATURE,
+            INTEGRATION_EGRESS_CIDRS_FEATURE,
+            INTEGRATION_EGRESS_PORTS_FEATURE,
+            INTEGRATION_UNIX_SOCKETS_FEATURE,
+            // How it holds a call (`CallsHeld::said`), with its tiers above.
+            INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
         ]) {
             assert!(known.contains(&word), "{word}");
         }
