@@ -364,25 +364,28 @@ test("whole ticks, at any size: whole, ascending, around the values, at most 32"
   }
 });
 
-/** What a canvas is asked to draw: each path, box and dot, with the dash it is drawn in. */
+/** What a canvas is asked to draw: each path, box, tint, dot and ring, with the dash it is drawn in. */
 function canvasOf(spec, w = 640, h = 200) {
-  const out = { paths: [], hollow: [], filled: [], dots: [] };
+  const out = { paths: [], hollow: [], filled: [], washed: [], dots: [] };
   let pts = [];
+  let arc = null;
   let dash = "";
   const ctx = new Proxy(
     {
       setLineDash: (d) => (dash = d.join(" ")),
-      beginPath: () => (pts = []),
+      globalAlpha: 1,
+      beginPath: () => ((pts = []), (arc = null)),
       moveTo: (x, y) => pts.push([x, y]),
       lineTo: (x, y) => pts.push([x, y]),
-      stroke: () => pts.length && out.paths.push({ pts, dash, width: ctx.lineWidth }),
-      strokeRect: (...b) => out.hollow.push(b),
-      fillRect: (...b) => out.filled.push(b),
-      arc: (x, y) => out.dots.push([x, y]),
+      stroke: () => (arc ? out.dots.push({ ...arc, ring: ctx.lineWidth, dash, tone: ctx.strokeStyle }) : pts.length && out.paths.push({ pts, dash, width: ctx.lineWidth })),
+      fill: () => arc && out.dots.push({ ...arc, tone: ctx.fillStyle }),
+      strokeRect: (...box) => out.hollow.push({ box, dash, tone: ctx.strokeStyle, alpha: ctx.globalAlpha }),
+      fillRect: (...box) => (ctx.globalAlpha === 1 ? out.filled : out.washed).push({ box, tone: ctx.fillStyle, alpha: ctx.globalAlpha }),
+      arc: (x, y, r) => (arc = { x, y, r }),
     },
     { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => ((t[k] = v), true) },
   );
-  I.drawCanvas(ctx, I.check({ ...spec, renderer: "canvas" }), w, h, { text: "a", "text-2": "b", rule: "c", ground: "d" });
+  I.drawCanvas(ctx, I.check({ ...spec, renderer: "canvas" }), w, h, { text: "text", "text-2": "text-2", rule: "rule", ground: "ground" });
   // Lines 1px wide are the axis and the readout's guide.
   return { ...out, paths: out.paths.filter((p) => p.width > 1) };
 }
@@ -404,14 +407,30 @@ function marks(spec, w = 640, h = 200) {
       p.pts.forEach(([x, y], j) => (near(x, paths[i].pts[j][0], "x"), near(y, paths[i].pts[j][1], "y")));
     });
   }
-  const hollow = rects.filter((r) => r.hollow).length;
-  assert.equal((svg.match(/<rect [^>]*fill="none"/g) ?? []).length, hollow);
-  assert.equal(canvas.hollow.length, hollow);
-  assert.equal(canvas.filled.length, rects.length - hollow);
-  assert.equal((svg.match(/<circle /g) ?? []).length, dots.length);
-  assert.equal(canvas.dots.length, dots.length);
-  const at = (p) => p.pts.map(([x]) => xs.indexOf(x));
-  return { paths: paths.map((p) => ({ at: at(p), dash: p.dash, tone: p.tone })), rects, dots: dots.map((d) => xs.indexOf(d.x)), plot, xs, all: paths };
+  const attrs = (tag) => [...svg.matchAll(new RegExp(`<${tag} ([^>]*)/>`, "g"))].map((m) => Object.fromEntries([...m[1].matchAll(/([\w-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]])));
+  const tone = (v) => v.replace(/^var\(--u-(.*)\)$/, "$1");
+  const edge = (r) => `${r.tone} edge ${r.dash || "whole"}`;
+  const hollow = rects.filter((r) => r.hollow);
+  const boxes = attrs("rect");
+  assert.equal(boxes.length, rects.length);
+  assert.deepEqual(boxes.filter((b) => b.stroke).map((b) => edge({ tone: tone(b.stroke), dash: b["stroke-dasharray"] })), hollow.map(edge), "the same edges");
+  assert.deepEqual(canvas.hollow.map(edge), hollow.map(edge), "the same edges on the canvas");
+  assert.ok(canvas.hollow.every((b) => b.alpha === 1), "an edge is never faded");
+  const washed = hollow.filter((r) => r.wash).map((r) => `${r.tone} 0.3`);
+  assert.deepEqual(boxes.filter((b) => b["fill-opacity"]).map((b) => `${tone(b.fill)} ${b["fill-opacity"]}`), washed, "the same tints");
+  assert.deepEqual(canvas.washed.map((b) => `${b.tone} ${b.alpha}`), washed, "the same tints on the canvas");
+  assert.equal(boxes.filter((b) => b.fill === "none").length, hollow.length - washed.length);
+  assert.equal(canvas.filled.length, rects.length - hollow.length);
+  const round = (d) => `${d.tone} r ${d.r} ring ${d.ring ?? "none"}`;
+  const circles = attrs("circle").map((c) => ({ x: +c.cx, y: +c.cy, r: +c.r, ring: c.stroke && +c["stroke-width"], tone: tone(c.stroke ?? c.fill), fill: c.fill }));
+  for (const drawn of [circles, canvas.dots]) {
+    assert.deepEqual(drawn.map(round), dots.map(round), "the same dots and rings");
+    drawn.forEach((d, i) => (near(d.x, dots[i].x, "x"), near(d.y, dots[i].y, "y")));
+  }
+  assert.ok(circles.every((c) => !c.ring || c.fill === "none") && canvas.dots.every((d) => !d.ring || d.dash === ""), "a ring is open, its line whole");
+  // A line into a ring stops short of its point: the point is the nearest one.
+  const at = (p) => p.pts.map(([x]) => xs.reduce((b, v, j) => (Math.abs(v - x) < Math.abs(xs[b] - x) ? j : b), 0));
+  return { paths: paths.map((p) => ({ at: at(p), dash: p.dash, tone: p.tone })), rects, dots: dots.map((d) => ({ ...d, at: xs.indexOf(d.x) })), plot, xs, all: paths };
 }
 const one = (type, values, more = {}) => ({ type, labels: values.map((_, i) => `d${i}`), series: [{ name: "n", values }], ...more });
 
@@ -446,6 +465,15 @@ test("`from`: the axis reaches it, on every kind of chart", () => {
     ["bar", [1, 2], -2, ["−2", "−1", "0", "1", "2"]],
     ["bar", [0, 0], 0, ["0", "1"]],
     ["stacked-bar", [[1, 2], [1, 0]], 4, ["0", "1", "2", "3", "4"]],
+    // Nothing yet on any bar: from the baseline up, stacked as beside one another.
+    ...["bar", "stacked-bar"].flatMap((type) => [
+      [type, [[null, null], [null, null]], 5, ["5", "6"]],
+      [type, [[null, null], [null, null]], -5, ["−5", "−4"]],
+      [type, [[null, null], [null, null]], 0, ["0", "1"]],
+      [type, [[null, null], [null, null]], undefined, ["0", "1"]],
+      [type, [[null, 2], [null, null]], 5, ["0", "2", "4", "6"]],
+      [type, [[null, 0], [null, null]], undefined, ["0", "1"]],
+    ]),
   ])
     for (const decimals of [undefined, 0]) assert.deepEqual(axis(type, values, { from, decimals }), want, `${type} ${JSON.stringify(values)} from ${from}, decimals ${decimals}`);
   // A `from` that is not whole lets the gridlines be, unless whole ones are asked for.
@@ -497,19 +525,25 @@ test("`decimals: 0`: whole gridlines at every small range", () => {
 test("`partialFrom`, a line: dashed from the last finished point on, never over a gap, in the SVG and on the canvas", () => {
   const lines = (values, partialFrom, type = "line") => {
     const m = marks(one(type, values, { partialFrom }));
-    return [...m.paths.map((p) => `${p.dash ? "dashed" : "solid"} ${p.at.join("-")}`), ...m.dots.map((i) => `dot ${i}`)];
+    return [...m.paths.map((p) => `${p.dash ? "dashed" : "solid"} ${p.at.join("-")}`), ...m.dots.map((d) => `${d.ring ? "ring" : "dot"} ${d.at}`)];
   };
-  for (const type of ["line", "sparkline"]) {
-    assert.deepEqual(lines([1, 2, 3, 4], 3, type), ["solid 0-1-2", "dashed 2-3"]);
-    assert.deepEqual(lines([1, 2, 3, 4], 2, type), ["solid 0-1", "dashed 1-2-3"]);
-    assert.deepEqual(lines([1, 2, 3, 4], 1, type), ["dashed 0-1-2-3"], "one finished point: where the dashes start");
-    assert.deepEqual(lines([1, 2, 3, 4], 0, type), ["dashed 0-1-2-3"]);
-    assert.deepEqual(lines([1, 2, null, 4], 3, type), ["solid 0-1", "dot 3"], "a gap before it is not bridged");
-    assert.deepEqual(lines([1, 2, 3, null], 3, type), ["solid 0-1-2"], "nothing yet today");
-    assert.deepEqual(lines([1, 2, 3, null, 5, 6], 2, type), ["solid 0-1", "dashed 1-2", "dashed 4-5"]);
-    assert.deepEqual(lines([1, null, 3, 4], 3, type), ["dashed 2-3", "dot 0"]);
-    assert.deepEqual(lines([7], 0, type), ["dot 0"]);
-    assert.deepEqual(lines([null, null], 1, type), []);
+  // `rings`: the open ring each stretch in progress ends in; a sparkline draws one only where no line leads to it.
+  for (const [values, partialFrom, want, rings, alone = []] of [
+    [[1, 2, 3, 4], 3, ["solid 0-1-2", "dashed 2-3"], ["ring 3"]],
+    [[1, 2, 3, 4], 2, ["solid 0-1", "dashed 1-2-3"], ["ring 3"]],
+    [[1, 2, 3, 4], 1, ["dashed 0-1-2-3"], ["ring 3"]], // one finished point: where the dashes start
+    [[1, 2, 3, 4], 0, ["dashed 0-1-2-3"], ["ring 3"]],
+    [[1, 2, null, 4], 3, ["solid 0-1"], ["ring 3"], ["ring 3"]], // a gap before it is not bridged
+    [[1, 2, 3, null], 3, ["solid 0-1-2"], []], // nothing yet today
+    [[1, 2, 3, null, 5, 6], 2, ["solid 0-1", "dashed 1-2", "dashed 4-5"], ["ring 2", "ring 5"]],
+    [[1, null, 3, 4], 3, ["dashed 2-3"], ["dot 0", "ring 3"], ["dot 0"]],
+    [[7], 0, [], ["ring 0"], ["ring 0"]],
+    [[null, null], 1, [], []],
+    [[1, null, 3], undefined, [], ["dot 0", "dot 2"], ["dot 0", "dot 2"]],
+  ]) {
+    const say = `${JSON.stringify(values)} from ${partialFrom}`;
+    assert.deepEqual(lines(values, partialFrom), [...want, ...rings], say);
+    assert.deepEqual(lines(values, partialFrom, "sparkline"), [...want, ...alone], `${say}, sparkline`);
   }
   // Three series: each in its own tone, its stretch in progress in a dash no other stretch on the chart has.
   const spec = { type: "line", labels, series: ["A", "B", "C"].map((name, i) => ({ name, values: [1 + i, 2 + i, 3 + i, 4 + i] })), partialFrom: 3 };
@@ -521,19 +555,70 @@ test("`partialFrom`, a line: dashed from the last finished point on, never over 
   assert.ok(!/#[0-9a-f]{3,8}\b|opacity/i.test(I.svg(I.check(spec))), "no colour, no fading");
 });
 
-test("`partialFrom`, bars: an outline from it on, in the SVG and on the canvas", () => {
-  const two = [{ name: "A", values: [1, 2, 3, 4] }, { name: "B", values: [2, 1, 2, 1] }];
-  for (const type of ["bar", "stacked-bar"]) {
-    const { rects, xs } = marks({ type, labels, series: two, partialFrom: 2 });
-    assert.equal(rects.length, 8);
-    for (const r of rects) {
-      const i = xs.reduce((b, x, j) => (Math.abs(x - r.x - r.w / 2) < Math.abs(xs[b] - r.x - r.w / 2) ? j : b), 0);
-      assert.equal(!!r.hollow, i >= 2, `${type} ${i}`);
-    }
-    assert.equal(marks({ type, labels, series: two }).rects.filter((r) => r.hollow).length, 0);
+test("`partialFrom`, a line: its last stretch stops at the outer edge of an open ring on the point itself", () => {
+  const ring = (values, more = {}, w = 640) => {
+    const m = marks(one("line", values, { partialFrom: values.length - 1, ...more }), w);
+    return { ...m, ring: m.dots.at(-1), dashed: m.all.filter((p) => p.dash) };
+  };
+  for (const values of [[5, 6, 7, 2], [5, 6, 2, 7], [4, 4, 4, 4]]) {
+    const { ring: o, dashed, plot, xs } = ring(values, { from: 0 });
+    assert.deepEqual([o.r, o.ring, o.at], [2.5, 1.5, 3]);
+    const [a, b] = dashed[0].pts;
+    assert.ok(Math.abs(Math.hypot(b[0] - o.x, b[1] - o.y) - 3.25) < 1e-9, "the line stops at the ring's outer edge");
+    assert.ok(Math.abs((b[0] - a[0]) * (o.y - a[1]) - (b[1] - a[1]) * (o.x - a[0])) < 1e-6 && b[0] < o.x, "on its way to the point");
+    assert.equal(o.x, xs[3]);
+    assert.ok(o.y >= plot.y && o.y <= plot.y + plot.h);
   }
-  // The third series is an outline all along.
-  assert.equal(marks({ type: "bar", labels, series: [...two, { name: "C", values: [1, 1, 1, 1] }], partialFrom: 3 }).rects.filter((r) => r.hollow).length, 4 + 2);
+  // Points closer together than the ring is wide (a year of days): none is drawn inside it, and it still stands on
+  // today. Where the whole stretch in progress is inside, the finished line is the one that stops at the edge.
+  const year = Array.from({ length: 365 }, () => 4);
+  for (const [partialFrom, dashes] of [[364, 0], [350, 1]]) {
+    const { ring: o, all, paths } = ring(year, { partialFrom }, 344);
+    assert.equal(o.at, 364);
+    assert.deepEqual(paths.map((p) => !!p.dash), dashes ? [false, true] : [false]);
+    const gaps = all.flatMap((p) => p.pts).map(([x, y]) => Math.hypot(x - o.x, y - o.y));
+    assert.ok(Math.abs(Math.min(...gaps) - 3.25) < 1e-9, `${partialFrom}: ${Math.min(...gaps)}`);
+  }
+  // Alone on a sparkline it is as wide as the dot of a finished point; a joined one is drawn to the point itself.
+  const [lone] = marks(one("sparkline", [5, 6, null, 3], { partialFrom: 3 }), 120, 32).dots;
+  assert.deepEqual([lone.r, lone.ring], [1.5, 1]);
+  const joined = marks(one("sparkline", [5, 6, 7, 3], { partialFrom: 3 }), 120, 32);
+  assert.equal(joined.all.at(-1).pts.at(-1)[0], joined.xs[3]);
+
+  // The names beside the plot stand 2px further out where there is a ring, and keep their room.
+  const names = (more) => {
+    const l = I.layout(I.check({ type: "line", labels, series: [{ name: "Search", values: [1, 2, 3, 4] }, { name: "Direct", values: [2, 3, 4, 5] }], ...more }), 640, 200);
+    const [name] = l.prims.filter((p) => p.label);
+    return [name.x - l.plot.x - l.plot.w, 640 - name.x];
+  };
+  const [gap, room] = names({});
+  assert.equal(gap, 6);
+  assert.deepEqual(names({ partialFrom: 3 }), [8, room]);
+  for (const type of ["bar", "stacked-bar"]) assert.deepEqual(names({ type, partialFrom: 3 }), [6, room], type);
+  const gone = [{ name: "Search", values: [1, 2, 3, null] }, { name: "Direct", values: [2, 3, 4, null] }];
+  assert.deepEqual(names({ series: gone, partialFrom: 3 }), [6, room], "nothing yet today: no ring");
+});
+
+test("`partialFrom`, bars: tinted with a dashed edge from it on, in the SVG and on the canvas", () => {
+  const abc = [{ name: "A", values: [1, 2, 3, 4] }, { name: "B", values: [2, 1, 2, 1] }, { name: "C", values: [1, 1, 1, 1] }];
+  /** Each series' bars, in order of day: its fill and its edge. */
+  const looks = (type, more) => {
+    const { rects, xs } = marks({ type, labels, series: abc, ...more });
+    assert.equal(rects.length, 12);
+    const day = (r) => xs.reduce((b, x, j) => (Math.abs(x - r.x - r.w / 2) < Math.abs(xs[b] - r.x - r.w / 2) ? j : b), 0);
+    const order = type === "bar" ? rects : abc.flatMap((_, si) => rects.filter((_, i) => i % 3 === si));
+    assert.deepEqual(order.map(day), [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]);
+    return [0, 4, 8].map((i) => order.slice(i, i + 4).map((r) => (r.hollow ? `${r.wash ? "tint" : "none"}, ${r.dash || "whole"}` : "full")));
+  };
+  for (const type of ["bar", "stacked-bar"]) {
+    const two = ["full", "full", "tint, 3 2", "tint, 3 2"];
+    assert.deepEqual(looks(type, { partialFrom: 2 }), [two, two, ["none, whole", "none, whole", "none, 3 2", "none, 3 2"]], type);
+    // No period in progress: the third series keeps its dashed edge, as ever.
+    for (const partialFrom of [undefined, null]) assert.deepEqual(looks(type, { partialFrom }), [Array(4).fill("full"), Array(4).fill("full"), Array(4).fill("none, 3 2")], type);
+  }
+  // A zero so far today is a line on the baseline.
+  const { rects, plot } = marks({ type: "bar", labels, series: [{ name: "A", values: [1, 2, 3, 0] }], partialFrom: 3 });
+  assert.deepEqual([rects[3].h, rects[3].y, rects[3].wash], [1, plot.y + plot.h, true]);
 });
 
 test("`partialFrom`: each series is said once at every point, the join and today among them", () => {

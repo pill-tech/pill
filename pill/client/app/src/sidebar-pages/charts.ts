@@ -30,7 +30,8 @@ export interface ChartSpec {
   decimals?: number;
   /** A number the value axis always reaches, such as 0: a line of 5, 6, 7 then stands on zero. */
   from?: number | null;
-  /** The index of the first period still in progress (today): drawn dashed from the point before it on, bars hollow. */
+  /** The index of the first period still in progress (today). A line is dashed from the point before it on and ends
+   *  in an open ring; a bar is tinted, with a dashed edge. */
   partialFrom?: number | null;
   /** The chart's accessible name. */
   label?: string;
@@ -40,9 +41,9 @@ export type Tone = "text" | "text-2" | "rule" | "ground";
 
 export type Prim =
   | { k: "line"; x1: number; y1: number; x2: number; y2: number; tone: Tone; dash?: string }
-  | { k: "rect"; x: number; y: number; w: number; h: number; tone: Tone; hollow?: boolean }
+  | { k: "rect"; x: number; y: number; w: number; h: number; tone: Tone; hollow?: boolean; dash?: string; wash?: boolean }
   | { k: "path"; pts: [number, number][]; tone: Tone; dash: string; width: number }
-  | { k: "dot"; x: number; y: number; r: number; tone: Tone }
+  | { k: "dot"; x: number; y: number; r: number; tone: Tone; /** An open ring, its line this wide. */ ring?: number }
   | { k: "text"; x: number; y: number; text: string; tone: Tone; anchor: "start" | "middle" | "end"; label?: boolean };
 
 export interface Normal {
@@ -125,6 +126,9 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
   // The same three where the period is still in progress: each its own line with the gaps opened up, so it reads as
   // unfinished beside its own finished stretch and is still told from the other two (round ends add 2 to a dash).
   const PARTIAL = ["3 5", "6 8", "0.1 5"];
+  // How much of its tone fills a bar in progress, and the open ring a line in progress ends in.
+  const WASH = 0.3;
+  const RING = { r: 2.5, width: 1.5 };
   const MINUS = "−";
   const LABEL_FONT = '500 11px "Instrument Sans"';
   const fail = (why: string): never => {
@@ -263,12 +267,13 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
         let pos = 0;
         let neg = 0;
         for (const s of n.series) {
-          const v = s.values[i] ?? 0;
+          const v = s.values[i];
+          if (v === null || v === undefined) continue;
           if (v >= 0) pos += v;
           else neg += v;
+          lo = Math.min(lo, neg);
+          hi = Math.max(hi, pos);
         }
-        lo = Math.min(lo, neg);
-        hi = Math.max(hi, pos);
       }
     } else {
       for (const s of n.series) for (const v of s.values) if (v !== null) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
@@ -335,7 +340,9 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
     const { lo, hi, ticks } = axis;
     const tickText = ticks.map((t) => format(t, axis.decimals));
     const named = !spark && n.series.length > 1;
-    const right = named ? Math.min(140, Math.max(...n.series.map((s) => textW(s.name))) + 12) : spark ? 2 : 8;
+    // A line whose last point is an open ring has its name 2px further out.
+    const ringed = n.type === "line" && n.partialFrom !== null && n.series.some((s) => s.values[L - 1] !== null) ? 2 : 0;
+    const right = named ? Math.min(140, Math.max(...n.series.map((s) => textW(s.name))) + 12) + ringed : spark ? 2 : 8;
     const left = spark ? 2 : Math.max(...tickText.map(textW), 8) + 8;
     const top = spark ? 3 : 8;
     const bottom = spark ? 3 : 22;
@@ -376,6 +383,12 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
 
     const ends: { y: number; text: string }[] = [];
     const going = (i: number) => n.partialFrom !== null && i >= n.partialFrom;
+    // With a period in progress, a bar's fill says whose it is and its edge whether it is finished: whole when it is,
+    // dashed while it is not. Without one, the third series keeps its dashed edge.
+    const look = (s: Normal["series"][number], i: number): { hollow: boolean; dash?: string; wash?: boolean } => {
+      if (going(i)) return { hollow: true, dash: "3 2", wash: !s.hollow };
+      return s.hollow ? { hollow: true, dash: n.partialFrom === null ? "3 2" : "" } : { hollow: false };
+    };
     // Where a series with no last value is named: at zero, or the end of the axis nearest it.
     const rest = y(Math.max(lo, Math.min(hi, 0)));
     if (n.type === "bar") {
@@ -388,7 +401,7 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
           const x = xs[i]! - inner / 2 + si * (inner / S);
           const y0 = y(Math.max(0, v));
           const y1 = y(Math.min(0, v));
-          prims.push({ k: "rect", x, y: y0, w: bw, h: Math.max(1, y1 - y0), tone: s.tone, hollow: s.hollow || going(i) });
+          prims.push({ k: "rect", x, y: y0, w: bw, h: Math.max(1, y1 - y0), tone: s.tone, ...look(s, i) });
         });
         const last = s.values[L - 1];
         if (named) ends.push({ y: (last === null || last === undefined ? rest : y(last)) + 4, text: s.name });
@@ -410,28 +423,52 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
           const y1 = y(Math.min(from, to));
           const hh = y1 - y0;
           // A hairline of ground between segments, so tones never run together.
-          prims.push({ k: "rect", x: xs[i]! - bw / 2, y: y0, w: bw, h: Math.max(1, hh > 3 ? hh - 1 : hh), tone: s.tone, hollow: s.hollow || going(i) });
+          prims.push({ k: "rect", x: xs[i]! - bw / 2, y: y0, w: bw, h: Math.max(1, hh > 3 ? hh - 1 : hh), tone: s.tone, ...look(s, i) });
           if (i === L - 1) tops[si] = (y0 + y1) / 2;
         });
       }
       if (named) n.series.forEach((s, si) => ends.push({ y: (tops[si] ?? rest) + 4, text: s.name }));
     } else {
+      /** Cuts a line that runs to `at` short, where it meets the outer edge of the ring there. */
+      const stop = (pts: [number, number][], at: [number, number]) => {
+        const edge = RING.r + RING.width / 2;
+        const far = (p: [number, number]) => Math.hypot(p[0] - at[0], p[1] - at[1]);
+        while (pts.length > 1 && far(pts[pts.length - 2]!) <= edge) pts.pop();
+        if (pts.length < 2 || far(pts[pts.length - 1]!) >= edge) return;
+        const [x, y] = pts[pts.length - 2]!;
+        const by = edge / far([x, y]);
+        pts[pts.length - 1] = [at[0] + (x - at[0]) * by, at[1] + (y - at[1]) * by];
+      };
       n.series.forEach((s, si) => {
         // One stretch of the line with no gap in it, finished or still in progress.
         let run: [number, number][] = [];
         let partial = false;
+        // The finished stretch the one in progress is joined to, as drawn.
+        let finished: [number, number][] | null = null;
         const flush = () => {
-          if (run.length === 1) prims.push({ k: "dot", x: run[0]![0], y: run[0]![1], r: 2, tone: s.tone });
+          // A stretch in progress ends in an open ring, its line stopping at the ring's outer edge. A sparkline has room
+          // for one only where there is no line: a small one, as wide as the dot of a finished point.
+          const end = partial && !spark ? run[run.length - 1] : undefined;
+          if (end) {
+            prims.push({ k: "dot", x: end[0], y: end[1], r: RING.r, tone: s.tone, ring: RING.width });
+            stop(run, end);
+            if (run.length === 1) {
+              // Points closer together than the ring is wide: the finished stretch stops at it instead.
+              if (finished) stop(finished, end);
+              run = [];
+            }
+          }
+          if (run.length === 1) prims.push({ k: "dot", x: run[0]![0], y: run[0]![1], tone: s.tone, ...(partial ? { r: 1.5, ring: 1 } : { r: 2 }) });
           else if (run.length > 1) prims.push({ k: "path", pts: run, tone: s.tone, dash: partial ? (spark ? "2 4" : PARTIAL[si] ?? "") : spark ? "" : s.dash, width: spark ? 1.5 : 2 });
           run = [];
         };
         s.values.forEach((v, i) => {
-          if (v === null) return flush();
+          if (v === null) return flush(), (finished = null);
           if (going(i) && !partial) {
             // The stretch in progress starts at the last finished point, where there is one: that point is the join, no
             // dot of its own.
             const join = run[run.length - 1];
-            if (run.length > 1) flush();
+            if (run.length > 1) (finished = run), flush();
             run = join ? [join] : [];
           }
           partial = going(i);
@@ -443,7 +480,7 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
         if (named && li >= 0) ends.push({ y: y(s.values[li]!) + 4, text: s.name });
       });
     }
-    for (const e of spread(ends, plot.y + 8, plot.y + plot.h)) prims.push({ k: "text", x: plot.x + plot.w + 6, y: e.y, text: e.text, tone: "text", anchor: "start", label: true });
+    for (const e of spread(ends, plot.y + 8, plot.y + plot.h)) prims.push({ k: "text", x: plot.x + plot.w + 6 + ringed, y: e.y, text: e.text, tone: "text", anchor: "start", label: true });
     if (at !== null && at >= 0 && at < L && !spark) prims.push({ k: "line", x1: xs[at]!, y1: plot.y, x2: xs[at]!, y2: plot.y + plot.h, tone: "text-2", dash: "2 2" });
     return { prims, xs, plot };
   };
@@ -475,10 +512,10 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
       if (p.k === "line") return `<line x1="${r1(p.x1)}" y1="${r1(p.y1)}" x2="${r1(p.x2)}" y2="${r1(p.y2)}" stroke="${paint(p.tone)}" stroke-width="1"${p.dash ? ` stroke-dasharray="${p.dash}"` : ""} shape-rendering="crispEdges"/>`;
       if (p.k === "rect")
         return p.hollow
-          ? `<rect x="${r1(p.x + 0.75)}" y="${r1(p.y + 0.75)}" width="${r1(Math.max(0.5, p.w - 1.5))}" height="${r1(Math.max(0.5, p.h - 1.5))}" fill="none" stroke="${paint(p.tone)}" stroke-width="1.5" stroke-dasharray="3 2"/>`
+          ? `<rect x="${r1(p.x + 0.75)}" y="${r1(p.y + 0.75)}" width="${r1(Math.max(0.5, p.w - 1.5))}" height="${r1(Math.max(0.5, p.h - 1.5))}" ${p.wash ? `fill="${paint(p.tone)}" fill-opacity="${WASH}"` : 'fill="none"'} stroke="${paint(p.tone)}" stroke-width="1.5"${p.dash ? ` stroke-dasharray="${p.dash}"` : ""}/>`
           : `<rect x="${r1(p.x)}" y="${r1(p.y)}" width="${r1(p.w)}" height="${r1(p.h)}" fill="${paint(p.tone)}"/>`;
       if (p.k === "path") return `<path d="${p.pts.map(([x, y], i) => `${i ? "L" : "M"}${r1(x)} ${r1(y)}`).join("")}" fill="none" stroke="${paint(p.tone)}" stroke-width="${p.width}" stroke-linejoin="round" stroke-linecap="round"${p.dash ? ` stroke-dasharray="${p.dash}"` : ""}/>`;
-      if (p.k === "dot") return `<circle cx="${r1(p.x)}" cy="${r1(p.y)}" r="${p.r}" fill="${paint(p.tone)}"/>`;
+      if (p.k === "dot") return `<circle cx="${r1(p.x)}" cy="${r1(p.y)}" r="${p.r}" ${p.ring ? `fill="none" stroke="${paint(p.tone)}" stroke-width="${p.ring}"` : `fill="${paint(p.tone)}"`}/>`;
       return `<text x="${r1(p.x)}" y="${r1(p.y)}" text-anchor="${p.anchor}"${p.label ? ' class="u-chart-label"' : ""}>${esc(p.text)}</text>`;
     });
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${H}" viewBox="0 0 ${w} ${H}" aria-hidden="true" focusable="false">${parts.join("")}</svg>`;
@@ -501,8 +538,15 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
         if (p.hollow) {
           ctx.strokeStyle = colors[p.tone];
           ctx.lineWidth = 1.5;
-          dash("3 2");
-          ctx.strokeRect(p.x + 0.75, p.y + 0.75, Math.max(0.5, p.w - 1.5), Math.max(0.5, p.h - 1.5));
+          dash(p.dash);
+          const box: [number, number, number, number] = [p.x + 0.75, p.y + 0.75, Math.max(0.5, p.w - 1.5), Math.max(0.5, p.h - 1.5)];
+          if (p.wash) {
+            ctx.globalAlpha = WASH;
+            ctx.fillStyle = colors[p.tone];
+            ctx.fillRect(...box);
+            ctx.globalAlpha = 1;
+          }
+          ctx.strokeRect(...box);
         } else {
           ctx.fillStyle = colors[p.tone];
           ctx.fillRect(p.x, p.y, p.w, p.h);
@@ -517,10 +561,17 @@ export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | nu
         p.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
         ctx.stroke();
       } else if (p.k === "dot") {
-        ctx.fillStyle = colors[p.tone];
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
+        if (p.ring) {
+          ctx.strokeStyle = colors[p.tone];
+          ctx.lineWidth = p.ring;
+          dash("");
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = colors[p.tone];
+          ctx.fill();
+        }
       } else {
         ctx.fillStyle = colors[p.tone];
         ctx.font = p.label ? `${LABEL_FONT}, ${W.sans}` : `400 11px "JetBrains Mono", ${W.mono}`;
