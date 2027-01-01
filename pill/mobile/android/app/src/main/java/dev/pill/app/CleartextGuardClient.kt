@@ -19,7 +19,7 @@ class CleartextGuardClient(bridge: Bridge) : BridgeWebViewClient(bridge) {
         val url = request.url
         if (!AllowedCleartextHosts.allowsWebView(url.scheme, url.host)) return refused()
         val response = super.shouldInterceptRequest(view, request) ?: return null
-        if (url.path == SandboxedFrames.PAGE) response.responseHeaders = SandboxedFrames.headersFor(url.path, response.responseHeaders)
+        if (SandboxedFrames.isPage(url.path)) response.responseHeaders = SandboxedFrames.headersFor(url.path, response.responseHeaders)
         return response
     }
 

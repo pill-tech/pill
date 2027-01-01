@@ -74,5 +74,5 @@ test("Android serves the sandbox host page under the hub's own policy for it, wo
   assert.match(src, /const val PAGE = "\/sandbox\/frame\.html"/);
   assert.ok(existsSync(join(MOBILE, "../client/app/public/sandbox/frame.html")), "the page is there");
   const body = bodyAfter(kotlinCode(read("android/app/src/main/java/dev/pill/app/CleartextGuardClient.kt")), /\boverride\s+fun\s+shouldInterceptRequest\b/);
-  assert.match(body, /val response = super\.shouldInterceptRequest\(view, request\) \?: return null\s+if \(url\.path == SandboxedFrames\.PAGE\) response\.responseHeaders = SandboxedFrames\.headersFor\(url\.path, response\.responseHeaders\)\s+return response/);
+  assert.match(body, /val response = super\.shouldInterceptRequest\(view, request\) \?: return null\s+if \(SandboxedFrames\.isPage\(url\.path\)\) response\.responseHeaders = SandboxedFrames\.headersFor\(url\.path, response\.responseHeaders\)\s+return response/);
 });

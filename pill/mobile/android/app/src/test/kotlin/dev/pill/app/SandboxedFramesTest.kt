@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** Where a frame of the page may go, and what the sandbox host page is served with (`SandboxedFrames`). */
 class SandboxedFramesTest {
@@ -41,6 +42,20 @@ class SandboxedFramesTest {
         assertTrue(headers.getValue("Content-Security-Policy").startsWith("sandbox allow-scripts allow-forms; default-src 'none'; "))
         assertEquals("()", headers["Connection-Allowlist"])
         assertEquals(SandboxedFrames.HEADERS, SandboxedFrames.headersFor("/sandbox/frame.html", null))
+    }
+
+    /** As a file's path is read: a web UI taken over the air answers each of these with the same page. */
+    @Test
+    fun theSandboxPageIsKnownHoweverItIsWritten() {
+        for (path in listOf("//sandbox/frame.html", "/sandbox//frame.html", "///sandbox///frame.html", "/./sandbox/frame.html", "/sandbox/./frame.html", "/x/../sandbox/frame.html", "/sandbox/x/../frame.html", "/../sandbox/frame.html", "/sandbox/frame.html/", "/sandbox/frame.html/.")) {
+            assertTrue(path, SandboxedFrames.isPage(path))
+            assertEquals(path, SandboxedFrames.HEADERS, SandboxedFrames.headersFor(path, null))
+            // The file it is read from: the same one.
+            if (!path.startsWith("/..")) assertEquals(path, File("/ota/web/sandbox/frame.html"), File("/ota/web$path").canonicalFile)
+        }
+        for (path in listOf("/sandbox/../frame.html", "/sandbox/frame.html/..", "/sandbox/frame.html/x", "/x/sandbox/frame.html", "/sandbox/.../frame.html", "/sandbox/ frame.html", "/Sandbox/frame.html", "/sandbox\\frame.html", "/sandbox%2Fframe.html", "/..", "", null)) {
+            assertFalse("$path", SandboxedFrames.isPage(path))
+        }
     }
 
     @Test

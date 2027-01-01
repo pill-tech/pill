@@ -12,7 +12,9 @@ import com.getcapacitor.Bridge
  *   no press. So a frame loads in its place or not at all ([mayLoad]), and nothing is ever opened for one.
  * - The sandbox host page is served as a hub serves it ([HEADERS]; `front.rs`, `SANDBOX_FRAME_CSP` and
  *   `SANDBOX_FRAME_CONNECTIONS`): Capacitor's own server says no policy for it. `sandboxed-frames.test.mjs` holds
- *   the two alike.
+ *   the two alike. They are the installed app's, while the page comes with the web UI, which updates over the air: a policy
+ *   loosened on the hub reaches Android only with a native update, and until then an older install holds a newer page to
+ *   the one it was built with.
  */
 internal object SandboxedFrames {
     /** The sandbox host page's path in the app's own files. */
@@ -32,10 +34,27 @@ internal object SandboxedFrames {
     fun mayLoad(scheme: String?, path: String?): Boolean =
         scheme?.lowercase() in SCHEMES && CAPACITOR_ROUTES.none { path.orEmpty().startsWith(it) }
 
+    /**
+     * Whether `path` (decoded, as `Uri.getPath` gives it) is the sandbox host page's, however it is written. A web UI taken
+     * over the air is read from a folder, and a file's path there drops empty and `.` segments and follows `..`, so
+     * `//sandbox/frame.html` or `/x%2F../sandbox/frame.html` may be answered with the page too: never without its policy.
+     */
+    fun isPage(path: String?): Boolean {
+        val at = mutableListOf<String>()
+        for (part in path.orEmpty().split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> at.removeLastOrNull()
+                else -> at += part
+            }
+        }
+        return "/" + at.joinToString("/") == PAGE
+    }
+
     /** The headers `path` is answered with, given those it has (`served`). */
     fun headersFor(path: String?, served: Map<String, String>?): Map<String, String> {
         val had = served.orEmpty()
-        if (path != PAGE) return had
+        if (!isPage(path)) return had
         return had.filterKeys { name -> HEADERS.keys.none { it.equals(name, ignoreCase = true) } } + HEADERS
     }
 
