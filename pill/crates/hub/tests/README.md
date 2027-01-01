@@ -14,6 +14,7 @@ cargo test -p pill-hub --test channels channel_steer::        # one file of it
 cargo nextest run -p pill-hub --test channels channel_steer:: # the same, each test in its own process
 cargo nextest run -p pill-hub -E 'test(/^channel_steer::/)'   # a file, whatever its group (builds them all)
 sh scripts/boat-hub-tests.sh                                  # everything, on a build sandbox
+bash scripts/ci/real-node-tests.sh                            # those that need the real node, built first (as CI runs them)
 ```
 
 A test's name starts with its file's: `channel_steer::<test>`.

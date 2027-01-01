@@ -116,9 +116,10 @@
 // CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
 // picks some, --step adds one, --verify-cmd replaces them all (and step 2's
 // look at the hosted workflows, which --suite leaves on). Also as CI: the
-// hub's gateway end-to-end test with the real pill-gateway and the User-Agent
-// a hub stamped as a release sends (rust-pill), and pill-node's doc tests and
-// vault_fill tests in Chrome (rust-node). A custom step whose name is not its
+// hub's gateway end-to-end test with the real pill-gateway, its tests with the
+// real pill-node and the User-Agent a hub stamped as a release sends
+// (rust-pill), and pill-node's doc tests and vault_fill tests in Chrome
+// (rust-node). A custom step whose name is not its
 // own label slug gets a short hash in it, so two never share an incident.
 // Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
 // the merge train's buildVerifyEnv (toolchain variables only, never the board
@@ -288,6 +289,8 @@ export const HOSTED_WORKFLOWS = Object.freeze(["windows-smoke.yml", "windows-gat
 const hostedStep = (file) => `github: ${file}`;
 /** Run from the root. The files are found in the tree checked out, so a new one runs unasked; none is a failure, not a pass. */
 const SCRIPTS_NODE_TESTS = 'set -- pill/scripts/tests/*.test.mjs && { [ -f "$1" ] || { echo "no pill/scripts/tests/*.test.mjs to run" >&2; exit 1; }; } && node --test "$@"';
+/** The hub's tests with the real pill-node, as CI's rust-workspace runs them: it builds the node and finds the tests. */
+const REAL_NODE_TESTS = "pill/scripts/ci/real-node-tests.sh";
 const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
 /**
  * CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one
@@ -358,6 +361,10 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     // CI's rust-workspace job: the hub starts the real pill-gateway (crates/hub/tests/gateway.rs, ignored under nextest).
     if (fs.exists("pill/crates/hub/tests/gateway.rs")) {
       steps.push({ name: "rust: hub gateway end-to-end", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo build --locked -p pill-gateway && cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1` });
+    }
+    // Likewise the real pill-node: the hub's tests ignored for want of PILL_NODE_BIN, which the script builds and names.
+    if (fs.exists(REAL_NODE_TESTS)) {
+      steps.push({ name: "rust: hub with the real pill-node", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && bash scripts/ci/real-node-tests.sh` });
     }
     // CI's hub-stamped job, which the next push to main often cancels. Last here: the stamp builds pill-hub again, and
     // every step before it would build it back.
@@ -761,11 +768,12 @@ export const INCIDENT_PREFIX = "inc.";
 /**
  * At most this many open step incidents are kept. The state post's other
  * labels take 14 of the hub's 32 (6 lock labels: kind, lock, holder, run,
- * claimed_at, head; and the 8 STATE_KEYS), so 17 `inc.*` keys, one for each of
- * BUILTIN_STEPS but verify-cmd (which runs alone), leave 1 spare. One past it
- * is not kept, and would be filed again at every look.
+ * claimed_at, head; and the 8 STATE_KEYS), so 18 `inc.*` keys, one for each of
+ * BUILTIN_STEPS but verify-cmd (which runs alone), leave none spare: another
+ * step needs a label freed first. One past it is not kept, and would be filed
+ * again at every look.
  */
-export const MAX_STEP_INCIDENTS = 17;
+export const MAX_STEP_INCIDENTS = 18;
 
 /** The built-in suite's step names: their slugs are plain (and on live state posts already), and never collide with each other. */
 export const BUILTIN_STEPS = Object.freeze([
@@ -774,6 +782,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "rust: pill-hub nextest",
   "rust: pill workspace doc tests",
   "rust: hub gateway end-to-end",
+  "rust: hub with the real pill-node",
   "rust: stamped hub's User-Agent",
   "rust: pill-node workspace nextest",
   "rust: pill-node workspace doc tests",

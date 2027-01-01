@@ -2829,16 +2829,13 @@ impl Drop for EndsBoxes {
 /// twice; and its harness is given the conversation so far, as a thread
 /// going on in a fresh sandbox, its message never the member's edit.
 ///
-/// Needs the node's program: skipped unless `PILL_NODE_BIN` names it
-/// (`PILL_NODE_BIN=/path/to/pill-node cargo test -p pill-hub --test
-/// sandbox_threads -- a_real_node`).
+/// Needs the node's program (`PILL_NODE_BIN=/path/to/pill-node cargo test
+/// -p pill-hub --test sandboxes sandbox_threads::a_real_node -- --ignored`).
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the node's program: set PILL_NODE_BIN"]
 async fn a_real_node_rebuilt_from_nothing_numbers_on_and_carries_the_conversation() {
-    let Some(bin) = std::env::var_os("PILL_NODE_BIN").map(PathBuf::from).filter(|p| p.exists()) else {
-        eprintln!("skipped: set PILL_NODE_BIN to a pill-node program to run a real sandbox server");
-        return;
-    };
+    let bin = common::node_program();
     let server_port = free_port();
     let real = Mock { isolated: false, closed_inbound: None, inbound_modes: None, script: Some(REAL_NODE_PLUGIN) };
     let mut m = setup_many_with("sandbox-real-node", &[("Real Node Cloud", real)], |config| config.sandbox_port = server_port).await;

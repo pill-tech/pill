@@ -7,10 +7,12 @@
 //!
 //! The node is a workspace of its own and is not built here: these tests
 //! are skipped unless they are asked for, with the node's program in
-//! `PILL_NODE_BIN`.
+//! `PILL_NODE_BIN`. `scripts/ci/real-node-tests.sh` builds it and runs them
+//! all, as CI does.
 
 use crate::common;
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -132,7 +134,7 @@ fn a_message_becomes_a_turn_and_every_piece_is_kept_in_order() {
     assert!(!last_line.is_empty());
     let said: String = lines.iter().filter_map(|line| line.strip_prefix("text:")).collect::<Vec<_>>().join("\n");
     assert!(said.contains(last_line), "the last line, {last_line:?}, is a line of what the agent said");
-    assert!(row["queued"].as_array().unwrap().is_empty(), "the message is no longer queued");
+    none_queued(&mut w.client, &thread);
     assert_eq!(row["title"], "Count the files in this folder", "a thread given no title is named from its first message");
     assert!(row["node"].is_string(), "the row says which node holds it");
 
@@ -155,36 +157,15 @@ fn a_message_becomes_a_turn_and_every_piece_is_kept_in_order() {
         assert_eq!(progress["detail"]["turn"], turn_id.as_str(), "progress is the turn's own");
     }
 
-    // The thread's agent speaks on the socket as its thread, with the token
-    // the node was given for the turn. When it adds a rule, the record
-    // checks the rule's words against what the member said, in the hub's
-    // own store of pieces.
+    // The token the node was given for the turn is its harness's key for
+    // model requests, a lease of the thread's own: on the hub's socket it
+    // speaks for nobody. A harness acts through its node's tools
+    // (`a_harness_calls_the_hubs_tools_through_its_node_...`).
     let token = kept_token(&w.node, &thread).expect("the node holds the thread's token");
-    let mut agent = Client::connect(&w.hub.socket(), json!({ "kind": "thread", "token": token }));
-    let message = list.iter().find(|piece| matches!(piece.entry, Some(EntryBody::Message { .. }))).unwrap().seq;
-    let said_in = json!({ "kind": "message", "thread": thread, "seq": message });
-    let origin = |words: &str| json!({ "member": w.hub.owner, "words": words, "at": now_ms(), "said_in": said_in });
-    let wrong = agent.cmd("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Count files", "origin": origin("Never count anything") }));
-    let why = wrong.expect_err("words the member did not say are not a rule's origin");
-    assert!(why["error"].as_str().unwrap().contains("the words are not in message"), "{why}");
-    let made = agent.done(
-        "rule.add",
-        json!({ "scope": { "kind": "workspace" }, "text": "Count files", "origin": origin("Count the files in this folder") }),
-    );
-    // The record's history says who added it.
-    let rule = made["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no rule: {made}")).to_owned();
-    let events = w.client.events();
-    let of_rule: Vec<&Value> = events.iter().filter(|event| event["row"]["id"] == rule.as_str()).collect();
-    assert!(!of_rule.is_empty(), "the rule's events: {made}");
-    for event in of_rule {
-        assert_eq!(event["actor"], json!({ "kind": "thread", "thread": thread }), "the command was the thread's: {event}");
-    }
-    // What is a member's alone stays a member's. (Settings such as pairing a
-    // node or removing a thread are a thread's tools now: the record applies
-    // them as the member inside a turn that took his message, or asks him
-    // first.) His own read mark is never a thread's.
-    let refused = agent.cmd("thread.seen", json!({ "thread": thread, "rev": 1 })).unwrap_err();
-    assert!(refused["error"].as_str().is_some_and(|why| why.contains("`thread_seen` is not one of this thread's tools")), "{refused}");
+    let mut holder = Client::connect(&w.hub.socket(), json!({ "kind": "thread", "token": token }));
+    let refused = holder.cmd("notice.post", json!({ "text": "Said with a model key." })).expect_err("a model key is no caller of the hub's");
+    assert!(refused["error"].as_str().is_some_and(|why| why.contains("that token is no running thread's")), "{refused}");
+    assert!(notices_from(&mut w.client, &thread).is_empty(), "and nothing was done");
 
     // A second message is a second turn in the same thread.
     send(&mut w.client, &thread, "And say it once more");
@@ -239,8 +220,7 @@ fn a_hub_killed_mid_turn_loses_nothing_and_records_the_end() {
     let events = w.client.events();
     assert_eq!(events_of(&events, "thread.turn_started", &thread).len(), 1);
     assert_eq!(events_of(&events, "thread.turn_ended", &thread).len(), 1, "the turn's end is recorded, once");
-    let (row, _) = w.client.thread(&thread);
-    assert!(row["queued"].as_array().unwrap().is_empty());
+    none_queued(&mut w.client, &thread);
 
     // The thread takes another turn after all that.
     send(&mut w.client, &thread, "Tell me once more");
@@ -365,24 +345,35 @@ fn fifty_threads_on_a_place_of_ten_run_ten_at_a_time_in_queue_order() {
     // point, every turn ended, and the ones that waited started in the
     // order they entered the queue.
     let events = w.client.events();
-    let (mut running, mut most, mut starts, mut ends) = (0i64, 0i64, Vec::new(), 0);
+    // Every thread's turns count against the place, a project's setup
+    // discussion's among them: its first turn may start before the helper
+    // that made the project removes it, and a thread removed as it runs is
+    // said to be removed, never that its turn ended.
+    let (mut running, mut most, mut starts, mut ends) = (HashSet::new(), 0, Vec::new(), 0);
     let mut entered: Vec<String> = Vec::new();
     for event in &events {
+        let id = event["row"]["id"].as_str().unwrap_or_default();
+        let ours = threads.iter().any(|thread| thread == id);
         match event["kind"].as_str().unwrap_or_default() {
             "thread.turn_started" => {
-                running += 1;
-                most = most.max(running);
-                starts.push(event["row"]["id"].as_str().unwrap().to_owned());
+                running.insert(id);
+                most = most.max(running.len());
+                if ours {
+                    starts.push(id.to_owned());
+                }
             }
             "thread.turn_ended" => {
-                running -= 1;
-                ends += 1;
+                running.remove(id);
+                ends += ours as usize;
+            }
+            "thread.removed" => {
+                running.remove(id);
             }
             "queue.entered" => entered.push(event["detail"]["who"]["thread"].as_str().unwrap().to_owned()),
             _ => {}
         }
     }
-    assert_eq!(most, AT_ONCE as i64, "the place ran as many as it may, and never more");
+    assert_eq!(most, AT_ONCE, "the place ran as many as it may, and never more");
     assert_eq!((starts.len(), ends), (THREADS, THREADS), "all fifty ran and ended");
     assert_eq!(entered.len(), THREADS - AT_ONCE, "the forty that found no room waited in the queue");
     assert_eq!(entered, threads[AT_ONCE..], "they entered the queue in the order they were sent");
@@ -396,11 +387,38 @@ fn fifty_threads_on_a_place_of_ten_run_ten_at_a_time_in_queue_order() {
     w.node.stop();
 }
 
+/// Waits until no message is queued for a thread at rest. The hub takes a
+/// turn's message off the queue on its node's word that it has it, which a
+/// short turn's end may be recorded ahead of: until then the row is at rest
+/// with the message still listed. (It is not run again: the hub takes off
+/// what a node was handed before it starts another turn.)
+fn none_queued(client: &mut Client, thread: &str) {
+    wait("the thread's queue, empty", SOON, || client.thread(thread).0["queued"].as_array().unwrap().is_empty().then_some(()));
+}
+
+/// Ends every `sleep <secs>` a node's stand-in agents run now: a command of
+/// theirs returns. (`ZERON_MOCK_PID_DIR` cannot say which is whose here: its
+/// files are named for a runtime's first words, and the hub's own come first
+/// in every thread's.)
+#[cfg(unix)]
+fn end_sleeps(mark: &str, secs: &str) {
+    let wanted = format!("sleep\0{secs}\0");
+    for pid in marked(mark) {
+        if std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == wanted.as_bytes()) {
+            // SAFETY: a plain signal to a process this test's node started.
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs the node's program: set PILL_NODE_BIN"]
 fn a_queued_message_a_steer_and_an_interrupt_reach_their_turn() {
-    // The stand-in agent's command runs for a few seconds in every turn.
-    let mut w = world("steer", &[], &[("ZERON_MOCK_LONG_TOOL", "1"), ("ZERON_MOCK_TOOL_SECS", "5")]);
+    // The stand-in agent's command runs until this test ends it, so what is
+    // said of a turn as it runs holds however slow the machine is. (Its
+    // background process is a `sleep 600`: 599 is the command alone.)
+    const COMMAND_SECS: &str = "599";
+    let mut w = world("steer", &[], &[("ZERON_MOCK_LONG_TOOL", "1"), ("ZERON_MOCK_TOOL_SECS", COMMAND_SECS)]);
     let thread = new_thread(&mut w.client, "Steered", json!({}));
     send(&mut w.client, &thread, "Start the long work");
     working(&mut w.client, &thread, 4);
@@ -416,13 +434,23 @@ fn a_queued_message_a_steer_and_an_interrupt_reach_their_turn() {
 
     // A steer goes into the turn that is running, and does not stop what
     // the turn is doing: the node holds it until the command has returned,
-    // and the hub shows that it is held.
+    // and the hub shows that it is held. The list has it from the start, in
+    // its place below the command. The node says the one and the other
+    // apart, so either may reach the hub first.
     w.client.done("thread.steer", json!({ "thread": thread, "text": "Now say this instead" }));
     wait("word that the steer is held", SOON, || (w.client.thread(&thread).1["held"].as_array().map(Vec::len) == Some(1)).then_some(()));
-    assert_eq!(messages(&w.client.list(&thread)), ["Start the long work"], "a held message is not in the list yet");
+    wait("the held steer, in the list", SOON, || (messages(&w.client.list(&thread)) == ["Start the long work", "Now say this instead"]).then_some(()));
+    let lines = joined(&w.client.list(&thread));
+    let [.., command, steer] = &lines[..] else { panic!("{lines:?}") };
+    assert!(command.starts_with("action:") && command.ends_with(":Running"), "the command runs on: {lines:?}");
+    assert_eq!(steer, "message:Now say this instead", "and the agent has not answered it: {lines:?}");
+    let (_, hub) = w.client.thread(&thread);
+    assert_eq!((hub["held"].as_array().map(Vec::len), &hub["turn_open"]), (Some(1), &json!(true)), "still held, in the same turn: {hub}");
     // The command returns, the steer is given, and the stand-in agent
     // answers with the words it heard.
     wait("the answer to the steer", SOON, || {
+        #[cfg(unix)]
+        end_sleeps(&w.node.mark(), COMMAND_SECS);
         joined(&w.client.list(&thread)).iter().any(|line| line.starts_with("text:") && line.contains("Now say this instead")).then_some(())
     });
 
@@ -432,7 +460,11 @@ fn a_queued_message_a_steer_and_an_interrupt_reach_their_turn() {
         let asked = lines.iter().position(|line| line == "message:And then this")?;
         lines[asked..].iter().any(|line| line.starts_with("ended:")).then_some(())
     });
-    let rested = w.client.at_rest(&thread, 0, SOON);
+    // The list has a turn's end before the record does: at rest is after the
+    // queued message's own turn, never after the steered one before it.
+    let list = w.client.list(&thread);
+    let asked = list.iter().find(|piece| matches!(&piece.entry, Some(EntryBody::Message { text, .. }) if text == "And then this")).expect("the queued message").seq;
+    let rested = w.client.at_rest(&thread, asked, SOON);
     assert_eq!(w.client.thread(&thread).1["held"], json!([]), "nothing is held any more");
     let list = w.client.list(&thread);
     assert_whole(&list);
@@ -441,8 +473,7 @@ fn a_queued_message_a_steer_and_an_interrupt_reach_their_turn() {
     let steer = lines.iter().position(|line| line == "message:Now say this instead").unwrap();
     let queued = lines.iter().position(|line| line == "message:And then this").unwrap();
     assert!(lines[steer..queued].iter().any(|line| line.starts_with("ended:")), "the queued message came after the steered turn's end: {lines:?}");
-    let (row, _) = w.client.thread(&thread);
-    assert!(row["queued"].as_array().unwrap().is_empty());
+    none_queued(&mut w.client, &thread);
 
     // A steer for a thread with no running turn is refused.
     let late = w.client.cmd("thread.steer", json!({ "thread": thread, "text": "Too late" }));
@@ -463,7 +494,7 @@ fn a_queued_message_a_steer_and_an_interrupt_reach_their_turn() {
     assert_eq!(hub["outcome"], "completed");
     let list = w.client.list(&thread);
     assert_whole(&list);
-    assert_eq!(messages(&list).last().map(String::as_str), Some("Are you there"));
+    assert_eq!(messages(&list), ["Start the long work", "Now say this instead", "And then this", "Start the long work again", "Are you there"], "each message was given once");
     let events = w.client.events();
     assert_eq!(events_of(&events, "thread.turn_started", &thread).len(), events_of(&events, "thread.turn_ended", &thread).len());
 
@@ -894,10 +925,9 @@ fn a_harness_calls_the_hubs_tools_through_its_node_and_the_record_holds_what_it_
     let post = listed.iter().find(|tool| tool["name"] == "notice_post").expect("notice_post is shown");
     assert!(post["description"].as_str().is_some_and(|what| what.contains("Tell a person")), "{post}");
     assert!(post["inputSchema"]["properties"]["text"].is_object(), "{post}");
-    assert!(
-        listed.iter().all(|tool| !["thread_seen", "page_sign_off", "account_finish_sign_in"].contains(&tool["name"].as_str().unwrap_or(""))),
-        "nothing that is a member's alone"
-    );
+    let members_alone: Vec<String> = pill_proto::HUMAN_ONLY_COMMANDS.iter().map(|(name, _)| name.replace('.', "_")).collect();
+    let shown: Vec<&str> = listed.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| members_alone.iter().any(|own| own == name)).collect();
+    assert!(shown.is_empty(), "nothing that is a member's alone: {shown:?}");
     eprintln!("a harness is shown {} tools through its node, {} bytes as the hub sent them", listed.len(), said["bytes"]);
 
     // A call is the command, sent by the thread: the record holds what it
@@ -915,6 +945,32 @@ fn a_harness_calls_the_hubs_tools_through_its_node_and_the_record_holds_what_it_
     // What the record refuses is the tool's error, with the reason.
     let why = rt.block_on(harness.call("notice_post", json!({ "text": "   " }))).expect_err("an empty notice is refused");
     assert!(why.contains("a notice's text"), "{why}");
+
+    // When it adds a rule in the member's words, the record checks them
+    // against what the member said, in the hub's own store of pieces.
+    let list = w.client.list(&thread);
+    let message = list.iter().find(|piece| matches!(piece.entry, Some(EntryBody::Message { .. }))).expect("the member's message").seq;
+    let said_in = json!({ "kind": "message", "thread": thread, "seq": message });
+    let owner = w.hub.owner.clone();
+    let rule = |words: &str| json!({ "scope": { "kind": "workspace" }, "text": "Start long work early", "origin": { "member": owner, "words": words, "at": now_ms(), "said_in": said_in } });
+    let why = rt.block_on(harness.call("rule_add", rule("Never start anything"))).expect_err("words the member did not say are not a rule's origin");
+    assert!(why.contains("the words are not in message"), "{why}");
+    let made = rt.block_on(harness.call("rule_add", rule("Start the long work"))).expect("the member said so");
+    let made: Value = serde_json::from_str(&made).expect("a result in JSON");
+    // The record's history says who added it.
+    let rule = made["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no rule: {made}")).to_owned();
+    let events = w.client.events();
+    let of_rule: Vec<&Value> = events.iter().filter(|event| event["row"]["id"] == rule.as_str()).collect();
+    assert!(!of_rule.is_empty(), "the rule's events: {made}");
+    for event in of_rule {
+        assert_eq!(event["actor"], json!({ "kind": "thread", "thread": thread }), "the command was the thread's: {event}");
+    }
+    // What is a member's alone stays a member's, asked for by name too: a
+    // thread that signed a page off would forge their say. The node, which
+    // has every tool this thread was given, refuses it before the hub hears.
+    let why = rt.block_on(harness.call("page_sign_off", json!({}))).expect_err("the member's own to say");
+    assert!(why.contains("this thread has no tool named page_sign_off"), "{why}");
+
     // A command that makes a row a later command names, in the thread's
     // own project: a thread changes its own project's items only.
     let project = asks_nothing(&mut w.client);
@@ -1005,8 +1061,9 @@ fn a_harness_reaches_another_project_through_the_hubs_tools_and_that_project_jud
     let asked = call(&mut harness, "thread_ask_peer", json!({ "thread": post, "text": "Which headline did you pick?" }));
     assert_eq!(asked["output"]["kind"], "peer_asked", "{asked}");
 
-    // An ask about Marketing's item is Marketing's: its Hive raises it to
-    // the member, and it shows there.
+    // An ask about Marketing's item is Marketing's: its gates judge it. What
+    // goes outside is the member's to allow there, so the ask waits on them,
+    // and names no Hive thread: none is looked up across projects.
     let filed = w.client.done("item.file", json!({ "project": marketing, "title": "Launch post approved" }));
     let item = filed["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {filed}")).to_owned();
     let raised = call(
@@ -1022,8 +1079,10 @@ fn a_harness_reaches_another_project_through_the_hubs_tools_and_that_project_jud
     );
     let ask = raised["output"]["ask"].clone();
     assert_eq!(ask["project"], json!(marketing), "{raised}");
-    let via = ask["via"].as_str().unwrap_or_else(|| panic!("raised through a Hive thread: {raised}")).to_owned();
-    assert_eq!(w.client.thread(&via).0["project"], json!(marketing));
+    let row = w.client.ask_row(ask["id"].as_str().unwrap_or_else(|| panic!("no ask: {raised}")));
+    assert_eq!((&row["project"], &row["thread"], &row["item"]), (&json!(marketing), &json!(thread), &json!(item)), "{row}");
+    assert_eq!((&row["state"], &row["gate"]), (&json!("open"), &json!("outside")), "{row}");
+    assert!(row["for_hive"].is_null() && row["via"].is_null(), "the member's, through no Hive: {row}");
 
     for running in [&thread, &marketing_hive] {
         w.client.done("thread.interrupt", json!({ "thread": running }));
@@ -1162,7 +1221,7 @@ fn a_helper_a_harness_starts_runs_by_the_hubs_leave_or_is_refused_for_want_of_ro
     let list = w.client.list(&helper);
     assert_eq!(
         serde_json::to_value(&list[0].entry).unwrap(),
-        json!({ "kind": "message", "from": { "kind": "thread", "thread": parent }, "text": "Find the answer" }),
+        json!({ "kind": "message", "from": { "kind": "thread", "thread": parent }, "text": "Find the answer", "attached": false }),
         "its task is a message from its parent"
     );
     assert_eq!(w.client.thread(&helper).1["node"], w.node.id.as_str());

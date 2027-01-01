@@ -1941,6 +1941,22 @@ test("rust-pill: a gateway broken in a merge is that merge's, though each probe 
   assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);
 });
 
+test("CI parity: the hub's tests with the real pill-node run by the script CI runs", () => {
+  const script = "pill/scripts/ci/real-node-tests.sh";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs", script]));
+  assert.deepEqual(steps.map((s) => s.name), ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: hub gateway end-to-end", "rust: hub with the real pill-node"]);
+  const step = steps[3];
+  assert.equal(step.cwd, "pill");
+  assert.equal(step.needs, undefined, "another step's red does not hide it");
+  assert.match(step.cmd, /boat-rust-env\.sh .*&& bash scripts\/ci\/real-node-tests\.sh$/);
+  assert.equal(slugOf(step.name), "rust-hub-with-the-real-pill-node", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has(["pill/Cargo.toml"])).map((s) => s.name), ["rust: pill workspace nextest", "rust: pill workspace doc tests"], "a commit from before the script: nothing to run");
+  const root = resolve(dirname(SCRIPT), "../..");
+  assert.ok(existsSync(join(root, script)));
+  assert.ok(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").includes("        run: bash scripts/ci/real-node-tests.sh\n"));
+});
+
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
   const script = "pill/scripts/ci/check-windows-msvc.sh";
   const name = "rust: Windows check and clippy (MSVC)";

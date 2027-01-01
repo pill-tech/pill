@@ -13,8 +13,9 @@
 #
 # - rust-workspace (Boat): the pill/ workspace's tests under cargo-nextest
 #   (profile `boat`, pill/.config/nextest.toml), then its doc tests, then
-#   the hub's gateway end-to-end tests with the real `pill-gateway`, and
-#   pill/tear-hosts (a workspace of its own) type-checked. On main, a pull
+#   pill/tear-hosts (a workspace of its own) type-checked, the hub's gateway
+#   end-to-end tests with the real `pill-gateway`, and the hub's tests with
+#   the real `pill-node` (pill/scripts/ci/real-node-tests.sh). On main, a pull
 #   request from a branch of this repository opened by a person, and by
 #   hand.
 # - rust-workspace-basic (hosted): a fork's or a bot's pull request, in its
@@ -137,6 +138,7 @@ jobs:
       - name: Toolchain
         run: bash scripts/ci/setup-rust.sh
       - name: mold and cargo-nextest
+        id: tools
         run: |
           set -euo pipefail
           bash scripts/boat-rust-tools.sh
@@ -182,11 +184,19 @@ jobs:
           set -euo pipefail
           cargo build --locked -p pill-gateway
           cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1
+      # The real `pill-node`, started by the real hub: the hub's tests ignored
+      # above for want of PILL_NODE_BIN. Run whatever the steps before it
+      # said: skipped behind another's red, one gone stale would not be seen.
+      - name: Hub with the real pill-node
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: bash scripts/ci/real-node-tests.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: nextest-junit
-          path: pill/target/nextest/boat/junit.xml
+          path: |
+            pill/target/nextest/boat/junit.xml
+            pill/target/nextest/real-node/junit.xml
           if-no-files-found: ignore
           retention-days: 7
 

@@ -19,6 +19,15 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 [profile.boat.junit]
 path = "junit.xml"
 
+# `--profile real-node`: the hub's tests with the real pill-node
+# (scripts/ci/real-node-tests.sh). As `boat`, its JUnit kept apart: in CI both
+# run in one job, and the second would write over the first's.
+[profile.real-node]
+inherits = "boat"
+
+[profile.real-node.junit]
+path = "junit.xml"
+
 # Known flakes under load (wiki: testing-and-e2e, "Known pre-existing
 # flakes"): one retry, and a pass on retry is still reported as FLAKY. The
 # usage timing tests are the hub library's own unit tests (src/usage/tests.rs).
