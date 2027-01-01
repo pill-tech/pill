@@ -169,6 +169,9 @@ async function deckOf(paragraphs) {
     type,
     /** Typed, and the pause's save landed. */
     pause: async (text) => (type(text), await settle()),
+    /** The page hidden: what the box holds, saved now. */
+    now: () => box.boxStage.now(),
+    draft: () => view.draftOpen,
     commit: () => box.commit(),
     escape: async () => (box.dropEdit(), await box.commit()),
   };
@@ -258,6 +261,47 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     await again.session.undo();
     assert.equal(again.body(), TITLE);
     assert.deepEqual([...one.said, ...again.said], []);
+  });
+
+  test("an emptied title's next words are saved by the pause and by the page hidden, in its look, before any commit", async () => {
+    const look = (d) => [d.title().text, d.title().bold, d.title().font_size_pt];
+    for (const hidden of [false, true]) {
+      const save = async (d, text) => (hidden ? (d.type(text), await d.now()) : await d.pause(text));
+      const d = await deckOf(TITLE);
+      const was = d.body();
+      d.open();
+      await save(d, "");
+      assert.equal(d.title().text, "");
+      await save(d, "Road");
+      assert.deepEqual([...look(d), d.draft()], ["Road", true, 24, false], "saved, the box still open");
+      await save(d, "Roadmap");
+      assert.deepEqual([...look(d), d.draft()], ["Roadmap", true, 24, false]);
+      await save(d, "");
+      await save(d, "Plans");
+      assert.deepEqual([...look(d), d.session.state.staged], ["Plans", true, 24, 5], "emptied once more");
+      await d.escape();
+      assert.equal(d.body(), was);
+      assert.deepEqual([d.session.state.staged, d.said], [0, []]);
+    }
+  });
+
+  test("Escape in a shape that opened empty holds its look again for the next words, its saves undone or written back", async () => {
+    for (const other of [false, true]) {
+      const d = await deckOf(TITLE);
+      d.open();
+      d.type("");
+      await d.commit();
+      d.open();
+      await d.pause("Road");
+      await d.pause("Roadmap");
+      assert.deepEqual([d.title().text, d.title().bold, d.title().font_size_pt], ["Roadmap", true, 24], "opened again: saved all the same");
+      if (other) await d.stage("Shape style", O.shapeStyleOps(0, 256, O.shapeById(d.title().shape_id, 0), { fill: "3A6DB8" }));
+      await d.escape();
+      assert.equal(d.title().text, "");
+      d.open();
+      await d.pause("Costs");
+      assert.deepEqual([d.title().text, d.title().bold, d.title().font_size_pt, d.said], ["Costs", true, 24, []]);
+    }
   });
 
   test("Escape and the commit behind a pause's save still being applied wait for it", async () => {

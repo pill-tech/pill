@@ -907,7 +907,7 @@ function textBox({ text = "Before", held, refuse = () => false, takes = true } =
       for (const op of ops) {
         const i = shapes.findIndex((s) => s.shape_id === op.shape.id);
         if (op.op === "delete") shapes.splice(i, 1);
-        else {
+        else if (op.op !== "pptx_set_shape_style") {
           const text = textAfter(shapes[i].text, op);
           assert.notEqual(text, null, "written over the words the shape holds");
           shapes[i] = { ...shapes[i], text };
@@ -1023,9 +1023,10 @@ test("Escape before any pause saved, or with nothing left to put back, stages no
   held.open();
   held.type("First");
   await settle();
+  assert.deepEqual([held.words(), held.staged, held.env.draftOpen], ["First", ["Edit text"], false], "first words saved by the pause, with the look held for them");
   held.box.dropEdit();
   await settle();
-  assert.deepEqual([held.words(), held.staged], ["", []], "first words waiting for the box's own commit");
+  assert.deepEqual([held.words(), held.staged, held.env.draftOpen], ["", ["Edit text"], false], "and undone");
 
   // Committed, then opened again with nothing typed: the words kept stay.
   const kept = textBox();
