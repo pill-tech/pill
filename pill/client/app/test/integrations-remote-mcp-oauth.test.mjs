@@ -2313,10 +2313,17 @@ test("a double press on Open is told by when its halves were made, however late 
       const again = pressedAt(first + ms);
       sheet.act().on(again);
       sheet.alt().on(again);
-      const { buttons, field } = sheet.drawn();
-      for (const b of buttons) b.press(again);
-      if (field) sheet.enter(again);
+      if (sheet.drawn().field) sheet.enter(again);
       assert.deepEqual([sheet.stage(), sheet.tried.length, sheet.said, finishes(sheet)], ["working", 2, [], []], `${how}: made ${ms} ms after, heard 950 ms after: the second half still`);
+    }
+    // The page's own button under the address field. The kind drawn again keeps no press (`drawn`): both are on one drawing.
+    const under = sheet.drawn().buttons.find((b) => b.says === "Open the page again");
+    assert.equal(!!under, make === pasteStart, `${how}: drawn under the field alone`);
+    if (under) {
+      for (const [ms, pages] of [[0, 3], [150, 3], [499, 3], [500, 4]]) {
+        under.press(pressedAt(first + ms));
+        assert.equal(sheet.tried.length, pages, `${how}: under the field, made ${ms} ms after, heard 950 ms after`);
+      }
     }
     sheet.alt().on(pressedAt(first + 500));
     assert.equal(sheet.stage(), "idle", `${how}: a press made 500 ms after the first is its own`);

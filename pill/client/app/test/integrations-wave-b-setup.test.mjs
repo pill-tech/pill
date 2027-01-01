@@ -4765,7 +4765,7 @@ async function begunSheet(kind, [entry, flow], fn, more = {}) {
         SOLID.flush();
         r.seen.length = 0;
         r.sheet.foot();
-        return r.seen.filter((s) => s.p.onClick && typeof s.kids[0] === "string").map((s) => ({ says: s.kids[0], ...s.p }));
+        return r.seen.filter((s) => s.p.onClick && typeof s.kids[0] === "string").map((s) => ({ says: s.kids.filter((k) => typeof k === "string").join(""), ...s.p }));
       };
       const press = (says, e) => {
         const b = buttons().find((x) => x.says === says);
