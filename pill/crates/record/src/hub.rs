@@ -244,9 +244,11 @@ fn untold_actor(ctx: &Ctx, gone: &EventGone, target: &WakeTarget) -> R<bool> {
 /// as a wake of its own: the park was for whichever came first, and the
 /// event never will (a second `item.park` replaces the first's wakes, never
 /// adds to them). So does the acting thread's own wake, when it is not told
-/// of it ([`untold_actor`]). Each item waiting on it has that wait resolved,
-/// so it goes on (or Hive places it), before any parked item comes back, so
-/// an item both waiting on and parked on it is placed once. An item parked
+/// of it ([`untold_actor`]). An archived project's item keeps no time nobody
+/// is left to be woken at ([`time_still_wakes`]). Each item waiting on it
+/// has that wait resolved, so it goes on (or Hive places it), before any
+/// parked item comes back, so an item both waiting on and parked on it is
+/// placed once. An item parked
 /// (`Later`) with no park wake left comes back open (`ItemWoken`), its
 /// stuck word cleared; the wakes its waits, a time hold and what it closes
 /// on need are not park wakes ([`park_wakes_of`]). An item's wait in an
@@ -276,7 +278,10 @@ fn let_go_of_event(
         // whoever lets go of it now. Added first: the cancelled wake then
         // never leaves a joined helper settled while it still has a time to
         // come.
-        let keeps_time = gone.keep_thread_times || matches!(wake.target, WakeTarget::Item { .. }) || untold_actor(ctx, gone, &wake.target)?;
+        let keeps_time = match &wake.target {
+            WakeTarget::Item { item } => time_still_wakes(ctx, item)?,
+            target => gone.keep_thread_times || untold_actor(ctx, gone, target)?,
+        };
         if let (Some(due), true) = (wake.due_at, keeps_time) {
             let (target, local_key, mark) = (wake.target.clone(), wake.local_key, wake.from_routine.clone());
             with_acting_for(ctx, mark.clone(), |ctx| add_wake_with_marks(ctx, None, target, Some(due), None, local_key, mark))?;
@@ -462,6 +467,23 @@ fn of_archived_project(ctx: &Ctx, item: &ItemId) -> R<bool> {
         return Ok(false);
     };
     Ok(ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.state == ProjectState::Archived))
+}
+
+/// Whether an item's wake at a time has anything left to wake: always, but
+/// for an item of an archived project, which goes on no more. There, only a
+/// thread still at work on it from a project that goes on (moved there since
+/// it claimed the item) is woken by it.
+fn time_still_wakes(ctx: &Ctx, item: &ItemId) -> R<bool> {
+    if !of_archived_project(ctx, item)? {
+        return Ok(true);
+    }
+    let Some(row) = ctx.get::<Item>(item.as_str())? else {
+        return Ok(false);
+    };
+    match live_claimer(ctx, &row)? {
+        Some(claimer) => may_hear_of_cancelled(ctx, &claimer.id),
+        None => Ok(false),
+    }
 }
 
 /// What an item's own wakes stand for besides a park, as times and event

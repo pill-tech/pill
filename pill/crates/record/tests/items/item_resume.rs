@@ -561,6 +561,33 @@ fn a_park_on_a_time_and_a_withdrawn_ask_keeps_the_time() {
     assert_eq!(w.item(&parked).state, ItemState::Open);
 }
 
+/// The same park in a project archived, its asks withdrawn with it: the time
+/// goes too. No wake stands in for the cancelled one, nothing is due, and
+/// nothing comes back at the time.
+#[test]
+fn an_archived_projects_park_on_a_time_and_a_withdrawn_ask_keeps_no_time() {
+    let mut w = World::new();
+    let (project, outcome, _) = launch(&mut w);
+    let worker = w.thread(Some(&project), "Write the kit");
+    let (asked_about, _) = w.file(w.member(), item_under(&outcome, "Print the kit"));
+    let (parked, _) = w.file(w.member(), item_under(&outcome, "Ship the kit"));
+    let ask: AskId = made(&w.ok(World::agent(&worker), question(&worker, &asked_about, "Matte or gloss?")));
+    let until = w.now + DAY;
+    w.ok(w.member(), park(&parked, Some(until), Some(&format!("ask.answered:{ask}")), None));
+    assert_eq!(pending_on(&w, &parked).len(), 1, "the premise: one wake for both");
+
+    let archived = w.ok(w.member(), Command::ProjectArchive(OnProject { project: project.clone() }));
+    assert_eq!(w.ask(&ask).state, AskState::Withdrawn, "the premise: its asks go with it");
+    let all = wakes_on(&w, &parked);
+    assert_eq!(all.iter().map(|wake| wake.state).collect::<Vec<_>>(), [WakeState::Cancelled], "none added: {all:?}");
+    assert_eq!(w.item(&parked).wake_due, None);
+    assert!(woken(&archived.events, &parked).is_empty());
+
+    w.pass(2 * DAY);
+    let ticked = w.tick();
+    assert!(woken(&ticked, &parked).is_empty(), "nothing fires at the time");
+}
+
 /// P2-2: an ask withdrawn by its own command lets go of what was parked on
 /// its answer, quietly or with the member's note. A quiet withdrawal tells
 /// no asker that had no wake on it. An item that also closes on an event

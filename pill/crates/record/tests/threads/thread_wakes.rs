@@ -1389,6 +1389,39 @@ fn a_withdrawn_ask_keeps_the_time_half_of_an_items_wake_and_says_nothing() {
     assert_eq!(woken(&w, &me).len(), 1, "its time still wakes it");
 }
 
+/// The item's project archived with the ask. Its claimer moved to another
+/// project since is still at work on it: the time half is kept, and wakes it.
+/// One archived with the project is never woken again: none is kept.
+#[test]
+fn a_wake_let_go_in_an_archived_project_keeps_its_time_only_for_a_claimer_moved_out() {
+    for moved in [true, false] {
+        let mut w = World::new();
+        let p = w.project("Broker merges");
+        let other = w.project("Flyers");
+        let asker = w.thread(Some(&p), "Print the flyers");
+        let me = w.discussion(&p, "Merge #800");
+        let item = item_of(&mut w, &p, "Merge the broker");
+        w.claim(&me, &item, DAY).unwrap();
+        let ask = raise_ask(&mut w, &asker);
+        let until = w.now + HOUR;
+        let id: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(until), Some(&format!("ask.answered:{ask}")))));
+        if moved {
+            w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: me.clone(), project: Some(other) }));
+        }
+        assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(me.clone()), "moved {moved}: the premise: at work on it");
+
+        w.ok(w.member(), Command::ProjectArchive(OnProject { project: p }));
+        assert_eq!(wake_row(&w, &id).state, WakeState::Cancelled, "moved {moved}");
+        let target = WakeTarget::Item { item: item.clone() };
+        let kept: Vec<_> = w.store.all::<Wake>().unwrap().into_iter().filter(|wk| wk.target == target && wk.state == WakeState::Pending).map(|wk| (wk.due_at, wk.event)).collect();
+        let want = if moved { vec![(Some(until), None)] } else { Vec::new() };
+        assert_eq!(kept, want, "moved {moved}");
+        w.pass(HOUR + MINUTE);
+        w.tick();
+        assert_eq!(woken(&w, &me).len(), usize::from(moved), "moved {moved}: its time still wakes it, or nothing does");
+    }
+}
+
 /// Its project archived with the ask: the claimer is told nothing. Nor is
 /// one across a wall, which may not see the ask: its title is never told.
 #[test]
