@@ -437,8 +437,8 @@ const BRIDGE: &str = r##"  var tauri = function () {
   var millis = function (req) { return Math.max(0, Math.min(60000, Math.floor(Number(req.timeoutMs) || 0))) || null; };
   var offstage = Object.freeze({
     version: 1,
-    open: function (req) { return call("pill_offstage_open", { req: { code: String(req.code), as: String(req.as), text: String(req.text), side: Number(req.side), timeoutMs: millis(req) } }); },
-    paint: function (req) { return call("pill_offstage_paint", { req: { sessionId: String(req.sessionId), across: Number(req.across), down: Number(req.down), x: Number(req.x), y: Number(req.y), w: Number(req.w), h: Number(req.h), timeoutMs: millis(req) } }); },
+    open: function (req) { req = req || {}; return call("pill_offstage_open", { req: { sessionId: typeof req.sessionId === "string" ? req.sessionId : null, code: String(req.code), as: String(req.as), text: String(req.text), side: Number(req.side), timeoutMs: millis(req) } }); },
+    paint: function (req) { req = req || {}; return call("pill_offstage_paint", { req: { sessionId: String(req.sessionId), across: Number(req.across), down: Number(req.down), x: Number(req.x), y: Number(req.y), w: Number(req.w), h: Number(req.h), timeoutMs: millis(req) } }); },
     close: function (req) { return call("pill_offstage_close", { req: { sessionId: req && typeof req.sessionId === "string" ? req.sessionId : null, kill: !!req && req.kill === true } }); }
   });
   var methods = {
@@ -1404,10 +1404,14 @@ const resolvesTo = async (w, want, what) => {
     await stage.close({ sessionId: "s", kill: true });
     await stage.close({ kill: "yes" });
     await stage.close();
+    await stage.open({ sessionId: "s", code: "1", as: "site", text: "", side: 0, timeoutMs: 1 });
     check(JSON.stringify(w.calls.filter((c) => c.cmd.startsWith("pill_offstage")).map((c) => [c.cmd, c.args.req])) === JSON.stringify([
-      ["pill_offstage_open", { code: "1", as: "site", text: "<p>", side: 760, timeoutMs: 4000 }], ["pill_offstage_paint", { sessionId: "s", ...box, timeoutMs: 4000 }],
+      ["pill_offstage_open", { sessionId: null, code: "1", as: "site", text: "<p>", side: 760, timeoutMs: 4000 }], ["pill_offstage_paint", { sessionId: "s", ...box, timeoutMs: 4000 }],
       ["pill_offstage_close", { sessionId: "s", kill: true }], ["pill_offstage_close", { sessionId: null, kill: false }], ["pill_offstage_close", { sessionId: null, kill: false }],
+      ["pill_offstage_open", { sessionId: "s", code: "1", as: "site", text: "", side: 0, timeoutMs: 1 }],
     ]), "the hidden view's commands: " + JSON.stringify(w.calls));
+    // Given nothing, it is the shell that refuses: nothing is thrown on the way.
+    for (const given of [undefined, null]) await Promise.all([stage.open(given), stage.paint(given)]);
   }
   // The language: said once the page is read and at each change, one at a time, by the main window's page alone.
   const doc = (lang, readyState) => {

@@ -10,6 +10,7 @@
 // says goes as text, its points as a PNG.
 
 import { svgUrl } from "../../md/imageRef";
+import { wellFormed } from "./bounds";
 import { drawingStill, siteStill, sizedTo } from "./still";
 import type { Asked, Told } from "./offstage";
 
@@ -41,7 +42,7 @@ function open({ as, text, side }: Extract<Asked, { t: "open" }>): { drawn: boole
   }
   let made: Promise<HTMLImageElement> | undefined;
   drawing = svg === null ? null : () => (made ??= pictureOf(svg));
-  return { drawn: !!drawing, title, blurb };
+  return { drawn: !!drawing, title: wellFormed(title), blurb: wellFormed(blurb) };
 }
 
 type Points = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -69,12 +70,15 @@ async function png(asked: Extract<Asked, { t: "paint" }>): Promise<string> {
   c.width = asked.across;
   c.height = asked.down;
   const ctx = c.getContext("2d", { willReadFrequently: true });
-  await paint(ctx, asked);
-  const [head, body] = c.toDataURL("image/png").split(",", 2);
-  // Its points are let go at once, not when the next is made.
-  c.width = c.height = 0;
-  if (head !== "data:image/png;base64" || !body) throw new Error("No PNG");
-  return body;
+  try {
+    await paint(ctx, asked);
+    const [head, body] = c.toDataURL("image/png").split(",", 2);
+    if (head !== "data:image/png;base64" || !body) throw new Error("No PNG");
+    return body;
+  } finally {
+    // Its points are let go at once, drawn or not, and not when the next is made.
+    c.width = c.height = 0;
+  }
 }
 
 const shell = typeof offstageNative === "undefined" || window.parent !== window ? null : offstageNative;

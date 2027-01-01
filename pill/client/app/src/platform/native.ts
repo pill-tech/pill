@@ -110,15 +110,16 @@ export interface PillDesktopApi {
  * and that the shell ends when told to. One for all of Pill's windows, and one file at a time.
  *
  * What is refused rejects with one word: `busy` (another window has it), `timeout` (stopped, past `timeoutMs`), `died` (its
- * process went by itself), `gone` (there is no such view any more), `refused` (past what may be asked), `failed` (the file does
+ * process went by itself), `gone` (there is no such view any more, or none to be had just then), `refused` (past what may be asked), `failed` (the file does
  * not draw; the view is as it was), `unavailable` (there is no such view here).
  */
 export interface NativeOffstageTransport {
   /**
    * Opens a file's text in the view, started on `code` (the app's own script, `offstage.frame.ts`) if there is none or it runs
-   * another. `drawn`: there is something to paint. `timeoutMs` is the shell's to hold to between 100 and 10 000.
+   * another. With `sessionId`, in that view and no other: `gone` where it is not there any more, and none is started. `drawn`:
+   * there is something to paint. `timeoutMs` is the shell's to hold to between 100 and 10 000.
    */
-  open(req: { code: string; as: "drawing" | "slide" | "site"; text: string; side: number; timeoutMs: number }): Promise<{ sessionId: string; drawn: boolean; title: string; blurb: string }>;
+  open(req: { sessionId?: string; code: string; as: "drawing" | "slide" | "site"; text: string; side: number; timeoutMs: number }): Promise<{ sessionId: string; drawn: boolean; title: string; blurb: string }>;
   /** Paints what is open, all of it `w` by `h` from `x`, `y`, and gives the points as a PNG that is `across` by `down`. */
   paint(req: { sessionId: string; across: number; down: number; x: number; y: number; w: number; h: number; timeoutMs: number }): Promise<ArrayBuffer | Uint8Array | { pngBase64: string }>;
   /** Takes this page's view down. With `kill`, whatever it is doing: its process has ended once this resolves. Without, only if it is doing nothing. */

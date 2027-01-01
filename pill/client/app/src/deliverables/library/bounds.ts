@@ -27,6 +27,13 @@ export class TooLarge extends Error {}
 /** `s` held to `most` characters, whitespace at its cut end left off: what a tile is given to draw is never the file's length. */
 export const clip = (s: string, most: number): string => (s.length > most ? s.slice(0, most).trimEnd() : s);
 
+/** `s` with each half of a character that was cut in two (an emoji's, `clip`) as U+FFFD: JSON with such a half in it is not read outside JavaScript. */
+export const wellFormed = (s: string): string => {
+  const its = s as string & { toWellFormed?(): string };
+  // Safari before 16.4 has not got it.
+  return its.toWellFormed ? its.toWellFormed() : s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (c) => (c.length === 2 ? c : "\uFFFD"));
+};
+
 /** What an archive's directory says it unpacks to, and what an Office file (a zip) may before an engine is given it. */
 export const OFFICE_UNPACKED_MOST = 512 << 20;
 export const unpacksTo = (entries: readonly { size: number }[]): number => entries.reduce((n, e) => n + e.size, 0);

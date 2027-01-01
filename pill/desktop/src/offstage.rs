@@ -21,7 +21,8 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -97,18 +98,18 @@ const HANDLER: &str = "pillOffstage";
 /// The page the app's script runs in. Its one way out (`HANDLER`) is given to that script as `offstageNative`, and what it
 /// is asked comes by `pillOffstage`, which hears nobody without the token. WebKit keeps `window.webkit` on the window for
 /// good, so the way out is no secret: what is posted there without the token is not heard either (`Session::hear`), the
-/// token is in the script's own scope alone, and the script's element, which has it in its text, is gone before a file is
-/// read. No script but this one runs here at all, by the page's policy. Read by the app's own test of the script, which runs
-/// it in this very page.
+/// token is in the script's own scope alone (`secret`, not written out in `hear`, whose text anyone on the window can
+/// read), and the script's element, which has it in its text, is gone before a file is read. No script but this one runs
+/// here at all, by the page's policy. Read by the app's own test of the script, which runs it in this very page.
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__NONCE__'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"></head><body><script nonce="__NONCE__">((offstageToken, offstageNative) => {document.currentScript.remove();__CODE__
-})("__TOKEN__", (() => {
+})("__TOKEN__", ((secret) => {
   const to = window.webkit.messageHandlers.pillOffstage;
   const post = to.postMessage.bind(to);
   let on = null;
-  const hear = (token, asked) => { if (token === "__TOKEN__" && on) on(asked); };
+  const hear = (token, asked) => { if (token === secret && on) on(asked); };
   Object.defineProperty(window, "pillOffstage", { value: hear, configurable: false, writable: false, enumerable: false });
   return Object.freeze({ say: (said) => post(String(said)), hear: (f) => { on ??= f; } });
-})());</script></body></html>"#;
+})("__TOKEN__"));</script></body></html>"#;
 
 /// Why a command was refused, in the words the page knows (`nativeStage.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,7 @@ pub enum Fault {
     Timeout,
     /// Its process went by itself, or the view was ended for what it did.
     Died,
-    /// There is no such view any more.
+    /// There is no such view any more, or it was not to be had just then: nothing was asked of it.
     Gone,
     /// Past what may be asked.
     Refused,
@@ -158,6 +159,9 @@ pub struct Open {
     text: String,
     side: f64,
     timeout_ms: Option<u64>,
+    /// The view to open it in, and no other: where that is gone none is started, as that would take its time from the
+    /// file's. With none named, one is started where there is none.
+    session_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -189,7 +193,8 @@ pub struct Close {
     kill: bool,
 }
 
-/// Opens a file's text in the view, raised on the app's script first when there is none or it runs another.
+/// Opens a file's text in the view named, or in the window's own, raised on the app's script first when there is none or it
+/// runs another.
 #[tauri::command]
 pub async fn pill_offstage_open(window: WebviewWindow, app: AppHandle, req: Open) -> Result<Opened, String> {
     checked_caller(&window, &app)?;
@@ -211,10 +216,11 @@ pub async fn pill_offstage_close(window: WebviewWindow, app: AppHandle, req: Clo
     Ok(())
 }
 
-/// Nothing, when the caller is the main window or a pop-out on the hub's page.
+/// Nothing, when the caller is the main window or a pop-out on the hub's page. A window between two pages, or Pill
+/// starting its hub, is a moment's: `gone`, which the page asks again after, and not that there is no such view.
 fn checked_caller(window: &WebviewWindow, app: &AppHandle) -> Result<(), String> {
-    let page = app.state::<crate::Shell>().workspace.page().ok_or_else(|| "Pill is not running".to_owned())?;
-    let url = window.url().map_err(|_| "no page".to_owned())?;
+    let page = app.state::<crate::Shell>().workspace.page().ok_or(Fault::Gone)?;
+    let url = window.url().map_err(|_| Fault::Gone)?;
     crate::windows::is_allowed_caller(window.label(), &url, page.port).then_some(()).ok_or_else(|| "not allowed".to_owned())
 }
 
@@ -369,8 +375,8 @@ async fn open<V: View>(main: &impl Main, owner: &str, req: Open) -> Result<Opene
     checked_open(&req)?;
     let n = next();
     let asked = serde_json::json!({ "n": n, "t": "open", "as": req.kind, "text": req.text, "side": req.side }).to_string();
-    let (owner, code) = (owner.to_owned(), req.code);
-    let got = ask::<V>(main, n, within(req.timeout_ms), move |tell| open_here::<V>(n, owner, code, &asked, tell)).await?;
+    let (owner, code, known) = (owner.to_owned(), req.code, req.session_id);
+    let got = ask::<V>(main, n, within(req.timeout_ms), move |tell| open_here::<V>(n, owner, code, known.as_deref(), &asked, tell)).await?;
     Ok(Opened { session_id: got.session_id, drawn: got.drawn, title: got.title, blurb: got.blurb })
 }
 
@@ -391,15 +397,19 @@ async fn close<V: View>(main: &impl Main, owner: &str, req: Close) {
 }
 
 /// Gives the view command `n` by `begin`, on the main thread, and waits for its answer: past `within`, its process is ended.
+/// Where the main thread was too busy to come to it in that time, the view was never asked, and that is no word of the file.
 async fn ask<V: View>(main: &impl Main, n: u64, within: Duration, begin: impl FnOnce(Tell) + Send + 'static) -> Result<Answer, Fault> {
     let (tell, told) = oneshot::channel();
+    let begun = Arc::new(AtomicBool::new(false));
+    let begins = begun.clone();
     // Not begun at all when its time was up before the main thread came to it.
-    let begun = main.run(move || {
+    let sent = main.run(move || {
         if !tell.is_closed() {
+            begins.store(true, Ordering::Release);
             begin(tell);
         }
     });
-    if !begun {
+    if !sent {
         return Err(Fault::Unavailable);
     }
     match tokio::time::timeout(within, told).await {
@@ -409,7 +419,8 @@ async fn ask<V: View>(main: &impl Main, n: u64, within: Duration, begin: impl Fn
         }
         Err(_) => {
             drop_when::<V>(main, move |s| s.waiting.as_ref().is_some_and(|w| w.n == n)).await;
-            Err(Fault::Timeout)
+            // Settled by now: the main thread has been past where it would have begun.
+            Err(if begun.load(Ordering::Acquire) { Fault::Timeout } else { Fault::Gone })
         }
     }
 }
@@ -444,13 +455,16 @@ fn end_if<V: View>(which: impl FnOnce(&Session<V>) -> bool) {
     }
 }
 
-fn open_here<V: View>(n: u64, owner: String, code: String, asked: &str, tell: Tell) {
+fn open_here<V: View>(n: u64, owner: String, code: String, known: Option<&str>, asked: &str, tell: Tell) {
     enum Next<V> {
+        Gone(Tell),
         Busy(Tell),
         Run(V, String),
         Raise(Option<V>, Tell),
     }
+    let is_there = |s: &Session<V>, id: &str| s.owner == owner && s.id == id && s.code == code;
     let next_is = at_desk::<V, _>(|session| match session {
+        at if known.is_some_and(|id| at.as_ref().is_none_or(|s| !is_there(s, id))) => Next::Gone(tell),
         Some(s) if s.waiting.is_some() || (s.owner != owner && s.at.elapsed() < TURN) => Next::Busy(tell),
         Some(s) if s.owner == owner && s.code == code && s.up => {
             s.start(n, Want::Opened, tell);
@@ -460,6 +474,7 @@ fn open_here<V: View>(n: u64, owner: String, code: String, asked: &str, tell: Te
     });
     match next_is {
         None => {}
+        Some(Next::Gone(tell)) => drop(tell.send(Err(Fault::Gone))),
         Some(Next::Busy(tell)) => drop(tell.send(Err(Fault::Busy))),
         Some(Next::Run(view, js)) => view.run(&js),
         Some(Next::Raise(old, tell)) => {
@@ -666,7 +681,7 @@ mod tests {
     }
 
     fn opening(text: &str) -> Open {
-        Open { code: CODE.into(), kind: "site".into(), text: text.into(), side: 760.0, timeout_ms: Some(400) }
+        Open { code: CODE.into(), kind: "site".into(), text: text.into(), side: 760.0, timeout_ms: Some(400), session_id: None }
     }
     fn painting(id: &str) -> Paint {
         Paint { session_id: id.into(), across: 2, down: 1, x: 0.0, y: 0.0, w: 2.0, h: 1.0, timeout_ms: Some(400) }
@@ -813,7 +828,9 @@ mod tests {
     #[test]
     fn what_the_page_sends_is_read_and_what_is_wrong_is_said_in_one_word() {
         let open: Open = serde_json::from_value(serde_json::json!({ "code": "1", "as": "slide", "text": "", "side": 1, "timeoutMs": 7 })).unwrap();
-        assert_eq!((open.kind.as_str(), open.timeout_ms), ("slide", Some(7)));
+        assert_eq!((open.kind.as_str(), open.timeout_ms, open.session_id), ("slide", Some(7), None));
+        let open: Open = serde_json::from_value(serde_json::json!({ "sessionId": "s", "code": "1", "as": "slide", "text": "", "side": 1 })).unwrap();
+        assert_eq!(open.session_id.as_deref(), Some("s"));
         let close: Close = serde_json::from_value(serde_json::json!({ "sessionId": null, "kill": true })).unwrap();
         assert!(close.kill && close.session_id.is_none());
         assert!(!serde_json::from_str::<Close>("{}").unwrap().kill);
@@ -837,7 +854,10 @@ mod tests {
         assert_eq!(page.replace(code, "").matches("__").count(), 0, "every blank is filled: {page}");
         assert!(page.contains("default-src 'none'; script-src 'nonce-non'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"));
         assert_eq!(page.matches("nonce=\"non\"").count(), 1);
-        assert!(page.contains("})(\"tok\", (() => {") && page.contains(&format!("window.webkit.messageHandlers.{HANDLER};")));
+        assert!(page.contains("})(\"tok\", ((secret) => {") && page.contains("})(\"tok\"));</script>") && page.contains(&format!("window.webkit.messageHandlers.{HANDLER};")));
+        // Anyone on the window can read `hear`'s text: the token is not in it.
+        assert_eq!(page.matches("tok\"").count(), 2, "{page}");
+        assert!(page.lines().filter(|l| l.contains("const hear")).all(|l| l.contains("token === secret") && !l.contains("tok\"")));
         // The file's text is JSON in a script that is run, and ends nothing.
         let js = command("tok", &serde_json::json!({ "text": "</script>\"\n\u{2028}" }).to_string());
         assert!(js.starts_with("window.pillOffstage(\"tok\",{") && js.ends_with("});") && !js.contains('\n'));
@@ -999,6 +1019,76 @@ mod tests {
             window_closed_of("pop-1");
             assert_eq!(ended().len(), 2);
         });
+    }
+
+    #[test]
+    fn a_file_for_a_view_that_is_gone_starts_no_other() {
+        with_time(async {
+            let into = |id: &str| Open { session_id: Some(id.into()), ..opening("<p>") };
+            let asks = |owner: &'static str, req: Open| begun(async move { open::<Fake>(&Here, owner, req).await });
+            assert_eq!(asks(MAIN, into("s")).await.await.unwrap(), Err(Fault::Gone), "there never was one");
+            let id = opened(MAIN).await.session_id;
+            let same = asks(MAIN, into(&id)).await;
+            answers(serde_json::json!({ "t": "opened", "drawn": true }));
+            assert_eq!(same.await.unwrap().unwrap().session_id, id);
+            // Another's, one of another name, and one on another script.
+            for (owner, req) in [("pop-1", into(&id)), (MAIN, into("another")), (MAIN, Open { code: "another".into(), ..into(&id) })] {
+                assert_eq!(asks(owner, req).await.await.unwrap(), Err(Fault::Gone));
+            }
+            assert_eq!((raised(), ended()), (1, vec![]), "and the view is as it was");
+            lost::<Fake>(last().0, Fault::Died);
+            assert_eq!(asks(MAIN, into(&id)).await.await.unwrap(), Err(Fault::Gone));
+            assert_eq!(raised(), 1);
+            assert_ne!(opened(MAIN).await.session_id, id);
+        });
+    }
+
+    type Left = Box<dyn FnOnce() + Send>;
+    /// A main thread that is at something else until `comes_to_it`.
+    #[derive(Clone, Default)]
+    struct Away(Arc<std::sync::Mutex<Vec<Left>>>);
+    impl Main for Away {
+        fn run(&self, f: impl FnOnce() + Send + 'static) -> bool {
+            self.0.lock().unwrap().push(Box::new(f));
+            true
+        }
+    }
+    impl Away {
+        fn comes_to_it(&self) {
+            let left = std::mem::take(&mut *self.0.lock().unwrap());
+            left.into_iter().for_each(|f| f());
+        }
+    }
+
+    #[test]
+    fn a_command_the_main_thread_never_came_to_says_nothing_of_the_file() {
+        with_time(async {
+            let (away, req) = (Away::default(), opening("<p>"));
+            let main = away.clone();
+            let asks = begun(async move { open::<Fake>(&main, MAIN, req).await }).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            away.comes_to_it();
+            assert_eq!(asks.await.unwrap(), Err(Fault::Gone));
+            assert_eq!(raised(), 0, "it is not begun after its time");
+            // One it came to, and that had its time, is the file's.
+            let main = away.clone();
+            let asks = begun(async move { open::<Fake>(&main, MAIN, opening("<p>")).await }).await;
+            away.comes_to_it();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            away.comes_to_it();
+            assert_eq!(asks.await.unwrap(), Err(Fault::Timeout));
+            assert_eq!((raised(), ended().len()), (1, 1));
+        });
+    }
+
+    #[test]
+    fn on_macos_only_what_the_page_holds_and_the_page_itself_are_let_load() {
+        let src = include_str!("offstage/macos.rs");
+        let rules = src.split_once("const RULES: &str = r#\"").unwrap().1.split_once("\"#;").unwrap().0;
+        let rules: serde_json::Value = serde_json::from_str(rules).unwrap();
+        let rule = |filter: &str, does: &str| serde_json::json!({ "trigger": { "url-filter": filter, "url-filter-is-case-sensitive": true }, "action": { "type": does } });
+        let all = serde_json::json!({ "trigger": { "url-filter": ".*" }, "action": { "type": "block" } });
+        assert_eq!(rules, serde_json::json!([all, rule("^data:", "ignore-previous-rules"), rule("^about:blank$", "ignore-previous-rules")]));
     }
 
     #[test]

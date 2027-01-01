@@ -24,7 +24,7 @@ import { FRAME_PATH, docMessage, readyOn } from "../../shell/sandboxFrame";
 import { frameToken, inlineScript, FRAME_STYLE } from "../../wiki/diagramFrame";
 import { clip, TooLarge } from "./bounds";
 import { Slow, Unread } from "./keep";
-import { Idle, nativeFrame, nativeTransport, OverTime, Unavailable } from "./nativeStage";
+import { Gone, Idle, nativeFrame, nativeTransport, OverTime, Unavailable } from "./nativeStage";
 import scriptUrl from "./offstage.frame.ts?worker&url";
 
 /** What the frame is asked, and what it says: each answer by its question's `n`. */
@@ -240,7 +240,7 @@ let frame: Frame | null = null;
 /** What this browser is known to be, for as long as the page is open: one whose frames run apart, or one that draws files here. */
 let proven = false;
 let here = false;
-/** Whether the shell's view has started while the page was open; how many times in a row it has not; and whether it is asked for no more. */
+/** Whether the shell's view has started, and painted, while the page was open; how many times in a row it has not; and whether it is asked for no more. */
 let shown = false;
 let unstarted = 0;
 let shellless = false;
@@ -254,7 +254,8 @@ const letGo = (why: Error): void => {
 
 /**
  * The shell's own view, started on `code`; null where there is none, or none that starts. Throws where that is not known yet,
- * or its tile has gone. What stops it once may be the moment's: it is asked for again with the next file, twice in all.
+ * or its tile has gone. What stops it once may be the moment's: it is asked for again with the next file, twice in all,
+ * not counting what only says that it was not to be had (`Gone`).
  */
 async function byShell(signal: AbortSignal, code: string): Promise<Frame | null> {
   const shell = shellless ? null : nativeTransport();
@@ -270,7 +271,7 @@ async function byShell(signal: AbortSignal, code: string): Promise<Frame | null>
     made.close(e as Error);
     if (signal.aborted) throw e;
     away ||= document.hidden;
-    shellless = e instanceof Unavailable || (!shown && !away && !made.waits() && ++unstarted >= SILENT_MOST);
+    shellless = e instanceof Unavailable || (!shown && !away && !made.waits() && !(e instanceof Gone) && ++unstarted >= SILENT_MOST);
     if (shellless) return null;
     throw e instanceof Unread ? e : new Unread("The drawing view did not start");
   }

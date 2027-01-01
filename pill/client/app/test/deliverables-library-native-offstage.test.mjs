@@ -79,9 +79,14 @@ const shellOf = (own = {}) => {
 };
 const never = () => new Promise(() => undefined);
 const live = () => new AbortController().signal;
-const isProbe = ({ as, text }) => as === "site" && text === "<!doctype html><title>-</title>";
-/** As `open` is answered, but for what starts the view. */
-const onceUp = (then) => (req, asked) => (isProbe(req) ? { sessionId: "s1", drawn: false, title: "-", blurb: "" } : then(req, asked));
+/** What starts the view: a drawing of the app's own, opened in no view by name, and painted. */
+const isProbe = ({ as, side, sessionId }) => as === "drawing" && side === 8 && sessionId === undefined;
+const isProbes = ({ across, down }) => across === 8 && down === 8;
+/** As `open` and `paint` are answered, but for what starts the view. */
+const onceUp = (then) => (req, asked) => (isProbe(req) ? { sessionId: "s1", drawn: true, title: "", blurb: "" } : then(req, asked));
+const onceShown = (then) => async (req, asked) => (isProbes(req) ? pngOf(8, 8).buffer : then(req, asked));
+/** The pictures of files it was asked for. */
+const painted = (shell) => shell.of("paint").filter((q) => !isProbes(q));
 
 test("the shell's view comes before the app's own frame, and has the file, its size, and no more", async (t) => {
   const shell = shellOf();
@@ -91,11 +96,13 @@ test("the shell's view comes before the app's own frame, and has the file, its s
     return [said, await s.paint(320, 200, -4, 0, 328.5, 200)];
   });
   assert.deepEqual(got[0], { drawn: true, title: "<svg/>", blurb: "" });
-  assert.equal(got[1], made[0]);
+  assert.equal(got[1], made[1]);
+  assert.ok(made[0].closed && !made[1].closed, "what it was started with is let go");
   const [probe, open] = shell.of("open");
-  assert.ok(isProbe(probe) && probe.code === CODE && probe.side === 0);
-  assert.deepEqual(open, { code: CODE, as: "drawing", text: "<svg/>", side: 640, timeoutMs: 5_000 });
-  assert.deepEqual(shell.of("paint"), [{ sessionId: "s1", across: 320, down: 200, x: -4, y: 0, w: 328.5, h: 200, timeoutMs: 5_000 }]);
+  assert.ok(isProbe(probe) && probe.code === CODE && /<foreignObject/.test(probe.text) && probe.timeoutMs === 8_000);
+  assert.deepEqual(shell.asked.slice(0, 2).map(([name, q]) => [name, q.timeoutMs]), [["open", 8_000], ["paint", 8_000]], "it paints before it has a file");
+  assert.deepEqual(open, { sessionId: "s1", code: CODE, as: "drawing", text: "<svg/>", side: 640, timeoutMs: 5_000 });
+  assert.deepEqual(painted(shell), [{ sessionId: "s1", across: 320, down: 200, x: -4, y: 0, w: 328.5, h: 200, timeoutMs: 5_000 }]);
   // The next has the same view, which was started once.
   await offstage(live(), (s) => s.open("site", "<p>Two"));
   assert.equal(shell.of("open").filter(isProbe).length, 1);
@@ -137,6 +144,88 @@ test("a view that does not start is asked for with the next file, and after two 
   await second;
   await assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
   assert.equal(shell.of("open").length, 2);
+});
+
+test("a view that opens and does not paint is one that does not start: no file is slow for it", async (t) => {
+  const ways = {
+    "says nothing": [never, 8_250],
+    "does not draw": [() => Promise.reject("failed"), 0],
+    "is stopped at it": [() => Promise.reject("timeout"), 0],
+    "dies of it": [() => Promise.reject("died"), 0],
+    "gives no picture": [async () => new ArrayBuffer(0), 0],
+  };
+  for (const [name, [paint, ms]] of Object.entries(ways)) {
+    await t.test(name, async (t) => {
+      const shell = shellOf({ paint });
+      const { offstage, Unread, Slow } = await page(t, shell);
+      const draw = () => offstage(live(), (s) => s.open("site", "<p>")).catch((e) => e);
+      const first = draw();
+      await pass(t, ms);
+      assert.ok((await first) instanceof Unread && !((await first) instanceof Slow), "asked for again with the next");
+      const second = draw();
+      await pass(t, ms);
+      assert.match(String(await second), /asked for an iframe/);
+      assert.match(String(await draw()), /asked for an iframe/);
+      assert.ok(shell.of("open").every(isProbe) && shell.of("open").length === 2, "it is given no file");
+      assert.deepEqual(shell.of("close"), [{ sessionId: "s1", kill: true }, { sessionId: "s2", kill: true }]);
+    });
+  }
+});
+
+test("a view that is not to be had for a moment as it starts settles nothing", async (t) => {
+  let left = 5;
+  const shell = shellOf({ open: async () => (left-- > 0 ? Promise.reject("gone") : { sessionId: "s1", drawn: true, title: "", blurb: "" }) });
+  const { offstage, Unread } = await page(t, shell);
+  for (let i = 0; i < 5; i++) await assert.rejects(offstage(live(), async () => 1), Unread);
+  assert.equal(await offstage(live(), async () => 1), 1);
+});
+
+test("a file is for the view that was started, and where that has gone another is started before it is asked for again", async (t) => {
+  let there = true;
+  const shell = shellOf({ open: onceUp(({ text }) => (there ? { sessionId: "s1", drawn: true, title: text, blurb: "" } : Promise.reject("gone"))) });
+  const { offstage, Unread, Slow } = await page(t, shell);
+  const open = (text) => offstage(live(), (s) => s.open("site", text));
+  await open("One");
+  there = false;
+  await assert.rejects(open("Two"), (e) => e instanceof Unread && !(e instanceof Slow));
+  there = true;
+  assert.equal((await open("Two")).title, "Two");
+  assert.deepEqual(shell.of("open").map((q) => [isProbe(q), q.sessionId]), [[true, undefined], [false, "s1"], [false, "s1"], [true, undefined], [false, "s1"]]);
+});
+
+test("nothing is kept of the views that went", async (t) => {
+  const shell = shellOf({ paint: onceShown(() => Promise.reject("gone")) });
+  const { offstage, Unread } = await page(t, shell);
+  const { all } = Promise;
+  const waited = [];
+  t.after(() => (Promise.all = all));
+  Promise.all = function (list) {
+    if (Array.isArray(list)) waited.push(...list);
+    return all.call(this, list);
+  };
+  for (let i = 0; i < 4; i++) await assert.rejects(offstage(live(), (s) => s.paint(9, 9, 0, 0, 9, 9)), Unread);
+  await settle();
+  Promise.all = all;
+  assert.equal(shell.of("close").length, 4);
+  assert.ok(waited.length >= 8, "what is being taken down is waited for");
+  for (const one of waited) assert.equal(await one, undefined, "a view that went holds on to the one before it");
+});
+
+test("a character cut in two is made whole before it leaves the page", async (t) => {
+  const shell = shellOf();
+  const { offstage, wellFormed } = await page(t, shell);
+  const cut = "\u{1F680}".slice(0, 1);
+  await offstage(live(), (s) => s.open("slide", `<svg>${cut}</svg>`));
+  assert.equal(shell.of("open")[1].text, "<svg>\uFFFD</svg>");
+  const all = () => {
+    for (const [s, whole] of [["", ""], ["a\u{1F680}b", "a\u{1F680}b"], [`a${cut}`, "a\uFFFD"], [`${cut}a`, "\uFFFDa"], ["\uDE80\uD83D", "\uFFFD\uFFFD"], [`${cut}\u{1F680}`, "\uFFFD\u{1F680}"]]) assert.equal(wellFormed(s), whole);
+  };
+  all();
+  // As in a WebKit from before it was there.
+  const own = Object.getOwnPropertyDescriptor(String.prototype, "toWellFormed");
+  t.after(() => own && Object.defineProperty(String.prototype, "toWellFormed", own));
+  delete String.prototype.toWellFormed;
+  all();
 });
 
 test("put away, or once it has started, a view that does not start settles nothing", async (t) => {
@@ -209,7 +298,7 @@ test("put away, or asleep, nothing is known of a file that was not drawn in time
 test("a view that went, or was taken, says nothing of the file", async (t) => {
   for (const word of ["gone", "busy"]) {
     await t.test(word, async (t) => {
-      const shell = shellOf({ paint: () => Promise.reject(word) });
+      const shell = shellOf({ paint: onceShown(() => Promise.reject(word)) });
       const { offstage, Unread } = await page(t, shell);
       await assert.rejects(offstage(live(), (s) => s.paint(9, 9, 0, 0, 9, 9)), Unread);
       assert.deepEqual(shell.of("close"), [{ sessionId: "s1", kill: true }]);
@@ -218,7 +307,7 @@ test("a view that went, or was taken, says nothing of the file", async (t) => {
 });
 
 test("a file that does not draw leaves the view as it was", async (t) => {
-  const shell = shellOf({ paint: () => Promise.reject("failed") });
+  const shell = shellOf({ paint: onceShown(() => Promise.reject("failed")) });
   const { offstage, Unread, Slow, TooLarge } = await page(t, shell);
   await assert.rejects(offstage(live(), (s) => s.paint(9, 9, 0, 0, 9, 9)), (e) => !(e instanceof Unread) && !(e instanceof Slow) && !(e instanceof TooLarge));
   await offstage(live(), (s) => s.open("site", "<p>"));
@@ -276,12 +365,12 @@ test("eight seconds after its last file the view goes, with nothing to stop in i
 
 test("no more points are asked for than a canvas may have, and none taken that are not as many", async (t) => {
   let answer = pngOf(9, 9).buffer;
-  const shell = shellOf({ paint: async () => answer });
+  const shell = shellOf({ paint: onceShown(() => answer) });
   const { offstage, TooLarge, CANVAS_MOST, made } = await page(t, shell);
   const paint = (across, down, x = 0) => offstage(live(), (s) => s.paint(across, down, x, 0, 9, 9));
   assert.equal(CANVAS_MOST, 4_000_000);
   for (const [across, down, x] of [[0, 9], [9, 0], [-1, 9], [1.5, 9], [NaN, 9], [16_384, 1], [1, 16_384], [2_001, 2_000], [9, 9, NaN], [9, 9, Infinity]]) await assert.rejects(paint(across, down, x), TooLarge, `${across} by ${down}`);
-  assert.deepEqual(shell.of("paint"), [], "the shell is not asked");
+  assert.deepEqual(painted(shell), [], "the shell is not asked");
   answer = pngOf(2_000, 2_000).buffer;
   assert.equal((await paint(2_000, 2_000)).width, 2_000);
   const before = made.length;

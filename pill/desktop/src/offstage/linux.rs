@@ -280,7 +280,7 @@ pub mod real {
     }
 
     fn opening(text: &str, ms: u64) -> Open {
-        Open { code: SCRIPT.to_owned(), kind: "drawing".to_owned(), text: text.to_owned(), side: 760.0, timeout_ms: Some(ms) }
+        Open { code: SCRIPT.to_owned(), kind: "drawing".to_owned(), text: text.to_owned(), side: 760.0, timeout_ms: Some(ms), session_id: None }
     }
     fn painting(id: &str, ms: u64) -> Paint {
         Paint { session_id: id.to_owned(), across: 200, down: 100, x: 0.0, y: 0.0, w: 200.0, h: 100.0, timeout_ms: Some(ms) }

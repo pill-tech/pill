@@ -25,8 +25,8 @@ use objc2_web_kit::{
 
 use super::{lost, told, Desk, Fault, View, HANDLER};
 
-/// Every load is stopped but one of what the page already holds.
-const RULES: &str = r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},{"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}}]"#;
+/// Every load is stopped but one of what the page already holds, and the page itself.
+const RULES: &str = r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:","url-filter-is-case-sensitive":true},"action":{"type":"ignore-previous-rules"}},{"trigger":{"url-filter":"^about:blank$","url-filter-is-case-sensitive":true},"action":{"type":"ignore-previous-rules"}}]"#;
 const RULES_NAME: &str = "pill-offstage-1";
 
 thread_local! {

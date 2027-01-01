@@ -794,7 +794,8 @@ test("in a shell with a view for it, a file is drawn there and not in a frame, i
   const site = await draw(p, "html", "Page", htmlOf("<p>More words</p>"));
   assert.deepEqual([site.k, site.title, !!site.src, site.late], ["site", "Made to harm", true, false], JSON.stringify(site).slice(0, 400));
   assert.equal(await p.evaluate(() => document.querySelectorAll(".dlv-offstage").length), 0, "no frame was made");
-  assert.ok(asked.filter((a) => a.name === "paint").length >= 2);
+  assert.ok(asked.filter((a) => a.name === "paint" && a.across !== 8).length >= 2);
+  assert.deepEqual(asked.slice(0, 2).map((a) => [a.name, a.as ?? a.across]), [["open", "drawing"], ["paint", 8]], "it painted before it had a file");
   assert.deepEqual([...new Set(asked.filter((a) => a.name === "open").map((a) => a.as))].sort(), ["drawing", "site"]);
   assert.ok(view().said.every((m) => m.type === "pill-offstage-native" && m.token === TOKEN));
   await view().p.close();
@@ -807,7 +808,7 @@ test("the script in the shell's page hands over the points it drew, and hears th
   const { code } = view();
   const v = await shellView(code);
   assert.deepEqual(v.said.map((m) => [m.n, m.t]), [[0, "ready"]]);
-  assert.deepEqual(await v.p.evaluate((token) => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(token)].join(), TOKEN), "undefined,undefined,0,false", "the token is nowhere a file could reach");
+  assert.deepEqual(await v.p.evaluate((token) => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(token), String(window.pillOffstage).includes(token)].join(), TOKEN), "undefined,undefined,0,false,false", "the token is nowhere a file could reach");
   // Words and boxes in a <foreignObject> too: a browser that holds such points back would give none.
   const inside = '<div style="position:absolute;left:400px;top:0;width:360px;height:500px;background:rgb(200,40,40)"></div>';
   const page = '<!doctype html><title>T</title><body style="margin:0;background:rgb(200,40,40)"><p style="margin:0;height:2000px">Some words on it</p>';
@@ -826,6 +827,10 @@ test("the script in the shell's page hands over the points it drew, and hears th
     assert.deepEqual(got.slice(0, 2), [380, 250]);
     assert.ok([200, 40, 40, 255].every((c, i) => Math.abs(got[i + 2] - c) < 12), `${BROWSER}, ${as}: ${got}`);
   }
+  // An emoji where its title and its first words are cut: half of one is not read by the shell, and what it is in is lost.
+  const long = `${"a".repeat(219)}\u{1F680} and more`;
+  const cut = await v.ask({ t: "open", as: "site", text: `<!doctype html><title>${long}</title><p>${long}</p>`, side: 0 });
+  assert.deepEqual([cut.title, cut.blurb], [`${"a".repeat(219)}\uFFFD`, `${"a".repeat(219)}\uFFFD`]);
   const before = v.said.length;
   await v.post("another", { t: "open", as: "site", text: page, side: 0, n: 99 });
   assert.equal((await v.ask({ t: "spin", ms: 1 })).t, "failed", "it has no thread to be told of");
