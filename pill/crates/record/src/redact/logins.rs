@@ -394,6 +394,8 @@ impl<'a> Scan<'a> {
             let name = raw.trim_matches(['_', '-']);
             let paired = user_end.is_some_and(|to| to <= at && at - to <= 8 && self.text[to..at].chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ';' | '/' | '|' | '-' | '*' | '_' | '~' | '[' | '(' | '`' | '"' | '\'' | '\\')));
             let mut label = false;
+            // Whether the value is the word beside a user name.
+            let mut beside = false;
             let value = if name == "sshpass" {
                 self.flag(end, "-p")
             } else if let Some(named) = names_password(name) {
@@ -418,8 +420,10 @@ impl<'a> Scan<'a> {
                 if USERS.contains(&name) {
                     let (user, password) = self.user(name, at, end)?;
                     user_end = Some(user);
+                    beside = password.is_some();
                     return password;
                 }
+                beside = true;
                 (ACCOUNTS.contains(&name) && self.starts_clean(at)).then(|| self.account(at, end)).flatten()
             });
             let Some(value) = value else {
@@ -438,6 +442,16 @@ impl<'a> Scan<'a> {
             // too, and the user name stays where a mark sets the two apart.
             let login = label.then(|| self.login(at, &value)).flatten();
             let user = login.as_ref().is_some_and(|(_, user)| *user);
+            // The word beside a user name may be the next one (`admin,
+            // root@nas1 …`), or end in it: it goes, as it may be a password,
+            // and is read again from that name on, for what comes after it. So
+            // is a label's own value, from a name further on in it
+            // (`password "admin"/[root@nas1] | …`).
+            let named = match &login {
+                Some((password, _)) => self.account_in(password, password.from),
+                None if beside => self.account_in(&value, value.from),
+                None => self.account_in(&value, value.from + self.word(value.from).len()),
+            };
             // One that ends in the next label (`<b>password …`) hides what that
             // label gives: it is read as well, from the first such label on
             // (`User / password: password (rack): …`). One that goes on past
@@ -463,8 +477,24 @@ impl<'a> Scan<'a> {
                 }
                 at = at.max(value.to);
             }
-            at = next.map_or(at, |from| from.max(end));
+            at = named.into_iter().chain(next).min().map_or(at, |from| from.max(end));
         }
+    }
+
+    /// Where the first account from `from` on is in a value, at a host or a
+    /// realm or as its last word (`root@nas1`, `x7/[root@nas1]`, `Root`), as
+    /// [`Scan::read`] finds one. Never in one that goes on past what was
+    /// looked at: a long run is read once.
+    fn account_in(&self, value: &Value, from: usize) -> Option<usize> {
+        let mut at = from;
+        while !value.cut && at < value.to {
+            let end = at + self.word(at).len();
+            if (self.byte(end) == Some(b'@') || end == value.to) && ACCOUNTS.contains(&&self.lower[at..end]) && self.starts_clean(at) {
+                return Some(at);
+            }
+            at = end + self.text[end..].chars().next().map_or(1, char::len_utf8);
+        }
+        None
     }
 
     /// The value `assignments` would take of the label `name` from `at` to
@@ -997,7 +1027,9 @@ impl<'a> Scan<'a> {
         let said = self.of(&beside.value);
         // In bold too (`Password: (root): **root@pam** / …`); never what is
         // left of one cut at a label after its `@` (`root@my-pass: …`).
-        let other = unwrapped(said.trim_matches(['*', '_', '~']));
+        // In brackets in quotes (`"(root@pam)"`) it may be a password too.
+        let bare = said.trim_matches(['*', '_', '~']);
+        let other = if beside.value.quoted { bare } else { unwrapped(bare) };
         if ACCOUNTS.contains(&other.split('@').next().unwrap_or(other)) && plain(other) && self.byte(beside.value.to) != Some(b'@') {
             return None;
         }
@@ -1464,16 +1496,16 @@ fn ipv4(run: &[u8]) -> bool {
     let mut parts = 0;
     run.split(|&b| b == b'.').all(|part| {
         parts += 1;
-        (1..=3).contains(&part.len())
+        (1..=3).contains(&part.len()) && part.iter().all(u8::is_ascii_digit)
     }) && parts == 4
 }
 
-/// Whether a run of letters, digits, `.` and `-` (lower case) is a host's
-/// name with a domain ([`HOST_ENDS`]).
+/// Whether a run is a host's name with a domain: letters in lower case,
+/// digits, `.` and `-` alone ([`HOST_ENDS`]).
 fn host_name(run: &[u8]) -> bool {
     let run = run.strip_suffix(b".").unwrap_or(run);
     let Some(dot) = run.iter().rposition(|&b| b == b'.') else { return false };
-    dot > 0 && HOST_ENDS.iter().any(|end| end.as_bytes() == &run[dot + 1..])
+    dot > 0 && run.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')) && HOST_ENDS.iter().any(|end| end.as_bytes() == &run[dot + 1..])
 }
 
 /// Whether what follows an `@` is a host: an address, a name with a

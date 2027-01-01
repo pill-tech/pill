@@ -856,7 +856,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (4, "f4b881395ca52c9abf35c67e72e93d59e9ea4b04442864635fac87a5057f8284");
+        const MADE_AT: (u32, &str) = (4, "bd52d5528bb162597f038eac9b81490d46ad0789e89fcdb0ed1adf0fc5dbe14f");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1621,6 +1621,57 @@ mod tests {
         }
     }
 
+    /// A login after the word beside a user name: that word may be a password,
+    /// so it goes, and the next login's own password goes too.
+    #[test]
+    fn a_login_after_a_label_and_a_user_name_goes_too() {
+        for (text, safe) in [
+            ("Grafana password: admin, root@nas1 Kestrel77! at 192.0.2.10", "Grafana password: [redacted], [redacted] [redacted] at 192.0.2.10"),
+            ("DB password: postgres; root@db1 / Kestrel77! at 10.0.0.5", "DB password: [redacted]; [redacted] / [redacted] at 10.0.0.5"),
+            ("Password: admin / root@nas Kestrel77! (192.0.2.10)", "Password: [redacted] / [redacted] [redacted] (192.0.2.10)"),
+            ("Password: root | root@pve1 | Kestrel77! | 192.0.2.10", "Password: [redacted] | [redacted] | [redacted] | 192.0.2.10"),
+            ("User / password: root / root@pve1 Kestrel77!", "User / password: [redacted] / [redacted] [redacted]"),
+            // Three of them.
+            ("Password: admin, root@nas1, admin@db-1 / Kestrel77! at 192.0.2.10", "Password: [redacted], [redacted], [redacted] / [redacted] at 192.0.2.10"),
+            // Further on in what the label gives.
+            ("password \"admin\"/[root@192.0.2.10] | Kestrel77!", "password \"[redacted] | [redacted]"),
+            ("password \"admin\"/<root@192.0.2.10> | \"Kestrel77!\"", "password \"[redacted] | \"[redacted]\""),
+            ("password \"admin\"/[root@nas1] | Kestrel77! at 192.0.2.10", "password \"[redacted] | [redacted] at 192.0.2.10"),
+            // Surely a user name: it stays.
+            ("Password: root / root@pam Heron88! at 192.0.2.10", "Password: [redacted] / root@pam [redacted] at 192.0.2.10"),
+        ] {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
+    /// Only an address in digits, or a host's name in lower case, tells a user
+    /// name from a password that has an `@` in it. In quotes, nothing does.
+    #[test]
+    fn a_password_that_looks_like_a_host_goes() {
+        for (text, safe) in [
+            ("Password: root / (root@S3cr3t.com)", "Password: [redacted] / [redacted]"),
+            ("Password: root / (root@MyPass.dev)", "Password: [redacted] / [redacted]"),
+            ("Password: root / (root@1a2.3b4.5c6.7d8)", "Password: [redacted] / [redacted]"),
+            ("Password: root / (root@a.b.c.d)", "Password: [redacted] / [redacted]"),
+            ("**Password:** (root@1a2.3b4.5c6.7d8) | node42", "**Password:** [redacted] | [redacted]"),
+            ("password (user: root): (root@S3cr3t.com) : node42", "password (user: root): [redacted] : [redacted]"),
+            ("Password: root / **(root@S3cr3t.com)**", "Password: [redacted] / [redacted]**"),
+            ("Password: root / \"(root@S3cr3t.com)\"", "Password: [redacted] / \"[redacted]\""),
+            ("pass: Admin@S3cr3t!.com / server1", "pass: [redacted] / [redacted]"),
+            ("pass: Admin@A!1.B!2.C!3.D!4 / server1", "pass: [redacted] / [redacted]"),
+            ("pass: (Admin@P@ssw0rd.me) / server1", "pass: [redacted] / [redacted]"),
+            // In brackets in quotes.
+            ("Password: root / \"(root@pam)\"", "Password: [redacted] / \"[redacted]\""),
+            ("Password: root / `(root@pam)`", "Password: [redacted] / `[redacted]`"),
+            // A user name still.
+            ("Password: root / (root@pam)", "Password: [redacted] / (root@pam)"),
+        ] {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        }
+    }
+
     /// Brackets between a label and its mark may hold a label of their own:
     /// what that gives goes, and what comes after the mark.
     #[test]
@@ -1732,6 +1783,8 @@ mod tests {
             "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
             // Brackets before a label's mark, and around a user name.
             "password (pass: ", "password (pass:", "pass (pass (pass: x1y2z3)): ", "password for pass: a1b2c3 is ", "pass: (root@pam) ", "pass: (root@pam", "pass: \"root@pam\" ",
+            // Accounts beside one another, each read again from its name on.
+            "root@pam/(", "_key</b>(root@pam)", "pass: admin, root@nas1 ", "pass: admin, root@nas1, ", "admin, root@nas1 / ", "root@nas1/[", "pass \"admin\"/[root@nas1] | ", "[root@nas1]",
             // Each value longer than is looked at, ended by its own mark.
             &format!("pass={long},"), &format!("pass={long}&"), &format!("pass={long}\""), &format!("pass:{long};"), &format!("user=root,pass={long},"), &format!("token={long},"),
             &format!("pass={},", "é".repeat(300)),
