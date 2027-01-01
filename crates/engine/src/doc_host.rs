@@ -6788,24 +6788,24 @@ impl DocHost {
     /// The row `item` goes by the id `to` from here on, with all that is kept
     /// for it: the commands that left it, the request it was sent with and its
     /// place among the steered. Another row's under the old id, an agent's or
-    /// not, stay with it. Under `under_way`.
+    /// not, stay with it. Under `under_way`. Whoever left it is noted from here
+    /// on, if nothing did since a restart: no command sends a message under the
+    /// new id, to be found by it ([`Self::left_by`]).
     fn rename_row(&self, handle: &ChatDocHandle, item: &mut QueuedMessage, to: String) {
         let was = item.key();
-        for command in self.left_by(handle, item) {
-            self.rename_send(handle, &command, &to);
+        let commands = self.left_by(handle, item);
+        for command in &commands {
+            self.rename_send(handle, command, &to);
         }
         item.id = to;
         let now = item.key();
+        let own: Vec<_> = commands.into_iter().map(|command| LeftBy { command, row: now.clone() }).collect();
         let mut rows = lock(&handle.left_rows);
-        if let Some(left) = rows.remove(&was.id) {
-            let (mut own, others): (Vec<_>, Vec<_>) = left.into_iter().partition(|sent| sent.row == was);
-            for sent in &mut own {
-                sent.row = now.clone();
-            }
-            for (id, left) in [(&now.id, own), (&was.id, others)] {
-                if !left.is_empty() {
-                    rows.insert(id.clone(), left);
-                }
+        let mut others = rows.remove(&was.id).unwrap_or_default();
+        others.retain(|sent| sent.row != was);
+        for (id, left) in [(&now.id, own), (&was.id, others)] {
+            if !left.is_empty() {
+                rows.insert(id.clone(), left);
             }
         }
         drop(rows);
@@ -12276,6 +12276,17 @@ mod sent_message_tests {
             }
         }
 
+        /// The rows under `m-1` are parted, `c-1` over since the restart: the
+        /// id its row goes by then. Under `drain_lock`.
+        fn part_first(&self) -> String {
+            lock(&self.host().inner.executing).remove("c-1");
+            self.host().part_rows(&self.handle).unwrap();
+            let rows = self.handle.doc.read_queue().unwrap();
+            let own = rows.into_iter().find(|row| row.by_agent).unwrap();
+            assert!(own.id != "m-1" && self.queued("m-1"), "the premise");
+            own.id
+        }
+
         fn first_marked_on(&self) -> Option<String> {
             self.core.sessions.cancelled_with_command(CHAT, "c-1")
         }
@@ -14422,6 +14433,54 @@ mod sent_message_tests {
             assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
             let drain = rig.handle.drain_lock.lock().await;
             let delivering = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
+            rig.stop_first(cut_short);
+            assert_eq!(rig.first_marked_on().as_ref(), Some(&delivering.id), "cut short: {cut_short}: its dispatch's");
+            drop(delivering);
+            drop(drain);
+            drop(held_back);
+            rig.close().await;
+        }
+    }
+
+    /// Nor does it lose the mark as it goes by a new id, parted from another's
+    /// before the Stop or after: edited, it is known for the command's by that
+    /// alone from there on. The other goes out. (On one thread: on more, a
+    /// drain may find the command cut short before the Stop finds it pending.)
+    #[tokio::test]
+    async fn a_stopped_commands_row_edited_and_parted_since_a_restart_keeps_its_mark() {
+        for (parted, cut_short) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("parted before the Stop: {parted}, cut short: {cut_short}");
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            let drain = rig.handle.drain_lock.lock().await;
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            rig.handle.doc.push_queued(&Rig::row("m-1", "THEIRS", &[])).unwrap();
+            if parted {
+                rig.part_first();
+            }
+            rig.stop_first(cut_short);
+            assert!(rig.first_marked_on().is_some(), "{what}: the premise");
+            drop(drain);
+            rig.the_queue_goes_out().await;
+            drop(held_back);
+            rig.never_told("STOPPED", &what).await;
+            assert_eq!(rig.was_told("THEIRS"), 1, "{what}: nobody stopped it: {}", rig.state());
+            rig.close().await;
+        }
+    }
+
+    /// And where it goes by a new id already, and is on its way under that one
+    /// as the Stop comes.
+    #[tokio::test]
+    async fn a_stopped_commands_row_parted_and_on_its_way_since_a_restart_is_marked() {
+        for cut_short in [false, true] {
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            let drain = rig.handle.drain_lock.lock().await;
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            rig.handle.doc.push_queued(&Rig::row("m-1", "THEIRS", &[])).unwrap();
+            let goes_by = rig.part_first();
+            let delivering = rig.host().take_row(&rig.handle, &rig.key(&goes_by)).unwrap().unwrap();
             rig.stop_first(cut_short);
             assert_eq!(rig.first_marked_on().as_ref(), Some(&delivering.id), "cut short: {cut_short}: its dispatch's");
             drop(delivering);
