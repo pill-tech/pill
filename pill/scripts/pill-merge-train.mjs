@@ -21,7 +21,9 @@
 //      (`hold`, `release_hold`, `release_gate`, `merge_after`), or with
 //      `stacks_on=<seq>` (or its alias `depends_on=<seq>`, which a live run
 //      writes again as `stacks_on`) whose root is neither merged nor earlier
-//      in the batch, waits. A dry run also lists ready roots with no `lane` label.
+//      in the batch, waits. So does one whose `repo` label names another
+//      repository than the checkout's remote (otherRepo): it is never looked
+//      for here and takes no slot. A dry run also lists ready roots with no `lane` label.
 //      Lanes C and C-leaf size the batch by what it touches (selectDynamicBatch):
 //      up to 8 disjoint branches, at most 5 once two of them touch the hot
 //      `pill/crates/hub/src/` or a `Cargo.lock`, so a bisect stays small.
@@ -295,6 +297,16 @@ export const SCRIPT_TESTS_IMPORT = Object.freeze([
   "pill/mobile/scripts/swift-source.mjs",
 ]);
 /**
+ * The test that holds HANDOFF_GONE and PUSH_NOT_ALLOWED to the words the hub refuses with, the name pattern that runs
+ * it alone, and the sources it reads them in: a change to one runs it (planVerification), so a reworded refusal is
+ * stopped before main has it, not taken for one that may pass. The test holds this list to what it reads.
+ */
+export const HUB_WORDS_GUARD = Object.freeze({
+  test: "pill/scripts/tests/pill-merge-train.test.mjs",
+  pattern: "which refusals are for good",
+  files: Object.freeze(["pill/crates/git-handoff/src/lib.rs", "pill/crates/hub/src/git_handoff.rs", "pill/crates/proto/src/wire.rs"]),
+});
+/**
  * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
  * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
  */
@@ -534,6 +546,29 @@ export function sortCandidates(posts, lane) {
   return out.sort((a, b) => priorityRank(a.labels) - priorityRank(b.labels) || a.seq - b.seq);
 }
 
+/** `owner/name`, lowercased, or null for anything else. */
+function repoName(value) {
+  const name = String(value ?? "").trim().toLowerCase();
+  return /^[\w.-]+(\/[\w.-]+)+$/.test(name) ? name : null;
+}
+
+/** The repository a remote's URL names (`https://host/owner/name.git`, `git@host:owner/name`), as repoName; null for a path. */
+export function repoOfUrl(url) {
+  const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^/:]+:(?!\/))(.+?)(?:\.git)?\/*$/i.exec(String(url ?? "").trim());
+  return m ? repoName(m[1]) : null;
+}
+
+/**
+ * The repository `labels.repo` names when it is not `repo` (the checkout's,
+ * repoOfUrl), or null: one of them names none, or they agree. Such a root is
+ * left ready, not ejected: a train run in its own repository takes it, and a
+ * train run in the wrong checkout ejects nobody.
+ */
+export function otherRepo(labels, repo) {
+  const named = repoName(labels?.repo);
+  return repo && named && named !== repo ? named : null;
+}
+
 /** `priority` (or the older `prio`) p0..p2 first, unlabelled next, p3 and below last. */
 export function priorityRank(labels) {
   const p = String(labels.priority || labels.prio || "").toLowerCase();
@@ -743,10 +778,11 @@ export const LEAF_CACHE_MAX = 500;
  * Lane C roots lane C-leaf may take: each ready lane C root (best first, at
  * most `scan`) whose own changes since main are all leaf (isLeafCandidate).
  * Each is resolved as a batch would (`resolve`, default resolveCandidate with
- * a fetch); `cache` (key seq:commit:base) keeps the answer between polls.
+ * a fetch); `cache` (key seq:commit:base) keeps the answer between polls. One
+ * for another repository than `repo` (otherRepo) is left to lane C.
  * Returns the adopted posts, each with `adopted: true` and `sha`.
  */
-export function adoptLeafCandidates({ git, posts, base, cache = new Map(), scan = 24, resolve: resolveFn = null, remote = "origin", timeoutMs = 120_000, lane = "C-leaf", hub = null, log = () => {} }) {
+export function adoptLeafCandidates({ git, posts, base, cache = new Map(), scan = 24, resolve: resolveFn = null, remote = "origin", timeoutMs = 120_000, lane = "C-leaf", hub = null, repo = null, log = () => {} }) {
   const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote, fetch: true, timeoutMs, lane, hub }));
   // Bounded: answers are for one main; a new main (or more than LEAF_CACHE_MAX of them) starts it again.
   if (cache.get(LEAF_CACHE_BASE) !== base || cache.size > LEAF_CACHE_MAX) {
@@ -754,7 +790,7 @@ export function adoptLeafCandidates({ git, posts, base, cache = new Map(), scan 
     cache.set(LEAF_CACHE_BASE, base);
   }
   const out = [];
-  for (const cand of sortCandidates(posts, "C").slice(0, scan)) {
+  for (const cand of sortCandidates(posts, "C").filter((c) => !otherRepo(c.labels, repo)).slice(0, scan)) {
     const key = `${cand.seq}:${cand.labels.commit || cand.labels.branch || ""}:${base}`;
     let hit = cache.get(key);
     if (!hit) {
@@ -1681,6 +1717,8 @@ export const CLIENT_HEAP = 'NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTION
  * A file outside pill/mobile that its static checks read (MOBILE_OUTSIDE_READS)
  * plans the checks that read it, not all of them; and a change to those checks
  * plans that table's drift guard (MOBILE_READS_GUARD).
+ * A change to where the hub words its refusals of a handoff or a push plans
+ * the test of how this train reads them (HUB_WORDS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
  * A client package's tests are those in `test/` and those kept in `src/` that
@@ -1894,6 +1932,11 @@ export function planVerification(files, fs, plan = {}) {
   // pill/mobile is the one it stops.
   if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(MOBILE_READS_GUARD.test) && files.some((f) => /^pill\/mobile\/(?:scripts|fdroid)\/[^/]+\.(?:mjs|sh)$/.test(f))) {
     add({ name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: `node --test --test-name-pattern=${sh(MOBILE_READS_GUARD.pattern)} ${sh(MOBILE_READS_GUARD.test)}`, keys: ["scripts:mobile-reads"] });
+  }
+
+  // The hub's words for a refusal, likewise: the branch that rewords one is the one it stops.
+  if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(HUB_WORDS_GUARD.test) && files.some((f) => HUB_WORDS_GUARD.files.includes(f))) {
+    add({ name: "pill/scripts: the hub's refusals as the merge train reads them", cwd: ".", cmd: `node --test --test-name-pattern=${sh(HUB_WORDS_GUARD.pattern)} ${sh(HUB_WORDS_GUARD.test)}`, keys: ["scripts:hub-words"] });
   }
 
   // pill-deploy's own suite: the macOS signing/TCC guards (ad hoc refusal,
@@ -3154,7 +3197,8 @@ export function reverifyKeys(steps) {
  * reverifyKeys they share, or the drift guard's own (`scripts:compiled-in`)
  * when one side runs the guard for its Rust and the other edits what it
  * checks against (`scripts:node`: COMPILED_IN_ELSEWHERE, RUNTIME_READS, the
- * guard's test); likewise the mobile reads' guard (`scripts:mobile-reads`).
+ * guard's test); likewise the mobile reads' guard (`scripts:mobile-reads`)
+ * and the hub's words (`scripts:hub-words`: HANDOFF_GONE, PUSH_NOT_ALLOWED).
  */
 export function reverifyOverlap(a, b) {
   const shared = sharedKey(reverifyKeys(a), reverifyKeys(b));
@@ -3162,7 +3206,7 @@ export function reverifyOverlap(a, b) {
   const ka = stepKeys(a);
   const kb = stepKeys(b);
   const cross = (guard) => (ka.has(guard) && kb.has("scripts:node")) || (kb.has(guard) && ka.has("scripts:node"));
-  return ["scripts:compiled-in", "scripts:mobile-reads"].find(cross) ?? null;
+  return ["scripts:compiled-in", "scripts:mobile-reads", "scripts:hub-words"].find(cross) ?? null;
 }
 
 /** The nearest crate holding `file`: its package name and the workspace manifest cargo is run against. */
@@ -4684,15 +4728,21 @@ export function runBatch(opts, deps) {
   // An adopted lane C root goes back to lane C whenever it leaves C-leaf's hands without merging.
   const back = (cand) => (cand.adopted ? { set: { lane: cand.adoptedFrom || "C" }, unset: ["adopted_from"] } : { set: {}, unset: [] });
 
+  // As it is configured, not as `insteadOf` rewrites it (a mirror's path names no repository).
+  const repo = repoOfUrl(git.try(["config", "--get", `remote.${opts.remote}.url`]).stdout);
   let ready = [];
   let batch = [];
   const select = () => {
-    ready = sortCandidates(board.readReady(lane), lane);
+    const queued = sortCandidates(board.readReady(lane), lane);
+    ready = queued.filter((c) => !otherRepo(c.labels, repo));
+    const elsewhere = queued
+      .filter((c) => otherRepo(c.labels, repo))
+      .map((c) => ({ seq: c.seq, branch: c.labels.branch || null, reason: `repo=${c.labels.repo} is another repository than this checkout's ${repo}` }));
     if (adopt) {
       const b = baseNow();
       if (b) {
         const have = new Set(ready.map((c) => c.seq));
-        const adopted = adoptLeafCandidates({ git, posts: board.readReady("C"), base: b, cache: leafCache, scan: opts.adoptScan ?? 24, remote: opts.remote, timeoutMs: gitTimeout, lane, hub: board, log })
+        const adopted = adoptLeafCandidates({ git, posts: board.readReady("C"), base: b, cache: leafCache, scan: opts.adoptScan ?? 24, remote: opts.remote, timeoutMs: gitTimeout, lane, hub: board, repo, log })
           .filter((c) => !have.has(c.seq))
           .map((c) => ({ ...c, adoptedFrom: c.labels.lane || "C" }));
         if (adopted.length) ready = [...ready, ...adopted].sort((a, b2) => priorityRank(a.labels) - priorityRank(b2.labels) || a.seq - b2.seq);
@@ -4705,8 +4755,8 @@ export function runBatch(opts, deps) {
     summary.batchCap = picked.cap || null;
     if (picked.cap) log(`lane ${lane}: batch capped at ${picked.cap.size}: ${picked.cap.reason}`);
     summary.queue = ready.map((c) => ({ seq: c.seq, branch: c.labels.branch, priority: c.labels.priority || c.labels.prio || null, ...(c.adopted ? { adopted_from: c.adoptedFrom } : {}) }));
-    summary.deferred = picked.deferred.slice();
-    for (const d of picked.deferred) log(`#${d.seq} ${d.branch}: waits (${d.reason})`);
+    summary.deferred = [...elsewhere, ...picked.deferred];
+    for (const d of summary.deferred) log(`#${d.seq} ${d.branch}: waits (${d.reason})`);
   };
   const merging = () =>
     typeof board.readMerging === "function" ? board.readMerging(lane).filter((m) => m.labels?.status === "merging" && normalizeLane(m.labels?.lane) === lane) : [];
@@ -5251,9 +5301,9 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
 
 /** The repository every merged candidate's `repo` label names (`owner/name`); none when one names none, or another. */
 export function mergedRepo(merged) {
-  const repos = new Set(merged.map((m) => String(m.cand.labels.repo ?? "").trim().toLowerCase()));
+  const repos = new Set(merged.map((m) => repoName(m.cand.labels.repo)));
   const [repo] = repos;
-  return repos.size === 1 && /^[\w.-]+(\/[\w.-]+)+$/.test(repo) ? repo : undefined;
+  return repos.size === 1 && repo ? repo : undefined;
 }
 
 function mergedEntry(m, head) {

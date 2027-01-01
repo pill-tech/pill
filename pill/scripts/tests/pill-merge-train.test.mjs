@@ -89,6 +89,8 @@ import {
   crateOf,
   makeGit,
   mergedRepo,
+  otherRepo,
+  repoOfUrl,
   mergeTree,
   messagesOf,
   packageName,
@@ -152,6 +154,7 @@ import {
   COMPILED_IN_FILES,
   EXCLUDED_CRATES,
   COMPILED_IN_GUARD,
+  HUB_WORDS_GUARD,
   compiledInBy,
   FRAME_TEST,
   MOBILE_OUTSIDE_READS,
@@ -7378,13 +7381,15 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
   };
   assert.deepEqual(refusal("not a fast-forward: main moved"), [false, false]);
   // The hub's own words (git_handoff.rs): a worker, a Hive a routine capped, a thread that may push nothing.
-  const src = readFileSync(resolve(dirname(SCRIPT), "../crates/hub/src/git_handoff.rs"), "utf8");
+  const read = new Set();
+  const source = (file) => (read.add(`pill/crates/${file}`), readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8"));
+  const src = source("hub/src/git_handoff.rs");
   for (const words of ["this thread pushes wip/<slug> and other unprotected branches alone", "this Hive thread is capped to wip/<slug>", "this thread may push no branch"]) {
     assert.ok(src.includes(words), `the hub no longer says: ${words}`);
     assert.deepEqual(refusal(`\`main\` is a protected branch: ${words}`), [false, true]);
   }
   const stillSays = (file, all) => {
-    const text = readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8");
+    const text = source(file);
     for (const words of all) assert.ok(text.includes(words), `${file} no longer says: ${words}`);
   };
   stillSays("hub/src/git_handoff.rs", [
@@ -7403,6 +7408,78 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
   ]);
   stillSays("git-handoff/src/lib.rs", ["the handoff's base {} is not on origin, so the hub cannot bridge it", "the handoff's prerequisite {} is not on origin, so the hub cannot bridge it"]);
   stillSays("proto/src/wire.rs", ["is not a commit id: give 7 to 40 hex", "is not a branch name Pill hands to Git: it {why}"]);
+  assert.deepEqual([...read].sort(), [...HUB_WORDS_GUARD.files].sort(), "HUB_WORDS_GUARD.files is what this test reads: a change to one plans it");
+});
+
+test("planVerification: a change to where the hub words its refusals plans HUB_WORDS_GUARD on its own, and an edit to how they are read overlaps it", () => {
+  const fs = fakeFs({ [HUB_WORDS_GUARD.test]: "" });
+  const guard = (files, plan) => planVerification(files, fs, plan).filter((s) => s.keys.includes("scripts:hub-words"));
+  const want = {
+    name: "pill/scripts: the hub's refusals as the merge train reads them",
+    cwd: ".",
+    cmd: `node --test --test-name-pattern='${HUB_WORDS_GUARD.pattern}' pill/scripts/tests/pill-merge-train.test.mjs`,
+    keys: ["scripts:hub-words"],
+  };
+  for (const file of HUB_WORDS_GUARD.files) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(guard([file], { lane }), [want], `${file}, lane ${lane}`);
+  assert.deepEqual(guard([...HUB_WORDS_GUARD.files]), [want], "once");
+  assert.deepEqual(guard(["pill/crates/hub/src/git_handoff/tests.rs", "pill/crates/hub/src/board.rs", "pill/crates/proto/src/wiki.rs"]), []);
+  assert.deepEqual(guard([HUB_WORDS_GUARD.files[0], "pill/scripts/pill-merge-train.mjs"]), [], "in the scripts' node tests already");
+  assert.deepEqual(planVerification([HUB_WORDS_GUARD.files[0]], fakeFs({})), [], "a tree without the test");
+  // Beside the compiled-in guard's key, which an edit to the scripts overlaps too, this one alone is enough.
+  const table = planVerification(["pill/scripts/pill-merge-train.mjs"], fs);
+  for (const [a, b] of [[[want], table], [table, [want]]]) assert.equal(reverifyOverlap(a, b), "scripts:hub-words");
+  // As COMPILED_IN_GUARD's: the pattern runs that test and nothing else (matching nothing, it would pass).
+  const titles = [...readFileSync(fileURLToPath(import.meta.url), "utf8").matchAll(/^test\(\s*("(?:[^"\\\n]|\\.)*")\s*,/gm)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(titles.filter((t) => new RegExp(HUB_WORDS_GUARD.pattern).test(t)).map((t) => t.split(":")[0]), ["CliBoard's branch tools over mcp"]);
+  assert.ok(!new RegExp(HUB_WORDS_GUARD.pattern).test(GUARD_TITLE));
+});
+
+test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a root that names another", () => {
+  for (const url of ["https://github.com/pill-tech/pill.git", "https://x-access-token@github.com/Pill-Tech/pill/", "git@github.com:pill-tech/pill.git", "ssh://git@github.com:22/pill-tech/pill", "gh:pill-tech/pill\n"]) {
+    assert.equal(repoOfUrl(url), "pill-tech/pill", url);
+  }
+  for (const url of ["/srv/git/pill-tech/pill.git", "../pill.git", "file:///srv/git/pill.git", "https://github.com/", "", null, undefined]) assert.equal(repoOfUrl(url), null, String(url));
+  assert.equal(otherRepo({ repo: " Pill-Tech/Pill-Link " }, "pill-tech/pill"), "pill-tech/pill-link");
+  for (const labels of [{ repo: "Pill-Tech/Pill" }, { repo: "pill" }, { repo: "" }, {}, undefined]) assert.equal(otherRepo(labels, "pill-tech/pill"), null);
+  assert.equal(otherRepo({ repo: "pill-tech/pill-link" }, null), null, "a checkout that names none holds nobody back");
+});
+
+test("a root whose repo label names another repository stays ready: never fetched, no slot of the batch, and what stacks on it waits", (t) => {
+  const fx = fixture(t);
+  // The checkout's origin as a runner has it, served from the fixture's.
+  const url = "https://github.com/pill-tech/pill.git";
+  sh(fx.runner, "remote", "set-url", "origin", url);
+  sh(fx.runner, "config", `url.${fx.origin}.insteadOf`, url);
+  const link = fx.branch("fix/link", { "l.txt": "l\n" }, { push: false });
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" });
+  const roots = (lane) => [
+    post(101, "fix/link", link, { lane, repo: "pill-tech/pill-link", handoff: "gho_LINK", pushed: "no", priority: "p0" }),
+    post(102, "fix/a", a, { lane, repo: "Pill-Tech/pill" }),
+    post(103, "fix/b", b, { lane, stacks_on: "101" }),
+  ];
+  const full = "this full checkout shares no fetched origin commit with the hub; fetch on a machine with origin credentials (git fetch origin) or start from a fresh checkout";
+  const queue = (lane) => Object.assign(new HubGitBoard(fx, roots(lane)), { fetchError: full });
+
+  const board = queue("A");
+  const d = deps(fx, board);
+  const s = runBatch(opts(fx, { maxBatch: 1 }), d);
+  assert.equal(s.status, "merged", d.lines.join("\n"));
+  assert.deepEqual(s.merged.map((m) => m.seq), [102], "the one slot went to this repository's root");
+  assert.deepEqual([s.ejected, board.fetches], [[], []]);
+  assert.deepEqual(board.labels(101), roots("A")[0].labels, "left as it was");
+  assert.equal(board.replies.filter((r) => r.seq === 101).length, 0);
+  assert.deepEqual(s.deferred.find((x) => x.seq === 101), { seq: 101, branch: "fix/link", reason: "repo=pill-tech/pill-link is another repository than this checkout's pill-tech/pill" });
+  assert.ok(d.lines.some((l) => l.includes("#101 fix/link: waits (repo=pill-tech/pill-link")));
+  const next = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual([next.status, next.merged, board.fetches], ["idle", [], []]);
+  assert.match(next.deferred.find((x) => x.seq === 103).reason, /stacks on #101, which is ready/);
+
+  // C-leaf adopts none from lane C, and its pre-flight looks for none.
+  const leaf = queue("C");
+  const c = runBatch(opts(fx, { lane: "C-leaf", dryRun: true, verify: false }), deps(fx, leaf));
+  assert.ok(!c.queue.some((q) => q.seq === 101), JSON.stringify(c.queue));
+  assert.deepEqual(leaf.fetches, []);
 });
 
 test("depends_on is stacks_on by another name: it waits alike, is written again as stacks_on, and one that is no #seq waits", (t) => {
