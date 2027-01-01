@@ -1361,9 +1361,15 @@ impl Notifications {
 
     /// The projects a notice is of: the one it names, that of the thread
     /// that posted it, and that of the one it is about, each once and in
-    /// the order the Inbox files it by. First the one it goes
-    /// as: the first sealed one among them if any is (a notice naming none,
-    /// or another, may still be a sealed project's), else the first.
+    /// that order. First the one it goes as: the first sealed one among
+    /// them if any is (a notice naming none, or another, may still be a
+    /// sealed project's), else the first.
+    ///
+    /// The Inbox files by the same order but for one: a notice naming none
+    /// that a Home thread posts about a project's thread goes as that
+    /// project's here, and is filed as Home's there, which asks the thread
+    /// it is about only when no thread posted it (`noticeThreadOf`, the
+    /// app's `mobileInbox.ts`).
     async fn notice_projects(&self, notice: &Notice) -> Vec<ProjectId> {
         let threads: Vec<ThreadId> = notice.from.thread().into_iter().chain(&notice.thread).cloned().collect();
         let mut projects: Vec<ProjectId> = notice.project.iter().cloned().collect();

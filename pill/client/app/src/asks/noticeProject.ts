@@ -5,9 +5,12 @@
 // a message says of a notice it names (`reduce/attach.rs`, crates/record) and where its chip opens (`attach/entities.ts`,
 // `EntityHover.tsx`) file by it too: change them together.
 //
-// A thread since removed is the one place they part, on purpose: Inbox History still reads its project, as the hub keeps
-// the row (`filed_in`, inbox_history.rs, crates/hub), so what a project was told stays in that project's History. What is
-// still listed is read from the device's copy, which holds no removed thread: here and in Notice Focus it is Home's.
+// They part, on purpose, where a notice names no project and its thread is gone. The lists here, the hub's page and Notice
+// Focus read live threads alone, so there it is Home's. The hub keeps the row, and some of its readers still go by it:
+// - One the member removed: Inbox History alone reads its project (`filed_in`, inbox_history.rs, crates/hub), so what a
+//   project was told stays in that project's History.
+// - A hidden check-in the hub has swept: Inbox History, a chip's card and what a message says of the notice all read its
+//   project, for a reader who may see what it left (`swept_project_of`, crates/hub; `of_swept`, `reduce/attach.rs`).
 
 import { createEffect, createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
