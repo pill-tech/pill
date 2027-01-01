@@ -253,9 +253,14 @@ impl World {
     /// Its node gone, as the hub knows, for `away`; `words` sent to the
     /// thread meanwhile; then back, with nothing of the thread's running.
     async fn away(mut self, words: Option<&str>, away: Duration) -> World {
-        self.node.close().await;
+        self.node.hang_up().await;
         let client = &mut self.client;
         wait("the node, gone", SOON, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
+        // A turn of the record's keeps it served meanwhile, a compaction alone
+        // never does.
+        if self.row()["turn"].is_null() {
+            self.closed("with its node's link");
+        }
         if let Some(words) = words {
             self.client.done("thread.send", json!({ "thread": self.thread, "text": words }));
         }
@@ -305,6 +310,24 @@ impl World {
     /// Whether a model request with the thread's token is served now.
     fn served(&mut self) -> bool {
         self.client.get("thread", json!({ "thread": self.thread }))["token_good"].as_bool().expect("whether its token is good")
+    }
+
+    /// No model request with the thread's token is served any more, `once`.
+    fn closed(&mut self, once: &str) {
+        wait(&format!("its token, closed {once}"), SOON, || (!self.served()).then_some(()));
+    }
+
+    /// The thread asks its member something it waits on: it may start no
+    /// new work until that is answered.
+    fn asks(&mut self) {
+        self.client.done(
+            "ask.raise",
+            json!({
+                "thread": self.thread, "title": "Authorize the payment", "blocking": true,
+                "context": "The export needs a paid plan, and the bank waits for the member to authorize the payment before it goes through.",
+                "parts": [{ "id": "p1", "kind": "text", "question": "Is the payment authorized?" }]
+            }),
+        );
     }
 
     /// Its node says what the thread is doing there.
@@ -528,7 +551,8 @@ async fn a_one_hour_cache_is_told_to_claude_code_and_compacted_ahead_of_its_hour
 
 /// A message that arrives while the idle compaction is handed: never handed
 /// beside it; once the compaction ends, it runs on the compacted session,
-/// never compacted again.
+/// never compacted again. The thread's token is served for both, and no
+/// longer once its turn is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_during_an_idle_compaction_waits_for_it_and_runs_after() {
     let mut w = world("pre-expiry-race-message", Some("idle"), json!({})).await;
@@ -541,14 +565,19 @@ async fn a_message_during_an_idle_compaction_waits_for_it_and_runs_after() {
     wait("the record's turn, started", SOON, || (client.thread(thread.as_str()).0["state"] == "running").then_some(()));
     no_turn_of(&mut w.node, &thread, Duration::from_millis(500)).await;
     begun(&mut w.node, &thread, &compact, seq).await;
+    assert!(w.served(), "as it runs, the message's turn its own");
     w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, compaction(900_000, 40_000)))).await;
     ended_at(&mut w.node, &thread, seq + 2, TurnOutcome::Completed).await;
     let next = turn_of(&mut w.node, &thread).await;
     assert!(next.compact.is_none(), "the message itself");
     assert!(next.message.text.contains("Where were we?"), "{}", next.message.text);
+    assert!(w.served(), "as the message's turn runs");
+    w.runs(&next, seq + 3).await;
+    w.closed("with the message's turn");
 }
 
-/// Settled while its idle compaction runs: its node is told to stop it.
+/// Settled while its idle compaction runs: its node is told to stop it, and
+/// its token is served for it no longer, nor once the thread is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_settled_during_its_idle_compaction_stops_it() {
     let mut w = world("pre-expiry-race-settle", Some("idle"), json!({})).await;
@@ -556,21 +585,28 @@ async fn a_thread_settled_during_its_idle_compaction_stops_it() {
     let (_, seq, _) = w.ran(900_000).await;
     let compact = turn_of(&mut w.node, &thread).await;
     begun(&mut w.node, &thread, &compact, seq).await;
+    assert!(w.served(), "as it runs");
     w.client.done("thread.archive", json!({ "thread": thread }));
     let stop = stop_of(&mut w.node, &thread).await;
     assert!(stop.id.contains("standalone"), "{}", stop.id);
     assert_eq!(w.row()["state"], "archived");
+    w.closed("once archived");
+    w.client.done("thread.unarchive", json!({ "thread": thread }));
+    assert_ne!(w.row()["state"], "archived");
+    assert!(!w.served(), "nor is it open again as the thread is back");
 }
 
-/// Refused by its node: the thread is left idle, never tried again for
-/// that turn, and a message after runs as itself.
+/// Refused by its node: the thread is left idle, its token closed, never
+/// tried again for that turn, and a message after runs as itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_idle_compaction_never_wedges_or_loops() {
     let mut w = world("pre-expiry-refused", Some("idle"), json!({})).await;
     let thread = w.thread.clone();
     w.ran(900_000).await;
     let compact = turn_of(&mut w.node, &thread).await;
+    assert!(w.served(), "as it is handed");
     answer(&mut w.node, &compact.id, false).await;
+    w.closed("once refused");
     no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
     assert_eq!(w.row()["state"], "warm");
     w.send("Where were we?");
@@ -598,6 +634,7 @@ async fn the_setting_is_checked_and_kept() {
 /// start is never asked of the record as a turn its node began (no
 /// phantom turn), its end settles it with the thread idle throughout, it
 /// is never tried again for that turn, and a message after runs as itself.
+/// Held again, its thread's token is served for it until that end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_standalone_compaction_across_a_restart_or_a_reconnect_starts_no_phantom_turn() {
     for (name, restart) in [("pre-expiry-restart", true), ("pre-expiry-reconnect", false)] {
@@ -612,8 +649,10 @@ async fn a_standalone_compaction_across_a_restart_or_a_reconnect_starts_no_phant
         // Its reconcile done, still no turn of the record's.
         tokio::time::sleep(Duration::from_millis(500)).await;
         no_record_turn(&mut w, &before, started);
+        wait("its token, served as it is held again", SOON, || w.served().then_some(()));
         w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, compaction(900_000, 40_000)))).await;
         ended_at(&mut w.node, &thread, seq + 2, TurnOutcome::Completed).await;
+        w.closed("with the compaction");
         let client = &mut w.client;
         wait("the after, as its context", SOON, || (used(&client.thread(thread.as_str()).0) == Some(40_000)).then_some(()));
         no_record_turn(&mut w, &before, started);
@@ -784,14 +823,7 @@ async fn a_thread_waiting_on_its_blocking_ask_is_served_while_it_is_compacted() 
         let mut w = world(&name, Some("idle"), json!({})).await;
         let thread = w.thread.clone();
         let (_, seq, _) = w.ran(900_000).await;
-        w.client.done(
-            "ask.raise",
-            json!({
-                "thread": thread, "title": "Authorize the payment", "blocking": true,
-                "context": "The export needs a paid plan, and the bank waits for the member to authorize the payment before it goes through.",
-                "parts": [{ "id": "p1", "kind": "text", "question": "Is the payment authorized?" }]
-            }),
-        );
+        w.asks();
         assert!(!w.served(), "{name}: between turns");
 
         let compact = turn_of(&mut w.node, &thread).await;
@@ -802,7 +834,7 @@ async fn a_thread_waiting_on_its_blocking_ask_is_served_while_it_is_compacted() 
         assert!(w.served(), "{name}: as it runs");
         ended_at(&mut w.node, &thread, seq + 1, outcome).await;
         w.says(LiveState::Warm, seq + 1).await;
-        wait("the token, closed with the compaction", SOON, || (!w.served()).then_some(()));
+        w.closed("with the compaction");
         let row = w.row();
         assert!(matches!(row["state"].as_str(), Some("warm" | "asleep")), "{name}: idle: {row}");
     }
@@ -917,11 +949,12 @@ async fn a_stop_after_a_message_attached_to_the_idle_compaction_lets_it_go() {
     });
     assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
     assert!(w.queued().is_empty(), "the message left the queue");
+    w.closed("with the turn stopped");
     no_turn_of(&mut w.node, &thread, Duration::from_secs(3)).await;
 }
 
 /// Taken by its node and never begun, past its deadline: let go, the
-/// thread idle, never tried again for that turn; a message after runs as
+/// thread idle, its token closed, never tried again for that turn; a message after runs as
 /// itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_compaction_never_begun_is_let_go_at_its_deadline() {
@@ -933,9 +966,11 @@ async fn an_idle_compaction_never_begun_is_let_go_at_its_deadline() {
     };
     let started = turns_started(&mut w);
     let compact = turn_of(&mut w.node, &thread).await;
+    assert!(w.served(), "as it is handed");
     answer(&mut w.node, &compact.id, true).await;
     let stop = stop_of(&mut w.node, &thread).await;
     assert!(stop.id.contains("over"), "{}", stop.id);
+    w.closed("at its deadline");
     no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
     no_record_turn(&mut w, &before, started);
     w.send("Where were we?");
@@ -943,8 +978,94 @@ async fn an_idle_compaction_never_begun_is_let_go_at_its_deadline() {
     assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{}", next.message.text);
 }
 
+/// Begun and past its deadline, its node told to stop it and never saying
+/// it did: the thread's token is served for it no longer, whether the thread
+/// waits on an ask of its own or not, and though its node still says it
+/// runs. Its end, heard after all, is still the compaction's: no turn of the
+/// record's ran, and a message after runs as itself, served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_that_never_stops_is_served_no_longer_past_its_deadline() {
+    for asking in [true, false] {
+        let name = if asking { "pre-expiry-overrun-asking" } else { "pre-expiry-overrun" };
+        let mut w = world_with(name, Some("idle"), json!({}), &[("PILL_HUB_COMPACT_DEADLINE_MS", "3000")]).await;
+        let thread = w.thread.clone();
+        let (_, seq, _) = w.ran(900_000).await;
+        if asking {
+            w.asks();
+        }
+        let (before, started) = (w.row(), turns_started(&mut w));
+        let compact = turn_of(&mut w.node, &thread).await;
+        begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
+        assert!(w.served(), "{name}: as it runs");
+        let stop = stop_of(&mut w.node, &thread).await;
+        assert!(stop.id.contains(":over:"), "{name}: {}", stop.id);
+        assert!(!w.served(), "{name}: closed before its node is told");
+        answer(&mut w.node, &stop.id, true).await;
+        // It goes on regardless, and says so.
+        w.says(LiveState::Running, seq).await;
+        w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, EntryBody::Text { text: "Still at it.".into() }))).await;
+        w.node.until("what it goes on with, acknowledged", |frame| acked(frame, &thread, seq + 1)).await;
+        assert!(!w.served(), "{name}: nor opened by what its node says after");
+        no_record_turn(&mut w, &before, started);
+
+        ended_at(&mut w.node, &thread, seq + 2, TurnOutcome::Interrupted).await;
+        w.says(LiveState::Warm, seq + 2).await;
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS)).await;
+        no_record_turn(&mut w, &before, started);
+        assert!(!w.served(), "{name}: over");
+        if !asking {
+            w.send("Where were we?");
+            let next = turn_of(&mut w.node, &thread).await;
+            assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{name}: {}", next.message.text);
+            assert!(w.served(), "{name}: the turn after is served");
+            w.runs(&next, seq + 3).await;
+            w.closed("with the turn after");
+        }
+    }
+}
+
+/// Its project or the hub paused while an idle compaction runs: a pause
+/// stops nothing that runs, so the compaction goes on and its thread's token
+/// is served for it until it ends, and no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_a_pause_finds_running_is_served_until_it_ends() {
+    for project in [true, false] {
+        let name = if project { "pre-expiry-pause-project-running" } else { "pre-expiry-pause-hub-running" };
+        let mut w = world(name, Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        let (_, seq, _) = w.ran(900_000).await;
+        let compact = turn_of(&mut w.node, &thread).await;
+        begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
+        let (before, started) = (w.row(), turns_started(&mut w));
+        if project {
+            let id = before["project"].clone();
+            w.client.done("project.pause", json!({ "project": id, "reason": "Holiday" }));
+        } else {
+            w.client.done("workspace.pause_hub", json!({}));
+        }
+        // Long enough for the pause to be seated, and for a stop to come.
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(1),
+            w.node.until("a stop", |frame| match frame {
+                HubFrame::Interrupt(order) if order.thread == thread => Some(order.id.clone()),
+                _ => None,
+            }),
+        )
+        .await;
+        assert!(stopped.is_err(), "{name}: it is not stopped: {stopped:?}");
+        assert!(w.served(), "{name}: as it still runs");
+        ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Completed).await;
+        w.says(LiveState::Warm, seq + 1).await;
+        w.closed("with the compaction");
+        no_record_turn(&mut w, &before, started);
+    }
+}
+
 /// Parked while its idle compaction runs (its project stopped): its node is
-/// told to stop it, and it is never tried again.
+/// told to stop it, and it is never tried again. Its token is served for it
+/// no longer, nor once its project is started again and a message after ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     let mut w = world("pre-expiry-race-park", Some("idle"), json!({})).await;
@@ -952,6 +1073,7 @@ async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     let (_, seq, _) = w.ran(900_000).await;
     let compact = turn_of(&mut w.node, &thread).await;
     begun(&mut w.node, &thread, &compact, seq).await;
+    assert!(w.served(), "as it runs");
     let project = w.row()["project"].as_str().expect("its project").to_owned();
     w.client.done("project.stop", json!({ "project": project, "reason": "for the night" }));
     let stop = tokio::time::timeout(
@@ -966,7 +1088,17 @@ async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     assert!(stop.id.contains("standalone"), "{}", stop.id);
     let client = &mut w.client;
     wait("parked", SOON, || (client.thread(thread.as_str()).0["state"] == "parked").then_some(()));
+    w.closed("once parked");
     no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
+    w.client.done("project.start", json!({ "project": project }));
+    assert!(!w.served(), "nor is it open again as its project is started");
+    // No longer parked, it is served for its own turn alone.
+    w.send("Where were we?");
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.message.text.contains("Where were we?"), "{}", next.message.text);
+    w.runs(&next, seq + 2).await;
+    w.closed("with the message's turn");
 }
 
 /// What its harness was seen writing (one-hour cache tokens, off its node's
@@ -1121,7 +1253,8 @@ async fn a_wider_setting_looks_again_at_the_threads_it_passed_over() {
 /// last heard) is stopped there and says nothing of the thread: its last
 /// turn ended as it did, no turn of the record's runs, and a message after
 /// runs as itself. Its end coming late, as one that ended while its node was
-/// away, changes nothing of that.
+/// away, changes nothing of that. Its token is closed as the link drops, and
+/// stays so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_compaction_its_node_comes_back_without_leaves_the_thread_as_it_was() {
     for (name, late_end) in [("pre-expiry-lost", false), ("pre-expiry-lost-late-end", true)] {
@@ -1132,9 +1265,11 @@ async fn an_idle_compaction_its_node_comes_back_without_leaves_the_thread_as_it_
         begun(&mut w.node, &thread, &compact, seq).await;
         seq += 1;
         let (before, started) = (w.row(), turns_started(&mut w));
+        assert!(w.served(), "{name}: as it runs");
         let mut w = w.away(None, Duration::ZERO).await;
         let stop = stop_of(&mut w.node, &thread).await;
         assert!(stop.id.contains(":away:"), "{name}: {}", stop.id);
+        assert!(!w.served(), "{name}: its node back without it");
         if late_end {
             w.node.send(&NodeFrame::Entry(piece(&thread, seq, compaction(900_000, 40_000)))).await;
             ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Completed).await;

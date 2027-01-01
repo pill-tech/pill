@@ -1408,18 +1408,16 @@ async fn a_model_down_with_no_thread_left_to_try_it_comes_back_up_and_its_waitin
     node.close().await;
 }
 
-/// A thread idle on a blocking ask of its own is refused as closed, yet the
-/// hub's own compaction of it is served through the real gateway, from its
-/// first request on. Once it is over the gateway, which held the token as
-/// the thread's, refuses it again, the ask still open.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
-async fn the_hubs_compaction_of_a_thread_waiting_on_its_ask_is_served() {
-    let env = [("PILL_HUB_COLD_BOUNDARY_MS", "6000"), ("PILL_HUB_PRE_EXPIRY_LEAD_MS", "2000"), ("PILL_HUB_PROGRESS_MS", "20")];
+/// A thread idle on a blocking ask of its own, refused by the real gateway
+/// as closed, as the hub's own compaction of it runs there (begun at piece
+/// 4), its requests served from the first on: with the compaction's turn.
+async fn compacted_while_asking(name: &str, env: &[(&str, &str)]) -> (InTurn, StartTurn) {
+    let mut all = vec![("PILL_HUB_COLD_BOUNDARY_MS", "6000"), ("PILL_HUB_PRE_EXPIRY_LEAD_MS", "2000"), ("PILL_HUB_PROGRESS_MS", "20")];
+    all.extend_from_slice(env);
     // Its node says what its harness holds in the background: one that does
     // not is taken to hold some while warm, and is never compacted.
     let features = ["durable_steer", "system_message", HUB_COMPACT_FEATURE, HOLDS_BACKGROUND_FEATURE];
-    let mut w = InTurn::start_in("gateway-compacts-asking", "claude-code", &env, &features).await;
+    let mut w = InTurn::start_in(name, "claude-code", &all, &features).await;
     w.client.done("workspace.set_idle_compact", json!({ "mode": "idle" }));
     w.node.send(&NodeFrame::Context(ContextFrame { thread: w.id.clone(), used: Some(140_000), limit: Some(1_000_000), at: now_ms() })).await;
     // Its context goes into the record with a piece said after it, while its
@@ -1453,10 +1451,43 @@ async fn the_hubs_compaction_of_a_thread_waiting_on_its_ask_is_served() {
     w.says_at(LiveState::Running, 4).await;
     let (status, body) = ask(&w.address, &compact.token, false).await;
     assert_eq!(status, 200, "{body}");
+    (w, compact)
+}
 
+/// A thread idle on a blocking ask of its own is refused as closed, yet the
+/// hub's own compaction of it is served through the real gateway, from its
+/// first request on. Once it is over the gateway, which held the token as
+/// the thread's, refuses it again, the ask still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn the_hubs_compaction_of_a_thread_waiting_on_its_ask_is_served() {
+    let (mut w, compact) = compacted_while_asking("gateway-compacts-asking", &[]).await;
     piece(&mut w.node, mark_piece(&w.id, 5, ended(TurnOutcome::Completed))).await;
     w.says_at(LiveState::Warm, 5).await;
     let refused = ask_until(&w.address, &compact.token, 401, "the compaction over, the gateway that held the token refuses it").await;
     assert!(refused.contains("turn_closed"), "{refused}");
+    w.close().await;
+}
+
+/// The same compaction past its deadline, its harness never stopping: the
+/// gateway, which held its token as good, refuses what it asks next, though
+/// its node still says it runs and no end of it was heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn the_hubs_compaction_past_its_deadline_is_served_no_longer() {
+    let (mut w, compact) = compacted_while_asking("gateway-compacts-overrun", &[("PILL_HUB_COMPACT_DEADLINE_MS", "4000")]).await;
+    let thread = w.id.clone();
+    let stop = w.node.until("its stop", |frame| match frame {
+        HubFrame::Interrupt(order) if order.thread == thread => Some(order.id.clone()),
+        _ => None,
+    });
+    let stop = tokio::time::timeout(QUICK, stop).await.expect("stopped at its deadline");
+    assert!(stop.contains(":over:"), "{stop}");
+    let refused = ask_until(&w.address, &compact.token, 401, "the compaction past its deadline").await;
+    assert!(refused.contains("turn_closed"), "{refused}");
+    w.says_at(LiveState::Running, 4).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (status, body) = ask(&w.address, &compact.token, false).await;
+    assert_eq!(status, 401, "its node's word opens nothing: {body}");
     w.close().await;
 }

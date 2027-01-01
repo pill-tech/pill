@@ -519,9 +519,7 @@ impl Runner {
         let asked = self.compact_asked.get(thread).cloned();
         if Box::pin(self.send_standalone_compaction(thread, asked)).await {
             eprintln!("pill-hub: idle thread {thread} is compacted before its prompt cache expires");
-            if let Some(compacting) = self.compacting.get_mut(thread) {
-                compacting.pre_expiry = true;
-            }
+            self.compacting.sent_ahead_of_expiry(thread);
         }
     }
 
