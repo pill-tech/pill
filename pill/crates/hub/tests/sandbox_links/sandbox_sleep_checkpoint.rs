@@ -442,6 +442,9 @@ impl Conn {
     /// `list-partial` is, and names what `list-omits` holds as left out.
     async fn answer(&mut self, frame: HubFrame, repo: &Path, scratch: &Path, served: &mut Served) {
         let b64 = base64::engine::general_purpose::STANDARD;
+        if matches!(frame, HubFrame::GitCheckpointBranches(_) | HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_)) {
+            served.asked.push(std::time::Instant::now());
+        }
         // As a node does, beside the others: each order runs `git status`.
         let looks = match &frame {
             HubFrame::GitCheckpointBranches(o) => Some(&o.folder),
@@ -515,6 +518,28 @@ struct Served {
     slow_folder: Option<(String, Duration)>,
     /// Answers under way, and when each is sent.
     late: Vec<(tokio::time::Instant, NodeFrame)>,
+    /// When the sleep began ([`sleep_listed`]), and when each order of a
+    /// checkpoint came.
+    began: Option<std::time::Instant>,
+    asked: Vec<std::time::Instant>,
+}
+
+impl Served {
+    /// From the first order of a checkpoint to its last: what its budget
+    /// bounds, the last sent while some of it was left. Never the rest of
+    /// the sleep (its take-backs, its provider's stop), which a busy machine
+    /// makes as long as it likes.
+    ///
+    /// Held to less than the whole budget: a budget twice as long has the
+    /// last order come just as the right one would have run out.
+    fn asked_for(&self) -> Duration {
+        self.asked.last().zip(self.asked.first()).map(|(last, first)| *last - *first).expect("a checkpoint's orders")
+    }
+
+    /// From the sleep's start to its checkpoint's first order.
+    fn asked_after(&self) -> Duration {
+        *self.asked.first().expect("a checkpoint's orders") - self.began.expect("a sleep")
+    }
 }
 
 /// What a node lists of `repo`.
@@ -1236,7 +1261,7 @@ fn noted(s: &Setup, thread: &ThreadId) -> Vec<(String, String)> {
 /// on a busy machine, what a sleep waits for it, which then rightly bundles
 /// the branch checked out instead.
 async fn sleep_listed(s: &Setup, conn: &mut Conn, served: Served) -> Served {
-    let served = Served { listed: Some(candidates(&s.repo)), ..served };
+    let served = Served { listed: Some(candidates(&s.repo)), began: Some(std::time::Instant::now()), ..served };
     s.clock.advance(120_000);
     let links = s.hub.sandbox_links.clone();
     let reaped = tokio::spawn(async move { links.reap_now().await });
@@ -1549,7 +1574,9 @@ async fn a_repository_that_hangs_leaves_the_next_its_share_of_the_sleep() {
     assert_eq!((served.lists, served.exports), (2, 2), "both listed; the first's branch checked out tried in vain");
     let kept: Vec<_> = s.hub.sandbox_links.checkpoints_of(&thread).into_iter().map(|cp| (cp.folder, cp.branch, cp.commit)).collect();
     assert_eq!(kept, vec![("well".to_owned(), "feat/well".to_owned(), head)]);
-    assert!(took < pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET, "{took:?}");
+    let budget = pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET;
+    assert!(served.asked_for() < budget * 4 / 5, "{:?}", served.asked_for());
+    assert!(took < budget + Duration::from_secs(10), "the whole sleep: {took:?}");
 }
 
 /// A repository slow to list, but not past what the sleep has in all, is
@@ -1582,7 +1609,8 @@ async fn a_slow_repository_is_kept_with_the_time_the_quick_ones_leave() {
     kept.sort();
     let wanted: Vec<_> = ["large", "quick", "quicker"].iter().flat_map(|folder| [("feat/aside", &aside), ("feat/out", &out)].map(|(branch, commit)| ((*folder).to_owned(), branch.to_owned(), commit.clone()))).collect();
     assert_eq!(kept, wanted);
-    assert!(took < budget, "{took:?}");
+    assert!(served.asked_for() < budget * 4 / 5, "{:?}", served.asked_for());
+    assert!(took < budget + Duration::from_secs(10), "the whole sleep: {took:?}");
 }
 
 /// The one bundle a sleep has to wait for may take longer than a step does
@@ -1810,10 +1838,9 @@ async fn a_sleep_cuts_short_a_refresh_that_hangs_and_keeps_the_work_itself() {
     let (_, last) = conn.run_turn(&thread, "Again.").await;
     s.member.at_rest(thread.as_str(), last - 1, WITHIN);
     assert!(noted(&s, &thread).is_empty());
-    let began = std::time::Instant::now();
     let served = sleep_listed(&s, &mut conn, Served::default()).await;
-    let took = began.elapsed();
-    assert!(took < pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET / 2, "cut short at once, none of the sleep's budget spent waiting: {took:?}");
+    let waited = served.asked_after();
+    assert!(waited < pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET / 3, "cut short at once, none of the sleep's budget spent waiting: {waited:?}");
     assert_eq!((served.lists, served.exports), (1, 1), "the sleep's own");
     assert_eq!(noted(&s, &thread), vec![("feat/kept".to_owned(), head)]);
 }

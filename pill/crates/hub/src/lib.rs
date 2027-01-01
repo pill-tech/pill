@@ -2767,6 +2767,16 @@ impl Hub {
         release
     }
 
+    /// For tests: the wake armed for what `thread` keeps to take up in its
+    /// cloud sandbox ([`Msg::ParkedWake`]) comes due now, as its timer would
+    /// have it. The one armed stands, passed over once this one took it up.
+    #[doc(hidden)]
+    pub fn wake_parked_now(&self, thread: &pill_proto::ThreadId) {
+        if let Some(pending) = self.transcripts.view(thread).and_then(|view| view.pending_recovery) {
+            let _ = self.runner.send(Msg::ParkedWake { thread: thread.clone(), wakes: pending.wakes });
+        }
+    }
+
     /// For tests: asks for a standalone compaction of `thread` now, for its
     /// turn that ended at `after_turn_at`, as
     /// [`runner::Runner::schedule_standalone_compaction`]'s timer does once

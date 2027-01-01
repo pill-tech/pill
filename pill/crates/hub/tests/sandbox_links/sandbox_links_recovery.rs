@@ -3034,21 +3034,16 @@ async fn a_stalled_handshake_never_starts_a_server_anew_under_held_work() {
 /// into the running turn's queue.
 const UPDATE: &str = "The schema changed: use v2";
 
-/// A turn cut in its sandbox is woken for only a good while after, so what
-/// happens meanwhile is seen, on a slow machine too; the stale sweep looks
-/// every second.
-fn cut_slow_to_wake(config: &mut Config) {
-    quick(config);
-    config.crash_resume_ms = 20_000;
-    config.retry_most_ms = 20_000;
-    config.ghost_turn_ms = 4_000;
-}
-
-/// The same, never woken for within a test.
+/// A turn cut in its sandbox is woken for only once the test says so
+/// ([`Hub::wake_parked_now`]), never by a timer what happens meanwhile races
+/// on a slow machine; the stale sweep looks every second.
 fn cut_never_woken(config: &mut Config) {
-    cut_slow_to_wake(config);
+    quick(config);
     config.crash_resume_ms = 600_000;
     config.retry_most_ms = 600_000;
+    config.ghost_turn_ms = 4_000;
+    // That one wake has the time a slow machine takes: no other follows.
+    config.sandbox_wake_ms = 30_000;
 }
 
 impl Setup {
@@ -3148,12 +3143,38 @@ impl Setup {
 /// takes the cut turn up first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_queued_mid_turn_never_runs_ahead_of_the_turn_its_sandbox_cut() {
-    let mut s = setup("sbx-cut-queued-wake", cut_slow_to_wake).await;
+    let mut s = setup("sbx-cut-queued-wake", cut_never_woken).await;
     let (_peer, mut seat) = s.peer();
     let thread = s.thread("Long work");
     let (conn, _) = s.turn_open(&thread, "Start").await;
     s.cut_with_an_update_waiting(&thread, conn, &mut seat).await;
     s.unrelated_changes(&thread).await;
+    s.hub.wake_parked_now(&thread);
+    s.carry_on_then(&thread, UPDATE).await;
+}
+
+/// The same by the wake's own timer, armed as the turn is cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_wake_armed_for_a_cut_turn_takes_it_up_ahead_of_what_waits() {
+    let mut s = setup("sbx-cut-queued-armed", quick).await;
+    let (_peer, mut seat) = s.peer();
+    let thread = s.thread("Long work");
+    let (conn, _) = s.turn_open(&thread, "Start").await;
+    s.cut_with_an_update_waiting(&thread, conn, &mut seat).await;
+    s.carry_on_then(&thread, UPDATE).await;
+}
+
+/// The same by the one armed as the hub starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_wake_armed_at_a_hub_restart_takes_a_cut_turn_up_ahead_of_what_waits() {
+    let mut s = setup("sbx-cut-queued-armed-restart", cut_never_woken).await;
+    let (_peer, mut seat) = s.peer();
+    let thread = s.thread("Long work");
+    let (conn, _) = s.turn_open(&thread, "Start").await;
+    s.cut_with_an_update_waiting(&thread, conn, &mut seat).await;
+    drop(seat);
+    quick(&mut s.config);
+    let mut s = s.restart().await;
     s.carry_on_then(&thread, UPDATE).await;
 }
 
@@ -3174,7 +3195,7 @@ async fn a_cut_turn_is_taken_up_first_as_its_own_sandbox_reconnects() {
 }
 
 /// The same across a hub restart: what waited is refused again before the
-/// hub looks at every thread, and held for the wake armed at the start.
+/// hub looks at every thread, and held for the cut turn's wake.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_restart_never_runs_what_waits_ahead_of_a_turn_cut_in_a_sandbox() {
     let mut s = setup("sbx-cut-queued-restart", cut_never_woken).await;
@@ -3183,9 +3204,9 @@ async fn a_hub_restart_never_runs_what_waits_ahead_of_a_turn_cut_in_a_sandbox() 
     let (conn, _) = s.turn_open(&thread, "Start").await;
     s.cut_with_an_update_waiting(&thread, conn, &mut seat).await;
     drop(seat);
-    cut_slow_to_wake(&mut s.config);
     let mut s = s.restart().await;
     s.unrelated_changes(&thread).await;
+    s.hub.wake_parked_now(&thread);
     s.carry_on_then(&thread, UPDATE).await;
 }
 
@@ -3194,7 +3215,7 @@ async fn a_hub_restart_never_runs_what_waits_ahead_of_a_turn_cut_in_a_sandbox() 
 /// too, whatever changes meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_line_queued_after_the_cut_never_runs_ahead_of_the_turn_its_sandbox_cut() {
-    let mut s = setup("sbx-cut-empty-hub-line", cut_slow_to_wake).await;
+    let mut s = setup("sbx-cut-empty-hub-line", cut_never_woken).await;
     let thread = s.thread("Long work");
     let (conn, _) = s.turn_open(&thread, "Start").await;
     s.cut(&thread, conn).await;
@@ -3203,6 +3224,7 @@ async fn a_hub_line_queued_after_the_cut_never_runs_ahead_of_the_turn_its_sandbo
     s.member.done("harness.set_auth", json!({ "harness": "codex", "mode": "account" }));
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     s.still_waits_behind_its_cut(&thread, "Your wake");
+    s.hub.wake_parked_now(&thread);
     s.carry_on_then(&thread, "Your wake").await;
 }
 
@@ -3210,7 +3232,7 @@ async fn a_hub_line_queued_after_the_cut_never_runs_ahead_of_the_turn_its_sandbo
 /// is held in its place, and still never runs ahead of the carry-on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_next_message_never_runs_ahead_of_a_cut_turn_as_the_head_is_cancelled() {
-    let mut s = setup("sbx-cut-head-cancelled", cut_slow_to_wake).await;
+    let mut s = setup("sbx-cut-head-cancelled", cut_never_woken).await;
     let (_peer, mut seat) = s.peer();
     let thread = s.thread("Long work");
     let (conn, _) = s.turn_open(&thread, "Start").await;
@@ -3222,6 +3244,7 @@ async fn the_next_message_never_runs_ahead_of_a_cut_turn_as_the_head_is_cancelle
     let head = s.member.thread(thread.as_str()).0["queued"][0]["id"].clone();
     s.member.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
     s.unrelated_changes(&thread).await;
+    s.hub.wake_parked_now(&thread);
     s.carry_on_then(&thread, UPDATE).await;
 }
 
@@ -3289,16 +3312,12 @@ async fn someones_new_message_still_runs_the_queue_of_a_cut_thread() {
 /// that says its queue waits for a wake of the sandbox.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fenced_cut_turn_leaves_its_queue_to_be_let_out_as_any() {
-    let mut s = setup("sbx-cut-queued-fenced", |config| {
-        cut_slow_to_wake(config);
-        // Its item closed well before its wake, on a slow machine too.
-        config.crash_resume_ms = 6_000;
-    })
-    .await;
+    let mut s = setup("sbx-cut-queued-fenced", cut_never_woken).await;
     let (_peer, mut seat) = s.peer();
     let (worker, item, _lock, conn) = s.claimed_worker_holding_a_lock(&mut seat).await;
     s.cut_with_an_update_waiting(&worker, conn, &mut seat).await;
     s.close_item(&item);
+    s.hub.wake_parked_now(&worker);
     s.the_update_is_let_out_by_the_routing(&worker).await;
 }
 
@@ -3319,8 +3338,9 @@ async fn an_expired_cut_turn_leaves_its_queue_to_be_let_out_as_any() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_turn_whose_crashes_are_spent_leaves_its_queue_to_be_let_out_as_any() {
     let mut s = setup("sbx-cut-queued-spent", |config| {
-        cut_slow_to_wake(config);
+        cut_never_woken(config);
         config.crash_resume_ms = 1_500;
+        config.retry_most_ms = 20_000;
         config.max_crash_resumes = 1;
     })
     .await;
