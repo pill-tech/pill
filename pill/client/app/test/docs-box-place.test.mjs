@@ -44,6 +44,12 @@ const moved = (body, change, at) => {
   if (to) assert.deepEqual(boxFollowed(b, a, to), at, "and back");
   return to;
 };
+/** Where the box at `at` stands once changed, and where one at `back` in what it became stands once undone. */
+const bothWays = (body, change, at, back) => {
+  const was = docxOf(`${body}${section(11906, 16838)}`, Buffer.alloc(0), true);
+  const [a, b] = [docOf(was), docOf(change(was))];
+  return [boxFollowed(a, b, { block: at }), boxFollowed(b, a, { block: back })];
+};
 const cell = (block, r, col) => ({ block, row: r, col });
 
 describe("an open box goes with its paragraph, or its cell", () => {
@@ -61,6 +67,9 @@ describe("an open box goes with its paragraph, or its cell", () => {
     ["a struck paragraph above, accepted", gone() + feeLine() + para(said("Cap")), accept, { block: 1 }, { block: 0 }],
     ["its own paragraph struck, accepted", gone() + feeLine(), accept, { block: 0 }, null],
     ["a paragraph put in above, rejected", marked("ins", ins("New")) + feeLine() + para(said("Cap")), reject, { block: 1 }, { block: 0 }],
+    ["a struck paragraph the engine keeps between two tables, accepted", gone() + plain + gone() + plain + feeLine(), accept, { block: 4 }, { block: 3 }],
+    ["the same, and a paragraph put in after it", gone() + plain + gone() + plain + feeLine() + marked("ins", ins("New")), accept, { block: 4 }, { block: 3 }],
+    ["under two struck paragraphs with nothing left in them", gone() + gone() + feeLine(), accept, { block: 2 }, { block: 0 }],
     ["under two paragraphs joined", marked("del", said("One ")) + para(said("Two")) + para(said("Three")), accept, { block: 2 }, { block: 1 }],
   ])
     test(name, () => assert.deepEqual(moved(body, change, at), to));
@@ -71,6 +80,25 @@ describe("an open box goes with its paragraph, or its cell", () => {
     assert.equal(moved(joined, accept, { block: 0 }), null);
     const blanks = para("") + para("") + para(said("Fee"));
     assert.equal(moved(blanks, (b) => apply(b, { op: "docx_insert_paragraph_after", block_index: 0, text: "" }), { block: 0 }), null, "three that say the same, where two were");
+  });
+
+  for (const [name, body, change, at, back] of [
+    ["past a struck one left empty, accepted", marked("del", said("One ")) + gone() + para(said("Two")), accept, 2, 0],
+    ["past one put in, rejected", marked("ins", said("One ")) + marked("ins", ins("New")) + para(said("Two")), reject, 2, 0],
+    ["words put in, the mark struck, accepted", marked("del", ins("One ")) + para(said("Two")), accept, 1, 0],
+    ["words struck, the mark put in, rejected", marked("ins", del("One ")) + para(said("Two")), reject, 1, 0],
+  ])
+    test(`joined to another's words, it is nowhere, and nowhere undone: ${name}`, () => assert.deepEqual(bothWays(body, change, at, back), [null, null]));
+
+  test("an empty struck paragraph's box never goes to one put in after it, another struck one being kept between tables", () => {
+    const body = plain + gone() + plain + marked("del", "") + marked("ins", ins("New")) + para(said("After"));
+    assert.deepEqual(bothWays(body, accept, 3, 3), [null, null]);
+  });
+
+  test("nor where the one kept is a content control's last, which the blocks do not show", () => {
+    const held = `<w:sdt><w:sdtContent>${marked("del", "")}</w:sdtContent></w:sdt>`;
+    const body = para(said("A")) + held + plain + marked("del", "") + marked("ins", ins("New")) + para(said("After"));
+    assert.deepEqual(bothWays(body, accept, 3, 3), [null, null]);
   });
 
   test("nothing come or gone, it is where it was, whatever its words say now", () => {

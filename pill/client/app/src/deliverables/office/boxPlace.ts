@@ -23,45 +23,122 @@ const STRUCK = new Set(["deletion", "move_from", "paragraph_mark_deletion", "par
 const keyOf = (r: TrackedRevision) => `${r.kind}\u0000${r.id}\u0000${r.author ?? ""}`;
 const body = (d: PlacedDoc) => (d.tracked_changes?.revisions ?? []).filter((r) => !r.location.part && r.location.block_index !== undefined);
 
-/** The rows, or the paragraphs, whose own change is in `a` and no longer in `b`: those put in, and those struck. */
-function settled(a: PlacedDoc, b: PlacedDoc, placeOf: (r: TrackedRevision) => number | null): Set<number>[] {
+/** The changes in `a` no longer in `b`. */
+function goneFrom(a: PlacedDoc, b: PlacedDoc): TrackedRevision[] {
   const left = new Set(body(b).map(keyOf));
-  const gone = body(a).filter((r) => !left.has(keyOf(r)));
+  return body(a).filter((r) => !left.has(keyOf(r)));
+}
+
+/** The rows, or the paragraphs, whose own change was settled from `a` to `b`: those struck (gone if accepted), and those put in (gone if rejected). */
+function settled(a: PlacedDoc, b: PlacedDoc, placeOf: (r: TrackedRevision) => number | null): Set<number>[] {
+  const gone = goneFrom(a, b);
   return [STRUCK, PUT_IN].map((kinds) => new Set(gone.filter((r) => kinds.has(r.kind)).flatMap((r) => placeOf(r) ?? [])));
 }
 
-/** Whether a paragraph whose mark was settled from `a` to `b` leaves words behind: those no settled change put in or took. */
-function leaves(a: PlacedDoc, b: PlacedDoc, k: number): boolean {
-  const left = new Set(body(b).map(keyOf));
-  const own = body(a).filter((r) => r.location.block_index === a.blocks[k]?.block_index && PUT_IN.has(r.kind) && !left.has(keyOf(r)));
-  return (a.blocks[k]?.text ?? "") !== own.map((r) => r.text ?? "").join("");
+/**
+ * Which of the paragraphs in `gone`, their marks settled, leave words behind for the next one to take in. Accepted, all
+ * it says now: the words put in stay. Rejected, all but those, and the struck ones are back.
+ */
+function leaves(a: PlacedDoc, b: PlacedDoc, gone: ReadonlySet<number>, accepted: boolean): Set<number> {
+  const [putIn, struck] = [new Map<number, string>(), new Map<number, string>()];
+  for (const r of accepted ? [] : goneFrom(a, b)) {
+    const says = PUT_IN.has(r.kind) ? putIn : STRUCK.has(r.kind) ? struck : null;
+    says?.set(r.location.block_index!, (says.get(r.location.block_index!) ?? "") + (r.text ?? ""));
+  }
+  return new Set(
+    [...gone].filter((k) => {
+      const p = a.blocks[k];
+      return p?.kind === "paragraph" && (p.text !== (putIn.get(p.block_index) ?? "") || !!struck.get(p.block_index));
+    }),
+  );
 }
 
-/** One list of things, before or after: how many, what each says (null: not known), and whether a change stands in it. */
+/**
+ * `gone` without the paragraphs the engine keeps, emptied, where no other follows to join: the last in the document when
+ * no paragraph is before it, and one struck between two tables (`docx_track_ops.rs` `leave`).
+ */
+function without(a: PlacedDoc, gone: ReadonlySet<number>, accepted: boolean): Set<number> {
+  const out = new Set(gone);
+  let last = "";
+  for (const [i, { kind }] of a.blocks.entries()) {
+    const next = a.blocks[i + 1]?.kind;
+    if (gone.has(i)) {
+      const kept = kind === "paragraph" && (next ? next === "table" && accepted && last === "table" : last !== "paragraph");
+      if (!kept) continue;
+      out.delete(i);
+    }
+    last = kind;
+  }
+  return out;
+}
+
+/**
+ * Whether the words allow each way, accepted and rejected: accepted, the paragraphs say all they said, joined or not;
+ * rejected, they say so only where as much came back as went (more may seem to: words put in and then struck never do).
+ */
+function allowed(a: PlacedDoc, b: PlacedDoc): [boolean, boolean] {
+  const says = (d: PlacedDoc) => d.blocks.map((x) => (x.kind === "paragraph" ? x.text : "")).join("");
+  if (says(a) !== says(b)) return [false, true];
+  const own = goneFrom(a, b).filter((r) => r.location.row === undefined);
+  const size = (kinds: ReadonlySet<string>) => own.reduce((n, r) => n + (kinds.has(r.kind) ? (r.text ?? "").length : 0), 0);
+  return [true, size(PUT_IN) <= size(STRUCK)];
+}
+
+/** One list of things, before or after: how many, what each is and says (null: not known), and whether a change stands in it. */
 interface Listed {
   count: number;
+  kind?: (i: number) => string | undefined;
   says: (i: number) => string | null;
   changed: (i: number) => boolean;
 }
 
+/** One way it may have gone, accepted or rejected. */
+interface Way {
+  /** The places that would have gone, or come: the likeliest first. */
+  sets: readonly ReadonlySet<number>[];
+  /** Those of them whose words the next one that stays took in. */
+  words?: ReadonlySet<number>;
+  /** Whether what is said before and after allows it. */
+  allowed?: boolean;
+}
+
 /**
  * Where the `at`th of `was` stands in `now`, or null where it is gone or there is no telling. As many as before: where
- * it was. Else by the ones whose own change was settled (`ways`: the places that would have gone, or come), where what
- * is left still says what it said; else by what each says, where only one place fits.
+ * it was. Else by the ones whose own change was settled (`ways`), where what is left is of the same kind and still says
+ * what it said (null where it took in another's words); else by what each says, where only one place fits.
  */
-function movedTo(at: number, was: Listed, now: Listed, ways: readonly ReadonlySet<number>[]): number | null {
+function movedTo(at: number, was: Listed, now: Listed, ways: readonly Way[]): number | null {
   if (was.count === now.count) return at;
   const fewer = was.count > now.count;
   const [long, short] = fewer ? [was, now] : [now, was];
   const places = new Set<number | null>();
-  for (const way of ways) {
-    if (way.size !== long.count - short.count) continue;
-    const kept = Array.from({ length: long.count }, (_, i) => i).filter((i) => !way.has(i));
-    if (!kept.every((i, j) => long.says(i) === short.says(j) || long.changed(i) || short.changed(j))) continue;
-    const to = fewer ? kept.indexOf(at) : kept[at];
-    places.add(to === undefined || to < 0 ? null : to);
+  const drop = long.count - short.count;
+  let unsure = false;
+  for (const { sets, words, allowed } of ways) {
+    const gone = sets.find((set) => set.size === drop);
+    if (!gone) {
+      // Some of those left empty may have been kept where it cannot be seen (a content control's last): this way may be
+      // the true one, so the other is not believed for fitting alone.
+      if (allowed && words && words.size <= drop && sets.some((set) => set.size > drop)) unsure = true;
+      continue;
+    }
+    const kept = Array.from({ length: long.count }, (_, i) => i).filter((i) => !gone.has(i));
+    if (!kept.every((i, j) => long.kind?.(i) === short.kind?.(j) && (long.says(i) === short.says(j) || long.changed(i) || short.changed(j)))) continue;
+    // Every one gone just before it joined it, not the nearest alone.
+    let k = (fewer ? at : kept[at]!) - 1;
+    while (gone.has(k) && !words?.has(k)) k--;
+    const to = fewer ? kept.indexOf(at) : kept[at]!;
+    places.add(to < 0 || gone.has(k) ? null : to);
   }
-  if (places.size) return places.size === 1 ? [...places][0]! : null;
+  if (places.size > 1 || places.has(null)) return null;
+  const [place] = places;
+  if (place !== undefined && !unsure) return place;
+  const said = bySaying(at, long, short, fewer);
+  return place === undefined || place === said ? said : null;
+}
+
+/** The same by what each says alone: null unless only one place fits. */
+function bySaying(at: number, long: Listed, short: Listed, fewer: boolean): number | null {
   const same = (i: number, j: number) => long.says(i) !== null && long.says(i) === short.says(j);
   // How many of the longer list the first `j` of the shorter need, and where its last ones from `j` on may start at the latest.
   const head = [0];
@@ -99,7 +176,7 @@ const blocksOf = (d: PlacedDoc): Listed => {
     return b.kind === "table" ? `table ${JSON.stringify(tables.get(b.block_index)?.cells ?? tables.get(b.block_index)?.preview)}` : `${b.kind} ${b.text}`;
   };
   // A paragraph is changed by the mark before it, too: gone, it joins the two.
-  return { count: d.blocks.length, says, changed: (i) => marked.has(d.blocks[i]?.block_index) || marked.has(d.blocks[i - 1]?.block_index) };
+  return { count: d.blocks.length, kind: (i) => d.blocks[i]?.kind, says, changed: (i) => marked.has(d.blocks[i]?.block_index) || marked.has(d.blocks[i - 1]?.block_index) };
 };
 
 /** A row's own change, whole: the engine names its row and no cell of it, and gives it no words. */
@@ -115,24 +192,22 @@ export function boxFollowed(was: PlacedDoc, now: PlacedDoc, at: BoxPlace): BoxPl
   const longer = was.blocks.length > now.blocks.length;
   const [a, b] = longer ? [was, now] : [now, was];
   // Blocks that go whole: a paragraph with its mark, a table with every row.
-  const ways = was.blocks.length === now.blocks.length ? [] : settled(a, b, (r) => (r.location.row === undefined && r.kind.startsWith("paragraph_mark_") ? a.blocks.findIndex((x) => x.block_index === r.location.block_index) : null));
-  if (ways.length)
+  const sets = was.blocks.length === now.blocks.length ? [] : settled(a, b, (r) => (r.location.row === undefined && r.kind.startsWith("paragraph_mark_") ? a.blocks.findIndex((x) => x.block_index === r.location.block_index) : null));
+  if (sets.length)
     for (const t of a.tables) {
       const k = a.blocks.findIndex((x) => x.block_index === t.block_index);
-      settled(a, b, rowIn(t.block_index)).forEach((rows, i) => t.rows > 0 && rows.size === t.rows && ways[i]!.add(k));
+      settled(a, b, rowIn(t.block_index)).forEach((rows, i) => t.rows > 0 && rows.size === t.rows && sets[i]!.add(k));
     }
+  const may = sets.length ? allowed(a, b) : [];
+  const ways = sets.map((gone, i) => ({ allowed: may[i], sets: [without(a, gone, i === 0), gone], words: leaves(a, b, gone, i === 0) }));
   const to = movedTo(from, blocksOf(was), blocksOf(now), ways);
   const [before, after] = [was.blocks[from]!, to === null ? undefined : now.blocks[to]];
   if (!after || after.kind !== before.kind) return null;
-  if (at.row === undefined || at.col === undefined) {
-    // One paragraph joined to another as its mark went holds the other's words too: the box's would be written over them.
-    const k = (longer ? from : to!) - 1;
-    return before.text !== after.text && ways.some((w) => w.has(k)) && leaves(a, b, k) ? null : { block: after.block_index };
-  }
+  if (at.row === undefined || at.col === undefined) return { block: after.block_index };
   const [t, u] = [was.tables.find((x) => x.block_index === before.block_index), now.tables.find((x) => x.block_index === after.block_index)];
   if (!t || !u) return null;
-  const shrunk = t.rows > u.rows;
-  const row = movedTo(at.row, rowsOf(was, t), rowsOf(now, u), t.rows === u.rows ? [] : shrunk ? settled(was, now, rowIn(t.block_index)) : settled(now, was, rowIn(u.block_index)));
+  const rows = t.rows === u.rows ? [] : (t.rows > u.rows ? settled(was, now, rowIn(t.block_index)) : settled(now, was, rowIn(u.block_index))).map((gone) => ({ sets: [gone] }));
+  const row = movedTo(at.row, rowsOf(was, t), rowsOf(now, u), rows);
   if (row === null) return null;
   // A column in or out: only a row whose cells are known says where its own went.
   const [cells, next] = [t.cells?.[at.row], u.cells?.[row]];
