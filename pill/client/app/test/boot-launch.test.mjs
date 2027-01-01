@@ -15,15 +15,17 @@ import { bootGraph } from "../tools/boot-graph.mjs";
 
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const J = JSON.stringify;
-const { LAUNCH_MS } = await load("shell/ahead");
+const { LAUNCH_MS, QUIET_MS } = await load("shell/ahead");
 
 /**
  * Put in before the page's own scripts: when the frame's first pane is drawn (`first`), what the pane was then, whether
- * an empty one ever stood there, and when the last key went down (`key`). `ASKED`: each script asked for with when it was.
+ * an empty one ever stood there, when each key went down (`keys`), and when words last went in (`typed`). `ASKED`: each
+ * script asked for with when it was.
  */
 const WATCH = `(() => {
-  const w = (window.__launch = { first: 0, pane: '', empty: false, key: 0 });
-  addEventListener('keydown', () => (w.key = performance.now()), true);
+  const w = (window.__launch = { first: 0, pane: '', empty: false, keys: [], typed: 0 });
+  addEventListener('keydown', () => w.keys.push(performance.now()), true);
+  addEventListener('input', () => (w.typed = performance.now()), true);
   const look = () => {
     const pane = document.querySelector('.scr.app > :is(.th.pane, .main)');
     if (pane && !pane.childElementCount) w.empty = true;
@@ -127,13 +129,14 @@ test("the first screen is whole as it is first drawn, with the rest of the app h
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_PAINT });
     const [one, two] = app.world.threads.map((id) => rows(app.hub, "thread").find((t) => t.id === id)).map((t) => ({ id: t.id, project: t.project ?? null }));
     assert.ok(one && two, "the demo has two threads");
-    // Every script and sheet the first load does not link comes a second and a half late.
+    // Every script and sheet the first load does not link comes a second and a half late, until `slow` is over.
     let held = [];
+    let slow = true;
     app.on("Fetch.requestPaused", ({ requestId, request }) => {
       const file = request.url.split("/").pop();
       const late = /\.(?:js|css)$/.test(file) && !boot.has(file) && !/^(?:worker|html)-/.test(file);
       if (late) held.push(file);
-      setTimeout(() => app.send("Fetch.continueRequest", { requestId }).catch(() => {}), late ? 1500 : 0);
+      setTimeout(() => app.send("Fetch.continueRequest", { requestId }).catch(() => {}), late && slow ? 1500 : 0);
     });
     await app.send("Network.enable");
     await app.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -151,10 +154,19 @@ test("the first screen is whole as it is first drawn, with the rest of the app h
     const pill = await launch("#/", { "pill.minipill.v1": one });
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
     const phone = await launch("#/");
-    // Watched until everything is in: neither before its sheet comes nor after.
+    // Watched until everything is in: no Files button before the late sheets come, and none of them brings it back. Held
+    // back up to the frame's script and every sheet asked for by then. What is left is asked for one part after another
+    // (ahead.ts), some fifty of them: held back too, they take over a minute, and longer with each screen the app gains.
+    await app.until("performance.getEntriesByType('resource').some((e) => /\\/assets\\/frame-[^/]+\\.js$/.test(e.name))", 30_000);
+    const sheets = [...new Set(held.filter((f) => /^s\d\d-.*\.css$/.test(f)))];
+    assert.ok(sheets.length > 12, `the late sheets were held back: ${J(sheets)}`);
+    await app.until(`((links) => ${J(sheets)}.every((f) => links.some((l) => l.sheet && l.href.endsWith('/' + f))))([...document.querySelectorAll('link[rel="stylesheet"]')])`, 30_000);
+    const styled = await app.run("({ ...window.__paint })");
+    assert.ok(styled.frames > 20, `${styled.frames} frames watched before they were in`);
+    slow = false;
     await app.until("__pill?.whole === true", 60_000);
+    await app.until(`window.__paint.frames > ${styled.frames + 20}`, 10_000);
     const over = await app.run("({ ...window.__paint })");
-    assert.ok(over.frames > 20, `${over.frames} frames watched`);
     assert.deepEqual(
       {
         "the guide, never Home alone": guide.guide,
@@ -190,18 +202,24 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
     const words = await at(".home-th .cmp [contenteditable]");
     await mouse("mousePressed", words, { button: "left", clickCount: 1 });
     await mouse("mouseReleased", words, { button: "left", clickCount: 1 });
-    // Two and a half seconds of typing, past the launch's own wait.
-    for (let i = 0; i < 25; i++) {
+    // Typed until a second past the launch's own wait by the page's clock, then no more: the next part waits on typing
+    // for so long only (`QUIET_MOST`), which a set count of keys could outlast on a slow run. One key at the least, where
+    // the launch was over before the first.
+    do {
       await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", text: "a", windowsVirtualKeyCode: 65 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
       await new Promise((r) => setTimeout(r, 100));
-    }
+    } while (await app.run(`performance.now() <= window.__launch.first + ${LAUNCH_MS + 1000}`));
     await app.until(`${ASKED}.some((r) => /\\/frame-/.test(r.file))`, 20_000);
-    // By the page's own clock, so a slow run reads the same: all of it asked for after the last key, the sync first.
-    const { first, key } = await app.run("window.__launch");
+    // By the page's own clock: nothing asked for while the launch is on, nor with a key just pressed, and the sync first. A
+    // slow run may leave a pause between two keys as long as the one a part waits for (`QUIET_MS`, to the millisecond), or
+    // one before the first key: a part that came then is right.
+    const { first, keys } = await app.run("window.__launch");
+    const key = keys.at(-1);
     const came = await late();
+    const under = came.filter((r) => r.at <= first + LAUNCH_MS || (r.at <= key && r.at - (keys.findLast((k) => k <= r.at) ?? -Infinity) < QUIET_MS - 1));
     assert.ok(key > first + LAUNCH_MS, `typed past the launch: the last key at ${Math.round(key)} ms, the first screen drawn at ${Math.round(first)}`);
-    assert.deepEqual(came.filter((r) => r.at <= key), [], `typing asks for nothing, and nothing comes under it: the last key at ${Math.round(key)} ms`);
+    assert.deepEqual(under, [], `typing asks for nothing, and nothing comes under it: the last key at ${Math.round(key)} ms`);
     assert.match(came[0].file, SYNC, "the composer's sync waited too, and is the first to come");
 
     await launch();
@@ -248,7 +266,8 @@ test("the composer's sync (no test hooks): never asked for where the hub offers 
     await app.until(`[${SYNC}, /\\/thread-/, /\\/frame-/].every((name) => ${ASKED}.some((r) => name.test(r.file) && r.file.endsWith('.js')))`, 60_000);
     const all = await asked();
     const at = (name) => Math.round(all.find((r) => name.test(r.file) && r.file.endsWith(".js")).at);
-    const { first } = await app.run("window.__launch");
+    const { first, typed } = await app.run("window.__launch");
+    assert.ok(typed > 0 && typed < at(SYNC), `the words went in at ${Math.round(typed)} ms, before the sync was asked for at ${at(SYNC)}: later, and this run shows nothing of what was typed before it`);
     assert.ok(at(SYNC) > first + LAUNCH_MS, `asked for at ${at(SYNC)} ms, the first screen drawn at ${Math.round(first)}`);
     for (const name of [/\/thread-/, /\/frame-/]) assert.ok(at(SYNC) < at(name), `asked for at ${at(SYNC)} ms, ${name} at ${at(name)}`);
     const end = Date.now() + 15_000;
