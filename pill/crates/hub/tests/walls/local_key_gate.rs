@@ -47,16 +47,46 @@ impl Screen {
         self.line.send(Message::Binary(encode(&frame, Packing::default()).to_vec())).await.expect("sent");
     }
 
+    /// The hub's next frame, or none where it says nothing for [`QUICK`].
+    async fn next(&mut self, what: &str) -> Option<FeedFrame> {
+        loop {
+            match tokio::time::timeout(QUICK, self.line.next()).await.ok()? {
+                Some(Ok(Message::Binary(bytes))) => return Some(decode(&bytes, 64 << 20).expect("a feed frame")),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => panic!("the line closed waiting for {what}"),
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
     async fn until<T>(&mut self, what: &str, mut wanted: impl FnMut(FeedFrame) -> Option<T>) -> T {
         loop {
-            match tokio::time::timeout(QUICK, self.line.next()).await.unwrap_or_else(|_| panic!("no {what} in time")) {
-                Some(Ok(Message::Binary(bytes))) => {
-                    if let Some(found) = wanted(decode(&bytes, 64 << 20).expect("a feed frame")) {
+            let frame = self.next(what).await.unwrap_or_else(|| panic!("no {what} in time"));
+            if let Some(found) = wanted(frame) {
+                return found;
+            }
+        }
+    }
+
+    /// The answer to a command, however long the hub works on it: changing
+    /// the Vault password hashes twice at the hub's own cost, which a machine
+    /// under load may take longer than [`QUICK`] over. Silent that long, the
+    /// hub is asked whether it is there, as a screen asks; it fails one that
+    /// does not say so within as long again.
+    async fn answer<T>(&mut self, what: &str, mut wanted: impl FnMut(FeedFrame) -> Option<T>) -> T {
+        let mut asked = false;
+        loop {
+            match self.next(what).await {
+                Some(frame) => {
+                    asked = false;
+                    if let Some(found) = wanted(frame) {
                         return found;
                     }
                 }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => panic!("the line closed waiting for {what}"),
-                Some(Ok(_)) => {}
+                None if asked => panic!("no {what} in time, nor any word from the hub"),
+                None => {
+                    self.say(json!({ "t": "ping", "n": self.sent })).await;
+                    asked = true;
+                }
             }
         }
     }
@@ -102,7 +132,7 @@ impl Screen {
         self.sent += 1;
         let id = format!("screen-{}-{}", now_ms(), self.sent);
         self.say(json!({ "t": "cmd", "id": id, "name": name, "args": args })).await;
-        self.until(name, |f| match f {
+        self.answer(name, |f| match f {
             FeedFrame::Done(done) if done.id == id => Some(Ok(serde_json::to_value(&done).unwrap())),
             FeedFrame::Refused(refused) if refused.id == id => Some(Err(serde_json::to_string(&refused).unwrap())),
             _ => None,

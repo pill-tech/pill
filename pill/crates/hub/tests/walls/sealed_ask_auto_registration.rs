@@ -11,6 +11,7 @@
 
 use crate::common;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,6 +149,9 @@ async fn a_worker_started_on_an_approved_item_is_never_named_from_the_ask() {
     config.naming_held_ms = 200;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
+    // Its list of tools made now, seconds on a machine under load: left to
+    // the worker's first turn, the wait for that turn would hold it too.
+    hub.tools.digest();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
 
     // Naming runs on a model of a harness the one machine has.
@@ -189,6 +193,7 @@ async fn a_worker_started_on_an_approved_item_is_never_named_from_the_ask() {
     // Its first turn, through to its end; whatever name is asked for is
     // answered with the ask's own words, as a model shown them may.
     let (mut worker, mut shown): (Option<ThreadId>, Vec<String>) = (None, Vec::new());
+    let mut seqs: HashMap<ThreadId, u64> = HashMap::new();
     let mut until = tokio::time::Instant::now() + Duration::from_secs(30);
     while let Ok(frame) = node.next(until.saturating_duration_since(tokio::time::Instant::now())).await {
         match frame {
@@ -197,14 +202,19 @@ async fn a_worker_started_on_an_approved_item_is_never_named_from_the_ask() {
             HubFrame::Settings(settings) => node.applied(&settings.id).await,
             HubFrame::StartTurn(turn) => {
                 node.applied(&turn.id).await;
+                // Every turn ends, as on a machine: Hive's, started to place
+                // the item where it came before the member's yes, keeps the
+                // hub from starting the item's worker for as long as it runs.
+                let seq = seqs.entry(turn.thread.clone()).or_insert(0);
+                for piece in [mark_piece(&turn.thread, *seq + 1, started()), text_piece(&turn.thread, *seq + 2, *seq + 2, false, "On it."), mark_piece(&turn.thread, *seq + 3, ended(TurnOutcome::Completed))] {
+                    node.send(&NodeFrame::Entry(piece)).await;
+                }
+                *seq += 3;
                 if !turn.message.id.starts_with("dispatch:") {
                     continue;
                 }
                 let told = &turn.message.text;
                 assert!(told.contains("Ship the crates") && told.contains("Embargoed parcel") && told.contains("quokka express"), "the premise: its opening quotes the ask: {told}");
-                for piece in [mark_piece(&turn.thread, 1, started()), text_piece(&turn.thread, 2, 2, false, "On it."), mark_piece(&turn.thread, 3, ended(TurnOutcome::Completed))] {
-                    node.send(&NodeFrame::Entry(piece)).await;
-                }
                 worker = Some(turn.thread.clone());
                 // Long past when a name would be asked for, and given.
                 until = tokio::time::Instant::now() + Duration::from_secs(3);

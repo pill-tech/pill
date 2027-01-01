@@ -76,7 +76,10 @@ async fn owners_assistant(hub: &Hub, owner: &MemberId) -> ThreadId {
 
 /// Names `routine` on `thread`'s row in every field that names one, as the
 /// record keeps it: its turn's, the run it began on, its hold, a queued
-/// message's and its origin, beside a queued message of the member's.
+/// message's and its origin, beside a queued message of the member's. The
+/// row says its thread waits in the queue for room, which the runner leaves
+/// as it is: at rest with these messages, its stale sweep (every 30 s, in
+/// real time) would start the member's turn, and that lets the hold go.
 fn name_routine(hub: &Hub, thread: &ThreadId, routine: &str, owner: &MemberId) {
     let queued = json!([
         { "id": "q1", "text": "from the routine", "by": { "kind": "member", "member": owner }, "at": 1, "from_routine": routine },
@@ -87,7 +90,7 @@ fn name_routine(hub: &Hub, thread: &ThreadId, routine: &str, owner: &MemberId) {
     raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
     let changed = raw
         .execute(
-            "UPDATE r_thread SET body = json_set(body, '$.turn_routine', ?1, '$.from_routine_turn', ?1, '$.routine_hold', ?1, '$.queued', json(?2), '$.origin', json(?3)) WHERE id = ?4",
+            "UPDATE r_thread SET state = 'queued', body = json_set(body, '$.state', 'queued', '$.turn_routine', ?1, '$.from_routine_turn', ?1, '$.routine_hold', ?1, '$.queued', json(?2), '$.origin', json(?3)) WHERE id = ?4",
             rusqlite::params![routine, queued.to_string(), origin.to_string(), thread.as_str()],
         )
         .unwrap();

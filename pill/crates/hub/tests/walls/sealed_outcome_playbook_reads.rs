@@ -120,6 +120,11 @@ async fn an_outcome_names_only_the_keeper_and_playbook_its_reader_sees() {
     for (outcome, keeper) in [(&posters, &straddler), (&flyers, &talk), (&contract, &clause)] {
         member.done("outcome.hand_over", json!({ "outcome": outcome, "to": keeper, "why": "It runs this." }));
     }
+    // Sealed before any step is filed: a step is an agent's to do, so filing
+    // it opens a hidden Hive worker, and once that one's turn began
+    // (`gather_ms` after, in real time) the vault could not be sealed.
+    let sealed = member.created("compartment.create", json!({ "name": "Vault", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
     for (outcome, book) in [(&posters, &launch_book), (&flyers, &launch_book), (&contract, &legacy)] {
         member.done("playbook.file", json!({ "playbook": book, "outcome": outcome, "title": "Go" }));
     }
@@ -130,9 +135,6 @@ async fn an_outcome_names_only_the_keeper_and_playbook_its_reader_sees() {
     let changed = raw.execute("UPDATE r_playbook SET body = json_set(body, '$.scope', json(?1)) WHERE id = ?2", rusqlite::params![json!({ "kind": "workspace" }).to_string(), legacy]).unwrap();
     assert_eq!(changed, 1, "the premise: the playbook is there");
     drop(raw);
-
-    let sealed = member.created("compartment.create", json!({ "name": "Vault", "sealed": true }));
-    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
 
     // The launch's own threads: the straddler is not named; the rest is.
     for (reader, who) in [(&print, "a launch thread"), (&talk, "the launch's other keeper")] {

@@ -160,9 +160,16 @@ fn merged(member: &mut Client, first: (Option<&str>, Option<&str>), second: (Opt
     ask
 }
 
-fn filed(member: &mut Client, args: Value) -> String {
+/// An item the member holds, so filing it opens no hidden Hive worker to
+/// place it: once that worker's turn began (`gather_ms` after the filing, in
+/// real time), sealing its project would be refused, as it runs there.
+fn filed(member: &mut Client, owner: &MemberId, mut args: Value) -> String {
+    args["holder"] = json!({ "kind": "member", "member": owner });
     let done = member.done("item.file", args);
-    done["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {done}")).to_owned()
+    let item = done["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {done}")).to_owned();
+    let row = read(member, "record.rows", json!({ "collection": "items", "id": item, "view": "full" }))["rows"][0].clone();
+    assert!(row["id"] == json!(item) && row["placing"].is_null(), "the premise: no worker places what the member holds: {row}");
+    item
 }
 
 /// A sealed compartment `project` is moved into.
@@ -234,7 +241,7 @@ async fn a_draft_merged_from_a_held_conversation_holds_the_ask_from_open_work() 
     let ledger = member.created("thread.create", json!({ "project": books, "title": "Ledger" }));
     let audit = member.created("thread.create", json!({ "project": books, "title": "Audit" }));
     let shelf = member.created("outcome.create", json!({ "project": books, "title": "The books" }));
-    let invoice = filed(&mut member, json!({ "outcome": shelf, "title": "Send Dana the invoice" }));
+    let invoice = filed(&mut member, &owner, json!({ "outcome": shelf, "title": "Send Dana the invoice" }));
     // The assistant's helper, work while it is in the project.
     let his = member.created("thread.create", json!({ "project": books, "title": "Dentist and books", "parent": { "thread": mine, "as": "helper" } }));
 
@@ -293,7 +300,7 @@ async fn a_draft_merged_from_across_a_sealed_wall_holds_the_ask_from_both_sides(
     let clause = member.created("thread.create", json!({ "project": vault, "title": "Clause review" }));
     let helper = member.created("thread.create", json!({ "title": "Look it up", "parent": { "thread": clause, "as": "helper" } }));
     let shelf = member.created("outcome.create", json!({ "project": launch, "title": "Print" }));
-    let quotes = filed(&mut member, json!({ "outcome": shelf, "title": "Print quotes" }));
+    let quotes = filed(&mut member, &owner, json!({ "outcome": shelf, "title": "Print quotes" }));
 
     // Merged while the vault is open: Home's first, the helper's first, and
     // on the launch's item.
@@ -342,14 +349,14 @@ async fn a_draft_merged_from_across_a_sealed_wall_holds_the_ask_from_both_sides(
 /// thread its side sees). The member reads them all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft_merged_on_an_item_behind_a_wall_holds_the_ask() {
-    let Started { _scratch, hub, mut member, .. } = start("merged-ask-item").await;
+    let Started { _scratch, hub, mut member, owner } = start("merged-ask-item").await;
     let vault = member.created("project.create", json!({ "name": "Vault" }));
     let home = member.created("thread.create", json!({ "title": "Home plans", "harness": HARNESS }));
     let other = member.created("thread.create", json!({ "title": "Errands", "harness": HARNESS }));
     let clause = member.created("thread.create", json!({ "project": vault, "title": "Clause review" }));
     let helper = member.created("thread.create", json!({ "title": "Look it up", "parent": { "thread": clause, "as": "helper" } }));
-    let ours = filed(&mut member, json!({ "thread": home, "title": "Book the dentist" }));
-    let theirs = filed(&mut member, json!({ "thread": helper, "title": "Find clause 9" }));
+    let ours = filed(&mut member, &owner, json!({ "thread": home, "title": "Book the dentist" }));
+    let theirs = filed(&mut member, &owner, json!({ "thread": helper, "title": "Find clause 9" }));
 
     let ours_first = merged(&mut member, (None, Some(&ours)), (None, Some(&theirs)), "Dana");
     let theirs_first = merged(&mut member, (None, Some(&theirs)), (None, Some(&ours)), "Lee");
@@ -515,10 +522,10 @@ async fn a_members_draft_is_held_by_the_item_it_closes() {
     let worker = member.created("thread.create", json!({ "project": launch, "title": "Print run", "parent": { "thread": hive, "as": "helper" } }));
     let home = member.created("thread.create", json!({ "title": "Home plans", "harness": HARNESS }));
     let shelf = member.created("outcome.create", json!({ "project": launch, "title": "Print" }));
-    let quotes = filed(&mut member, json!({ "outcome": shelf, "title": "Send the printer the quotes" }));
+    let quotes = filed(&mut member, &owner, json!({ "outcome": shelf, "title": "Send the printer the quotes" }));
     let contracts = member.created("outcome.create", json!({ "project": vault, "title": "Contracts" }));
-    let clause = filed(&mut member, json!({ "outcome": contracts, "title": "Send Client A clause 9" }));
-    let dentist = filed(&mut member, json!({ "thread": mine, "title": "Book the dentist" }));
+    let clause = filed(&mut member, &owner, json!({ "outcome": contracts, "title": "Send Client A clause 9" }));
+    let dentist = filed(&mut member, &owner, json!({ "thread": mine, "title": "Book the dentist" }));
     seal(&mut member, &vault, "Clients");
 
     let sealed = closing(&mut member, &clause, "Alex Moreno");

@@ -738,7 +738,7 @@ impl Client {
     }
 
     /// A command that must be done. A refusal panics with all it says, at
-    /// the line of the test that sent it.
+    /// its caller's line.
     #[track_caller]
     pub fn done(&mut self, name: &str, args: Value) -> Value {
         match self.cmd(name, args) {
