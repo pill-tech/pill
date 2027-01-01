@@ -1420,11 +1420,18 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
         let others: Vec<(String, String)> = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         (files, others)
     };
-    // (By where it is: an older node noted the same file by other words. But
-    // never through a `.git` made a link since: the line noted there is not
-    // this repository's, whose own may be the member's.)
-    let really = |file: &str| git_noted(file).filter(|noted| noted.symlink_metadata().is_ok_and(|meta| meta.is_dir())).and_then(|noted| noted.canonicalize().ok());
-    let ours: Vec<&String> = files.iter().filter(|file| really(file).as_ref() == Some(&git)).collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let here = match folder_itself(&git) {
+        Ok(here) => here,
+        Err(err) => {
+            said(format!("{}: {err}", git.display()));
+            return Ok(());
+        }
+    };
+    // (By which folder it is: an older node noted the same file by other words.)
+    let ours: Vec<&String> = files.iter().filter(|file| git_noted(file).is_some_and(|noted| folder_itself(&noted).is_ok_and(|noted| noted == here))).collect();
     if ours.is_empty() {
         return Ok(());
     }
@@ -1449,6 +1456,14 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
 /// (`.git/worktrees/<name>/../../info/exclude`).
 fn git_noted(file: &str) -> Option<PathBuf> {
     Some(lexical_from(Path::new("/"), Path::new(file)).parent()?.parent()?.to_path_buf())
+}
+
+/// Which folder is at `path`, opened a part at a time from the root and never
+/// through a link: an error when one is in its place, or anywhere on the way
+/// to it. A line noted there before the link was is not that of the
+/// repository it leads to, whose own may be the member's.
+fn folder_itself(path: &Path) -> std::io::Result<FileIdentity> {
+    Ok(at::fstat(&at::open_root(path)?)?.identity)
 }
 
 /// The node's line out of the exclude file of the git folder `git`, and
@@ -4073,6 +4088,43 @@ mod tests {
         release_exclude(|| sessions.db(), &other).unwrap();
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n");
         assert_eq!(noted(&sessions), 1, "still noted where it was put");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nor does a folder above the `.git` made a link since, right above it or
+    /// further up: whether the thread in the other repository is archived, or
+    /// the one whose folder leads there now, or the node is uninstalled, the
+    /// member's own line stays in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_noted_below_a_link_put_there_since_is_not_another_repositorys() {
+        let dir = scratch("noted-below-link").canonicalize().unwrap();
+        for (case, linked, leads_to) in [("right above", "repo/nested", "other/nested"), ("further up", "repo", "other")] {
+            let dir = dir.join(case);
+            let (nested, other, data) = (dir.join("repo/nested"), dir.join("other/nested"), dir.join("data"));
+            git_folder(&nested.join(".git"));
+            git_folder(&other.join(".git"));
+            let theirs = other.join(".git/info/exclude");
+            std::fs::write(&theirs, "*.log\n.pill/\n").unwrap();
+            let (sessions, _) = gone_on_in(&data, &nested);
+            sessions.place_again("thr_open").unwrap();
+            assert_eq!(noted(&sessions), 1, "{case}");
+            assert!(sessions.unplace("thr_open", false).unwrap(), "{case}");
+            assert_eq!(noted(&sessions), 0, "{case}: no link on the way: its line is taken out");
+            sessions.place_again("thr_open").unwrap();
+            std::fs::remove_dir_all(dir.join(linked)).unwrap();
+            std::os::unix::fs::symlink(dir.join(leads_to), dir.join(linked)).unwrap();
+            assert_eq!(exclude_git(&nested), Ok(Some(other.join(".git"))), "{case}: the folder leads to the other repository");
+
+            release_exclude(|| sessions.db(), &other).unwrap();
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n", "{case}: a thread in the other repository archived");
+            sessions.unplace("thr_open", false).unwrap();
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n", "{case}: the thread whose folder leads there archived");
+            assert_eq!(noted(&sessions), 1, "{case}: still noted where it was put");
+            drop(sessions);
+            unplace_all(&data).unwrap();
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n", "{case}: uninstalled");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
