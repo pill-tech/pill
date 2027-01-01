@@ -209,8 +209,13 @@ pub trait Rows: Send + Sync + 'static {
         let _ = (line, req, sent);
     }
 
-    /// The client's line `line` has closed, every read of it ended: what
-    /// was kept for it alone goes.
+    /// The client's line `line` has closed: what was kept for it alone goes.
+    /// Said once. Where the line ended by itself, every read of it has ended
+    /// first. Where its task was aborted, its reads were only told to end: none
+    /// is polled again, but one being polled on another thread just then
+    /// goes on to its next wait, and may keep something for the line after
+    /// this. That is let go of as the line is found gone
+    /// ([`LinePush::Gone`](crate::LinePush::Gone)).
     fn line_closed(&self, line: u64) {
         let _ = line;
     }

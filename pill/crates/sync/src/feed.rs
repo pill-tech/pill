@@ -232,8 +232,11 @@ pub struct Stats {
     /// Clients connected now, and ever.
     pub connected: u64,
     pub clients: u64,
-    /// Connections refused: no hello, a token that is no device's, or one
-    /// the hub could not check just now (told `stopping`, to dial again).
+    /// Connections refused: no hello, a token that is no device's, one the
+    /// hub could not check just now (told `stopping`, to dial again), or a
+    /// device revoked while its line said hello. One revoked after its line
+    /// was let in, with nothing written to it yet, is refused the same way,
+    /// and so counted here and in `clients`.
     pub refused: u64,
     /// Frames from a line that said hello which did not read but named what
     /// they were for (a read with a bad id, a command, a change of what is
@@ -3164,9 +3167,6 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
     if !let_in(&mut held) {
         return;
     }
-    // A paired device's: its frames may now be as large as a dictation.
-    hear.known();
-
     let conn = Arc::new(Conn::new(
         inner.next_conn.fetch_add(1, Ordering::Relaxed),
         who.member.clone(),
@@ -3213,6 +3213,9 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
             return refuse(&inner, &mut say, why, &reason).await;
         }
     };
+    // A paired device's, and let in: its frames may now be as large as a
+    // dictation. Nothing was read of it since its hello.
+    hear.known();
     // After the guard, so dropped before it: this task aborted, the line's
     // own are told to end before the rows hear the line closed.
     let mut tasks: JoinSet<()> = JoinSet::new();
@@ -3294,6 +3297,9 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
                                     inner.needs.devices.seen(device);
                                 }
                                 if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
+                                    // A lane ends as soon as it sees the cut, maybe before this task does:
+                                    // the client is told why all the same.
+                                    bye = conn.take_cut().map(|reason| (ByeWhy::Token, reason));
                                     break;
                                 }
                             }
@@ -5796,6 +5802,54 @@ mod handshake_tests {
         assert_eq!(conns.end_handshake(second, Some("dev_b")), Some("three".into()));
         assert!(conns.handshakes.is_empty() && conns.recent_revokes.is_empty());
         assert_eq!(conns.end_handshake(second, Some("dev_b")), None, "over once");
+    }
+
+    /// Read no further than a hello until it is let in: a device revoked as
+    /// it is looked up, which the look-up still says is paired, never is.
+    #[tokio::test]
+    async fn a_line_is_read_past_its_hello_only_once_it_is_let_in() {
+        struct Door(std::sync::OnceLock<Feed>);
+        impl crate::needs::Devices for Door {
+            fn who(&self, token: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+                Box::pin(async move {
+                    if token == "revoked" {
+                        self.0.get().unwrap().revoke("dev_revoked", "signed out");
+                    }
+                    Ok(Some(crate::needs::Who { member: MemberId::parse("mem_01JD0000000000000000000011").unwrap(), device: Some(format!("dev_{token}")) }))
+                })
+            }
+        }
+        struct Watched(DirectHear, Arc<std::sync::atomic::AtomicBool>);
+        impl Hear for Watched {
+            fn next(&mut self) -> impl Future<Output = Heard> + Send {
+                self.0.next()
+            }
+            fn known(&mut self) {
+                self.1.store(true, Ordering::SeqCst);
+                self.0.known();
+            }
+            fn ending(&mut self, code: u16, reason: &str) {
+                self.0.ending(code, reason);
+            }
+        }
+        let (door, nothing) = (Arc::new(Door(std::sync::OnceLock::new())), Arc::new(Nothing));
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+        let feed = Feed::start(Config::default(), Needs { rows, pieces: nothing.clone(), devices: door.clone(), commands: nothing }).await.unwrap();
+        assert!(door.0.set(feed.clone()).is_ok());
+        for (token, let_in) in [("revoked", false), ("paired", true)] {
+            let (DirectLine { say, hear }, to, mut from) = DirectLine::new(128 << 10);
+            let known = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let task = tokio::spawn(serve(feed.inner.clone(), say, Watched(hear, known.clone()), None));
+            to.send(encode(&ClientFrame::Hello(Hello { token: token.into(), ..Hello::default() }), Packing::default()).to_vec()).await.unwrap();
+            let first = tokio::time::timeout(Duration::from_secs(20), from.recv()).await.expect("in time");
+            let Some(DirectMessage::Binary(first)) = first else { panic!("{token}: {first:?}") };
+            let first: FeedFrame = crate::codec::decode(&first, 1 << 20).unwrap();
+            assert_eq!(matches!(first, FeedFrame::Welcome(_)), let_in, "{token}: {first:?}");
+            drop((to, from));
+            tokio::time::timeout(Duration::from_secs(20), task).await.expect("in time").unwrap();
+            assert_eq!(known.load(Ordering::SeqCst), let_in, "{token}");
+        }
+        feed.stop();
     }
 
     #[tokio::test]

@@ -671,14 +671,24 @@ impl State {
     }
 }
 
+/// Whether a line's device still has its access ([`Conn::cut`]).
+enum Cut {
+    Live,
+    /// Taken away, and why: the line's own task is yet to take it up.
+    Pending(String),
+    /// Taken away, and the line's own task is ending the line: it is never
+    /// live again.
+    Taken,
+}
+
 pub(crate) struct Conn {
     pub id: u64,
     pub member: MemberId,
     /// The device, as the hub names it, if it named one.
     pub device: Option<String>,
     pub limits: Limits,
-    /// The device's access was taken away, and why: the line is to end.
-    cut: Mutex<Option<String>>,
+    /// Whether the device's access was taken away: the line is to end.
+    cut: Mutex<Cut>,
     state: Mutex<State>,
     /// Held while batches gathered are packed and queued ([`Conn::flush`]),
     /// so two runs of them never pass each other. Taken before the copy's
@@ -745,7 +755,7 @@ impl Conn {
             member,
             device,
             limits,
-            cut: Mutex::new(None),
+            cut: Mutex::new(Cut::Live),
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 bytes: 0,
@@ -817,17 +827,36 @@ impl Conn {
     /// The device's access was taken away: the connection's own task ends
     /// the line, and no command of it waiting its turn is applied.
     pub(crate) fn cut(&self, reason: &str) {
-        *self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason.to_owned());
+        {
+            let mut cut = self.cut_state();
+            if !matches!(*cut, Cut::Taken) {
+                *cut = Cut::Pending(reason.to_owned());
+            }
+        }
         self.nudge.notify_one();
     }
 
+    /// Whether the device's access was taken away. Once it was, always: the
+    /// line goes on a while after its reason is taken ([`Conn::take_cut`]),
+    /// as its goodbye leaves, and applies nothing more meanwhile.
     pub(crate) fn is_cut(&self) -> bool {
-        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+        !matches!(*self.cut_state(), Cut::Live)
     }
 
-    /// Why the line is to end, once.
+    /// Why the line is to end, once. It stays cut ([`Conn::is_cut`]).
     pub(crate) fn take_cut(&self) -> Option<String> {
-        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        let mut cut = self.cut_state();
+        if !matches!(*cut, Cut::Pending(_)) {
+            return None;
+        }
+        match std::mem::replace(&mut *cut, Cut::Taken) {
+            Cut::Pending(reason) => Some(reason),
+            Cut::Live | Cut::Taken => None,
+        }
+    }
+
+    fn cut_state(&self) -> MutexGuard<'_, Cut> {
+        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Queues the goodbye in place of everything waiting, so it is the
@@ -1890,6 +1919,31 @@ impl Counts {
 
     pub(crate) fn get(counter: &AtomicU64) -> u64 {
         counter.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod cut_once {
+    use super::*;
+
+    #[test]
+    fn a_line_cut_stays_cut_and_says_why_once() {
+        let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 8, bytes: 1 << 10, held: 16, low: 2 });
+        assert!(!conn.is_cut());
+        assert_eq!(conn.take_cut(), None);
+        assert!(!conn.is_cut(), "asked, and not cut");
+
+        // Cut twice before it is taken up: the last word is the one told.
+        conn.cut("signed out");
+        conn.cut("removed");
+        assert!(conn.is_cut());
+        assert_eq!(conn.take_cut().as_deref(), Some("removed"));
+        assert!(conn.is_cut() && !conn.is_closed(), "its goodbye still to leave");
+
+        assert_eq!(conn.take_cut(), None);
+        conn.cut("signed out again");
+        assert_eq!(conn.take_cut(), None, "the line is ending already");
+        assert!(conn.is_cut());
     }
 }
 
