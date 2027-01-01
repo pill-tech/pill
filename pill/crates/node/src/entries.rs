@@ -1649,6 +1649,9 @@ pub struct Batch {
     pub arrived: Vec<String>,
     /// Ids of the messages whose turn ended in this batch.
     pub answered: Vec<String>,
+    /// Ids of the messages whose turn showed output for the first time in
+    /// this batch: its harness has their prompts.
+    pub showed: Vec<String>,
     /// [`MergeState`] as it must be kept with these pieces, in JSON.
     pub state: String,
     pub turn_started: bool,
@@ -1702,6 +1705,11 @@ pub struct Merge {
     new_seen: Vec<String>,
     new_arrived: Vec<String>,
     answered: Vec<String>,
+    /// The messages [`Batch::showed`] is to name.
+    new_showed: Vec<String>,
+    /// Those of the open turn it has named. Not kept across a restart: named
+    /// again then, which changes nothing.
+    showed: Vec<String>,
     turn_started: bool,
     turn_ended: Option<TurnOutcome>,
     turn_end: Option<TurnEnd>,
@@ -1763,6 +1771,8 @@ impl Merge {
             new_seen: Vec::new(),
             new_arrived: Vec::new(),
             answered: Vec::new(),
+            new_showed: Vec::new(),
+            showed: Vec::new(),
             turn_started: false,
             turn_ended: None,
             turn_end: None,
@@ -2440,7 +2450,22 @@ impl Merge {
             // Billing usage and the rest are not entries of a transcript.
             _ => {}
         }
+        if is_output(event) {
+            self.showed_output();
+        }
         self.st.journal = seq;
+    }
+
+    /// The open turn showed output: its harness has the prompt of every
+    /// message in it. One that comes into the turn after is not among them,
+    /// until the turn shows more.
+    fn showed_output(&mut self) {
+        for message in &self.st.in_turn {
+            if !self.showed.contains(message) {
+                self.showed.push(message.clone());
+                self.new_showed.push(message.clone());
+            }
+        }
     }
 
     fn open_turn(&mut self, now: Millis, harness: Option<String>, model: Option<String>) {
@@ -2588,6 +2613,7 @@ impl Merge {
         }
         let harness = harness.or_else(|| self.st.harness.clone());
         self.st.turn_open = true;
+        self.showed.clear();
         self.st.turn_opened_at = Some(now);
         // A turn before's word on its prompt is not this one's.
         self.st.prompt_persisted = false;
@@ -4445,7 +4471,7 @@ impl Merge {
     /// Hand over what has been produced since the last call. `None` when
     /// there is nothing to keep.
     pub fn take(&mut self) -> Option<Batch> {
-        if self.out.is_empty() && self.new_seen.is_empty() && self.new_arrived.is_empty() && self.answered.is_empty() && !self.context_changed && !self.state_changed {
+        if self.out.is_empty() && self.new_seen.is_empty() && self.new_arrived.is_empty() && self.answered.is_empty() && self.new_showed.is_empty() && !self.context_changed && !self.state_changed {
             return None;
         }
         self.state_changed = false;
@@ -4466,6 +4492,7 @@ impl Merge {
             seen: std::mem::take(&mut self.new_seen),
             arrived: std::mem::take(&mut self.new_arrived),
             answered: std::mem::take(&mut self.answered),
+            showed: std::mem::take(&mut self.new_showed),
             state: serde_json::to_string(&state).unwrap_or_else(|_| "{}".into()),
             turn_started: std::mem::take(&mut self.turn_started),
             turn_ended: self.turn_ended.take(),
@@ -4476,6 +4503,17 @@ impl Merge {
             next_asked: std::mem::take(&mut self.next_asked),
             context: std::mem::take(&mut self.context_changed).then_some((self.st.context_used, self.st.context_limit)),
         })
+    }
+}
+
+/// Whether an event of the run journal is the agent's own output: what it
+/// says, thinks, does or asks. Never an error, nor a turn's start or end: a
+/// harness that fails to start has those too, its prompt never read.
+fn is_output(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str).unwrap_or_default() {
+        "textDelta" | "reasoningDelta" => event.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()),
+        "toolCall" | "inputRequested" => true,
+        _ => false,
     }
 }
 
@@ -4890,6 +4928,54 @@ mod tests {
         let older: TurnId = IdGen::new().id(1);
         assert!(older < *turn);
         older
+    }
+
+    /// A message is said to have shown output once, by what the agent of its
+    /// turn says, thinks, does or asks: never by a start that fails, by what
+    /// was said before it came into the turn, or by another's turn.
+    #[test]
+    fn a_message_shows_output_once_its_turns_agent_does_something() {
+        let showed = |merge: &mut Merge| merge.take().map(|batch| batch.showed).unwrap_or_default();
+        for output in [
+            json!({ "type": "textDelta", "text": "on it" }),
+            json!({ "type": "reasoningDelta", "text": "hm" }),
+            json!({ "type": "toolCall", "id": "c1", "call": { "type": "exec", "command": "ls" } }),
+            json!({ "type": "inputRequested", "requestId": "r1", "questions": [] }),
+        ] {
+            let (mut merge, mut who, _) = setup();
+            who.hub.push(("m2".into(), "next".into()));
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            merge.journal(1, &json!({ "type": "sessionStarted", "harness": "mock" }), 2, &who);
+            merge.journal(2, &json!({ "type": "textDelta", "text": "" }), 3, &who);
+            assert!(showed(&mut merge).is_empty(), "{output}");
+            merge.journal(3, &output, 4, &who);
+            assert_eq!(showed(&mut merge), ["m1"], "{output}");
+            merge.journal(4, &output, 5, &who);
+            assert!(showed(&mut merge).is_empty(), "{output}: once");
+            // For the turn after: shown by that one's output, not this one's.
+            merge.transcript(&user("m2", "next", Some("m1")), 6, &who);
+            merge.journal(5, &output, 7, &who);
+            merge.journal(6, &done(), 8, &who);
+            assert!(showed(&mut merge).is_empty(), "{output}");
+            merge.journal(7, &output, 9, &who);
+            assert_eq!(showed(&mut merge), ["m2"], "{output}");
+        }
+
+        // A harness that never started.
+        let (mut merge, who, _) = setup();
+        merge.transcript(&user("m1", "hello", None), 1, &who);
+        merge.journal(1, &json!({ "type": "error", "message": "could not start" }), 2, &who);
+        merge.journal(2, &json!({ "type": "done", "status": "errored", "error": "could not start" }), 3, &who);
+        let batch = merge.take().unwrap();
+        assert_eq!((batch.answered, batch.showed), (vec!["m1".to_owned()], Vec::new()));
+
+        // A turn begun by itself spoke before the message came into it.
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "textDelta", "text": "awake" }), 1, &who);
+        merge.transcript(&user("m1", "hello", None), 2, &who);
+        assert!(showed(&mut merge).is_empty());
+        merge.journal(2, &json!({ "type": "textDelta", "text": " and on it" }), 3, &who);
+        assert_eq!(showed(&mut merge), ["m1"]);
     }
 
     /// A turn the hub started names the record's turn at its start and its

@@ -4075,6 +4075,7 @@ struct Pass {
     seen: Vec<String>,
     arrived: Vec<String>,
     answered: Vec<String>,
+    showed: Vec<String>,
     state: String,
     /// The turn that ended in it was cut under its harness.
     cut: bool,
@@ -4089,6 +4090,14 @@ async fn keep_pass(node: &Arc<Node>, thread: &ThreadId, chat: &str, pass: Pass) 
     let (node, thread, chat) = (node.clone(), thread.clone(), chat.to_owned());
     tokio::task::spawn_blocking(move || {
         let store = node.store();
+        // First: what a stop in between leaves unkept is read again, and
+        // says so again. Failed, the agent is told of its ended work twice,
+        // never not at all.
+        if !pass.showed.is_empty()
+            && let Err(err) = store.ended_work_shown(&thread, &pass.showed)
+        {
+            tracing::warn!(%thread, error = %err, "the background work a turn was told ended is still noted: its next turn is told again");
+        }
         store.append_following(&thread, Some(&chat), &pass.pieces, &pass.seen, &pass.arrived, &pass.answered, &pass.state)?;
         // A turn cut under its harness is run again when the hub asks for
         // it again; one that ran to its end or was stopped never is.
@@ -4590,6 +4599,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         first.seen.extend(more.seen);
                         first.arrived.extend(more.arrived);
                         first.answered.extend(more.answered);
+                        first.showed.extend(more.showed);
                         first.state = more.state;
                         first.turn_started |= more.turn_started;
                         first.turn_ended = more.turn_ended.or(first.turn_ended);
@@ -4621,7 +4631,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             // Waited for before anything more is read of the chat, so what the
             // thread's list holds is kept in the order it was made.
             let cut = batch.turn_end == Some(TurnEnd::Cut);
-            keep_pass(node, &thread, &chat, Pass { pieces, seen: batch.seen, arrived: batch.arrived, answered: batch.answered, state: batch.state, cut }).await?;
+            keep_pass(node, &thread, &chat, Pass { pieces, seen: batch.seen, arrived: batch.arrived, answered: batch.answered, showed: batch.showed, state: batch.state, cut }).await?;
             node.link.wake();
             if let Some((used, limit)) = batch.context {
                 node.link.context(ContextFrame { thread: thread.clone(), used, limit, at: now_ms() });
@@ -8616,7 +8626,7 @@ mod kept_off_the_workers {
         for id in ["m1", "m2"] {
             node.store().add_message(&row.thread, &message(id, false)).unwrap();
         }
-        let pass = |id: &str, cut| Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec![id.into()], state: "{}".into(), cut };
+        let pass = |id: &str, cut| Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec![id.into()], showed: Vec::new(), state: "{}".into(), cut };
         let ticks = ticking();
 
         let held = hold_store(&node);
@@ -8653,7 +8663,7 @@ mod kept_off_the_workers {
         let (reached, let_go) = stall_commit(&node, 2);
         let keeping = tokio::spawn({
             let (node, row) = (node.clone(), row.clone());
-            let pass = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], state: "{}".into(), cut: true };
+            let pass = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], showed: Vec::new(), state: "{}".into(), cut: true };
             async move { keep_pass(&node, &row.thread, &row.chat, pass).await.unwrap() }
         });
         reached.recv_timeout(Duration::from_secs(20)).expect("the mark is written");
@@ -8759,7 +8769,7 @@ mod kept_off_the_workers {
         }
 
         // With nothing left to run, its token goes.
-        let turn = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], state: node.store().thread(&row.thread).unwrap().unwrap().merge, cut: false };
+        let turn = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], showed: Vec::new(), state: node.store().thread(&row.thread).unwrap().unwrap().merge, cut: false };
         let (reached, let_go) = stall_commit(&node, 2);
         keep_pass(&node, &row.thread, &row.chat, turn).await.unwrap();
         reached.recv_timeout(TOKEN_KEPT * 4).expect("its token goes");

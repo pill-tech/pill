@@ -4399,7 +4399,9 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // or an earlier one never told of it: said before all else, as the
     // session still shows it running. Never with a compaction, which is told
     // nothing, nor a frame the engine was given before: kept for the next
-    // turn. Forgotten only once this one is given.
+    // turn. Forgotten only once this one shows output
+    // ([`crate::store::Store::ended_work_shown`]): a harness that fails to
+    // start never read it, though the engine took its run.
     let ended_work = if is_compaction || running_again || given_before { None } else { node.store().ended_work(&row.thread)? };
     let message = match &ended_work {
         Some(note) => MessageRow { prompt: crate::handoff::with_ended_work(Some(note), &message.prompt), ..message },
@@ -4414,6 +4416,10 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     if known && ended_work.is_some() {
         // Noted before, without it: a later look at it reads what it is given.
         node.store().set_message_prompt(&row.thread, &message.id, &message.prompt)?;
+    }
+    if !running_again && !given_before {
+        // Before it is given: it may show output before that returns.
+        node.store().tell_ended_work(&row.thread, &message.id, ended_work.as_deref(), known)?;
     }
     if !drained.is_empty() {
         node.store().clear_drain_reports(&row.thread, &drained)?;
@@ -4687,11 +4693,6 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         } else if looked {
             crate::checkpoints::turn_not_begun(&row);
         }
-    }
-    if let (Some(told), Ok(GiveOutcome::Given)) = (&ended_work, &given)
-        && let Err(err) = node.store().clear_ended_work(&row.thread, told)
-    {
-        tracing::warn!(thread = %row.thread, error = %err, "the background work a turn was told ended is still noted: its next turn is told again");
     }
     // Told its most used tools with this message: noted only once it was
     // given, so the next turn is not told again until the note is taken
@@ -7851,7 +7852,7 @@ mod tests {
 
     /// A process ended with the background work it held: read before the end
     /// (nothing lists it after), the turn's prompt names it, and keeps
-    /// naming it until a turn is given it. A process that held none, or was
+    /// naming it until a turn told it shows output. A process that held none, or was
     /// not there to end, leaves the prompt as it was; an end that failed
     /// says nothing, as the work may still run.
     #[tokio::test]
@@ -7882,11 +7883,15 @@ mod tests {
         store.note_ended_work(&thread, &note).unwrap();
         assert_eq!(prompt(&thread), format!("{note}\n\nGo on"));
         assert_eq!(prompt(&other), "Go on", "the thread's own alone");
-        // More ended since that turn was told: the next is told it all.
+        // More ended since that turn was told: still owed it all until that
+        // one shows output, then what it was not told alone.
+        store.tell_ended_work(&thread, "m1", Some(&note), false).unwrap();
         store.note_ended_work(&thread, "more").unwrap();
-        store.clear_ended_work(&thread, &note).unwrap();
         assert_eq!(prompt(&thread), format!("{note}\n\nmore\n\nGo on"));
-        store.clear_ended_work(&thread, &store.ended_work(&thread).unwrap().unwrap()).unwrap();
+        store.ended_work_shown(&thread, &["m1".into()]).unwrap();
+        assert_eq!(prompt(&thread), "more\n\nGo on");
+        store.tell_ended_work(&thread, "m2", Some("more"), false).unwrap();
+        store.ended_work_shown(&thread, &["m2".into()]).unwrap();
         assert_eq!(prompt(&thread), "Go on", "told once");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
@@ -13046,6 +13051,339 @@ mod tests {
             }
         }
         in_time("the engine stops", node.engine.shutdown()).await;
+    }
+
+    /// What the tests below note as ended with a thread's process.
+    const ENDED: &str = "[Background work ended] b1 · cargo build --release";
+
+    /// A harness that says something, then ends its turn, each only as the
+    /// test lets it ([`Self::next`]); or whose starts fail before its agent
+    /// reads a word of the prompt, as one of an `agy` that does not come up.
+    struct Paced {
+        fails: std::sync::atomic::AtomicBool,
+        /// The prompt of each start, in order.
+        prompts: std::sync::Mutex<Vec<String>>,
+        steps: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl Paced {
+        /// Runs in place of `node`'s stand-in from here on.
+        fn of(node: &Node) -> Arc<Self> {
+            let harness = Arc::new(Self { fails: false.into(), prompts: std::sync::Mutex::default(), steps: Arc::new(tokio::sync::Semaphore::new(0)) });
+            node.engine.register_harness(harness.clone());
+            harness
+        }
+        fn fails(&self, fails: bool) {
+            self.fails.store(fails, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+        /// Lets its turn say its words, or, those said, end.
+        fn next(&self) {
+            self.steps.add_permits(1);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for Paced {
+        fn id(&self) -> zeron_engine::HarnessId {
+            zeron_engine::HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Paced"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[zeron_proto::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(Vec::new())
+        }
+        async fn run(&self, request: zeron_proto::RunRequest, controls: zeron_harness::RunControls) -> Result<futures::stream::BoxStream<'static, Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>>, zeron_harness::HarnessError> {
+            use futures::StreamExt;
+            use zeron_proto::{AgentEvent, DoneStatus};
+            self.prompts.lock().unwrap().push(request.prompt.clone());
+            if self.fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(zeron_harness::HarnessError::Protocol("the agent did not start".into()));
+            }
+            let began = AgentEvent::SessionStarted { harness: zeron_engine::HarnessId::Mock, model: "mock".into(), tools: Vec::new(), cwd: request.cwd, session_id: uuid::Uuid::new_v4().to_string(), assistant_message_id: uuid::Uuid::new_v4().to_string() };
+            let done = |status| AgentEvent::Done { status, result: None, error: None, session_id: None };
+            let steps = self.steps.clone();
+            let paced = futures::stream::unfold(Some((0, controls)), move |at| {
+                let steps = steps.clone();
+                async move {
+                    let (said, controls) = at?;
+                    tokio::select! {
+                        biased;
+                        () = controls.interrupt.cancelled() => return Some((Ok(done(DoneStatus::Interrupted)), None)),
+                        step = steps.acquire() => step.unwrap().forget(),
+                    }
+                    Some(if said == 0 { (Ok(AgentEvent::TextDelta { text: "On it.".into() }), Some((1, controls))) } else { (Ok(done(DoneStatus::Completed)), None) })
+                }
+            });
+            Ok(futures::stream::iter([Ok(began)]).chain(paced).boxed())
+        }
+    }
+
+    /// `row`'s message `message`, asked for in `turn`.
+    fn asks(row: &ThreadRow, turn: &TurnId, message: &str) -> StartTurn {
+        let mut order = asks_m1(row, turn);
+        order.id = format!("turn:{}:{turn}:{message}", row.thread);
+        order.message.id = message.into();
+        order.message.text = format!("words of {message}");
+        order
+    }
+
+    /// What `thread`'s next turn is still to be told ended.
+    fn still_owed(node: &Node, thread: &ThreadId) -> Option<String> {
+        node.store().ended_work(thread).unwrap()
+    }
+
+    /// The prompt `message` was given to the engine with, while its turn runs.
+    fn given_with(node: &Node, thread: &ThreadId, message: &str) -> String {
+        node.store().message(thread, message).unwrap().unwrap().prompt
+    }
+
+    /// Waits until `message`'s turn is open and its harness, started `starts`
+    /// times by then, has its prompt.
+    async fn under_way(node: &Node, thread: &ThreadId, harness: &Paced, starts: usize, message: &str) {
+        let in_turn = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap().in_turn;
+        until(&format!("{message} is under way"), || harness.prompts().len() == starts && turns_over(node, thread).1 && in_turn().iter().any(|id| id == message)).await;
+    }
+
+    /// Lets the turn under way end, `over` turns of the thread's then over.
+    async fn ends(node: &Node, row: &ThreadRow, harness: &Paced, over: usize) {
+        harness.next();
+        until(&format!("turn {over} ends"), || turns_over(node, &row.thread) == (over, false) && !node.engine.turn_running(&row.chat)).await;
+    }
+
+    /// The engine takes a run up before its harness has started. One that
+    /// then fails to start leaves its thread's next turn to be told of the
+    /// ended work, as does one that has started and shown nothing yet. Told
+    /// by a turn that showed output, it is said no more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ended_work_is_told_again_after_a_harness_that_never_started() {
+        let place = crate::node::test_node::Place::new("ended-never-started");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "ended", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let harness = Paced::of(&node);
+        let mut ids = pill_proto::IdGen::new();
+        node.store().note_ended_work(thread, ENDED).unwrap();
+
+        harness.fails(true);
+        in_time("m1", start(&node, asks(&row, &ids.id(1), "m1"), None)).await.expect("the engine takes it");
+        until("its start fails", || turns_over(&node, thread) == (1, false) && !node.engine.turn_running(&row.chat)).await;
+        let prompts = harness.prompts();
+        assert!(prompts.len() == 1 && prompts[0].contains(ENDED), "the premise: {prompts:?}");
+        assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "its agent never read it");
+
+        harness.fails(false);
+        in_time("m2", start(&node, asks(&row, &ids.id(2), "m2"), None)).await.unwrap();
+        under_way(&node, thread, &harness, 2, "m2").await;
+        assert!(given_with(&node, thread, "m2").starts_with(&format!("{ENDED}\n\n")), "told again");
+        assert!(harness.prompts()[1].contains(ENDED));
+        assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "nothing shown yet");
+        harness.next();
+        until("its output is seen", || still_owed(&node, thread).is_none()).await;
+        ends(&node, &row, &harness, 2).await;
+
+        in_time("m3", start(&node, asks(&row, &ids.id(3), "m3"), None)).await.unwrap();
+        under_way(&node, thread, &harness, 3, "m3").await;
+        assert!(!given_with(&node, thread, "m3").contains(ENDED), "told once");
+        harness.next();
+        ends(&node, &row, &harness, 3).await;
+        node.engine.shutdown().await;
+    }
+
+    /// A compaction is given its `/compact` alone, and what it shows and how
+    /// it ends forget nothing of the ended work: the turn after is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ended_work_is_kept_past_a_compaction_for_the_turn_after() {
+        let place = crate::node::test_node::Place::new("ended-compacts");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "ended", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let harness = Paced::of(&node);
+        let mut ids = pill_proto::IdGen::new();
+        node.store().note_ended_work(thread, ENDED).unwrap();
+
+        let compact = Some(pill_proto::wire::CompactTurn { instructions: Some("the plan".into()) });
+        in_time("compacts", start(&node, StartTurn { compact, ..asks(&row, &ids.id(1), "compacts") }, None)).await.unwrap();
+        under_way(&node, thread, &harness, 1, "compacts").await;
+        assert_eq!(given_with(&node, thread, "compacts"), "/compact the plan");
+        assert!(!harness.prompts()[0].contains(ENDED));
+        harness.next();
+        ends(&node, &row, &harness, 1).await;
+        assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "told nothing, it forgets nothing");
+
+        in_time("m1", start(&node, asks(&row, &ids.id(2), "m1"), None)).await.unwrap();
+        under_way(&node, thread, &harness, 2, "m1").await;
+        assert!(given_with(&node, thread, "m1").starts_with(&format!("{ENDED}\n\n")));
+        harness.next();
+        until("its output is seen", || still_owed(&node, thread).is_none()).await;
+        ends(&node, &row, &harness, 2).await;
+        node.engine.shutdown().await;
+    }
+
+    /// A turn's frame said again, before its output, after it, and once the
+    /// turn is over, or of a message the engine was given before the node
+    /// stopped: the turn's prompt stays as it was, what it was told is
+    /// forgotten once it shows output, and what ended since is kept for the
+    /// next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_frame_said_again_neither_tells_nor_forgets_ended_work() {
+        let place = crate::node::test_node::Place::new("ended-said-again");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "ended", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let harness = Paced::of(&node);
+        let mut ids = pill_proto::IdGen::new();
+        let turn: TurnId = ids.id(1);
+        let again = |what: &'static str| {
+            let (node, order) = (node.clone(), asks(&row, &turn, "m1"));
+            async move { in_time(what, start(&node, order, None)).await.unwrap() }
+        };
+        node.store().note_ended_work(thread, ENDED).unwrap();
+        again("the first").await;
+        under_way(&node, thread, &harness, 1, "m1").await;
+        let prompt = given_with(&node, thread, "m1");
+        assert!(prompt.starts_with(&format!("{ENDED}\n\n")));
+
+        node.store().note_ended_work(thread, "more").unwrap();
+        again("before its output").await;
+        assert_eq!(given_with(&node, thread, "m1"), prompt);
+        assert_eq!(still_owed(&node, thread), Some(format!("{ENDED}\n\nmore")));
+        harness.next();
+        until("its output is seen", || still_owed(&node, thread).as_deref() == Some("more")).await;
+        again("after its output").await;
+        assert_eq!(given_with(&node, thread, "m1"), prompt);
+        ends(&node, &row, &harness, 1).await;
+        again("once over").await;
+        // Its thread would have been told by now, and has time to say so.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(still_owed(&node, thread).as_deref(), Some("more"), "never told");
+        assert_eq!(harness.prompts().len(), 1, "it ran once");
+
+        // The node stopped once the engine had it, its run yet to say a word.
+        let row = place.thread(node.store(), "given-before", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let turn: TurnId = ids.id(2);
+        let prompt = crate::handoff::with_ended_work(Some(ENDED), "hi");
+        node.store().note_ended_work(thread, ENDED).unwrap();
+        node.store().add_message(thread, &MessageRow { steer: false, turn_id: Some(turn.clone()), ..steer_row("m1", &prompt) }).unwrap();
+        node.store().tell_ended_work(thread, "m1", Some(ENDED), false).unwrap();
+        node.engine.leave_message(&row.chat, "m1", "hi");
+        in_time("given before", start(&node, asks(&row, &turn, "m1"), None)).await.unwrap();
+        assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "nothing shown yet");
+        node.store().ended_work_shown(thread, &["m1".into()]).unwrap();
+        assert_eq!(still_owed(&node, thread), None, "still the turn that was told");
+        node.engine.shutdown().await;
+    }
+
+    /// A session rotated for the turn is told of the ended work first, ahead
+    /// of the rotation's brief; it too is owed until that session shows
+    /// output.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rotated_session_is_told_of_ended_work_ahead_of_its_brief() {
+        let place = crate::node::test_node::Place::new("ended-rotates");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "ended", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let harness = Paced::of(&node);
+        let mut ids = pill_proto::IdGen::new();
+        in_time("m1", start(&node, asks(&row, &ids.id(1), "m1"), None)).await.unwrap();
+        under_way(&node, thread, &harness, 1, "m1").await;
+        harness.next();
+        ends(&node, &row, &harness, 1).await;
+
+        node.store().note_ended_work(thread, ENDED).unwrap();
+        let order = StartTurn { fresh_session: true, rotation_brief: Some("[Continuity brief]".into()), ..asks(&row, &ids.id(2), "m2") };
+        assert!(in_time("m2", start(&node, order, None)).await.unwrap(), "it rotated");
+        under_way(&node, thread, &harness, 2, "m2").await;
+        let prompt = given_with(&node, thread, "m2");
+        let at = |part: &str| prompt.find(part).unwrap_or_else(|| panic!("no {part}: {prompt}"));
+        assert!(prompt.starts_with(&format!("{ENDED}\n\n")) && at("[Continuity brief]") < at("words of m2"), "{prompt}");
+        assert_eq!(prompt.matches(ENDED).count(), 1, "{prompt}");
+        assert!(harness.prompts()[1].contains(&prompt), "given as it is noted");
+        assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "nothing shown yet");
+        harness.next();
+        until("its output is seen", || still_owed(&node, thread).is_none()).await;
+        ends(&node, &row, &harness, 2).await;
+        node.engine.shutdown().await;
+    }
+
+    /// A run refused, while its start waits for the engine's word or only
+    /// after, leaves the ended work owed, and its message asked for again is
+    /// told of it. Refused after its turn was seen to show output, it is owed
+    /// again, ahead of what ended since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_runs_ended_work_is_told_when_it_is_asked_for_again() {
+        use zeron_doc::SessionCommandStatus::Rejected;
+        let place = crate::node::test_node::Place::new("ended-refused");
+        let node = place.node().await;
+        for late in [false, true] {
+            let what = format!("late: {late}");
+            let row = place.thread(node.store(), "ended", None);
+            let thread = &row.thread;
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            let mut ids = pill_proto::IdGen::new();
+            let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+            node.store().note_ended_work(thread, ENDED).unwrap();
+
+            // Words the node takes and only the engine refuses: a skill of
+            // another harness's own, with no file to read in its place.
+            let mut order = asks(&row, &first, "m1");
+            order.message.text = zeron_proto::invocation::Invocation::Skill {
+                name: "review".into(),
+                path: "harness-skill:review".into(),
+                command: Some(zeron_proto::invocation::SkillCommand { name: "review".into(), harness: zeron_engine::HarnessId::Codex }),
+            }
+            .link();
+            if late {
+                // With no wait for the engine's word: its turn is taken as
+                // begun, and the refusal is its watch's to see.
+                in_time(&what, REPLAYING.scope((), start(&node, order, None))).await.expect("taken as begun");
+                until(&format!("{what}: its turn ends"), || turns_over(&node, thread) == (1, false)).await;
+            } else {
+                let refused = in_time(&what, start(&node, order, None)).await.expect_err("refused at once");
+                assert!(refused.to_string().contains("the engine did not start the turn (rejected)"), "{what}: by the engine: {refused:#}");
+            }
+            until(&format!("{what}: it may run again"), || node.store().may_run_again(thread, "m1").unwrap()).await;
+            assert_eq!(still_owed(&node, thread).as_deref(), Some(ENDED), "{what}: never read");
+
+            let harness = Paced::of(&node);
+            in_time(&what, start(&node, asks(&row, &second, "m1"), None)).await.unwrap();
+            under_way(&node, thread, &harness, 1, "m1").await;
+            // As its harness has it: the row's own copy went with the refusal,
+            // and nothing reads one of a message asked for again.
+            let prompt = harness.prompts().remove(0);
+            let at = |words: &str| prompt.find(words).unwrap_or_else(|| panic!("{what}: no {words:?} in {prompt:?}"));
+            assert!(at(ENDED) < at("words of m1"), "{what}: told as it runs, ahead of its words: {prompt}");
+            harness.next();
+            until(&format!("{what}: its output is seen"), || still_owed(&node, thread).is_none()).await;
+
+            if late {
+                node.store().note_ended_work(thread, "more").unwrap();
+                let watched = watch_run(&node, &row, "m1", "cmd-1", WatchedTurn::Active(Some(second)));
+                node.engine.leave_command(&row.chat, "cmd-1", Rejected);
+                in_time(&what, watched).await.unwrap();
+                assert_eq!(still_owed(&node, thread), Some(format!("{ENDED}\n\nmore")), "{what}: owed again");
+            }
+            in_time(&what, node.engine.end_processes(&row.chat)).await.unwrap();
+        }
+        node.engine.shutdown().await;
     }
 
     /// What `run` comes to, within a minute.

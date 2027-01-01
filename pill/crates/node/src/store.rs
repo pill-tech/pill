@@ -2120,10 +2120,10 @@ impl Store {
     /// ended with its harness's process
     /// ([`crate::handoff::ended_work_note`], or
     /// [`crate::handoff::stopped_work_note`] where the node's stop ended it),
-    /// after what it is owed already:
-    /// kept until a turn is given it ([`Store::clear_ended_work`]), so one
-    /// that never begins, or that is told nothing (a compaction), leaves it
-    /// to the next.
+    /// after what it is owed already: kept until a turn told it shows output
+    /// ([`Store::ended_work_shown`]), so one that never begins, whose harness
+    /// fails to start, or that is told nothing (a compaction), leaves it to
+    /// the next.
     pub fn note_ended_work(&self, thread: &ThreadId, note: &str) -> anyhow::Result<()> {
         self.db().execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = value || char(10) || char(10) || ?2",
@@ -2137,9 +2137,42 @@ impl Store {
         self.meta(&format!("{ENDED_WORK_META}{}", thread.as_str()))
     }
 
-    /// The thread's turn was given `told`: forgotten, only as it was told.
-    pub fn clear_ended_work(&self, thread: &ThreadId, told: &str) -> anyhow::Result<()> {
-        self.db().execute("DELETE FROM meta WHERE key = ?1 AND value = ?2", params![format!("{ENDED_WORK_META}{}", thread.as_str()), told])?;
+    /// The thread's turn `message` starts is about to be given `told` of what
+    /// it is owed (none: it is told nothing of it, as a compaction): noted in
+    /// place of the turn told before, still owed until this one shows output
+    /// ([`Store::ended_work_shown`]). `again`: the message was noted before
+    /// and its turn is not over. What it was told first stands then: the
+    /// engine may have it with that prompt, and work that ended since is
+    /// forgotten only once a turn was told of it.
+    pub fn tell_ended_work(&self, thread: &ThreadId, message: &str, told: Option<&str>, again: bool) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if again && told_ended_work(&tx, thread)?.is_some_and(|last| last.message == message && !last.shown) {
+            return Ok(());
+        }
+        let told = told.map(|text| ToldEndedWork { message: message.to_owned(), text: text.to_owned(), shown: false });
+        set_told_ended_work(&tx, thread, told.as_ref())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The turn of `messages` showed output: its harness has the prompt. What
+    /// one of them was told of ended work is forgotten, only as it was told
+    /// (what was noted since stays owed), and kept aside in case its run is
+    /// refused after all ([`Store::run_refused`]).
+    pub fn ended_work_shown(&self, thread: &ThreadId, messages: &[String]) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let Some(mut told) = told_ended_work(&tx, thread)?.filter(|told| !told.shown && messages.contains(&told.message)) else {
+            return Ok(());
+        };
+        let owed = owed_ended_work(&tx, thread)?.unwrap_or_default();
+        if let Some(rest) = owed.strip_prefix(told.text.as_str()) {
+            set_owed_ended_work(&tx, thread, rest.strip_prefix("\n\n").unwrap_or(rest))?;
+        }
+        told.shown = true;
+        set_told_ended_work(&tx, thread, Some(&told))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3054,7 +3087,8 @@ impl Store {
         // What is kept of the thread under its id beside the rows: its API
         // models ([`crate::node::Shared::api_models`]).
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
-        tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
+        set_owed_ended_work(&tx, thread, "")?;
+        set_told_ended_work(&tx, thread, None)?;
         tx.commit()?;
         // Still under `db`: no look at the row can put the folder or the
         // parent back.
@@ -3084,7 +3118,8 @@ impl Store {
         let tx = db.transaction()?;
         let pieces = tx.execute("DELETE FROM spool WHERE thread = ?1 AND acked_at IS NOT NULL", [thread.as_str()])?;
         tx.execute("UPDATE thread_harness_sessions SET session_id = NULL WHERE thread_id = ?1 AND session_id IS NOT NULL", [thread.as_str()])?;
-        tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
+        set_owed_ended_work(&tx, thread, "")?;
+        set_told_ended_work(&tx, thread, None)?;
         tx.commit()?;
         Ok(pieces)
     }
@@ -4704,6 +4739,18 @@ impl Store {
         // (a run refused after its turn was taken as begun, [`crate::drive`]'s
         // `watch_run`).
         tx.execute("UPDATE lazy_notes SET owed = 1 WHERE thread = ?1 AND message = ?2", params![thread.as_str(), id])?;
+        // Nor was the agent told with it of its ended background work: owed
+        // as before, ahead of what ended since.
+        if let Some(told) = told_ended_work(&tx, thread)?.filter(|told| told.message == id) {
+            if told.shown {
+                let owed = match owed_ended_work(&tx, thread)? {
+                    Some(since) => format!("{}\n\n{since}", told.text),
+                    None => told.text,
+                };
+                set_owed_ended_work(&tx, thread, &owed)?;
+            }
+            set_told_ended_work(&tx, thread, None)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -5186,6 +5233,50 @@ pub const DEFERRED_WORKTREE_REMOVALS_MOST: usize = 128;
 /// background work ([`Store::note_ended_work`]).
 const ENDED_WORK_META: &str = "ended_work:";
 
+/// Where the store keeps, by thread, the turn last told of ended background
+/// work ([`ToldEndedWork`], in JSON).
+const ENDED_WORK_TOLD_META: &str = "ended_work_told:";
+
+/// What the turn of `message` was told of ended background work.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ToldEndedWork {
+    message: String,
+    text: String,
+    /// Its turn showed output: `text` is no longer owed.
+    shown: bool,
+}
+
+/// What `thread`'s next turn is owed of ended background work.
+fn owed_ended_work(db: &Connection, thread: &ThreadId) -> anyhow::Result<Option<String>> {
+    Ok(db.query_row("SELECT value FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())], |row| row.get(0)).optional()?)
+}
+
+/// Owes `thread`'s next turn `owed` in place of what it was: nothing, if
+/// empty.
+fn set_owed_ended_work(db: &Connection, thread: &ThreadId, owed: &str) -> anyhow::Result<()> {
+    put_or_drop_meta(db, &format!("{ENDED_WORK_META}{}", thread.as_str()), Some(owed).filter(|owed| !owed.is_empty()))
+}
+
+/// The turn of `thread` last told of ended work, if one still counts.
+fn told_ended_work(db: &Connection, thread: &ThreadId) -> anyhow::Result<Option<ToldEndedWork>> {
+    let told: Option<String> = db.query_row("SELECT value FROM meta WHERE key = ?1", [format!("{ENDED_WORK_TOLD_META}{}", thread.as_str())], |row| row.get(0)).optional()?;
+    Ok(told.and_then(|told| serde_json::from_str(&told).ok()))
+}
+
+fn set_told_ended_work(db: &Connection, thread: &ThreadId, told: Option<&ToldEndedWork>) -> anyhow::Result<()> {
+    let told = told.map(serde_json::to_string).transpose()?;
+    put_or_drop_meta(db, &format!("{ENDED_WORK_TOLD_META}{}", thread.as_str()), told.as_deref())
+}
+
+/// Keeps `value` under `key`, or nothing there.
+fn put_or_drop_meta(db: &Connection, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+    match value {
+        Some(value) => db.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [key, value])?,
+        None => db.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+    };
+    Ok(())
+}
+
 /// `PRAGMA wal_checkpoint(TRUNCATE)` with no wait on a busy file: whether
 /// it was busy, the log's frames, and those folded back.
 fn checkpoint_truncate(db: &Connection) -> anyhow::Result<(i64, i64, i64)> {
@@ -5648,6 +5739,73 @@ mod tests {
         assert_eq!(store.lazy_note(&a.thread).unwrap().map(|last| last.owed), Some(false), "another message");
         store.run_refused(&a.thread, "m1").unwrap();
         assert_eq!(store.lazy_note(&a.thread).unwrap().map(|last| last.owed), Some(true));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a turn was told of ended work is owed until that turn shows
+    /// output, and again if its run is refused after all: ahead of what ended
+    /// since, which is never forgotten untold.
+    #[test]
+    fn ended_work_is_owed_until_the_turn_told_it_shows_output() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let thread = &a.thread;
+        let owed = || store.ended_work(thread).unwrap();
+        let shown = |message: &str| store.ended_work_shown(thread, &[message.to_owned()]).unwrap();
+        let tell = |message: &str, again: bool| store.tell_ended_work(thread, message, owed().as_deref(), again).unwrap();
+
+        // Told, and refused before it showed anything: owed as it was, and
+        // its output, were any seen late, forgets nothing.
+        store.note_ended_work(thread, "one").unwrap();
+        tell("m1", false);
+        assert_eq!(owed().as_deref(), Some("one"), "told is not taken");
+        store.run_refused(thread, "m1").unwrap();
+        shown("m1");
+        assert_eq!(owed().as_deref(), Some("one"));
+
+        // Another turn's output, or another's refusal, is not this one's.
+        tell("m2", false);
+        shown("m1");
+        store.run_refused(thread, "m1").unwrap();
+        assert_eq!(owed().as_deref(), Some("one"));
+        // More ends as it begins: that alone is owed once it shows output,
+        // though its frame came again in between.
+        store.note_ended_work(thread, "two").unwrap();
+        tell("m2", true);
+        shown("m2");
+        assert_eq!(owed().as_deref(), Some("two"));
+        shown("m2");
+        assert_eq!(owed().as_deref(), Some("two"), "once");
+        // Refused after all: both, in the order they ended, and only once.
+        store.run_refused(thread, "m2").unwrap();
+        store.run_refused(thread, "m2").unwrap();
+        assert_eq!(owed().as_deref(), Some("one\n\ntwo"));
+
+        // A turn told nothing of it (a compaction) takes up an earlier
+        // message whose harness never started: its output forgets nothing.
+        tell("m3", false);
+        store.tell_ended_work(thread, "compacts", None, false).unwrap();
+        store.ended_work_shown(thread, &["m3".into(), "compacts".into()]).unwrap();
+        assert_eq!(owed().as_deref(), Some("one\n\ntwo"));
+        tell("m4", false);
+        shown("m4");
+        assert_eq!(owed(), None);
+
+        // Nothing of it is left with the thread's words let go, nor with the
+        // thread.
+        for whole in [false, true] {
+            store.note_ended_work(thread, "three").unwrap();
+            tell("m5", false);
+            if whole {
+                store.forget_thread(thread).unwrap();
+            } else {
+                store.forget_retained(thread).unwrap();
+            }
+            let left: i64 = store.hold_db_for_test().query_row("SELECT COUNT(*) FROM meta WHERE key LIKE 'ended_work%'", [], |row| row.get(0)).unwrap();
+            assert_eq!(left, 0);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
