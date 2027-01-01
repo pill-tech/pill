@@ -1260,7 +1260,7 @@ async fn a_given_profile_signed_out_on_its_machine_is_said_as_such_never_as_acce
     w.client.done("integration.update", json!({ "connection": github, "proxy_allowed": false }));
     for named in [json!(null), json!("personal")] {
         let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": named, "args": ["pr", "list"] })).await;
-        for part in ["profile `personal`: its sign-in expired", "even then, from where this thread runs", "runs only on the machine that keeps it", "no access request needed"] {
+        for part in ["profile `personal`: its sign-in expired", "even once fixed, from where this thread runs", "runs only on the machine that keeps it", "no access request needed"] {
             assert!(why.contains(part), "{named}: {part:?} in {why}");
         }
         assert!(!why.contains("try again") && !why.contains("integration_request_access"), "{named}: {why}");

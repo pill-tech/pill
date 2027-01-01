@@ -214,6 +214,19 @@ fn node_name(store: &SqliteStore, node: &NodeId) -> Option<String> {
     store.find::<pill_proto::Node>(node.as_str()).ok().flatten().map(|n| n.name)
 }
 
+/// How [`unavailable_said`] ends where the owner's fix is all a call waits on.
+const TRY_AGAIN: &str = ": try again once the owner has fixed it";
+
+/// [`unavailable_said`] as a thread is told it of a subscription that ended
+/// with it: the owner's fix brings none back, so it is to subscribe again.
+/// One said with no "try again" promises nothing here either.
+pub(super) fn subscribe_again_said(outage: String) -> String {
+    match outage.strip_suffix(TRY_AGAIN) {
+        Some(said) => format!("{said}: subscribe again once the owner has fixed it, if you still wait on it"),
+        None => outage,
+    }
+}
+
 /// What a thread is told when every use it is given of `integration` that
 /// fits its call cannot run now: each profile, what is wrong, the machine
 /// that keeps it and the check's reason, and that the owner, not an access
@@ -240,11 +253,11 @@ pub(super) fn unavailable_said(store: &SqliteStore, integration: &str, unavailab
         }
         part.push_str(&format!("; the owner {fix}"));
         if let Some(unreachable) = unreachable {
-            part.push_str(&format!("; even then, from where this thread runs: {unreachable}"));
+            part.push_str(&format!("; even once fixed, from where this thread runs: {unreachable}"));
         }
         parts.push(part);
     }
-    let then = if unavailable.iter().any(|(_, unreachable)| unreachable.is_some()) { "" } else { ": try again once the owner has fixed it" };
+    let then = if unavailable.iter().any(|(_, unreachable)| unreachable.is_some()) { "" } else { TRY_AGAIN };
     format!("{integration} is given to this thread but cannot run now: {}. This thread already has access (no access request needed){then}", parts.join("; "))
 }
 

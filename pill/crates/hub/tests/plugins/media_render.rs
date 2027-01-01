@@ -329,6 +329,27 @@ async fn media_render_cli_timeout_is_timed_out_and_never_retried() {
     assert_eq!(failed["error"], "Exit 2 · scene not found");
 }
 
+/// Refused as its vault locked once it had started: its card and its thread
+/// are told where a vault is unlocked only on a hub that unlocks it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_cli_refused_by_a_locked_vault_names_no_unlock_there_is_not() {
+    for (name, features, unlocks) in [("niw7-locked", None, true), ("niw7-locked-no-lease", Some("all,-vault_lease"), false)] {
+        let mut w = world_as(name, |config| config.features_override = features.map(str::to_owned)).await;
+        let writer = w.writer.clone();
+        pill_hub::integrations::media_render::set_exec_for_tests(
+            &w.hub.way,
+            fake(false, Arc::default(), || Box::pin(async { Err("blender: its vault is locked; the owner unlocks it in Inbox".to_owned()) })),
+        );
+        let started = w.call(&writer, "media_render_start", json!({ "provider": "blender", "operation": "render", "frame_count": 1, "label": "Locked still", "command": ["render.frame"] })).await.unwrap();
+        let failed = state_within(&mut w, &writer, &render_of(&started).0, "failed").await;
+        let told = w.told(&writer, "[Render failed]").await.remove(0);
+        for said in [failed["error"].as_str().unwrap(), told.as_str()] {
+            assert!(said.contains("its vault is locked"), "{name}: {said}");
+            assert_eq!(said.contains("unlocks it in Inbox"), unlocks, "{name}: {said}");
+        }
+    }
+}
+
 /// Canceled while its program runs: `canceled` for good (a late end is
 /// never kept), and its card says the program was not stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

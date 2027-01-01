@@ -7,7 +7,8 @@
 //!   its own filter matches, and nothing sent to any machine.
 //! - A bundle's `server_id` is the server that is called.
 //! - Signed out, taken away or ended, it asks no more; a hub started again
-//!   goes on from where it was.
+//!   goes on from where it was. Signed out, a thread in a cloud sandbox is
+//!   told what one on a machine is.
 //! - A hub that does not offer them, and a machine from before them.
 //!
 //! How one poll is made, checked, renewed and read is `src/mcp_triggers.rs`'s
@@ -220,6 +221,24 @@ impl World {
         ThreadId::parse(&self.member.created("thread.create", json!({ "title": title, "harness": "a-harness", "target": format!("node:{}", self.studio_id) }))).unwrap()
     }
 
+    /// A thread in a cloud sandbox of a provider whose sandboxes take no
+    /// thread's turn: what it is told waits in its queue, and none is made.
+    #[cfg(unix)]
+    async fn sandboxed(&mut self, title: &str) -> ThreadId {
+        let plugin = self.scratch.dir.join("pill-sandbox-jobs");
+        std::fs::write(&plugin, "#!/bin/sh\ncase \"$1\" in describe) echo '{\"api\":1,\"name\":\"Jobs\",\"fields\":{}}' ;; *) echo '{\"error\":{\"code\":\"unsupported\"}}'; exit 3 ;; esac\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Jobs" }));
+        let workspace = self.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().expect("the workspace");
+        let provider = workspace.sandbox_providers.into_iter().find(|p| p.name == "Jobs").expect("the provider").id;
+        let thread = ThreadId::parse(&self.member.created("thread.create", json!({ "title": title, "harness": "a-harness", "target": format!("sandbox:{provider}") }))).unwrap();
+        let id = thread.clone();
+        let runs = self.hub.record.read(move |store| pill_hub::integrations::subscriptions::listens_from(store, &store.find::<Thread>(id.as_str())?.expect("the thread"))).await.unwrap();
+        assert_eq!(runs, Some(pill_proto::EffectiveRuntime::Sandbox { provider }), "the premise");
+        thread
+    }
+
     fn routine(&mut self, name: &str, when: Value) -> Value {
         json!({ "scope": { "kind": "workspace" }, "name": name, "when": when, "does": { "kind": "turn", "text": "Look.", "model": "test-model-x", "harness": "a-harness" } })
     }
@@ -279,6 +298,24 @@ impl World {
                 return ids;
             }
             assert!(Instant::now() < by, "{n} events waited for: {texts:#?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// What `thread` was told of its subscription that ended, once it was.
+    #[cfg(unix)]
+    async fn told_it_ended(&mut self, thread: &ThreadId) -> String {
+        let by = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.hub.settle().await;
+            let id = thread.clone();
+            let row = self.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().expect("the thread");
+            let steered = self.member.events().into_iter().filter(|e| e["kind"] == "thread.steered" && e["row"]["id"] == thread.as_str()).filter_map(|e| e["detail"]["text"].as_str().map(str::to_owned));
+            let mut texts = row.queued.into_iter().map(|message| message.text).chain(steered);
+            if let Some(text) = texts.find(|text| text.starts_with("[Integration subscription ended")) {
+                return text;
+            }
+            assert!(Instant::now() < by, "{thread} is never told it ended");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -380,6 +417,32 @@ async fn a_hosted_servers_tool_is_polled_once_for_everyone_who_listens() {
     let asked = w.hosted.calls().len();
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(w.hosted.calls().len(), asked);
+}
+
+/// A hosted server is called by the hub itself, from anywhere: signed out, a
+/// thread in a cloud sandbox, which no machine keeps it for, is told what one
+/// on a machine is, never that it could not be reached from there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hosted_server_signed_out_is_said_the_same_to_a_thread_in_a_sandbox() {
+    let mut w = World::open("imt-hosted-sandbox").await;
+    let profile = w.connect("ex-hosted", Some(&[HOSTED])).await;
+    let (on_machine, in_sandbox) = (w.thread("On a machine"), w.sandboxed("In a sandbox").await);
+    for thread in [&on_machine, &in_sandbox] {
+        let made = w.call(thread, "integration_subscribe", json!({ "integration": "ex-hosted", "trigger": "items.new", "debounce_ms": 0 })).await.unwrap();
+        assert_eq!((&made["status"], &made["waiting"]), (&json!("active"), &Value::Null), "{made}");
+    }
+    let expired = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), pill_proto::ProfileAuthState::Expired, None));
+    w.hub.record.hub("test-signed-out".to_owned(), expired).await.unwrap();
+    let why = "ex-hosted is given to this thread but cannot run now: profile `work`: its sign-in expired; the owner signs it in again in Settings, Integrations. This thread already has access (no access request needed): subscribe again once the owner has fixed it, if you still wait on it";
+    for (thread, place) in [(&on_machine, "on a machine"), (&in_sandbox, "in a sandbox")] {
+        let told = w.told_it_ended(thread).await;
+        let (head, rest) = told.split_once('\n').unwrap();
+        let (about, said) = rest.split_once('\n').unwrap();
+        assert_eq!(head, "[Integration subscription ended — ex-hosted · items.new]", "{place}");
+        assert_eq!(serde_json::from_str::<Value>(about).unwrap()["status"], "access_lost", "{place}: {about}");
+        assert_eq!(said, pill_proto::fenced_verbatim(why), "{place}");
+    }
 }
 
 /// A bundle's trigger is asked of the server it names, under the bundle's one

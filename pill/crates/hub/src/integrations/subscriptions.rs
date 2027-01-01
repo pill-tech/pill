@@ -625,7 +625,7 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
         // no longer given is never told apart.
         let unavailable = super::granted(store, thread, integration, kept.as_slice(), Some(&runtime), now)?.unavailable;
         return match super::outage_said(store, entry, entry.proxy_allowed_for(Some(&connection)), &runtime, &unavailable, None, integration) {
-            Some(outage) => Ok(Standing::Lost(outage)),
+            Some(outage) => Ok(Standing::Lost(super::subscribe_again_said(outage))),
             None => lost(),
         };
     };
@@ -1506,6 +1506,9 @@ mod tests {
             }
             assert!(!why.contains("integration_request_access") && !why.contains("no longer"), "{why}");
         }
+        // A call is to be tried again; a subscription it has ended with it.
+        let (again, anew) = ("try again once the owner has fixed it", "subscribe again once the owner has fixed it, if you still wait on it");
+        assert_eq!(said.each_ref().map(|why| (why.ends_with(again), why.ends_with(anew))), [(true, false), (true, false), (false, true)], "{said:?}");
         assert_eq!(subscribes(&w.thread, Some("nope")).await, Err(unnamed.replace("work", "nope")), "one not there");
         assert_eq!(outside().await, as_ever, "nothing of it is said");
 

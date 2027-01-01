@@ -1707,6 +1707,8 @@ async fn run(way: Arc<WayIn>, job: MediaRenderJob, plan: RunPlan, cancel: Arc<to
                     stderr: answer.get("stderr").and_then(Value::as_str).unwrap_or_default().to_owned(),
                     duration_ms: answer.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
                 },
+                // As a call's own refusal is told ([`super::tools::call`]).
+                Err(why) if !way.offers_feature(super::vault_lease::FEATURE) => Ended::Refused(super::vault_lease::without_unlock_said(&why)),
                 Err(why) => Ended::Refused(why),
             }),
             () = cancel.notified() => break None,

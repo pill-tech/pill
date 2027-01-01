@@ -157,8 +157,8 @@ pub(crate) use tools::{
 };
 use tools::{
     asked_for, catalog_rank, described_for, display_name, fit_rows, granted, index_row, is_named, kind, live,
-    outage_said, pick, record_tier, rows_of, text_arg, unavailable_said, FitRow, Granted, Unavailable,
-    ACCESS_UNREADABLE,
+    outage_said, pick, record_tier, rows_of, subscribe_again_said, text_arg, unavailable_said, FitRow, Granted,
+    Unavailable, ACCESS_UNREADABLE,
 };
 pub use catalog::{
     built_in_folders, catalog, catalog_id, fits_when, is_hidden_built_in, is_withheld_built_in, not_for,

@@ -366,8 +366,24 @@ fn a_locked_vault_and_an_unreachable_use_are_said_as_such() {
     let far = "FFmpeg runs only on the machine that keeps it (its owner turned off Other machines and sandboxes): a thread on that machine may use it";
     let expired: Unavailable = (None, access, IntegrationUnavailableReason::AuthNotOk { state: ProfileAuthState::Expired, reason: None });
     let said = unavailable_said(&store, "ffmpeg", &[(&expired, None), (&locked, Some(far))]);
-    assert!(said.contains("its sign-in expired") && said.contains(&format!("even then, from where this thread runs: {far}")), "{said}");
+    assert!(said.contains("its sign-in expired") && said.contains(&format!("even once fixed, from where this thread runs: {far}")), "{said}");
     assert!(said.contains("no access request needed") && !said.contains("try again"), "{said}");
+    // It reads as well where the unlock before it is left out.
+    let unsaid = vault_lease::without_unlock_said(&said);
+    assert!(unsaid.contains(&format!("its vault is locked on {node}; even once fixed, from where this thread runs: {far}")), "{unsaid}");
+}
+
+/// A subscription that ended is never brought back by the owner's fix: its
+/// thread is told to subscribe again where the fix is all it waits on, and
+/// promised nothing where it could not be reached from here even then.
+#[test]
+fn a_subscription_that_ended_with_an_outage_says_to_subscribe_again() {
+    let store = SqliteStore::in_memory().unwrap();
+    let expired: Unavailable = (Some(profile(1, "Work")), access(), IntegrationUnavailableReason::AuthNotOk { state: ProfileAuthState::Expired, reason: None });
+    let said = subscribe_again_said(unavailable_said(&store, "github", &[(&expired, None)]));
+    assert!(said.ends_with("This thread already has access (no access request needed): subscribe again once the owner has fixed it, if you still wait on it") && !said.contains("try again"), "{said}");
+    let unreachable = unavailable_said(&store, "github", &[(&expired, Some("it runs only on the machine that keeps it"))]);
+    assert_eq!(subscribe_again_said(unreachable.clone()), unreachable);
 }
 
 /// A permission macOS has not asked for is said as one, with the press that
