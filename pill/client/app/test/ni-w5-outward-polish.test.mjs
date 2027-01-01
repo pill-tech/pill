@@ -30,11 +30,11 @@ const TOUCH = [
   { name: "phone", width: 390, height: 844, finger: true },
 ];
 
-async function appOn(t, features, frame) {
+async function appOn(t, features, frame, more = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   try {
-    const app = await openApp({ width: frame.width, height: frame.height, hover: !frame.finger, chrome: frame.finger ? FINGER : HOVER_FLAGS, signal: t.signal });
+    const app = await openApp({ width: frame.width, height: frame.height, hover: !frame.finger, chrome: frame.finger ? FINGER : HOVER_FLAGS, signal: t.signal, ...more });
     await app.listen();
     await app.until("typeof __pill !== 'undefined' && __pill.the().status.caughtUp === true", 30_000);
     return app;
@@ -127,6 +127,8 @@ const asked = async (app, what) => {
   assert.equal(await app.run(`${ASKS}.querySelector('h2, [id^="u-cf"]').textContent.trim()`), "Discard your edits?", what);
   await app.until(`document.activeElement === ${choice("Keep editing")}`, 5_000);
 };
+/** The question at rest: it opens growing from a little under its size, and a button measured on the way is short of its own. */
+const settled = (app) => app.run(`Promise.race([Promise.all(${ASKS}.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, 2000))]).then(() => true)`);
 const gone = (app) => app.until(`!${ASKS}`, 5_000);
 
 for (const h of [
@@ -266,6 +268,17 @@ async function readUp(app) {
   }
 }
 
+/** The line kept in a picture: a turn still coming in under it takes the thread to its end again, so it is looked for after. */
+async function shootLine(app, name) {
+  const inView = `(() => { const r = ${ARC}?.getBoundingClientRect(), p = ${ARC}?.closest('.msgs')?.getBoundingClientRect(); return !!r && !!p && r.top >= p.top && r.bottom <= p.bottom; })()`;
+  for (let n = 0; n < 8; n++) {
+    await readUp(app);
+    await shoot(app, name);
+    if (await app.run(inView)) return;
+  }
+  throw new Error(`${name}: the line never stayed in view`);
+}
+
 test("a draft's line in its thread says how the send went, as it settles and when it is opened later", { skip, timeout: 300_000 }, async (t) => {
   const app = await appOn(t, "outward_email_cal_drafts,asks_notices_ux_v2", DESK);
   try {
@@ -312,8 +325,10 @@ test("a draft's line in its thread says how the send went, as it settles and whe
 // ── both, at every frame ───────────────────────────────────────────────────────────────────────────────────────
 
 test("the question and the thread's line at every frame, Dark and Light", { skip: skip || (!SHOTS && "PILL_SHOTS keeps them"), timeout: 600_000 }, async (t) => {
+  // Every frame is gone through before any fault is told.
+  const faults = [];
   for (const frames of [[DESK], TOUCH]) {
-    const app = await appOn(t, "outward_email_cal_drafts,asks_notices_ux_v2", frames[0]);
+    const app = await appOn(t, "outward_email_cal_drafts,asks_notices_ux_v2", frames[0], { quiet: true });
     try {
       const w = world(app.hub, "Northfield");
       const open = [raise(w, "Reply to Dana about the renewal"), raise(w, "Send Dana the order form")];
@@ -328,23 +343,28 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
       for (const f of frames) {
         await size(app, f);
         for (const m of ["ink", "paper"]) {
-          await mode(app, m);
-          await fromList(app, w.project, open[0].id);
-          await edit(app, open[0].id, "Q4 renewal: signed order form and next steps");
-          await press(app, "Escape");
-          await asked(app, `${f.name} ${m}`);
-          const box = await app.run(`(() => { const r = ${ASKS}.getBoundingClientRect(); return { left: r.left, right: innerWidth - r.right, wide: document.documentElement.scrollWidth - innerWidth, small: [...${ASKS}.querySelectorAll('button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().height < ${f.finger ? 44 : 28} && b.textContent.trim()).length }; })()`);
-          assert.ok(box.left >= 0 && box.right >= 0 && box.wide <= 1 && !box.small, `${f.name} ${m}: the question fits, its buttons in reach: ${J(box)}`);
-          await shoot(app, `${f.name}-${m}-leave`);
-          await app.run(`(${choice("Discard")}.click(), true)`);
-          await gone(app);
-          // Back at the list before anything else is opened: the way there is a step through the history.
-          await app.until(`!${SHOWN}`, 10_000);
-          for (const { ask, end } of ended) {
-            await inThread(app, w, ask);
-            await readUp(app);
-            await says(app, end.as);
-            await shoot(app, `${f.name}-${m}-thread-${end.as.toLowerCase().replace(" ", "-")}`);
+          try {
+            await mode(app, m);
+            await fromList(app, w.project, open[0].id);
+            await edit(app, open[0].id, "Q4 renewal: signed order form and next steps");
+            await press(app, "Escape");
+            await asked(app, `${f.name} ${m}`);
+            await settled(app);
+            const box = await app.run(`(() => { const r = ${ASKS}.getBoundingClientRect(); return { left: r.left, right: innerWidth - r.right, wide: document.documentElement.scrollWidth - innerWidth, small: [...${ASKS}.querySelectorAll('button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().height < ${f.finger ? 44 : 28} && b.textContent.trim()).length }; })()`);
+            assert.ok(box.left >= 0 && box.right >= 0 && box.wide <= 1 && !box.small, `${f.name} ${m}: the question fits, its buttons in reach: ${J(box)}`);
+            await shoot(app, `${f.name}-${m}-leave`);
+            await app.run(`(${choice("Discard")}.click(), true)`);
+            await gone(app);
+            // Back at the list before anything else is opened: the way there is a step through the history.
+            await app.until(`!${SHOWN}`, 10_000);
+            for (const { ask, end } of ended) {
+              await inThread(app, w, ask);
+              await readUp(app);
+              await says(app, end.as);
+              await shootLine(app, `${f.name}-${m}-thread-${end.as.toLowerCase().replace(" ", "-")}`);
+            }
+          } catch (e) {
+            faults.push(`${f.name} ${m}: ${e.message}`);
           }
         }
       }
@@ -353,4 +373,5 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
       await app.close();
     }
   }
+  assert.deepEqual(faults, []);
 });
