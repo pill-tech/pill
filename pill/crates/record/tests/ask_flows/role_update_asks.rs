@@ -1130,3 +1130,89 @@ fn an_edited_new_role_keeps_its_source_only_with_its_model_and_harness() {
         assert_eq!((row.model.as_deref(), row.harness.as_deref(), row.source.as_deref()), (model, harness, kept), "{edit}");
     }
 }
+
+/// Whatever empties a role's source on its own (another model or harness, or
+/// either emptied) says so to the member: in the words, in a drawn row that
+/// names the one it had, and in the change itself, never only in the yes.
+#[test]
+fn a_source_emptied_by_what_else_changes_is_never_unsaid() {
+    let (moon, first) = ("API provider Moon", "The first that serves its model");
+    for args in [
+        json!({ "model": "kimi-k3" }),
+        json!({ "harness": "pi" }),
+        json!({ "model": "careful", "harness": "the first harness" }),
+        json!({ "clear": ["model"] }),
+        json!({ "clear": ["harness"] }),
+        json!({ "clear": ["model", "harness"] }),
+    ] {
+        // Its harness alone is emptied only where just one runs its model.
+        let Setup { mut w, launch, reviewer } = if args == json!({ "clear": ["harness"] }) { setup_sources() } else { setup_harnesses() };
+        let worker = w.thread(Some(&launch), "Print quotes");
+        w.ok(w.member(), role_update(json!({ "role": reviewer, "source": "api:Moon" })));
+        let mut asked = args.clone();
+        asked["role"] = json!(reviewer);
+        let ask = raised(&w.ok(World::agent(&worker), role_update(asked)));
+        let (command, was, will) = change_of(&ask);
+        assert!(was.contains(&format!("Source: {moon}")) && will.contains(&format!("Source: {first}")), "{args}: {was} / {will}");
+        assert!(drawn(&ask).iter().any(|(label, _, note)| label == "Source" && note == &format!("Was: {moon}")), "{args}: {:?}", drawn(&ask));
+        let Command::RoleUpdate(command) = command else { panic!("a role's change: {command:?}") };
+        assert!(command.clear.contains(&RoleField::Source), "{args}: {command:?}");
+        w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+        assert_eq!(role_row(&w, &reviewer).source, None, "{args}");
+    }
+}
+
+/// The member picks a role's model in his edit with no effort and no speed:
+/// it runs at its model's own and at `standard`, never at what the role had,
+/// whether the model he picks is a new one, the one asked for or the role's
+/// own. The ask says so before his yes. A thread's own change that names no
+/// effort still leaves the role's as it is.
+#[test]
+fn a_model_picked_in_an_edit_with_no_effort_or_speed_leaves_none_of_the_roles() {
+    let listed = |name: &str| pill_proto::catalog::FoundModel {
+        name: name.into(),
+        efforts: vec!["low".into(), "high".into()],
+        speeds: vec!["standard".into(), "fast".into()],
+        ..Default::default()
+    };
+    let start = |change: serde_json::Value| {
+        let Setup { mut w, launch, reviewer } = setup_harnesses();
+        let models = ["glm-5.3", "kimi-k3", "qwen-4"].map(listed).to_vec();
+        w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "Router".into(), models, error: None, hidden: Vec::new() })).unwrap();
+        // Codex runs `fast`; opencode runs `standard` alone.
+        w.harness("codex");
+        w.ok(w.member(), command("harness.set_auth", json!({ "harness": "codex", "mode": "api", "provider": "Router" })));
+        w.ok(w.member(), role_update(json!({ "role": reviewer, "harness": "codex", "effort": "high", "speed": "fast" })));
+        let worker = w.thread(Some(&launch), "Print quotes");
+        let mut args = change;
+        args["role"] = json!(reviewer);
+        let ask = raised(&w.ok(World::agent(&worker), role_update(args)));
+        (w, reviewer, ask)
+    };
+    let runs = |w: &World, reviewer: &RoleId| {
+        let row = role_row(w, reviewer);
+        (row.model.unwrap_or_default(), row.effort, row.speed)
+    };
+    for asked in [json!({ "model": "kimi-k3", "effort": "low" }), json!({ "model": "kimi-k3" })] {
+        for (picked, harness) in [("qwen-4", "codex"), ("kimi-k3", "codex"), ("glm-5.3", "codex"), ("qwen-4", "opencode")] {
+            let (mut w, reviewer, ask) = start(asked.clone());
+            let ask = edited(&mut w, &ask, json!({ "model": { "model": picked, "harness": harness } }));
+            let (_, was, will) = change_of(&ask);
+            assert!(was.contains("Effort: high") && will.contains("Effort: Its model's default"), "{asked}, {picked} in {harness}: {was} / {will}");
+            assert!(was.contains("Speed: Fast") && will.contains("Speed: Standard"), "{asked}, {picked} in {harness}: {was} / {will}");
+            w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+            assert_eq!(runs(&w, &reviewer), (picked.to_owned(), None, None), "{asked}, {picked} in {harness}");
+        }
+        // Picked with an effort, after one picked with none: that effort.
+        let (mut w, reviewer, ask) = start(asked.clone());
+        let ask = edited(&mut w, &ask, json!({ "model": { "model": "qwen-4", "harness": "codex" } }));
+        let ask = edited(&mut w, &ask, json!({ "model": { "model": "qwen-4", "harness": "codex", "effort": "low" } }));
+        w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+        assert_eq!(runs(&w, &reviewer), ("qwen-4".to_owned(), Some("low".to_owned()), None), "{asked}");
+    }
+    // An edit that leaves the model alone, and no edit: the role's effort.
+    let (mut w, reviewer, ask) = start(json!({ "model": "kimi-k3", "at_once": 2 }));
+    let ask = edited(&mut w, &ask, json!({ "at_once": 3 }));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    assert_eq!(runs(&w, &reviewer), ("kimi-k3".to_owned(), Some("high".to_owned()), None));
+}

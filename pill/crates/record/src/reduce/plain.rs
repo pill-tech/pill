@@ -1332,6 +1332,7 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
                 words
             }
         }
+        C::RuleEdit(a) => joined(&rule_before(ctx, a)?),
         _ => String::new(),
     })
 }
@@ -1469,6 +1470,23 @@ fn themes_lost_words(ctx: &Ctx, command: &Command) -> R<Vec<(String, String)>> {
     let unnamed = asker.is_some_and(|row| row.contact_conversation());
     let said = [(THEMES_REMOVED, removed, "every one the list leaves out"), (THEMES_CHANGED, changed, "every one the list gives anew")];
     Ok(said.into_iter().filter(|(_, whose, _)| !whose.is_empty()).map(|(label, whose, kept_back)| (label.to_owned(), if unnamed { kept_back.to_owned() } else { whose.join(" / ") })).collect())
+}
+
+/// A rule as it is now, for the ask of a change to it (`rule.edit`): its
+/// words under the label its new ones have, so the two are read as one
+/// field that changes; with no label where the change leaves them, so the
+/// ask still says which rule it is.
+///
+/// Whether the thread asking may see the rule is `setting::guard`'s to say
+/// (`rule_seen`), run before any ask is raised, bundled or shown again: a
+/// workspace rule is refused there to sealed work. [`seen`], read here, is
+/// looser on its own (it passes any row of no project), so never call this
+/// for a thread the guard has not let through.
+pub(crate) fn rule_before(ctx: &Ctx, a: &pill_proto::command::RuleEdit) -> R<Vec<(String, String)>> {
+    let sight = sight_of(ctx)?;
+    let Some(text) = name_of(ctx, a.rule.as_str(), sight.as_ref()).known() else { return Ok(Vec::new()) };
+    let label = if a.text.is_some() { label_in("rule.edit", "text") } else { String::new() };
+    Ok(vec![(label, say_text(&text))])
 }
 
 /// A sandbox provider's name, plugin and kept key, in words, each where

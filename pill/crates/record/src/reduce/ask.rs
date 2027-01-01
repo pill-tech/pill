@@ -1166,6 +1166,28 @@ fn short(text: &str, most: usize) -> String {
     cut
 }
 
+/// The most characters a part is said in ([`part_said`]).
+const PART_SAID_MOST: usize = 160;
+/// The most of them which change of a bundle it is takes, its name for it.
+const CHANGE_WHICH_MOST: usize = 100;
+/// The most of them what a change is now takes, where both do not fit.
+const CHANGE_WAS_MOST: usize = 50;
+
+/// A change in a few words: which of a bundle it is (`which`, empty for one
+/// asked alone), what is now, then what would be, each cut by itself, so a
+/// long one now never takes the place of what is asked.
+fn change_said(which: &str, before: &str, after: &str) -> String {
+    let which = match short(which, CHANGE_WHICH_MOST) {
+        which if which.is_empty() => which,
+        which => format!("{which}: "),
+    };
+    let room = PART_SAID_MOST - which.chars().count() - " \u{2192} ".chars().count();
+    let after = short(after, room);
+    let before = short(before, room.saturating_sub(after.chars().count()).max(CHANGE_WAS_MOST.min(room / 3)));
+    let after = short(&after, room - before.chars().count());
+    format!("{which}{before} \u{2192} {after}")
+}
+
 /// A part in a few words: what it asks, as its kind and its own words. One
 /// of a bundle of settings leads with which change it is and where ("Change
 /// the role gate-auditor in Books: model"), so the same change to roles of
@@ -1178,8 +1200,9 @@ fn part_said(part: &Part) -> String {
         // It may quote a command to run: no link's key nor address's user
         // part, cut before it is kept short.
         PartSpec::Change { before, after, .. } => {
-            let which = super::setting::bundled_what(&part.blocks).map(|what| format!("{what}: ")).unwrap_or_default();
-            pill_proto::link_tokens::redact(&format!("{which}{} \u{2192} {}", before.trim(), after.trim()))
+            let which = super::setting::bundled_what(&part.blocks).unwrap_or_default();
+            let [which, before, after] = [&which, before, after].map(|text| pill_proto::link_tokens::redact(text));
+            change_said(&which, &before, &after)
         }
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
@@ -1221,7 +1244,7 @@ fn part_said(part: &Part) -> String {
             }
         }
     };
-    let said = short(&said, 160);
+    let said = short(&said, PART_SAID_MOST);
     if said.is_empty() {
         spec.kind().as_str().to_owned()
     } else {
@@ -2726,11 +2749,17 @@ fn setting_edited(ctx: &Ctx, command: Command, after: Option<&str>, proposal: Op
                             a.source = None;
                         }
                     }
+                    a.clear.retain(|f| !fields.contains(f));
+                    // Picked with no effort or no speed, it runs at its
+                    // model's own and at `standard`: what the role had is
+                    // emptied, never left on a model he picked without it.
+                    if model.effort.is_none() {
+                        a.clear.push(RoleField::Effort);
+                    }
                     a.model = Some(model.model);
                     a.harness = model.harness;
                     a.effort = model.effort;
-                    a.speed = model.speed;
-                    a.clear.retain(|f| !fields.contains(f));
+                    a.speed = Some(model.speed.unwrap_or_default());
                 }
                 Some(None) => {
                     // Its source and its speed go with its model: the speed
@@ -8298,6 +8327,27 @@ mod not_cancelled_words_tests {
         for (unconfirmed, title) in [(true, "Cancellation not confirmed in Link"), (false, "Payment not cancelled in Link")] {
             let said = format!("{title}\n\n140.00 USD requested for Corner Catering. You denied it, but Link approved 150.00 USD. Check the payment in Link.");
             assert_eq!(not_cancelled_words(unconfirmed, "Pay", Some(14_000), "usd", "Corner Catering", Some("150.00 USD")), said);
+        }
+    }
+}
+
+#[cfg(test)]
+mod change_said_tests {
+    use super::{change_said, PART_SAID_MOST};
+
+    /// Which change of a bundle it is, and what it asks, are both said however
+    /// long the other words are, in no more than a part's line.
+    #[test]
+    fn which_change_it_is_and_what_it_asks_are_never_cut_away() {
+        assert_eq!(change_said("", "Text: a", "Text: b"), "Text: a \u{2192} Text: b");
+        assert_eq!(change_said("Change a rule", "a", "b"), "Change a rule: a \u{2192} b");
+        let long = "Cite every source. ".repeat(20);
+        for which in ["", "Change a rule in Launch", long.as_str()] {
+            let said = change_said(which, &long, "Text: Cite none");
+            assert!(said.chars().count() <= PART_SAID_MOST && said.ends_with(" \u{2192} Text: Cite none"), "{said}");
+            assert!(said.starts_with(which.get(..20).unwrap_or(which)), "{said}");
+            let said = change_said(which, &long, &long);
+            assert!(said.chars().count() <= PART_SAID_MOST && said.contains(" \u{2192} Cite every source."), "{said}");
         }
     }
 }

@@ -151,7 +151,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `notification_channels_v1`: see
 /// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE];
+///
+/// `role_pick_whole`: see [`ROLE_PICK_WHOLE_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE, ROLE_PICK_WHOLE_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -331,6 +333,13 @@ pub const VIEW_REF_FEATURE: &str = "view_ref";
 /// only on a hub that said this: an app may be newer than its hub, whose
 /// agents then have neither.
 pub const VIEW_SECTIONS_FEATURE: &str = "view_sections";
+
+/// The feature a hub says when a model the member picks in a role's ask
+/// (`ask.edit`) is the whole of what the role runs at: picked with no effort
+/// or no speed, the role's own are emptied. A hub from before it keeps the
+/// role's effort: a client goes on showing it beside such a pick, so none
+/// is confirmed unseen, unless the hub said this.
+pub const ROLE_PICK_WHOLE_FEATURE: &str = "role_pick_whole";
 
 /// The feature that says a hub answers [`PageRequest::after`] and
 /// [`PageRequest::around`].
@@ -4524,6 +4533,7 @@ mod tests {
         assert!(CLIENT_FEATURES.contains(&BINARY_FILES_FEATURE));
         assert!(CLIENT_FEATURES.contains(&PROJECT_PROPOSE_TEAM_FEATURE));
         assert!(CLIENT_FEATURES.contains(&REMOTE_COMMANDS_THREADS_FEATURE));
+        assert!(CLIENT_FEATURES.contains(&ROLE_PICK_WHOLE_FEATURE));
         assert_eq!(format!("{:?}", RawBytes(raw)), "RawBytes(70000 bytes)", "never printed whole");
     }
 }

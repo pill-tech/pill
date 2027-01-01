@@ -268,3 +268,34 @@ export function seedRollout(hub, project, lead, tag = "") {
     few: propose("Try the stronger auditor in two projects", [audit(roles[1]), audit(roles[0]), { ...rule, change: { ...rule.change, args: { ...rule.change.args, text: "An audit is one page at most." } } }], false),
   };
 }
+
+/** Longer than the hub says on one line (240 characters: `native_ask_blocks.rs` `LONG`). */
+const LONG_RULE =
+  "Every invitation names the old pier, the hour the doors open and who to ask for at the gate. It goes out two weeks before the day, in the guest's own language, and says how to get there by tram. Nobody is written to twice: a guest who has answered is left alone until the week itself.";
+
+/**
+ * What the cards say of what stays or was, each raised by a thread of its own in `project`: another project's rule, its
+ * words changed, short and long; a long one's privacy alone; and a role's model alone beside a long list of fallbacks
+ * that stays. A thread each, as the rules' asks are of one title.
+ */
+export function seedWasAsks(hub, project) {
+  const harbor = rows(hub, "project").find((p) => p.name === "Harbor launch")?.id;
+  if (!harbor) throw new Error("the demo has no project Harbor launch");
+  const raised = (what, name, args) => {
+    const out = cmd(hub, name, args, madeId(cmd(hub, "thread.create", { project, title: `Shots: ${what}` })));
+    const ask = askOf(out);
+    if (!ask?.id) throw new Error(`${what} was not asked: ${J(out).slice(0, 800)}`);
+    return ask;
+  };
+  const rule = (text) => madeId(cmd(hub, "rule.add", { scope: { kind: "project", project: harbor }, text }));
+  const [short, long, secret] = [rule("Ads run in the morning paper."), rule(LONG_RULE), rule(LONG_RULE.replace("invitation", "press note"))];
+  const out = {};
+  out.ruleShort = raised("a short rule's change", "rule.edit", { rule: short, text: "Ads run in the evening paper." });
+  out.ruleLong = raised("a long rule's change", "rule.edit", { rule: long, text: LONG_RULE.replace("the old pier", "the harbor hall").replace("two weeks", "three weeks") });
+  out.rulePrivate = raised("a long rule's privacy", "rule.edit", { rule: secret, private: true });
+  // Haiku 5.5 offers no High.
+  const fallbacks = ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"].flatMap((model) => ["High", "Medium", "Low"].filter((effort) => model !== "Haiku 5.5" || effort !== "High").map((effort) => ({ model, harness: "claude-code", effort })));
+  const editor = madeId(cmd(hub, "role.create", { scope: { kind: "project", project }, name: "Editor", text: "Reads what goes out, and sends it back with notes.", model: "Opus 5.5", harness: "claude-code", effort: "High", fallbacks }));
+  out.fallbacks = raised("a role with many fallbacks", "role.update", { role: editor, model: "Sonnet 5.5" });
+  return out;
+}

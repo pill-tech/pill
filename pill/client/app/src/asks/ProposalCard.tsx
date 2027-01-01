@@ -14,7 +14,7 @@ import { For, Match, Show, Switch, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
-import { useRow } from "../sync";
+import { status, useRow } from "../sync";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { HarnessMark } from "../kit/ModelPicker";
 import { chipFaceOf, effortWord, rowIn, rowName } from "../kit/modelPick";
@@ -29,7 +29,7 @@ import { EditedMark, RoleFields, RuleFields, editorShown, editsInPlace, openFiel
 import { ReviewBlocks } from "./ReviewBlocks";
 import { commandOf } from "./native";
 import { factLabel, factValue } from "./factWords";
-import { RUNS_ON, atOnceWas, cardFacts, factsEdited, modelWas, speedSaid, speedSays, wasWords, whose, whySaid } from "./proposalFacts";
+import { ROLE_PICK_WHOLE_FEATURE, RUNS_ON, atOnceWas, cardFacts, factsEdited, keptFallbacks, modelWas, speedSaid, speedSays, wasWords, whose, whySaid } from "./proposalFacts";
 import type { CardFacts, Fact, Placing } from "./proposalFacts";
 import "../design/asks-interactive.css";
 import { t } from "../i18n/t";
@@ -170,7 +170,7 @@ export function ProposalCard(props: {
     const r = roleOf();
     if (!editing() || !r?.fields.includes("model")) return all;
     const now = pick();
-    const left = factsEdited(all, r.model, now, !changes());
+    const left = factsEdited(all, r.model, now, changes() && !status()?.features?.includes(ROLE_PICK_WHOLE_FEATURE) ? { had: facts().was.Effort ?? "" } : null);
     if (!now) return left;
     // The picker's chip says a harness by its mark alone, and a speed only as far as this device's catalogue offers it.
     const v = { ...pickValue(now), harness: now.harness ?? kept() };
@@ -221,9 +221,9 @@ export function ProposalCard(props: {
   /** What a role's model runs with, where a row says it: right under the model, its open field or its row. */
   const beside = createMemo(() => (says("model") && (editing() || changes()) ? shown().filter((f) => RUNS_ON.has(f.key)) : []));
 
-  /** A fact's value: a fallback as every model reads, from the command; anything else as the hub names it. */
+  /** A fact's value: a fallback as every model reads, from the command or, kept, the role; anything else as the hub names it. */
   const Value = (p: { fact: Fact }): JSX.Element => {
-    const models = () => (p.fact.key === "fallbacks" && Array.isArray(args().fallbacks) ? (args().fallbacks as Row[]).map(pickOf).filter((m) => m !== null) : []);
+    const models = () => (p.fact.key !== "fallbacks" ? [] : Array.isArray(args().fallbacks) ? (args().fallbacks as Row[]) : keptFallbacks(p.fact.value, target())).map(pickOf).filter((m) => m !== null);
     return (
       <Show when={models().length} fallback={<bdi>{factValue(valueWords(p.fact.key, p.fact.value))}</bdi>}>
         <For each={models()}>
@@ -376,7 +376,7 @@ export function ProposalCard(props: {
             <Blocks blocks={diff() ? [diff()!] : []} k="df" />
             <Show when={!editing() && !diff() && facts().was.Text}>
               <p class="aki-was">
-                {t("asks.prop.was")} <bdi>{facts().was.Text}</bdi>
+                {t("asks.prop.was")} <bdi>{wasWords(facts().was.Text ?? "", "text")}</bdi>
               </p>
             </Show>
             <List />

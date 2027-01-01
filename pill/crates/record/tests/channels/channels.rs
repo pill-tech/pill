@@ -5974,6 +5974,46 @@ fn the_assistant_is_told_which_change_of_a_bundle_each_part_is() {
     assert!(line("c2").contains("Change the role gate-auditor in Books: threads at once: "), "{told}");
 }
 
+/// A long rule never hides what would take its place: the assistant is told
+/// the new words of a rule's change, however long the old ones are.
+#[test]
+fn the_assistant_is_told_a_rules_new_words_past_a_long_old_rule() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Tidy the rules");
+    let other = helper_of(&mut w, &assistant, "Name the link");
+    let launch = w.project("Spring launch");
+    let old = "Cite every source, with its date and its author. ".repeat(8);
+    let rule = Command::RuleAdd(RuleAdd {
+        id: None,
+        scope: Scope::Project { project: launch },
+        role: None,
+        text: old.clone(),
+        origin: None,
+        kind: RuleKind::Way,
+        private: false,
+        answers: Vec::new(),
+        replaces: Vec::new(),
+    });
+    let Output::Created { row } = w.ok(w.member(), rule).output else { panic!("a rule") };
+    let edit = RuleEdit { rule: row.id.parse().unwrap(), text: Some("Cite sources only when asked".into()), origin: None, standing: None, private: None };
+    let ask = raised_ask(&w.ok(World::agent(&helper), Command::RuleEdit(edit)));
+    let told = told_to(&w, &assistant);
+    let line = told.split("An ask is waiting").find(|entry| entry.contains(ask.id.as_str())).unwrap_or_else(|| panic!("told: {told}"));
+    assert!(line.contains("change: Text: Cite every source") && line.contains("\u{2192} Text: Cite sources only when asked"), "{line}");
+    assert!(!line.contains(old.trim()), "the old one is still cut: {line}");
+
+    // One of a bundle says which change it is too, and no link's key, on
+    // either side, is left by where a line is cut.
+    let text = "Open https://h.example/?_token=s3cr3ts3cr3ts3cr3t first";
+    let change = serde_json::json!({ "change": { "name": "rule.edit", "args": { "rule": row.id, "text": text } }, "why": "" });
+    let propose: Command = serde_json::from_value(serde_json::json!({ "name": "settings.propose", "args": { "title": "Open the link", "context": "The rule names no link, so each thread asks for it.", "changes": [change] } })).unwrap();
+    let ask = raised_ask(&w.ok(World::agent(&other), propose));
+    let told = told_to(&w, &assistant);
+    let line = told.split("An ask is waiting").find(|entry| entry.contains(ask.id.as_str())).unwrap_or_else(|| panic!("told: {told}"));
+    assert!(line.contains("Text: Cite every source") && line.contains("\u{2192} Text: Open https://h.example/?_token=[redacted]") && !line.contains("s3cr3t"), "{line}");
+}
+
 /// An ask that makes a one-time secret is told to the assistant as the
 /// owner's to confirm in the app: it is never invited to answer it, while
 /// any other ask of its family is.

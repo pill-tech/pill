@@ -19,7 +19,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
-import { J, cmd, rows, seedAsks, seedRoleAsks, sleep } from "./asks-interactive-world.mjs";
+import { J, cmd, rows, seedAsks, seedRoleAsks, seedWasAsks, sleep } from "./asks-interactive-world.mjs";
 import { openScript, stage } from "./dictation-inputs-lib.mjs";
 
 const argv = process.argv.slice(2);
@@ -54,7 +54,8 @@ for (const finger of [false, true]) {
   await app.listen();
   const project = app.world.projects[0];
   const asks = seedAsks(app.hub, project);
-  Object.assign(asks, seedRoleAsks(app.hub, project, rows(app.hub, "ask").find((a) => a.id === asks.bundle.id)?.thread));
+  const lead = rows(app.hub, "ask").find((a) => a.id === asks.bundle.id)?.thread;
+  Object.assign(asks, seedRoleAsks(app.hub, project, lead), seedWasAsks(app.hub, project));
   // A script approval (its comment field and mic, no Attach), proposed once before any shot so every frame's Inbox
   // lists the same asks: from a thread outside any project (a workspace routine), else the project's own.
   const script = { project };
@@ -184,6 +185,11 @@ for (const finger of [false, true]) {
         await hold(`${cardOf(asks.elsewhere)}.querySelector('.pt')`, "start");
       },
     ],
+    // What a rule was, short and long; a long rule whose words stay; a long list of fallbacks that stays.
+    ...["ruleShort", "ruleLong", "rulePrivate", "fallbacks"].flatMap((k) => [
+      [`inbox-was-${k}`, () => openAsk(asks[k])],
+      [`card-was-${k}`, () => openCard(asks[k])],
+    ]),
     // Then each edited: an edit is held on every surface until the page is loaded again, so none is read after it.
     // The role's fields open where it was read, Edited and Reset on the question's line.
     [
@@ -452,7 +458,7 @@ for (const finger of [false, true]) {
             const r = c.getBoundingClientRect();
             if (r.width && (r.height < 44 || r.width < 44)) out.push("answer bar target under 44px: " + (c.getAttribute("aria-label") || c.textContent.trim() || c.tagName) + " " + Math.round(r.width) + "x" + Math.round(r.height));
           }
-          if (matchMedia("(pointer: coarse)").matches) for (const c of document.querySelectorAll(".aki-ps :is(button, input, textarea), .aki-ed-box :is(button, input, textarea), .aki-prop :is(button, input, textarea), .aki-model button, .aki-alt button, .aki-card button, .aki-act button")) {
+          if (matchMedia("(pointer: coarse)").matches) for (const c of document.querySelectorAll(".aki-ps :is(button, input, textarea), .aki-ed-box :is(button, input, textarea), .aki-prop :is(button, input, textarea), .aki-model button, .aki-alt button, .aki-card button, .aki-act button, .ak-raw > summary, .rbk-a button")) {
             const r = c.getBoundingClientRect();
             if (r.width && c.closest(".aki-act") && r.width < 44) out.push("target under 44px wide: " + (c.getAttribute("aria-label") || c.textContent.trim()) + " " + Math.round(r.width));
             if (r.width && r.height < 44 && !c.closest(".nst")) out.push("target under 44px: " + (c.getAttribute("aria-label") || c.textContent.trim() || c.tagName) + " " + Math.round(r.height));

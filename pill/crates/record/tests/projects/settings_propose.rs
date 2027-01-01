@@ -833,3 +833,106 @@ fn together_a_setting_refused_outright_is_named_by_its_part() {
     assert!(!cited(&w), "half a bundle made");
     assert_eq!(w.ask(&ask.id).state, AskState::Open);
 }
+
+/// A rule's change says what the rule was, asked alone or in a bundle: in the
+/// words, and in the row its new words are drawn in, long ones line by line.
+/// The member's edit keeps it.
+#[test]
+fn a_rules_change_says_what_the_rule_was() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    let member = w.member().member().cloned().unwrap();
+    let mut rule = |text: &str| -> RuleId {
+        let origin = json!({ "member": member, "words": text, "at": 1 });
+        let made = w.ok(w.member(), command("rule.add", json!({ "scope": { "kind": "project", "project": launch }, "text": text, "origin": origin })));
+        match made.output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("a rule: {other:?}"),
+        }
+    };
+    let long = "Cite every source, with its date and its author. ".repeat(8);
+    let (short_rule, long_rule) = (rule("Cite every\n  source"), rule(&long));
+    let edit = |rule: &RuleId, text: &str| json!({ "change": { "name": "rule.edit", "args": { "rule": rule, "text": text } }, "why": "Dates were missing" });
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![edit(&short_rule, "Cite every source and its date"), edit(&long_rule, "Cite sources")], true)));
+    let said = |part: &Part| match &part.spec {
+        PartSpec::Change { before, after, .. } => (before.clone(), after.clone()),
+        other => panic!("a change: {other:?}"),
+    };
+    let row = |part: &Part| {
+        let items = part.blocks.iter().filter_map(|b| if let ReviewBlock::Meta(m) = b { Some(m.items.clone()) } else { None }).flatten();
+        items.filter(|i| !["What", "Why"].contains(&i.label.as_str())).map(|i| (i.label, i.value, i.note)).collect::<Vec<_>>()
+    };
+    let was = |now: &str| vec![("Text".to_owned(), now.to_owned(), "Was: Cite every source".to_owned())];
+    assert_eq!(said(&ask.parts[0]), ("Text: Cite every source".into(), "Text: Cite every source and its date".into()));
+    assert_eq!(row(&ask.parts[0]), was("Cite every source and its date"));
+    assert_eq!(said(&ask.parts[1]).0, format!("Text: {}", long.trim()));
+    assert!(ask.parts[1].blocks.iter().any(|b| matches!(b, ReviewBlock::Diff(d) if d.title == "Text" && d.before == long.trim() && d.after == "Cite sources")), "{:?}", ask.parts[1].blocks);
+
+    let patch = json!({ "kind": "change", "proposal": { "kind": "rule", "text": "Cite every source, dated" } });
+    w.ok(w.member(), command("ask.edit", json!({ "ask": ask.id, "part": ask.parts[0].id, "patch": patch })));
+    let ask = w.ask(&ask.id);
+    assert_eq!(said(&ask.parts[0]), ("Text: Cite every source".into(), "Text: Cite every source, dated".into()));
+    assert_eq!(row(&ask.parts[0]), was("Cite every source, dated"));
+
+    // Asked alone; and one that leaves its words says which rule it is.
+    let elsewhere = w.project("The office move");
+    let other = w.thread(Some(&elsewhere), "Book the van");
+    let ask = raised(&w.ok(World::agent(&other), command("rule.edit", json!({ "rule": short_rule, "text": "Cite nothing" }))));
+    assert_eq!(said(&ask.parts[0]), ("Text: Cite every source".into(), "Text: Cite nothing".into()));
+    assert_eq!(row(&ask.parts[0]), was("Cite nothing"));
+    let ask = raised(&w.ok(World::agent(&other), command("rule.edit", json!({ "rule": short_rule, "private": true }))));
+    assert_eq!(said(&ask.parts[0]).0, "Cite every source");
+    assert_eq!(row(&ask.parts[0]), vec![("Private".into(), "on".into(), String::new()), ("Now".into(), "Cite every source".into(), String::new())]);
+}
+
+/// A change that leaves a long rule's words as they are (its privacy, a
+/// standing approval's limits) shows them as they are, whole, and never as a
+/// diff that takes every word away.
+#[test]
+fn a_long_rule_whose_words_stay_is_quoted_never_taken_away() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let elsewhere = w.project("The office move");
+    let other = w.thread(Some(&elsewhere), "Book the van");
+    let member = w.member().member().cloned().unwrap();
+    let long = "Cite every source, with its date and its author. ".repeat(8);
+    let long = long.trim();
+    let standing = |hours: i64| json!({ "gate": "deploys", "limits": { "min_gap": hours * 3_600_000 } });
+    let cases = [
+        (json!({ "kind": "way" }), json!({ "private": true })),
+        (json!({ "kind": "standing", "standing": standing(1) }), json!({ "standing": standing(2) })),
+    ];
+    for (kind, change) in cases {
+        let origin = json!({ "member": member, "words": long, "at": 1 });
+        let made = w.ok(w.member(), command("rule.add", json!({ "scope": { "kind": "project", "project": launch }, "text": long, "origin": origin, "kind": kind })));
+        let Output::Created { row } = made.output else { panic!("a rule: {:?}", made.output) };
+        let mut args = change.clone();
+        args["rule"] = json!(row.id);
+        let ask = raised(&w.ok(World::agent(&other), command("rule.edit", args)));
+        let blocks = &ask.parts[0].blocks;
+        let quotes: Vec<_> = blocks.iter().filter_map(|b| if let ReviewBlock::Quote(q) = b { Some((q.title.as_str(), q.text.as_str())) } else { None }).collect();
+        assert_eq!(quotes, [("Now", long)], "{change}: {blocks:?}");
+        assert!(!blocks.iter().any(|b| matches!(b, ReviewBlock::Diff(_))), "{change}: {blocks:?}");
+        assert!(blocks.iter().any(|b| matches!(b, ReviewBlock::Meta(_))), "{change}: what changes is said: {blocks:?}");
+    }
+}
+
+/// A long rule restated as it is, but for its white space, beside another
+/// change: its words once, and no change of them drawn.
+#[test]
+fn a_long_rule_restated_beside_another_change_is_said_once() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let elsewhere = w.project("The office move");
+    let other = w.thread(Some(&elsewhere), "Book the van");
+    let member = w.member().member().cloned().unwrap();
+    let long = "Cite every source, with its date and its author. ".repeat(8);
+    let long = long.trim();
+    let origin = json!({ "member": member, "words": long, "at": 1 });
+    let made = w.ok(w.member(), command("rule.add", json!({ "scope": { "kind": "project", "project": launch }, "text": long, "origin": origin })));
+    let Output::Created { row } = made.output else { panic!("a rule: {:?}", made.output) };
+    let ask = raised(&w.ok(World::agent(&other), command("rule.edit", json!({ "rule": row.id, "text": long.replace(". ", ".\n"), "private": true }))));
+    let blocks = &ask.parts[0].blocks;
+    assert!(matches!(blocks.as_slice(), [ReviewBlock::Meta(m), ReviewBlock::Quote(q)] if m.items.len() == 1 && m.items[0].label == "Private" && q.title == "Text" && q.text == long), "{blocks:?}");
+}

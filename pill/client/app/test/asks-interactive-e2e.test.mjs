@@ -16,11 +16,13 @@
 //      by what the member picks (its model, not that model's harness and effort too), each value beside what it was. The
 //      harness and the effort it keeps are said, by the harness it is in and never the catalogue's first; and a bundle
 //      about another project's role and rule says whose they are.
+//   h) What a rule was, beside its new words; a long rule whose words stay, and a long list that stays, read whole and
+//      never as taken away.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { J, askOf, cmd, madeId, rows, seedAsks, seedRoleAsks, sleep, waitFor } from "./asks-interactive-world.mjs";
+import { J, askOf, cmd, madeId, rows, seedAsks, seedRoleAsks, seedWasAsks, sleep, waitFor } from "./asks-interactive-world.mjs";
 
 const step = (what) => console.log(`step: ${what}`);
 const page = (ask) => `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})`;
@@ -36,6 +38,7 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
     const asks = seedAsks(app.hub, project);
     // Step g's, raised before any ask here is answered: a thread the member has just answered acts on their word, and
     // the hub makes its role's change at once, with nothing asked.
+    const was = seedWasAsks(app.hub, project);
     const roles = seedRoleAsks(app.hub, project, askRow(app.hub, asks.bundle.id).thread);
     const open = async (ask) => {
       const where = askRow(app.hub, ask.id)?.project ?? null;
@@ -233,12 +236,12 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
 
     step("g) one role alone: every grant said, and why once; a role changed: titled by its picks, new beside old");
     await open(roles.grants);
-    const gp = page(roles.grants.id);
-    await app.until(`!!${gp}.querySelector('.aki-card .aki-facts')`, 15_000);
-    assert.deepEqual(await app.run(`[...${gp}.querySelectorAll('.aki-card .aki-facts dt')].map((d) => d.textContent.trim())`), ["Fallbacks", "Where it runs", "Read only", "Approval level", "Can approve", "Integrations", "Places", "Why"]);
-    assert.equal(await app.run(`${gp}.querySelector('.aki-card [data-fact="why"] dd').textContent.trim()`), "It holds a release itself, so it needs to approve deploys", "a reason the ask does not give");
+    const grantsPage = page(roles.grants.id);
+    await app.until(`!!${grantsPage}.querySelector('.aki-card .aki-facts')`, 15_000);
+    assert.deepEqual(await app.run(`[...${grantsPage}.querySelectorAll('.aki-card .aki-facts dt')].map((d) => d.textContent.trim())`), ["Fallbacks", "Where it runs", "Read only", "Approval level", "Can approve", "Integrations", "Places", "Why"]);
+    assert.equal(await app.run(`${grantsPage}.querySelector('.aki-card [data-fact="why"] dd').textContent.trim()`), "It holds a release itself, so it needs to approve deploys", "a reason the ask does not give");
     // A fallback names its harness to a screen reader, beside the mark that says it to everyone else.
-    assert.deepEqual(await app.run(`[...${gp}.querySelectorAll('.aki-card [data-fact="fallbacks"] .aki-m')].map((m) => [!!m.querySelector('.u-mp-mk'), m.querySelector('.sr')?.textContent])`), [[true, "Claude"], [true, "Claude"]]);
+    assert.deepEqual(await app.run(`[...${grantsPage}.querySelectorAll('.aki-card [data-fact="fallbacks"] .aki-m')].map((m) => [!!m.querySelector('.u-mp-mk'), m.querySelector('.sr')?.textContent])`), [[true, "Claude"], [true, "Claude"]]);
     await open(roles.update);
     const up = page(roles.update.id);
     await app.until(`!!${up}.querySelector('.aki-card .aki-facts')`, 15_000);
@@ -272,7 +275,31 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
     await app.until(`${xp}.querySelectorAll('.aki-card [data-fact="scope"]').length === 2`, 15_000);
     assert.deepEqual(await app.run(`[...${xp}.querySelectorAll('.aki-card')].map((c) => [c.dataset.kind, c.querySelector('.aki-facts > div dt').textContent.trim(), c.querySelector('.aki-facts > div dd').textContent.trim()])`), [["role", "Scope", "Harbor launch"], ["rule", "Scope", "Harbor launch"]]);
     assert.equal(await app.run(`${xp}.querySelector('.aki-card[data-kind="role"] .aki-role-n').textContent.trim()`), "Press");
+    // The hub says what the rule was, and the card shows it under the new words.
+    assert.deepEqual(await app.run(`[...${xp}.querySelectorAll('.aki-card[data-kind="rule"] p.aki-words, .aki-card[data-kind="rule"] p.aki-was')].map((e) => e.textContent.trim())`), ["Every invitation names the harbor hall.", "was “Every invitation names the old pier.”"]);
     assert.equal(await app.run(`!!${up}?.querySelector('[data-fact="scope"]')`), false, "a role of the ask's own project does not");
+
+    step("h) what a rule was; a long one whose words stay, and a long list that stays, are read whole and never as taken away");
+    const drawn = async (ask) => {
+      await open(ask);
+      const p = page(ask.id);
+      await app.until(`!!${p}.querySelector('.aki-card, .rbk')`, 15_000);
+      await sleep(300);
+      return app.run(`(() => { const p = ${p}; return { was: p.querySelector('.aki-card p.aki-was')?.textContent.trim() ?? null, diffs: p.querySelectorAll('.rbk-diff').length, quotes: [...p.querySelectorAll('.rbk-quote')].map((q) => q.querySelector('.qt').textContent.trim()) }; })()`);
+    };
+    assert.deepEqual(await drawn(was.ruleShort), { was: "was “Ads run in the morning paper.”", diffs: 0, quotes: [] });
+    const longRule = await drawn(was.ruleLong);
+    assert.deepEqual([longRule.was, longRule.diffs, longRule.quotes], [null, 1, []]);
+    const secret = await drawn(was.rulePrivate);
+    assert.deepEqual([secret.diffs, secret.quotes.length], [0, 1], "nothing of the rule goes");
+    assert.match(secret.quotes[0], /^Every press note names the old pier.*until the week itself\.$/s);
+    const list = await drawn(was.fallbacks);
+    assert.deepEqual([list.diffs, list.quotes], [0, []]);
+    const kept8 = `[...${page(was.fallbacks.id)}.querySelectorAll('.aki-card [data-fact="fallbacks"] .aki-m')].map((m) => m.textContent.replace(/\\s+/g, ' ').trim())`;
+    await app.until(`${kept8}.length === 8`, 10_000);
+    const lines = await app.run(kept8);
+    assert.match(lines[0], /Opus 5\.5.*High/, "a line each, as every model reads");
+    assert.match(lines[7], /Haiku 5\.5.*Low/);
   } finally {
     await app.close();
   }

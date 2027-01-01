@@ -111,6 +111,12 @@ pub(crate) fn change_rows(before: &[(String, String)], after: &[(String, String)
         paired.push((label.clone(), n));
         let then = nth(before, label, n);
         let shown = if label.is_empty() { "Change".to_owned() } else { label.clone() };
+        // Long and said though it stays as it is: its text, as two that are
+        // the same make no diff.
+        if long(now) && then.as_ref() == Some(now) {
+            texts.extend(quote(&shown, now, ""));
+            continue;
+        }
         if long(now) || then.as_deref().is_some_and(long) {
             texts.extend(diff(&shown, "", then.as_deref().unwrap_or(""), now));
             continue;
@@ -130,7 +136,11 @@ pub(crate) fn change_rows(before: &[(String, String)], after: &[(String, String)
             continue;
         }
         let shown = if label.is_empty() { "Now".to_owned() } else { label.clone() };
-        if long(then) {
+        if long(then) && label.is_empty() {
+            // What it is now, not a field that goes: its text, never a diff
+            // that takes every word away.
+            texts.extend(quote(&shown, then, ""));
+        } else if long(then) {
             texts.extend(diff(&shown, "", then, ""));
         } else {
             items.push((shown, if label.is_empty() { then.clone() } else { "Removed".to_owned() }, if label.is_empty() { String::new() } else { format!("Was: {then}") }));
@@ -499,6 +509,16 @@ mod tests {
         let both = change_rows(&[], &[row("When", "once, tomorrow at 9"), row("When", "every 5 minutes")]);
         let ReviewBlock::Meta(m) = &both[0] else { panic!() };
         assert_eq!(m.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), vec!["once, tomorrow at 9", "every 5 minutes"]);
+        // Long and the same on both sides: said as its text, never dropped.
+        let long = "quick in codex, ".repeat(20);
+        let kept = change_rows(&[row("Fallbacks", &long)], &[row("Fallbacks", &long)]);
+        assert!(matches!(kept.as_slice(), [ReviewBlock::Quote(q)] if q.title == "Fallbacks" && q.text == long), "{kept:?}");
+        // What it is now, with no field of its own, the same; a field that
+        // goes is still a diff that takes it away.
+        let now = change_rows(&[row("", &long)], &[row("Private", "on")]);
+        assert!(matches!(now.as_slice(), [ReviewBlock::Meta(_), ReviewBlock::Quote(q)] if q.title == "Now" && q.text == long), "{now:?}");
+        let taken = change_rows(&[row("Text", &long)], &[row("Private", "on")]);
+        assert!(matches!(taken.as_slice(), [ReviewBlock::Meta(_), ReviewBlock::Diff(d)] if d.title == "Text" && d.after.is_empty()), "{taken:?}");
         let gone = change_rows(&[row("Name", "A"), row("Kind", "mail")], &[row("Name", "A")]);
         let ReviewBlock::Meta(m) = &gone[0] else { panic!() };
         assert_eq!((m.items[1].label.as_str(), m.items[1].value.as_str()), ("Kind", "Removed"));

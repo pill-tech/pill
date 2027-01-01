@@ -203,7 +203,18 @@ export function cardFacts(part: Row, project: string | null | undefined, placing
       continue;
     }
     // A field too long for a line (a list of grants) is a block of its own: said there, never "Set" beside it.
-    if (str(block.kind) === "diff") say(str(block.title));
+    const long = str(block.kind) === "quote" || str(block.kind) === "diff";
+    if (long) say(str(block.title));
+    // Long words left as they are: the card draws them itself, once.
+    if (str(block.kind) === "quote" && drawn(KEY_OF[str(block.title)] ?? "")) {
+      out.now[str(block.title)] = str(block.text);
+      continue;
+    }
+    // A long list of fallbacks that stays: a row among what the role runs on, never a quote louder than what changes.
+    if (str(block.kind) === "quote" && KEY_OF[str(block.title)] === "fallbacks") {
+      out.facts.push({ key: "fallbacks", label: str(block.title), value: str(block.text), was: "" });
+      continue;
+    }
     if (str(block.kind) === "diff" && drawn(KEY_OF[str(block.title)] ?? "")) {
       out.diff = block;
       out.now[str(block.title)] = str(block.after);
@@ -293,8 +304,28 @@ const SETTINGS = new Set(["at_once", "effort", "speed", "reads_only", "auto_disp
 /** Words for nothing chosen, in any field. */
 const UNSET = /^(none|no model|default( model)?|(workspace|project) default|any task|nothing said)$/i;
 
-/** What a field was, as it reads on after "was": a setting's own words in lower case, a name as it is written. */
-export const wasWords = (was: string, key: string): string => (SETTINGS.has(key) || UNSET.test(was) ? was.charAt(0).toLowerCase() + was.slice(1) : was);
+/**
+ * What a field was, as it reads on after "was": a setting's own words in lower case, a name as it is written, and a
+ * rule's or a role's words quoted, so they never run on into the line.
+ */
+export const wasWords = (was: string, key: string): string => (SETTINGS.has(key) || UNSET.test(was) ? was.charAt(0).toLowerCase() + was.slice(1) : key === "text" ? `\u201c${was}\u201d` : was);
+
+/** A fallback as the hub words it (`plain.rs` `fallback_words`): "Haiku 5.5 in opencode, Low effort, fast speed". */
+function fallbackWords(f: Row): string {
+  const effort = str(f.effort).trim();
+  const speed = str(f.speed).trim();
+  const at = f.harness === null || f.harness === undefined ? str(f.model) : `${str(f.model)} in ${str(f.harness)}`;
+  return [at, effort && `${effort} effort`, /^(standard|default)?$/i.test(speed) ? "" : `${speed} speed`].filter(Boolean).join(", ");
+}
+
+/**
+ * The fallbacks a change leaves as they are, off the role's own row: only where they are, word for word, what the hub
+ * said (`said`). A role changed since the ask was raised gives none, and the hub's words are drawn instead.
+ */
+export function keptFallbacks(said: string, role: Row | null | undefined): Row[] {
+  const list = rowsOf(role?.fallbacks);
+  return list.length && list.map(fallbackWords).join(", ").trim() === said.trim() ? list : [];
+}
 
 export type CardKind = "rule" | "role";
 
@@ -334,18 +365,24 @@ export function modelWas(f: CardFacts, nameOf: (model: string) => string, harnes
 
 /**
  * The rows a role's open model field leaves standing, as `ask.edit` would leave the command: untouched, each of them.
- * Another pick says the harness and the speed itself; none picked empties all three. An effort the role has stays until
- * another is picked, the change's own going with the model it came with.
+ * Another pick, or none, says the harness, the effort and the speed itself: one picked without an effort or a speed
+ * leaves none of the role's own (`ask.rs` `setting_edited`).
+ *
+ * `keeps`: a hub from before that (`ROLE_PICK_WHOLE_FEATURE`) keeps a changed role's effort until another is picked. Confirming
+ * sends the edit and the yes at once, so what it keeps is said while its fields are open: its row's, or `had`, what the
+ * proposal's own effort, said by the chip, would have taken the place of.
  */
-export function factsEdited(facts: readonly Fact[], proposed: ModelPick | null, picked: ModelPick | null, making: boolean): readonly Fact[] {
+export function factsEdited(facts: readonly Fact[], proposed: ModelPick | null, picked: ModelPick | null, keeps: { had: string } | null = null): readonly Fact[] {
   if (JSON.stringify(roleModelOf(proposed)) === JSON.stringify(roleModelOf(picked))) return facts;
-  return facts.flatMap((f) => {
-    if (!RUNS_ON.has(f.key)) return [f];
-    if (f.key !== "effort" || making || !picked || picked.effort) return [];
-    const stays = f.was || f.value;
-    return BY_ITSELF.test(stays) ? [] : [{ ...f, value: stays, was: "" }];
-  });
+  const rest = facts.filter((f) => !RUNS_ON.has(f.key));
+  if (!keeps || !picked || picked.effort) return rest;
+  const row = facts.find((f) => f.key === "effort");
+  const effort = row ? row.was || row.value : keeps.had;
+  return !effort || BY_ITSELF.test(effort) ? rest : [{ key: "effort", label: "Effort", value: effort, was: "" }, ...rest];
 }
+
+/** The welcome's word for a hub whose role edit takes a pick whole (`@pill/sync` `ROLE_PICK_WHOLE`). */
+export const ROLE_PICK_WHOLE_FEATURE = "role_pick_whole";
 
 /**
  * Whose rule or role a change is about, where it is not the ask's own project's: `rule.edit` and `role.update` name no

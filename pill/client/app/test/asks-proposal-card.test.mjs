@@ -162,8 +162,8 @@ test("why it was proposed is said once: by the ask where it does, else by the ch
   for (const file of ["asks/AskCard.tsx", "asks/Questions.tsx"]) assert.match(source(file), /<ProposalCard [^>]*\brow=\{/, file);
 });
 
-test("what a field was reads on after it: a setting's own words in lower case, a name as it is written", () => {
-  const cases = [["No limit", "at_once", "no limit"], ["Off", "reads_only", "off"], ["Ask before commands", "asks_first", "ask before commands"], ["Workspace default", "target", "workspace default"], ["None", "may_use", "none"], ["Default model", "model", "default model"], ["GPT-6 Sol, Medium", "model", "GPT-6 Sol, Medium"], ["Studio server", "target", "Studio server"], ["Better Stack", "may_use", "Better Stack"], ["Tester", "name", "Tester"]];
+test("what a field was reads on after it: a setting's own words in lower case, a name as it is written, a rule's words quoted", () => {
+  const cases = [["No limit", "at_once", "no limit"], ["Off", "reads_only", "off"], ["Ask before commands", "asks_first", "ask before commands"], ["Workspace default", "target", "workspace default"], ["None", "may_use", "none"], ["Default model", "model", "default model"], ["GPT-6 Sol, Medium", "model", "GPT-6 Sol, Medium"], ["Studio server", "target", "Studio server"], ["Better Stack", "may_use", "Better Stack"], ["Tester", "name", "Tester"], ["Ads run in the morning paper.", "text", "“Ads run in the morning paper.”"], ["Nothing said", "text", "nothing said"]];
   for (const [was, key, says] of cases) assert.equal(P.wasWords(was, key), says, `${key}: ${was}`);
 });
 
@@ -277,17 +277,62 @@ test("edited, a role's rows are the hub's own again; while it is edited, what it
 
   const pick = (model, more = {}) => ({ model, harness: null, effort: null, ...more });
   const kept = P.cardFacts(update({ model: "b" }, ["Model", "b", "Was: a"], ["Harness", "opencode"], ["Effort", "high"], ["Fallbacks", "c"]), PRJ).facts;
-  const left = (to, from = pick("b"), all = kept, making = false) => P.factsEdited(all, from, to, making).map((f) => [f.label, f.value, f.was]);
+  const left = (to, from = pick("b"), all = kept) => P.factsEdited(all, from, to).map((f) => [f.label, f.value, f.was]);
   assert.deepEqual(left(pick("b")).map(([l]) => l), ["Harness", "Effort", "Fallbacks"], "untouched");
   assert.deepEqual(left(pick("b", { harness: "codex", effort: "low" })), [["Fallbacks", "c", ""]], "the chip says both");
-  assert.deepEqual(left(pick("b", { harness: "codex" })), [["Effort", "high", ""], ["Fallbacks", "c", ""]], "no effort picked: the role's stays");
+  assert.deepEqual(left(pick("b", { harness: "codex" })), [["Fallbacks", "c", ""]], "no effort picked: the role's goes too");
   assert.deepEqual(left(null), [["Fallbacks", "c", ""]], "none picked empties all three");
-  // An effort the change itself set goes with the model it came with; the role's own is back.
+  // An effort the change itself set goes with the model it came with, and the role's own is not back.
   const set = [{ key: "effort", label: "Effort", value: "xhigh", was: "high" }];
-  assert.deepEqual(left(pick("c", { harness: "codex" }), null, set), [["Effort", "high", ""]]);
-  assert.deepEqual(left(pick("c", { harness: "codex" }), null, [{ ...set[0], was: "Default" }]), []);
-  // A new role has none of its own to go back to.
-  assert.deepEqual(left(pick("c", { harness: "codex" }), null, [{ ...set[0], was: "" }], true), []);
+  assert.deepEqual(left(pick("c", { harness: "codex" }), null, set), []);
+  // A hub from before a pick was taken whole keeps the role's effort: said until another is picked, never confirmed unseen.
+  const older = (to, all = kept, had = "", from = pick("b")) => P.factsEdited(all, from, to, { had }).map((f) => [f.label, f.value, f.was]);
+  assert.deepEqual(older(pick("b", { harness: "codex" })), [["Effort", "high", ""], ["Fallbacks", "c", ""]], "the role's stays");
+  assert.deepEqual(older(pick("b", { harness: "codex", effort: "low" })), [["Fallbacks", "c", ""]], "another picked: the chip says it");
+  assert.deepEqual(older(null), [["Fallbacks", "c", ""]], "none picked empties it there too");
+  assert.deepEqual(older(pick("c"), set), [["Effort", "high", ""]], "the change's own goes, the role's is back");
+  assert.deepEqual(older(pick("c"), [{ ...set[0], was: "Default" }]), [], "the role had none");
+  // The proposal's effort was the chip's to say, so it had no row: what the role had is read from what it was.
+  assert.deepEqual(older(pick("c"), [], "high", pick("b", { effort: "low" })), [["Effort", "high", ""]]);
+  assert.deepEqual(older(pick("c"), [], "Default", pick("b", { effort: "low" })), []);
+  // Which of the two is the welcome's to say, by the name both sides say.
+  assert.match(source("asks/ProposalCard.tsx"), /changes\(\) && !status\(\)\?\.features\?\.includes\(ROLE_PICK_WHOLE_FEATURE\) \? \{ had: facts\(\)\.was\.Effort \?\? "" \} : null/);
+  assert.equal(P.ROLE_PICK_WHOLE_FEATURE, "role_pick_whole");
+  assert.match(source("../../sync/src/frames.ts"), /ROLE_PICK_WHOLE = "role_pick_whole"/);
+});
+
+test("a rule's long words left as they are, beside another change, are drawn once: by the card", () => {
+  const words = "Cite every source, with its date and its author. ".repeat(8).trim();
+  const quote = { kind: "quote", title: "Text", text: words };
+  const p = part("rule.edit", { rule: "rul_1", text: words, private: true }, [meta(["Private", "on"]), quote]);
+  const f = P.cardFacts(p, PRJ);
+  assert.equal(P.cardKind(native, p), "rule");
+  assert.deepEqual([f.rest, f.diff, f.was.Text ?? ""], [[], null, ""], "no second copy, no change drawn, nothing it was");
+  assert.deepEqual(f.facts.map((x) => [x.label, x.value]), [["Private", "on"]], "what does change is said");
+  // A long list of fallbacks is a row beside the model; any other quote keeps its block. Neither is said again as Set.
+  const grants = { kind: "quote", title: "Can approve", text: words };
+  const other = P.cardFacts(part("role.update", { role: "rol_1", may_decide: ["deploy"] }, [grants]), PRJ);
+  assert.deepEqual([other.rest, other.facts], [[grants], []]);
+  const list = { kind: "quote", title: "Fallbacks", text: words };
+  const kept = P.cardFacts(part("role.update", { role: "rol_1", model: "b", fallbacks: [{ model: "c" }] }, [meta(["Model", "b", "Was: a"]), list]), PRJ);
+  assert.deepEqual([kept.rest, kept.facts], [[], [{ key: "fallbacks", label: "Fallbacks", value: words, was: "" }]]);
+});
+
+test("fallbacks that stay are the role's own rows only while they are what the hub said", () => {
+  const list = [
+    { model: "Opus 5.5", harness: "claude-code", effort: "High", speed: null },
+    { model: "Haiku 5.5", harness: null, effort: null, speed: "fast" },
+    { model: "Sonnet 5.5", harness: "opencode", effort: " Low ", speed: "standard" },
+    { model: "GPT-6 Sol" },
+  ];
+  // Word for word as `plain.rs` `fallback_words` puts them.
+  const said = "Opus 5.5 in claude-code, High effort, Haiku 5.5, fast speed, Sonnet 5.5 in opencode, Low effort, GPT-6 Sol";
+  assert.deepEqual(P.keptFallbacks(said, { fallbacks: list }), list);
+  // The role changed since, in what it holds or in its order; not read yet; or with none.
+  for (const now of [list.slice(1), [...list].reverse(), [{ ...list[0], effort: "Low" }, ...list.slice(1)], []]) assert.deepEqual(P.keptFallbacks(said, { fallbacks: now }), []);
+  for (const none of [null, undefined, {}]) assert.deepEqual(P.keptFallbacks(said, none), []);
+  assert.deepEqual(P.keptFallbacks("None", { fallbacks: [] }), []);
+  assert.match(source("asks/ProposalCard.tsx"), /Array\.isArray\(args\(\)\.fallbacks\) \? \(args\(\)\.fallbacks as Row\[\]\) : keptFallbacks\(p\.fact\.value, target\(\)\)/, "the change's own where it sets them");
 });
 
 test("a harness is named, never told by a picture alone", () => {
@@ -396,7 +441,7 @@ test("Edit puts the keyboard in the first field, a model's chip too; what each f
 
 test("a name and what a field was keep their own direction beside the page's", () => {
   const s = source("asks/ProposalCard.tsx");
-  for (const kept of ["<bdi>{name()}</bdi>", "<bdi>{factValue(theirs().scope)}</bdi>", "<bdi>{theirs().what}</bdi>", "<bdi>{factValue(w.was)}</bdi>", "was <bdi>{factValue(wasWords(", "was <bdi>{facts().was.Text}</bdi>", '<bdi class="aki-m-n">{face().name}</bdi>']) assert.ok(s.includes(kept), kept);
+  for (const kept of ["<bdi>{name()}</bdi>", "<bdi>{factValue(theirs().scope)}</bdi>", "<bdi>{theirs().what}</bdi>", "<bdi>{factValue(w.was)}</bdi>", "was <bdi>{factValue(wasWords(", 'was <bdi>{wasWords(facts().was.Text ?? "", "text")}</bdi>', '<bdi class="aki-m-n">{face().name}</bdi>']) assert.ok(s.includes(kept), kept);
 });
 
 test("every surface draws the card once, in place of the blocks, the words and Edit under them", () => {

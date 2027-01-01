@@ -6664,6 +6664,8 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             rows.extend(super::plain::fields(ctx, &without_probe(command))?.unwrap_or_default());
             Shown::Rows { before: Vec::new(), after: rows }
         }
+        // A rule's words beside what they were, as one field.
+        (None, Command::RuleEdit(a)) => Shown::Rows { before: super::plain::rule_before(ctx, a)?, after: super::plain::fields(ctx, command)?.unwrap_or_default() },
         (
             None,
             Command::PluginInstall(_)

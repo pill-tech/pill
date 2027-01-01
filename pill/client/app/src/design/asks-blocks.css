@@ -258,4 +258,5 @@
   .rbk-tabs [data-slot=tabs-tab],.rbk-h .aseg>[data-slot=segmented-control-item]{min-height:44px}
   .ask-att-pic{width:96px;height:72px}
   .rbk-w .lk{min-height:44px;padding:0 8px}
+  .rbk-a .lk,.rbk-sum,.rbk-line input,.aupd>summary,.ak-raw>summary{min-height:44px}
 }
