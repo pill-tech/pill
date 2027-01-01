@@ -126,7 +126,9 @@ pub struct StoreSize {
 pub struct RetentionSummary {
     /// When it ended, by the node's clock.
     pub at: Millis,
-    /// What it took off the disk.
+    /// What it took: its files, folders, sessions and worktrees, and the
+    /// engine's docs, as [`crate::storage::LastSweepSummary::bytes_freed`]
+    /// counts them.
     pub bytes_taken: u64,
     /// How far harnesses' stores stay past their caps with everything
     /// they could lose taken.
@@ -147,7 +149,7 @@ pub struct RetentionSummary {
 /// sweep may not take.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverCapStore {
-    /// The harness (`claude`, `codex`).
+    /// The harness (`claude-code`, `codex`).
     pub harness: String,
     /// What the store holds.
     pub total_bytes: u64,

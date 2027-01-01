@@ -316,8 +316,9 @@ pub enum NodeFrame {
     /// [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
     Spotlight(crate::spotlight::NodeSpotlightReport),
     /// The node's own look at its disk, logs and stores: sizes and counts
-    /// alone ([`crate::node_diag`]), after every welcome and every few
-    /// minutes while connected. Sent only to a hub that says
+    /// alone ([`crate::node_diag`]), after every welcome, every few
+    /// minutes while connected, and as a retention sweep ends or its
+    /// settings change. Sent only to a hub that says
     /// [`NODE_DIAGNOSTICS_FEATURE`], never from a sandbox.
     Diagnostics(crate::node_diag::NodeDiagnostics),
     /// A frame from a newer node.

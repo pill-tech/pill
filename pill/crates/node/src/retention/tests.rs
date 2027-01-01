@@ -4451,11 +4451,13 @@ fn a_store_past_its_cap_is_said_again_only_when_that_changes_by_much() {
 }
 
 /// DUR-3d N1: how a sweep ended goes to the node's next look at itself
-/// with each store left past its cap and what holds it there.
+/// with each store left past its cap and what holds it there, and counts
+/// what it took, the engine's docs included, as the storage report does.
 #[test]
 fn a_sweeps_summary_carries_each_store_past_its_cap() {
     let swept = Swept {
         bytes: 10,
+        docs_bytes: 5,
         over_cap_bytes: 1500,
         pages_reclaimed: 4,
         errors: 2,
@@ -4463,7 +4465,8 @@ fn a_sweeps_summary_carries_each_store_past_its_cap() {
         ..Swept::default()
     };
     let summary = swept.summary(99);
-    assert_eq!((summary.at, summary.bytes_taken, summary.over_cap_bytes, summary.pages_reclaimed, summary.errors), (99, 10, 1500, 4, 2));
+    assert_eq!((summary.at, summary.bytes_taken, summary.over_cap_bytes, summary.pages_reclaimed, summary.errors), (99, 15, 1500, 4, 2));
+    assert_eq!(summary.bytes_taken, summary_of(&swept, false).bytes_freed, "one count for both");
     assert_eq!(
         summary.over_cap,
         [pill_proto::node_diag::OverCapStore { harness: "claude-code".into(), total_bytes: 3000, over_bytes: 1500, resumable_bytes: 2000, resumable_sessions: 2, placed_bytes: 600, recent_bytes: 393, left_bytes: 7 }]

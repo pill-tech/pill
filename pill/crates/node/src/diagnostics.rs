@@ -384,10 +384,15 @@ mod tests {
 
         sweeps(false);
         assert_eq!(look_now(&node).retention, None, "turned off");
+        // Past the cap again, and by another size: this sweep is told from
+        // the two before it.
+        std::fs::write(&session, vec![b'x'; 4 * MIB as usize]).unwrap();
         run_gc(&node, false).await.unwrap();
         assert_eq!(look_now(&node).retention, None, "nor one that ends while it is off");
         sweeps(true);
-        assert!(look_now(&node).retention.is_some_and(|last| last.at >= by_socket.at), "turned on again: the last one");
+        let last = look_now(&node).retention.expect("turned on again: the last one is said");
+        assert_eq!(last.over_cap_bytes, 3 * MIB, "the one that ended while it was off: {last:?}");
+        assert!(last.at >= by_socket.at);
         serving.abort();
         let _ = std::fs::remove_file(&socket);
     }

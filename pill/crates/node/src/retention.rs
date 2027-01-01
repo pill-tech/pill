@@ -746,7 +746,7 @@ impl Swept {
     pub fn summary(&self, at: pill_proto::Millis) -> pill_proto::node_diag::RetentionSummary {
         pill_proto::node_diag::RetentionSummary {
             at,
-            bytes_taken: self.bytes,
+            bytes_taken: self.bytes.saturating_add(self.docs_bytes),
             over_cap_bytes: self.over_cap_bytes,
             pages_reclaimed: self.pages_reclaimed,
             errors: self.errors as u64,
