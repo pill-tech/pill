@@ -1973,6 +1973,188 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     assert_eq!(kept["console"][1], "KeyError: 'repo'");
 }
 
+const ALL_WELL: &str = "nothing went wrong lately";
+const PAUSED: &str = "actions are paused waiting for their machine owner's approval in the View: open the View to approve them";
+const BROKEN: &str = "fix it with `sidebar_page_read` (`html: true`) and `sidebar_page_upsert`, or bring back the last good version with `sidebar_page_revert`";
+
+fn diagnosed(w: &World, id: &SidebarPageId) -> serde_json::Value {
+    w.store.sidebar_page_diagnostics(&w.member(), id, w.now).unwrap()
+}
+
+/// Every action waiting for a yes, as `sidebar_page_read` and
+/// `sidebar_page_diagnostics` both tell it: the same list.
+fn waiting_for_a_yes(w: &World, id: &SidebarPageId) -> serde_json::Value {
+    let read = read_of(w, &w.member(), id).unwrap()["unapproved_actions"].clone();
+    assert!(read.is_array(), "always said: {read}");
+    assert_eq!(diagnosed(w, id)["unapproved_actions"], read);
+    read
+}
+
+/// A dataset as `sidebar_page_read` lists it.
+fn dataset_read(w: &World, id: &SidebarPageId, name: &str) -> serde_json::Value {
+    let read = read_of(w, &w.member(), id).unwrap();
+    read["datasets"].as_array().unwrap().iter().find(|d| d["name"] == name).unwrap_or_else(|| panic!("no dataset {name}: {read}")).clone()
+}
+
+/// The hub's answer to a run that filled `name`, or failed to.
+fn filled(w: &mut World, id: &SidebarPageId, name: &str, error: Option<&str>) {
+    let (data_sha256, data_bytes) = if error.is_some() { (String::new(), 0) } else { (blob(7), 2) };
+    w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: id.clone(), name: name.into(), data: None, path: None, attachment: None, data_sha256, data_bytes, error: error.map(String::from), stale_after_ms: Some(60_000) })).unwrap();
+}
+
+/// Rewrites a page's approvals as a build from before their rules were kept
+/// wrote them: neither `policy_version` nor `approved_schedule_ms`.
+fn approvals_from_before(path: &std::path::Path, id: &SidebarPageId) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let body: String = conn.query_row("SELECT body FROM r_sidebar_page WHERE id = ?1", [id.as_str()], |row| row.get(0)).unwrap();
+    let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for approval in body["approved"].as_array_mut().unwrap() {
+        let approval = approval.as_object_mut().unwrap();
+        approval.remove("policy_version");
+        approval.remove("approved_schedule_ms");
+    }
+    conn.execute("UPDATE r_sidebar_page SET body = ?1 WHERE id = ?2", rusqlite::params![body.to_string(), id.as_str()]).unwrap();
+}
+
+/// A View whose approvals lapsed under newer rules stops refreshing. Its
+/// dataset only goes stale, so the read and the diagnostics say what holds
+/// it, until its owner approves again.
+#[test]
+fn a_view_paused_by_newer_approval_rules_says_so_until_it_is_approved_again() {
+    let (mut w, path) = on_disk("lapsed");
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    let launch = w.project("Spring launch");
+    let hourly = SidebarPageAction { schedule_ms: Some(3_600_000), ..action("prs", &node, 1) };
+    let (id, ..) = page_of(&w.ok(owner.clone(), with_actions(&launch, 1, vec![hourly.clone()])));
+    if !page(&w, &id).approves(&hourly) {
+        let yes = yes_to(&w, &id, "prs");
+        w.ok(owner.clone(), yes);
+    }
+    filled(&mut w, &id, "prs", None);
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([]), "the premise: approved");
+    assert_eq!(diagnosed(&w, &id)["next"], ALL_WELL);
+    assert!(dataset_read(&w, &id, "prs").get("approval_needed").is_none());
+
+    approvals_from_before(&path, &id);
+    w.now += 120_000;
+    assert_eq!(page(&w, &id).approved[0].policy_version, 0, "the premise: from before the rules");
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([{ "name": "prs", "target_node": node, "dataset": "prs", "schedule_ms": 3_600_000, "reason": "policy_outdated" }]));
+    let held = dataset_read(&w, &id, "prs");
+    assert_eq!((held["state"].as_str(), held["waiting"].is_null()), (Some("stale"), true), "{held}");
+    assert_eq!(held["approval_needed"], json!({ "action": "prs", "reason": "policy_outdated" }));
+    let told = diagnosed(&w, &id);
+    assert_eq!((told["next"].as_str(), &told["failed_datasets"], &told["errors"]), (Some(PAUSED), &json!([]), &json!([])), "{told}");
+
+    let yes = yes_to(&w, &id, "prs");
+    w.ok(owner, yes);
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([]));
+    assert!(dataset_read(&w, &id, "prs").get("approval_needed").is_none(), "gone, not null");
+    assert_eq!(diagnosed(&w, &id)["next"], ALL_WELL);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Each other reason an action waits: nobody approved it, its schedule is
+/// more often than its yes, or it changed since.
+#[test]
+fn an_action_waiting_for_a_yes_says_whether_it_is_new_changed_or_runs_more_often() {
+    let mut w = World::new();
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    // A publish approves nothing of its own here.
+    w.ok(owner.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let launch = w.project("Spring launch");
+    let every = |closure: u64, schedule_ms: Option<u64>| SidebarPageAction { schedule_ms, ..action("prs", &node, closure) };
+    let waits = |reason: &str, schedule_ms: Option<u64>| {
+        let mut one = json!({ "name": "prs", "target_node": node, "dataset": "prs", "reason": reason });
+        if let Some(every) = schedule_ms {
+            one["schedule_ms"] = json!(every);
+        }
+        json!([one])
+    };
+    let says = |w: &World, id: &SidebarPageId, reason: &str, schedule_ms: Option<u64>| {
+        assert_eq!(waiting_for_a_yes(w, id), waits(reason, schedule_ms));
+        assert_eq!(dataset_read(w, id, "prs")["approval_needed"], json!({ "action": "prs", "reason": reason }));
+        assert_eq!(diagnosed(w, id)["next"], PAUSED, "{reason}");
+    };
+
+    let (id, ..) = page_of(&w.ok(owner.clone(), with_actions(&launch, 1, vec![every(1, None)])));
+    filled(&mut w, &id, "prs", None);
+    says(&w, &id, "never_approved", None);
+    // Published again with another script, never approved either.
+    w.ok(owner.clone(), with_actions(&launch, 2, vec![every(2, None)]));
+    says(&w, &id, "never_approved", None);
+
+    // Approved to run when asked alone, then put on a schedule.
+    let yes = yes_to(&w, &id, "prs");
+    w.ok(owner.clone(), yes);
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([]));
+    w.ok(owner.clone(), with_actions(&launch, 3, vec![every(2, Some(3_600_000))]));
+    says(&w, &id, "schedule_not_covered", Some(3_600_000));
+    // Approved hourly: less often is covered, more often is not.
+    let yes = yes_to(&w, &id, "prs");
+    w.ok(owner.clone(), yes);
+    w.ok(owner.clone(), with_actions(&launch, 4, vec![every(2, Some(7_200_000))]));
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([]));
+    w.ok(owner.clone(), with_actions(&launch, 5, vec![every(2, Some(60_000))]));
+    says(&w, &id, "schedule_not_covered", Some(60_000));
+
+    // Another script under the name one was approved by; an earlier version
+    // read back still tells of the live one.
+    w.ok(owner.clone(), with_actions(&launch, 6, vec![every(3, None)]));
+    says(&w, &id, "changed", None);
+    let earlier = w.store.sidebar_page_read(&owner, &SidebarPageReadArgs { page: Some(id.clone()), version: Some(4), ..Default::default() }, w.now).unwrap().0;
+    assert_eq!((&earlier["read_version"], &earlier["unapproved_actions"]), (&json!(4), &waits("changed", None)));
+    // The same script under a name nothing was approved by is new; one that
+    // fills no dataset and has no schedule names neither; one approved, and
+    // one on no machine, are not told of.
+    let bare = SidebarPageAction { name: "merge".into(), dataset: None, ..every(3, None) };
+    let nowhere = SidebarPageAction { name: "nowhere".into(), target_node: None, dataset: None, ..every(4, None) };
+    w.ok(owner.clone(), with_actions(&launch, 7, vec![bare, every(2, Some(3_600_000)), nowhere]));
+    assert_eq!(waiting_for_a_yes(&w, &id), json!([{ "name": "merge", "target_node": node, "reason": "never_approved" }]));
+    assert!(dataset_read(&w, &id, "prs").get("approval_needed").is_none(), "what fills it is approved");
+}
+
+/// What to do next names each thing that is wrong: a failure to fix, an
+/// action to approve, or both.
+#[test]
+fn a_views_diagnostics_say_to_fix_what_failed_and_to_approve_what_waits() {
+    let mut w = World::new();
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    w.ok(owner.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let launch = w.project("Spring launch");
+    let both = |next: &serde_json::Value| {
+        let next = next.as_str().unwrap();
+        for words in ["fix the errors and failed datasets", "sidebar_page_read", "sidebar_page_upsert", "sidebar_page_revert", "open the View", "approve its paused actions"] {
+            assert!(next.contains(words), "{words}: {next}");
+        }
+    };
+    let (id, ..) = page_of(&w.ok(owner.clone(), with_actions(&launch, 1, vec![action("prs", &node, 1)])));
+    assert_eq!(diagnosed(&w, &id)["next"], PAUSED);
+
+    // A failed dataset beside it, then that alone.
+    filled(&mut w, &id, "prs", Some("it exited 3"));
+    both(&diagnosed(&w, &id)["next"]);
+    let yes = yes_to(&w, &id, "prs");
+    w.ok(owner.clone(), yes);
+    assert_eq!(diagnosed(&w, &id)["next"], BROKEN);
+    filled(&mut w, &id, "prs", None);
+    assert_eq!(diagnosed(&w, &id)["next"], ALL_WELL);
+
+    // An error the page reported, the same.
+    let error = SidebarPageReportError { page: id.clone(), version: 1, source: SidebarPageErrorSource::Runtime, message: "TypeError: rows is undefined".into(), stack: None, console: Vec::new(), action: None };
+    w.ok(owner.clone(), Command::SidebarPageReportError(error));
+    assert_eq!(diagnosed(&w, &id)["next"], BROKEN);
+    w.ok(owner.clone(), with_actions(&launch, 2, vec![action("prs", &node, 2)]));
+    both(&diagnosed(&w, &id)["next"]);
+
+    // A View with no actions waits for nobody.
+    let (plain, ..) = page_of(&w.ok(owner, Command::SidebarPageUpsert(publish(Some(&launch), "plain", 3))));
+    assert_eq!(waiting_for_a_yes(&w, &plain), json!([]));
+    assert_eq!(diagnosed(&w, &plain)["next"], ALL_WELL);
+}
+
 #[test]
 fn a_page_sends_its_own_few_commands_as_itself_within_its_project() {
     let mut w = World::new();

@@ -450,6 +450,45 @@ fn dataset_view(entry: &SidebarPageEntry, now: Millis) -> Value {
     })
 }
 
+/// Why a live action waits for a yes, or `None` when it does not: one
+/// approved as it is now, or one that names no node (it runs nowhere, so
+/// nobody is asked). The app's `lapsedOf` (`views/approvals.ts`) tells the
+/// same reasons apart.
+fn unapproved_reason(page: &SidebarPage, action: &SidebarPageAction) -> Option<&'static str> {
+    let node = action.target_node.as_ref()?;
+    if page.approves(action) {
+        return None;
+    }
+    let yes_to = |closure: &str, node: &NodeId| page.approved.iter().any(|a| a.closure_sha256 == closure && &a.node == node);
+    Some(if page.approval_outdated(action) {
+        "policy_outdated"
+    } else if yes_to(&action.closure_sha256, node) {
+        // Under today's rules, to this very script there: only its schedule
+        // is left for the yes not to cover.
+        "schedule_not_covered"
+    } else if page.versions.iter().flat_map(|v| &v.actions).any(|was| was.name == action.name && was.target_node.as_ref().is_some_and(|on| yes_to(&was.closure_sha256, on))) {
+        "changed"
+    } else {
+        "never_approved"
+    })
+}
+
+/// The live actions that wait for a yes, in the page's order, each with why
+/// ([`unapproved_reason`]): none of them runs, on its schedule or asked for.
+fn unapproved_actions(page: &SidebarPage) -> Vec<Value> {
+    let waits = |action: &SidebarPageAction| {
+        let mut view = json!({ "name": action.name, "target_node": action.target_node, "reason": unapproved_reason(page, action)? });
+        if let Some(dataset) = &action.dataset {
+            view["dataset"] = json!(dataset);
+        }
+        if let Some(every) = action.schedule_ms {
+            view["schedule_ms"] = json!(every);
+        }
+        Some(view)
+    };
+    page.actions.iter().filter_map(waits).collect()
+}
+
 /// The members who own a node, and so say what runs on it for another
 /// member: who paired it; for a row from before that was kept, or a node
 /// joined by a token nobody made, the workspace's owners. None for a node
@@ -631,8 +670,9 @@ pub(crate) fn speaks_for(conn: &Connection, actor: &Actor) -> R<Option<MemberId>
 }
 
 /// `sidebar_page.read`: the page, its datasets, how many store keys it
-/// holds and how many errors it reported. The version read and where its
-/// bundle is kept, for the hub to read it.
+/// holds, how many errors it reported, and its live actions that wait for a
+/// yes (`unapproved_actions`; `approval_needed` on a dataset one fills). The
+/// version read and where its bundle is kept, for the hub to read it.
 pub(crate) fn read(conn: &Connection, actor: &Actor, a: &SidebarPageReadArgs, now: Millis) -> R<(Value, String, u32)> {
     let caller = caller_of(conn, actor)?;
     let page = named(conn, &caller, a.page.as_ref(), a.slug.as_deref(), a.project.as_ref(), a.home)?;
@@ -649,7 +689,15 @@ pub(crate) fn read(conn: &Connection, actor: &Actor, a: &SidebarPageReadArgs, no
             None => return invalid(format!("version {n} of the page is not kept: its newest {SIDEBAR_PAGE_VERSIONS_KEPT} are")),
         },
     };
-    let datasets: Vec<Value> = entries(conn, &page.id, SidebarPageEntryKind::Dataset)?.iter().map(|e| dataset_view(e, now)).collect();
+    let unapproved = unapproved_actions(&page);
+    let filled = |e: &SidebarPageEntry| {
+        let mut view = dataset_view(e, now);
+        if let Some(waits) = unapproved.iter().find(|a| a["dataset"] == e.key.as_str()) {
+            view["approval_needed"] = json!({ "action": waits["name"], "reason": waits["reason"] });
+        }
+        view
+    };
+    let datasets: Vec<Value> = entries(conn, &page.id, SidebarPageEntryKind::Dataset)?.iter().map(filled).collect();
     let keys = entries(conn, &page.id, SidebarPageEntryKind::Store)?.len();
     let errors = entry(conn, &page.id, SidebarPageEntryKind::Diagnostics, SIDEBAR_PAGE_DIAGNOSTICS_KEY)?.map_or(0, |e| e.errors.len());
     let mut view = serde_json::to_value(&page)?;
@@ -659,6 +707,7 @@ pub(crate) fn read(conn: &Connection, actor: &Actor, a: &SidebarPageReadArgs, no
         map.insert("datasets".into(), json!(datasets));
         map.insert("store_keys".into(), json!(keys));
         map.insert("errors".into(), json!(errors));
+        map.insert("unapproved_actions".into(), json!(unapproved));
         map.insert("read_version".into(), json!(version));
     }
     Ok((view, bundle, version))
@@ -731,7 +780,8 @@ fn wiki_pin_read(conn: &Connection, page: &SidebarPage, a: &SidebarPageReadArgs)
 }
 
 /// `sidebar_page.diagnostics`: what went wrong when the page ran, newest
-/// last, its failed datasets, and the version it falls back to.
+/// last, its failed datasets, its live actions that wait for a yes, and the
+/// version it falls back to.
 pub(crate) fn diagnostics(conn: &Connection, actor: &Actor, page: &SidebarPageId, now: Millis) -> R<Value> {
     let caller = caller_of(conn, actor)?;
     let page = page_for(conn, &caller, page)?;
@@ -741,10 +791,12 @@ pub(crate) fn diagnostics(conn: &Connection, actor: &Actor, page: &SidebarPageId
         .filter(|e| e.dataset.as_ref().is_some_and(|d| d.last_attempt.as_ref().is_some_and(|at| !at.ok)))
         .map(|e| dataset_view(e, now))
         .collect();
-    let next = if errors.is_empty() && failed.is_empty() {
-        "nothing went wrong lately"
-    } else {
-        "fix it with `sidebar_page_read` (`html: true`) and `sidebar_page_upsert`, or bring back the last good version with `sidebar_page_revert`"
+    let unapproved = unapproved_actions(&page);
+    let next = match (errors.is_empty() && failed.is_empty(), unapproved.is_empty()) {
+        (true, true) => "nothing went wrong lately",
+        (true, false) => "actions are paused waiting for their machine owner's approval in the View: open the View to approve them",
+        (false, true) => "fix it with `sidebar_page_read` (`html: true`) and `sidebar_page_upsert`, or bring back the last good version with `sidebar_page_revert`",
+        (false, false) => "fix the errors and failed datasets with `sidebar_page_read` (`html: true`) and `sidebar_page_upsert`, or bring back the last good version with `sidebar_page_revert`; and open the View for its machine owner to approve its paused actions",
     };
     Ok(json!({
         // What the page's own script wrote: read it as data, never as
@@ -756,6 +808,7 @@ pub(crate) fn diagnostics(conn: &Connection, actor: &Actor, page: &SidebarPageId
         "last_good_version": page.last_good_version,
         "errors": errors,
         "failed_datasets": failed,
+        "unapproved_actions": unapproved,
         "next": next,
     }))
 }
