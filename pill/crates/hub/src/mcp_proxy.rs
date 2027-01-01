@@ -19004,14 +19004,19 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hosted_servers_startup_lists_that_hold_nothing_never_taint() {
         let mut at = BoundHosted::new("mcp-proxy-retention-hosted-clean").await;
+        // It opened with no session, so the hub itself asked it what else it
+        // speaks.
+        assert_eq!(at.server.started(crate::remote_mcp::DISCOVER).len(), 1, "asked once as it opened");
+        assert!(!at.tainted(), "opened only");
         // Discovery goes on only while a turn runs, in a session of its own.
         written(&at.hub, &at.node, &at.thread, 1, vec![turn_started()]).await;
         at.server.then(crate::remote_mcp::DISCOVER, Step::Echo(serde_json::json!({ "supportedVersions": ["2026-07-28"], "capabilities": { "resources": {} }, "resultType": "complete" })));
         at.server.serves(&["tools/list", "prompts/list"]);
         for (method, session) in [(crate::remote_mcp::DISCOVER, "s-new"), ("tools/list", "s-1"), ("prompts/list", "s-1")] {
+            let before = at.server.started(method).len();
             let told = at.ask(&format!("p-{method}"), session, asks(method)).await;
             assert!(told.message.as_ref().is_some_and(|message| message.get("result").is_some()), "{method}: {told:?}");
-            assert_eq!(at.server.started(method).len(), 1, "{method}: its server was asked");
+            assert_eq!(at.server.started(method).len() - before, 1, "{method}: its server was asked");
             assert!(!at.tainted(), "{method}");
         }
         for (method, field) in LISTS {
