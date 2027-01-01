@@ -1,7 +1,7 @@
 /* Asks v2, slice 3: what an ask shows to be reviewed, on the ask, a part or an option. Each block sits on the ground
    with a hairline at most; titles in the name type, captions quiet. Ink only, never orange (the logo's alone). */
 
-.rbks{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;margin:12px 0 0}
+.rbks{display:flex;flex-direction:column;gap:14px;min-width:0;margin:12px 0 0}
 .rbk{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0}
 .rbk-t{margin:0;min-width:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text)}
 .rbk-c{margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
@@ -99,8 +99,9 @@
 .rbk-kv dd{display:grid;gap:2px}
 
 /* A plugin of the member's own to add or approve (PluginAsk.tsx): the facts that decide it as Settings' Approve has them,
-   Other machines on one line, then its technical details behind one line (integrations.css, .um-int-tech). */
-.rbk-plg{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+   Other machines on one line, then its technical details behind one line (integrations.css, .um-int-tech). It and what
+   holds it (.rbks) are flex columns, as the facts are: grids of one column nested this deep froze WebKit (unified.css). */
+.rbk-plg{display:flex;flex-direction:column;gap:8px;min-width:0}
 .rbk-plg .u-facts{--u-facts-k:120px}
 /* Its facts stand 24px under the question, and 16px under who asks on a card. */
 .akq-b>.rbks:has(>.rbk-plg){margin-top:0}

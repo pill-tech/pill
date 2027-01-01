@@ -1345,11 +1345,13 @@ button.u-row:active {
   border-radius: 8px;
 }
 
-/* Facts about one thing (U.facts): a name and what it is, with a line of help under the value. Two columns here. */
+/* Facts about one thing (U.facts): a name and what it is, with a line of help under the value. Two columns here. The
+   list is a flex column, not a grid of one: under an ask's own grids of one column, each measuring the next again, its
+   facts froze WebKit for more than 15 seconds (plugin-ask-webkit.test.mjs). */
 .u-facts {
   --u-facts-k: 148px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   margin: 0;
 }

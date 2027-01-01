@@ -245,3 +245,13 @@ test("its groups, labels and notes are Settings' own", () => {
   for (const [k, worded] of Object.entries(P.WORDED)) assert.ok(plain.includes(`"${k}", "${worded}"`) || new RegExp(`worded: "${worded}"[^\\n]*"${k}"`).test(plain), `${k}: ${worded}`);
   for (const k of P.HEADED) assert.ok(plain.includes(`"${k}"`), k);
 });
+
+test("its facts and what holds them are flex columns, never grids of one column: nested this deep those froze WebKit", () => {
+  // plugin-ask-webkit.test.mjs opens it in WebKit, where there is one.
+  const css = (rel) => readFileSync(resolve(HERE, "../src/design", rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [file, name] of [["unified.css", ".u-facts"], ["asks-blocks.css", ".rbks"], ["asks-blocks.css", ".rbk-plg"]]) {
+    const rules = [...css(file).matchAll(/(?:^|\n)([^\n{}]+?)\s*\{([^{}]*)\}/g)].filter((r) => r[1] === name).map((r) => r[2].replace(/\s/g, ""));
+    assert.equal(rules.length, 1, `${name} has one rule of its own`);
+    assert.match(rules[0], /(?:^|;)display:flex;flex-direction:column;/, name);
+  }
+});
