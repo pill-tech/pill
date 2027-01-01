@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 #[cfg(unix)]
-use pill_proto::wire::HelperFrame;
+use pill_proto::wire::{HelperFrame, ToolCallFrame};
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, TurnOutcome};
 use pill_proto::ThreadId;
 use serde_json::{json, Value};
@@ -532,14 +532,16 @@ async fn pooled_with(scratch: &Scratch, env: &[(&str, &str)]) -> Pooled {
 
 /// A routine's turn the hub refuses to place where it inherits its target
 /// from (where new runs start), the sandbox provider narrowed since to work
-/// the routine's is not, fails its run, for good and at once; its run says so
-/// by no name, to the member as to any thread, while the turn's own thread is
-/// told which it is. (A machine narrowed so takes no turn at all: it waits.)
+/// the routine's is not, fails its run, for good and at once. The run's words
+/// name it to nobody: the member alone is told where the turn was tried
+/// (`Run.tried`, by id), and a thread the provider does not reach reads
+/// neither that nor the words; the turn's own thread is told which it is. (A
+/// machine narrowed so takes no turn at all: it waits.)
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run() {
     let scratch = Scratch::new("machine-reach-routine");
-    let Pooled { hub: _hub, mut client, pool, on_pool: _on_pool, .. } = pooled(&scratch).await;
+    let Pooled { hub, mut client, pool, on_pool: _on_pool, .. } = pooled(&scratch).await;
     let theirs = client.created("project.create", json!({ "name": "Theirs" }));
     let only = json!({ "projects": { "kind": "only", "projects": [theirs] }, "threads": { "kind": "none" } });
     client.done("workspace.set_target", json!({ "target": format!("sandbox:{pool}") }));
@@ -557,7 +559,38 @@ async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run()
     });
     assert_eq!(run["outcome"]["stage"], "turn", "{run}");
     assert!(run["error"].as_str().is_some_and(|why| why.starts_with("its turn failed: ")) && run["error"] == run["outcome"]["message"], "{run}");
-    assert!(!run.to_string().contains("Pool") && !run.to_string().contains(&pool), "{run}");
+    assert_eq!(run["tried"], json!([format!("sandbox:{pool}")]), "the member is told where it was tried: {run}");
+    let mut rest = run.clone();
+    rest.as_object_mut().unwrap().remove("tried");
+    assert!(!rest.to_string().contains("Pool") && !rest.to_string().contains(&pool), "named nowhere else: {run}");
+
+    // The same run, read by a thread the provider does not reach, at work on
+    // a machine of its own.
+    let (desk, desk_key) = hub.pair("Desk");
+    let (mut on_desk, _) = StandIn::welcomed(&hub.address(), &desk, &desk_key).await;
+    let reader = client.created("thread.create", json!({ "title": "Reader", "harness": "a-harness" }));
+    client.done("thread.set_target", json!({ "thread": reader, "target": format!("node:{desk}") }));
+    client.done("thread.send", json!({ "thread": reader, "text": "How did the night go?" }));
+    let turn = a_turn(&mut on_desk).await;
+    assert_eq!(turn.thread.as_str(), reader);
+    on_desk.applied(&turn.id).await;
+    on_desk.send(&NodeFrame::Entry(mark_piece(&turn.thread, 1, started()))).await;
+    on_desk.until("the start, acknowledged", |frame| acked(frame, &turn.thread, 1)).await;
+    let arguments = json!({ "collection": "runs", "id": run["id"], "view": "full" });
+    on_desk.send(&NodeFrame::ToolCall(ToolCallFrame { call: "the-run".into(), thread: turn.thread.clone(), tool: "record_rows".into(), arguments, at: now_ms() })).await;
+    let result = on_desk
+        .until("the run, read", |frame| match frame {
+            HubFrame::ToolResult(result) if result.call == "the-run" => Some(result.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(result.error, None);
+    let answer: Value = serde_json::from_str(&result.content).unwrap_or_else(|why| panic!("{why}: {}", result.content));
+    let read = answer["rows"].as_array().and_then(|rows| rows.iter().find(|row| row["id"] == run["id"])).unwrap_or_else(|| panic!("the thread reads the run: {answer}"));
+    assert_eq!((&read["result"], &read["outcome"]["stage"]), (&json!("failed"), &json!("turn")), "{read}");
+    assert!(read.get("tried").is_none(), "no thread is told where it was tried: {read}");
+    assert!(read["error"] == pill_record::UNTOLD_RUN && read["outcome"]["message"] == pill_record::UNTOLD_RUN, "nor why, of a provider it is not told of: {read}");
+    assert!(!result.content.contains("Pool") && !result.content.contains(&pool), "named nowhere in what it reads: {answer}");
 }
 
 /// `project` moves into a sealed compartment the laptop's place reaches:
