@@ -39,8 +39,8 @@ export const media = ({ finger, mode, forced, scheme = mode }) => [
   { name: "forced-colors", value: forced ? "active" : "none" },
 ];
 
-/** The app at `hash`, in one mode, with forced colors or without, waited on until `ready`. */
-export async function at(app, { width, height, finger, mode, scheme, forced, hash, ready }) {
+/** The app at `hash`, in one mode, with forced colors or without, waited on until `ready`, and `settle` ms more. */
+export async function at(app, { width, height, finger, mode, scheme, forced, hash, ready, settle = 600 }) {
   await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   await app.send("Emulation.setEmulatedMedia", { features: media({ finger, mode, scheme, forced }) });
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
@@ -53,7 +53,7 @@ export async function at(app, { width, height, finger, mode, scheme, forced, has
   await app.until(`matchMedia('(forced-colors: active)').matches === ${!!forced}`, 5_000);
   await app.until(ready, 30_000);
   await app.run(`document.fonts.ready.then(() => true)`);
-  await wait(600);
+  if (settle) await wait(settle);
 }
 
 const PAGE = `!!document.querySelector('.us-page #us-t')?.textContent`;

@@ -10,12 +10,12 @@
 //
 // Skipped where there is no built hub or no Chrome. The scenes are viewer-touch-shots.mjs's.
 
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BAR, MAIN, MODES, STATES, THUMBS, VIEWS, history, hold, load, openRedline, openViewer, widths } from "./viewer-touch-shots.mjs";
+import { MAIN, MODES, STATES, THUMBS, VIEWS, enter, history, hold, load, openRedline, openViewer, sweep, widths } from "./viewer-touch-shots.mjs";
 
 const skip = !(existsSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub")) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
 const J = JSON.stringify;
@@ -36,48 +36,51 @@ function standing(s, w) {
   };
 }
 
-for (const v of [...VIEWS, { view: "tablet on its side", width: 1194, height: 834, finger: true }])
-  test(`${v.view}: the chosen tab is round, and nothing in the bar lies over anything`, { skip }, async (t) => {
-    const app = await openViewer({ ...v, signal: t.signal });
-    try {
-      for (const mode of MODES) {
-        await load(app, v, mode);
-        await openRedline(app);
-        const tabs = await app.run(THUMBS);
-        assert.ok(tabs.length >= 2, `${mode}: both tracks have a chosen tab: ${J(tabs)}`);
-        for (const c of tabs) {
-          if (v.finger) assert.ok(c.target >= 43.5, `${mode}: ${c.words}: a finger's target: ${J(c)}`);
-          for (const [across, down] of c.corners) assert.ok(Math.abs(across - down) < 0.1 && Math.abs(down - c.tall / 2) < 0.1, `${mode}: ${c.words}: an egg, not a pill: ${J(c)}`);
+// Each size in an app of its own, three at a time: the file takes some 30% less time than at two, and a fourth makes each size slower.
+describe("the viewer with High Contrast off", { concurrency: 3 }, () => {
+  for (const v of [...VIEWS, { view: "tablet on its side", width: 1194, height: 834, finger: true }])
+    test(`${v.view}: the chosen tab is round, and nothing in the bar lies over anything`, { skip }, async (t) => {
+      const app = await openViewer({ ...v, signal: t.signal });
+      try {
+        for (const mode of MODES) {
+          await load(app, v, mode);
+          await openRedline(app);
+          const tabs = await app.run(THUMBS);
+          assert.ok(tabs.length >= 2, `${mode}: both tracks have a chosen tab: ${J(tabs)}`);
+          for (const c of tabs) {
+            if (v.finger) assert.ok(c.target >= 43.5, `${mode}: ${c.words}: a finger's target: ${J(c)}`);
+            for (const [across, down] of c.corners) assert.ok(Math.abs(across - down) < 0.1 && Math.abs(down - c.tall / 2) < 0.1, `${mode}: ${c.words}: an egg, not a pill: ${J(c)}`);
+          }
         }
-      }
-      for (const s of STATES) {
-        await load(app, v, "ink");
-        await s.open(app);
-        // A phone's is its window's width alone.
-        const wide = v.width > 600 ? widths(Math.floor(await app.run(`document.querySelector(${J(MAIN)}).getBoundingClientRect().width`))) : [0];
-        const asked = new Set();
-        for (const w of wide) {
-          if (w) await hold(app, w);
-          const b = await app.run(BAR), at = `${s.name} at ${b.surface}: ${J(b)}`;
-          assert.deepEqual(b.over, [], at);
-          assert.ok(b.has.close && b.has.previous && b.has.next, `the way out and both steps: ${at}`);
-          if (!w) continue;
-          assert.equal(b.surface, w, at);
-          assert.ok(b.least >= 2 && b.name >= 71, `room between, and a name to read: ${at}`);
-          const want = standing(s, w);
-          assert.deepEqual(b.has, want, `what stands in it: ${at}`);
-          if (s.proposal && (s.real || !s.word)) assert.equal(/proposal waiting/.test(b.called), !want.review, `a proposal the bar does not show is in the revision's name, one it shows is not said twice: ${at}`);
-          // What is not in the bar is one press further, in Version history: asked once for each way the bar is short of it.
-          const gone = J([want.compare, want.edit, want.review]);
-          if ((want.compare && want.edit === s.older && want.review === s.proposal) || asked.has(gone)) continue;
-          asked.add(gone);
-          const rows = await history(app);
-          if (!want.compare) assert.ok(rows.some((r) => /Compare revisions/.test(r)), `Compare: ${s.name} at ${w}: ${J(rows)}`);
-          if (s.older && !want.edit) assert.ok(rows.some((r) => /Back to latest/.test(r)), `the way back to the head: ${s.name} at ${w}: ${J(rows)}`);
-          if (s.proposal && !want.review) assert.ok(rows.some((r) => /Proposed/.test(r)), `the proposal: ${s.name} at ${w}: ${J(rows)}`);
+        for (const [i, s] of STATES.entries()) {
+          await enter(app, v, s, STATES[i - 1]);
+          // A phone's is its window's width alone.
+          const wide = v.width > 600 ? widths(Math.floor(await app.run(`document.querySelector(${J(MAIN)}).getBoundingClientRect().width`))) : [0];
+          const asked = new Set();
+          const bars = await sweep(app, wide);
+          for (const [n, w] of wide.entries()) {
+            const b = bars[n], at = `${s.name} at ${b.surface}: ${J(b)}`;
+            assert.deepEqual(b.over, [], at);
+            assert.ok(b.has.close && b.has.previous && b.has.next, `the way out and both steps: ${at}`);
+            if (!w) continue;
+            assert.equal(b.surface, w, at);
+            assert.ok(b.least >= 2 && b.name >= 71, `room between, and a name to read: ${at}`);
+            const want = standing(s, w);
+            assert.deepEqual(b.has, want, `what stands in it: ${at}`);
+            if (s.proposal && (s.real || !s.word)) assert.equal(/proposal waiting/.test(b.called), !want.review, `a proposal the bar does not show is in the revision's name, one it shows is not said twice: ${at}`);
+            // What is not in the bar is one press further, in Version history: asked once for each way the bar is short of it.
+            const gone = J([want.compare, want.edit, want.review]);
+            if ((want.compare && want.edit === s.older && want.review === s.proposal) || asked.has(gone)) continue;
+            asked.add(gone);
+            await hold(app, w);
+            const rows = await history(app);
+            if (!want.compare) assert.ok(rows.some((r) => /Compare revisions/.test(r)), `Compare: ${s.name} at ${w}: ${J(rows)}`);
+            if (s.older && !want.edit) assert.ok(rows.some((r) => /Back to latest/.test(r)), `the way back to the head: ${s.name} at ${w}: ${J(rows)}`);
+            if (s.proposal && !want.review) assert.ok(rows.some((r) => /Proposed/.test(r)), `the proposal: ${s.name} at ${w}: ${J(rows)}`);
+          }
         }
+      } finally {
+        await app.close();
       }
-    } finally {
-      await app.close();
-    }
-  });
+    });
+});

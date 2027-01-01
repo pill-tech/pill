@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { registerKept, seedDeliverables } from "./deliverables-seed.mjs";
+import { cmd, registerKept, seedDeliverables } from "./deliverables-seed.mjs";
 import { REFUSE_SAVES } from "./deliverables-short-wide-probe.mjs";
 import { DOCX, legalRedline } from "./docs-redline-fixture.mjs";
 import { MODES, VIEWS, at, wait } from "./high-contrast-forced-colors-shots.mjs";
@@ -22,10 +22,15 @@ export const LONG_NAME = "Regional launch budget and headcount plan, fourth quar
 const seen = (selector) => `[...document.querySelectorAll(${J(selector)})].find((e) => e.getClientRects().length)`;
 const HOME = { hash: "", ready: `!!document.querySelector('.col, .main') && __pill.the().status.caughtUp` };
 
-/** The app with the long-named workbook (Rev 1, Rev 2, a proposal) and a contract in redline, in one thread. */
+/**
+ * The app with the long-named workbook (Rev 1, Rev 2, a proposal) and a contract in redline, in one thread. Its project
+ * holds nothing else (`bare`): the demo's own workspace takes most of a start to seed, and no scene here shows it.
+ */
 export async function openViewer({ width, height, finger, dist = "", signal = null }) {
-  const app = await openApp({ width, height, hover: !finger, dist, signal });
+  const app = await openApp({ bare: true, width, height, hover: !finger, dist, signal });
   try {
+    cmd(app.hub, "harness.add", { name: "claude-code", version: "1" });
+    cmd(app.hub, "project.create", { name: "Launch" });
     const w = seedDeliverables(app.hub, { name: LONG_NAME, plain: true });
     const plain = seedDeliverables(app.hub, { name: `Second ${LONG_NAME}`, plain: true, proposal: false, in: w.thread, askTitle: "Sign off the second plan" });
     app.viewer = { ...w, plain: plain.deliverable, redline: registerKept(app.hub, { project: w.project, thread: w.thread, name: "Services Agreement.docx", mime: DOCX, bytes: Buffer.from(legalRedline()) }) };
@@ -39,27 +44,30 @@ export async function openViewer({ width, height, finger, dist = "", signal = nu
 const click = async (app, expr) => {
   await app.until(`!!(${expr})`, 20_000);
   await app.run(`(${expr}).click(), true`);
-  await wait(350);
 };
 const go = (app, screen) => app.run(`(__pill.go(${J({ project: app.viewer.project, screen })}), true)`);
 const drawn = (app) => app.until(`!!document.querySelector(${J(`${MAIN} .dlv-grid td`)})`, 45_000);
 
-/** The page loaded at `v`, in `mode`, forced colors or none. */
-export const load = (app, v, mode, forced = false) => at(app, { ...v, mode, forced, ...HOME });
+/** The page loaded at `v`, in `mode`, forced colors or none; no wait after it is ready, as each thing opened in it is waited on. */
+export const load = (app, v, mode, forced = false) => at(app, { ...v, mode, forced, ...HOME, settle: 0 });
+/** In the page: the bar has all it is given once its file, the files beside it and its revisions are read: not a phone's has Compare. */
+const filled = (...more) => `((bar) => !!bar && [".dlv-rev-btn", '[data-step="-1"]', '[data-step="1"]', ...${J(more)}, ...(bar.parentElement.dataset.placement === "mobile" ? [] : [".dlv-compare-btn"])].every((sel) => bar.querySelector(sel)))(document.querySelector(${J(`${MAIN} > .dlv-bar`)}))`;
 /** The workbook open whole, among its project's files, so the bar has `‹` and `›`; `which`: the one with a proposal, or `plain`. */
 export async function openBook(app, which = "deliverable") {
   await go(app, { kind: "deliverable", id: app.viewer[which] });
   await drawn(app);
-  await wait(700);
+  await app.until(filled(...(which === "plain" ? [] : [".dlv-proposal-pill"])), 20_000);
+  await rest(app);
 }
-/** A revision of it, by Version history's row. */
+/** A revision of it, older than its head, by Version history's row. */
 export async function pick(app, seq) {
-  await click(app, seen(`${MAIN} .dlv-bar .dlv-rev-btn`));
-  await click(app, `[...document.querySelectorAll('[role=menu][aria-label="Version history"] .dlv-rev-row')].find((x) => (x.querySelector('.dlv-rev-seq')?.textContent ?? '').trim() === 'Rev ${seq}')`);
-  await app.until(`new RegExp('Rev ${seq}|rev ${seq}').test(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)})?.textContent ?? '')`, 15_000);
+  await openHistory(app);
+  await click(app, `[...${MENU}.querySelectorAll('.dlv-rev-row')].find((x) => (x.querySelector('.dlv-rev-seq')?.textContent ?? '').trim() === 'Rev ${seq}')`);
+  await app.until(`!${MENU} && new RegExp('Rev ${seq}|rev ${seq}').test(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)})?.textContent ?? '')`, 15_000);
   await drawn(app);
+  await app.until(filled(".dlv-head-btn"), 20_000);
   await app.run(`(document.activeElement?.blur?.(), true)`);
-  await wait(700);
+  await rest(app);
 }
 /** The workbook open, a cell of it edited, and the save refused: Save failed in the bar, and its line with Retry under it. */
 export async function openFailed(app) {
@@ -69,21 +77,21 @@ export async function openFailed(app) {
   for (let i = 0; i < 6 && !(await app.run(`!!${input} && !${input}.disabled`)); i++) {
     const at = await app.run(`((b) => ({ x: b.left + b.width / 2, y: b.top + b.height / 2, button: "left", buttons: 1, clickCount: 1 }))(${cell}.getBoundingClientRect())`);
     for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at });
-    await wait(500);
+    await app.until(`!!${input} && !${input}.disabled`, 1_000).catch(() => {});
   }
   await app.run(`(${input}.focus(), ${input}.select(), true)`);
   await app.send("Input.insertText", { text: "4300" });
   for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
   await app.until(`!!document.querySelector(${J(`${MAIN} > .dlv-bar .dlv-save.is-error`)}) && !!document.querySelector(${J(`${MAIN} .dlv-save-notice`)})`, 45_000);
   await app.run(`(document.activeElement?.blur?.(), true)`);
-  await wait(500);
+  await rest(app);
 }
 const MENU = `document.querySelector('[role=menu][aria-label="Version history"]')`;
 /** Version history open, over whatever the bar shows. */
 export async function openHistory(app) {
   await click(app, seen(`${MAIN} .dlv-bar .dlv-rev-btn`));
-  await app.until(`!!${MENU}`, 5_000);
-  await wait(300);
+  // Its rows there, and done coming in.
+  await app.until(`!!${MENU}?.querySelector(".dlv-rev-row") && ${MENU}.getAnimations({ subtree: true }).every((a) => a.playState !== "running")`, 5_000);
 }
 /** What Version history offers, row by row; closed again after. */
 export async function history(app) {
@@ -91,17 +99,17 @@ export async function history(app) {
   const rows = await app.run(`[...${MENU}.querySelectorAll(".dlv-rev-row")].map((e) => e.textContent.replace(/\\s+/g, " ").trim())`);
   for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await app.until(`!${MENU}`, 5_000);
-  await wait(200);
   return rows;
 }
 /** The contract, with Tracked changes open. */
 export async function openRedline(app) {
   await go(app, { kind: "deliverable", id: app.viewer.redline });
   await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-office-doc .dlv-para`)})`, 45_000);
-  await wait(700);
-  if (!(await app.run(`!!(${seen(`${MAIN} .dlv-redline`)})`))) await click(app, seen(`${MAIN} .dlv-rl-open`));
+  const list = seen(`${MAIN} .dlv-redline`), open = seen(`${MAIN} .dlv-rl-open`);
+  await app.until(`!!(${list}) || !!(${open})`, 20_000);
+  if (!(await app.run(`!!(${list})`))) await click(app, open);
   await app.until(`!!(${seen(`${MAIN} .dlv-redline .seg.dlv-seg`)})`, 20_000);
-  await wait(900);
+  await app.run(still(`((tabs) => (tabs.length ? tabs : null))(${THUMBS})`, 300));
 }
 
 /**
@@ -135,11 +143,47 @@ export const BAR = `(() => {
   const has = { close: hit(".dlv-close"), previous: hit('[data-step="-1"]'), next: hit('[data-step="1"]'), count: drawn(".dlv-sibs-n"), title: drawn(".dlv-title"), revision: drawn(".dlv-rev-btn"), review: drawn(".dlv-proposal-pill"), edit: drawn(".dlv-head-btn"), editWords: drawn(".dlv-head-word"), compare: drawn(".dlv-compare-btn"), compareWord: drawn(".dlv-compare-word"), notes: drawn(".dlv-notes-btn"), more: drawn("[data-does=more]"), word: drawn(".dlv-save") };
   return { has, called: bar.querySelector(".dlv-rev-btn")?.getAttribute("aria-label") ?? "", surface: Math.round(s.getBoundingClientRect().width), placement: s.dataset.placement, steps: !!bar.dataset.steps, over, least: Math.round(least * 10) / 10, name: t ? Math.round(t.right - t.left) : 0, items: items.map((i) => i.is.replace("dlv-", "") + " " + Math.round(i.left - B.left) + "-" + Math.round(i.right - B.left)), said: (bar.querySelector(".dlv-save")?.textContent ?? "").trim() };
 })()`;
-/** The surface held at a width of its own, whatever the window's is (a Side Panel dragged, a window split), or let go. */
-export const hold = async (app, width) => {
-  await app.run(`(() => { const s = document.querySelector(${J(MAIN)}); s.style.width = ${J(width ? `${width}px` : "")}; return true; })()`);
-  await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => r(true), 120))))`);
-};
+/**
+ * In the page: what `expr` reads (null: not there yet) once it is at rest: the same from one frame to the next, and for
+ * `ms` more. Never a fixed wait: what still moves is read until it stops, and fails if it never does.
+ */
+const still = (expr, ms = 0) => `(async () => {
+  const end = performance.now() + 10_000;
+  for (let was = "", since = 0; ; ) {
+    const read = ${expr}, now = JSON.stringify(read), t = performance.now();
+    if (read && now === was && t - since >= ${ms}) return read;
+    if (now !== was) since = t;
+    if (t > end) throw new Error("never came to rest: " + now);
+    was = now;
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+})()`;
+const STILL_BAR = (ms) => still(`document.querySelector(${J(`${MAIN} > .dlv-bar`)}) ? ${BAR} : null`, ms);
+/** The bar at rest after a press or an opening, whose last changes may be some frames apart. */
+const rest = (app) => app.run(STILL_BAR(200));
+/**
+ * The surface held at each of `widths` in turn, whatever the window's is (a Side Panel dragged, a window split), 0 letting
+ * it go: the bar at each. One trip to the page for them all. Each width is set as a frame begins, and read at once, by the
+ * bar's container rules alone; the app is told of it in that same frame (its ResizeObserver), so what it does there is in
+ * the next frame's read, and the two differ until that is done. The sheet's cells are not laid out meanwhile, which takes
+ * most of a frame and is nothing to the bar; the sheet keeps its box, so one over the bar is still found there.
+ */
+export const sweep = (app, widths) => app.run(`(async () => {
+  const read = [], sheet = document.querySelector(${J(`${MAIN} .dlv-grid-wrap`)});
+  if (sheet) sheet.style.contentVisibility = "hidden";
+  try {
+    await new Promise((r) => requestAnimationFrame(r));
+    for (const w of ${J(widths)}) {
+      document.querySelector(${J(MAIN)}).style.width = w ? w + "px" : "";
+      read.push(await ${STILL_BAR(0)});
+    }
+  } finally {
+    if (sheet) sheet.style.contentVisibility = "";
+  }
+  return read;
+})()`);
+/** The surface held at one width, or let go. */
+export const hold = (app, width) => sweep(app, [width]);
 
 /** In the page: each chosen tab of Tracked changes: its face's height, and each corner of the face, across and down. */
 export const THUMBS = `[...document.querySelectorAll(${J(`${MAIN} .dlv-redline .seg.dlv-seg > [role=radio][aria-checked=true]`)})].filter((e) => e.getClientRects().length).map((e) => {
@@ -164,18 +208,25 @@ const SAID = { failed: ["is-error", "Save failed"], uploading: ["is-uploading", 
 const say = (word) => `(() => { const e = document.querySelector(${J(`${MAIN} > .dlv-bar .dlv-save`)}); e.className = "dlv-save ${SAID[word][0]}"; e.textContent = ${J(SAID[word][1])}; return true; })()`;
 /**
  * Every state of the bar this is about, on the page as it is loaded: whether proposals wait (`proposal`), an older revision
- * is in view (`older`), and the word in the bar (`word`). `real`: said by the app itself, not put into the page.
+ * is in view (`older`), and the word in the bar (`word`). `real`: said by the app itself, not put into the page. `put`:
+ * what the state puts into the page over the file and revision it is of.
  */
-const state = (name, { older = false, proposal = false, longest = false, word = "", real = false }) => ({
-  name, older, proposal, word, real,
-  open: async (app) => {
-    if (real) await openFailed(app);
-    else await openBook(app, proposal ? "deliverable" : "plain");
-    if (older) await pick(app, 1);
+const state = (name, { older = false, proposal = false, longest = false, word = "", real = false }) => {
+  const put = async (app) => {
     if (longest) await app.run(LONGEST);
     if (word && !real) await app.run(say(word));
-  },
-});
+  };
+  return {
+    name, older, proposal, longest, word, real, put,
+    open: async (app) => {
+      if (real) await openFailed(app);
+      else await openBook(app, proposal ? "deliverable" : "plain");
+      if (older) await pick(app, 1);
+      await put(app);
+    },
+  };
+};
+/** In order, so each state of one file and revision follows from the last by what it puts into the page; the refused save, which leaves its edit behind it, last. */
 export const STATES = [
   state("older", { older: true, proposal: true }),
   state("older-longest", { older: true, proposal: true, longest: true }),
@@ -186,29 +237,45 @@ export const STATES = [
   state("older-plain-failed", { older: true, longest: true, word: "failed" }),
   state("older-plain-uploading", { older: true, longest: true, word: "uploading" }),
   state("head", { proposal: true }),
-  state("head-failed", { proposal: true, longest: true, word: "failed", real: true }),
   state("head-uploading", { proposal: true, longest: true, word: "uploading" }),
   state("head-plain-failed", { longest: true, word: "failed" }),
   state("head-plain-uploading", { longest: true, word: "uploading" }),
+  state("head-failed", { proposal: true, longest: true, word: "failed", real: true }),
 ];
+/** Whether `s` is `was` with more put into the page, or its words put over: the same file at the same revision, nothing to take back out. */
+const follows = (s, was) => !!was && !s.real && !was.real && s.older === was.older && s.proposal === was.proposal && (s.longest || !was.longest) && (!!s.word || !was.word);
+/** Home, the file closed: what was put into its bar goes with it. */
+const leave = async (app) => {
+  await app.run(`(__pill.go({ project: null, screen: { kind: "home" } }), true)`);
+  await app.until(`!document.querySelector(${J(MAIN)})`, 20_000);
+};
+/**
+ * The page in state `s`, the surface at its own width: from `was`, the state it is in, where `s` follows from it; else the
+ * file closed and opened afresh. Loaded anew first of all, and on either side of a refused save, whose stub and edit stay
+ * in the page.
+ */
+export async function enter(app, v, s, was = null) {
+  if (!follows(s, was)) {
+    await (!was || was.real || s.real ? load(app, v, "ink") : leave(app));
+    return s.open(app);
+  }
+  await hold(app, 0);
+  await app.run(`(document.activeElement?.blur?.(), true)`);
+  await s.put(app);
+}
 const scene = (name) => STATES.find((s) => s.name === name).open;
 
 async function read(dist) {
   for (const v of [VIEWS[1], { ...VIEWS[1], view: "tablet-side", width: 1194, height: 834 }, VIEWS[0], VIEWS[2]]) {
     const app = await openViewer({ ...v, dist });
     try {
-      for (const st of STATES) {
-        await load(app, v, "ink");
-        await st.open(app);
+      for (const [i, st] of STATES.entries()) {
+        await enter(app, v, st, STATES[i - 1]);
         console.log(`${v.view} ${st.name} as it stands: ${J(await app.run(BAR))}`);
         if (v.view === "phone") continue;
         const max = await app.run(`Math.floor(document.querySelector(${J(MAIN)}).getBoundingClientRect().width)`);
-        for (const w of widths(max, 420)) {
-          await hold(app, w);
-          const b = await app.run(BAR);
+        for (const b of await sweep(app, widths(max, 420)))
           console.log(`${v.view} ${st.name} ${b.surface}: least ${b.least} name ${b.name}${b.over.length ? ` OVER ${b.over.join("; ")}` : ""} | ${b.items.join(", ")}`);
-        }
-        await hold(app, 0);
       }
       await load(app, v, "ink");
       await openRedline(app);
