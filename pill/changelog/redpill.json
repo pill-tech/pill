@@ -3,6 +3,115 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.8",
+      "released_at": "2027-01-01",
+      "title": "Trigger Routines in Integrations, High Contrast Controls, and Streamed Boat Uploads",
+      "summary": "Lets you create routines directly beside each trigger on an integration's page, completes High Contrast styling across every button, chip, tab, and floating panel, and brings single-stream boat.dev archive uploads, durable cloud-sandbox Deliverables, and 1 GB Git handoffs. Also sharpens Parakeet voice dictation on long clips and short non-speech sounds, improves PDF diacritics and Slides/Office editing, guards sandboxed Views and Android frames against hangs and external launches, upgrades BioMCP, Firebase, and Hostinger, separates Vault pull and write-back errors, enables parallel Codex tool calls, and speeds up Windows Isolated VMs.",
+      "highlights": [
+        {
+          "id": "integration-trigger-routines",
+          "title": "Create routines directly from integration triggers",
+          "description": "Every trigger listed on an integration's page in Settings > Integrations now has a Create routine button right beside it. Clicking it opens the New Routine sheet pre-wired to that trigger, defaulting to the first project with access (or Personal & Home), narrowing the profile picker to profiles that place can use, letting you add an optional pre-run check script, and jumping straight to your new routine once created. Trigger schedules now show readable minute and hour intervals, disconnect confirmations list every active routine that depends on the integration (both trigger-woken routines and check scripts), and removing an unlisted integration shows a clear confirmation toast."
+        },
+        {
+          "id": "high-contrast-controls-and-overlays",
+          "title": "Complete High Contrast styling across buttons, chips, tabs, and floating surfaces",
+          "description": "In Windows and system High Contrast mode, every icon button, chip, tab, segmented key, and floating panel now renders cleanly in system colors with crisp single-pixel borders and unmistakable active states instead of thick transparent-border rings or vanished selection fills. Copy, Fork, Edit, Terminal font-size steps, View switchers, and overlays keep clear backgrounds and focus rings while leaving disabled earlier-turn actions free of misleading borders."
+        },
+        {
+          "id": "streamed-boat-uploads-sandbox-deliverables-and-1gb-handoffs",
+          "title": "Streamed Boat sandbox uploads, durable sandbox Deliverables, and 1 GB Git handoffs",
+          "description": "Large folder uploads overflowing to boat.dev now stream as a single archive directly to a signed upload address (falling back smoothly to chunked transfers when needed) instead of sending hundreds of small requests, while stuck preview ports and stopping-sandbox resumes recover automatically. Cloud sandbox threads can now read their own files and register Deliverables as durable Hub-kept copies that stay accessible in your project after the temporary sandbox shuts down — hiding paired-machine-only actions like Open in Files on transient sandbox files. Git handoffs now carry bundles up to 1 GB (up from 32 MB) for large binary commits, and read-only roles can run throwaway cloud sandbox jobs without extra prompts when no files or secrets cross out."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-voice-and-documents",
+          "title": "Interface, Voice & Documents",
+          "items": [
+            {
+              "id": "cleaner-parakeet-voice-dictation",
+              "title": "Sharper Parakeet voice dictation on long clips, short sounds, and slow links",
+              "description": "Local Parakeet voice dictation now recovers words that previously dropped at the start of recordings or after pauses in longer clips, while preventing short non-speech sounds like a cough or laugh from turning into phantom words like \"Yeah.\" Pressing the microphone again right as a long recording finishes now hands off cleanly to a fresh worker once transcription completes. On slow connections, dictation surfaces server refusals immediately instead of retrying, falls back cleanly when a browser rejects a 24 kb/s rate at start, checks server conversion support ahead of the first press, and measures chat file uploads accurately in bytes."
+            },
+            {
+              "id": "pdf-diacritics-slides-formatting-and-office-saves",
+              "title": "Accurate PDF diacritics and comb fields, preserved Slides formatting, and steadier Office saves",
+              "description": "PDF forms now copy accented, Arabic-voweled, and Hebrew-pointed letters accurately, keep combined letters and marks inside a single comb cell, and copy scrolled list choices and spaces as drawn. When a PDF's download ticket refreshes, open documents stay on your current page with staged edits and missing-part notices intact. Slides text boxes preserve untouched formatting across commits, autosave pauses, and Escape, and save newly typed text in an emptied box right away. Office editors keep Retry visible after a failed save when a follow-up edit or Undo is refused, clear the failed-save notice as soon as Undo returns to the saved state, punctuate inline notices cleanly, and keep multi-line error banners clear of edges on landscape phones. Switching revisions or Compare while navigating Back and Forward preserves your latest choice accurately, and refused package errors trim long file part names cleanly."
+            },
+            {
+              "id": "sandboxed-views-hung-recovery-and-android-frames",
+              "title": "Hung View recovery, tighter View switcher alignment, and Android frame isolation",
+              "description": "Sandboxed Views and HTML previews are now monitored from their first load and terminated cleanly if a page wipes itself or hangs silently for 20 seconds — tracking elapsed time across tab hides while preserving your work in Views that merely froze. In the companion Android app build, embedded sandboxed frames can no longer launch external apps or phone dialers, and mobile web builds verify their frame policy before packaging. The View switcher chevron now sits right beside the View title on phones and iPads with 44 px touch targets and no overspill trackpad hover shade, keyboard-reordered Views scroll into view immediately even offline, and Hub View checks match the app's exact font and emoji rules."
+            },
+            {
+              "id": "home-connect-ai-rule-diffs-and-ui-polish",
+              "title": "Single Home Connect AI row, Rule diff previews in asks, and smoother scrolling & animations",
+              "description": "Home now consolidates AI setup into one clear Connect AI row (naming the single remaining AI when only one needs setup and skipping outdated installs), with 44 px touch targets and a smooth scroll fade on narrow setup-guide windows. Rule-edit asks now show the prior wording or a clear diff beside the proposed change, list kept model fallbacks clearly, clear stale effort or speed overrides when picking a new role model, and size compact controls to 44 px for touch. Multi-gate asks now check every gate in the tray, on Dismiss, and before offering Always. Scrolling Settings model lists no longer triggers full-page restyles, threads keep following newly sent messages and late scroll flings while preserving code-block buttons and releasing removed rows in background tabs, Overview count refreshes recover cleanly after dropped lines or sleep, task closes draw immediately, picking a front capsule stops a turning ring cleanly (and snaps whole under Reduced Motion), editing past a deleted mention tag no longer revives the old pick, permission dividers flip properly in right-to-left layouts, and standalone helper threads can pin their own files on plain notices."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-vault",
+          "title": "Integrations & Vault",
+          "items": [
+            {
+              "id": "vault-live-fetch-cleanup-and-error-separation",
+              "title": "Complete Vault live-fetch scrubbing and separate pull vs. write-back errors",
+              "description": "Switching any synced password-manager source to live fetch now clears previously stored login values across every supported manager, retries scrubbing automatically if another process temporarily holds the database, and keeps deleted logins out of use until settled. Synced sources also track pull errors and write-back errors separately so a refused write-back never masks missing vaults or unreadable items, and a successful write-back never marks a broken pull as Synced."
+            },
+            {
+              "id": "upgraded-biomcp-firebase-hostinger-and-setup-polish",
+              "title": "Upgraded BioMCP, Firebase, and Hostinger integrations plus steadier setup & sign-in",
+              "description": "Updated the built-in BioMCP (1.0.4), Firebase CLI (16.0.1), and Hostinger CLI (11.2.1) integrations. Accidental double-clicks on an integration setup sheet's primary button no longer cancel setup or dismiss the sheet underneath. Signed-out or locked integration profiles now report their exact status consistently across AppDrop, live subscriptions, and pull request cards, and subscriptions ended by an outage prompt threads to subscribe again once fixed. Stateless hosted MCP sessions drop outdated protocol capabilities cleanly, custom plugins with overlapping legacy argument rules stay loaded across upgrades, Run Cloud iPad guidance uses the right device model, and mirror download checks require an exact release tag and file."
+            },
+            {
+              "id": "cli-run-isolation-flag-safety-and-setup-rechecks",
+              "title": "Per-run isolation for 40 more built-in CLIs and stricter flag & setup safety",
+              "description": "Remote and sandbox calls to 40 additional sign-in-free built-in CLI tools now run in fresh per-run folders with clean Git configuration and ImageMagick policy enforcement instead of sharing persistent profile folders, safely setting any prior profile files aside. Command safety checks now catch both single- and multi-decoded percent escapes as well as multi-line flag values so line breaks cannot smuggle extra flags or tokens, failure copy redacts API key headers alongside bearer tokens, and thread-requested integration setup approvals re-verify that the asking thread still has access to the profile and machine before executing."
+            }
+          ]
+        },
+        {
+          "id": "sandboxes-harnesses-and-agents",
+          "title": "Cloud Sandboxes, Harnesses & Agents",
+          "items": [
+            {
+              "id": "codex-parallel-tools-antigravity-and-busy-compaction",
+              "title": "Parallel Codex tool calls, steadier Antigravity & OpenCode runs, and faster busy-thread compaction",
+              "description": "Codex can now run other tools in parallel while waiting on a long-running Pill tool call instead of blocking until it finishes. Antigravity runs preserve literal percent signs in failed tool outputs (preventing corrupted wiki conflict writes), leave Unix temporary folders intact for intentionally backgrounded processes, match cancelled child spawns accurately, and ignore stray cancel-echo tool errors without losing steers. OpenCode handovers wait reliably for the server's real port, and Muse refuses to start without an isolated configuration directory so it never falls back to your personal settings. Busy threads far past their rotation threshold or 12 hours old now rotate right after a turn finishes without waiting five quiet minutes, idle and pre-expiry compactions retry transient faults and run even while a thread waits on a blocking ask, held tool calls and integration runs respect each harness's wait limit with clear status, Google safety-block parsing covers additional block codes without clipping CJK or Thai text, and threads are told when a node restart cuts background commands they started."
+            },
+            {
+              "id": "git-handoffs-sandbox-diagnostics-and-coordinator-reliability",
+              "title": "Cleaner Git handoffs, smarter sandbox diagnostics, and tighter Coordinator & Assistant reliability",
+              "description": "Shallow Git handoffs bridge commits accurately, prune stale deleted branch and tag caches without dropping pinned commits, and clean up abandoned staged bundles automatically. Sandbox folder packing reports real failure reasons ahead of directory listing noise and surfaces slow-clone diagnostics clearly; kept-sandbox prompts explain which providers support previews or auto-cleanup and report expired sandboxes accurately; Hub restarts no longer misreport unrelated kernel messages as out-of-memory kills or redial dropped sandbox links from stopped Hubs; and long agent threads receive gentle hints when batching sandbox jobs, reusing green receipts, or compacting past 120k tokens. Local gateway requests retry cleanly after transient connection drops without leaking broken pipes, away checks run after Hub startup so offline machines release slots promptly, stopping a turn leaves your standalone MCP servers running and keeps same-ID human and agent messages cleanly separated, finished threads release their focus paths immediately, wiki splits let parts set independent watched paths, settled asks preserve task ownership cleanly, and Assistant chats sanitize approved contact names while preserving messages across machine clock skew."
+            }
+          ]
+        },
+        {
+          "id": "security-node-and-windows",
+          "title": "Security, Node & Windows",
+          "items": [
+            {
+              "id": "forge-token-pinning-password-redaction-and-compartment-walls",
+              "title": "Server-pinned Git forge & gateway tokens, sharper password redaction, and stricter compartment walls",
+              "description": "Saved Git forge tokens and gateway account keys are now bound strictly to the exact server address they were created for — normalizing default ports and trailing dots, wiping moved tokens cleanly, and preventing stale errors from an old address from penalizing a moved account — while queued device secrets verify their Hub keys fail-closed before sending. Password redaction closes edge cases with unclosed placeholders, stray brackets, and passwords adjacent to labels, and replays concurrent redactions onto forked threads cleanly. Custom plugin approvals can no longer be confirmed via quick inbox ticks or sweeps without opening the ask, crash notices omit raw host or provider lines, duplicate-folder errors never reveal hidden paths, and sealed compartment walls isolate workspace routine runs, routine sender lists, and Assistant helper threads."
+            },
+            {
+              "id": "isolated-vm-hardening-session-preservation-and-git-safety",
+              "title": "Hardened Isolated VMs, safer session preservation, and tighter Git & Node confinement",
+              "description": "Isolated VMs now block unexpected datagram sockets in their helper folders, track VM processes outside guest-writable directories, clear restore markers safely across power loss so the same state never replays twice, and reap file-sharing helpers cleanly when a boot aborts. VM session preservation recovers locked folder permissions before copying sessions out, sets aside only unreadable files rather than failing whole restores, and handles read-only metadata folders when archiving threads. Continued-session Git exclude and copy operations refuse symlink tricks and forged Git pointers, damaged repositories missing their HEAD report honestly instead of creating nested checkouts, follower Nodes keep store work off worker threads, startup no longer stalls on disconnected disks, and sandbox uploads only confirm transfer once every byte lands."
+            },
+            {
+              "id": "faster-windows-vms-powershell-5-jobs-and-safe-uninstaller",
+              "title": "Faster Windows Isolated VMs, cleaner PowerShell 5.1 jobs, and safer Windows uninstall",
+              "description": "On Windows, Isolated VMs now pre-map guest boot memory in a single call and receive a pre-formatted overlay directly from the guest image for noticeably faster cold starts, while shared-folder lookups handle Git revision lookups like HEAD:file cleanly without breaking tracked filenames. Windows PowerShell 5.1 jobs report exact command errors and line numbers in UTF-8, preserve exit codes on early failures and loop breaks, and handle near-limit long command lines reliably. In the Windows Redpill installer, uninstalling with app-data removal now removes linked folders safely as links instead of deleting through them and handles paths longer than 260 characters without stalling."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.7",
       "released_at": "2027-01-01",
       "title": "New Device Sign-In Notices, 14 Upgraded Built-In Views, and Durable Steers",
