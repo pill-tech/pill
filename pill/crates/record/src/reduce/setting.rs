@@ -4557,6 +4557,8 @@ fn machines_named(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<(NodeId, 
         C::IntegrationProfileSecretSet(a) => maybe(&a.node_id),
         C::IntegrationProfileSecretClear(a) => maybe(&a.node_id),
         C::IntegrationPluginAdd(a) => host(&a.node),
+        // The machine the hub pinned the plugin to as the thread asked.
+        C::IntegrationPluginApprove(a) => maybe(&a.node),
         C::SidebarPageAllowPaths(a) => host(&a.node),
         C::AccountAdd(a) => match &a.serves {
             Serves::OwnTurns { node, .. } => host(node),
@@ -12074,6 +12076,7 @@ mod tests {
             ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "work", "field": "GITHUB_TOKEN", "secret_ref": "GH_KEPT", "node_id": it })),
             ("integration.profile_secret_clear", json!({ "integration_id": "github", "profile_id": "work", "node_id": it })),
             ("integration.plugin_add", json!({ "file": "/srv/plugin.json", "node": it })),
+            ("integration.plugin_approve", json!({ "plugin": "com.example.probe", "node": it })),
             ("sidebar_page.allow_paths", json!({ "page": id(SidebarPageId::PREFIX), "node": it, "paths": ["/srv/reports"] })),
             ("account.add", json!({ "name": "Gemini", "provider": "gemini", "kind": "sign_in", "format": "acp", "address": "https://models.example", "serves": { "kind": "own_turns", "node": it, "harness": "codex" } })),
             ("account.sign_in", json!({ "account": "Gemini", "shape": "local_return", "helper": { "kind": "node", "node": it } })),
@@ -12090,7 +12093,8 @@ mod tests {
     /// whose arguments can name a machine (by its id, or in a target) is one
     /// it weighs, or one said to weigh it apart. Read from the commands' own
     /// schemas, so a new one, or an old one given a machine, fails here; the
-    /// two whose schemas say a machine only in words are named.
+    /// two whose schemas say a machine only in words, and the one whose
+    /// machine the hub alone fills in, are named.
     #[test]
     fn every_setting_that_can_name_a_machine_weighs_it() {
         let can: std::collections::BTreeSet<&str> = pill_proto::command::registry()
@@ -12098,7 +12102,7 @@ mod tests {
             .filter(|spec| pill_proto::thread_may_send(spec.name))
             .filter(|spec| {
                 let schema = spec.args.to_string();
-                schema.contains(&format!("\"^{}", NodeId::PREFIX)) || schema.contains("\"target\":") || ["job.start", "project.set_sent"].contains(&spec.name)
+                schema.contains(&format!("\"^{}", NodeId::PREFIX)) || schema.contains("\"target\":") || ["job.start", "project.set_sent", "integration.plugin_approve"].contains(&spec.name)
             })
             .map(|spec| spec.name)
             .collect();

@@ -123,6 +123,15 @@ pub(crate) fn no_profile(integration: &str, named: &str, by: Option<&pill_proto:
     Rejected::invalid(format!("{integration} has no profile {named:?}"))
 }
 
+/// Whether `row`, a profile of `entry`'s, signs in to a hosted server with an
+/// API key: the hub keeps it, and no machine is asked for it.
+pub(crate) fn hub_keeps_key_of(entry: &Entry, row: &IntegrationProfileRow) -> Result<bool, Rejected> {
+    if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp || !entry.manifest.auth.uses(AuthFlow::ApiKeyGuided) {
+        return Ok(false);
+    }
+    Ok(entry.manifest.way(row.provider.as_deref()).map_err(Rejected::invalid)?.flow == AuthFlow::ApiKeyGuided)
+}
+
 /// The profile `args` names (`integration_id`, `profile_id`), where its
 /// integration is a hosted server and its way in an API key: `None` for any
 /// other, left to the machine that keeps it. Asked for a thread (`by`), a
@@ -153,8 +162,7 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
         .ok_or_else(|| no_profile(entry.name(), &crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default(), by))?;
-    let way_in = entry.manifest.way(row.provider.as_deref()).map_err(Rejected::invalid)?;
-    if way_in.flow != AuthFlow::ApiKeyGuided {
+    if !hub_keeps_key_of(&entry, &row)? {
         return Ok(None);
     }
     let key = entry.manifest.remote_mcp_api_key(row.provider.as_deref()).map_err(Rejected::invalid)?;

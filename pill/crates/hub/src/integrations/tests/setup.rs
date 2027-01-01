@@ -2,7 +2,7 @@
 
 use super::super::custom_plugins::{open_privacy_pane_by, setup_command_by, SetupPin, NOT_HUB_KEYED_NOW, OFF_ITS_MACHINE_NOW};
 use super::super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread, PinnedPair};
-use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed, ASKER_SEES_NO_PROFILE, ASKER_SETS_NONE_UP};
+use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed, ASKER_SEES_NO_MACHINE, ASKER_SEES_NO_PROFILE, ASKER_SETS_NONE_UP};
 use super::*;
 use crate::remote_mcp_key::PROFILE_REMOVED;
 
@@ -4603,12 +4603,14 @@ async fn a_yes_does_nothing_to_a_profile_hidden_from_its_thread_since() {
     connected(&hub, &actor, ON_A_MACHINE, &node).await;
     send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": AT_THE_HUB } })).await;
     let (sealed, _) = sealed_project(&hub, &actor).await;
-    let thread = thread_on(&hub, &actor, &node).await;
     let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
 
+    // Each asked by a thread of its own: his yes is his word for what its
+    // thread does next, which is then asked of nobody.
     // Seen still: kept at the hub, then let go of there.
     let seen = kept_profile(&hub, &actor, AT_THE_HUB, "seen", None).await;
-    for (makes, kept) in [(sets_secret as fn(&str, &str) -> Command, true), (clears_secrets, false)] {
+    for (id, makes, kept) in [("seen-set", sets_secret as fn(&str, &str) -> Command, true), ("seen-clear", clears_secrets, false)] {
+        let thread = another_thread(&hub, &actor, &node, id).await;
         let ask = asked_of_owner(&hub, &thread, &makes(AT_THE_HUB, "seen")).await;
         pasted(&hub, &actor, &ask).await;
         answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })).await.unwrap();
@@ -4623,6 +4625,7 @@ async fn a_yes_does_nothing_to_a_profile_hidden_from_its_thread_since() {
         if slug == "clear-hub" {
             keep_hub_key(&hub, &row);
         }
+        let thread = another_thread(&hub, &actor, &node, &format!("asks-{slug}")).await;
         let ask = asked_of_owner(&hub, &thread, &makes(integration, slug)).await;
         pasted(&hub, &actor, &ask).await;
         hidden_in(&hub, &row, &sealed);
@@ -4634,14 +4637,15 @@ async fn a_yes_does_nothing_to_a_profile_hidden_from_its_thread_since() {
     // as the record alone does.
     let row = kept_profile(&hub, &actor, AT_THE_HUB, "unpinned", None).await;
     keep_hub_key(&hub, &row);
-    let raised = hub.record.apply(pill_proto::Envelope::new("unpinned-ask", Actor::Thread { thread: thread.clone() }, clears_secrets(AT_THE_HUB, "unpinned"))).await.unwrap().output;
-    let pill_proto::Output::Raised { ask } = raised else { panic!("{raised:?}") };
+    let thread = another_thread(&hub, &actor, &node, "asks-unpinned").await;
+    let ask = asked_unpinned(&hub, &thread, "unpinned-ask", clears_secrets(AT_THE_HUB, "unpinned")).await;
     hidden_in(&hub, &row, &sealed);
     yes_spent(&hub, &actor, &thread, &ask, ASKER_SEES_NO_PROFILE).await;
     assert!(hub_keeps_key(&hub, &row), "let go of by its slug");
 
     // A Git account's profile, its account's reach narrowed by the owner.
     let (account, row) = git_account(&hub, &actor, &node, "narrowed").await;
+    let thread = another_thread(&hub, &actor, &node, "asks-narrowed").await;
     let ask = asked_of_owner(&hub, &thread, &installs("github", row.id.as_str(), &node)).await;
     let reach = json!({ "projects": { "kind": "only", "projects": [sealed] }, "threads": { "kind": "none" }, "lines": [], "except": [] });
     send_wiped(&hub, &actor, "narrowed-reach", json!({ "name": "reach.set", "args": { "target": { "kind": "git_account", "git_account": account }, "reach": reach } })).await;
@@ -4738,6 +4742,167 @@ async fn a_step_on_the_owners_direct_word_is_held_to_a_profile_its_thread_sees()
 
     way.send(actor.clone(), None, "integration.profile_secret_clear", args("hidden"), vec![]).await.unwrap();
     assert!(!hub_keeps_key(&hub, &hidden), "the owner's own");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `thread`'s `command` asked of the owner by the record alone, as one was
+/// before the hub pinned it to what it weighed: its ask.
+async fn asked_unpinned(hub: &crate::Hub, thread: &ThreadId, id: &str, command: Command) -> pill_proto::Ask {
+    match hub.record.apply(pill_proto::Envelope::new(id, Actor::Thread { thread: thread.clone() }, command)).await.unwrap_or_else(|why| panic!("{id}: {why}")).output {
+        pill_proto::Output::Raised { ask } => hub.record.read(move |store| store.find::<pill_proto::Ask>(ask.id.as_str())).await.unwrap().unwrap(),
+        other => panic!("{id}: not asked: {other:?}"),
+    }
+}
+
+/// A machine sealed off from the thread that asked while its ask waits: the
+/// owner's yes approves and removes no plugin there, in test or broken, and
+/// keeps and clears no secret there for an ask from before it was pinned to
+/// its machine. What needs no such machine is done still: a key the hub
+/// keeps, and an approved plugin's removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_does_nothing_on_a_machine_hidden_from_its_thread_since() {
+    use crate::custom_plugins::{CustomPluginState, StoredCustomPlugin};
+    const BROKEN: &str = "com.example.brokendesk";
+    let (dir, hub, actor, node) = connected_hub("yes-machine").await;
+    let attic = another_machine(&hub, &actor).await;
+    let in_test = || StoredCustomPlugin { node: attic.clone(), state: CustomPluginState::Test, approved_at: None, ..askdesk(false) };
+    hub.way.custom_plugins.add(in_test()).unwrap();
+    // Another beside it that no longer passes its checks, read as the hub
+    // starts.
+    let file = dir.join("integrations").join(crate::custom_plugins::FILE);
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut broken = kept["plugins"][0].clone();
+    (broken["id"], broken["manifest_sha256"]) = (json!(BROKEN), json!("sha256:00"));
+    kept["plugins"].as_array_mut().unwrap().push(broken);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let hub = started_again(hub, &dir).await;
+    connected(&hub, &actor, ON_A_MACHINE, &attic).await;
+    connected(&hub, &actor, AT_THE_HUB, &attic).await;
+    let plugins = &hub.way.custom_plugins;
+    assert!(matches!(plugins.kept_as(BROKEN), Some(Err(_))) && plugins.broken_node(BROKEN).as_ref() == Some(&attic), "the premise: broken, on the attic");
+
+    let (_, compartment) = sealed_project(&hub, &actor).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let plugin = |step: &str, id: &str| -> Command { serde_json::from_value(json!({ "name": format!("integration.plugin_{step}"), "args": { "plugin": id } })).unwrap() };
+    for slug in ["seen", "following"] {
+        kept_profile(&hub, &actor, ON_A_MACHINE, slug, None).await;
+    }
+    kept_profile(&hub, &actor, ON_A_MACHINE, "own", Some(&attic)).await;
+    let hosted = kept_profile(&hub, &actor, AT_THE_HUB, "hosted", None).await;
+    keep_hub_key(&hub, &hosted);
+
+    // Its machine seen still: done there.
+    let thread = another_thread(&hub, &actor, &node, "seen-still").await;
+    let ask = asked_unpinned(&hub, &thread, "seen-clear", clears_secrets(ON_A_MACHINE, "seen")).await;
+    let clears = async {
+        let order = wiped_order(&mut there, KEEPS_WAIT).await.expect("its machine is asked");
+        wiped_answer(&hub, &attic, order.id, IntegrationResult::SecretsCleared { cleared: vec!["api_key".into()] });
+    };
+    let ((), done) = tokio::join!(clears, answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })));
+    assert!(matches!(&done, Ok(pill_proto::Output::IntegrationSecretsCleared { ok: true, .. })), "{done:?}");
+    // By another: his yes is his word for what its thread does next.
+    let thread = another_thread(&hub, &actor, &node, "seen-still-removes").await;
+    let ask = asked_of_owner(&hub, &thread, &plugin("remove", ASKDESK)).await;
+    answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })).await.unwrap();
+    assert!(plugins.kept_as(ASKDESK).is_none(), "removed");
+    plugins.add(in_test()).unwrap();
+
+    // Each asked by a thread of its own, before the machine is sealed off.
+    let mut asks = Vec::new();
+    for (id, step) in [
+        ("set-following", sets_secret(ON_A_MACHINE, "following")),
+        ("clear-following", clears_secrets(ON_A_MACHINE, "following")),
+        ("clear-own", clears_secrets(ON_A_MACHINE, "own")),
+        ("approve-unpinned", plugin("approve", ASKDESK)),
+    ] {
+        let thread = another_thread(&hub, &actor, &node, id).await;
+        let ask = asked_unpinned(&hub, &thread, &format!("{id}-ask"), step).await;
+        pasted(&hub, &actor, &ask).await;
+        asks.push((thread, ask));
+    }
+    for (id, step) in [("remove-test", plugin("remove", ASKDESK)), ("remove-broken", plugin("remove", BROKEN))] {
+        let thread = another_thread(&hub, &actor, &node, id).await;
+        let ask = asked_of_owner(&hub, &thread, &step).await;
+        asks.push((thread, ask));
+    }
+    let thread = another_thread(&hub, &actor, &node, "others").await;
+    let approve = asked_of_owner(&hub, &thread, &plugin("approve", ASKDESK)).await;
+    let keyed = asked_unpinned(&hub, &thread, "hosted-ask", clears_secrets(AT_THE_HUB, "hosted")).await;
+    seal_machine(&hub, &actor, &attic, &compartment).await;
+
+    for (thread, ask) in &asks {
+        yes_spent(&hub, &actor, thread, ask, ASKER_SEES_NO_MACHINE).await;
+    }
+    // Pinned to its machine, its approval is withdrawn by the record itself.
+    let done = answers(&hub, &actor, &approve, false, json!({ "kind": "yes" })).await.unwrap();
+    let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(approve.id.as_str())).await.unwrap().unwrap();
+    assert_eq!((done, now.state), (pill_proto::Output::Done, pill_proto::AskState::Withdrawn));
+    assert!(plugins.get(ASKDESK).is_some_and(|plugin| plugin.state == CustomPluginState::Test), "in test still");
+    assert!(plugins.kept_as(BROKEN).is_some(), "there still");
+
+    // The hub keeps its key, whatever machine its connection names.
+    answers(&hub, &actor, &keyed, false, json!({ "kind": "yes" })).await.unwrap();
+    assert!(!hub_keeps_key(&hub, &hosted), "cleared at the hub");
+    // One approved is every thread's to know of, as it asks and on the yes.
+    plugins.remove(ASKDESK).unwrap();
+    plugins.add(StoredCustomPlugin { node: attic.clone(), ..askdesk(false) }).unwrap();
+    let thread = another_thread(&hub, &actor, &node, "approved-removes").await;
+    let ask = asked_of_owner(&hub, &thread, &plugin("remove", ASKDESK)).await;
+    answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })).await.unwrap();
+    assert!(plugins.kept_as(ASKDESK).is_none(), "removed");
+
+    nothing_asked("its machine hidden since", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The one owner's setup step his assistant may say yes to, a profile's
+/// secrets cleared: refused, the assistant is told only that it was, in the
+/// same words whether the profile is behind a wall, gone, or its thread may
+/// set nothing up any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_assistant_is_never_told_why_a_clear_it_said_yes_to_was_refused() {
+    let (dir, hub, actor, node) = connected_hub("yes-assistant").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": AT_THE_HUB } })).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    hub.way.send(actor.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+    hub.way.send(actor.clone(), None, "channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }), vec![]).await.unwrap();
+    let workspace = hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap();
+    let assistant = Actor::Thread { thread: workspace.assistant_thread.expect("the owner's assistant") };
+
+    let mut told = std::collections::BTreeSet::new();
+    for since in ["seen", "hidden", "local", "gone"] {
+        let row = kept_profile(&hub, &actor, AT_THE_HUB, since, None).await;
+        keep_hub_key(&hub, &row);
+        let thread = another_thread(&hub, &actor, &node, since).await;
+        let ask = asked_of_owner(&hub, &thread, &clears_secrets(AT_THE_HUB, since)).await;
+        match since {
+            "hidden" => hidden_in(&hub, &row, &sealed),
+            "local" => on_the_local_key(&hub, &thread),
+            "gone" => {
+                send_wiped(&hub, &actor, "remove-gone", json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).await;
+            }
+            _ => {}
+        }
+        let said = answers(&hub, &assistant, &ask, false, json!({ "kind": "yes" })).await;
+        if since == "seen" {
+            assert!(said.is_ok() && !hub_keeps_key(&hub, &row), "the premise: its yes does it: {said:?}");
+            continue;
+        }
+        let said = said.expect_err(since);
+        assert!(said.contains("it was refused; the member can try it again from Settings to see why"), "{since}: {said}");
+        for why in [ASKER_SEES_NO_PROFILE, ASKER_SETS_NONE_UP, PROFILE_REMOVED] {
+            assert!(!said.contains(why), "{since}: {said}");
+        }
+        if since != "gone" {
+            assert!(hub_keeps_key(&hub, &row), "{since}: its key is as it was");
+        }
+        let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(ask.id.as_str())).await.unwrap().unwrap();
+        assert!(now.parts.iter().any(|part| part.answer.as_ref().is_some_and(|given| given.used.is_some())), "{since}: its yes waits still");
+        told.insert(said);
+    }
+    assert_eq!(told.len(), 1, "told apart: {told:?}");
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

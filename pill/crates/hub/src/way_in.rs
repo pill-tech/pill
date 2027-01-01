@@ -7970,7 +7970,7 @@ impl WayIn {
         }
         // The step runs as the owner, who sees every profile: that the thread
         // that asked may still set integrations up, and still sees the
-        // profile its ask names, is checked here, as its call was
+        // profile or plugin its ask names, is checked here, as its call was
         // (`integrations::check_thread_setup_step`). Either may have changed
         // while the ask waited. The member is told which; the thread only
         // that it was refused.
@@ -7990,7 +7990,7 @@ impl WayIn {
         // asking thread may name now, as a job's would be
         // (`integrations::secret_ref_reachable`); the ask's own staged one
         // is its own.
-        if let (Command::IntegrationProfileSecretSet(set), None, Some(asker)) = (&inner, &staged, row.thread.as_ref()) {
+        if let (Command::IntegrationProfileSecretSet(set), None, Some(asker)) = (&inner, &staged, setup_asker(&row, &inner)) {
             if let Err(why) = crate::integrations::secret_ref_reachable(self, asker, &set.secret_ref).await {
                 let reason = plain_reason(&why);
                 self.mark_yes_used(ask, part, name, &format!("could not be done: {reason}")).await;
@@ -12290,7 +12290,9 @@ fn refused_notice(alone: bool, setting: &str, restart: bool, detail: String) -> 
 /// passes its checks), or an account or an API provider removed (what still
 /// needs it is listed across every wall, as the record lists it to the
 /// member: `setting::lists_its_uses`, whose other settings the record makes
-/// itself and words for a thread). The hub's door no longer weighs a thread's against
+/// itself and words for a thread), or a profile's secrets cleared (that the
+/// thread that asked no longer sees it, or works behind a wall since: the one
+/// owner's setup step his assistant may say yes to). The hub's door no longer weighs a thread's against
 /// what it does not see (P2-3), so his yes is where it is weighed.
 fn refusal_told_member_alone(command: &Command) -> bool {
     matches!(
@@ -12304,6 +12306,7 @@ fn refusal_told_member_alone(command: &Command) -> bool {
             | Command::IntegrationConnect(_)
             | Command::AccountRemove(_)
             | Command::ApiProviderRemove(_)
+            | Command::IntegrationProfileSecretClear(_)
     )
 }
 

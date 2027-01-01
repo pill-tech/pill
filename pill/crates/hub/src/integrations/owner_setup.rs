@@ -1038,32 +1038,74 @@ fn setup_owner_in(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result
 pub(crate) const ASKER_SETS_NONE_UP: &str = "the thread that asked may no longer set integrations up: do it from Settings instead";
 /// What he is told where that thread does not see the step's profile any more.
 pub(crate) const ASKER_SEES_NO_PROFILE: &str = "the thread that asked may no longer use that profile: do it from Settings instead";
+/// What he is told where it does not see the machine the step is for any more.
+pub(crate) const ASKER_SEES_NO_MACHINE: &str = "the thread that asked may no longer use the machine that is on: do it from Settings instead";
+
+/// The machine of the plugin a step approves or removes, where a thread's ask
+/// for it is held to seeing it ([`check_thread_setup_step`]): any it
+/// approves, and one it removes that is in test or no longer passes its
+/// checks. `Some(None)`: one whose machine no longer reads, which no thread
+/// sees. None: any other step, or a plugin that is there no more, left to the
+/// step.
+fn plugin_weighed_on(way: &WayIn, command: &Command) -> Option<Option<NodeId>> {
+    let (plugin, approves) = match command {
+        Command::IntegrationPluginApprove(a) => (&a.plugin, true),
+        Command::IntegrationPluginRemove(a) => (&a.plugin, false),
+        _ => return None,
+    };
+    let id = plugin.trim().to_lowercase();
+    match way.custom_plugins.kept_as(&id)? {
+        Ok(plugin) => (approves || plugin.state == crate::custom_plugins::CustomPluginState::Test).then_some(Some(plugin.node)),
+        Err(_) => Some(way.custom_plugins.broken_node(&id)),
+    }
+}
 
 /// Whether `thread`, which asked for the setup step `command`, could still
 /// ask for it as the owner's yes is about to run it: one
 /// [`setup_thread_owner`] lets through, and one that sees the profile the
 /// step names ([`crate::reads::thread_sees_integration_profile`]), by the id
-/// its ask is pinned to or the slug of one asked before it was. Both may have
-/// changed while the ask waited (the thread moved into sealed work, a Git
-/// account's reach narrowed), and the step itself runs as the owner, who sees
-/// every profile. A profile that is there no more is left to the step, which
-/// says so. Both are read at once; unread, it is refused.
+/// its ask is pinned to or the slug of one asked before it was. So is the
+/// machine of a plugin it approves or removes ([`plugin_weighed_on`]), and
+/// that of a profile's secrets asked for before they were pinned to one: a
+/// machine the step itself names, the record weighs (`setting::machines_named`).
+/// Any may have changed while the ask waited (the thread moved into sealed
+/// work, a Git account's reach narrowed, a machine sealed off), and the step
+/// itself runs as the owner, who sees them all. A profile or plugin that is
+/// there no more is left to the step, which says so. All are read at once;
+/// unread, it is refused.
 pub(crate) async fn setup_asker_holds(way: &WayIn, thread: &ThreadId, command: &Command) -> Result<(), Rejected> {
     let args = setup_args(command).map(|(_, args)| args).unwrap_or_default();
     let named = opt_text(&args, "integration_id")?.map(|id| id.to_lowercase()).zip(opt_text(&args, "profile_id")?);
+    let plugin_on = plugin_weighed_on(way, command);
+    let unpinned = matches!(command, Command::IntegrationProfileSecretSet(_) | Command::IntegrationProfileSecretClear(_)) && matches!(setup_pin(command)?, SetupPin::None);
+    let entry = named.as_ref().filter(|_| unpinned).and_then(|(integration, _)| crate::remote_mcp_oauth::known_to(way, None).get(integration).cloned());
     let thread = thread.clone();
     way.record
         .read(move |store| {
             if setup_owner_in(store, &thread)?.is_err() {
                 return Ok(Err(Rejected::not_allowed(ASKER_SETS_NONE_UP)));
             }
+            let sees = |node: &NodeId| node_visible_to_thread_in(store, &thread, node);
+            if let Some(on) = plugin_on {
+                let seen = on.as_ref().map(sees).transpose()?.unwrap_or(false);
+                return Ok(if seen { Ok(()) } else { Err(Rejected::not_allowed(ASKER_SEES_NO_MACHINE)) });
+            }
             let Some((integration, named)) = named else { return Ok(Ok(())) };
-            // As `target_in` finds it.
-            let row = store.integration_profiles_of(&integration)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named);
-            Ok(match row {
-                Some(row) if !crate::reads::thread_sees_integration_profile(store, &thread, &row)? => Err(Rejected::not_allowed(ASKER_SEES_NO_PROFILE)),
-                _ => Ok(()),
-            })
+            // As `target_in` finds it, and its machine.
+            let Some(row) = store.integration_profiles_of(&integration)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(Ok(())) };
+            if !crate::reads::thread_sees_integration_profile(store, &thread, &row)? {
+                return Ok(Err(Rejected::not_allowed(ASKER_SEES_NO_PROFILE)));
+            }
+            // A hosted server's key is the hub's, whatever machine its
+            // connection names.
+            let at_the_hub = || entry.as_ref().is_some_and(|entry| crate::remote_mcp_key::hub_keeps_key_of(entry, &row).unwrap_or(false));
+            if unpinned && !at_the_hub() {
+                let node = pair_node(store.integration_connection_of(&integration)?.as_ref(), Some(&row));
+                if !node.as_ref().map(sees).transpose()?.unwrap_or(true) {
+                    return Ok(Err(Rejected::not_allowed(ASKER_SEES_NO_MACHINE)));
+                }
+            }
+            Ok(Ok(()))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
