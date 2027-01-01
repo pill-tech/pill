@@ -450,15 +450,16 @@ keeps the defaults.
   variable in a call from another machine or a sandbox (`$HOME`,
   `--in=$AWS_CONFIG_FILE`, `-d$HOME`, `$HOME.bak`), not only one before a
   separator (`$HOME/x`, always refused there), for a program that expands
-  its own path arguments (Himalaya). The hub checks it before it sends the
-  call and the node again; `$50`, `^foo$` and `{"$gt": 5}` still pass, and
-  a run on the caller's own machine is never held to it. Never on
+  its own path arguments (Himalaya, Beancount). The hub checks it before it
+  sends the call and the node again; `$50`, `^foo$` and `{"$gt": 5}` still
+  pass, and a run on the caller's own machine is never held to it. Never on
   `remote_mcp`. A word naming a variable the run sets to `""` is refused
   too, so only unset variables are left to the program, and it
-  assumes `shellexpand`-style expansion, where an unset variable is an
-  error: a mid-word `.$UNSET.` stops the run rather than turning into
-  `..`. A program that expands an unset variable to `""` instead (Go's
-  `os.ExpandEnv`, plain GNU `envsubst`) needs `"$"` in
+  assumes the program never empties one: an unset variable is an error
+  that stops the run (Himalaya's `shellexpand`), or is left as written
+  (Beancount's `os.path.expandvars`). Either way a mid-word `.$UNSET.`
+  never turns into `..`. A program that expands an unset variable to `""`
+  instead (Go's `os.ExpandEnv`, plain GNU `envsubst`) needs `"$"` in
   `blocked_arg_substrings` as well: every variable the run does not hand
   it is unset, so any `.$ANY.` turns into `..`. `"${"` and each variable
   prefix it reads are enough only for a program that expands a fixed set

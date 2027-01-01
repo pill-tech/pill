@@ -2140,9 +2140,10 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
     assert!(proxied_path_check(&run).is_ok());
 }
 
-/// `#25091` Step 4: the shipped switches. Email blocks bare variables,
-/// FFmpeg and ImageMagick coder paths, each carried by the plan and held
-/// by the hub once the call comes from elsewhere; GitHub (reachable from
+/// `#25091` Step 4: the shipped switches. Email and Beancount block bare
+/// variables; FFmpeg, ImageMagick, Beancount and the other tools below that
+/// read schemes block coder paths. Each is carried by the plan and held by
+/// the hub once the call comes from elsewhere; GitHub (reachable from
 /// elsewhere, neither switch) still passes a search's `path:/src`.
 #[test]
 fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere() {

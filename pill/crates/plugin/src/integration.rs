@@ -1692,17 +1692,19 @@ pub struct IntegrationRuntime {
     /// A call from elsewhere may pass no bare variable (`$HOME`,
     /// `--in=$AWS_CONFIG_FILE`, `-d$HOME`), only one before a separator
     /// being refused otherwise: for a program that expands its path
-    /// arguments itself (Himalaya's `shellexpand`). Proxied runs alone, on
-    /// the hub and the node; `$50` and `^foo$` still pass. Left out:
-    /// `false`. See [`pill_proto::integrations_exec::escapes_with`].
+    /// arguments itself (Himalaya's `shellexpand`, Beancount's
+    /// `os.path.expandvars`). Proxied runs alone, on the hub and the node;
+    /// `$50` and `^foo$` still pass. Left out: `false`. See
+    /// [`pill_proto::integrations_exec::escapes_with`].
     ///
     /// It reads words only. A word naming a variable the run sets to `""`
     /// is refused too (`#44663`, see
     /// [`pill_proto::integrations_exec::proxied_empty_env_ref`]), so only
-    /// unset variables are left to the program, and it assumes
-    /// `shellexpand`-style expansion, where an unset variable is an error
-    /// and the run stops: a mid-word `.$UNSET.` never turns into `..`. A
-    /// program that expands an unset variable to `""` instead (Go's
+    /// unset variables are left to the program, and it assumes the program
+    /// never empties one: an unset variable is an error and the run stops
+    /// (`shellexpand`), or it is left as written (`os.path.expandvars`).
+    /// Either way a mid-word `.$UNSET.` never turns into `..`. A program
+    /// that expands an unset variable to `""` instead (Go's
     /// `os.ExpandEnv`, plain GNU `envsubst`) needs `"$"` in
     /// `blocked_arg_substrings` as well: every variable the run does not
     /// hand it is unset, so any `.$ANY.` turns into `..`. `"${"` and each
@@ -2369,8 +2371,8 @@ impl IntegrationRuntime {
     }
 
     /// Whether a proxied caller's bare variables are refused
-    /// (`block_bare_env_vars`; it assumes an unset variable is an error to
-    /// the program, see the field).
+    /// (`block_bare_env_vars`; it assumes the program stops at an unset
+    /// variable or leaves it as written, never empties it, see the field).
     pub fn block_bare_env_vars(&self) -> bool {
         self.block_bare_env_vars.unwrap_or(false)
     }
